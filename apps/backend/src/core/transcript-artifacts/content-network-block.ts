@@ -9,21 +9,29 @@
  *
  * Only some engines enforce it (Chromium 153 and later; not Firefox or WebKit
  * as of 2026-12). The viewer therefore asks the browser it runs in, by loading
- * the probe served at `/p` with the same header, and starts pages without a
+ * the probe served at `/p` with the same list, and starts pages without a
  * click only on a positive answer. Nothing about the probe is secret: it has
  * no capability, no artifact data and names no artifact.
  */
 import {
   ARTIFACT_FRAME_CHANNEL,
   ARTIFACT_NETWORK_BLOCK,
-  ARTIFACT_NETWORK_PROBE_PATH,
-  ARTIFACT_NETWORK_PROBE_REQUEST_ONLY,
 } from "@orkestrator/protocol/artifact-frame-channel";
 
 import { inlineScriptHash } from "./interactive-csp.js";
 
-/** Sent with every executable document, and with the probe. An empty list allows nothing. */
+/** Sent with every executable document. An empty list allows nothing. */
 export const NETWORK_BLOCK_HEADERS = { "connection-allowlist": "()" } as const;
+
+/**
+ * The probe's copy of the header. It names a reporting endpoint because
+ * Chromium before 159, the desktop app's 156 included, tells the page about a
+ * connection it refused only when the header does. No endpoint of that name is
+ * ever declared (`Reporting-Endpoints`), so no report leaves the browser.
+ */
+export const NETWORK_BLOCK_PROBE_HEADERS = {
+  "connection-allowlist": `${NETWORK_BLOCK_HEADERS["connection-allowlist"]};report-to=probe`,
+} as const;
 
 /** How long the probe waits for the browser's own report before answering "not enforced". */
 const REPORT_TIMEOUT_MS = 2_000;
@@ -31,7 +39,6 @@ const REPORT_TIMEOUT_MS = 2_000;
 interface ProbeConfig {
   channel: string;
   type: string;
-  requestOnly: string;
   timeoutMs: number;
 }
 
@@ -41,8 +48,8 @@ interface ProbeConfig {
  *
  * It constructs one `RTCPeerConnection` with no servers, which contacts
  * nothing, and answers `enforced` only when the browser itself reports that it
- * enforced the allowlist on WebRTC. With the request-only fragment it instead
- * checks that a request its own policy allows, to its own URL, is refused.
+ * enforced the allowlist on WebRTC. A refused request would prove less: it
+ * looks the same when the server or the network failed.
  */
 export function installNetworkBlockProbe(config: ProbeConfig): void {
   "use strict";
@@ -54,18 +61,6 @@ export function installNetworkBlockProbe(config: ProbeConfig): void {
     // A yes or no about the browser: nothing here is worth addressing exactly.
     window.parent.postMessage({ channel: config.channel, v: 1, type: config.type, enforced }, "*");
   };
-  if (location.hash === config.requestOnly) {
-    let refusedByPolicy = false;
-    document.addEventListener("securitypolicyviolation", () => {
-      refusedByPolicy = true;
-    });
-    fetch(location.href.split("#")[0]!, { mode: "no-cors", cache: "no-store" }).then(
-      () => answer(false),
-      // The violation event, if the policy was what refused it, follows the rejection.
-      () => setTimeout(() => answer(!refusedByPolicy), 100),
-    );
-    return;
-  }
   setTimeout(() => answer(false), config.timeoutMs);
   try {
     new ReportingObserver(
@@ -86,7 +81,6 @@ export function installNetworkBlockProbe(config: ProbeConfig): void {
 const PROBE_SCRIPT = `(${installNetworkBlockProbe.toString()})(${JSON.stringify({
   channel: ARTIFACT_FRAME_CHANNEL,
   type: ARTIFACT_NETWORK_BLOCK,
-  requestOnly: ARTIFACT_NETWORK_PROBE_REQUEST_ONLY,
   timeoutMs: REPORT_TIMEOUT_MS,
 } satisfies ProbeConfig)});`;
 
@@ -96,20 +90,18 @@ const PROBE_BODY = Buffer.from(
 );
 
 /** The probe document and its headers. Only the application's own pages may frame it. */
-export function networkBlockProbeResponse(input: {
-  contentOrigin: string;
-  frameAncestors: readonly string[];
-}): { body: Buffer; headers: Record<string, string> } {
+export function networkBlockProbeResponse(input: { frameAncestors: readonly string[] }): {
+  body: Buffer;
+  headers: Record<string, string>;
+} {
   return {
     body: PROBE_BODY,
     headers: {
-      ...NETWORK_BLOCK_HEADERS,
+      ...NETWORK_BLOCK_PROBE_HEADERS,
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": [
         "default-src 'none'",
         `script-src ${inlineScriptHash(PROBE_SCRIPT)}`,
-        // Its own URL only, so that the header is what refuses the request.
-        `connect-src ${input.contentOrigin}${ARTIFACT_NETWORK_PROBE_PATH}`,
         "base-uri 'none'",
         "form-action 'none'",
         "sandbox allow-scripts",

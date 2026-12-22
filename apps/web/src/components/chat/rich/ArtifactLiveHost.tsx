@@ -29,7 +29,7 @@ import type {
 import { openInBrowser } from "@/lib/backend";
 import { getArtifactHostApi } from "@/lib/native/artifact-host";
 import { artifactShellLocation } from "@/lib/chat/artifact-frame-session";
-import { useArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
+import { useSessionNetworkBlock } from "@/lib/chat/artifact-network-block";
 import {
   prefersReducedMotion,
   readStaticHtmlThemeTokens,
@@ -68,8 +68,8 @@ import { PAGE_CAN_USE_NETWORK } from "./ArtifactNotes";
  * Desktop: the document runs in the main process's sandboxed
  * WebContentsView; this surface only positions it and relays presentation
  * events. Browser: an opaque-origin sandboxed iframe (ArtifactLiveHostFrame),
- * loaded only once the browser is known to enforce the page's network block or
- * the reader has been told that it does not and runs the page.
+ * loaded only once the browser was seen to enforce the network block for this
+ * session, or the reader has been told that it does not and runs the page.
  */
 
 export const LIVE_CHROME_HEIGHT = 32;
@@ -252,6 +252,7 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
   const stop = useArtifactLiveHostStore((state) => state.stop);
   const invalidate = useArtifactLiveHostStore((state) => state.invalidate);
   const reset = useArtifactLiveHostStore((state) => state.reset);
+  const runAccepted = useArtifactLiveHostStore((state) => state.runAccepted);
   const reportStore = useArtifactLiveHostStore((state) => state.report);
   const report = useCallback(
     (patch: Parameters<typeof reportStore>[1]) => reportStore(hostId, patch),
@@ -281,8 +282,11 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
         : (artifactShellLocation(session, window.location.origin)?.origin ?? null),
     [api, session],
   );
-  const networkBlock = useArtifactNetworkBlock(shellOrigin);
-  const [accepted, setAccepted] = useState(false);
+  const accepted = shellOrigin !== null && active.acceptedOrigin === shellOrigin;
+  const networkBlock = useSessionNetworkBlock(
+    accepted ? null : shellOrigin,
+    session?.generation ?? null,
+  );
   const held = frameActive && shellOrigin !== null && networkBlock !== "enforced" && !accepted;
   const awaitsReader = held && networkBlock === "not-enforced";
 
@@ -569,7 +573,11 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
             ) : null}
             <p>{awaitsReader ? PAGE_CAN_USE_NETWORK : (active.message ?? PHASE_TEXT[phase])}</p>
             {awaitsReader ? (
-              <Button size="sm" variant="outline" onClick={() => setAccepted(true)}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => shellOrigin !== null && runAccepted(shellOrigin)}
+              >
                 <Play aria-hidden="true" className="size-3" /> Run page
               </Button>
             ) : null}

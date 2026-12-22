@@ -5,6 +5,7 @@ import {
   ARTIFACT_FRAME_CHANNEL,
   ARTIFACT_NETWORK_BLOCK,
   ARTIFACT_SHELL_ALIVE,
+  ARTIFACT_SHELL_WATCHING,
   ARTIFACT_SHELL_DISPOSED,
   ArtifactFrameRateLimiter,
   artifactFrameRuntimeScript,
@@ -220,16 +221,18 @@ describe("artifact frame channel", () => {
     expect(parseArtifactShellMessage(null).ok).toBe(false);
     expect(parseArtifactShellMessage([disposed()]).ok).toBe(false);
     expect(parseArtifactShellMessage("shell-disposed").ok).toBe(false);
-    const alive = message({ type: ARTIFACT_SHELL_ALIVE });
-    expect(parseArtifactShellMessage(alive)).toEqual({
-      ok: true,
-      message: { channel: ARTIFACT_FRAME_CHANNEL, v: 1, type: ARTIFACT_SHELL_ALIVE },
-    });
-    expect(parseArtifactShellMessage({ ...alive, reason: "unexpected-load" }).ok).toBe(false);
-    expect(parseArtifactFrameMessage(alive, identity)).toEqual({
-      ok: false,
-      reason: "unknown-type",
-    });
+    for (const type of [ARTIFACT_SHELL_ALIVE, ARTIFACT_SHELL_WATCHING] as const) {
+      const liveness = message({ type });
+      expect(parseArtifactShellMessage(liveness)).toEqual({
+        ok: true,
+        message: { channel: ARTIFACT_FRAME_CHANNEL, v: 1, type },
+      });
+      expect(parseArtifactShellMessage({ ...liveness, reason: "unexpected-load" }).ok).toBe(false);
+      expect(parseArtifactFrameMessage(liveness, identity)).toEqual({
+        ok: false,
+        reason: "unknown-type",
+      });
+    }
     // The frame channel never accepts it as a frame message.
     expect(parseArtifactFrameMessage(disposed(), identity)).toEqual({
       ok: false,

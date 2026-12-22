@@ -4,6 +4,7 @@ import {
   ARTIFACT_FRAME_CHANNEL,
   ARTIFACT_LIVENESS,
   ARTIFACT_SHELL_ALIVE,
+  ARTIFACT_SHELL_WATCHING,
   parseArtifactFrameMessage,
   parseArtifactShellMessage,
 } from "@orkestrator/protocol/artifact-frame-channel";
@@ -28,9 +29,9 @@ function runShell({
   };
   /** The liveness clock and port, driven by the test. */
   const timers = new Map<number, () => void>();
-  const pings = mock(() => undefined);
+  const pings = mock((_sequence: number) => undefined);
   const channel = {
-    port1: { postMessage: pings, onmessage: null as null | (() => void) },
+    port1: { postMessage: pings, onmessage: null as null | ((event: { data: unknown }) => void) },
     port2: { name: "document's port" },
   };
   const parentWindow = { postMessage: mock((_message: unknown, _target: string) => undefined) };
@@ -90,6 +91,7 @@ function runShell({
     },
     (id: number) => timers.delete(id),
   );
+  const toParent = () => parentWindow.postMessage.mock.calls.map((call) => call[0]);
   const dispatch = (event: Record<string, unknown>) =>
     (listeners.message ?? []).forEach((listener) => listener(event));
   return {
@@ -103,7 +105,9 @@ function runShell({
     port2: channel.port2,
     timers,
     tick: () => timers.forEach((tick) => tick()),
-    answerPing: () => channel.port1.onmessage?.(),
+    /** The page answers over the port: with the latest ping's number, or what it likes. */
+    answerPing: (data: unknown = pings.mock.calls.at(-1)?.[0]) =>
+      channel.port1.onmessage?.({ data }),
     fromFrame(data: unknown, overrides: Record<string, unknown> = {}) {
       dispatch({ source: artifactWindow, origin: "null", data, ...overrides });
     },
@@ -118,8 +122,14 @@ function runShell({
         listener({ effectiveDirective, violatedDirective: effectiveDirective }),
       );
     },
-    toParent: () => parentWindow.postMessage.mock.calls.map((call) => call[0]),
-    toFrame: () => artifactWindow.postMessage.mock.calls.map((call) => call[0]),
+    /** Everything after the announcement every shell opens with, tested on its own. */
+    toParent: () => toParent().slice(1),
+    opening: () => toParent()[0],
+    /** The port handed over at `ready` is not a relayed message. */
+    toFrame: () =>
+      artifactWindow.postMessage.mock.calls
+        .map((call) => call[0])
+        .filter((message) => (message as { type?: string }).type !== ARTIFACT_LIVENESS),
   };
 }
 
@@ -181,7 +191,11 @@ describe("browser viewer shell relay", () => {
     shell.fromFrame(ready); // a second ready is never relayed
     shell.fromFrame(size());
     expect(shell.toParent()).toEqual([ready, size()]);
-    expect(shell.parentWindow.postMessage.mock.calls.map((call) => call[1])).toEqual([APP, APP]);
+    expect(shell.parentWindow.postMessage.mock.calls.map((call) => call[1])).toEqual([
+      APP,
+      APP,
+      APP,
+    ]);
   });
 
   test("forwards exactly what parseArtifactFrameMessage accepts with the shell's identity", () => {
@@ -265,7 +279,7 @@ describe("browser viewer shell relay", () => {
     shell.fromParent(theme());
     expect(shell.colorSchemes()).toEqual(["dark", "dark"]);
     expect(shell.toFrame()).toEqual([theme()]);
-    expect(shell.artifactWindow.postMessage.mock.calls[0]![1]).toBe("*");
+    expect(shell.artifactWindow.postMessage.mock.calls.at(-1)![1]).toBe("*");
   });
 
   test("a loopback port wildcard ancestor accepts any port and addresses the parent with '*'", () => {
@@ -283,7 +297,10 @@ describe("browser viewer shell relay", () => {
     // Chromium reports a file document's messages with the origin "null".
     shell.fromParent(theme(), { origin: "null" });
     expect(shell.toFrame()).toHaveLength(1);
+    // Each message is addressed to every permitted parent: the opening one, then `ready`.
     expect(shell.parentWindow.postMessage.mock.calls.map((call) => call[1])).toEqual([
+      APP,
+      "file://",
       APP,
       "file://",
     ]);
@@ -321,29 +338,57 @@ describe("browser viewer shell relay", () => {
     ]);
   });
 
-  test("pings the loaded document over a private port and reports only its answers", () => {
+  test("says it will watch the page before the page can say anything", () => {
     const shell = runShell();
-    expect(shell.artifactWindow.postMessage).not.toHaveBeenCalled();
-    shell.load();
-    expect(shell.artifactWindow.postMessage.mock.calls).toEqual([
-      [{ ...base, type: ARTIFACT_LIVENESS }, "*", [shell.port2]],
-    ]);
-    expect(shell.pings).toHaveBeenCalledTimes(1);
-    shell.tick();
-    expect(shell.pings).toHaveBeenCalledTimes(2);
-    // Silence is not reported: the host judges it.
+    expect(shell.opening()).toEqual({ ...base, type: ARTIFACT_SHELL_WATCHING });
+    expect(parseArtifactShellMessage(shell.opening()).ok).toBe(true);
     expect(shell.toParent()).toEqual([]);
+  });
+
+  test("pings the document over a private port, once, from its ready or its load", () => {
+    for (const first of ["ready", "load"]) {
+      const shell = runShell();
+      expect(shell.artifactWindow.postMessage).not.toHaveBeenCalled();
+      const events = [() => shell.fromFrame(ready), () => shell.load()];
+      for (const event of first === "ready" ? events : events.reverse()) {
+        event();
+        expect(shell.artifactWindow.postMessage.mock.calls).toEqual([
+          [{ ...base, type: ARTIFACT_LIVENESS }, "*", [shell.port2]],
+        ]);
+        expect(shell.pings.mock.calls).toEqual([[1]]);
+        expect(shell.timers.size).toBe(1);
+      }
+      shell.tick();
+      expect(shell.pings.mock.calls).toEqual([[1], [2]]);
+      // Silence is not reported: the host judges it.
+      expect(shell.toParent()).toEqual([ready]);
+    }
+  });
+
+  test("reports one answer to the latest ping and nothing else the page sends", () => {
+    const shell = runShell();
+    shell.load();
     shell.answerPing();
     expect(shell.toParent()).toEqual([{ ...base, type: ARTIFACT_SHELL_ALIVE }]);
     expect(parseArtifactShellMessage(shell.toParent()[0]).ok).toBe(true);
+    // Repeated, ahead of the ping, or anything but its number.
+    for (const data of [1, 1, 2, 3, 0, "1", null, undefined, { data: 1 }]) shell.answerPing(data);
+    expect(shell.toParent()).toHaveLength(1);
+    shell.tick();
+    shell.answerPing(1);
+    expect(shell.toParent()).toHaveLength(1);
+    for (let index = 0; index < 50; index += 1) shell.answerPing();
+    expect(shell.toParent()).toHaveLength(2);
     // A page claiming to be alive is not relayed.
     shell.fromFrame({ ...base, type: ARTIFACT_SHELL_ALIVE });
-    expect(shell.toParent()).toHaveLength(1);
+    expect(shell.toParent()).toHaveLength(2);
     // Disposal ends the pings, and a late answer is not passed on.
+    shell.tick();
     shell.load();
     expect(shell.timers.size).toBe(0);
     shell.answerPing();
     expect(shell.toParent().map((message) => (message as { type: string }).type)).toEqual([
+      ARTIFACT_SHELL_ALIVE,
       ARTIFACT_SHELL_ALIVE,
       "shell-disposed",
     ]);

@@ -881,12 +881,18 @@ for (const transport of ["default", "legacy"] as const) {
           // What the renderer asks before it starts a page without a click.
           expect(report.probe).toBe(true);
           // This Electron's Chromium ends the process of a page whose frame tries.
+          expect(report.attacker).toEqual({
+            document: "kept running",
+            child: "stopped",
+            nested: "stopped",
+          });
           // Each page has a process of its own, so no other page stops with it.
           expect(report.sibling).toEqual({
             document: "kept running",
             child: "kept running",
             nested: "kept running",
           });
+          // The page that was ended can be run again.
           expect(report.runsAgain).toEqual({ document: true, child: true, nested: true });
           // The window itself is untouched, and still reaches what it needs.
           expect(await measureApplicationNetwork(session)).toEqual({

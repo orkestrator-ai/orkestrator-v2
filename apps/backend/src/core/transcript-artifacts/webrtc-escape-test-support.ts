@@ -20,6 +20,12 @@ export type EscapeHits = Record<EscapeFrame, Record<EscapeRoute, number>>;
 
 /** Key of the message the attacking frame sends the top window just before it tries. */
 export const ESCAPE_ATTEMPTED = "escapeAttempted";
+/**
+ * Key of the message it sends once it has tried. An engine that ends the
+ * page's process for trying may drop it, so a caller accepts either this or
+ * evidence that the process ended.
+ */
+export const ESCAPE_TRIED = "escapeTried";
 
 /** Counts every datagram and TCP connection that reaches this machine's own listeners. */
 export class EscapeListeners {
@@ -119,6 +125,7 @@ export function escapeScript(
       peer.createOffer().then((offer) => peer.setLocalDescription(offer)).catch(() => {});
       window.__peer = peer;
     } catch {}
+    window.top.postMessage({ ${ESCAPE_TRIED}: target }, "*");
   };
   if (role === target) {
     window.top.postMessage({ ${ESCAPE_ATTEMPTED}: target }, "*");

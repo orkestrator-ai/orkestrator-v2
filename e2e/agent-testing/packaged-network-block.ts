@@ -15,7 +15,6 @@ import type { CDPSession } from "playwright";
 import {
   ARTIFACT_NETWORK_BLOCK,
   ARTIFACT_NETWORK_PROBE_PATH,
-  ARTIFACT_NETWORK_PROBE_REQUEST_ONLY,
   ARTIFACT_SHELL_ALIVE,
   artifactProcessHostname,
 } from "@orkestrator/protocol/artifact-frame-channel";
@@ -30,6 +29,7 @@ import {
 import {
   ESCAPE_ATTEMPTED,
   ESCAPE_FRAMES,
+  ESCAPE_TRIED,
   EscapeListeners,
   escapeScript,
   type EscapeFrame,
@@ -45,13 +45,25 @@ export interface PackagedNetworkBlockReport {
   probe: unknown;
   withoutBlock: EscapeHits;
   withBlock: EscapeHits;
+  /**
+   * Per attacking frame, with the block: what became of the attacking page.
+   * Either way its attempt is confirmed: the page said it had tried, or its
+   * process ended after it said it was about to.
+   */
+  attacker: Record<EscapeFrame, "kept running" | "stopped">;
   /** Per attacking frame, with the block: what became of another page that was running. */
   sibling: Record<EscapeFrame, "kept running" | "stopped">;
-  /** Per attacking frame: a page opened afterwards runs. */
+  /** Per attacking frame: that same page, opened again, runs its script again. */
   runsAgain: Record<EscapeFrame, boolean>;
 }
 
-type Seen = { source: string; type?: string; attempted?: string; enforced?: unknown };
+type Seen = {
+  source: string;
+  type?: string;
+  attempted?: string;
+  tried?: string;
+  enforced?: unknown;
+};
 
 /** Runs `code` in the application's own document. */
 async function evaluate<Result, Input>(
@@ -72,7 +84,13 @@ async function evaluate<Result, Input>(
 }
 
 /** Page code: record, per named frame, the messages that arrive from it or from inside it. */
-function installRecorder(attemptedKey: string): void {
+function installRecorder({
+  attemptedKey,
+  triedKey,
+}: {
+  attemptedKey: string;
+  triedKey: string;
+}): void {
   const state = window as unknown as { __networkBlockSeen: Seen[] };
   state.__networkBlockSeen = [];
   window.addEventListener("message", (event) => {
@@ -84,6 +102,7 @@ function installRecorder(attemptedKey: string): void {
       source: source?.dataset.networkBlock ?? "inside",
       type: data.type as string | undefined,
       attempted: data[attemptedKey] as string | undefined,
+      tried: data[triedKey] as string | undefined,
       enforced: data.enforced,
     });
   });
@@ -193,9 +212,14 @@ export async function measurePackagedNetworkBlock(
     });
     const controlOrigin = `http://localhost:${(plain.address() as AddressInfo).port}`;
 
-    await evaluate(session, installRecorder, ESCAPE_ATTEMPTED);
+    await evaluate(session, installRecorder, {
+      attemptedKey: ESCAPE_ATTEMPTED,
+      triedKey: ESCAPE_TRIED,
+    });
     const attempted = (frame: EscapeFrame) => async () =>
       (await seen(session)).some((message) => message.attempted === frame);
+    const tried = async (frame: EscapeFrame) =>
+      (await seen(session)).some((message) => message.tried === frame);
     const alive = async (name: string) =>
       (await seen(session)).filter(
         (message) => message.source === name && message.type === ARTIFACT_SHELL_ALIVE,
@@ -215,7 +239,7 @@ export async function measurePackagedNetworkBlock(
     await openFrame(
       session,
       "probe",
-      `${server.status().origin}${ARTIFACT_NETWORK_PROBE_PATH}${ARTIFACT_NETWORK_PROBE_REQUEST_ONLY}`,
+      `${server.status().origin}${ARTIFACT_NETWORK_PROBE_PATH}`,
       DOCUMENT_SANDBOX,
     );
     const verdicts = async () =>
@@ -225,6 +249,7 @@ export async function measurePackagedNetworkBlock(
     await closeFrames(session);
 
     listeners.reset();
+    const attacker = {} as PackagedNetworkBlockReport["attacker"];
     const sibling = {} as PackagedNetworkBlockReport["sibling"];
     const runsAgain = {} as PackagedNetworkBlockReport["runsAgain"];
     for (const frame of ESCAPE_FRAMES) {
@@ -235,16 +260,24 @@ export async function measurePackagedNetworkBlock(
       // Any answer already in flight lands before the count starts.
       await new Promise((resolve) => setTimeout(resolve, 500));
       const before = await alive(SIBLING);
+      const attackerBefore = await alive(`blocked-${frame}`);
       await new Promise((resolve) => setTimeout(resolve, NEGATIVE_WINDOW_MS));
       sibling[frame] = (await alive(SIBLING)) > before ? "kept running" : "stopped";
+      attacker[frame] =
+        (await alive(`blocked-${frame}`)) > attackerBefore ? "kept running" : "stopped";
+      // Saying it is about to is not trying: a page still alive has to say it did.
+      if (attacker[frame] === "kept running" && !(await tried(frame)))
+        throw new Error(`The blocked ${frame} page never made its attempt`);
       await closeFrames(session);
-      await openFrame(session, SIBLING, shellUrl(SIBLING), SHELL_SANDBOX);
-      runsAgain[frame] = await until("a page run again", async () => (await alive(SIBLING)) > 0)
+      // The attacking page itself, as Retry opens it. Its script runs again
+      // only if a process that ended the first time does not end it here.
+      await openFrame(session, `blocked-${frame}`, shellUrl(frame), SHELL_SANDBOX);
+      runsAgain[frame] = await until(`the ${frame} page run again`, attempted(frame))
         .then(() => true)
         .catch(() => false);
       await closeFrames(session);
     }
-    return { probe, withoutBlock, withBlock: listeners.hits(), sibling, runsAgain };
+    return { probe, withoutBlock, withBlock: listeners.hits(), attacker, sibling, runsAgain };
   } finally {
     await closeFrames(session).catch(() => undefined);
     await content?.close();

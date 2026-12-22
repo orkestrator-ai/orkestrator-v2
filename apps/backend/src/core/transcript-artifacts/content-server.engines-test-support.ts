@@ -21,7 +21,7 @@
  *   disposes the frame with a `shell-disposed` message, and the presentation
  *   channel still works through the relay.
  *
- * Lane 4 covers the network block (`Connection-Allowlist`), which only Chromium enforces:
+ * Lane 4 covers the network block (`Connection-Allowlist`), which only Chromium 153+ enforces:
  * WebRTC from the page, a child frame and a nested frame, with and without it, the
  * probe that tells a viewer which it has, and the shell's liveness report.
  *
@@ -94,6 +94,17 @@ export const ENGINES: EngineSpec[] = [
   { name: "firefox", type: firefox, executablePath: installed(firefox) },
   { name: "webkit", type: webkit, executablePath: installed(webkit) },
 ];
+
+/**
+ * Whether `version` is known to enforce `Connection-Allowlist`, and to tell the
+ * probe about it: Chromium 153 and later (measured on 153, 156, 159, 160 and
+ * 161). The Chromium found on a machine may be older, and no Firefox or WebKit
+ * does; there a test may only check that the probe never claims a block that
+ * did not hold.
+ */
+export function knownToEnforceNetworkBlock(engine: EngineSpec, version: unknown): boolean {
+  return engine.name === "chromium" && Number.parseInt(String(version), 10) >= 153;
+}
 
 /* ----------------------------- local servers ----------------------------- */
 
@@ -247,7 +258,7 @@ export class ParentApp {
    * the content server's network-block header: the page as it was before that
    * header existed. Shows what the header adds to the policy.
    */
-  controlWithoutNetworkBlock(name: string, fixture: Fixture): string {
+  controlWithoutNetworkBlock(name: string, fixture: Pick<Fixture, "bytes" | "policy">): string {
     this.controls.set(`/control/${name}`, { bytes: fixture.bytes, policy: fixture.policy });
     return `${this.origin}/control/${name}`;
   }
@@ -770,7 +781,10 @@ export function useEngineBrowser(
 ): {
   open: (url: string) => Promise<Page>;
   resetObservations: () => Promise<void>;
-  openIsolated: (url: string) => Promise<{ context: BrowserContext; page: Page }>;
+  openIsolated: (
+    url: string,
+    init?: () => void,
+  ) => Promise<{ context: BrowserContext; page: Page }>;
   closeIsolated: () => Promise<void>;
   results: Record<string, unknown>;
 } {
@@ -827,11 +841,16 @@ export function useEngineBrowser(
 
   /**
    * A page in a context of its own, so several attempts can be observed at
-   * once: each has its own windows (popups) and activation.
+   * once: each has its own windows (popups) and activation. `init` runs first
+   * in every frame.
    */
-  async function openIsolated(url: string): Promise<{ context: BrowserContext; page: Page }> {
+  async function openIsolated(
+    url: string,
+    init?: () => void,
+  ): Promise<{ context: BrowserContext; page: Page }> {
     const own = await browser!.newContext();
     isolated.push(own);
+    if (init) await own.addInitScript(init);
     const page = await own.newPage();
     await page.goto(url);
     return { context: own, page };

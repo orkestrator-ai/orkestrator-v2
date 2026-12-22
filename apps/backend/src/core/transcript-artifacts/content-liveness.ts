@@ -20,22 +20,43 @@ import {
 
 import { inlineScriptHash } from "./interactive-csp.js";
 
-/** Serialized with `toString()`, so it must stay self-contained. */
+/**
+ * Serialized with `toString()`, so it must stay self-contained.
+ *
+ * It keeps its own references to everything it uses, taken before any authored
+ * code runs: by the time the port arrives the page may have replaced the
+ * prototypes' methods and accessors, or `window.parent`, and could otherwise
+ * take the port and answer for itself. Each answer repeats the ping's number.
+ */
 export function installLivenessResponder(channel: string, type: string): void {
   "use strict";
   document.currentScript?.remove();
-  const listener = (event: MessageEvent) => {
-    const data = event.data as { channel?: unknown; type?: unknown } | null;
-    if (event.source !== window.parent || !data || data.channel !== channel || data.type !== type)
-      return;
-    event.stopImmediatePropagation();
-    window.removeEventListener("message", listener, true);
-    const port = event.ports[0];
-    if (!port) return;
-    const reply = port.postMessage.bind(port);
-    port.onmessage = () => reply(0);
-  };
-  window.addEventListener("message", listener, true);
+  const shell = window.parent;
+  const { apply } = Reflect;
+  const getter = (name: string) =>
+    Object.getOwnPropertyDescriptor(MessageEvent.prototype, name)!.get!;
+  const sourceOf = getter("source");
+  const dataOf = getter("data");
+  const portsOf = getter("ports");
+  const stop = Event.prototype.stopImmediatePropagation;
+  const send = MessagePort.prototype.postMessage;
+  const listen = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage")!.set!;
+  let connected = false;
+  window.addEventListener(
+    "message",
+    (event) => {
+      // `isTrusted` cannot be redefined, and is false for an event the page made up.
+      if (connected || !event.isTrusted || apply(sourceOf, event, []) !== shell) return;
+      const data = apply(dataOf, event, []) as { channel?: unknown; type?: unknown } | null;
+      if (!data || data.channel !== channel || data.type !== type) return;
+      apply(stop, event, []);
+      const port = (apply(portsOf, event, []) as readonly MessagePort[])[0];
+      if (!port) return;
+      connected = true;
+      apply(listen, port, [(ping: MessageEvent) => apply(send, port, [apply(dataOf, ping, [])])]);
+    },
+    true,
+  );
 }
 
 const LIVENESS_SCRIPT = `(${installLivenessResponder.toString()})(${JSON.stringify(ARTIFACT_FRAME_CHANNEL)},${JSON.stringify(ARTIFACT_LIVENESS)});`;

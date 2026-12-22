@@ -2,6 +2,7 @@ import {
   ARTIFACT_FRAME_CHANNEL,
   ARTIFACT_SHELL_ALIVE,
   ARTIFACT_SHELL_DISPOSED,
+  ARTIFACT_SHELL_WATCHING,
   ArtifactFrameRateLimiter,
   parseArtifactFrameMessage,
   parseArtifactShellMessage,
@@ -22,8 +23,9 @@ import type { ArtifactLiveSessionResponse } from "@orkestrator/protocol/transcri
  *  - only messages whose `source` is the captured window, and whose
  *    `origin` is the expected content origin when one is given, are read;
  *  - the shell's own `shell-disposed` (an unexpected load or a blocked
- *    navigation of the artifact frame) invalidates the channel, and its
- *    `shell-alive` says only that the document is still running;
+ *    navigation of the artifact frame) invalidates the channel; its
+ *    `shell-watching` says that it pings the document, and `shell-alive` only
+ *    that the document is still running;
  *  - every message passes the strict protocol parser and a rate limiter;
  *  - `ready` must carry the session's readiness nonce, and only then does
  *    the channel accept identity-bearing messages and send a theme;
@@ -47,6 +49,8 @@ export type ArtifactFrameOutcome =
       value: Record<string, unknown>;
     }
   | { kind: "disposed"; reason: ArtifactShellDisposeReason }
+  /** The shell pings the document from `ready` on, so its silence means something. */
+  | { kind: "watching" }
   /** The shell saw the document answer a liveness ping. */
   | { kind: "alive" }
   | {
@@ -103,11 +107,14 @@ export class ArtifactFrameSession {
     if (
       typeof record === "object" &&
       record !== null &&
-      (record.type === ARTIFACT_SHELL_DISPOSED || record.type === ARTIFACT_SHELL_ALIVE)
+      (record.type === ARTIFACT_SHELL_DISPOSED ||
+        record.type === ARTIFACT_SHELL_ALIVE ||
+        record.type === ARTIFACT_SHELL_WATCHING)
     ) {
       const shell = parseArtifactShellMessage(event.data);
       if (!shell.ok) return this.reject("bad-shape");
-      if (shell.message.type === ARTIFACT_SHELL_ALIVE) return { kind: "alive" };
+      if (shell.message.type !== ARTIFACT_SHELL_DISPOSED)
+        return { kind: shell.message.type === ARTIFACT_SHELL_ALIVE ? "alive" : "watching" };
       this.invalidate();
       return { kind: "disposed", reason: shell.message.reason };
     }

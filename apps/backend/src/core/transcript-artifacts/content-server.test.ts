@@ -156,15 +156,17 @@ describe("artifact content server", () => {
     expect((await get(third.url)).status).toBe(410);
   });
 
-  test("the network-block probe carries the documents' header, the shell's ancestors and no capability", async () => {
+  test("the network-block probe carries the documents' list, the shell's ancestors and no capability", async () => {
     const target = await start();
     const url = `${target.origin()}${ARTIFACT_NETWORK_PROBE_PATH}`;
     const response = await get(url);
     expect(response.status).toBe(200);
-    expect(response.headers["connection-allowlist"]).toBe("()");
+    // The endpoint makes older Chromium tell the page; undeclared, it sends nothing.
+    expect(response.headers["connection-allowlist"]).toBe("();report-to=probe");
+    expect(response.headers["reporting-endpoints"]).toBeUndefined();
     const csp = String(response.headers["content-security-policy"]);
     expect(csp).toContain("sandbox allow-scripts;");
-    expect(csp).toContain(`connect-src ${url};`);
+    expect(csp).not.toContain("connect-src");
     expect(csp).toContain("frame-ancestors http://127.0.0.1:34121");
     const script = /<script>([\s\S]*)<\/script>/.exec(response.body)![1]!;
     expect(csp).toContain(`script-src ${inlineScriptHash(script)};`);

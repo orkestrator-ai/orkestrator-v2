@@ -73,6 +73,10 @@ import {
   waitForUrl,
   webRoot,
 } from "./service-preview-electron-launch";
+import {
+  probeInteractiveShell,
+  servePackagedInteractiveArtifact,
+} from "./packaged-interactive-artifact";
 
 const templateRoot = path.join(repositoryRoot, "test-fixtures", "agent-project");
 const BOUNDS = { x: 0, y: 0, width: 960, height: 640 };
@@ -801,6 +805,58 @@ test("WebSocket upgrades cross the tunnel with the subprotocol and no ingress cr
   expect(upgrade!.headerNames).not.toContain(PREVIEW_INGRESS_HEADER);
   expect(upgrade!.host).toBe(`localhost:${fixture.port}`);
   expect(upgrade!.origin).toBe(`http://localhost:${fixture.port}`);
+});
+
+test("a service page keeps its network while a network-blocked artifact runs beside it", async () => {
+  // The block belongs to the artifact's own response: a tab in the same window
+  // keeps its HTTP and WebSocket connections, before, during and after it.
+  const connections = () =>
+    inService<{ request: boolean; image: boolean; webSocket: boolean }>(
+      "a",
+      `(async () => {
+        const within = (promise) => Promise.race([
+          promise, new Promise((resolve) => setTimeout(() => resolve(false), 15000)),
+        ]);
+        const request = await within(fetch("/health", { cache: "no-store" })
+          .then((response) => response.ok, () => false));
+        const image = await within(new Promise((resolve) => {
+          const element = new Image();
+          element.onload = () => resolve(true);
+          element.onerror = () => resolve(false);
+          element.src = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+        }));
+        const webSocket = await within(new Promise((resolve) => {
+          const socket = new WebSocket("ws://" + location.host + "/ws", "fixture.v1");
+          socket.onmessage = () => { socket.close(); resolve(true); };
+          socket.onerror = () => resolve(false);
+        }));
+        return { request, image, webSocket };
+      })()`,
+    );
+  const everything = { request: true, image: true, webSocket: true };
+  expect(await connections()).toEqual(everything);
+
+  const { window, rendererUrl } = s();
+  const artifact = await servePackagedInteractiveArtifact([new URL(rendererUrl).origin]);
+  const frame = window.locator('iframe[data-security-probe="interactive"]');
+  try {
+    expect(await window.evaluate(probeInteractiveShell, artifact.probe)).toMatchObject({
+      ready: true,
+      sized: true,
+    });
+    // The page beside the tab really is blocked: its policy is the served one.
+    const served = await fetch(artifact.documentUrl);
+    expect(served.headers.get("connection-allowlist")).toBe("()");
+    expect(await connections()).toEqual(everything);
+    // And it is still running after the tab used its connections.
+    const page = frame.contentFrame().locator("#artifact").contentFrame();
+    await page.getByRole("button", { name: "Count 0" }).dispatchEvent("click");
+    await expect(page.getByRole("button", { name: "Count 1" })).toBeVisible();
+  } finally {
+    await frame.evaluate((element) => element.remove()).catch(() => undefined);
+    await artifact.close();
+  }
+  expect(await connections()).toEqual(everything);
 });
 
 test("two services never share cookies, localStorage, IndexedDB or service workers", async () => {

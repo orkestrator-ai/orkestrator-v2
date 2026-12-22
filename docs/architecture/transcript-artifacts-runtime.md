@@ -639,9 +639,13 @@ application origin.
 Every document response also carries the network block described below, and
 the application's own liveness responder as the first script of its `<head>`
 (`content-liveness.ts`): the stored bytes are re-hashed first, then the fixed script
-is inserted and its hash added to the policy. The shell hands the responder a
-`MessagePort` once, pings it every two seconds and tells its parent
-`shell-alive` for each answer.
+is inserted and its hash added to the policy. The shell first tells its parent
+`shell-watching`. At the document's `ready` or its load, whichever is first, it hands the
+responder a `MessagePort`, once, then pings it every two seconds and tells its parent
+`shell-alive` for the one answer it accepts to each ping: the ping's own number, before the
+next ping. The responder keeps references of its own to everything it uses,
+taken before authored code runs, so a page that replaces prototypes or makes up
+messages gets no port and cannot answer for itself.
 
 On loopback a page has one more address. The viewer may replace `localhost` in
 its shell URL with the page's own name, `p<generation>.localhost`
@@ -668,27 +672,40 @@ Only some browsers enforce it.
 | Browser | Enforced | What happens there |
 | --- | --- | --- |
 | Desktop app (Electron 45.8, Chromium 156) | Yes | Pages start when scrolled to |
-| Chrome 159, Chromium 160 and 161 | Yes | Pages start when scrolled to |
-| Chromium 149 | No, header ignored | The reader is told and runs each page |
+| Chromium 153 and later (measured on 153, 156, 159, 160 and 161) | Yes | Pages start when scrolled to |
+| Chromium 145 to 149 | No, header ignored | The reader is told and runs each page |
 | Firefox 162, WebKit 27.2 | No, header ignored | The reader is told and runs each page |
 
-Chromium 153 enforces it but files no report, so a browser of that age (outside the desktop
-app) counts as not established and asks the reader too.
+The viewer never goes by a browser's name. It loads the probe the same listener
+serves at `/p`, with the same list
+(`apps/web/src/lib/chat/artifact-network-block.ts`). The probe opens an
+`RTCPeerConnection` with no servers, which contacts nothing, and answers yes only
+if the browser reports that it refused WebRTC. No answer within six seconds, a
+backend without the probe, a header lost on the way or a browser without such reports
+all count as not enforced. A failed request is never taken for a sign: it looks the same
+when the server or the network failed. The probe's header also names a reporting
+endpoint (`();report-to=probe`), because Chromium 153 and 156 tell the page only then;
+the endpoint is never declared, so no report leaves the browser.
 
-The viewer never goes by a browser's name. `useArtifactNetworkBlock`
-(`apps/web/src/lib/chat/artifact-network-block.ts`) loads the probe the same
-listener serves at `/p`, with the same header, once per content origin. The probe
-opens an `RTCPeerConnection` with no servers, which contacts nothing, and
-answers yes only if the browser reports that it refused WebRTC. No
-answer within six seconds, a backend without the probe, or a header lost on the way
-all count as not enforced. The desktop app's Chromium enforces the block but files
-no such report, so there the probe checks that a request its policy allows is refused, and
-`mise run test:package:security` proves the WebRTC part for the engine that ships.
+The question is asked twice.
+
+- **For the row.** `useArtifactNetworkBlock` keeps the last answer for each content
+  origin. It decides only whether the row waits for the page to be reached or for the
+  reader. Logout, a replaced connection or a changed backend identity clears it.
+- **For each session.** The last answer may come from a backend since replaced
+  at the same address. So once a session is open, `useSessionNetworkBlock` probes the
+  origin that session is served from, and the page loads only on a yes. Only the
+  process that made a session can serve it, so the answer is about the right backend.
+  If that origin is not the one the window knew (the backend restarted on another port), the
+  window reads the capabilities again; the running page stays.
 
 Where the block is not enforced, a page in its row or in the movable host shows its
 saved preview, says that it can use the network, and runs only when the
-reader presses **Run page**. The choice lasts for that page until it is stopped
-or its row unmounts. There is no other protection against WebRTC in those
+reader presses **Run page**. In a row the choice covers one publication in one
+conversation session from one content origin, until it is stopped or the row unmounts;
+anything else shown in the same row asks again. In the movable host it covers
+that view and its content origin. A session that waited there more than a minute
+for the reader is replaced when they press Run, so an expired one is never loaded. There is no other protection against WebRTC in those
 browsers: do not describe a page running in one as having no network access.
 
 Not covered by a check: `<link rel="preconnect">` opened no connection in Chromium
@@ -886,11 +903,12 @@ desktop is still a separate view.
   Qualified as recorded below.
 
 **When a page stops.** In browser mode, inline pages on the desktop included, the
-host watches for the shell's `shell-alive`. After the first one, more than five
+host watches for the shell's `shell-alive`. From the page's `ready`, more than five
 two-second intervals of silence (10 to 12 seconds) mean that the page hung or its process
 ended: its frame is removed, the saved preview returns with "The page stopped
 responding." and **Retry** starts a new session. Silence is not counted while
-the window is hidden. Chromium up to at least 156 ends a page's process when a
+the window is hidden, and a shell from an older backend, which says neither
+`shell-watching` nor `shell-alive`, is not judged. Chromium up to at least 156 ends a page's process when a
 frame inside it tries WebRTC against the block (a try by the page itself is only
 refused); 159 and later refuse both. With its own loopback name a page has its own process, so
 the others keep running. On a hosted content origin the pages share one: all of
@@ -1154,8 +1172,8 @@ that the model saw it.
 
 | Setting | Effect |
 | --- | --- |
-| `ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION` | `auto` (default: `container` when Docker and the image are present, else `process`), `container`, `process`, `disabled`. Any other value is treated as `container`, the strictest that still renders, and the backend logs a warning naming the setting when it starts |
-| `ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE` | `0` requires the container worker for `html-interactive`; by default it also runs in process isolation. `1` states the default; any other value is treated as `0`, with the same kind of warning |
+| `ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION` | `auto` (`container` when Docker and the image are present, else `process`), `container`, `process`, `disabled`, in any case and with surrounding spaces ignored. Unset or blank is `auto`. Any other value is treated as `container`, the strictest that still renders, and the backend logs a warning naming the setting when it starts |
+| `ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE` | `0`, `false`, `no` or `off` requires the container worker for `html-interactive`. `1`, `true`, `yes`, `on`, unset or blank also lets it run in process isolation (the default). In any case and with surrounding spaces ignored; any other value is treated as `0`, with the same kind of warning |
 | `ORKESTRATOR_ARTIFACT_PREVIEW_IMAGE`, `…_DOCKER`, `…_SECCOMP` | Container worker image (tag, `sha256:<id>` or `name@sha256:<digest>`), Docker binary, seccomp profile |
 | `ORKESTRATOR_DESIGN_CHROMIUM_PATH` | Chromium executable (shared with the design renderer) |
 | `ORKESTRATOR_ARTIFACT_CONTENT_ORIGIN`, `…_CONTENT_PORT` | Public content origin for hosted deployments; listener port |

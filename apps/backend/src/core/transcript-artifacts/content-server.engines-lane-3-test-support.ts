@@ -23,6 +23,7 @@ import {
   artifactFrame,
   enginesNamed,
   fixture,
+  knownToEnforceNetworkBlock,
   messages,
   pathHits,
   pause,
@@ -247,7 +248,8 @@ export function defineEngineLane3(engineName: EngineSpec["name"]): void {
           // navigation that leaves the page's own data, where it is enforced.
           const direct = await run("direct");
           results.shellAttackWithoutShell = direct.observed;
-          if (engine.name === "chromium") expect(direct.observed.refresh).toBe(0);
+          if (knownToEnforceNetworkBlock(engine, results.version))
+            expect(direct.observed.refresh).toBe(0);
           // Through the shell: nothing reaches any sink.
           const shell = await run("shell");
           results.shellAttackThroughShell = shell.observed;

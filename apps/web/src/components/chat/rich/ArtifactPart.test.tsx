@@ -20,7 +20,10 @@ import {
   RichTranscriptScopeContext,
   type RichTranscriptScope,
 } from "@/lib/chat/rich-identity";
-import { resetTranscriptArtifactCapabilities } from "@/hooks/useTranscriptArtifactCapabilities";
+import {
+  refreshTranscriptArtifactCapabilities,
+  resetTranscriptArtifactCapabilities,
+} from "@/hooks/useTranscriptArtifactCapabilities";
 import { resetArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
 import { clearArtifactRequestCache } from "@/lib/chat/artifact-requests";
 import type { NativeArtifactPart } from "@/lib/chat/native-message-types";
@@ -462,6 +465,67 @@ describe("ArtifactPart — published kinds", () => {
       fireEvent.click(screen.getByRole("button", { name: "Run interactive" }));
       await waitFor(() => expect(frame()).not.toBeNull());
       expect(screen.queryByText(note) === null).toBe(true);
+    });
+
+    test("a choice to run is for that publication: a row reused for another asks again", async () => {
+      resetArtifactNetworkBlock({ [contentOrigin!]: "not-enforced" });
+      const other: TranscriptArtifactRef = {
+        ...ref,
+        artifactId: "art_otherabcd",
+        publicationId: "pub_otherabcd",
+      };
+      const before = handler;
+      handler = (command, args) => {
+        if (args.publicationId !== other.publicationId) return before(command, args);
+        if (command === TRANSCRIPT_ARTIFACT_COMMANDS.getPublication) return viewOf(other);
+        if (command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession)
+          return { ...liveSession, artifactId: other.artifactId, generation: "live-gen-other" };
+        return representation(other, "capture", "iVBORw0KGgo=", "base64", "image/png");
+      };
+      const note = /This page can use the network if you run it/;
+      // Read once, so that the swap below finds it cached and keeps the row mounted.
+      const cached = render(wrap(<ArtifactPart part={partOf(other)} />));
+      await screen.findByText(note);
+      cached.unmount();
+
+      const { container, rerender } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      const frame = () => container.querySelector("iframe[data-artifact-live-frame]");
+      await screen.findByText(note);
+      const body = container.querySelector("[data-artifact-interactive-state]");
+      fireEvent.click(screen.getByRole("button", { name: "Run page" }));
+      await waitFor(() => expect(frame()).not.toBeNull());
+
+      rerender(wrap(<ArtifactPart part={partOf(other)} />));
+      expect(container.querySelector("[data-artifact-interactive-state]")).toBe(body);
+      expect(screen.getByText(note)).toBeTruthy();
+      expect(frame() === null).toBe(true);
+      // Nor were they told about this page, so Run first says why.
+      expect(screen.getByRole("button", { name: "Run interactive" })).toBeTruthy();
+      await act(async () => undefined);
+      expect(opened().map((call) => call.publicationId)).toEqual([ref.publicationId]);
+      expect(closed()).toEqual([{ generation: "live-gen-1" }]);
+    });
+
+    test("a choice to run is for that content origin and session: a change of either asks again", async () => {
+      resetArtifactNetworkBlock({
+        [contentOrigin!]: "not-enforced",
+        "https://moved.example": "not-enforced",
+      });
+      const note = /This page can use the network if you run it/;
+      const { container, rerender } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      const frame = () => container.querySelector("iframe[data-artifact-live-frame]");
+      await screen.findByText(note);
+      fireEvent.click(screen.getByRole("button", { name: "Run page" }));
+      await waitFor(() => expect(frame()).not.toBeNull());
+      contentOrigin = "https://moved.example";
+      await act(async () => refreshTranscriptArtifactCapabilities());
+      expect(screen.getByText(note)).toBeTruthy();
+      expect(frame() === null).toBe(true);
+      contentOrigin = "https://content.example";
+      await act(async () => refreshTranscriptArtifactCapabilities());
+      rerender(wrap(<ArtifactPart part={partOf(ref)} />, "g2"));
+      await waitFor(() => expect(screen.getByText(note)).toBeTruthy());
+      expect(frame() === null).toBe(true);
     });
 
     test("runs in its row without a click, and Stop returns to the saved preview", async () => {

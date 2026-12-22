@@ -17,6 +17,7 @@ import {
   denied,
   enginesNamed,
   fixture,
+  knownToEnforceNetworkBlock,
   messages,
   pathHits,
   pause,
@@ -166,20 +167,24 @@ export function defineEngineLane2(engineName: EngineSpec["name"]): void {
           // this is recorded rather than asserted: at least the meta refresh
           // reaches the sink in every engine. The control keeps that policy but
           // not the network block, which stops the navigation where it is enforced.
-          const unrestricted = await observe(
-            allowed.controlWithoutNetworkBlock(`self-navigation-${engine.name}`, target),
+          const control = allowed.controlWithoutNetworkBlock(
+            `self-navigation-${engine.name}`,
+            target,
           );
+          const unrestricted = await observe(control);
           results.selfNavigationReachedSink = unrestricted.observed;
           expect(unrestricted.observed.refresh).toBeGreaterThan(0);
-          // The embedding page's `frame-src` governs what its frames may load.
-          const contained = await observe(target.url, new URL(target.url).origin);
+          // The embedding page's `frame-src` governs what its frames may load. The
+          // same URL as above, so nothing but that directive differs.
+          const contained = await observe(control, new URL(control).origin);
           results.selfNavigationWithParentFrameSrc = contained.observed;
           expect(contained.observed).toEqual({ self: 0, refresh: 0 });
           expect(contained.total).toBe(0);
           // As served, with no help from the embedding page: the network block.
           const served = await observe(target.url);
           results.selfNavigationWithNetworkBlock = served.observed;
-          if (engine.name === "chromium") expect(served.observed).toEqual({ self: 0, refresh: 0 });
+          if (knownToEnforceNetworkBlock(engine, results.version))
+            expect(served.observed).toEqual({ self: 0, refresh: 0 });
         },
         90_000,
       );

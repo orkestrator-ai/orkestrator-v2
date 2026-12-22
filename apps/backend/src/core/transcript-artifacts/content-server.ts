@@ -602,7 +602,6 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
     }
     if (target === ARTIFACT_NETWORK_PROBE_PATH) {
       const probe = networkBlockProbeResponse({
-        contentOrigin: this.baseOrigin!,
         frameAncestors: normalizeFrameAncestors(this.frameAncestors),
       });
       response.writeHead(200, { ...BASE_HEADERS, ...probe.headers });

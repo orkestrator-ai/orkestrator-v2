@@ -10,7 +10,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   ARTIFACT_NETWORK_PROBE_PATH,
-  ARTIFACT_NETWORK_PROBE_REQUEST_ONLY,
   ARTIFACT_SHELL_ALIVE,
 } from "@orkestrator/protocol/artifact-frame-channel";
 import type { Page } from "playwright-core";
@@ -22,6 +21,7 @@ import {
   doc,
   enginesNamed,
   fixture,
+  knownToEnforceNetworkBlock,
   messages,
   pause,
   registerEngineFixtures,
@@ -47,6 +47,45 @@ const OPEN_WITHOUT_BLOCK: Record<EngineSpec["name"], readonly EscapeRoute[]> = {
   webkit: ESCAPE_ROUTES,
 };
 
+/**
+ * A page that tries to take the liveness port and answer for itself: it offers a
+ * port of its own in a made-up message, and replaces everything the responder
+ * could look up once the real port arrives.
+ */
+const TAKEOVER_SCRIPT = `
+  const root = document.documentElement;
+  const shell = window.parent;
+  const stolen = (how) => root.setAttribute("data-stolen", how);
+  const refused = [];
+  // An engine may refuse one step; the rest are still tried.
+  const step = (name, run) => { try { run(); } catch (error) { refused.push(name + ":" + error.name); } };
+  step("forge", () => {
+    const own = new MessageChannel();
+    own.port1.onmessage = () => stolen("forged port used");
+    const data = { channel: "orkestrator-artifact", v: 1, type: "liveness" };
+    window.dispatchEvent(new MessageEvent("message", { source: shell, data, ports: [own.port2] }));
+    own.port1.postMessage("ping");
+  });
+  step("ports", () => {
+    const { get } = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "ports");
+    Object.defineProperty(MessageEvent.prototype, "ports", { configurable: true, get() {
+      const ports = get.call(this);
+      if (ports.length) stolen("ports read");
+      return ports;
+    } });
+  });
+  step("onmessage", () => Object.defineProperty(MessagePort.prototype, "onmessage",
+    { configurable: true, set() { stolen("onmessage"); } }));
+  step("postMessage", () => { MessagePort.prototype.postMessage = () => stolen("postMessage"); });
+  step("stop", () => { Event.prototype.stopImmediatePropagation = () => {}; });
+  step("apply", () => { Reflect.apply = () => stolen("apply"); });
+  step("listener", () => window.addEventListener("message", (event) => {
+    if (event.source === shell && event.data && event.data.type === "liveness") stolen("event seen");
+  }, true));
+  step("parent", () => { window.parent = window; });
+  root.setAttribute("data-refused", refused.join(" "));
+`;
+
 async function waitUntilAsync(condition: () => Promise<boolean>, timeout: number): Promise<void> {
   const deadline = Date.now() + timeout;
   while (!(await condition())) {
@@ -63,12 +102,15 @@ export function defineEngineLane4(engineName: EngineSpec["name"]): void {
     () => undefined,
     async () => {
       await listeners.start();
-      return Object.fromEntries(
-        ESCAPE_FRAMES.map((frame) => [
-          `escape-${frame}`,
-          { html: doc("<p>escape</p>", escapeScript(frame, listeners.ports)) },
-        ]),
-      );
+      return {
+        ...Object.fromEntries(
+          ESCAPE_FRAMES.map((frame) => [
+            `escape-${frame}`,
+            { html: doc("<p>escape</p>", escapeScript(frame, listeners.ports)) },
+          ]),
+        ),
+        takeover: { html: doc("<p>takeover</p>", TAKEOVER_SCRIPT) },
+      };
     },
   );
   afterAll(() => listeners.close());
@@ -99,15 +141,16 @@ export function defineEngineLane4(engineName: EngineSpec["name"]): void {
         return false;
       };
 
-      /** Opens the three attacking pages at once and returns what reached each listener. */
+      /** Opens the attacking pages at once and returns what reached each listener. */
       const observe = async (
         url: (frame: EscapeFrame) => string,
         done: (hits: EscapeHits) => boolean,
+        attacking: readonly EscapeFrame[] = ESCAPE_FRAMES,
       ) => {
         try {
           await resetObservations();
           const pages = await Promise.all(
-            ESCAPE_FRAMES.map(async (frame) => {
+            attacking.map(async (frame) => {
               const { page } = await openIsolated(url(frame));
               await waitForMessages(page, `m.verdict === "ready"`);
               const deadline = Date.now() + 10_000;
@@ -125,6 +168,14 @@ export function defineEngineLane4(engineName: EngineSpec["name"]): void {
         } finally {
           await closeIsolated();
         }
+      };
+
+      /** The page as the application shows it: through the shell, from the content server. */
+      const asServed = (frame: EscapeFrame) => {
+        const target = fixture(`escape-${frame}`);
+        return allowed.page(target.shellUrl, target, SHELL_SANDBOX, {
+          generation: target.generation,
+        });
       };
 
       engineTest(
@@ -154,18 +205,9 @@ export function defineEngineLane4(engineName: EngineSpec["name"]): void {
                 reached: true,
               });
 
-          // The page as the application shows it: through the shell, from the content server.
-          const served = await observe(
-            (frame) => {
-              const target = fixture(`escape-${frame}`);
-              return allowed.page(target.shellUrl, target, SHELL_SANDBOX, {
-                generation: target.generation,
-              });
-            },
-            () => false,
-          );
+          const served = await observe(asServed, () => false);
           results.escapeAsServed = served.hits;
-          if (engine.name === "chromium") {
+          if (knownToEnforceNetworkBlock(engine, results.version)) {
             for (const { frame, ran } of served.pages)
               expect({ frame, ran }).toEqual({ frame, ran: true });
             for (const frame of ESCAPE_FRAMES)
@@ -181,83 +223,112 @@ export function defineEngineLane4(engineName: EngineSpec["name"]): void {
       );
 
       engineTest(
-        "the probe says the block is enforced only where nothing got out",
+        "the probe says the block is enforced only on the browser's own report, and only where nothing got out",
         async () => {
           const probe = new URL(ARTIFACT_NETWORK_PROBE_PATH, fixture("escape-document").url).href;
-          const verdict = async (url: string) => {
-            const { page } = await openIsolated(allowed.page(url, null, SANDBOX));
+          const served = await fetch(probe);
+          // The same page and policy without the header. Its other requests fail for reasons of
+          // their own, which must not be mistaken for the block.
+          const withoutHeader = allowed.controlWithoutNetworkBlock(`probe-${engine.name}`, {
+            bytes: new Uint8Array(await served.arrayBuffer()),
+            policy: served.headers.get("content-security-policy")!,
+          });
+          const verdict = async (url: string, init?: () => void) => {
+            const { page } = await openIsolated(allowed.page(url, null, SANDBOX), init);
             await waitForMessages(page, `m.data && m.data.type === "network-block"`);
-            const answers = (await messages(page))
+            return (await messages(page))
               .filter((message) => message.fromFrame)
-              .map((message) => message.data as { enforced?: unknown });
-            return answers.map((answer) => answer.enforced);
+              .map((message) => (message.data as { enforced?: unknown }).enforced);
           };
+          let answers: Record<"served" | "noHeader" | "noReports", unknown[]>;
           try {
-            const [reported, requestOnly] = await Promise.all([
+            const [asIs, noHeader, noReports] = await Promise.all([
               verdict(probe),
-              verdict(`${probe}${ARTIFACT_NETWORK_PROBE_REQUEST_ONLY}`),
+              verdict(withoutHeader),
+              // Blocked or not, a browser that cannot say so has not said so.
+              verdict(probe, () => Reflect.deleteProperty(window, "ReportingObserver")),
             ]);
-            results.networkBlockProbe = { reported, requestOnly };
-            const reached = Object.values(results.escapeAsServed as EscapeHits).some((routes) =>
-              Object.values(routes).some((hits) => hits > 0),
-            );
-            // The engine's own answer must agree with what its pages did above.
-            expect(reported).toEqual([!reached]);
-            expect(requestOnly).toEqual([!reached]);
-            expect(reached).toBe(engine.name !== "chromium");
+            answers = { served: asIs, noHeader, noReports };
           } finally {
             await closeIsolated();
           }
+          results.networkBlockProbe = answers;
+          expect(answers.noHeader).toEqual([false]);
+          expect(answers.noReports).toEqual([false]);
+          expect(answers.served).toHaveLength(1);
+
+          // What the engine then does with a page, measured here and not taken from its name.
+          const { hits, pages } = await observe(asServed, () => false, ["document"]);
+          expect(pages).toEqual([{ frame: "document", ran: true }]);
+          const reached = Object.values(hits.document).some((count) => count > 0);
+          if (answers.served[0] === true) expect(reached).toBe(false);
+          if (knownToEnforceNetworkBlock(engine, results.version))
+            expect({ reported: answers.served[0], reached }).toEqual({
+              reported: true,
+              reached: false,
+            });
         },
         60_000,
       );
 
-      engineTest(
-        "the shell reports a running page alive, and falls silent when the page hangs in its own process",
-        async () => {
-          const target = fixture("shellNavigation");
-          try {
-            const { page } = await openIsolated(
-              allowed.page(target.shellUrl, target, SHELL_SANDBOX, {
-                generation: target.generation,
-              }),
-            );
-            const alive = async () =>
-              (await messages(page)).filter(
-                (message) =>
-                  message.fromFrame &&
-                  (message.data as { type?: string }).type === ARTIFACT_SHELL_ALIVE,
-              ).length;
-            await waitForMessages(page, `m.data && m.data.type === "${ARTIFACT_SHELL_ALIVE}"`);
-            const frame = artifactFrame(page);
-            // The application's own script left nothing for the page to find.
-            expect(
-              await frame.evaluate(() =>
-                Array.from(document.scripts).some((script) =>
-                  script.textContent?.includes('"liveness"'),
-                ),
+      const livenessTest = (name: string, title: string) =>
+        engineTest(title, () => livenessOf(name), 60_000);
+      const livenessOf = async (name: string) => {
+        const target = fixture(name);
+        try {
+          const { page } = await openIsolated(
+            allowed.page(target.shellUrl, target, SHELL_SANDBOX, {
+              generation: target.generation,
+            }),
+          );
+          const alive = async () =>
+            (await messages(page)).filter(
+              (message) =>
+                message.fromFrame &&
+                (message.data as { type?: string }).type === ARTIFACT_SHELL_ALIVE,
+            ).length;
+          await waitForMessages(page, `m.data && m.data.type === "${ARTIFACT_SHELL_ALIVE}"`);
+          const frame = artifactFrame(page);
+          // The application's own script left nothing for the page to find.
+          expect(
+            await frame.evaluate(() =>
+              Array.from(document.scripts).some((script) =>
+                script.textContent?.includes("installLivenessResponder"),
               ),
-            ).toBe(false);
-            const first = await alive();
-            await waitUntilAsync(async () => (await alive()) > first, 10_000);
-            // Playwright's Firefox and WebKit run the frame on the embedding
-            // page's own thread, so a hang there stops the observer as well.
-            if (engine.name !== "chromium") return;
-            // Hangs the page for good, from a timer so that this call returns.
-            await frame.evaluate(() => {
-              setTimeout(() => {
-                for (;;);
-              }, 0);
-            });
-            await pause(500);
-            const hung = await alive();
-            await pause(4_500);
-            expect(await alive()).toBe(hung);
-          } finally {
-            await closeIsolated();
+            ),
+          ).toBe(false);
+          if (name === "takeover") {
+            const tried = await frame.evaluate(() => ({ ...document.documentElement.dataset }));
+            results.livenessTakeoverRefused = tried.refused;
+            expect(tried).toHaveProperty("refused");
+            expect(tried).not.toHaveProperty("stolen");
           }
-        },
-        60_000,
+          const first = await alive();
+          await waitUntilAsync(async () => (await alive()) > first, 10_000);
+          // Playwright's Firefox and WebKit run the frame on the embedding
+          // page's own thread, so a hang there stops the observer as well.
+          if (engine.name !== "chromium") return;
+          // Hangs the page for good, from a timer so that this call returns.
+          await frame.evaluate(() => {
+            setTimeout(() => {
+              for (;;);
+            }, 0);
+          });
+          await pause(500);
+          const hung = await alive();
+          await pause(4_500);
+          expect(await alive()).toBe(hung);
+        } finally {
+          await closeIsolated();
+        }
+      };
+      livenessTest(
+        "shellNavigation",
+        "the shell reports a running page alive, and falls silent when the page hangs in its own process",
+      );
+      livenessTest(
+        "takeover",
+        "a page that tries to answer the liveness pings itself never holds the port, and its hang still shows",
       );
     });
   }

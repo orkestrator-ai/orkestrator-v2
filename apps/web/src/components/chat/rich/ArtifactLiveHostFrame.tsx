@@ -40,8 +40,8 @@ import { cn } from "@/lib/utils";
  * a second `load` of the shell both end the channel and show the saved
  * preview. Theme messages go to the shell window only, after `ready`.
  *
- * The shell also says each time the document answers a liveness ping. Once it
- * has, silence means the page hung, or the browser ended the process it ran in
+ * The shell also says that it pings the document, and each time the document
+ * answers. From `ready` on, silence then means the page hung, or the browser ended the process it ran in
  * (perhaps for something another page did); either way the frame stays on
  * screen, blank or frozen, with no event to say so. Silence is counted in this
  * window's own ticks, and not while the window is hidden, so a sleeping
@@ -149,6 +149,8 @@ export function ArtifactLiveHostFrame({
       clearArtifactResultCandidates(session.artifactId, session.revision, session.generation);
     let silentTicks = 0;
     let watch: ReturnType<typeof setInterval> | undefined;
+    /** The shell said it pings the page. One from an older backend does not, and is not judged. */
+    let watched = false;
     const checkAlive = () => {
       if (document.hidden) {
         silentTicks = 0;
@@ -161,6 +163,9 @@ export function ArtifactLiveHostFrame({
       clearCandidates();
       reportRef.current({ phase: "unresponsive", message: STOPPED_RESPONDING, linkRequest: null });
     };
+    const startWatch = () => {
+      watch ??= setInterval(checkAlive, ARTIFACT_LIVENESS_INTERVAL_MS);
+    };
     const onMessage = (event: MessageEvent) => {
       const outcome = channel.handle(
         { source: event.source, data: event.data, origin: event.origin },
@@ -170,6 +175,8 @@ export function ArtifactLiveHostFrame({
         case "ready":
           reportRef.current({ phase: "ready", message: null });
           sendTheme(appearanceRef.current);
+          // From here on, not from the first answer: a page that hangs at once gives none.
+          if (watched) startWatch();
           break;
         case "size":
           reportRef.current({ height: outcome.height });
@@ -188,9 +195,12 @@ export function ArtifactLiveHostFrame({
             value: outcome.value,
           });
           break;
+        case "watching":
+          watched = true;
+          break;
         case "alive":
           silentTicks = 0;
-          watch ??= setInterval(checkAlive, ARTIFACT_LIVENESS_INTERVAL_MS);
+          startWatch();
           break;
         case "disposed":
           clearInterval(watch);

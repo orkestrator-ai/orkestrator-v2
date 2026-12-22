@@ -181,6 +181,23 @@ async function runWaiting(page: Page, count = 1): Promise<void> {
   }
 }
 
+/**
+ * Waits until every running page has its own height, which is less than its
+ * preview's. Until then the rows below still move, and a press on one can end
+ * on what took its place.
+ */
+async function runningPagesSettled(page: Page): Promise<void> {
+  const height = (state: string) =>
+    page
+      .locator(`[data-artifact-interactive-state="${state}"]`)
+      .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
+  await expect
+    .poll(
+      async () => Math.max(...(await height("running"))) < Math.min(...(await height("deferred"))),
+    )
+    .toBe(true);
+}
+
 const shot = (page: Page, name: string, testInfo: TestInfo) =>
   page.screenshot({ path: `output/visual-previews/${name}-${testInfo.project.name}.png` });
 
@@ -344,6 +361,7 @@ test.describe("interactive HTML in its row", () => {
     const deferred = page.locator('[data-artifact-interactive-state="deferred"]');
     await expect(deferred).toHaveCount(2);
     await expect(deferred.first().locator('[data-artifact-capture="true"]')).toBeVisible();
+    await runningPagesSettled(page);
     await deferred.first().screenshot({
       path: `output/visual-previews/interactive-deferred-${testInfo.project.name}.png`,
     });
@@ -356,6 +374,7 @@ test.describe("interactive HTML in its row", () => {
     await expect.poll(() => sessions.opened - sessions.closed.length).toBe(3);
     // The latest request wins however many rows were asked for before it.
     for (let press = 0; press < 5; press++) {
+      await runningPagesSettled(page);
       const states = await page
         .locator(STATE)
         .evaluateAll((rows) =>

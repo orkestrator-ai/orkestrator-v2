@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -13,10 +13,22 @@ import {
 const posixOnly = process.platform === "win32" ? test.skip : test;
 const darwinOnly = process.platform === "darwin" ? test : test.skip;
 
+/** One `ps` column of `pid`, or "" when there is no such process. */
+function psColumn(column: "stat" | "comm", pid: number): string {
+  return Bun.spawnSync(["ps", "-o", `${column}=`, "-p", String(pid)])
+    .stdout.toString()
+    .trim();
+}
+
 /**
  * Leaves `script`'s shell dead and unreaped: its parent execs into a `sleep` that
  * never waits. The PID comes through a file, so no pipe reader is involved. With
  * `ownGroup` only the zombie is left in the zombie's group.
+ *
+ * A shell reaps its children (bash, macOS's `sh`, as soon as they exit) and
+ * `sleep` does not, so the script runs only once the parent is seen to be the
+ * `sleep`. A fixed delay there let a loaded host reap it first, and then no
+ * zombie ever appeared (flake 10384).
  */
 async function withZombie(
   script: string,
@@ -25,32 +37,38 @@ async function withZombie(
 ): Promise<void> {
   const directory = await mkdtemp(path.join(os.tmpdir(), "orkestrator-process-state-"));
   const pidFile = path.join(directory, "pid");
+  const releaseFile = path.join(directory, "release");
   const parent = spawn(
     "sh",
     [
       "-c",
-      // The delay lets the parent exec first: a shell reaps its children, `sleep` does not.
-      `${ownGroup ? "set -m; " : ""}sh -c 'sleep 0.1; ${script}' & echo $! > "$1"; exec sleep 30`,
+      `${ownGroup ? "set -m; " : ""}sh -c 'until [ -e "$1" ]; do sleep 0.01; done; ${script}' sh "$2" & echo $! > "$1"; exec sleep 60`,
       "sh",
       pidFile,
+      releaseFile,
     ],
     { detached: true, stdio: "ignore" },
   );
   try {
-    const deadline = Date.now() + 3_000;
-    let zombiePid = 0;
-    let zombie = false;
-    while (Date.now() < deadline) {
-      zombiePid = Number(await readFile(pidFile, "utf8").catch(() => "0"));
-      const stat = zombiePid
-        ? Bun.spawnSync(["ps", "-o", "stat=", "-p", String(zombiePid)]).stdout.toString()
-        : "";
-      zombie = stat.trim().startsWith("Z");
-      if (zombie) break;
-      await Bun.sleep(10);
-    }
+    // A hang watchdog, not a bound under test: each step is a few milliseconds
+    // of work that a loaded host may take seconds to schedule.
+    const deadline = Date.now() + 20_000;
+    const settled = async (what: string, done: () => boolean) => {
+      while (!done()) {
+        if (Date.now() >= deadline) throw new Error(`${what} within 20 s`);
+        await Bun.sleep(10);
+      }
+    };
+    await settled("the parent did not become a sleep", () =>
+      psColumn("comm", parent.pid!).endsWith("sleep"),
+    );
+    // Written before the exec, so it is complete by now.
+    const zombiePid = Number(await readFile(pidFile, "utf8"));
+    await writeFile(releaseFile, "");
     // Checking a group whose shell is still running would test something else.
-    if (!zombie) throw new Error(`no zombie appeared within 3 s (pid ${zombiePid})`);
+    await settled(`no zombie appeared (pid ${zombiePid})`, () =>
+      psColumn("stat", zombiePid).startsWith("Z"),
+    );
     use(zombiePid, parent.pid!);
   } finally {
     parent.kill("SIGKILL");

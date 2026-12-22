@@ -247,7 +247,7 @@ export async function githubRangesSeed(
   if (!(await ensureGithubRangesSeedDirectory(dataDir))) return null;
   const age = await seedAge(file, now);
   if (age < REFRESH_AFTER_MS) return file;
-  const work = refreshOnce(dataDir, file, age, options);
+  const work = refreshOnce(dataDir, file, options);
   if (age < GITHUB_RANGES_SERVE_WHILE_REFRESHING_MS) {
     // Never rejects (failures are logged and answered with the fallback);
     // the handler only keeps an unforeseen one from being unhandled.
@@ -279,19 +279,28 @@ async function seedAge(file: string, now: () => number): Promise<number> {
   return seed?.ranges.length && age >= 0 ? age : Number.POSITIVE_INFINITY;
 }
 
-function refreshOnce(
-  dataDir: string,
-  file: string,
-  age: number,
-  options: SeedOptions,
-): Promise<string | null> {
+function refreshOnce(dataDir: string, file: string, options: SeedOptions): Promise<string | null> {
   const pending = inFlight.get(file);
   if (pending) return pending;
-  const work = refreshGithubRangesSeed(dataDir, file, age, options).finally(() => {
+  const work = refreshStaleGithubRangesSeed(dataDir, file, options).finally(() => {
     inFlight.delete(file);
   });
   inFlight.set(file, work);
   return work;
+}
+
+/**
+ * Refreshes the seed unless another request already did. A caller reads the
+ * seed's age before it gets here, so a refresh that finished in between leaves
+ * it with a stale answer; acting on that spent a second fetch.
+ */
+async function refreshStaleGithubRangesSeed(
+  dataDir: string,
+  file: string,
+  options: SeedOptions,
+): Promise<string | null> {
+  const age = await seedAge(file, options.now ?? Date.now);
+  return age < REFRESH_AFTER_MS ? file : refreshGithubRangesSeed(dataDir, file, age, options);
 }
 
 async function refreshGithubRangesSeed(

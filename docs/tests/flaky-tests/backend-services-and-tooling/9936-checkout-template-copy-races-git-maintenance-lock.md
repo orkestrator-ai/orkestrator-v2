@@ -1,7 +1,7 @@
 # Checkout template copy races Git's background maintenance lock
 
 - **ID:** 9936
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-10
 - **Base:** `53340356c51e6bdb6f86cb6d806575218bbbc6bd`.
 - **Observed head:** the uncommitted dead-code removal branch
@@ -203,3 +203,23 @@ In `apps/backend/tests/command-fixtures.ts`, `buildGitWorktreeWithOrigin`
 pushes to that remote immediately before `createGitWorktreeWithOrigin`
 copies the whole template with `fs.cp`. Git maintenance after the push
 could remove the lock between the directory listing and the copy.
+
+## Resolution (2026-12-22)
+
+- **Root cause:** the one recorded on 2026-11-11. That fix covered two
+  templates. `buildGitWorktreeWithOrigin` commits and pushes in a third, and
+  each of those commands also starts detached maintenance.
+- **Fix:** `tests/isolate-git-config.ts` sets `maintenance.auto=false` and
+  `gc.auto=0` in the global config every suite uses, so templates no longer
+  need their own setting. `tests/unit/workspace-setup-git-mirror.test.ts`, which
+  replaces that config, sets the same keys. `tests/unit/test-host-isolation.test.ts`
+  checks them.
+- **Reproduced:** yes, with a shim — Git 2.47.3 on this host never showed the
+  lock by itself (0 of 600 copies, 0 of 120 pushes). With a `GIT_EXEC_PATH` shim
+  that made maintenance hold its lock for about 400 ms, the owner failed 1 of 6
+  runs with the recorded test name and the `maintenance.lock` ENOENT, in the
+  template's worktree rather than its bare remote. It passed 6 of 6 after the
+  fix. A Git trace showed that commit and push each started maintenance before
+  the fix and neither did after it.
+- **Stress:** `bun test --cwd apps/backend --preload ../../tests/setup-node.ts --isolate --parallel=1 --only-failures ./tests/commands-registry-projects.test.ts --rerun-each=10`
+  passed 30 of 30, beside seven other owners' stress runs.

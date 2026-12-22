@@ -18,7 +18,20 @@ process.env.GIT_CONFIG_GLOBAL = join(gitConfigDirectory, "config");
 // Fixture repositories must never start a git fsmonitor daemon: nothing stops
 // one when the temporary repository is deleted, so each would outlive the run.
 // A test that needs fsmonitor sets it in its own repository's config.
-writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[core]\n\tfsmonitor = false\n");
+// Nor background maintenance: a commit or a push starts it detached, and its
+// `objects/maintenance.lock` comes and goes while a fixture is being copied or
+// removed, which fails the copy with ENOENT (flake 9936).
+writeFileSync(
+  process.env.GIT_CONFIG_GLOBAL,
+  "[core]\n\tfsmonitor = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+);
+
+// Configuration carried in the environment outranks that file. A portable
+// worker's shell sets `include.path` this way, which would give every fixture
+// the host's GitHub login. A test that needs such entries sets its own.
+for (const key of Object.keys(process.env)) {
+  if (/^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/.test(key)) delete process.env[key];
+}
 
 // `bun test` does not deliver `exit` to preload handlers, and under
 // `--parallel` it evaluates the preload again for every file in the same

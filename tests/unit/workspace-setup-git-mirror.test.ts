@@ -128,7 +128,9 @@ function configureRoot(directory: string, log: string): NodeJS.ProcessEnv {
   const globalConfig = join(directory, "gitconfig");
   writeFileSync(
     globalConfig,
-    `[user]\n\tname = T\n\temail = t@example.com\n[uploadpack]\n\tpackObjectsHook = ${hook}\n\tallowFilter = true\n`,
+    // This file replaces the preload's global config, so it turns background
+    // maintenance off itself: the template is copied right after a push (flake 9936).
+    `[user]\n\tname = T\n\temail = t@example.com\n[uploadpack]\n\tpackObjectsHook = ${hook}\n\tallowFilter = true\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n`,
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,

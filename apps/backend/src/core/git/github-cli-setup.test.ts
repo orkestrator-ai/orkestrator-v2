@@ -84,6 +84,7 @@ async function waitForSpawn(calls: unknown[]): Promise<void> {
 describe("GitHub CLI setup", () => {
   let root: string;
   let previousPath: string | undefined;
+  let previousPortableWorker: string | undefined;
   let reminderDismissed: boolean | undefined;
   let gitHubCliLogin: GitHubCliLoginSlot;
   let gitHubCliSelection: GitHubCliSelection;
@@ -91,6 +92,9 @@ describe("GitHub CLI setup", () => {
   beforeEach(() => {
     root = mkdtempSync(path.join(os.tmpdir(), "ork-github-cli-setup-"));
     previousPath = process.env.PATH;
+    // A portable worker refuses sign-in; the host running the suite may be one.
+    previousPortableWorker = process.env.ORKESTRATOR_PORTABLE_WORKER;
+    delete process.env.ORKESTRATOR_PORTABLE_WORKER;
     reminderDismissed = undefined;
     gitHubCliLogin = new GitHubCliLoginSlot();
     gitHubCliSelection = new GitHubCliSelection();
@@ -99,6 +103,8 @@ describe("GitHub CLI setup", () => {
   afterEach(() => {
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
+    if (previousPortableWorker !== undefined)
+      process.env.ORKESTRATOR_PORTABLE_WORKER = previousPortableWorker;
     rmSync(root, { recursive: true, force: true });
   });
 

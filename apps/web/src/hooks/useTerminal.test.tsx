@@ -1687,7 +1687,8 @@ describe("useTerminal reconnect behavior", () => {
         },
       ]),
     );
-    expect(result.current.error).toBeNull();
+    // The error clears once the backend has the acknowledgement, after the replay.
+    await waitFor(() => expect(result.current.error).toBeNull());
   });
 
   it("buffers output emitted between listener registration and the first snapshot", async () => {

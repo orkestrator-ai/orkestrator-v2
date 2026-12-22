@@ -1,6 +1,6 @@
 {
   "name": "acp-bridge",
-  "version": "2.43.5-beta",
+  "version": "2.43.6-beta",
   "private": true,
   "type": "module",
   "main": "dist/index.js",

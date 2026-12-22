@@ -627,6 +627,50 @@ describe("an awareness notice from a leaf", () => {
     f.dispose();
   });
 
+  test("replaces the leaf's earlier one, and the end of its watch replaces both", async () => {
+    const f = await fleet();
+    await f.collect();
+    const main = await f.command.main();
+    const since = "2030-01-01T09:00:00.000Z";
+    const change = (number: number, sequence: number, rideAlong = true) =>
+      f.leaf.coordinator.noticeRouter.deliver(
+        repositoryNotice(f.leaf, {
+          rideAlong,
+          requestId: (mainId) => `pr:${number}:${sequence}:${mainId}`,
+          upwardRequestId: `pr:${number}:${sequence}`,
+          body: `PR #${number} change ${sequence}`,
+          stateReport: { key: `watched-pull-request:acme/app#${number}`, since, sequence },
+        }),
+      );
+    // More than one batch holds, all waiting out a link that is down.
+    f.link.up = false;
+    for (let sequence = 1; sequence <= 12; sequence++) await change(7, sequence);
+    await change(8, 1);
+    f.link.up = true;
+    await f.collect();
+    const waiting = async () =>
+      (await inbox(f.command, main))
+        .filter((message) => message.placement === "pending-inject")
+        .map((message) => message.stateReport)
+        .toSorted((a, b) => a!.key.localeCompare(b!.key));
+    // Scoped to the leaf, so another leaf's watch of the same pull request is its own.
+    expect(await waiting()).toEqual([
+      { key: `node:${LEAF}:watched-pull-request:acme/app#7`, since, sequence: 12 },
+      { key: `node:${LEAF}:watched-pull-request:acme/app#8`, since, sequence: 1 },
+    ]);
+
+    await change(7, 13, false);
+    await f.collect();
+    await f.command.deliver();
+    expect(f.command.wakes(main)).toBe(1);
+    const received = f.command.received(main).join("\n");
+    expect(received).toContain("PR #7 change 13");
+    expect(received).toContain("PR #8 change 1");
+    expect(received).not.toContain("PR #7 change 12");
+    expect(await waiting()).toEqual([]);
+    f.dispose();
+  });
+
   test("starts no coordinator on the command node and does not wait on the leaf for one", async () => {
     const f = await fleet();
     await f.collect();

@@ -173,7 +173,12 @@ describe("a watched pull request", () => {
     });
     let now = Date.parse("2030-01-01T10:00:00.000Z");
     const reads: number[] = [];
-    const state = { checksState: "pending", fail: false, merged: new Set<number>() };
+    const state = {
+      checksState: "pending",
+      reviewDecision: "none",
+      fail: false,
+      merged: new Set<number>(),
+    };
     const watches = new CoordinatorPullRequestWatches({
       storage: target.storage,
       noticeRouter: router,
@@ -190,7 +195,7 @@ describe("a watched pull request", () => {
           isDraft: false,
           checksState: state.checksState,
           mergeability: "blocked",
-          reviewDecision: "none",
+          reviewDecision: state.reviewDecision,
         } as never;
       },
       confirmDeleted: async () => false,
@@ -205,6 +210,30 @@ describe("a watched pull request", () => {
         now += 60 * 60_000;
       },
     };
+  }
+
+  /** Mail with nothing to do with any pull request wakes the main coordinator. */
+  async function wake(target: MailWorld, body: string) {
+    const main = await target.main();
+    const before = target.wakes(main);
+    await target.coordinator.noticeRouter.deliver({
+      projectId: target.projectId,
+      createSession: false,
+      resourceId: "pipeline-1",
+      requestId: () => body,
+      upwardRequestId: body,
+      subject: "Pipeline finished",
+      body,
+    });
+    await target.deliver();
+    expect(target.wakes(main)).toBe(before + 1);
+  }
+
+  /** The notice states each of the main coordinator's wakes carried. */
+  function states(target: MailWorld, main: MailActor): string[][] {
+    return target
+      .carriers(main)
+      .map((turn) => turn.flatMap(({ notice }) => (notice ? [notice.state] : [])));
   }
 
   test("goes up from a leaf", async () => {
@@ -256,6 +285,10 @@ describe("a watched pull request", () => {
     const waiting = await target.storage.getAgentMailMailbox(main.environmentId, main.tabId);
     expect(waiting.messages).toHaveLength(20);
     expect(waiting.messages.every((message) => message.rideAlong === true)).toBe(true);
+    // Only the latest still waits; each change replaced the one before it.
+    expect(waiting.messages.filter((message) => message.placement === "pending-inject")).toEqual([
+      expect.objectContaining({ subject: expect.stringContaining("checks passing") }),
+    ]);
 
     advance();
     state.merged.add(7);
@@ -266,10 +299,102 @@ describe("a watched pull request", () => {
     const after = await target.storage.getAgentMailMailbox(main.environmentId, main.tabId);
     const merged = after.messages.find((message) => message.notice?.state === "pr-merged");
     expect(merged?.placement).toBe("injected");
+    expect(states(target, main)).toEqual([["pr-merged"]]);
+    expect(after.messages.filter((message) => message.placement === "pending-inject")).toEqual([]);
+
+    // Nothing about the merged pull request is left for a later, unrelated wake.
+    await target.finishTurn(main);
+    await wake(target, "unrelated");
+    expect(target.wakes(main)).toBe(2);
+    expect(target.carriers(main)[1]!.map((carrier) => carrier.body)).toEqual(["unrelated"]);
+  });
+
+  test("a wake carries the latest of more changes than one batch holds, with the whole state", async () => {
+    const target = await world();
+    const { watches, state, advance } = await watching(target, target.coordinator.noticeRouter);
+    await watches.sweep();
+    const main = await target.main();
+    for (let change = 0; change < 14; change++) {
+      advance();
+      state.checksState = change % 2 ? "pending" : "failure";
+      await watches.sweep();
+    }
+    advance();
+    state.reviewDecision = "approved";
+    await watches.sweep();
+    await wake(target, "unrelated");
+
+    expect(target.wakes(main)).toBe(1);
+    const updates = target.carriers(main)[0]!.filter((carrier) => carrier.notice);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.body).toContain("acme/app: approved.");
+    // The review change says nothing of the checks, and no earlier notice will.
+    expect(updates[0]!.body).toContain(
+      "Current state: open, checks running, no merge conflicts, approved.",
+    );
+  });
+
+  test("a merge retires only its own pull request's waiting changes", async () => {
+    const target = await world();
+    const { watches, state, advance } = await watching(target, target.coordinator.noticeRouter);
+    await watches.watch(target.projectId, { owner: "acme", repo: "app", number: 8 }, "rendered");
+    await watches.sweep();
+    const main = await target.main();
+    advance();
+    state.checksState = "failure";
+    await watches.sweep();
+    advance();
+    state.merged.add(7);
+    await watches.sweep();
+    await target.deliver();
     expect(
-      after.messages.filter((message) => message.rideAlong && message.placement === "injected")
-        .length,
-    ).toBeGreaterThan(0);
+      target.carriers(main)[0]!.map(({ notice }) => [notice?.pullRequest?.number, notice?.state]),
+    ).toEqual([
+      [8, "pr-checks-failed"],
+      [7, "pr-merged"],
+    ]);
+  });
+
+  test("a pull request watched again after it ended reports as usual", async () => {
+    const target = await world();
+    const { watches, state, advance } = await watching(target, target.coordinator.noticeRouter);
+    await watches.sweep();
+    const main = await target.main();
+    advance();
+    state.merged.add(7);
+    await watches.sweep();
+    await target.deliver();
+    await target.finishTurn(main);
+
+    state.merged.delete(7);
+    advance();
+    await watches.watch(target.projectId, { owner: "acme", repo: "app", number: 7 }, "opened");
+    await watches.sweep();
+    advance();
+    state.checksState = "failure";
+    await watches.sweep();
+    await wake(target, "unrelated");
+    expect(states(target, main)).toEqual([["pr-merged"], ["pr-checks-failed"]]);
+  });
+
+  test("a change left with a closed main does not follow its merge into the new one", async () => {
+    const target = await world();
+    const { watches, state, advance } = await watching(target, target.coordinator.noticeRouter);
+    await watches.sweep();
+    advance();
+    state.checksState = "failure";
+    await watches.sweep();
+    await target.closeMain();
+    advance();
+    state.merged.add(7);
+    await watches.sweep();
+    await target.deliver();
+    const main = await target.main();
+    await target.finishTurn(main);
+    await wake(target, "unrelated");
+    expect(states(target, main).flat()).not.toContain("pr-checks-failed");
+    const inbox = await target.storage.getAgentMailMailbox(main.environmentId, main.tabId);
+    expect(inbox.messages.filter((message) => message.placement === "pending-inject")).toEqual([]);
   });
 
   test("a merge seen by a later sweep is a new event and starts a coordinator", async () => {

@@ -16,6 +16,7 @@ import {
   classifyAgentMailRoute,
   normalizeAgentMailAttachments,
   normalizeAgentMailNotice,
+  normalizeAgentMailStateReport,
   normalizeAgentMessagingSettings,
   type AgentMailConversation,
   type AgentMailConversationList,
@@ -23,6 +24,7 @@ import {
   type AgentMailMessageSummary,
   type AgentMailNotice,
   type AgentMailSendInput,
+  type AgentMailStateReport,
   type AgentMailTrust,
   type MailActor,
   nodeMailSenderKey,
@@ -72,6 +74,7 @@ import {
 import {
   coalescingWindow,
   expireStaleRiders,
+  retireSupersededRiders,
   oldestEvictableAwareness,
 } from "./agent-mail-injects.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -622,6 +625,13 @@ export class AgentMailRepository {
        */
       rideAlong?: boolean;
       /**
+       * The state this notice reports in full. Accepting it retires any rider
+       * in the mailbox with an older report of the same state
+       * (`retireSupersededRiders`), so a batch never carries an outdated one.
+       * Honoured for the senders `rideAlong` is.
+       */
+      stateReport?: AgentMailStateReport;
+      /**
        * A notice a leaf sent up the coordinator hierarchy, not a message between
        * two agents: it wakes without counting against the node's pair budget, so
        * an exhausted budget cannot hold it. Honoured only for a node sender.
@@ -637,17 +647,14 @@ export class AgentMailRepository {
       sender.kind === "coordinator" || sender.kind === "node"
         ? normalizeAgentMailAttachments(input.attachments)
         : [];
-    const rideAlong =
-      options.rideAlong === true &&
-      (sender.kind === "system" || (sender.kind === "node" && options.relayedNotice === true));
+    const isNotice =
+      sender.kind === "system" || (sender.kind === "node" && options.relayedNotice === true);
+    const rideAlong = options.rideAlong === true && isNotice;
+    const stateReport = isNotice ? normalizeAgentMailStateReport(options.stateReport) : null;
     // A rider starts no turn, so it must not spend the wake budget that a later
     // notice about the same resource (a merge) needs.
     const statusBudgetKey =
-      !rideAlong &&
-      (sender.kind === "system" || (sender.kind === "node" && options.relayedNotice)) &&
-      options.statusBudgetKey
-        ? options.statusBudgetKey
-        : undefined;
+      !rideAlong && isNotice && options.statusBudgetKey ? options.statusBudgetKey : undefined;
     if (!requestId || requestId.length > AGENT_MAIL_MAX_REQUEST_ID_LENGTH)
       throw new Error("requestId must be 1-256 characters");
     const nodeParent = sender.kind === "node" ? options.nodeParent : undefined;
@@ -1010,6 +1017,7 @@ export class AgentMailRepository {
         // On the message, not the queue entry, so promotion from stored mail,
         // retries and verification all keep it.
         ...(rideAlong ? { rideAlong: true as const } : {}),
+        ...(stateReport ? { stateReport } : {}),
         placement: shouldScheduleInject
           ? "pending-inject"
           : heldForDelegation || heldForLoopBudget || heldForHourlyLimit
@@ -1097,6 +1105,8 @@ export class AgentMailRepository {
               : {}),
           });
         }
+        // After queueing: a report that arrives behind a newer one retires itself.
+        if (stateReport) retireSupersededRiders(store, destinationId);
       }
       if (options.mergeNoticeUrl) {
         const mergeNoticeUrl = options.mergeNoticeUrl;

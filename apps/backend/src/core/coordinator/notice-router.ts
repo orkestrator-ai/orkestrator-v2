@@ -21,6 +21,7 @@ import {
   AgentMailError,
   normalizeAgentMessagingSettings,
   type AgentMailNotice,
+  type AgentMailStateReport,
 } from "@orkestrator/protocol/agent-mail";
 import {
   coordinatorMainConversation,
@@ -90,6 +91,12 @@ export interface RepositoryNotice {
    * `createSession` says.
    */
   rideAlong?: boolean;
+  /**
+   * The state it reports in full, so a newer report retires one still waiting to
+   * ride along (`AgentMailStateReport`). The key is this node's; a command node
+   * scopes it to the leaf.
+   */
+  stateReport?: AgentMailStateReport;
 }
 
 function shortHash(value: string): string {
@@ -188,6 +195,7 @@ export class CoordinatorNoticeRouter {
             statusBudgetKey: notice.statusBudgetKey,
             coalesceMs: notice.coalesceMs,
             ...(notice.rideAlong ? { rideAlong: true as const } : {}),
+            ...(notice.stateReport ? { stateReport: notice.stateReport } : {}),
           },
           noticeProjectId: notice.projectId,
         }))
@@ -225,6 +233,7 @@ export class CoordinatorNoticeRouter {
           ...(notice.statusBudgetKey ? { statusBudgetKey: notice.statusBudgetKey } : {}),
           ...(notice.coalesceMs !== undefined ? { coalesceMs: notice.coalesceMs } : {}),
           ...(notice.rideAlong ? { rideAlong: true } : {}),
+          ...(notice.stateReport ? { stateReport: notice.stateReport } : {}),
         },
       );
       return true;
@@ -428,6 +437,14 @@ export class CoordinatorNoticeRouter {
             : {}),
           ...(notice.coalesceMs !== undefined ? { coalesceMs: notice.coalesceMs } : {}),
           ...(notice.rideAlong ? { rideAlong: true } : {}),
+          ...(notice.stateReport
+            ? {
+                stateReport: {
+                  ...notice.stateReport,
+                  key: `node:${node.nodeId}:${notice.stateReport.key}`,
+                },
+              }
+            : {}),
         },
       );
     } catch (error) {
@@ -467,6 +484,7 @@ export class CoordinatorNoticeRouter {
       statusBudgetKey: notice.statusBudgetKey,
       coalesceMs: notice.coalesceMs,
       rideAlong: notice.rideAlong,
+      stateReport: notice.stateReport,
       requestId: () => `notice-back:${shortHash(item.requestId)}`,
       upwardRequestId: item.requestId,
       subject: item.subject ?? "Coordinator notice",

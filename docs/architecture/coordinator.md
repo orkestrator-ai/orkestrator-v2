@@ -4025,8 +4025,9 @@ Other read failures, including 403s, keep the watch and back off. A failed mail 
 **Message.** A workflow notice (resource `watched-pull-request`, id
 `owner/repo#number`, label the title, states `pr-updated`, `pr-checks-failed`,
 `pr-conflicts`, `pr-changes-requested`, `pr-merged`, `pr-closed`, `pr-gone`),
-subject `PR #12 updated (<what changed>): <title>`, and a body that says no action
-is expected unless it affects tracked work.
+subject `PR #12 updated (<what changed>): <title>`, and a body that gives the change,
+the current state while the pull request is open, and says no action is expected unless it
+affects tracked work.
 
 **What wakes the coordinator.** Only the end of a watch (`pr-merged`, `pr-closed`,
 `pr-gone`) wakes it, or starts one for a change seen after the first sweep; that
@@ -4036,6 +4037,15 @@ status notices. Every other change is an awareness notice
 wakes the coordinator next, and lapses after 24 hours if nothing does. Such changes
 used to wake it too, so one push to a pull request nobody asked it to follow could cost
 a turn when its checks started and another when they finished.
+
+**One waiting change per pull request.** Every notice carries a `stateReport` for its
+pull request ([agent-messaging.md](agent-messaging.md)), so a newer change retires the one
+still waiting, and the end of the watch retires it too. A wake therefore carries the latest
+state, never a backlog, and nothing about a merged pull request arrives after the merge.
+A watch started again after it ended is a later lifecycle and reports afresh. A command
+node scopes the key to the leaf that relayed it. The transcript still lists the replaced
+changes for the person, and the coordinator's action card for a merged or deleted pull
+request ignores any later update.
 
 The transcript draws each notice as one quiet line (`PullRequestUpdateNotice`):
 `PR #12 updated · <title> · <what changed>`, the number opening the pull request in the

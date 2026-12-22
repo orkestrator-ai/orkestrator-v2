@@ -344,6 +344,9 @@ describe("watching a pull request", () => {
       expect(mail.subject).toBe("PR #7 updated (checks failing): Add the watch");
       expect(mail.rideAlong).toBe(true);
       expect(mail.body).toContain("checks failing");
+      expect(mail.body).toContain(
+        "Current state: open, checks failing, no merge conflicts, no review decision.",
+      );
       expect(mail.body).toContain("no action is expected");
       expect(mail.notice).toEqual({
         pullRequest: {
@@ -383,6 +386,7 @@ describe("watching a pull request", () => {
       expect(sent.map((mail) => mail.notice?.state)).toEqual(["pr-merged"]);
       expect(sent[0]!.notice?.tone).toBe("success");
       expect(sent[0]!.rideAlong).toBe(false);
+      expect(sent[0]!.body).not.toContain("Current state");
       expect(storage.watchedPullRequests.listWatchedPullRequests(PROJECT_ID)).toEqual([]);
 
       // Rendered again: settled, so not re-watched and not read again.

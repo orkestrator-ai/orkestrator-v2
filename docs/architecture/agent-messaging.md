@@ -334,6 +334,16 @@ worker's report, a usage-limit stop) carries it. A person's Deliver now
 after `RIDE_ALONG_MAX_AGE_MS` (24 hours): the drain's periodic sweep, or the next rider for
 that mailbox, marks it `expired`. A person's own prompt does not carry it.
 
+A notice that gives the whole current state of something carries a `stateReport`
+(`AgentMailStateReport`: a key, when that reporting lifecycle began, and a position in it;
+senders as for `rideAlong`). Accepting one retires, in the same mailbox write, every rider
+still waiting with an older report of the same key (`retireSupersededRiders`: `expired`,
+reason `superseded`). So at most one report per subject waits, a batch's ten places go to
+current states, and nothing follows the notice that ended a subject. Order comes from the
+report, not from arrival: a late notice of an ended watch retires nothing of a newer one.
+A rider being dispatched or confirmed is kept, because it may have arrived, and is retired
+if it comes back to the queue. One a person released with Deliver now is kept too.
+
 The same 24 hours applies to awareness filed `stored`, which is what a coordinator that
 has never started receives: it cannot take mail yet. Awareness means a rider, or an
 automatic switch's notice from an older build that predates the flag (a `system` sender

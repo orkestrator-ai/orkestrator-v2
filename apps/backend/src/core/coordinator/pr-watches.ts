@@ -14,7 +14,10 @@
  * line rather than a mail tile. The notice says no action is expected, and
  * only the end of a watch (merged, closed, deleted) wakes the coordinator: any
  * other change rides along with its next wake (`rideAlong`), so awareness of
- * checks and reviews costs no turn and starts no coordinator. A
+ * checks and reviews costs no turn and starts no coordinator. Each notice gives
+ * the pull request's whole state and retires the one still waiting before it
+ * (`stateReport`), so a wake carries at most one per pull request, the latest,
+ * and none once the watch has ended. A
  * merged or closed pull request is reported once (unless it was
  * already settled at its first reading) and then no longer watched. So is a
  * deleted one: a 404 or 410 is confirmed against the repository and issue
@@ -212,6 +215,24 @@ export function describeWatchedPullRequestChanges(
   return changes;
 }
 
+const REVIEW_PHRASES: Record<WatchedPullRequestReading["review"], string> = {
+  approved: "approved",
+  "changes-requested": "changes requested",
+  none: "no review decision",
+};
+
+/** The whole reading in words, since a notice replaces the undelivered ones before it. */
+export function describeWatchedPullRequestReading(reading: WatchedPullRequestReading): string {
+  return [
+    reading.state,
+    CHECK_PHRASES[reading.checks],
+    ...(reading.conflicts === null
+      ? []
+      : [reading.conflicts ? "has merge conflicts" : "no merge conflicts"]),
+    REVIEW_PHRASES[reading.review],
+  ].join(", ");
+}
+
 /** The notice's machine state and tone for a change to `next`. */
 export function watchedPullRequestNoticeState(
   previous: WatchedPullRequestReading,
@@ -244,6 +265,8 @@ export function renderWatchedPullRequestNotice(
   title: string | undefined,
   changes: readonly string[],
   noticeState: { state: string; tone: AgentMailNoticeTone },
+  /** The reading behind a change that leaves the pull request open. */
+  current?: WatchedPullRequestReading,
 ): { subject: string; body: string; notice: AgentMailNotice } {
   const label = boundedTitle(title);
   const url = gitHubPullRequestUrl(entry);
@@ -256,6 +279,7 @@ export function renderWatchedPullRequestNotice(
   const body = [
     `Pull request #${entry.number}${label ? ` "${label}"` : ""} in ${entry.owner}/${entry.repo}: ${summary}.`,
     `URL: ${url}`,
+    ...(current ? [`Current state: ${describeWatchedPullRequestReading(current)}.`] : []),
     "",
     "This pull request is watched because it appeared in this coordinator conversation. This is for awareness only: no action is expected unless the change affects work you are tracking. If it does not, it needs no reply of its own.",
   ].join("\n");
@@ -489,6 +513,7 @@ export class CoordinatorPullRequestWatches {
         changes,
         watchedPullRequestNoticeState(previous, reading),
         readingSignature(reading),
+        settled ? undefined : reading,
       );
       if (delivered) notices += 1;
     }
@@ -622,12 +647,14 @@ export class CoordinatorPullRequestWatches {
     changes: readonly string[],
     noticeState: { state: string; tone: AgentMailNoticeTone },
     signature: string,
+    current?: WatchedPullRequestReading,
   ): Promise<boolean> {
     const { subject, body, notice } = renderWatchedPullRequestNotice(
       entry,
       title,
       changes,
       noticeState,
+      current,
     );
     const key = `${entry.key}:${entry.incarnationId ? `${entry.incarnationId}:` : ""}${entry.notices + 1}:${signature}`;
     return this.router.deliver({
@@ -642,6 +669,13 @@ export class CoordinatorPullRequestWatches {
       statusBudgetKey: agentMailStatusBudgetKey("watched-pull-request", entry.key),
       coalesceMs: this.coalesceMs,
       rideAlong: !WATCH_ENDING_STATES.has(noticeState.state),
+      // Fixed for a retry, like the request id. Watching it again starts a later
+      // `since`, so a late notice of the ended watch retires nothing of the new one.
+      stateReport: {
+        key: `watched-pull-request:${entry.key}`,
+        since: entry.addedAt,
+        sequence: entry.notices + 1,
+      },
     });
   }
 }

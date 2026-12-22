@@ -3,8 +3,7 @@ import type { StorageService } from "../storage/index.js";
 import { spawnPty, type PtyExitEvent, type PtyProcess } from "../pty.js";
 import {
   assertContainerNotDraining,
-  CONTAINER_REMOTE_SHELL_COMMAND,
-  CONTAINER_TERMINAL_SESSION_ENV,
+  containerRemoteShellArgs,
   containerRemoteShellReadyLine,
   newContainerTerminalToken,
   stopContainerRemoteShell,
@@ -59,29 +58,8 @@ function ptyStop(pty: PtyProcess) {
 function containerProcess(host: ShellHost, containerId: string): ShellProcess {
   assertContainerNotDraining(containerId);
   const token = newContainerTerminalToken();
-  const shell = { containerId, user: "1000", token };
-  const pty = host.spawnPty(
-    "docker",
-    [
-      "exec",
-      "-it",
-      "--user",
-      shell.user,
-      "--workdir",
-      "/workspace",
-      "--env",
-      `${CONTAINER_TERMINAL_SESSION_ENV}=${token}`,
-      "--env",
-      "HISTFILE=/dev/null",
-      containerId,
-      "/bin/bash",
-      "--noprofile",
-      "--norc",
-      "-c",
-      CONTAINER_REMOTE_SHELL_COMMAND,
-    ],
-    { cols: 100, rows: 30 },
-  );
+  const shell = { containerId, token };
+  const pty = host.spawnPty("docker", containerRemoteShellArgs(shell), { cols: 100, rows: 30 });
   const line = containerRemoteShellReadyLine(token);
   const stopClient = ptyStop(pty);
   let started = false;

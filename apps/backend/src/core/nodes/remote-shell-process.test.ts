@@ -57,9 +57,8 @@ async function containerShell(overrides: Partial<ShellHost> = {}) {
   const fake = fakeHost(overrides);
   const target = await destination(storageWith(WORKSPACE_ENV), "env-1", fake.host);
   const shell = target.launch();
-  const token = fake.spawned[0]!.args.find((arg) =>
-    arg.startsWith("ORKESTRATOR_TERMINAL_SESSION="),
-  )!.split("=")[1]!;
+  const args = fake.spawned[0]!.args;
+  const token = args[args.indexOf("run") + 1]!;
   return { ...fake, target, shell, token };
 }
 
@@ -93,7 +92,7 @@ test("root, a changed effective user and an unknown portable worker account are 
   expect(worker.scope).toBe("bun (uid 1000) · portable worker");
 });
 
-test("a container shell runs only in the running container, unprivileged and in the workspace", async () => {
+test("a container shell runs only in the running container, as node under its supervisor", async () => {
   const { target, spawned, token } = await containerShell();
   expect(target).toMatchObject({
     containerId: CONTAINER,
@@ -101,8 +100,9 @@ test("a container shell runs only in the running container, unprivileged and in 
   });
   const { command, args } = spawned[0]!;
   expect(command).toBe("docker");
-  expect(args.slice(0, 6)).toEqual(["exec", "-it", "--user", "1000", "--workdir", "/workspace"]);
-  expect(args).toContain(CONTAINER);
+  const program = args.indexOf(CONTAINER) + 1;
+  expect(args.slice(program, program + 2)).toEqual(["/usr/bin/perl", "-e"]);
+  expect(args.slice(program + 3, program + 6)).toEqual(["run", token, "1000"]);
   expect(args).not.toContain("--privileged");
   expect(token).toMatch(/^[0-9a-f-]+$/);
   for (const change of [

@@ -13,6 +13,10 @@ sed -n "/<<'WORKER'\$/,/^WORKER\$/p" apps/web-public/public/worker.sh | sed '1d;
 cp docker/{verify-playwright.cjs,starship.toml,container-git-aliases.zsh,container-zshrc.zsh} "$context/"
 mkdir "$context/cli"
 cp -R packages/cli/{bin,dist,resources,package.json} "$context/cli/"
+# A checkout made under umask 077 has owner-only files, which the image's bun user
+# could not read. Give the context the modes of an ordinary checkout.
+umask 022
+chmod -R u=rwX,go=rX "$context"
 # Buildx on the native GitHub runners needs the same minimal path context.
 if [[ $image == --context ]]; then
   mkdir -p "${2:?missing destination directory}"

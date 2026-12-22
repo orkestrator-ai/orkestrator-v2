@@ -499,9 +499,10 @@ blanket trust for the home volume or other projects.
   Projects using the matching Playwright version share `/ms-playwright`.
   Other versions may need to download their own browser revision.
 - The shell uses Starship and `en_US.UTF-8`. The image includes ripgrep,
-  fzf, git-delta, less, man-db, nano, vim, dnsutils and inotify-tools.
-- Installers can use xz-utils, unzip, wget and gnupg2. The sudo package is
-  installed without granting `bun` passwordless root access.
+  fzf, git-delta, less, man-db, nano, vim, dnsutils, inotify-tools and
+  python3 (the standard library, without pip or venv).
+- Installers can use xz-utils, zip, unzip, wget and gnupg2. The sudo package
+  is installed without granting `bun` passwordless root access.
 
 ### GitHub access
 

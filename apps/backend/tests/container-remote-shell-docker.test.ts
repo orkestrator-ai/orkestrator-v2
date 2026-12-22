@@ -20,10 +20,8 @@ let container = "";
 const open: ShellProcess[] = [];
 beforeAll(async () => {
   if (!enabled) return;
-  container = await docker(
-    ...["run", "-d", "--init", "--label", LABEL, "--network", "none", "--entrypoint", "sleep"],
-    ...[IMAGE, "infinity"],
-  );
+  const options = ["--init", "--label", LABEL, "--network", "none", "--entrypoint", "sleep"];
+  container = await docker("run", "-d", ...options, IMAGE, "infinity");
   // A way for the shell to leave a process it may not signal itself.
   await root("echo 'node ALL=(root) NOPASSWD: /bin/sleep' > /etc/sudoers.d/remote-shell-test");
 }, 120_000);
@@ -66,6 +64,14 @@ async function launch() {
       shell.onData((data) => (printed += data));
     },
   };
+}
+/** Waits until the daemon knows of no exec, one it has yet to start included. */
+async function execsOver() {
+  const deadline = Date.now() + 10_000;
+  while ((await docker("inspect", "--format", "{{len .ExecIDs}}", container)) !== "0") {
+    if (Date.now() > deadline) throw new Error("An exec is still running.");
+    await Bun.sleep(50);
+  }
 }
 /** Everything alive in the container but its own init, `sleep` and this look. */
 const left = async () =>
@@ -131,7 +137,7 @@ live(
       expect(await session.shell.stop()).toBe(true);
       await session.exited;
       // The exec may only now arrive in the container; the fence is waiting.
-      await Bun.sleep(300);
+      await execsOver();
       expect(await left()).toEqual([]);
     }
   },

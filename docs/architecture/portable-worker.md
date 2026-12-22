@@ -321,9 +321,11 @@ portable backend never opens an outgoing node link or retries a detach.
 
 [Remote access](remote-access.md) lets a command node agent request a shell
 inside this worker over its paired HTTPS route. It defaults to off. Pairing
-with a single-use code also confirms the current command backend's signing
-key. After that backend restarts, pair again to authorize its new key before
-using shells or changing their settings from the command desktop. A machine
+with a single-use code also trusts the command machine's
+[controller key](remote-access.md#controller-keys) and lifts a block on that
+machine. The installed desktop app keeps its key across restarts. When the key
+does change, pair again before using shells or changing their settings from the
+command desktop. A machine
 shell has the same account access as the SSH shell below. A shell targeting a
 container environment runs as uid 1000 inside that environment. The two
 access settings are independent.

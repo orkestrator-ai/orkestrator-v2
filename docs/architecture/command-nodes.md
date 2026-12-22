@@ -1037,8 +1037,9 @@ secret.
 A regular gateway client, cookie session, workspace grant or relay cannot
 request the leaf command directly. The node link sends a proof on
 authenticated attachment, this read, [remote shell](remote-access.md)
-exchanges and Remote access settings changes. The last two also require a
-signature from a separately confirmed controller. The link proof is an
+exchanges and Remote access settings calls. Shell exchanges and settings
+changes also require a signature by a controller key the leaf's user
+[trusted separately](remote-access.md#controller-keys). The link proof is an
 HMAC of the command node's own
 gateway token for that leaf, so it is the same after a restart of either
 machine. The leaf stores its digest with the controller's attachment on the

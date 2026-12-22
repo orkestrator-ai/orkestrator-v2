@@ -281,7 +281,10 @@ once newer rows push it out of the live tail.
   builds through `redactRemoteShellPart` or `redactRemoteShellArgs`
   (`@orkestrator/protocol/remote-shell-redaction`), on the live path, on reload
   and for nested calls. It keeps the action and target and drops what was typed
-  and printed. The backend applies it again before anything is stored, for
+  and printed. A tool whose code made the call (a Codex cell and its `wait`
+  calls, Pi's code mode or an extension tool) carries the same content: hide it
+  with `redactRemoteShellCaller` once a nested call shows it, never by matching
+  its source text. The backend applies it again before anything is stored, for
   older bridges. See [remote access](../docs/architecture/remote-access.md).
 - **Pages never cut a row.** A page sends a row larger than its target whole,
   up to `BRIDGE_PAGE_OVERSIZED_ROW_MAX_BYTES`, because the next cursor starts

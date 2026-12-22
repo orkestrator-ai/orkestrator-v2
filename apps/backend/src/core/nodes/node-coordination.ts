@@ -1733,7 +1733,7 @@ function requesterFollowUp(request: NodeActionRequest): string {
     return " The question is still waiting in the worker's tab for the user; do not propose the same answer again unless the user asks.";
   if (request.kind === "answer-worker-question" && request.state === "executed")
     return " Its delegation still wakes you when the worker's turn ends.";
-  // Nothing resumes a tab a limit stopped but a new prompt.
+  // A switch asked for by name resumes no tab. One set to resume waits for its reset.
   if (request.kind === "switch-agent-account" && request.state === "executed")
     return " Now resume the tabs that stopped on that provider's usage limit: call get_usage_limits (with that machine's nodeId if the switch was on another machine) and send each listed tab of that provider one short prompt with send_prompt_to_tab, for example 'continue'. Only those tabs; a busy tab was already resumed.";
   if (request.kind === "message-project-home" && request.state === "executed")

@@ -56,7 +56,9 @@ import type {
   NativeAgentDeliveries,
   NativeAgentDispatchOutcome,
   NativeAgentTurnLimits,
+  NativeAgentAdmission,
 } from "./native-deliveries.js";
+import type { WaitingSteerEvidence } from "./native-waiting-steers.js";
 import type { CoordinatorsStorage } from "./coordinators.js";
 import type { BugReportsStorage } from "./bug-reports.js";
 import type { GraphTemplatesStorage } from "./graph-templates.js";
@@ -178,6 +180,7 @@ import type {
   NativeAgentSessionActionOutcome,
 } from "@orkestrator/protocol/native-agent";
 import type { UsageHistoryQuery, UsageHistoryReport } from "@orkestrator/protocol/usage-history";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 
 /**
  * The backend's storage: one facade over per-store repositories that share
@@ -711,6 +714,13 @@ export class StorageService {
     return this.repos.projects.setEnvironmentWaitingTmuxTabs(environmentId, tabs);
   }
 
+  setEnvironmentPendingUserRequests(
+    environmentId: string,
+    requests: NonNullable<Environment["pendingUserRequests"]>,
+  ): Promise<Environment | undefined> {
+    return this.repos.projects.setEnvironmentPendingUserRequests(environmentId, requests);
+  }
+
   recordEnvironmentSessionCompletion(
     environmentId: string,
     occurredAt: string,
@@ -1127,6 +1137,7 @@ export class StorageService {
     providerSessionId?: string;
     title?: string;
     isReviewTab?: boolean;
+    reviewTestCoverage?: ReviewTestCoverageMode;
     activate?: boolean;
     completionAction?: NativeAgentJobCompletionAction;
   }): Promise<PersistedPaneLayout> {
@@ -1490,7 +1501,7 @@ export class StorageService {
       sending: (turn?: NativeAgentTurnLimits) => void,
     ) => Promise<NativeAgentDispatchOutcome>,
     pendingDispatch?: PersistedNativeAgentPendingDispatch,
-    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentControlUpdate | undefined>,
+    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentAdmission>,
   ): Promise<{
     session: PersistedNativeAgentSession;
     dispatched: boolean;
@@ -1524,6 +1535,12 @@ export class StorageService {
     );
   }
 
+  updateNativeAgentUsageLimitStop(
+    ...args: Parameters<NativeAgentDeliveries["updateNativeAgentUsageLimitStop"]>
+  ) {
+    return this.repos.nativeAgentDeliveries.updateNativeAgentUsageLimitStop(...args);
+  }
+
   takeNativeAgentSignInResend(key: string, requestId: string) {
     return this.repos.nativeAgentDeliveries.takeNativeAgentSignInResend(key, requestId);
   }
@@ -1548,7 +1565,7 @@ export class StorageService {
     key: string,
     messageId: string,
     expectedRunId: string,
-    options: { machineFilter?: readonly string[] } = {},
+    options: { machineFilter?: readonly string[]; interrupt?: boolean } = {},
   ): Promise<PersistedNativeAgentPendingSteer | null> {
     return this.repos.nativeAgentDeliveries.reservePromptQueueSteer(
       key,
@@ -1561,9 +1578,16 @@ export class StorageService {
   reconcileNativeAgentSteer(
     key: string,
     requestId: string,
-    readStatus: () => Promise<"dispatched" | "absent" | "unknown">,
+    readStatus: () => Promise<"dispatched" | "waiting" | "absent" | "unknown">,
   ): Promise<"dispatched" | "absent" | undefined> {
     return this.repos.nativeAgentDeliveries.reconcileNativeAgentSteer(key, requestId, readStatus);
+  }
+
+  settleWaitingNativeAgentSteers(
+    key: string,
+    evidence: readonly WaitingSteerEvidence[],
+  ): Promise<{ settled: boolean; remaining: number }> {
+    return this.repos.nativeAgentDeliveries.settleWaitingNativeAgentSteers(key, evidence);
   }
 
   recoverPromptQueueSteer(key: string, requestId: string): Promise<void> {
@@ -1588,7 +1612,7 @@ export class StorageService {
     key: string,
     requestId: string,
     replacementRequestId: string,
-    readStatus: () => Promise<"dispatched" | "absent" | "unknown">,
+    readStatus: () => Promise<"dispatched" | "waiting" | "absent" | "unknown">,
   ): ReturnType<NativeAgentDeliveries["handOffWithdrawnNativeAgentSteer"]> {
     return this.repos.nativeAgentDeliveries.handOffWithdrawnNativeAgentSteer(
       key,
@@ -2430,7 +2454,11 @@ export class StorageService {
 
   listPendingAgentMailInjects(
     limit = 100,
-    options: { includeDeferred?: boolean; includeCoalescing?: boolean } = {},
+    options: {
+      includeDeferred?: boolean;
+      includeCoalescing?: boolean;
+      includeVerifying?: boolean;
+    } = {},
   ): Promise<PendingAgentMailInject[]> {
     return this.repos.agentMailInjects.listPendingAgentMailInjects(limit, options);
   }
@@ -2490,7 +2518,7 @@ export class StorageService {
     messageId: string,
     incarnationId: string,
     verificationRequestId?: string,
-    options: { joinCoalescing?: boolean; steerRequestId?: string } = {},
+    options: { joinCoalescing?: boolean; steerRequestId?: string; verifyNow?: boolean } = {},
   ): Promise<AgentMailMessage | null> {
     return this.repos.agentMailInjects.beginAgentMailInject(
       mailboxId,
@@ -2527,7 +2555,7 @@ export class StorageService {
        * Outcome unknown: confirm `requestId` against the journal before
        * resending — the steer journal when `steer` is set.
        */
-      | { outcome: "verify"; requestId: string; steer?: true },
+      | { outcome: "verify"; requestId: string; steer?: true; waiting?: true },
   ): Promise<AgentMailMessage | null> {
     return this.repos.agentMailInjects.finishAgentMailInject(mailboxId, messageId, outcome);
   }

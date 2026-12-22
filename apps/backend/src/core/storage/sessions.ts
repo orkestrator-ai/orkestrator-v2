@@ -11,6 +11,7 @@ import {
   MAX_TABS_PER_ENVIRONMENT,
 } from "@orkestrator/protocol/pane-layout";
 import { preserveNotesCompletion } from "@orkestrator/protocol/pane-layout-merge";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   AGENT_HANDOFF_PRUNE_GRACE_MS,
   MAX_SESSIONS_PER_ENVIRONMENT,
@@ -193,6 +194,9 @@ function preserveBackendTabMetadata(root: unknown, previousRoot: unknown): unkno
       if (consumedHandoffs.has(tab.id)) tab.setupHandoffConsumed = true;
       if (tab.type === "agent-native" && actions.has(tab.id))
         tab.jobCompletionAction = actions.get(tab.id);
+      const testCoverage = previousTabs.get(tab.id)?.reviewTestCoverage;
+      if (tab.type === "agent-native" && testCoverage !== undefined)
+        tab.reviewTestCoverage = testCoverage;
     }
   }
   return next;
@@ -997,6 +1001,8 @@ export class SessionsRepository {
     providerSessionId?: string;
     title?: string;
     isReviewTab?: boolean;
+    /** The mode a single review started with; a retry keeps the first one recorded. */
+    reviewTestCoverage?: ReviewTestCoverageMode;
     activate?: boolean;
     /** Durable record of the job this tab runs; a user-editable title cannot identify it. */
     completionAction?: NativeAgentJobCompletionAction;
@@ -1056,6 +1062,9 @@ export class SessionsRepository {
           nativeAgentData,
           ...(input.title?.trim() ? { displayTitle: input.title.trim() } : {}),
           ...(input.isReviewTab === true ? { isReviewTab: true } : {}),
+          ...(input.reviewTestCoverage && existingTab?.reviewTestCoverage === undefined
+            ? { reviewTestCoverage: input.reviewTestCoverage }
+            : {}),
           ...(input.completionAction ? { jobCompletionAction: input.completionAction } : {}),
         };
         if (existingTab) Object.assign(existingTab, tab);

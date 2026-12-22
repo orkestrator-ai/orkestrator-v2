@@ -24,7 +24,7 @@ mock.module("@/lib/notification-sounds", () => ({
 
 const { useNotificationSoundService } = await import("./useNotificationSoundService");
 const { useRemoteNodeAttention } = await import("./useRemoteNodeAttention");
-const { __testing: desktopNotifications } = await import("@/lib/question-desktop-notification");
+const { __testing: desktopNotifications } = await import("@/lib/attention-desktop-notification");
 
 interface ShownNotification {
   title: string;
@@ -122,6 +122,7 @@ beforeEach(() => {
   playConfiguredNotificationSound.mockResolvedValue(true);
   primeNotificationSounds.mockReset();
   primeNotificationSounds.mockResolvedValue(true);
+  appCommandStore(configStore).setState({ hasLoaded: true, error: null });
   appCommandStore(configStore)
     .getState()
     .updateGlobalConfig({
@@ -131,6 +132,8 @@ beforeEach(() => {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       },
     });
   shown.length = 0;
@@ -242,14 +245,14 @@ describe("through the notification sound service", () => {
     expect(playConfiguredNotificationSound).toHaveBeenCalledWith("agent-stopped");
   });
 
-  test("a question sounds and shows a notification naming the node, which opens it in the window", async () => {
+  test("a question sounds and shows a notification without the machine name, which opens it in the window", async () => {
     await mounted();
     deliver("bk_leaf", attention("q1", "agent_question"));
     await flush();
     expect(playConfiguredNotificationSound).toHaveBeenCalledWith("agent-question");
     expect(shown).toHaveLength(1);
     expect(shown[0]!.title).toBe("Agent asked a question");
-    expect(shown[0]!.options.body).toBe("Leaf · Shop · checkout: waiting for your answer.");
+    expect(shown[0]!.options.body).toBe("Shop · checkout: waiting for your answer.");
     expect(shown[0]!.options.tag).toBe("orkestrator-question:bk_leaf:leaf-env");
     expect(shown[0]!.options.silent).toBe(true);
     act(() => shown[0]!.listeners.get("click")!());
@@ -283,6 +286,8 @@ describe("through the notification sound service", () => {
           coordinatorReport: true,
           agentQuestion: false,
           questionDesktopNotification: false,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     await mounted();
@@ -303,6 +308,8 @@ describe("through the notification sound service", () => {
           coordinatorReport: true,
           agentQuestion: false,
           questionDesktopNotification: true,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     await mounted();

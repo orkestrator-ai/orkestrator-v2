@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:930ea572b6ad9f5131d1aed3d37b015ee56fd03f537c5469ec26662b699218a7",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agentType": {},
+        "deliveryPolicy": {},
+        "environmentOptions": {},
+        "environmentType": {
+          "type": "string"
+        },
+        "existingEnvironmentId": {},
+        "featurePlanId": {},
+        "includeComments": {
+          "type": "boolean"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "nodeId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reviewPreparation": {},
+        "reviewTestCoverage": {
+          "enum": ["strict", "lenient"],
+          "type": "string"
+        },
+        "reviewers": {},
+        "revision": {
+          "type": "string"
+        },
+        "source": {},
+        "steps": {},
+        "taskId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "environmentType",
+        "includeComments",
+        "projectId",
+        "requestId",
+        "revision",
+        "source",
+        "taskId"
+      ],
+      "type": "object"
+    }
+  }
+}

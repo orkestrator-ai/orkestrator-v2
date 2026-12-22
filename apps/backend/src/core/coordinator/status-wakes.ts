@@ -67,7 +67,8 @@ import {
   graphRunCoordinatorStatus,
   graphRunWaitNoticeIsNew,
 } from "../graph/run-coordinator-status.js";
-import type { CoordinatorRemoteAccess } from "./remote.js";
+import type { CoordinatorRemoteAccess, RemoteWork } from "./remote.js";
+import { CoordinatorRemoteGone } from "./remote-gone.js";
 import {
   prKeyTag,
   prReadingFrom,
@@ -704,6 +705,7 @@ export class CoordinatorStatusWakes {
   /** Reads of workflows and workers on other nodes, once the node services exist. */
   private remote: CoordinatorRemoteAccess | null = null;
   private readonly outcomes: CoordinatorWorkerOutcomes;
+  private readonly remoteGone: CoordinatorRemoteGone;
   private readonly router: CoordinatorNoticeRouter;
   /** The running pass is a sweep of stored state, not a new event. */
   private sweeping = false;
@@ -723,6 +725,11 @@ export class CoordinatorStatusWakes {
       statusOnNode,
       deliver: (workspaces, association, resource, status) =>
         this.deliver(workspaces, association, resource, status),
+    });
+    this.remoteGone = new CoordinatorRemoteGone({
+      storage,
+      now: () => this.timers.now(),
+      remote: () => this.remote,
     });
   }
 
@@ -750,6 +757,11 @@ export class CoordinatorStatusWakes {
         });
       }, RESOURCE_CHANGE_DEBOUNCE_MS),
     );
+  }
+
+  /** A node announced a deletion: the next sweep checks that work's records again. */
+  noteRemoteWorkDeleted(nodeId: string, work: RemoteWork): void {
+    this.remoteGone.noteDeleted(nodeId, work);
   }
 
   /** Observe workflow saves so a settled state is reported within seconds, not on the sweep. */
@@ -1083,6 +1095,10 @@ export class CoordinatorStatusWakes {
       .catch((error: unknown) => {
         log.warn("wake.worker-outcomes-failed", { error: formatLogError(error) });
       });
+    // After the outcomes, so a deletion is reported before its record can go.
+    await this.remoteGone.reconcile(state.workflows).catch((error: unknown) => {
+      log.warn("store.remote-gone-check-failed", { error: formatLogError(error) });
+    });
     if (MODE_ORDER[mode] < MODE_ORDER.settled) return;
     for (const association of state.workflows) {
       if (association.kind !== "environment" || association.delegation?.state !== "running") {

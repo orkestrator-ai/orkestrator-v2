@@ -21,7 +21,11 @@ import type {
 } from "@orkestrator/protocol/multi-review";
 import type { ReviewerRecord } from "@orkestrator/protocol/review-fanout";
 import { PromptRejectedError, type BuildPipelineProvider } from "../build-pipeline/provider.js";
-import type { PipelineWorkerMailPort } from "../build-pipeline/worker-mail.js";
+import {
+  workerSteerReconciliation,
+  type PipelineWorkerMailPort,
+  type WorkerSteerReconciliation,
+} from "../build-pipeline/worker-mail.js";
 import type { MailSteerDispatchOutcome } from "../native-agent/service-shared.js";
 import type { StorageService } from "../storage/index.js";
 
@@ -104,7 +108,9 @@ export class MultiReviewWorkerMail implements PipelineWorkerMailPort {
       }
       switch (outcome.outcome) {
         case "applied":
-          return { outcome: "applied" } as const;
+          return outcome.reading === "waiting"
+            ? ({ outcome: "applied", reading: "waiting" } as const)
+            : ({ outcome: "applied" } as const);
         case "rejected":
           return { outcome: "refused", reason: "steer-refused" } as const;
         case "unknown":
@@ -134,19 +140,14 @@ export class MultiReviewWorkerMail implements PipelineWorkerMailPort {
     environmentId: string,
     tabId: string,
     requestId: string,
-  ): Promise<"dispatched" | "not-dispatched" | "unknown"> {
+  ): Promise<WorkerSteerReconciliation> {
     const located = await this.locate(environmentId, tabId).catch(() => null);
     const sessionId = located?.reviewer.providerSessionId;
     if (!located || !sessionId) return "unknown";
     try {
       const provider = await this.deps.provider(located.workflow, located.reviewer);
       if (!provider.steerStatus) return "unknown";
-      const status = await provider.steerStatus(sessionId, requestId);
-      return status === "dispatched"
-        ? "dispatched"
-        : status === "absent"
-          ? "not-dispatched"
-          : "unknown";
+      return workerSteerReconciliation(await provider.steerStatus(sessionId, requestId));
     } catch {
       return "unknown";
     }

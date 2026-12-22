@@ -51,6 +51,8 @@ describe("SoundsSettings", () => {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
     expect(
       screen.getByRole("switch", { name: "Pull request merged sound" }).getAttribute("data-state"),
@@ -77,6 +79,8 @@ describe("SoundsSettings", () => {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
     update.mockRestore();
   });
@@ -89,6 +93,8 @@ describe("SoundsSettings", () => {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     };
     const update = spyOn(backend, "updateNotificationSoundSettings").mockRejectedValue(
       new Error("disk unavailable"),
@@ -145,6 +151,8 @@ describe("SoundsSettings", () => {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
 
     getConfig.mockRestore();
@@ -182,6 +190,8 @@ describe("SoundsSettings", () => {
           coordinatorReport: true,
           agentQuestion: true,
           questionDesktopNotification: true,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     const play = spyOn(notificationSounds, "playNotificationSound").mockResolvedValue(true);
@@ -241,16 +251,43 @@ describe("question alerts", () => {
     expect(update.mock.calls[0]?.[0]).toMatchObject({
       agentQuestion: false,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
     fireEvent.click(screen.getByRole("switch", { name: "Agent questions desktop notification" }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     expect(update.mock.calls[1]?.[0]).toMatchObject({
       agentQuestion: false,
       questionDesktopNotification: false,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
     // Already granted: nothing to ask, nothing to warn about.
     expect(requestPermission).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Allow notifications" }) === null).toBe(true);
+    update.mockRestore();
+  });
+
+  test("failure and finished notifications are separate switches, on and off at first", async () => {
+    const update = saving();
+    renderInAppCommandScope(<SoundsSettings />);
+    const failures = screen.getByRole("switch", { name: "Agent failures desktop notification" });
+    const finished = screen.getByRole("switch", { name: "Finished work desktop notification" });
+    expect(failures.getAttribute("data-state")).toBe("checked");
+    expect(finished.getAttribute("data-state")).toBe("unchecked");
+    fireEvent.click(finished);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0]?.[0]).toMatchObject({
+      failureDesktopNotification: true,
+      finishedDesktopNotification: true,
+    });
+    fireEvent.click(failures);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update.mock.calls[1]?.[0]).toMatchObject({
+      questionDesktopNotification: true,
+      failureDesktopNotification: false,
+      finishedDesktopNotification: true,
+    });
     update.mockRestore();
   });
 
@@ -277,6 +314,8 @@ describe("question alerts", () => {
           coordinatorReport: true,
           agentQuestion: true,
           questionDesktopNotification: false,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     const update = saving();
@@ -305,6 +344,8 @@ for (const machine of ["other"]) {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     };
     appCommandStore(configStore).setState({ config: leaf });
     const selected = structuredClone(originalConfig);
@@ -314,6 +355,8 @@ for (const machine of ["other"]) {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     };
     const read = spyOn(backend, "getConfig").mockImplementation(async (target) =>
       target === undefined ? leaf : selected,
@@ -348,6 +391,8 @@ for (const machine of ["other"]) {
             coordinatorReport: true,
             agentQuestion: true,
             questionDesktopNotification: true,
+            failureDesktopNotification: true,
+            finishedDesktopNotification: false,
           },
           machine,
         ),
@@ -358,6 +403,8 @@ for (const machine of ["other"]) {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       });
       // The scope can also read once after its resource watcher attaches.
       const readsBeforeRecovery = read.mock.calls.filter(([target]) => target === machine).length;
@@ -372,6 +419,8 @@ for (const machine of ["other"]) {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       });
     } finally {
       cleanup();

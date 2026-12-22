@@ -77,6 +77,8 @@ export interface AgentNativeComposerSendState {
   capabilities: NativeAgentCapabilities | undefined;
   autoSteerEnabled: boolean;
   steerAvailable: boolean;
+  /** The running turn can be stopped for a message (`actions.interruptAndSend`). */
+  interruptAvailable: boolean;
   isReadOnlyCoordinator: boolean;
   pendingHandoff: boolean;
 }
@@ -140,7 +142,7 @@ export interface AgentNativeComposerProps {
   preservePlaceholder?: boolean;
   isLoading: boolean;
   /** Send what the composer shows. */
-  onSend: (text: string, options?: { literal: true }) => void;
+  onSend: (text: string, options?: { literal?: true; interrupt?: true }) => void;
   cycleMode?: () => void;
   onOpenMigratedAnnotation: (annotationId: string) => void;
   send: AgentNativeComposerSendState;
@@ -291,6 +293,33 @@ export function AgentNativeComposer({
   const attachLocked =
     queueEditPending || launchOwnsDraft || ((sendLocked || lockedForSubmission) && !canQueue);
 
+  // Whether Send would put this draft into the running turn by itself.
+  const autoSteers =
+    canQueue &&
+    shouldAutoSteer({
+      enabled: send.autoSteerEnabled,
+      steerAvailable: send.steerAvailable,
+      command:
+        previewClassification(
+          {
+            text: shows.text,
+            attachments: shows.attachments,
+            annotationCount: sendableTranscriptAnnotations(shows.annotations).length,
+            pendingHandoff: send.pendingHandoff,
+            busy: send.isRunning,
+          },
+          shows.commandSelection ?? null,
+        ).kind !== "prompt",
+      preparedPrompt: false,
+      // Sending appends the path-reference block for these.
+      text: buildInitialPromptWithAttachmentReferences(
+        shows.text,
+        shows.attachments.map(({ name, path }) => ({ name, path })),
+      ),
+      attachments: shows.attachments,
+      pendingHandoff: send.pendingHandoff,
+    });
+
   const sendTitle = sendingHeldReason
     ? sendingHeldReason
     : authenticationRequired && !draftRunsGoal
@@ -300,29 +329,7 @@ export function AgentNativeComposer({
         : draftCommandSendTitle
           ? draftCommandSendTitle
           : canQueue
-            ? shouldAutoSteer({
-                enabled: send.autoSteerEnabled,
-                steerAvailable: send.steerAvailable,
-                command:
-                  previewClassification(
-                    {
-                      text: shows.text,
-                      attachments: shows.attachments,
-                      annotationCount: sendableTranscriptAnnotations(shows.annotations).length,
-                      pendingHandoff: send.pendingHandoff,
-                      busy: send.isRunning,
-                    },
-                    shows.commandSelection ?? null,
-                  ).kind !== "prompt",
-                preparedPrompt: false,
-                // Sending appends the path-reference block for these.
-                text: buildInitialPromptWithAttachmentReferences(
-                  shows.text,
-                  shows.attachments.map(({ name, path }) => ({ name, path })),
-                ),
-                attachments: shows.attachments,
-                pendingHandoff: send.pendingHandoff,
-              })
+            ? autoSteers
               ? `Steer the current ${label} turn`
               : // A coordinator turn is short by design — it delegates and
                 // ends — so "queue" understates what happens: the message
@@ -333,6 +340,14 @@ export function AgentNativeComposer({
             : "Send";
 
   const uploading = Boolean(draft.uploadId);
+  const sendDisabled =
+    uploading ||
+    sendingHeld ||
+    queueEditPending ||
+    launchOwnsDraft ||
+    lockedForSubmission ||
+    (sendLocked && (!draftSessionAction || send.deliveryPending) && !draftRunsGoal) ||
+    nothingToSend;
   const uploadFile =
     hidden || submissionPending || draft.heldSubmit || lockedForSubmission
       ? undefined
@@ -497,17 +512,18 @@ export function AgentNativeComposer({
         Boolean(draftSessionAction) ||
         draftRunsGoal
       }
-      sendDisabled={
-        uploading ||
-        sendingHeld ||
-        queueEditPending ||
-        launchOwnsDraft ||
-        lockedForSubmission ||
-        (sendLocked && (!draftSessionAction || send.deliveryPending) && !draftRunsGoal) ||
-        nothingToSend
-      }
+      sendDisabled={sendDisabled}
       sendTitle={sendTitle}
       onSend={() => onSend(shows.text)}
+      // Only where Send itself would steer: a prompt that queues gets the
+      // action on its queue row.
+      onInterruptAndSend={
+        send.interruptAvailable &&
+        !sendDisabled &&
+        (autoSteers || (draftSessionAction !== null && !draftSessionAction.error))
+          ? () => onSend(shows.text, { interrupt: true })
+          : undefined
+      }
       footer={
         followUpNotice ? (
           <>

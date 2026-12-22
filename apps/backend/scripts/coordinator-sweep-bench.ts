@@ -21,7 +21,7 @@ import { patchMethod } from "./bench-method-patch.js";
  * Each project has a coordinator with one main conversation, `open` running
  * worker delegations (one running local environment each) and `finished`
  * delegations that were closed and woken, so the defaults hold 1,800 of the
- * store's 2,000 workflow records.
+ * store's 3,000 workflow records.
  *
  * `sweep` is one `reconcileWorkerDelegations`, which the 60 s
  * `coordinator-repair` job runs. `read` is one `CoordinatorService.get`, which

@@ -163,7 +163,8 @@ export class MultiReviewGraphEngine {
         },
         multiReviewGraphEngineTemplate({ targetBranch: workflow.targetBranch }),
         workflow.graphRun?.runId ?? multiReviewGraphRunId(workflow.id),
-        { requestedBy: "user" },
+        // The review's own recorded mode, whatever the settings say by now.
+        { requestedBy: "user", reviewTestCoverage: workflow.reviewTestCoverage ?? "strict" },
       );
     } catch (error) {
       const code = (error as { code?: unknown }).code;

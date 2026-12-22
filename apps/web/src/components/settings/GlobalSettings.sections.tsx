@@ -7,6 +7,7 @@ import { DiagnosticsExportCard } from "./DiagnosticsExportCard";
 import { CoordinatorWebResearchSettings } from "./CoordinatorWebResearchSettings";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { AutoSteerSetting } from "./AutoSteerSetting";
+import { UsageLimitResumeSetting } from "./UsageLimitResumeSetting";
 import { AddressFindingsPreExistingSetting } from "./AddressFindingsPreExistingSetting";
 import { SettingField, SettingExplanation } from "./search/SettingField";
 import { DataSavingSetting } from "./DataSavingSetting";
@@ -117,6 +118,7 @@ import { AgentDefaultsPane } from "./agent/AgentDefaultsPane";
 import { MultiReviewDefaultsEditor } from "./agent/MultiReviewDefaultsEditor";
 import { ReviewLensPresetsEditor } from "./agent/ReviewLensPresetsEditor";
 import { MultiReviewEngineSetting } from "./agent/MultiReviewEngineSetting";
+import { ReviewTestCoverageSetting } from "./ReviewTestCoverageSetting";
 import { AgentPlatformPane } from "./agent/AgentPlatformPane";
 import { PlanUsageSection } from "./PlanUsageSection";
 import { AgentAccountsSection } from "./AgentAccountsSection";
@@ -307,6 +309,8 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
     setOrkestratorHomeAccess,
     autoSteer,
     setAutoSteer,
+    usageLimitAutoResume,
+    setUsageLimitAutoResume,
     defaultProjectsDirectory,
     setDefaultProjectsDirectory,
     defaultProjectsDirectoryValidationError,
@@ -380,6 +384,8 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
     setReviewLensPresets,
     multiReviewEngine,
     setMultiReviewEngine,
+    reviewTestCoverage,
+    setReviewTestCoverage,
     addressFindingsRepairsPreExisting,
     setAddressFindingsRepairsPreExisting,
     webClientStatus,
@@ -505,6 +511,14 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
         <ReviewLensPresetsEditor
           presets={reviewLensPresets}
           onChange={setReviewLensPresets}
+          disabled={isSaving}
+        />
+      </SettingField>
+
+      <SettingField setting="review.test-coverage">
+        <ReviewTestCoverageSetting
+          value={reviewTestCoverage}
+          onChange={setReviewTestCoverage}
           disabled={isSaving}
         />
       </SettingField>
@@ -1015,6 +1029,12 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
       </SettingField>
       <SettingField setting="general.auto-steer">
         <AutoSteerSetting checked={autoSteer} onCheckedChange={setAutoSteer} />
+      </SettingField>
+      <SettingField setting="general.usage-limit-resume">
+        <UsageLimitResumeSetting
+          checked={usageLimitAutoResume}
+          onCheckedChange={setUsageLimitAutoResume}
+        />
       </SettingField>
 
       {/* Preferred editor */}

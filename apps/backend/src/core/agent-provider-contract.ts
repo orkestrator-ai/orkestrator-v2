@@ -496,9 +496,11 @@ export class AmbiguousPromptDispatchError extends ProviderUnavailableError {
 export type ProviderDispatchStatus = "dispatched" | "pending" | "unknown" | "lost" | "absent";
 /**
  * Steering reports positive evidence that a queued instruction was removed,
- * and never `lost`: a steer journal has no retired state.
+ * and never `lost`: a steer journal has no retired state. `waiting` is a
+ * delivered instruction the agent has not read yet (Claude holds it until the
+ * current step ends); it ends as `dispatched` or `absent`.
  */
-export type ProviderSteerDispatchStatus = "dispatched" | "unknown" | "absent";
+export type ProviderSteerDispatchStatus = "dispatched" | "waiting" | "unknown" | "absent";
 
 /** The provider run a backend-owned steer may still target. */
 export type ProviderActiveSteerRun =
@@ -524,6 +526,8 @@ export type ProviderNativeAgentSessionAction =
        * 8100 (retired)). Mail and queued steers leave it out and are never withdrawn.
        */
       origin?: "user";
+      /** Stop the running step first; only where `steerInterruptSupported`. */
+      interrupt?: true;
     };
 
 export interface ProviderCreateSessionOptions {
@@ -1279,8 +1283,18 @@ export interface NativeAgentRuntimeProvider extends AgentSessionProvider {
   activeSteerRun?(sessionId: string): Promise<ProviderActiveSteerRun>;
   /** No-touch runtime qualification for this exact bridge/session surface. */
   steerSupported?(sessionId: string): Promise<boolean>;
-  /** No-touch reconciliation; never attaches, hydrates, or changes liveness. */
-  steerStatus?(sessionId: string, requestId: string): Promise<ProviderSteerDispatchStatus>;
+  /** Whether that surface can stop the running step for a steer (Claude). */
+  steerInterruptSupported?(sessionId: string): Promise<boolean>;
+  /**
+   * No-touch reconciliation; never attaches, hydrates, or changes liveness.
+   * `expectedRunId` asks about the attempt made for that run: a steer returned
+   * to the queue unread can be steered again under the same request id.
+   */
+  steerStatus?(
+    sessionId: string,
+    requestId: string,
+    expectedRunId?: string,
+  ): Promise<ProviderSteerDispatchStatus>;
   performSessionAction?(
     sessionId: string,
     action: ProviderNativeAgentSessionAction,

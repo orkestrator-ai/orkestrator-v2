@@ -33,6 +33,22 @@ function createIpcMock() {
   };
 }
 
+test("the other windows' settled alerts reach every listener, the current ones at once", () => {
+  const { ipc, emit } = createIpcMock();
+  const { onAttentionDecisions } = createOrkestratorElectronApi(ipc).window;
+  const channel = "orkestrator:window:attention-decisions";
+  const settled = [{ key: "row", removed: false }];
+  const early: unknown[] = [];
+  const stop = onAttentionDecisions((decisions) => early.push(decisions));
+  emit(channel, settled as never, undefined);
+  const late: unknown[] = [];
+  onAttentionDecisions((decisions) => late.push(decisions));
+  stop();
+  emit(channel, [] as never, undefined);
+  expect(early).toEqual([[], settled]);
+  expect(late).toEqual([settled, []]);
+});
+
 describe("capture images across IPC", () => {
   const png = new Uint8Array(0x8000 + 3).map((_, index) => index % 251);
   const dataUrl = `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
@@ -504,6 +520,19 @@ describe("preload API factory", () => {
     await expect(api.window.setRendererDebugLogging(true)).resolves.toEqual<IpcEcho>({
       channel: "orkestrator:window:set-renderer-debug",
       args: [true],
+    });
+    const report = { environments: ["env-key"], viewing: null };
+    await expect(api.window.reportAttention(report)).resolves.toEqual<IpcEcho | void>({
+      channel: "orkestrator:window:report-attention",
+      args: [report],
+    });
+    await expect(api.window.claimNotification("attention-1", "env-key")).resolves.toEqual<
+      IpcEcho | boolean
+    >({ channel: "orkestrator:window:claim-notification", args: ["attention-1", "env-key"] });
+    const decisions = [{ key: "row", removed: true }];
+    await expect(api.window.shareAttentionDecisions(decisions)).resolves.toEqual<IpcEcho | void>({
+      channel: "orkestrator:window:share-attention-decisions",
+      args: [decisions],
     });
     const bounds = { x: 10, y: 20, width: 640, height: 480 };
     const previewService = {

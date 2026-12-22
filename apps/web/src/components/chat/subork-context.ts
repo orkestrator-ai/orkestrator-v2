@@ -4,8 +4,8 @@ import { createContext } from "react";
 export interface SuborkGroupActions {
   /** Opens one subork's transcript. */
   openTranscript(batchId: string, suborkId: string): void;
-  /** Stops a running call. */
-  stop(batchId: string): Promise<void>;
+  /** Stops a running call. Absent while the tab has no current session state. */
+  stop?(batchId: string): Promise<void>;
 }
 
 export const SuborkGroupActionsContext = createContext<SuborkGroupActions | undefined>(undefined);

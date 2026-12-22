@@ -1813,11 +1813,19 @@ describe("build pipeline protocol", () => {
       requestId: "r",
     };
     expect(isBuildPipeline({ ...snapshot(), pendingUserSteers: [attempt] })).toBe(true);
+    for (const waiting of [{ sessionId: "s" }, { sessionId: "s", runId: "run", checks: 2 }]) {
+      const unread = { ...attempt, waiting };
+      expect(isBuildPipeline({ ...snapshot(), pendingUserSteers: [unread] })).toBe(true);
+    }
     for (const invalid of [
       "bad",
       [{ ...attempt, requestId: "" }],
       [{ ...attempt, requestId: undefined }],
       [{ ...attempt, text: "" }],
+      [{ ...attempt, waiting: true }],
+      [{ ...attempt, waiting: { sessionId: "" } }],
+      [{ ...attempt, waiting: { sessionId: "s", runId: 1 } }],
+      [{ ...attempt, waiting: { sessionId: "s", checks: -1 } }],
       Array.from({ length: MAX_PIPELINE_USER_MESSAGES + 1 }, () => attempt),
     ]) {
       expect(isBuildPipeline({ ...snapshot(), pendingUserSteers: invalid })).toBe(false);

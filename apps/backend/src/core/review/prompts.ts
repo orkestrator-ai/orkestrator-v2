@@ -7,6 +7,7 @@ import {
   type PersistedReviewPackage,
   type ReviewPackageContext,
 } from "@orkestrator/protocol/review-workflow";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   reviewArtifactDirectory,
   reviewValidationArtifactPaths,
@@ -232,6 +233,8 @@ export function createDiscoveryPrompt(input: {
   reviewPackage: PersistedReviewPackage;
   reviewInstruction?: string;
   context?: ReviewPackageContext;
+  /** How strongly the review asks for tests; absent is `strict`. */
+  testCoverage?: ReviewTestCoverageMode;
 }): string {
   // A legacy inline package carries its own evidence and names no artifacts, so
   // it needs the working rules just as much as a file-backed one — only their
@@ -264,6 +267,7 @@ ${buildReviewAnalysisSections({
     "Do not ask clarifying questions — this is an automated review. Make your best judgment for any ambiguous points and record the assumption as a limitation.",
   validationStep:
     "Incorporate the package's validation evidence as described under How to work above; do not rerun the full test suite, typecheck, or build.",
+  testCoverage: input.testCoverage,
 })}
 
 ${buildStructuredReviewOutputGuide()}`;

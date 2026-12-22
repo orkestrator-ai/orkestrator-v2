@@ -1227,9 +1227,18 @@ button):
   summaries, including projects hidden by sidebar filters. A summary can
   include a lifecycle failure flag with the time it was recorded
   (`environmentFailureAt`), up to 32 tab references for waiting or failed
-  sessions, and up to 32 Claude tmux tabs showing a prompt with when each
-  prompt appeared (`waitingTmuxTabs`), listed even while a sibling tab keeps
-  the environment working. A failed tmux turn is attributed to its tab. The
+  sessions, up to 32 for finished work nobody has viewed (`finishedTabs`;
+  `environmentFinished` when no tab owns it), and up to 32 Claude tmux tabs
+  showing a prompt with when each prompt appeared (`waitingTmuxTabs`), listed
+  even while a sibling tab keeps the environment working. It also lists up to
+  32 requests that no agent state shows (`userRequests`: credential requests,
+  interaction cards, commands stopped at a prompt, and setup commands that need
+  approval) by id, kind, tab and time. The owner keeps those on the environment
+  record as they are asked and settled (`environments/pending-requests.ts`). A
+  failure or a finish that no tab owns is listed beside the tabs' own, each
+  with its time (`environmentFinishedAt` for a finish). Finished work has its
+  own field because an older reader takes every `alertTabs` entry for something
+  that waits or failed; a machine that predates the field lists none. A failed tmux turn is attributed to its tab. The
   question itself and error text stay out of these fields. While an
   environment waits, Alerts reads the owner's registry on subscription and
   on its push frames to locate the tab and interaction. It does not poll. A
@@ -1240,14 +1249,63 @@ button):
   sign-in status. A signed-out host login keeps its alert after the user
   switches to another account. A question shown before its tab is known
   opens that tab once the registry names it, within 15 seconds, unless the
-  user goes elsewhere first. Reading or dismissing an alert is local to the
-  window's stored history, and windows merge each other's choices. The
+  user goes elsewhere first. Reading or dismissing an alert is kept in the
+  window's stored history. Browser tabs on one origin merge each other's
+  choices through it; the desktop app's windows each have their own storage, so
+  they share the choices about alerts still raised through Electron's main
+  process. The
   active issue retains that choice until it clears or a new occurrence
   replaces it; a read that briefly misses an issue does not bring a
   dismissed one back. A machine removed from a roster that was read retires
-  its alerts. When a project's first environment read fails, Alerts says so
-  with a Retry instead of loading forever. Alerts keeps the newest 500
-  resolved rows.
+  its alerts. Alerts keeps the newest 500 resolved rows; finished work leaves
+  none, so it goes once viewed.
+- **The alerts pane, the title bar and the app icon** read one list, so they
+  cannot disagree. `@orkestrator/protocol/attention-list` decides what in one
+  environment needs the user, for the window and for the coordinator's
+  `list_waiting_on_user`. `AlertObserver` turns that into the window's rows
+  (`alertsStore`), and `apps/web/src/lib/attention-list.ts` decides which rows
+  each filter lists and which still count. Use `rowsForFilter`, `needsUserNow`
+  and `alert-navigation.ts` for anything else that walks the list.
+  - The pane's filters are Needs you (questions, failures and accounts),
+    Questions, Failures, Accounts and Finished, each with its count. The
+    choice is kept per window (`alertsFilterStore`).
+  - A question counts until it is answered, even after it was opened, and
+    cannot be dismissed while it is asked: hiding it would clear the app icon
+    while the agent is still stopped. The requests in `userRequests` are
+    questions too, setup approval included. A failure or an account counts
+    until it is read or dismissed. Finished work counts only in its own filter.
+    A dismissed row is listed and counted nowhere.
+  - The title bar shows the Needs you count. The app icon shows how many
+    environments, over every machine, have a question or a failure that
+    counts, each once; accounts belong to a machine and are left out.
+  - Every desktop window reports its environments' keys to Electron's main
+    process (`window-attention-report.ts`, `attention-ipc.ts`,
+    `attention-badge.ts`), which badges the size of their union, so windows
+    never add up. A failure read or dismissed in one window is settled in the
+    others, so none keeps the badge lit. A closed window is
+    forgotten, and with no window open there is no badge. macOS and the Linux
+    launchers that support a count show it; elsewhere nothing happens.
+  - An empty filter says there is nothing of its kind only once every source
+    answered: the observer records which environment and account reads are
+    loading or failed (`AttentionReads`), and the pane shows a skeleton, or
+    names what could not be read with a Retry. Retry reads whatever failed
+    again: the project list, a project's environments, the machine roster, the
+    settings or the accounts. A sign-in check that cannot tell counts as
+    failed, except for Pi and OpenCode, whose keys may be where no check looks.
+    A machine whose summary was cut short is named, as some of its alerts may
+    be missing. A machine that is not connected
+    keeps its last known rows, still counted and marked unavailable.
+- **Desktop notifications** come from `environment-attention` events, each
+  behind its own setting: questions and failures on, finished work off at
+  first. Every agent failure raises an event, whatever the unread badge
+  already shows. A notification names only the project and environment, and
+  opens the event's `tabId`. Without one it opens the tab listed with the
+  event's own time, or else the environment alone. None is shown for an
+  environment on screen in the focused window, a credential request's included;
+  that request still plays its sound, since its tab may be hidden. Events that
+  arrive before the settings are read wait for them. The desktop app's
+  windows cannot see each other's notifications, so each asks the main process
+  first and one of them shows it.
 - A row that needs the user has a second line under its name
   (`EnvironmentAttentionLine`, decided by `environmentRowModel`'s `attention`),
   so a list of agents shows which one to open without opening each. A running,

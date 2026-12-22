@@ -361,3 +361,29 @@ for (const viewport of [
     });
   });
 }
+
+for (const width of [1280, 390]) {
+  test(`Interrupt and send sits beside Steer and Send at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/native-compose?interrupt&running");
+    const waiting = page.getByRole("list", { name: "Messages waiting to be read" });
+    await expect(waiting).toContainText("Waiting for Claude's current step");
+    await expect(page.getByText("2 queued", { exact: true })).toBeVisible();
+
+    const draftAction = page.getByRole("button", { name: "Interrupt and send", exact: true });
+    await expect(draftAction).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Send a message" }).fill("Stop, use bun");
+    await draftAction.click();
+
+    const row = page.getByRole("button", { name: /^Interrupt and send queued prompt 1 of 2/ });
+    // Every row action stays inside the strip at a phone's width.
+    const strip = (await page.getByTestId("compose-queue-strip").boundingBox())!;
+    const remove = (await page
+      .getByRole("button", { name: "Remove queued prompt 1 of 2", exact: true })
+      .boundingBox())!;
+    expect(remove.x + remove.width).toBeLessThanOrEqual(strip.x + strip.width);
+    await row.click();
+    await expect(page.getByTestId("native-interrupted")).toHaveText("draft,queued-schema");
+    await expect(page.getByTestId("native-steered")).toHaveText("");
+  });
+}

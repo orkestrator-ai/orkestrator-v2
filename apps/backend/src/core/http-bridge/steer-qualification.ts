@@ -31,7 +31,10 @@ export const STEER_QUALIFICATION_CACHE_MAX_SESSIONS = 256;
 export class HttpBridgeSteerQualification {
   /** Opaque so one connection's recovery cannot clear another's fault. */
   private readonly logScope: string;
-  private readonly qualified = new Map<string, { generation: string; until: number }>();
+  private readonly qualified = new Map<
+    string,
+    { generation: string; until: number; interrupt: boolean }
+  >();
 
   constructor(
     private readonly agent: HttpBridgeAgent,
@@ -47,6 +50,11 @@ export class HttpBridgeSteerQualification {
     this.qualified.delete(sessionId);
   }
 
+  /** Whether a steer to this session can stop the running step first. */
+  async interruptSupported(sessionId: string): Promise<boolean> {
+    return (await this.supported(sessionId)) && this.qualified.get(sessionId)?.interrupt === true;
+  }
+
   async supported(sessionId: string): Promise<boolean> {
     const generation = `${this.connection.baseUrl}\0${this.connection.authToken}`;
     const cached = this.qualified.get(sessionId);
@@ -57,6 +65,7 @@ export class HttpBridgeSteerQualification {
       this.qualified.set(sessionId, {
         generation,
         until: this.now() + STEER_QUALIFICATION_POSITIVE_TTL_MS,
+        interrupt: answer.interrupt,
       });
       while (this.qualified.size > STEER_QUALIFICATION_CACHE_MAX_SESSIONS) {
         const oldest = this.qualified.keys().next().value;
@@ -64,10 +73,10 @@ export class HttpBridgeSteerQualification {
         this.qualified.delete(oldest);
       }
     }
-    return answer;
+    return answer !== null;
   }
 
-  private async probe(sessionId: string): Promise<boolean> {
+  private async probe(sessionId: string): Promise<{ interrupt: boolean } | null> {
     const response = await bridgeFetch(
       this.connection,
       `/session/${encodeURIComponent(sessionId)}/steer/dispatch` +
@@ -86,20 +95,20 @@ export class HttpBridgeSteerQualification {
       });
       return null;
     });
-    if (!response) return false;
+    if (!response) return null;
     if (!response.ok) {
       this.noteRefused(`http-${response.status}`, response.status);
-      return false;
+      return null;
     }
     const body = asRecord(
       await boundedJson(response, `${this.agent} steer qualification`).catch(() => null),
     );
     if (body?.dispatch !== "unknown" && body?.dispatch !== "dispatched") {
       this.noteRefused("unexpected-answer", response.status);
-      return false;
+      return null;
     }
     log.recovered("steer.qualification-failed", this.logScope);
-    return true;
+    return { interrupt: body.interrupt === true };
   }
 
   private noteRefused(kind: string, status: number): void {

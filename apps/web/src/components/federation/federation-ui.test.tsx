@@ -49,7 +49,7 @@ import type { Environment } from "@/types";
 import { RemoteEnvironmentItem } from "./RemoteMachineTree";
 import { RepositoryEnvironmentList } from "./RepositoryEnvironmentList";
 import { MachineTiles } from "./MachineTiles";
-import { CommandHandoverDialog } from "./CommandHandoverDialog";
+import { LazyCommandHandoverDialog } from "./LazyCommandHandoverDialog";
 import {
   NO_BOUND_ROWS,
   firstEnvironment,
@@ -124,7 +124,7 @@ function SwitcherOnly() {
   return (
     <>
       <CommandNodeSwitcher />
-      <CommandHandoverDialog />
+      <LazyCommandHandoverDialog />
     </>
   );
 }
@@ -1640,7 +1640,7 @@ describe("command handover dialog edge cases", () => {
       },
     });
     fake.connections.handOverCommand.mockRejectedValueOnce(new Error("temporary failure"));
-    renderInAppCommandScope(<CommandHandoverDialog />);
+    renderInAppCommandScope(<LazyCommandHandoverDialog />);
     act(() =>
       requestCommandHandover({
         name: MACHINE_B.name,
@@ -1685,7 +1685,7 @@ describe("command handover dialog edge cases", () => {
       },
       repairs: ["forget-source-on-target", "allow-source-on-target"],
     } as never);
-    renderInAppCommandScope(<CommandHandoverDialog />);
+    renderInAppCommandScope(<LazyCommandHandoverDialog />);
     act(() =>
       requestCommandHandover({
         name: MACHINE_B.name,
@@ -1714,7 +1714,7 @@ describe("command handover dialog edge cases", () => {
         targetNodeIds: [MACHINE_A.backendId!],
       },
     } as never);
-    renderInAppCommandScope(<CommandHandoverDialog />);
+    renderInAppCommandScope(<LazyCommandHandoverDialog />);
     act(() =>
       requestCommandHandover({
         name: MACHINE_B.name,
@@ -1754,7 +1754,7 @@ describe("command handover dialog edge cases", () => {
       fake.connections.handOverCommand.mockRejectedValueOnce(
         new Error(COMMAND_HANDOVER_PREVIEW_CHANGED),
       );
-      renderInAppCommandScope(<CommandHandoverDialog />);
+      renderInAppCommandScope(<LazyCommandHandoverDialog />);
       act(() =>
         requestCommandHandover({
           name: MACHINE_B.name,
@@ -1800,7 +1800,7 @@ describe("command handover dialog edge cases", () => {
           targetNodeIds: [MACHINE_A.backendId!],
         },
       });
-      renderInAppCommandScope(<CommandHandoverDialog />);
+      renderInAppCommandScope(<LazyCommandHandoverDialog />);
       act(() =>
         requestCommandHandover({
           name: MACHINE_B.name,
@@ -1828,7 +1828,7 @@ describe("command handover dialog edge cases", () => {
     window.orkestrator!.connections!.previewCommandHandover = async () => ({
       kind: "already-command-node",
     });
-    renderInAppCommandScope(<CommandHandoverDialog />);
+    renderInAppCommandScope(<LazyCommandHandoverDialog />);
     act(() =>
       requestCommandHandover({
         name: MACHINE_B.name,
@@ -1852,7 +1852,7 @@ describe("command handover dialog edge cases", () => {
         self: { ...original.preview.self, reachable: false },
       },
     });
-    renderInAppCommandScope(<CommandHandoverDialog />);
+    renderInAppCommandScope(<LazyCommandHandoverDialog />);
     act(() =>
       requestCommandHandover({
         name: MACHINE_B.name,

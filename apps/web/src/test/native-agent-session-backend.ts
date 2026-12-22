@@ -114,7 +114,6 @@ const NON_STATE_FIELDS = new Set<string>([
   "slashCommands",
   "slashCommandCatalogue",
   "turnBoundaries",
-  "suborks",
 ]);
 
 /** A short content hash: tokens only need to change when content does. */

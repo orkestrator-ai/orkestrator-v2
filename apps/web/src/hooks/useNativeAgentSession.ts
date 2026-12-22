@@ -1557,6 +1557,13 @@ export function useNativeAgentSession<TMessage = unknown>({
           : heldProjection;
       const hasAuthoritativeState =
         !identityChanged && sessionStateAvailabilityRef.current === "current" && current !== null;
+      // A remount after the progressive cache was trimmed has no identity
+      // ref, so `identityChanged` stays false; compare generations so a
+      // retained projection cannot donate the previous runtime's cards.
+      const sameRuntime =
+        !identityChanged &&
+        (progressiveIdentityRef.current !== undefined ||
+          current?.generation === value.identity.sourceGeneration);
       /*
        * Progressive snapshots are the live tail (100 messages / 512 KiB), not
        * the whole conversation. Replacing the rendered list with that tail on
@@ -1858,23 +1865,25 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(hasAuthoritativeState && current.recoverableDispatch
           ? { recoverableDispatch: current.recoverableDispatch }
           : {}),
+        ...(hasAuthoritativeState && current.waitingSteers
+          ? { waitingSteers: current.waitingSteers }
+          : {}),
         ...(hasAuthoritativeState && current.retiredDispatch
           ? { retiredDispatch: current.retiredDispatch }
           : {}),
-        // Task cards are cached presentation, like the transcript itself. A
-        // failed state read or remount revokes action authority, not knowledge
-        // of the children: removing these makes pinned agents disappear (or
-        // fall back to their launch rows) until the state read catches up.
+        ...(hasAuthoritativeState && current.usageLimitStop
+          ? { usageLimitStop: current.usageLimitStop }
+          : {}),
+        // Task cards and subork groups are cached presentation, like the
+        // transcript itself. A failed state read or remount revokes action
+        // authority, not knowledge of the children: removing these makes
+        // pinned agents disappear (or fall back to their launch rows), and
+        // closes an open subork transcript, until the state read catches up.
         // Only fresh state or a different runtime identity can replace them.
-        // A remount after the progressive cache was trimmed has no identity
-        // ref, so `identityChanged` stays false; compare generations so a
-        // retained projection cannot donate the previous runtime's cards.
-        ...(!identityChanged &&
-        current?.backgroundTasks &&
-        (progressiveIdentityRef.current !== undefined ||
-          current.generation === value.identity.sourceGeneration)
+        ...(sameRuntime && current?.backgroundTasks
           ? { backgroundTasks: current.backgroundTasks }
           : {}),
+        ...(sameRuntime && current?.suborks ? { suborks: current.suborks } : {}),
         ...(hasAuthoritativeState && current.suggestedPrompt
           ? { suggestedPrompt: current.suggestedPrompt }
           : {}),
@@ -2046,6 +2055,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           : {}),
         ...(value.contextUsage ? { contextUsage: value.contextUsage } : {}),
         ...(value.goal ? { goal: value.goal } : {}),
+        ...(value.suborks ? { suborks: value.suborks } : {}),
         ...(value.policy ? { policy: value.policy } : {}),
         ...(value.rateLimits ? { rateLimits: value.rateLimits } : {}),
         ...(current?.runtime ? { runtime: current.runtime } : {}),
@@ -2056,7 +2066,9 @@ export function useNativeAgentSession<TMessage = unknown>({
           : { runtimeHealthAuthoritative: value.runtimeHealthAuthoritative }),
         notices: value.notices,
         ...(value.recoverableDispatch ? { recoverableDispatch: value.recoverableDispatch } : {}),
+        ...(value.waitingSteers ? { waitingSteers: value.waitingSteers } : {}),
         ...(value.retiredDispatch ? { retiredDispatch: value.retiredDispatch } : {}),
+        ...(value.usageLimitStop ? { usageLimitStop: value.usageLimitStop } : {}),
         ...(value.backgroundTasks ? { backgroundTasks: value.backgroundTasks } : {}),
         ...(value.suggestedPrompt ? { suggestedPrompt: value.suggestedPrompt } : {}),
         ...(value.completionBlockedByBackgroundTasks === undefined
@@ -4267,11 +4279,15 @@ export function useNativeAgentSession<TMessage = unknown>({
   // Ownership and recovery live in the backend; a lost renderer response must
   // never restore a possibly delivered prompt or abandon its durable source.
   const steerQueued = useCallback(
-    async (messageId: string): Promise<NativeAgentSessionActionOutcome | null> => {
+    async (
+      messageId: string,
+      options?: { interrupt?: boolean },
+    ): Promise<NativeAgentSessionActionOutcome | null> => {
       try {
         return await backendForScope(scope).steerNativeAgentQueuedPrompt({
           ...identity,
           messageId,
+          ...(options?.interrupt ? { interrupt: true } : {}),
         });
       } finally {
         await refresh();

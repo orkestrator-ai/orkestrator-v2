@@ -13,7 +13,7 @@ import {
   desktopNotificationPermission,
   requestDesktopNotificationPermission,
   type DesktopNotificationPermission,
-} from "@/lib/question-desktop-notification";
+} from "@/lib/attention-desktop-notification";
 import { useConfigStore } from "@/stores/configStore";
 import { isWindowMachine, useAccountMachine } from "./account-machine";
 import { useSettingsConfig } from "./settings-config";
@@ -26,6 +26,17 @@ import {
 import { useSettingsExplain } from "./search/settings-explain";
 import { SettingField } from "./search/SettingField";
 import { cn } from "@/lib/utils";
+
+type DesktopNotificationField = Extract<
+  keyof NotificationSoundSettings,
+  `${string}DesktopNotification`
+>;
+
+const DESKTOP_NOTIFICATIONS: DesktopNotificationField[] = [
+  "questionDesktopNotification",
+  "failureDesktopNotification",
+  "finishedDesktopNotification",
+];
 
 export function SoundsSettings() {
   const { machine } = useAccountMachine();
@@ -107,10 +118,10 @@ export function SoundsSettings() {
     }
   };
 
-  const updateQuestionNotification = (questionDesktopNotification: boolean) => {
-    updateSettings({ questionDesktopNotification });
+  const updateNotification = (field: DesktopNotificationField, enabled: boolean) => {
+    updateSettings({ [field]: enabled });
     // Turning it on is the gesture a browser needs before it will ask.
-    if (questionDesktopNotification && permission === "default") void allowNotifications();
+    if (enabled && permission === "default") void allowNotifications();
   };
 
   const preview = async (kind: NotificationSoundKind) => {
@@ -125,7 +136,7 @@ export function SoundsSettings() {
   return (
     <SettingsPageLayout
       title="Sounds"
-      description="Play distinct cues for work that finishes in the background, and alert you when an agent needs your answer. Existing notifications are not replayed when Orkestrator starts or reconnects."
+      description="Play distinct cues for work that finishes in the background, and alert you when an agent needs you. Existing notifications are not replayed when Orkestrator starts or reconnects."
     >
       <div className={cn(SETTINGS_CARD_CLASS, "divide-y divide-zinc-800")}>
         <SoundRow
@@ -168,36 +179,39 @@ export function SoundsSettings() {
           title="Desktop notifications"
           icon={<BellRing className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}
         >
-          Questions block an agent until you answer, so they can also raise a notification outside
-          Orkestrator. Clicking it opens the environment.
+          Raise a notification outside Orkestrator. It names only the project and environment, and
+          clicking it opens the agent&apos;s tab. None is shown for an environment you are looking
+          at.
+          <NotificationPermissionNote permission={permission} />
         </SettingsSectionHeader>
-        <SettingField
-          setting="sounds.desktop-notifications"
-          className={SETTINGS_CARD_CLASS}
-          explanationClassName="px-4 pb-3"
-        >
-          <SettingsRow
+        {permission === "default" && DESKTOP_NOTIFICATIONS.some((field) => settings[field]) ? (
+          <Button variant="outline" size="sm" onClick={() => void allowNotifications()}>
+            Allow notifications
+          </Button>
+        ) : null}
+        <div className={cn(SETTINGS_CARD_CLASS, "divide-y divide-zinc-800")}>
+          <NotificationRow
+            setting="sounds.desktop-notifications"
             label="Agent questions"
-            description={
-              <>
-                Show a desktop notification when an agent asks a question or waits for your
-                approval, unless that environment is on screen and this window has focus.
-                <NotificationPermissionNote permission={permission} />
-              </>
-            }
-          >
-            {settings.questionDesktopNotification && permission === "default" ? (
-              <Button variant="outline" size="sm" onClick={() => void allowNotifications()}>
-                Allow notifications
-              </Button>
-            ) : null}
-            <Switch
-              checked={settings.questionDesktopNotification}
-              onCheckedChange={updateQuestionNotification}
-              aria-label="Agent questions desktop notification"
-            />
-          </SettingsRow>
-        </SettingField>
+            description="Notify when an agent asks a question or waits for your approval."
+            checked={settings.questionDesktopNotification}
+            onChange={(enabled) => updateNotification("questionDesktopNotification", enabled)}
+          />
+          <NotificationRow
+            setting="sounds.failure-notifications"
+            label="Agent failures"
+            description="Notify when an agent stops with a failure."
+            checked={settings.failureDesktopNotification}
+            onChange={(enabled) => updateNotification("failureDesktopNotification", enabled)}
+          />
+          <NotificationRow
+            setting="sounds.finished-notifications"
+            label="Finished work"
+            description="Notify when an agent finishes and you have not seen the result."
+            checked={settings.finishedDesktopNotification}
+            onChange={(enabled) => updateNotification("finishedDesktopNotification", enabled)}
+          />
+        </div>
       </section>
 
       <div className="flex h-5 items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
@@ -247,6 +261,33 @@ function SoundRow({
           Preview
         </Button>
         <Switch checked={enabled} onCheckedChange={onEnabledChange} aria-label={`${label} sound`} />
+      </SettingsRow>
+    </SettingField>
+  );
+}
+
+function NotificationRow({
+  setting,
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  /** The settings catalog entry, so search can open this row. */
+  setting: string;
+  label: string;
+  description: string;
+  checked: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  return (
+    <SettingField setting={setting} explanationClassName="px-4 pb-3">
+      <SettingsRow label={label} description={description}>
+        <Switch
+          checked={checked}
+          onCheckedChange={onChange}
+          aria-label={`${label} desktop notification`}
+        />
       </SettingsRow>
     </SettingField>
   );

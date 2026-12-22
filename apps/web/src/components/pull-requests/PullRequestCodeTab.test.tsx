@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { GitHubPullRequestFilePatch } from "@orkestrator/protocol/github-pull-requests";
+import { getGitHubPullRequestFiles } from "@/lib/backend/github-pull-requests";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
   MAX_CACHED_FILE_PATCHES,
@@ -33,6 +34,14 @@ function ConnectedCodeTab() {
 
 const originalScrollIntoView = Element.prototype.scrollIntoView;
 let scrolledTo: string[] = [];
+
+// The pull-request contract loads with the page's first call (`lazyDomainApi`).
+// Load it first, as reading the pull request does in the app, so each call
+// below reaches the backend in the tick it is made.
+beforeAll(async () => {
+  await getGitHubPullRequestFiles(prRef).catch(() => undefined);
+  resetBackend();
+});
 
 beforeEach(() => {
   resetPullRequestsStore();

@@ -16,6 +16,11 @@ import {
   userMessageDueDuringBackgroundWork,
 } from "./service-user-messages.js";
 import {
+  holdForWaitingUserSteers,
+  settleWaitingUserSteers,
+  waitingUserSteers,
+} from "./user-steers.js";
+import {
   type BuildPipeline,
   type BuildPipelineAgent,
   type PipelineSession,
@@ -25,9 +30,11 @@ import {
   isActiveBuildPhase,
   reviewValidationStage,
   BRANCH_PUSH_SESSION_LABEL,
+  MAX_PIPELINE_USER_MESSAGES,
   usesReviewFanout,
   executionModeForSessionPhase,
   pipelineReviewIssueCounts,
+  pipelineReviewTestCoverage,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   isReviewValidationRun,
@@ -68,6 +75,7 @@ import {
   recordedValidationFailed,
 } from "./service-helpers.js";
 import { addressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
+import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   reviewValidationDiscoveryPrompt,
   REVIEW_VALIDATION_PLAN_SCHEMA,
@@ -756,6 +764,12 @@ export class BuildPipelineSupervisor {
     if (status === "missing") {
       throw new Error(`The ${session.label.toLowerCase()} is no longer available`);
     }
+    // Before anything can fail, dispatch or advance: a steer this turn stopped
+    // without reading goes back to the queue.
+    if (await settleWaitingUserSteers(pipeline, session, provider)) {
+      await this.ctx.save(pipeline, record.revision);
+      return;
+    }
     if (status === "error") {
       settlePipelineSessionActivity(session, activity);
       // Usage must survive failure handling, including when the transcript is
@@ -1049,6 +1063,20 @@ export class BuildPipelineSupervisor {
       delete pipeline.delivery;
       await this.startReviewPackagePreparation(pipeline);
       return;
+    }
+
+    // A steer still unaccounted for goes before later messages and the next stage.
+    if (
+      waitingUserSteers(pipeline).length > 0 &&
+      (pipeline.pendingUserMessages?.length ?? 0) < MAX_PIPELINE_USER_MESSAGES
+    ) {
+      const hold = holdForWaitingUserSteers(
+        pipeline,
+        this.ctx.reviewerPollGate,
+        this.ctx.passTrigger(pipeline.id),
+      );
+      await this.ctx.save(pipeline, pipeline.backendRevision);
+      if (hold) return;
     }
 
     if (pipeline.pendingUserMessages?.length) {
@@ -1707,6 +1735,21 @@ export class BuildPipelineSupervisor {
     }
   }
 
+  /**
+   * Takes the test coverage mode as a round's review starts. A retry of the
+   * same review finds it recorded and keeps it; an explicit restart drops the
+   * record first.
+   */
+  private async recordReviewTestCoverage(pipeline: BuildPipeline): Promise<void> {
+    if (pipeline.reviewTestCoverage?.iteration === pipeline.iteration) return;
+    let mode = pipeline.launchReviewTestCoverage;
+    if (!mode) {
+      const config = await this.ctx.storage.loadConfig();
+      mode = resolveReviewTestCoverageMode(config.global, config.repositories[pipeline.projectId]);
+    }
+    pipeline.reviewTestCoverage = { iteration: pipeline.iteration, mode };
+  }
+
   private async startClaimedStage(
     pipeline: BuildPipeline,
     sessionPhase: PipelineSessionPhase,
@@ -1720,6 +1763,7 @@ export class BuildPipelineSupervisor {
     // every pass through the fix loop.
     if (sessionPhase === "review" && !override) {
       discardSessionReviewReports(pipeline);
+      await this.recordReviewTestCoverage(pipeline);
     }
     // A multi-reviewer pipeline has no single review session to open, so the
     // review stage is delegated whole. An `override` is a hand-written prompt
@@ -1901,6 +1945,9 @@ export class BuildPipelineSupervisor {
         // The pre-existing failure policy its prompt was built with.
         ...(sessionPhase === "address-findings" && stagePrompt.addressFindingsPreExistingFailures
           ? { addressFindingsPreExistingFailures: stagePrompt.addressFindingsPreExistingFailures }
+          : {}),
+        ...(sessionPhase === "review"
+          ? { reviewTestCoverage: pipelineReviewTestCoverage(pipeline) }
           : {}),
         ...sessionWorkspaceBaselineFields(validationWorktree),
         ...(reworkWorktreeFingerprint

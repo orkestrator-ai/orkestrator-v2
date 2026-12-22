@@ -170,6 +170,8 @@ export const launchNativeAgentJobCommand = defineCommand({
     conversationMode: arg,
     literal: arg,
     reviewTab: arg,
+    /** The mode a single review was asked for; its tab records and shows it. */
+    reviewTestCoverage: arg,
     attachments: arg,
     modelId: arg,
     reasoningId: arg,
@@ -307,6 +309,8 @@ export const startControllerBuildPipelineCommand = defineCommand({
   args: Schema.Struct({
     input: arg,
     coordinatorLaunchId: arg,
+    /** The command node project's mode for reviews; not critical, an older node reviews strict. */
+    reviewTestCoverage: arg,
   }),
   result: ControllerWorkflowSnapshotSchema,
   critical: ["coordinatorLaunchId"],
@@ -322,6 +326,8 @@ export const launchControllerMultiReviewCommand = defineCommand({
   args: Schema.Struct({
     input: arg,
     reservedId: arg,
+    /** As on `start_controller_build_pipeline`. */
+    reviewTestCoverage: arg,
   }),
   result: MultiReviewActionResultSchema,
   critical: ["reservedId"],

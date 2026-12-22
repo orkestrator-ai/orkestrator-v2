@@ -24,6 +24,7 @@ import { createDefaultAppConfig } from "@orkestrator/protocol/app-config-default
 import { isBuildIntent } from "@orkestrator/protocol/environment-interaction";
 import { normalizeAgentAccountAutoSwitchSettings } from "@orkestrator/protocol/agent-account-auto-switch";
 import { sanitizeReviewLensPresets } from "@orkestrator/protocol/review-lens";
+import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { normalizeDebugLogRetentionDays } from "@orkestrator/protocol/debug-logging";
 import { resolveLogDetail } from "@orkestrator/protocol/log-policy";
 import { MAX_SSH_AGENT_SOCKET_PATH_CHARS } from "@orkestrator/protocol/ssh-agent-socket";
@@ -178,6 +179,28 @@ export {
   selectableOpenCodeDefaultModel,
   storedOpenCodeModelIds,
 };
+
+/**
+ * Drops a project's unreadable test coverage mode, so it follows the app
+ * setting. Typed config reads decode every project, so one left in place would
+ * fail them all. Returns the original reference when nothing changed.
+ */
+function withoutMalformedTestCoverage<T>(repositories: T): T {
+  if (!isRecord(repositories)) return repositories;
+  const malformed = Object.entries(repositories).filter(
+    ([, repository]) =>
+      isRecord(repository) &&
+      repository.reviewTestCoverage !== undefined &&
+      !isReviewTestCoverageMode(repository.reviewTestCoverage),
+  );
+  if (malformed.length === 0) return repositories;
+  const next: Record<string, unknown> = { ...repositories };
+  for (const [id, repository] of malformed) {
+    const { reviewTestCoverage: _malformed, ...rest } = repository as Record<string, unknown>;
+    next[id] = rest;
+  }
+  return next as T;
+}
 
 export function normalizePersistedConfig(config: AppConfig): AppConfig {
   const reviewInstructionSanitized = sanitizePersistedReviewInstruction(config);
@@ -342,10 +365,12 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   // A repository default outranks the global one everywhere it is read, so the
   // repointing has to reach it too or the unreachable id simply survives one
   // level down. Identity is preserved when nothing moved.
-  const repositories = normalizeOpenCodeRepositoryDefaults(
-    migratedRepositories,
-    favoriteModels,
-    openCodeModelProviders,
+  const repositories = withoutMalformedTestCoverage(
+    normalizeOpenCodeRepositoryDefaults(
+      migratedRepositories,
+      favoriteModels,
+      openCodeModelProviders,
+    ),
   );
 
   // The previous release persisted its `enforced` default even when the user
@@ -376,6 +401,9 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   ) as unknown as AppConfig["global"];
 
   if (malformedAddressFindingsPolicy) delete nextGlobal.addressFindingsRepairsPreExisting;
+  const malformedTestCoverage =
+    global.reviewTestCoverage !== undefined && !isReviewTestCoverageMode(global.reviewTestCoverage);
+  if (malformedTestCoverage) delete nextGlobal.reviewTestCoverage;
   // A malformed home access preference fails closed to off, so the machine stays
   // protected and typed config reads keep decoding.
   const malformedHomeAccess =
@@ -384,6 +412,7 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
 
   if (
     !malformedAddressFindingsPolicy &&
+    !malformedTestCoverage &&
     !malformedHomeAccess &&
     repositories === reviewInstructionSanitized.repositories &&
     global.codexMaxConcurrentThreads === codexMaxConcurrentThreads &&

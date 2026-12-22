@@ -46,7 +46,6 @@ import {
   isNativeAgentExecutionPolicy,
   nativeAgentCapabilities,
   nativeAgentPolicyForBridge,
-  parseNativeAgentSteerRejection,
 } from "@orkestrator/protocol/native-agent";
 import { snapshotNotices } from "./runtime-health.js";
 import { ensureCodexMode, updateCodexSessionConfig } from "./codex-config.js";
@@ -116,6 +115,11 @@ import { sessionObservationFromSnapshot } from "./session-observation.js";
 import { readBridgeResumableSessions } from "./resumable-sessions.js";
 import { readBridgeSessionBranches, switchBridgeSessionBranch } from "./session-branches.js";
 import { readBridgeHumanPrompts } from "./human-prompts.js";
+import {
+  readBridgeSteerStatus,
+  sendBridgeSteer,
+  type BridgeSteerTarget,
+} from "./steer-delivery.js";
 import { HttpBridgeSteerQualification } from "./steer-qualification.js";
 import { isAcpBridgeAgent, servesSharedBridgeSurface } from "./bridge-agents.js";
 import { bridgeStatusFields, bridgeTranscriptNotices } from "./snapshot-status.js";
@@ -396,21 +400,21 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     return this.steerQualification.supported(sessionId);
   }
 
-  async steerStatus(sessionId: string, requestId: string): Promise<ProviderSteerDispatchStatus> {
-    const response = await bridgeFetch(
-      this.connection,
-      `/session/${encodeURIComponent(sessionId)}/steer/dispatch` +
-        `?requestId=${encodeURIComponent(requestId)}`,
-      {},
-      this.fetchImpl,
-    );
-    if (!response.ok) return "unknown";
-    const body = asRecord(
-      await boundedJson(response, `${this.agent} steer status`).catch(() => null),
-    );
-    if (body?.dispatch === "dispatched") return "dispatched";
-    if (body?.dispatch === "absent") return "absent";
-    return "unknown";
+  steerInterruptSupported(sessionId: string): Promise<boolean> {
+    return this.steerQualification.interruptSupported(sessionId);
+  }
+
+  async steerStatus(
+    sessionId: string,
+    requestId: string,
+    expectedRunId?: string,
+  ): Promise<ProviderSteerDispatchStatus> {
+    return readBridgeSteerStatus(this.steerTarget(sessionId), requestId, expectedRunId);
+  }
+
+  private steerTarget(sessionId: string): BridgeSteerTarget {
+    const { agent, connection, fetchImpl } = this;
+    return { agent, connection, fetchImpl, sessionId };
   }
 
   async send(sessionId: string, prompt: string, options: ProviderSendOptions): Promise<void> {
@@ -1347,45 +1351,15 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       return { outcome: "applied" };
     }
     if (
-      (this.agent === "claude" || this.agent === "pi" || this.agent === "cursor") &&
-      action.kind === "steer"
+      action.kind === "steer" &&
+      (this.agent === "claude" ||
+        this.agent === "codex" ||
+        this.agent === "pi" ||
+        this.agent === "cursor")
     ) {
-      let response: Response;
-      try {
-        response = await bridgeFetch(
-          this.connection,
-          `${base}/steer`,
-          {
-            method: "POST",
-            body: JSON.stringify({
-              input: action.text,
-              requestId: action.requestId,
-              expectedRunId: action.expectedRunId,
-            }),
-          },
-          this.fetchImpl,
-        );
-      } catch {
-        return { outcome: "unknown", requestId: action.requestId };
-      }
-      if (response.status === 404) {
-        this.steerQualification.forget(sessionId);
-        throw new PromptRejectedError(`${this.agent} session was not found`);
-      }
-      const payload = asRecord(
-        await boundedJson(response, `${this.agent} steer`).catch(() => ({})),
+      return sendBridgeSteer(this.steerTarget(sessionId), action, () =>
+        this.steerQualification.forget(sessionId),
       );
-      // Only the exact 429 refusal contract for this request id proves "not
-      // sent". A generic 429/5xx or a malformed refusal stays ambiguous.
-      const rejection = parseNativeAgentSteerRejection(response.status, payload, action.requestId);
-      if (rejection) return rejection;
-      if (payload?.outcome === "unknown" || payload?.outcome === "rejected") {
-        return { outcome: "unknown", requestId: action.requestId };
-      }
-      if (payload?.outcome === "idle") return { outcome: "idle" };
-      if (payload?.outcome === "mismatch") return { outcome: "mismatch" };
-      await assertOkWithErrorDetail(response, `${this.agent} steer`);
-      return { outcome: "applied" };
     }
     if (
       (this.agent === "codex" || this.agent === "cursor" || this.agent === "pi") &&
@@ -1411,35 +1385,6 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
         action.entryId,
         action.summarize === true,
       );
-    }
-    if (this.agent === "codex" && action.kind === "steer") {
-      let response: Response;
-      try {
-        response = await bridgeFetch(
-          this.connection,
-          `${base}/steer`,
-          {
-            method: "POST",
-            body: JSON.stringify({
-              input: action.text,
-              requestId: action.requestId,
-              expectedTurnId: action.expectedRunId,
-            }),
-          },
-          this.fetchImpl,
-        );
-      } catch {
-        return { outcome: "unknown", requestId: action.requestId };
-      }
-      const payload = asRecord(
-        await boundedJson(response, "Codex steer response").catch(() => ({})),
-      );
-      if (payload?.outcome === "unknown")
-        return { outcome: "unknown", requestId: action.requestId };
-      if (payload?.outcome === "idle") return { outcome: "idle" };
-      if (response.status === 409) return { outcome: "mismatch" };
-      await assertOkWithErrorDetail(response, "Codex steer");
-      return { outcome: "applied" };
     }
     throw new PromptRejectedError(`${this.agent} does not support ${action.kind}`);
   }

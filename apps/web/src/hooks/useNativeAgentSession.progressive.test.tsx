@@ -23,6 +23,7 @@ import type {
   NativeAgentViewIdentity,
 } from "@orkestrator/protocol/native-agent";
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
+import type { NativeAgentSuborkBatchView } from "@orkestrator/protocol/suborks";
 import { buildNativeAgentMessagePatch } from "@orkestrator/protocol/native-agent-transcript-patch";
 import * as realBackend from "@/lib/backend";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
@@ -85,6 +86,16 @@ const identity: NativeAgentViewIdentity = {
   providerSessionId: "session-1",
   sourceGeneration: "generation-1",
 };
+
+const SUBORKS: NativeAgentSuborkBatchView[] = [
+  {
+    id: "batch-1",
+    createdAt: "2026-12-22T16:18:00.000Z",
+    status: "running",
+    delivery: "waiting",
+    suborks: [{ id: "a", name: "Astra opinion", agent: "codex", status: "running" }],
+  },
+];
 
 const getNativeAgentSyncCapabilitiesMock = mock(async () => ({
   historyPagingVersions: [1],
@@ -520,6 +531,27 @@ describe("useNativeAgentSession progressive view", () => {
       await result.current.refresh();
     });
     expect(result.current.projection?.goal).toBeUndefined();
+  });
+
+  test("suborks on session state reach the projection, survive a transcript read and clear", async () => {
+    transcriptUpdates = [() => transcriptSnapshot("transcript-1", [message("m1")])];
+    stateUpdates = [() => stateSnapshot("state-1", { suborks: SUBORKS })];
+    const { result } = renderSession();
+    await waitFor(() => expect(result.current.projection?.suborks).toEqual(SUBORKS));
+    await waitFor(() => expect(result.current.projection?.messages).toHaveLength(1));
+
+    transcriptUpdates = [() => transcriptSnapshot("transcript-2", [message("m1"), message("m2")])];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.projection?.messages).toHaveLength(2);
+    expect(result.current.projection?.suborks).toEqual(SUBORKS);
+
+    stateUpdates = [() => stateSnapshot("state-2")];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.projection?.suborks).toBeUndefined();
   });
 
   describe("while the owner holds sending", () => {
@@ -1296,7 +1328,7 @@ describe("useNativeAgentSession progressive view", () => {
   });
 
   test.each(["remount", "failed-read", "unavailable-state", "runtime-restart"] as const)(
-    "keeps cached agent tasks scoped to their runtime during %s",
+    "keeps cached agent tasks and suborks scoped to their runtime during %s",
     async (transition) => {
       const backgroundTasks = [
         {
@@ -1307,10 +1339,11 @@ describe("useNativeAgentSession progressive view", () => {
         },
       ];
       transcriptUpdates = [() => transcriptSnapshot("transcript-1", [message("m1")])];
-      stateUpdates = [() => stateSnapshot("state-1", { backgroundTasks })];
+      stateUpdates = [() => stateSnapshot("state-1", { backgroundTasks, suborks: SUBORKS })];
       let view = renderSession();
       await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
       expect(view.result.current.projection?.backgroundTasks).toEqual(backgroundTasks);
+      expect(view.result.current.projection?.suborks).toEqual(SUBORKS);
 
       if (transition === "remount") {
         view.unmount();
@@ -1371,6 +1404,9 @@ describe("useNativeAgentSession progressive view", () => {
         expect(view.result.current.projection?.backgroundTasks).toEqual(
           transition === "runtime-restart" ? undefined : backgroundTasks,
         );
+        expect(view.result.current.projection?.suborks).toEqual(
+          transition === "runtime-restart" ? undefined : SUBORKS,
+        );
         if (transition !== "runtime-restart") {
           expect(stateCalls.at(-1)?.knownToken).toBeUndefined();
         }
@@ -1383,6 +1419,8 @@ describe("useNativeAgentSession progressive view", () => {
       await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
       // An actual empty snapshot must clear the cached presentation.
       expect(view.result.current.projection?.backgroundTasks).toEqual([]);
+      // The backend omits `suborks` for a session with none.
+      expect(view.result.current.projection?.suborks).toBeUndefined();
     },
   );
 
@@ -1404,6 +1442,27 @@ describe("useNativeAgentSession progressive view", () => {
       await result.current.refresh();
     });
     expect(result.current.projection?.retiredDispatch).toBeUndefined();
+  });
+
+  test("carries a usage-limit stop from session state and drops it once state omits it", async () => {
+    const usageLimitStop = {
+      requestId: "request-1",
+      state: "scheduled" as const,
+      resetsAt: "2026-12-22T15:00:00.000Z",
+      stoppedAt: "2026-12-22T12:00:00.000Z",
+    };
+    transcriptUpdates = [() => transcriptSnapshot("transcript-1", [message("m1")])];
+    stateUpdates = [() => stateSnapshot("state-1", { usageLimitStop })];
+    const { result } = renderSession();
+    await waitFor(() => expect(result.current.sessionStateAvailability).toBe("current"));
+    expect(result.current.projection?.usageLimitStop).toEqual(usageLimitStop);
+
+    transcriptUpdates = [];
+    stateUpdates = [() => stateSnapshot("state-2")];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.projection?.usageLimitStop).toBeUndefined();
   });
 
   test("clears cached agent tasks when a fresh snapshot omits backgroundTasks", async () => {
@@ -1433,7 +1492,7 @@ describe("useNativeAgentSession progressive view", () => {
     expect(result.current.projection?.backgroundTasks ?? []).toEqual([]);
   });
 
-  test("does not donate previous-runtime task cards after the progressive cache is trimmed", async () => {
+  test("does not donate previous-runtime task cards or suborks after the progressive cache is trimmed", async () => {
     const backgroundTasks = [
       {
         id: "agent-1",
@@ -1443,11 +1502,12 @@ describe("useNativeAgentSession progressive view", () => {
       },
     ];
     transcriptUpdates = [() => transcriptSnapshot("transcript-1", [message("m1")])];
-    stateUpdates = [() => stateSnapshot("state-1", { backgroundTasks })];
+    stateUpdates = [() => stateSnapshot("state-1", { backgroundTasks, suborks: SUBORKS })];
     const first = renderSession();
     await waitFor(() =>
       expect(first.result.current.projection?.backgroundTasks).toEqual(backgroundTasks),
     );
+    expect(first.result.current.projection?.suborks).toEqual(SUBORKS);
     first.unmount();
 
     expect(
@@ -1494,6 +1554,7 @@ describe("useNativeAgentSession progressive view", () => {
     expect(remount.result.current.sessionStateAvailability).not.toBe("current");
     expect(remount.result.current.projection?.generation).toBe("generation-2");
     expect(remount.result.current.projection?.backgroundTasks).toBeUndefined();
+    expect(remount.result.current.projection?.suborks).toBeUndefined();
   });
 
   test("a missing state read clears its token so recovery can reinstall approvals", async () => {

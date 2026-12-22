@@ -30,7 +30,7 @@ export function AutoSteerSetting({
               {checked ? (
                 <>
                   On: a new message is steered into the turn that is running now, so the agent reads
-                  it straight away and changes course without stopping.
+                  it as soon as it can and changes course without stopping.
                 </>
               ) : (
                 <>

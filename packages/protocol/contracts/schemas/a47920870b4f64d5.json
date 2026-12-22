@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:a47920870b4f64d5dc105926a76d6cfd3bc2fee2e11c24e5dd6def495aed53a1",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {
+          "type": "string"
+        },
+        "launch": {
+          "additionalProperties": true,
+          "properties": {
+            "agentType": {},
+            "deliveryPolicy": {},
+            "environmentOptions": {},
+            "environmentType": {
+              "type": "string"
+            },
+            "existingEnvironmentId": {},
+            "featurePlanId": {},
+            "includeComments": {
+              "type": "boolean"
+            },
+            "installationId": {
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "reviewPreparation": {},
+            "reviewers": {},
+            "revision": {
+              "type": "string"
+            },
+            "source": {},
+            "steps": {},
+            "taskId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "environmentType",
+            "includeComments",
+            "projectId",
+            "requestId",
+            "revision",
+            "source",
+            "taskId"
+          ],
+          "type": "object"
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "ownerId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "reviewTestCoverage": {
+          "enum": ["strict", "lenient"],
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": ["controllerId", "launch", "operationId", "ownerId", "projectId", "source"],
+      "type": "object"
+    }
+  }
+}

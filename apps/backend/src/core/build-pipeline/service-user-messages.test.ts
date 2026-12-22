@@ -7,6 +7,7 @@ import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { MAX_PIPELINE_USER_MESSAGES } from "@orkestrator/protocol/build-pipeline";
 import { newReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import { dispatchUserMessageDuringBackgroundWork } from "./service-user-messages.js";
+import { MAX_WAITING_USER_STEER_CHECKS } from "./user-steers.js";
 import type { BuildPipelineContext } from "./context.js";
 import { StorageService } from "../storage/service.js";
 import { BuildPipelineService } from "./service.js";
@@ -915,6 +916,207 @@ describe("background message rollback", () => {
       if (kind === "success")
         expect(settleArtifactTurn).toHaveBeenCalledWith(built, session, context.requestId);
       else expect(settleArtifactTurn).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("a user steer the turn holds unread", () => {
+  /** A build whose agent is mid-turn and finishes its current step before reading a steer. */
+  async function startUnread(
+    service: BuildPipelineService,
+    storage: StorageService,
+    provider: ScriptedProvider,
+  ) {
+    provider.steerOutcome = { outcome: "applied", reading: "waiting" };
+    const { built, sessionId } = await startRunning(service, storage, provider);
+    const sentBefore = provider.sent.length;
+    return {
+      id: built.id,
+      sessionId,
+      stored: () => snapshot(storage, built.id),
+      sent: () => provider.sent.slice(sentBefore).map((entry) => entry.prompt),
+      /** Queue a message, then steer it from the queue. */
+      steerFromQueue: async (text: string) => {
+        const queued = await service.sendMessage(built.id, text);
+        return service.steerQueuedMessage(built.id, queued.pendingUserMessages!.at(-1)!.id);
+      },
+    };
+  }
+
+  for (const source of ["typed", "queued"] as const) {
+    test(`a ${source} one is delivered as the next turn when the turn stops without it`, async () => {
+      await withService(async ({ service, storage, provider }) => {
+        const { id, sessionId, stored, sent, steerFromQueue } = await startUnread(
+          service,
+          storage,
+          provider,
+        );
+        const result =
+          source === "typed"
+            ? await service.steerMessage(id, "use bun")
+            : await steerFromQueue("use bun");
+        expect(result.delivery).toBe("steered");
+        expect(result.pipeline.pendingUserMessages).toBeUndefined();
+        expect(result.pipeline.pendingUserSteers).toEqual([
+          {
+            id: expect.any(String),
+            text: "use bun",
+            createdAt: expect.any(String),
+            requestId: provider.steers[0]!.requestId,
+            waiting: { sessionId, runId: `run-${sessionId}` },
+          },
+        ]);
+        // Its step is still running: nothing is decided.
+        await service.advanceNow(id);
+        expect((await stored()).pendingUserSteers).toHaveLength(1);
+
+        provider.steerReadings.set("use bun", "absent");
+        provider.markIdle(sessionId);
+        await service.advanceNow(id);
+        const returned = await stored();
+        expect(returned.pendingUserSteers).toBeUndefined();
+        expect(returned.pendingUserMessages?.map((entry) => entry.text)).toEqual(["use bun"]);
+        await service.advanceNow(id);
+        expect(sent()).toEqual(["use bun"]);
+        expect((await stored()).phase).toBe("building");
+        expect(provider.steers).toHaveLength(1);
+      });
+    });
+  }
+
+  test("is forgotten once the agent reads it, and never sent again", async () => {
+    await withService(async ({ service, storage, provider }) => {
+      const { id, sessionId, stored, sent, steerFromQueue } = await startUnread(
+        service,
+        storage,
+        provider,
+      );
+      await steerFromQueue("use bun");
+      provider.steerReadings.set("use bun", "dispatched");
+      await service.advanceNow(id);
+      expect((await stored()).pendingUserSteers).toBeUndefined();
+      provider.markIdle(sessionId);
+      await service.advanceNow(id);
+      expect(sent()).not.toContain("use bun");
+    });
+  });
+
+  test("several return in the order they were sent, ahead of later messages", async () => {
+    await withService(async ({ service, storage, provider }) => {
+      const { id, sessionId, stored, sent } = await startUnread(service, storage, provider);
+      await service.steerMessage(id, "first");
+      await service.steerMessage(id, "second");
+      await service.sendMessage(id, "later");
+      // One is accounted for before the other: it waits, or it would go second.
+      provider.steerReadings.set("second", "absent");
+      provider.markIdle(sessionId);
+      await service.advanceNow(id);
+      const held = await stored();
+      expect(held.pendingUserMessages?.map((entry) => entry.text)).toEqual(["later"]);
+      expect(held.pendingUserSteers).toHaveLength(2);
+      expect(sent()).toEqual([]);
+
+      provider.steerReadings.set("first", "absent");
+      await service.advanceNow(id);
+      expect((await stored()).pendingUserMessages?.map((entry) => entry.text)).toEqual([
+        "first",
+        "second",
+        "later",
+      ]);
+      await service.advanceNow(id);
+      expect(sent()).toEqual(["first"]);
+    });
+  });
+
+  test("one nobody can account for holds the stage briefly, then is kept to check", async () => {
+    await withService(async ({ service, storage, provider }) => {
+      const { id, sessionId, stored, sent } = await startUnread(service, storage, provider);
+      await service.steerMessage(id, "use bun");
+      provider.steerReadings.set("use bun", "unknown");
+      provider.markIdle(sessionId);
+      const before = (await stored()).sessions.length;
+      for (let pass = 0; pass < MAX_WAITING_USER_STEER_CHECKS; pass += 1) {
+        await service.advanceNow(id);
+        expect((await stored()).sessions).toHaveLength(before);
+      }
+      await service.advanceNow(id);
+      const after = await stored();
+      expect(after.pendingUserSteers).toEqual([
+        {
+          id: expect.any(String),
+          text: "use bun",
+          createdAt: expect.any(String),
+          requestId: provider.steers[0]!.requestId,
+        },
+      ]);
+      expect(after.pendingUserMessages).toBeUndefined();
+      expect(sent()).not.toContain("use bun");
+      expect(sent().length).toBeGreaterThan(0);
+    });
+  });
+
+  test("a pause returns it to the queue, and the resume delivers it", async () => {
+    await withService(async ({ service, storage, provider }) => {
+      const { id, sessionId, sent } = await startUnread(service, storage, provider);
+      await service.steerMessage(id, "use bun");
+      provider.steerReadings.set("use bun", "absent");
+      const paused = await service.pause(id);
+      expect(paused.pendingUserSteers).toBeUndefined();
+      expect(paused.pendingUserMessages?.map((entry) => entry.text)).toEqual(["use bun"]);
+      provider.markIdle(sessionId);
+      await service.resume(id);
+      await service.advanceNow(id);
+      await service.advanceNow(id);
+      expect(sent()).toContain("use bun");
+      expect(provider.steers).toHaveLength(1);
+    });
+  });
+
+  test("a cancelled build keeps its text to check", async () => {
+    await withService(async ({ service, storage, provider }) => {
+      const { id } = await startUnread(service, storage, provider);
+      await service.steerMessage(id, "use bun");
+      const cancelled = await service.cancel(id);
+      expect(cancelled.pendingUserSteers).toEqual([
+        expect.not.objectContaining({ waiting: expect.anything() }),
+      ]);
+      expect(cancelled.pendingUserSteers?.[0]?.text).toBe("use bun");
+    });
+  });
+
+  test("a backend restart keeps following it", async () => {
+    await withService(async ({ service, storage, provider }) => {
+      const { id, sessionId, sent } = await startUnread(service, storage, provider);
+      await service.steerMessage(id, "use bun");
+      await service.shutdown();
+      const restarted = new BuildPipelineService(storage, async <T>() => undefined as T, {
+        autoAdvance: false,
+        provider: async () => provider,
+      });
+      try {
+        provider.steerReadings.set("use bun", "absent");
+        provider.markIdle(sessionId);
+        await restarted.advanceNow(id);
+        await restarted.advanceNow(id);
+        expect(sent()).toEqual(["use bun"]);
+      } finally {
+        await restarted.shutdown();
+      }
+    });
+  });
+
+  test("counts toward the queue it may return to, and its own list is bounded", async () => {
+    await withService(async ({ service, storage, provider }) => {
+      const { id } = await startUnread(service, storage, provider);
+      for (let index = 0; index < MAX_PIPELINE_USER_MESSAGES; index += 1)
+        await service.steerMessage(id, `steer ${index}`);
+      await expect(service.steerMessage(id, "one too many")).rejects.toThrow(
+        "Too many unread or unconfirmed",
+      );
+      await expect(service.sendMessage(id, "one too many")).rejects.toThrow(
+        "queued messages are allowed",
+      );
+      expect(provider.steers).toHaveLength(MAX_PIPELINE_USER_MESSAGES);
     });
   });
 });

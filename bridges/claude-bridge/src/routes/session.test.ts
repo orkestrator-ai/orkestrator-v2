@@ -122,6 +122,8 @@ const mockPerformSessionMcpAction = mock(async () => ({ ok: true }));
 const mockSteerClaudeSession = mock(async () => "applied" as const);
 const mockAnswerIdleSteerPrompt = mock(async () => "There is no active Claude turn to steer.");
 const mockReadClaudeSteerDispatch = mock(() => "dispatched" as const);
+const mockReadClaudeSteerReading = mock(async () => "waiting" as const);
+const mockClaudeSteerInterrupted = mock(() => false);
 const mockConfigureClaudeSession = mock(async () => undefined);
 const mockAssertClaudeRuntimeAccepts = mock<typeof realSessionManager.assertClaudeRuntimeAccepts>(
   async () => {},
@@ -244,6 +246,8 @@ mock.module("../services/session-manager.js", () => ({
   steerClaudeSession: mockSteerClaudeSession,
   answerIdleSteerPrompt: mockAnswerIdleSteerPrompt,
   readClaudeSteerDispatch: mockReadClaudeSteerDispatch,
+  readClaudeSteerReading: mockReadClaudeSteerReading,
+  claudeSteerInterrupted: mockClaudeSteerInterrupted,
   configureClaudeSession: mockConfigureClaudeSession,
   refreshClaudeContextUsage: mockRefreshClaudeContextUsage,
   assertClaudeRuntimeAccepts: mockAssertClaudeRuntimeAccepts,
@@ -2557,13 +2561,13 @@ describe("session routes", () => {
       });
 
       expect(res.status).toBe(200);
-      expect(await jsonBody(res)).toEqual({ outcome: "applied" });
+      expect(await jsonBody(res)).toEqual({ outcome: "applied", reading: "waiting" });
       expect(mockSteerClaudeSession).toHaveBeenCalledWith(
         "s-1",
         "Focus on the failing test",
         "steer-1",
         "run-1",
-        { relayed: false },
+        { relayed: false, interrupt: false },
       );
     });
 
@@ -2579,7 +2583,7 @@ describe("session routes", () => {
         "Mail from the reviewer",
         "steer-mail",
         "run-1",
-        { relayed: true },
+        { relayed: true, interrupt: false },
       );
       await jsonRequest("POST", "/session/s-1/steer", {
         input: "Not a boolean",
@@ -2592,8 +2596,53 @@ describe("session routes", () => {
         "Not a boolean",
         "steer-string",
         "run-1",
-        { relayed: false },
+        { relayed: false, interrupt: false },
       );
+    });
+
+    test("passes a literal interrupt flag through for Interrupt and send", async () => {
+      await jsonRequest("POST", "/session/s-1/steer", {
+        input: "Stop and read this",
+        requestId: "steer-now",
+        expectedRunId: "run-1",
+        interrupt: true,
+      });
+      expect(mockSteerClaudeSession).toHaveBeenLastCalledWith(
+        "s-1",
+        "Stop and read this",
+        "steer-now",
+        "run-1",
+        { relayed: false, interrupt: true },
+      );
+    });
+
+    test("says whether the interrupt was confirmed, only when one was asked for", async () => {
+      const send = async (interrupt?: true) =>
+        jsonBody(
+          await jsonRequest("POST", "/session/s-1/steer", {
+            input: "Stop and read this",
+            requestId: "steer-now",
+            expectedRunId: "run-1",
+            ...(interrupt ? { interrupt } : {}),
+          }),
+        );
+      expect(await send(true)).toEqual({
+        outcome: "applied",
+        reading: "waiting",
+        interrupted: false,
+      });
+      mockClaudeSteerInterrupted.mockReturnValueOnce(true);
+      expect(await send(true)).toMatchObject({ interrupted: true });
+      expect(await send()).toEqual({ outcome: "applied", reading: "waiting" });
+    });
+
+    test("says whether a dispatched steer has been read, and that it can interrupt", async () => {
+      const res = await app.request("/session/s-1/steer/dispatch?requestId=steer-1");
+      expect(await jsonBody(res)).toEqual({
+        dispatch: "dispatched",
+        reading: "waiting",
+        interrupt: true,
+      });
     });
 
     test("returns the definitive capacity refusal contract", async () => {

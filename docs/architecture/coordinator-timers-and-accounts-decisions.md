@@ -126,7 +126,7 @@ checklist, cited as `1000 (retired)` task 4.
 
 ### 8. Resume limited workers after a switch
 
-**Problem.** A tab that stopped on a usage limit does not run again by itself after the switch.
+**Problem.** A tab that stopped on a usage limit does not run again by itself after the switch. (Since 2026-12-22 a tab can also be set to [resume at the reset](agent-accounts.md#resuming-at-the-reset); a coordinator's prompt cancels that.)
 
 **Context.** `get_usage_limits` returns `nextStep` telling the coordinator to prompt each tab (`send_prompt_to_tab`); `resumeAfterSwitch` and the `resumeTabs` read in `control-mcp/account-tools.ts`; `requesterFollowUp` in `nodes/node-coordination.ts` (the mail for an approved switch); `COORDINATOR_TIMERS_AND_ACCOUNTS_RULE`.
 

@@ -1,8 +1,8 @@
 # Claude bridge
 
-`bridges/claude-bridge` drives the Claude Agent SDK and serves the shared HTTP
-session surface. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
-[`AGENTS.md`](../../AGENTS.md) also apply.
+Drives the Claude Agent SDK and serves the shared HTTP surface.
+[`bridges/AGENTS.md`](../AGENTS.md) and the root [`AGENTS.md`](../../AGENTS.md)
+also apply. Steering: [claude-steering.md](../../docs/architecture/claude-steering.md).
 
 ## One CLI per session
 
@@ -240,8 +240,8 @@ for the transcript detail, output and page routes. When touching it:
   before a boundary, handed to `getSessionMessages` through its `sessionStore`
   option with the row the compaction reached selected as the tip (its logical
   parent, or `lastRecorded` of what it kept). Widen the window when the
-  selected chain needs older rows to relink a preserved segment. `sessionStore` is an alpha option. Rerun the synthetic-rollout tests
-  against the real SDK in `earlier-history.test.ts` on every Claude bump.
+  selected chain needs older rows to relink a preserved segment. `sessionStore` is an alpha option. Rerun
+  `earlier-history.test.ts` (real SDK, synthetic rollouts) on every Claude bump.
 - **The logical parent is often not in the rollout.** The CLI names the newest
   message it holds in memory, and it never records a hook's outcome. The
   bridge hooks every tool call, so a compaction in the middle of a turn names a
@@ -251,7 +251,7 @@ for the transcript detail, output and page routes. When touching it:
   when a block needs it; the retained index holds only offsets and ids, so its
   size follows the number of boundaries, never the length of their lists.
   `claude-compacted-history.live.test.ts` pages back through compactions
-  written by the pinned CLI (loopback model, no credentials); rerun it on
+  written by the pinned CLI (loopback, no credentials); rerun it on
   every Claude bump.
 - **Both hydration sites record where the transcript starts.**
   `hydratePersistedSessionMessages` and `installPromptTranscript` call
@@ -266,7 +266,7 @@ for the transcript detail, output and page routes. When touching it:
   and parses only boundary lines. A block read parses only the lines between
   the boundary it ends at and the one two before it (wider for a rewound
   branch or a preserved segment), up to `EARLIER_WINDOW_MAX_BYTES` (128 MiB),
-  and yields while parsing. Parsed blocks are cached for all sessions together, up to
+  and yields while parsing. Parsed blocks are cached across all sessions, up to
   `EARLIER_BLOCK_CACHE_MAX_BLOCKS` (8) and `EARLIER_BLOCK_CACHE_MAX_BYTES`
   (64 MiB of encoded normalized rows, including restored subagent output).
   The archive indexes subagent sidecars for the epoch and opens transcripts

@@ -7,7 +7,7 @@
  * (`apps/web/src/lib/chat/artifact-theme.ts`). Everything that renders a page
  * without the application (the preview worker, PDF output, a prepared document
  * before its host answers) uses these, so a page looks the same in a preview as
- * in the transcript. `artifact-theme.test.ts` keeps the dark values equal to
+ * in the transcript. `artifact-theme-defaults.test.ts` keeps the dark values equal to
  * `apps/web/src/index.css`.
  */
 import { CHART_PALETTE } from "./chart-svg.js";
@@ -88,24 +88,45 @@ export const ARTIFACT_THEMED_BASE_STYLE =
 export const ARTIFACT_VERIFIED_BASE_STYLE =
   ":where(html){background:Canvas;color:CanvasText;font-family:system-ui,-apple-system,sans-serif}";
 
-/** The base style a static page is shown with. */
+/**
+ * How a static page's frame fits content to the reply's width. Zero
+ * specificity: authored CSS always wins over it.
+ */
+export const ARTIFACT_STATIC_LAYOUT_STYLE =
+  ":where(html){-webkit-text-size-adjust:100%;overflow-wrap:break-word}" +
+  ":where(img,video){max-width:100%;height:auto}" +
+  ":where(svg){max-width:100%}";
+
+/** What a static page is laid out and coloured with, before its own CSS. */
 export function staticArtifactBaseStyle(html: string): string {
-  return artifactUsesTheme(html) ? ARTIFACT_THEMED_BASE_STYLE : ARTIFACT_VERIFIED_BASE_STYLE;
+  return (
+    ARTIFACT_STATIC_LAYOUT_STYLE +
+    (artifactUsesTheme(html) ? ARTIFACT_THEMED_BASE_STYLE : ARTIFACT_VERIFIED_BASE_STYLE)
+  );
 }
 
 /**
  * The style a prepared interactive document starts with. The dark defaults
  * apply until the host sends its own tokens, which land as inline properties
- * and win.
+ * and win. The application is dark, so a script that samples a token once at
+ * startup is right there; a light preview or PDF replaces these before the
+ * first script runs (`artifactInitialThemeStyle`), so the prepared bytes stay
+ * the same in every appearance.
  */
 export function artifactDocumentBaseStyle(): string {
-  const tokens = Object.entries(artifactThemeDefaults("dark"))
-    .map(([name, value]) => `${name}:${value}`)
-    .join(";");
   return (
-    `:where(html){color-scheme:dark;${tokens};font-size:14px;line-height:1.5;-webkit-text-size-adjust:100%}` +
+    artifactInitialThemeStyle("dark") +
+    `:where(html){font-size:14px;line-height:1.5;-webkit-text-size-adjust:100%}` +
     ARTIFACT_THEMED_BASE_STYLE +
     ":where(img,svg,video,canvas){max-width:100%}" +
     ":where(button,input,select,textarea){font:inherit}"
   );
+}
+
+/** Every token's default for one appearance, as the page's first theme. */
+export function artifactInitialThemeStyle(appearance: ArtifactThemeAppearance): string {
+  const tokens = Object.entries(artifactThemeDefaults(appearance))
+    .map(([name, value]) => `${name}:${value}`)
+    .join(";");
+  return `:where(html){color-scheme:${appearance};${tokens}}`;
 }

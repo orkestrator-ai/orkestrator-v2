@@ -42,6 +42,7 @@ import {
   JobFailure,
   PREVIEW_DOCUMENT_URL,
   PREVIEW_ORIGIN,
+  applyInitialTheme,
   applyStaticTheme,
   capture,
   checkProfile,
@@ -53,7 +54,12 @@ import {
   settleAssets,
 } from "./preview-worker-browser.js";
 import { runHtmlPrint, runPdfThumbnail } from "./preview-worker-print.js";
-import type { WorkerEvent, WorkerJobPackage, WorkerResult } from "./preview-worker-protocol.js";
+import {
+  PAGE_RENDERING_VERSION,
+  type WorkerEvent,
+  type WorkerJobPackage,
+  type WorkerResult,
+} from "./preview-worker-protocol.js";
 
 export { PREVIEW_DOCUMENT_URL } from "./preview-worker-browser.js";
 
@@ -83,7 +89,15 @@ const MAX_REPORTED_ERRORS = 5;
 type Emit = (event: WorkerEvent) => void;
 
 function emptyResult(kind: WorkerResult["kind"], browserBuild: string): WorkerResult {
-  return { ok: false, kind, browserBuild, diagnostics: [], blockedRequests: {}, captures: [] };
+  return {
+    ok: false,
+    kind,
+    browserBuild,
+    pageRendering: PAGE_RENDERING_VERSION,
+    diagnostics: [],
+    blockedRequests: {},
+    captures: [],
+  };
 }
 
 async function elementCount(page: Page, timeoutMs: number): Promise<number> {
@@ -377,6 +391,7 @@ async function runInteractivePage(
       reported.push({ severity, code, message });
   };
   let unexpectedNavigations = 0;
+  await context.addInitScript(applyInitialTheme, job.theme.initialStyle ?? "");
   await context.addInitScript(readinessListener, job.readinessNonce ?? null);
   const page = await context.newPage();
   mainPage = page;

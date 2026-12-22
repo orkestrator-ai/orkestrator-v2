@@ -55,13 +55,13 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // trimmed to pay for them.
 // 2026-12-21: 106,696 bytes once propose_agents_md_update took occurrence
 // (target one copy of a duplicated entry); its texts were trimmed to pay for it.
-// 2026-12-22: 103 tools and 113,450 bytes with five transcript artifact tools
+// 2026-12-22: 103 tools and 113,275 bytes with five transcript artifact tools
 // (docs/architecture/coordinator.md, "Visuals"), so a coordinator can show a
 // chart or an interactive page in its own conversation instead of launching a
-// worker whose visual lands in the worker's. create_artifact is 3,125 of them;
+// worker whose visual lands in the worker's. create_artifact is 3,003 of them;
 // get_artifact and cancel_artifact_operation are left out.
 const MAX_TOOLS = 103;
-const MAX_SCHEMA_BYTES = 113_500;
+const MAX_SCHEMA_BYTES = 113_325;
 
 const harness = useControlMcpServerHarness();
 

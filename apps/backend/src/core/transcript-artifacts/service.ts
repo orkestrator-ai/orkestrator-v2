@@ -373,7 +373,7 @@ export class TranscriptArtifactService {
         return this.verification.afterDraft(
           await this.authoring.create(caller, { requestKey: args.requestKey, draft: args.draft }),
           `create:${String(args.requestKey)}`,
-          () => resolveCaller("preview_artifact"),
+          resolveCaller,
         );
       case "update_artifact":
         return this.verification.afterDraft(
@@ -384,7 +384,7 @@ export class TranscriptArtifactService {
             draft: args.draft,
           }),
           `update:${String(args.requestKey)}`,
-          () => resolveCaller("preview_artifact"),
+          resolveCaller,
         );
       case "preview_artifact":
         return this.verification.afterPreview(
@@ -395,6 +395,7 @@ export class TranscriptArtifactService {
             revision: args.revision,
             ...(args.profile !== undefined ? { profile: args.profile } : {}),
           }),
+          resolveCaller,
         );
       case "publish_artifact":
         return this.publisher.publish(
@@ -650,10 +651,6 @@ export class TranscriptArtifactService {
   // Lifecycle
 
   /**
-   * Environment deletion: abort in-flight work, revoke grants and live
-   * capabilities, then fence and remove every record and file.
-   */
-  /**
    * Explicit conversation deletion: fence and remove the conversation's
    * records in one transaction, then abort its running previews, revoke its
    * grants and live capabilities. Shared bytes are reclaimed by the collector
@@ -687,19 +684,50 @@ export class TranscriptArtifactService {
     return { removed: deletion.removed };
   }
 
-  /** Project removal: every conversation of its coordinator, closed ones included. */
+  /**
+   * Fences every artifact of a coordinator before its workspace goes: late
+   * work is refused, and cleanup finds what a failed or interrupted deletion
+   * leaves behind, also after a restart.
+   */
+  fenceCoordinator(coordinatorId: string): void {
+    this.store.fenceCoordinator(coordinatorId);
+  }
+
+  /** The coordinator's own removal failed and it still exists: it may publish again. */
+  unfenceCoordinator(coordinatorId: string): void {
+    this.store.unfenceCoordinator(coordinatorId);
+  }
+
+  /**
+   * Project removal: every conversation of its coordinator, closed ones
+   * included. Each is attempted; the caller then learns that some remain,
+   * which the startup and hourly cleanup retry.
+   */
   async deleteCoordinator(coordinatorId: string): Promise<void> {
+    this.fenceCoordinator(coordinatorId);
+    let failed = 0;
     for (const environmentId of await this.store.knownEnvironmentIds()) {
       if (coordinatorIdFromRuntimeId(environmentId) !== coordinatorId) continue;
-      await this.deleteEnvironment(environmentId).catch((error: unknown) => {
+      try {
+        await this.deleteEnvironment(environmentId);
+      } catch (error) {
+        failed += 1;
         logArtifactEvent("coordinator-delete-failed", {
           environmentId,
           reason: error instanceof Error ? error.name : "unknown",
         });
-      });
+      }
     }
+    if (failed > 0)
+      throw new Error(
+        `Artifacts of ${failed} coordinator conversation${failed === 1 ? "" : "s"} could not be removed; cleanup will retry`,
+      );
   }
 
+  /**
+   * Environment deletion: abort in-flight work, revoke grants and live
+   * capabilities, then fence and remove every record and file.
+   */
   async deleteEnvironment(environmentId: string): Promise<void> {
     let artifactIds: string[] = [];
     try {

@@ -241,7 +241,11 @@ size), and the capture itself as an image block when your client supports
 images. The call waits up to 45 seconds for the preview. If it is still running
 then, `status` says so: read it with `get_artifact_operation`. A preview that
 could not start is reported as `previewError`, and the draft is stored all the
-same. HTML drafts may list
+same. `next` names the call that follows, by the failure's `retryClass`:
+`update_artifact` when the source needs an edit, `preview_artifact` when the same
+draft can be previewed again, and `null` when neither would help. A connection
+that may not read artifacts gets the draft and the `operationId` without the
+preview's result. HTML drafts may list
 `assets: [{ name, assetRef }]`, where `assetRef` is an upload the user staged
 for this conversation (`stg-…`); never a path or URL. Workflow snapshots use
 `"payload": { "kind": "workflow-snapshot", "workflowId": "multi-review", "runId": "<id>", "expectedWorkflowRevision": "<optional>" }`.

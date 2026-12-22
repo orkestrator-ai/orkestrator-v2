@@ -348,8 +348,11 @@ export function installArtifactFrameRuntime(identity: {
 }) {
   const CHANNEL = "orkestrator-artifact";
   let generation: string | null = null;
+  // Until the host answers, the appearance is the one the page already has: the
+  // injected style's, or what a light preview or PDF put in its place.
+  const initialScheme = window.getComputedStyle?.(document.documentElement)?.colorScheme;
   let theme: { appearance: string; reducedMotion: boolean; tokens: Record<string, string> } = {
-    appearance: "light",
+    appearance: initialScheme === "light" ? "light" : "dark",
     reducedMotion: true,
     tokens: {},
   };

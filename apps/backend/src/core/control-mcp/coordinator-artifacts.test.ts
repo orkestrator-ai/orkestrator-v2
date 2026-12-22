@@ -40,6 +40,33 @@ test.each(["main", "side"] as const)("a %s conversation has the artifact tools",
   expect(tools.map((tool) => tool.name)).not.toContain("get_artifact");
 });
 
+test("a workflow snapshot is neither offered nor accepted: a coordinator has no runs", async () => {
+  const calls = recordingHost();
+  const credential = harness.coordinatorCredential(coordinatorRoleCapabilities("main"));
+  const tools = await listed(credential);
+  for (const name of ["create_artifact", "update_artifact"]) {
+    const schema = JSON.stringify(tools.find((tool) => tool.name === name));
+    expect(schema).toContain("html-interactive");
+    expect(schema.toLowerCase()).not.toContain("workflow");
+  }
+  const payload = { kind: "workflow-snapshot", workflowId: "multi-review", runId: "mr-1" };
+  for (const [name, extra] of [
+    ["create_artifact", {}],
+    ["update_artifact", { artifactId: "art_abcdefgh1", expectedRevision: 1 }],
+  ] as const) {
+    const refused = await rpc(credential.url, credential.token, "tools/call", {
+      name,
+      arguments: {
+        requestKey: `key-${name}`,
+        draft: { title: "T", summary: "S", payload },
+        ...extra,
+      },
+    });
+    expect(refused.body.result?.isError ?? Boolean(refused.body.error)).toBe(true);
+  }
+  expect(calls).toEqual([]);
+});
+
 test("without an artifact service the tools are not listed", async () => {
   const tools = await listed(harness.coordinatorCredential(coordinatorRoleCapabilities("main")));
   for (const name of names) expect(tools.map((tool) => tool.name)).not.toContain(name);

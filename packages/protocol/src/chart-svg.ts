@@ -59,14 +59,19 @@ export const CHART_TEXTURES: readonly (string | null)[] = [
   "M3,0 L3,6",
 ];
 
+/** The n-th texture that draws something, repeating; 0 stays plain. */
+function nthTexture(n: number): number {
+  return n === 0 ? 0 : 1 + ((n - 1) % (CHART_TEXTURES.length - 1));
+}
+
 /** Texture of a slot where hue may be missing: distinct for each series of a chart. */
 export function chartStaticTexture(slot: number): number {
-  return slot % CHART_TEXTURES.length;
+  return nthTexture(slot);
 }
 
 /** Texture of a slot on screen: 0 (none) until the palette repeats. */
 export function chartScreenTexture(slot: number): number {
-  return Math.floor(slot / CHART_PALETTE.light.length) % CHART_TEXTURES.length;
+  return nthTexture(Math.floor(slot / CHART_PALETTE.light.length));
 }
 
 export const CHART_TEXTURE_INK: Record<ChartTheme, string> = {

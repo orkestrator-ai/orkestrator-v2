@@ -45,6 +45,7 @@ export function registerCoordinatorArtifactTools(
       projectId: scope.projectId,
       tabId,
     },
-    { sessionBound: true },
+    // A project's runs belong to its workers' environments, never to this one.
+    { sessionBound: true, workflowSnapshots: false },
   );
 }

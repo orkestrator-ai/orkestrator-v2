@@ -305,6 +305,10 @@ describe("visual guidance and authoring availability", () => {
       "publish_artifact",
     ])
       expect(published).toContain(term);
+    const update = listed.result.tools.find(
+      (tool: { name: string }) => tool.name === "update_artifact",
+    );
+    expect(JSON.stringify(update)).toContain("workflow-snapshot");
   });
 
   test("an available host adds nothing, and a host that does not report adds nothing", () => {

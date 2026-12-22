@@ -32,6 +32,7 @@ import { RENDERER_BUNDLES, loadPinnedBundle } from "./dependency-manifest.js";
 import { PRINT_PAPER_FORMAT, countPrintedPdfPages, looksLikePdf } from "./print-profile.js";
 import {
   JobFailure,
+  applyInitialTheme,
   applyStaticTheme,
   PREVIEW_DOCUMENT_URL,
   PREVIEW_ORIGIN,
@@ -151,6 +152,7 @@ async function printInteractive(
     },
   );
   await context.addInitScript(neutralizePrint);
+  await context.addInitScript(applyInitialTheme, job.theme.initialStyle ?? "");
   await context.addInitScript(readinessListener, prepared.readinessNonce ?? null);
   const page = await context.newPage();
   mainPage = page;

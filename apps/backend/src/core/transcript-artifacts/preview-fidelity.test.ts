@@ -19,6 +19,7 @@ import { TranscriptPreviewRunner } from "./preview-runner.js";
 const browserTest = resolveDesignChromiumPath() ? test : test.skip;
 const TIMEOUT = 60_000;
 const DARK = artifactThemeDefaults("dark");
+const LIGHT = artifactThemeDefaults("light");
 const preparer = new TranscriptInteractivePreparer({ frameAncestors: ["http://127.0.0.1:*"] });
 
 let runner: TranscriptPreviewRunner;
@@ -48,6 +49,7 @@ async function previewStatic(body: string): Promise<PreviewJobResult> {
 async function previewInteractive(
   body: string,
   probes: ArtifactProbeV1[] = [],
+  profile = DEFAULT_PREVIEW_PROFILE,
 ): Promise<PreviewJobResult> {
   const identity = { artifactId: "art_fidelity00001", revision: 1 };
   const result = await preparer.prepare({
@@ -64,7 +66,7 @@ async function previewInteractive(
       contentSecurityPolicy: result.prepared.contentSecurityPolicy,
       readinessNonce: result.prepared.readinessNonce,
       identity,
-      profile: DEFAULT_PREVIEW_PROFILE,
+      profile,
       probes,
     },
     scope(),
@@ -135,6 +137,62 @@ describe("preview fidelity", () => {
         [{ op: "expect-text", target: "early", equals: DARK["--ork-chart-1"]! }],
       );
       expect(capturesOf(result)).toHaveLength(2);
+    },
+    TIMEOUT,
+  );
+
+  browserTest(
+    "a script that samples the theme once at startup draws in the profile's appearance",
+    async () => {
+      for (const [theme, tokens] of [
+        ["light", LIGHT],
+        ["dark", DARK],
+      ] as const) {
+        const result = await previewInteractive(
+          `<p data-artifact-test="early"></p><script>
+            const style = getComputedStyle(document.documentElement);
+            document.querySelector("p").textContent = [
+              style.colorScheme,
+              style.getPropertyValue("--ork-foreground").trim(),
+              style.getPropertyValue("--ork-chart-1").trim(),
+            ].join(" ");
+          </script>`,
+          [
+            {
+              op: "expect-text",
+              target: "early",
+              equals: [theme, tokens["--ork-foreground"], tokens["--ork-chart-1"]].join(" "),
+            },
+          ],
+          { ...DEFAULT_PREVIEW_PROFILE, theme },
+        );
+        expect(capturesOf(result)).toHaveLength(2);
+      }
+      // The two appearances differ, or the probe above proves nothing.
+      expect(LIGHT["--ork-foreground"]).not.toBe(DARK["--ork-foreground"]);
+    },
+    TIMEOUT,
+  );
+
+  browserTest(
+    "a static page is laid out as the transcript shows it: wide drawings shrink, long words wrap",
+    async () => {
+      // Both overflowed the preview alone, whose diagnostics then asked for a needless edit.
+      const result = await previewStatic(
+        `<svg width="1600" height="120" viewBox="0 0 1600 120"><rect width="1600" height="120"/></svg>
+         <p style="margin:0">${"unbroken".repeat(60)}</p>`,
+      );
+      expect(result.diagnostics).toEqual([]);
+      const [capture] = capturesOf(result);
+      expect(capture!.width).toBe(DEFAULT_PREVIEW_PROFILE.viewport.width);
+      // The label takes several lines below the drawing.
+      expect(capture!.height).toBeGreaterThan(180);
+
+      // Authored rules still win, and are still reported.
+      const fixed = await previewStatic(
+        '<svg style="max-width:none" width="1600" height="120"></svg>',
+      );
+      expect(codes(fixed)).toEqual(["wider_than_reply"]);
     },
     TIMEOUT,
   );

@@ -3,6 +3,7 @@ import { buildChartScene } from "./chart-scene";
 import type { BarChartSpecV1, DonutChartSpecV1 } from "./chart-spec";
 import {
   CHART_PALETTE,
+  CHART_TEXTURES,
   chartSceneToSvg,
   chartScreenTexture,
   chartStaticTexture,
@@ -137,6 +138,36 @@ describe("exported bars", () => {
     expect(looks.slice(0, 8).every((look) => look.endsWith("/0"))).toBe(true);
     expect(new Set(looks).size).toBe(24);
     expect(new Set([0, 1, 2, 3, 4, 5].map(chartStaticTexture)).size).toBe(6);
+  });
+
+  test("every slot after the first has a texture that draws, past the last texture too", () => {
+    for (let slot = 1; slot < 24; slot++)
+      expect(CHART_TEXTURES[chartStaticTexture(slot)]).toBeString();
+    expect(CHART_TEXTURES[chartStaticTexture(0)]).toBeNull();
+    // On screen the first palette is plain; from its first repeat on, none is.
+    for (let slot = 0; slot < 64; slot++)
+      expect(CHART_TEXTURES[chartScreenTexture(slot)] === null).toBe(slot < 8);
+  });
+
+  test("a donut of 24 slices leaves only its first slice plain", () => {
+    const donut: DonutChartSpecV1 = {
+      schemaVersion: 1,
+      kind: "donut",
+      title: "t",
+      description: "",
+      valueLabel: "v",
+      slices: Array.from({ length: 24 }, (_, index) => ({
+        id: `s${index}`,
+        label: `Slice ${index}`,
+        value: 1,
+      })),
+    };
+    const svg = chartSceneToSvg(buildChartScene(donut));
+    const defined = Array.from(svg.matchAll(/<pattern id="(chart-texture-\d+)"/g), (m) => m[1]!);
+    const used = Array.from(svg.matchAll(/fill="url\(#(chart-texture-\d+)\)"/g), (m) => m[1]!);
+    expect(new Set(used)).toEqual(new Set(defined));
+    // Each textured slice is drawn in the ring and in the legend.
+    expect(used).toHaveLength(2 * 23);
   });
 
   test("a long legend adds height instead of covering the plot", () => {

@@ -111,7 +111,9 @@ hour, unpublished drafts idle for seven days (idempotency tombstones are kept
 and answer `expired`), unreferenced preview assets after 24 hours.
 References are re-checked under the store lock before unlinking. Deleting an
 environment deletes its artifact store through the same hook web annotations
-use; scrolling, closing a tab or an inactive environment never does.
+use; scrolling, closing a tab or an inactive environment never does. Cleanup also
+finishes a coordinator's deletion that was fenced but not completed (see
+[Visuals](coordinator.md#visuals)).
 
 `deleteConversation(environmentId, conversationKey)` removes one
 conversation: one transaction sets a `deletedAt` fence on its conversation
@@ -356,7 +358,12 @@ directly. An explicit `container` setting keeps running the outdated image,
 with a warning and the same `outdated` flag. A successful Mermaid preview
 requires the worker to report a matching identity for the Mermaid and DOMPurify
 bundles it loaded and verified. A container result with a missing or different
-identity asks the user to rebuild the worker, and produces no receipt.
+identity asks the user to rebuild the worker, and produces no receipt. An HTML
+preview or PDF needs the same proof: the worker reports the page rendering it
+implements (`pageRendering`, `PAGE_RENDERING_VERSION`), and one that reports none
+or another is refused with `renderer_unavailable` (resource `page-renderer`)
+rather than issuing a receipt for a page drawn by older rules. Change that version
+with any change to how the worker draws a page.
 Previously issued Mermaid receipts without this verification require a new
 preview before publication. The backend never rebuilds on
 its own, because a build can take minutes and pulls the base image. A shipped
@@ -742,7 +749,8 @@ A page runs in one of two places.
   (`FRONTEND_RENDER_POLICY.inlineInteractiveFramesPerWindow`,
   `interactiveFrameSlots.ts`), ranked like the static ones
   ([allocation](rich-transcripts.md#static-document-presentation)); a page with
-  no slot shows its saved preview and offers **Run this one**. The saved preview
+  no slot shows its saved preview and offers **Run this one**, and the page asked
+  for last goes first. The saved preview
   also stands in until the page is ready and after any failure. The height
   follows the page through `createFrameHeightStabilizer`, which settles a page
   whose size chases its frame. Leaving the row, **Stop** or a scope change closes the
@@ -750,7 +758,13 @@ A page runs in one of two places.
   keeps its row mounted, so what the reader is typing is not lost to scrolling.
 - **In the movable host** (`artifactLiveHostStore`, one per window, mounted once
   outside the virtualized list) for the side panel and full screen. Opening it
-  starts a second session; returning it inline closes it.
+  starts a second session. **Show inline** closes that session and runs the page in
+  its row again. **Stop**, and opening another page in the host, leave the row on
+  its saved preview.
+
+When the backend refuses to open a page, in either place, the renderer reads the
+conversation's ledger once more: a refusal that proves access was revoked clears
+the conversation's protected content, and any other leaves it in place.
 
 The row can run a page only where its frame may load the content origin
 (`mediaStreamingAvailable`): the desktop app and any browser the content origin is
@@ -762,8 +776,9 @@ desktop included. There the main window itself frames the shell, so the shell's 
 the document's `frame-ancestors` also name `file:` (`DESKTOP_RENDERER_ANCESTOR`,
 the origin of the packaged renderer), and the main window's WebRTC policy is
 `disable_non_proxied_udp` (`restrictRendererWebRtc` in `window.ts`), because a CSP
-does not cover peer connections. The movable host on desktop is still a
-separate view.
+does not cover peer connections. `packaged-security-electron.spec.ts` runs a page this
+way in the shipping package (`mise run test:package:security`). The movable host on
+desktop is still a separate view.
 
 - **Browser**: the page frames the viewer shell (`session.shellUrl`), never
   the document: `<iframe sandbox="allow-scripts allow-same-origin"

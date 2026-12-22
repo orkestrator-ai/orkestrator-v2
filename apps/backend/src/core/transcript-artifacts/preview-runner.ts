@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import { installArtifactFrameRuntime } from "@orkestrator/protocol/artifact-frame-channel";
 import {
+  artifactInitialThemeStyle,
   artifactThemeDefaults,
   staticArtifactBaseStyle,
 } from "@orkestrator/protocol/artifact-theme-defaults";
@@ -75,6 +76,7 @@ import {
   type WorkerLaunch,
 } from "./preview-supervisor.js";
 import {
+  PAGE_RENDERING_VERSION,
   PREVIEW_WORKER_PROTOCOL,
   type WorkerJob,
   type WorkerJobPackage,
@@ -222,13 +224,13 @@ export function defaultWorkerCommand(
 /**
  * The static renderer is the design runtime and the sanitizer it is handed
  * (shared with the transcript's presentation runtime, which is not part of
- * this identity).
+ * this identity), laid out by the worker's page rendering.
  */
 const STATIC_RENDERER_HASH = sha256Hex(
-  `static:${installDesignRuntime.toString()}:${createStaticHtmlSanitizer.toString()}`,
+  `static:${PAGE_RENDERING_VERSION}:${installDesignRuntime.toString()}:${createStaticHtmlSanitizer.toString()}`,
 );
 const INTERACTIVE_RENDERER_HASH = sha256Hex(
-  `interactive:${installArtifactFrameRuntime.toString()}`,
+  `interactive:${PAGE_RENDERING_VERSION}:${installArtifactFrameRuntime.toString()}`,
 );
 
 /** Printing reuses the static and interactive paths; its identity names both. */
@@ -245,6 +247,11 @@ function rendererBundleHash(kind: Exclude<PreviewJob["kind"], "mermaid">): strin
     case "pdf-thumbnail":
       return pdfRendererBundleHash();
   }
+}
+
+/** Whether a job lays out an HTML page, which only a worker of this version may certify. */
+function rendersPage(kind: PreviewJob["kind"]): boolean {
+  return kind === "html-static" || kind === "html-interactive" || kind === "html-print";
 }
 
 /** Whether a job runs authored JavaScript (and so needs an OS boundary). */
@@ -1090,7 +1097,10 @@ export class TranscriptPreviewRunner implements PreviewRunner {
           preparedDocument: job.preparedDocument,
           contentSecurityPolicy: job.contentSecurityPolicy,
           profile: job.profile,
-          theme: { tokens: artifactThemeDefaults(job.profile.theme) },
+          theme: {
+            tokens: artifactThemeDefaults(job.profile.theme),
+            initialStyle: artifactInitialThemeStyle(job.profile.theme),
+          },
           probes: job.probes ?? [],
           ...(job.readinessNonce ? { readinessNonce: job.readinessNonce } : {}),
           ...(job.identity ? { identity: job.identity } : {}),
@@ -1105,7 +1115,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
             tokens: artifactThemeDefaults(job.print.theme),
             ...(job.document.type === "static"
               ? { baseStyle: staticArtifactBaseStyle(job.document.html) }
-              : {}),
+              : { initialStyle: artifactInitialThemeStyle(job.print.theme) }),
           },
           document: job.document,
         };
@@ -1319,6 +1329,25 @@ export class TranscriptPreviewRunner implements PreviewRunner {
         break;
     }
     const result = outcome.result;
+    // Before anything the result says is used: a failure an older worker
+    // reports is no more about this version's page than its picture is.
+    if (rendersPage(kind) && result.pageRendering !== PAGE_RENDERING_VERSION) {
+      this.settle(
+        ticket,
+        failed(
+          kind,
+          artifactError(
+            "renderer_unavailable",
+            this.options.isolation === "container"
+              ? "Rebuild the isolated preview worker to use this version's page renderer"
+              : "The preview worker does not match this version's page renderer",
+            { operationId, resource: "page-renderer" },
+          ),
+          build,
+        ),
+      );
+      return;
+    }
     const blockedRequests = result.blockedRequests ?? {};
     const captures = decodeCaptures(result);
     const bounded = boundDiagnostics(result.diagnostics ?? []);

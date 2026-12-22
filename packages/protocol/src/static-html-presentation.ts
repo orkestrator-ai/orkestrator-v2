@@ -22,6 +22,7 @@
  */
 import { normalizeArtifactLink } from "./artifact-frame-channel.js";
 import {
+  ARTIFACT_STATIC_LAYOUT_STYLE,
   ARTIFACT_THEMED_BASE_STYLE,
   ARTIFACT_VERIFIED_BASE_STYLE,
 } from "./artifact-theme-defaults.js";
@@ -281,6 +282,8 @@ export function installStaticHtmlPresentationRuntime(
     maxTextCharacters: number;
     textChunkCharacters: number;
     maxFindQueryCharacters: number;
+    /** `ARTIFACT_STATIC_LAYOUT_STYLE`, which the preview worker applies too. */
+    layoutStyle: string;
     /** `ARTIFACT_THEMED_BASE_STYLE`, for a document that uses the theme tokens. */
     themedStyle: string;
     /** `ARTIFACT_VERIFIED_BASE_STYLE`, for one that does not. */
@@ -339,9 +342,7 @@ export function installStaticHtmlPresentationRuntime(
 
   // Zero-specificity defaults: authored CSS always wins over them.
   const HOST_STYLE =
-    ":where(html){-webkit-text-size-adjust:100%;overflow-wrap:break-word}" +
-    ":where(img,video){max-width:100%;height:auto}" +
-    ":where(svg){max-width:100%}" +
+    config.layoutStyle +
     ":where(summary){cursor:pointer}" +
     "::highlight(ork-find-match){color:inherit;background-color:rgb(250 204 21/.32)}" +
     "::highlight(ork-find-active){color:inherit;background-color:rgb(251 146 60/.78)}" +
@@ -741,6 +742,7 @@ function runtimeScript(nonce: string | null): string {
     maxTextCharacters: STATIC_PRESENTATION_POLICY.maxSearchTextCharacters,
     textChunkCharacters: STATIC_PRESENTATION_POLICY.searchTextChunkCharacters,
     maxFindQueryCharacters: STATIC_HTML_MAX_FIND_QUERY_CHARACTERS,
+    layoutStyle: ARTIFACT_STATIC_LAYOUT_STYLE,
     themedStyle: ARTIFACT_THEMED_BASE_STYLE,
     verifiedStyle: ARTIFACT_VERIFIED_BASE_STYLE,
   };

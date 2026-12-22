@@ -1,4 +1,5 @@
 import {
+  ARTIFACT_STATIC_LAYOUT_STYLE,
   ARTIFACT_THEMED_BASE_STYLE,
   ARTIFACT_VERIFIED_BASE_STYLE,
 } from "./artifact-theme-defaults.js";
@@ -58,6 +59,7 @@ async function frameWith(url = "https://frame.invalid/doc"): Promise<Frame> {
       maxTextCharacters: STATIC_PRESENTATION_POLICY.maxSearchTextCharacters,
       textChunkCharacters: STATIC_PRESENTATION_POLICY.searchTextChunkCharacters,
       maxFindQueryCharacters: STATIC_HTML_MAX_FIND_QUERY_CHARACTERS,
+      layoutStyle: ARTIFACT_STATIC_LAYOUT_STYLE,
       themedStyle: ARTIFACT_THEMED_BASE_STYLE,
       verifiedStyle: ARTIFACT_VERIFIED_BASE_STYLE,
     }),
@@ -296,6 +298,7 @@ describe("presentation runtime", () => {
       maxTextCharacters: 1,
       textChunkCharacters: 1,
       maxFindQueryCharacters: 1,
+      layoutStyle: "",
       themedStyle: "",
       verifiedStyle: "",
     });

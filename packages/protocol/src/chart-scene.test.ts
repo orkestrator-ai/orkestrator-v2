@@ -517,4 +517,19 @@ describe("value text", () => {
     expect(valueLabelFormatter([128_400], "ms")(128_400)).toBe("128k ms");
     expect(valueLabelFormatter([40], "requests")(40)).toBe("40");
   });
+
+  // A bar's label is often its only reading: a value that is there never prints as zero.
+  test("values below a thousandth keep the digits that tell them apart", () => {
+    const labels = (values: number[], unit?: string) =>
+      values.map(valueLabelFormatter(values, unit));
+    expect(labels([0.000015, 0.000003], "$")).toEqual(["$0.000015", "$0.000003"]);
+    expect(labels([0.0004, 0.0002])).toEqual(["0.0004", "0.0002"]);
+    expect(labels([-0.0004, 0])).toEqual(["-0.0004", "0.0000"]);
+    // Beside a large value too, and written as an exponent.
+    expect(labels([128_400, 0.0004])).toEqual(["128k", "0.0004"]);
+    expect(labels([2, 1e-9])).toEqual(["2", "1e-9"]);
+    // No more digits than the smallest needs, and none for zeros alone.
+    expect(labels([0.123456789, 0.5])).toEqual(["0.123", "0.500"]);
+    expect(labels([0, 0])).toEqual(["0", "0"]);
+  });
 });

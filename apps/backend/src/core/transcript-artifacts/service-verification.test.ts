@@ -4,9 +4,10 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { artifactError } from "@orkestrator/protocol/transcript-artifacts";
+import { artifactError, type ArtifactErrorCode } from "@orkestrator/protocol/transcript-artifacts";
 
 import type { PreviewJob, PreviewJobResult } from "./contracts.js";
+import type { ArtifactGrantVerb } from "./grants.js";
 import {
   CONVERSATION,
   ENV,
@@ -172,6 +173,129 @@ describe("draft and preview in one call", () => {
     );
     expect(created).toMatchObject({ ok: true, next: "preview_artifact" });
     expect(h.runner.calls).toHaveLength(0);
+  });
+
+  const failWith = (code: ArtifactErrorCode) => {
+    h.runner.respond = (job: PreviewJob): PreviewJobResult => ({
+      kind: job.kind,
+      ok: false,
+      error: artifactError(code, `test: ${code}`),
+      diagnostics: [],
+      omittedDiagnostics: 0,
+      captures: [],
+      blockedRequests: {},
+      browserBuild: h.runner.browserBuild,
+    });
+  };
+
+  // An edit cannot help a busy renderer, and spends the draft's repair budget.
+  test.each([
+    ["capacity_exceeded", "preview_artifact"],
+    ["renderer_unavailable", null],
+    ["validation_failed", "update_artifact"],
+    ["package_size_exceeded", "update_artifact"],
+  ] as const)("a preview that failed with %s points at %s", async (code, next) => {
+    await open();
+    failWith(code);
+    const created = await h.call("create_artifact", { requestKey: key(), draft: page() });
+    expect(created).toMatchObject({ ok: true, status: "failed", next });
+    expect(created.operation.error.code).toBe(code);
+
+    // Following a retry's advice works: the same revision previews again.
+    if (next !== "preview_artifact") return;
+    h.runner.respond = null;
+    const again = await h.call("preview_artifact", {
+      requestKey: key(),
+      artifactId: created.artifactId,
+      revision: 1,
+    });
+    expect(again).toMatchObject({ status: "succeeded", next: "publish_artifact" });
+  });
+
+  test("a preview somebody cancelled advises neither an edit nor another preview", async () => {
+    await open();
+    h.runner.hold();
+    const creating = h.call("create_artifact", { requestKey: key(), draft: page() });
+    await h.runner.started.promise;
+    const [operation] = h.service.store.records(ENV).list("operation");
+    const cancelled = await h.call("cancel_artifact_operation", {
+      requestKey: key(),
+      operationId: operation!.operationId,
+    });
+    expect(cancelled.isError).toBe(false);
+    const created = await creating;
+    expect(created).toMatchObject({ ok: true, status: "cancelled" });
+    expect(created.next).toBeNull();
+  });
+
+  /** What only `get_artifact_operation` may answer. */
+  const withheld = ["image", "captures", "receiptId", "diagnostics", "evidence", "operation"];
+  const grantOf = (verbs: ArtifactGrantVerb[]) =>
+    h.service.mintArtifactGrant({
+      environmentId: ENV,
+      projectId: PROJECT,
+      conversationKey: CONVERSATION,
+      turnId: "turn-1",
+      verbs,
+    }).grant;
+  const shared = { environmentId: ENV, projectId: PROJECT };
+
+  test("a grant that may preview but not read gets the admission alone", async () => {
+    await open();
+    const scopeCapability = grantOf(["create", "preview"]);
+    const created = await h.call(
+      "create_artifact",
+      { requestKey: key(), draft: page(), scopeCapability },
+      shared,
+    );
+    expect(created).toMatchObject({ ok: true, revision: 1 });
+    expect(created.operationId).toBeString();
+    const previewed = await h.call(
+      "preview_artifact",
+      { requestKey: key(), artifactId: created.artifactId, revision: 1, scopeCapability },
+      shared,
+    );
+    expect(previewed).toMatchObject({ ok: true });
+    expect(previewed.operationId).toBeString();
+    for (const answer of [created, previewed])
+      for (const field of withheld) expect(answer).not.toHaveProperty(field);
+
+    // The same calls with the read verb carry the result.
+    const full = await h.call(
+      "create_artifact",
+      {
+        requestKey: key(),
+        draft: page(),
+        scopeCapability: grantOf(["create", "preview", "read"]),
+      },
+      shared,
+    );
+    expect(full).toMatchObject({ status: "succeeded", next: "publish_artifact" });
+    expect(full.image).toBeDefined();
+  });
+
+  test("a grant revoked while its preview runs gets the admission alone", async () => {
+    await open();
+    h.runner.hold();
+    const creating = h.call(
+      "create_artifact",
+      {
+        requestKey: key(),
+        draft: page(),
+        scopeCapability: grantOf(["create", "preview", "read"]),
+      },
+      shared,
+    );
+    await h.runner.started.promise;
+    expect(h.service.revokeArtifactGrantsForTurn(ENV, "turn-1")).toBe(1);
+    h.runner.release();
+    const created = await creating;
+    expect(created).toMatchObject({ ok: true, revision: 1 });
+    for (const field of withheld) expect(created).not.toHaveProperty(field);
+    // The preview itself finished and is there for a caller with authority.
+    await h.service.drain();
+    const read = await h.call("get_artifact_operation", { operationId: created.operationId });
+    expect(read.operation).toMatchObject({ status: "succeeded" });
   });
 
   test("a chart answers with its receipt, and trimming never drops what publishing needs", async () => {

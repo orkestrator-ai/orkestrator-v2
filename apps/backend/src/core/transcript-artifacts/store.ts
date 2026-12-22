@@ -38,6 +38,7 @@ import { ARTIFACT_TOOL_POLICY } from "@orkestrator/protocol/rich-content-policy"
 import {
   type StorageDatabase,
   type StoreRows,
+  clearDeletion,
   deletionMarker,
   markDeletion,
 } from "../storage/index.js";
@@ -103,6 +104,11 @@ export function isArtifactEnvironmentId(value: string): boolean {
  */
 function directoryNameFor(environmentId: string): string {
   return environmentId.replaceAll(":", "~");
+}
+
+/** Key of a whole coordinator's deletion marker; no environment id contains `:` like this. */
+function coordinatorFence(coordinatorId: string): string {
+  return `coordinator:${coordinatorId}`;
 }
 
 function environmentIdFromDirectory(name: string): string {
@@ -240,9 +246,35 @@ export class TranscriptArtifactStore {
   }
 
   isDeleted(environmentId: string): boolean {
-    return (
-      this.deleted.has(environmentId) ||
-      deletionMarker(this.database(), TRANSCRIPT_ARTIFACT_DELETION_SCOPE, environmentId) !== 0
+    return this.deleted.has(environmentId) || this.isFenced(this.database(), environmentId);
+  }
+
+  /** A deletion marker of its own, or of the coordinator it belongs to. */
+  private isFenced(database: StorageDatabase, environmentId: string): boolean {
+    const marked = (id: string) =>
+      deletionMarker(database, TRANSCRIPT_ARTIFACT_DELETION_SCOPE, id) !== 0;
+    if (marked(environmentId)) return true;
+    const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+    return coordinatorId !== null && marked(coordinatorFence(coordinatorId));
+  }
+
+  /**
+   * Marks every conversation of a coordinator deleted, known here or not. The
+   * marker outlives the coordinator's own records, so cleanup can finish a
+   * deletion that failed after they were gone.
+   */
+  fenceCoordinator(coordinatorId: string): void {
+    const database = this.database();
+    database.transaction(() =>
+      markDeletion(database, TRANSCRIPT_ARTIFACT_DELETION_SCOPE, coordinatorFence(coordinatorId)),
+    );
+  }
+
+  /** Lifts the marker of a coordinator whose removal failed and kept it. */
+  unfenceCoordinator(coordinatorId: string): void {
+    const database = this.database();
+    database.transaction(() =>
+      clearDeletion(database, TRANSCRIPT_ARTIFACT_DELETION_SCOPE, coordinatorFence(coordinatorId)),
     );
   }
 
@@ -270,10 +302,7 @@ export class TranscriptArtifactStore {
     this.requireEnvironment(environmentId);
     const database = this.database();
     return database.transaction(() => {
-      if (
-        this.deleted.has(environmentId) ||
-        deletionMarker(database, TRANSCRIPT_ARTIFACT_DELETION_SCOPE, environmentId) !== 0
-      ) {
+      if (this.deleted.has(environmentId) || this.isFenced(database, environmentId)) {
         throw new ArtifactFailure(artifactError("not_found", "Artifact not found"));
       }
       const result = work(this.records(environmentId));

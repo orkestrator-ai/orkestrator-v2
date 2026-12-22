@@ -2,7 +2,7 @@
  * Artifacts of a coordinator conversation, whose runtime id
  * (`coordinator:<coordinator>:<conversation>`) stands in for an environment id.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -79,6 +79,111 @@ describe("coordinator conversations", () => {
     await h.service.deleteCoordinator(COORDINATOR);
     expect(await h.service.store.knownEnvironmentIds()).toEqual([runtime("main", "other"), ENV]);
     expect(h.service.publicationsForConversation(runtime("main"), sessionKey("main"))).toEqual([]);
+  });
+
+  /** Removing this conversation's files fails until the returned function is called. */
+  function failRemovalOf(conversation: string): () => void {
+    const store = h.service.store;
+    const directory = store.environmentDirectory.bind(store);
+    const spy = spyOn(store, "environmentDirectory").mockImplementation((environmentId) => {
+      // After the records are gone, where a real `rm` failure would land.
+      if (environmentId === runtime(conversation) && store.isDeleted(environmentId))
+        throw new Error("EBUSY: resource busy or locked");
+      return directory(environmentId);
+    });
+    return () => spy.mockRestore();
+  }
+  const directories = () => readdir(join(h.dataDir, "transcript-artifacts"));
+
+  test("one failed removal is reported, and every other conversation still goes", async () => {
+    await publish(scope("a-first"));
+    await publish(scope("b-second"));
+    await publish();
+    const restore = failRemovalOf("a-first");
+    await expect(h.service.deleteCoordinator(COORDINATOR)).rejects.toThrow(
+      "Artifacts of 1 coordinator conversation could not be removed; cleanup will retry",
+    );
+    expect(await h.service.store.knownEnvironmentIds()).toEqual([runtime("a-first"), ENV]);
+    // Nothing of the failed one is served meanwhile, and nothing new gets in.
+    expect(
+      h.service.publicationsForConversation(runtime("a-first"), sessionKey("a-first")),
+    ).toEqual([]);
+    const late = await h.call(
+      "create_artifact",
+      {
+        requestKey: key(),
+        draft: { title: "P", summary: "S", payload: { kind: "html-static", html: "<p>x</p>" } },
+      },
+      scope("a-first"),
+    );
+    expect(late.isError).toBe(true);
+
+    // A pass that fails again keeps it for the next one.
+    expect(await h.service.runCleanup()).toMatchObject({ deletionsFinished: 0 });
+    restore();
+    expect(await h.service.runCleanup()).toMatchObject({ deletionsFinished: 1, environments: 1 });
+    expect(await directories()).toEqual([ENV]);
+    // Asking again, as a repeated project removal does, now succeeds.
+    await h.service.deleteCoordinator(COORDINATOR);
+  });
+
+  test("cleanup after a restart finishes a removal that failed or never began", async () => {
+    await publish(scope("a-failed"));
+    failRemovalOf("a-failed");
+    await expect(h.service.deleteCoordinator(COORDINATOR)).rejects.toThrow("could not be removed");
+    // A crash straight after the fence: this coordinator's records are untouched.
+    await publish(scope("main", "other"));
+    h.service.fenceCoordinator("other");
+    expect(await directories()).toHaveLength(2);
+
+    await h.reopen();
+    expect(await h.service.runCleanup()).toMatchObject({ deletionsFinished: 2, environments: 0 });
+    expect(await directories()).toEqual([]);
+    expect(await h.service.store.knownEnvironmentIds()).toEqual([]);
+  });
+
+  test("a fence lifted because the workspace stayed lets the conversation publish again", async () => {
+    await publish(scope("main"));
+    h.service.fenceCoordinator(COORDINATOR);
+    expect(h.service.store.isDeleted(runtime("main"))).toBe(true);
+    // Another coordinator, and the environments, are never covered by it.
+    expect(h.service.store.isDeleted(runtime("main", "other"))).toBe(false);
+    expect(h.service.store.isDeleted(ENV)).toBe(false);
+    h.service.unfenceCoordinator(COORDINATOR);
+    await publish(scope("main"));
+    expect(h.service.publicationsForConversation(runtime("main"), sessionKey("main"))).toHaveLength(
+      2,
+    );
+  });
+
+  // Why the kind is not offered to a coordinator: a snapshot is of the
+  // caller's own environment's run, and a coordinator's workers are others.
+  test("a worker's run in the same project cannot be snapshotted from a coordinator", async () => {
+    await h.storage.saveMultiReviewWorkflow("mr-1", ENV, 1, {
+      version: 1,
+      controller: "backend",
+      id: "mr-1",
+      environmentId: ENV,
+      projectId: PROJECT,
+      targetBranch: "main",
+      reviewers: [],
+      fixModel: { agent: "claude", model: "opus" },
+      phase: "completed",
+      createdAt: "2026-10-20T09:00:00Z",
+      updatedAt: "2026-10-20T10:00:00Z",
+      backendRevision: 1,
+    });
+    const args = () => ({
+      requestKey: key(),
+      draft: {
+        title: "Review",
+        summary: "S",
+        payload: { kind: "workflow-snapshot", workflowId: "multi-review", runId: "mr-1" },
+      },
+    });
+    expect((await h.call("create_artifact", args())).isError).toBe(false);
+    const refused = await h.call("create_artifact", args(), scope("main"));
+    expect(refused).toMatchObject({ isError: true, error: { code: "not_found" } });
   });
 });
 

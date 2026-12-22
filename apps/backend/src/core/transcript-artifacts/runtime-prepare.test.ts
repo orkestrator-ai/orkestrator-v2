@@ -18,8 +18,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { retryOnAddressInUse } from "@orkestrator/protocol/testing/ports";
+import { DEFAULT_PREVIEW_PROFILE } from "@orkestrator/protocol/transcript-artifacts-validation";
 
 import type { PreviewRunner } from "./contracts.js";
+import { artifactPrintProfile } from "./print-profile.js";
 import { createHarness, key, settle, ENV } from "./service-test-support.js";
 import { WORKER_CONTEXT_LABEL, workerContextDigest } from "./preview-worker-context-digest.js";
 import { localWorkerPinFile, prepareWorkerImage } from "./preview-worker-prepare.js";
@@ -560,6 +562,96 @@ describe("a locally prepared worker after an upgrade", () => {
       expect(runtime.runner.status().isolation).toBe("container");
     },
   );
+
+  /** A worker from before page rendering was versioned: right shape, no version. */
+  const olderPageWorker = (kind: "html-static" | "html-print", pageRendering?: string) => ({
+    supervise: () => ({
+      outcome: Promise.resolve({
+        type: "result" as const,
+        result: {
+          ok: true,
+          kind,
+          browserBuild: "old-chromium",
+          diagnostics: [],
+          blockedRequests: {},
+          captures: [],
+          ...(pageRendering ? { pageRendering } : {}),
+          ...(kind === "html-static"
+            ? { effectiveHtml: "<h1>Hi</h1>", elementCount: 1 }
+            : { pdf: "", pageCount: 1 }),
+        },
+      }),
+      exited: Promise.resolve({ verified: true, pids: [], browserPid: null }),
+      cancel: () => undefined,
+      browserPid: () => null,
+      workerPid: () => null,
+      scratchDir: () => null,
+      reap: async () => true,
+    }),
+  });
+  const configuredOldWorker = async (runner: ReturnType<typeof olderPageWorker>) => {
+    const runtime = await createTranscriptArtifactRuntime({
+      dataDir: preparedEarlier(OTHER_CONTEXT),
+      env: {
+        ORKESTRATOR_ARTIFACT_PREVIEW_DOCKER: fakeDocker(true, OTHER_CONTEXT).cli,
+        ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION: "container",
+      },
+      workerBuildContext: { context: buildContext(), stageScript: null },
+      logger: capture().logger,
+      runner,
+    });
+    cleanups.push(() => runtime.close());
+    return runtime;
+  };
+  const OLD_PAGE_WORKER = {
+    code: "renderer_unavailable",
+    // Nothing a caller retries: only preparing the worker again helps.
+    retryClass: "never",
+    resource: "page-renderer",
+    message: expect.stringContaining("Rebuild the isolated preview worker"),
+  };
+
+  test.each([undefined, "artifact-page-rendering:v1"])(
+    "an outdated worker's HTML preview earns no receipt, and says what to rebuild (%s)",
+    async (pageRendering) => {
+      const runtime = await configuredOldWorker(olderPageWorker("html-static", pageRendering));
+      const harness = await createHarness({ runtime });
+      cleanups.push(() => harness.close());
+      const { artifactId } = await harness.call("create_artifact", {
+        requestKey: key(),
+        draft: {
+          title: "Report",
+          summary: "",
+          payload: { kind: "html-static", html: "<h1>Hi</h1>" },
+        },
+      });
+      const { operationId } = await harness.call("preview_artifact", {
+        requestKey: key(),
+        artifactId,
+        revision: 1,
+      });
+      const { operation } = await settle(harness, operationId);
+      expect(operation).toMatchObject({ status: "failed", error: OLD_PAGE_WORKER });
+      expect(operation.receiptId).toBeUndefined();
+      expect(harness.service.store.records(ENV).list("receipt")).toEqual([]);
+    },
+  );
+
+  test("an outdated worker's PDF is refused the same way", async () => {
+    const runtime = await configuredOldWorker(olderPageWorker("html-print"));
+    const result = await runtime.runner.run(
+      {
+        kind: "html-print",
+        print: artifactPrintProfile("a4", DEFAULT_PREVIEW_PROFILE),
+        profile: DEFAULT_PREVIEW_PROFILE,
+        document: { type: "static", html: "<h1>Hi</h1>" },
+      },
+      { environmentId: ENV, conversationKey: "conv", operationId: "op_oldprint000001" },
+      new AbortController().signal,
+    );
+    expect(result).toMatchObject({ ok: false, kind: "html-print", error: OLD_PAGE_WORKER });
+    expect(result).not.toHaveProperty("pdf");
+  });
 
   test("an image Docker cannot inspect is missing, not outdated", async () => {
     const { logger, warns } = capture();

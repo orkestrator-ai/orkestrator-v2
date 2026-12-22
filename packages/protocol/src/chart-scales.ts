@@ -140,25 +140,29 @@ const MAX_LABEL_UNIT_CHARACTERS = 4;
 /**
  * Formatter for the values printed beside bars: one number of decimals for
  * the whole chart, so a column of them lines up, and compact from 10,000 up.
+ * Three decimals at most, or as many as the smallest value needs for three
+ * significant digits: a label is often a bar's only reading, so a value that
+ * is not zero never prints as zero.
  */
 export function valueLabelFormatter(
   values: readonly number[],
   unit?: string,
 ): (value: number) => string {
-  const decimals = Math.min(
-    3,
-    Math.max(0, ...values.map((value) => String(value).split(".")[1]?.length ?? 0)),
-  );
+  // An exponent (1e-7) has no decimals to count; it is shown as it is.
+  const plain = values.filter((value) => value !== 0 && !/e/.test(String(value)));
+  const written = Math.max(0, ...plain.map((value) => String(value).split(".")[1]?.length ?? 0));
+  const smallest = Math.min(1, ...plain.map(Math.abs));
+  const decimals = Math.min(written, Math.max(3, 2 - Math.floor(Math.log10(smallest))));
   const shownUnit = unit && unit.length <= MAX_LABEL_UNIT_CHARACTERS ? unit : undefined;
   return (value) => {
     const abs = Math.abs(value);
     const compact = abs >= 10_000;
-    // An exponent (1e-7) has no decimals to count; show it as it is.
+    const fixed = value.toFixed(decimals);
     const text = compact
       ? formatTickNumber(value, 10 ** Math.max(1, Math.floor(Math.log10(abs)) - 2))
-      : /e/.test(String(value))
+      : /e/.test(String(value)) || (value !== 0 && Number(fixed) === 0)
         ? String(value)
-        : value.toFixed(decimals);
+        : fixed;
     return withUnit(text, shownUnit);
   };
 }

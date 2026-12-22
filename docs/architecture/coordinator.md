@@ -2591,8 +2591,12 @@ worker, and it landed in the worker's transcript.
   the environment. The conversation's tab comes from the revalidated workspace,
   never from the caller, and the credential already names the conversation, so
   the tools take no `scopeCapability`.
+- **Kinds.** Every kind but `workflow-snapshot`, which reads a run of an
+  environment that a coordinator does not have.
 - **Lifetime.** Closing a conversation keeps its artifacts. They are deleted
-  with the project, after its workspace is gone.
+  with the project: removal first fences them, so nothing can add one, then
+  removes the project and deletes them last. If that last step fails, the removal
+  reports it and the artifact cleanup finishes the deletion.
 - **Cost.** Every schema is sent on every turn. The five cost about 6.8 KB
   (`coordinator-schema-size.test.ts`), so `get_artifact` and
   `cancel_artifact_operation` are left out.

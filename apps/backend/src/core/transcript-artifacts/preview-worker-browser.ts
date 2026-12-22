@@ -127,6 +127,19 @@ export function applyStaticTheme(theme: {
   root.style.colorScheme = theme.appearance;
 }
 
+/**
+ * Init script of an interactive page: its first theme, before any of its
+ * scripts. An adopted sheet follows the document's own, so it replaces the
+ * injected defaults, while authored rules (and later the host's inline
+ * tokens) still win over its zero specificity.
+ */
+export function applyInitialTheme(style: string): void {
+  if (!style) return;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(style);
+  document.adoptedStyleSheets = [sheet];
+}
+
 /** Runs in the page: the size its frame would report, and any sideways overflow. */
 export function measurePage(): { height: number; overflowX: number } {
   const root = document.documentElement;

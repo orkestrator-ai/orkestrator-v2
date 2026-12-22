@@ -398,32 +398,40 @@ test("a new backend process follows what the last one left waiting, and stops wh
     const next = new StorageService(storage.getDataDir());
     await next.init();
     const notified: string[] = [];
-    const firstRead = Promise.withResolvers<void>();
-    let reads = 0;
-    const waiting = new NativeAgentWaitingSteers(
-      {
-        storage: next,
-        isStopped: () => false,
-        trackScan: (task) => task,
-        environmentRunning: async () => true,
-        provider: async () => {
-          reads += 1;
-          firstRead.resolve();
-          return provider;
+    const follower = () => {
+      const passes: Promise<unknown>[] = [];
+      const waiting = new NativeAgentWaitingSteers(
+        {
+          storage: next,
+          isStopped: () => false,
+          trackScan: (task) => {
+            passes.push(task);
+            return task;
+          },
+          environmentRunning: async () => true,
+          provider: async () => provider,
+          notifyQueue: (queue) => notified.push(queue),
+          refreshProjection: async () => null,
         },
-        notifyQueue: (queue) => notified.push(queue),
-        refreshProjection: async () => null,
-      },
-      { firstMs: 5, maxMs: 5, unavailableMs: 5 },
-    );
+        { firstMs: 5, maxMs: 5, unavailableMs: 5 },
+      );
+      return { waiting, passes };
+    };
+    const { waiting, passes } = follower();
+    // Polls at the same rate and is never stopped, so its passes measure how
+    // long the stopped one has had to ask again.
+    const control = follower();
     try {
       await waiting.start();
-      await firstRead.promise;
+      await until(() => passes.length > 1);
       waiting.dispose();
-      await Bun.sleep(30);
-      const stoppedAt = reads;
-      await Bun.sleep(30);
-      expect(reads).toBe(stoppedAt);
+      await Promise.all(passes);
+      const stoppedAt = passes.length;
+      await control.waiting.start();
+      await until(() => control.passes.length > 4);
+      control.waiting.dispose();
+      await Promise.all(control.passes);
+      expect(passes).toHaveLength(stoppedAt);
 
       answer("absent");
       await waiting.start();
@@ -435,6 +443,7 @@ test("a new backend process follows what the last one left waiting, and stops wh
       expect((await next.getNativeAgentSession(key))?.waitingSteers).toBeUndefined();
     } finally {
       waiting.dispose();
+      control.waiting.dispose();
     }
   });
 });

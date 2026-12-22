@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseSync, visitorKeys, type CallExpression, type Node } from "oxc-parser";
 
 /**
- * Static guard for the store write rules (`AGENTS.md` "Storage rules",
+ * Static guard for the store write rules (`docs/architecture/storage.md` "Storage rules",
  * `docs/architecture/storage.md` "Concurrency").
  *
  * `saveJson` and `saveSensitiveJson` persist a store's complete value as a row

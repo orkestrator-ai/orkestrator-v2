@@ -411,7 +411,7 @@ export function detachWaitMs(platform: string, override: string | undefined): nu
 /**
  * Whether the detach case has to close every renderer for the wait. Codex's
  * tab-facing reads (`GET /session/:id`, `/messages`) refresh the thread's
- * idle clock by design (`bridges/codex-bridge` and the root `AGENTS.md`), so
+ * idle clock by design (`bridges/codex-bridge` and `bridges/AGENTS.md`), so
  * an open tab keeps its thread attached for as long as it is open; only a
  * wait with no renderer can observe the detach. Claude and Pi ignore reads.
  */

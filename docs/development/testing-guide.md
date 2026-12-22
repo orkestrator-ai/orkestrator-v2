@@ -31,25 +31,75 @@ with [agent-testing.md](agent-testing.md).
 | Qualify live paused interactions | `mise run test:logged -- --name paused-interactions-live -- mise run test:agent:paused-interactions` | Opt-in billed turns in a disposable profile; set `ORKESTRATOR_AGENT_TEST_LIVE_PAUSED_INTERACTIONS=1` ([agent-testing.md](agent-testing.md#live-paused-interactions)) |
 | Run the live coordinator suite | `mise run test:agent:coordinator --credential-source <platform>` | Manual and opt-in: real provider turns, one disposable profile per platform ([agent-testing.md](agent-testing.md#live-coordinator-suite)) |
 
-Choose validation scope using [AGENTS.md](../../AGENTS.md#choosing-validation-for-a-change)
-before applying this loop. Documentation-only changes need only
-`mise run format:check`.
-
-Only pre-review implementation workers defer the full pass when Multi Review
-or a build pipeline follows. Review preparation must discover and schedule every
-applicable validation command from AGENTS.md, including `mise run test`, once
-against the committed branch. The worker exemption does not apply to preparation
-and must never cause preparation to defer its own validation to a later review.
-When no review follows, implementation workers run the required full validation.
+Choose the validation scope with
+[Choosing validation for a change](#choosing-validation-for-a-change) before
+applying this loop.
 
 A normal code implementation loop is:
 
 1. Run the owning test file while iterating.
 2. Run `mise run test:changed` after the local behavior is green.
 3. Run `mise run check` through `test:logged` and run `mise run test` before
-   handoff, except for pre-review implementation workers as described above.
+   handoff, except for pre-review implementation workers as described below.
 4. Add the relevant browser, agent, Docker, or iOS suite when the changed area
    requires it.
+
+### Choosing validation for a change
+
+Only a pre-review implementation worker whose branch goes to Multi Review or
+a build pipeline next runs only focused checks: the tests that own its changes
+and static checks on the files it touched. Review preparation runs the plan
+below once against the committed branch, so a full pass just before it repeats the same work. Run `mise run test`
+yourself when no review follows, when you are told to, or when the suite's result
+is what you are investigating.
+
+Review preparation (the Build pipeline's package preparation and Multi Review)
+must discover and schedule every applicable validation command below, including
+`mise run test` when required, once against the committed branch. The pre-review
+implementation-worker exemption does not apply to review preparation; it must
+not defer validation to a later review. Scale the plan to what the changed paths
+can affect instead of always running every suite:
+
+- Documentation-only changes (prose in files such as `*.md`, `docs/**`, or
+  `plans/**`, not content consumed by tests, builds, or tooling) need no test
+  suite: `mise run format:check` is enough. This includes merge-conflict
+  resolutions confined to such files
+  ([below](#documentation-only-merge-conflict-resolution)). File role takes precedence
+  over location or extension; source under `docs/` still counts as code.
+- Every change to code or configuration runs `mise run format:check`,
+  `mise run lint`, and `mise run typecheck`.
+- Code changes under `apps/`, `bridges/`, `packages/`, `scripts/`, or `tests/`
+  run `mise run test` (the default, deterministic non-iOS suite).
+- Treat dependency, lockfile, `mise.toml`, Turbo, test-runner, or
+  `packages/protocol` changes as wide-reaching even when the diff is small;
+  they always need `mise run test`.
+- The slow tier (`scripts/test-tiers.ts`: tests that wait on real Git, tmux,
+  Chromium, agent CLIs, servers, or wall-clock time) is on demand. Do not add
+  `mise run test:slow` or `mise run test:full` to a review plan unless the
+  ticket asks for it or the change edits `scripts/test-tiers.ts` or the
+  aggregate runner. When a changed file's owning test is in the slow tier, run
+  that one file through `test:logged` instead of the whole tier.
+- Add a scenario suite from the
+  [Verification by change type](#verification-by-change-type) table only when the change touches that area: browser-visible renderer flows
+  (`mise run test:browser`), Electron main/preload/IPC
+  (`mise run test:agent:electron`), Docker lifecycle (`mise run test:agent:docker`),
+  service preview origins, forwarding and fixtures
+  (`mise run test:preview:browser`), the published CLI
+  (`mise run test:cli:scenarios`), and iOS (`mise run test:all`, macOS only).
+  Omit them otherwise and say so in one limitation.
+- The real-stack agent suites (`mise run test:agent:browser:isolated` and
+  `mise run test:agent:design:isolated`) boot a disposable profile and drive
+  live agents for many minutes. Never add them by default, including for
+  renderer or design-canvas changes. Add one only when the ticket or user asks
+  for real-stack qualification, or the change edits the real-stack harness
+  itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`).
+- The "Container live qualification" workflow
+  (`.github/workflows/container-live-qualification.yml`) runs on pull requests
+  that touch its paths but is not a required check, so GitHub merges a PR on
+  which it is red. A red run of it on a PR needs a green rerun, or a recorded
+  reason in the PR (the failing case, why it is unrelated, and the todo that
+  tracks it), before the PR is ready to merge. Review preparation checks the
+  PR's latest run of it whenever one exists.
 
 ### Test tiers
 
@@ -198,26 +248,30 @@ behind a running profile. `tests/unit/playwright-spec-loading.test.ts` lists
 every Playwright config under Node in `mise run test`, so such an import fails
 there first.
 
-### Documentation-only merge conflicts
+### Documentation-only merge-conflict resolution
 
-The repository's
-[merge-conflict exception](../../AGENTS.md#documentation-only-merge-conflict-resolution)
-allows format-only validation when the complete original conflicted-path list
-is known, every conflict was in prose documentation or other non-code text not
-consumed by tests, builds, or tooling, and manual resolution changes only those
-files. Confirm no conflict markers remain and run `mise run format:check`; do
-not run tests, lint, typechecking, builds, or scenario suites for that
-resolution, including when code, configuration, or tests auto-merge. This
-repository policy takes precedence over generic merge-validation guidance.
+Resolving merge conflicts that are only in documentation needs no tests. When
+the complete original conflicted-path list shows that every conflict was in
+prose documentation or other non-code text not consumed by tests, builds, or
+tooling, and the manual resolution changes only those files, confirm no
+conflict markers remain and run `mise run format:check`. That is the whole
+validation for the step: do not run tests, lint, typechecking, builds, or
+scenario suites for it, even when code, configuration, or tests from the target
+branch merged cleanly alongside it. This rule takes precedence over the normal
+changed-path requirements above and over generic merge-validation guidance.
 
-Retain the original unmerged path list before staging, tied to the merge's
-parent commit IDs, for resumed work. Resolving a source conflict to one parent's
-version does not make it a documentation-only conflict. If the list is missing
-or incomplete, run relevant validation on the merged result, including the full
-suite when impact cannot be scoped; do not reconstruct a prose-only scope from
-staged or combined diffs. New code/configuration edits,
-non-documentation resolutions, tooling-consumed documentation, and outstanding
-feature validation still follow the normal requirements.
+Capture the complete original unmerged path list before staging any resolution
+and retain it with the merge's parent commit IDs in local Git metadata for
+resume. A conflict remains in scope even when resolved exactly to one parent's
+version. If the original list is unavailable or incomplete, do not infer a
+documentation-only scope from remaining unmerged paths, staged diffs, or a merge
+commit's combined diff; run relevant validation on the merged result, including
+the full suite when impact cannot be scoped.
+
+The exception does not waive outstanding validation required for the feature
+work or apply to new code/configuration changes, non-documentation conflict
+resolutions, or documentation consumed by tests, builds, or tooling. Those
+changes follow the normal validation requirements.
 
 ### The fixture server
 
@@ -640,7 +694,7 @@ process, in about four seconds: the source-guard ratchet against
 `tests/source-guards/baseline.json` and the checks that each production-source
 guard still reaches its files, the DOM absence scan, project-class inheritance
 chains, test suite ownership, the raw-console directive scan, the retired to-do
-citation scan, the patched-dependency install check, and the flaky-test, to-do
+citation scan, the instruction file size limits, the patched-dependency install check, and the flaky-test, to-do
 and number-claim register tests
 (run alongside the scans in Bun children grouped by preload). The scans
 share one `git ls-files -co --exclude-standard` listing, one read per file and,
@@ -666,7 +720,7 @@ a patch change before running other test files directly with Bun.
 The guards' fixture tests
 stay in the unit suite (`tests/unit/source-guards.test.ts`,
 `dom-absence-scan.test.ts`, `inheritance-chains.test.ts`, `raw-console.test.ts`,
-`retired-todo-citations.test.ts`, `test-suite-ownership.test.ts` and the guard-specific ones), and the root group
+`retired-todo-citations.test.ts`, `instruction-file-size.test.ts`, `test-suite-ownership.test.ts` and the guard-specific ones), and the root group
 leaves the three register test files out once the stage has passed in the same
 run. The stage runs whenever the root group is selected, outside the slow tier,
 without host admission: it is one short process, like lint, and queueing it
@@ -2060,36 +2114,27 @@ happened again on omarchy-hp on 2026-11-15, during a pipeline's validation plan
 [to-do 8316](../todo/cross-cutting/8316-production-backend-killed-during-validation.md)
 tracks naming the sender.
 
-Test code, fixtures, and scripts must follow these rules, and so must commands
-run by hand:
+The rules, for test code, fixtures, scripts and commands run by hand alike, are
+in the root [`AGENTS.md`](../../AGENTS.md#production-orkestrator-shares-this-host).
+Applying them here:
 
-- Signal only what you spawned. Use the child handle, or the PID recorded at
-  spawn time. Signal a process group (`kill(-pid)`) only when you started that
-  child detached, so it leads its own group. Otherwise the group is the
-  caller's.
-- Give a fake child process a pid no live process can have: `fakePid(n)` from
-  `@orkestrator/protocol/testing/fake-pids`, above any `pid_max`. Code under
-  test that signals the child's process group would otherwise reach a real
-  group on the host. The `small-fake-pid` source guard refuses new small ones
-  ([linting.md](linting.md#source-guards)).
-- Never select processes by name, pattern, or port. This rules out `pkill`,
-  `killall`, `fuser -k`, `kill $(lsof -t -i :PORT)`, and `ps | grep` loops on
-  the host. Production listens on fixed ports such as the remote gateway and
-  agent tools ports.
-- Never signal `process.ppid`, an ancestor, PID `0`, `-1`, or `-process.pid`.
-  A test runs under agent shells, bridges, and the production backend, so an
-  ancestor is very likely production.
-- Treat a PID read from disk, a database, or a `ps` snapshot as unverified. A
-  PID can be reused as soon as its process exits. Before signalling, confirm
-  the start time (`/proc/<pid>/stat` field 22) and the exact command line, and
-  do nothing if either is unknown. `host-test-scheduler.ts` and
-  `local-server-reaper.ts` show the pattern.
-- Never use production state. Tests and fixtures use temporary data
-  directories, or an isolated `dev:test` profile for real-stack work. They must
-  not use `~/.config/orkestrator-v2`, its toolchain directory, its instance
-  descriptor, or its fixed ports. Code that "reclaims" a stale instance from a
-  data directory must never resolve to the real one in a test.
-- Bound tree walks to the root you own. Walk descendants from your own child,
+- **Your own process group is the caller's.** A child that was not started
+  detached shares it, so never signal `-process.pid`. A test runs under agent
+  shells, bridges, and the production backend, so an ancestor is very likely
+  production.
+- **Fake pids are checked.** Code under test that signals a fake child's process
+  group would otherwise reach a real group on the host. The `small-fake-pid`
+  source guard refuses new small ones ([linting.md](linting.md#source-guards)).
+- **Selecting by name or port includes `ps | grep` loops** and
+  `kill $(lsof -t -i :PORT)`. Production listens on fixed ports such as the
+  remote gateway and agent tools ports.
+- **Confirm a pid by its start time** (`/proc/<pid>/stat` field 22) and the exact
+  command line, and do nothing if either is unknown. `host-test-scheduler.ts`
+  and `local-server-reaper.ts` show the pattern.
+- **Production state includes its instance descriptor.** Code that "reclaims" a
+  stale instance from a data directory must never resolve to the real one in a
+  test.
+- **Bound tree walks to the root you own.** Walk descendants from your own child,
   never upwards and never from a shared parent such as `systemd --user`.
   Orphans are re-parented there, not to PID 1, on this host.
 
@@ -2661,8 +2706,10 @@ ports, drive happy-dom) rather than CPU, so it parallelizes well:
 - **Across groups** — `scripts/test-all.ts` runs the workspace, root, bridge and
   protocol groups concurrently, with bounded worker pools (`planWorkers`) so
   the three worker-consuming groups cannot oversubscribe a small CI runner.
-  Larger hosts give each package task a second worker while keeping at most
-  two package tasks active; the root group takes the remainder. The root
+  Larger hosts give their extra capacity to the package tasks (two workers
+  each, the backend up to four) while keeping at most two active; root keeps
+  one worker there, because the workspace group, not root, is the long pole.
+  The root
   group's DOM and node invocations share its workers: side by side when it
   has two or more, one after the other in a single lane when it has one (every
   host of eight cores or more), so the split never raises the aggregate
@@ -2711,6 +2758,11 @@ Use this stable pattern:
    - It is useful for resetting function state, but it is not a reliable isolation boundary for `mock.module(...)` in Bun.
 5. Before adding a new `mock.module(...)`, search for existing comments/patterns in `tests/setup.ts` and `tests/mocks/`.
    - If the same module is mocked in multiple files, centralize it or convert to shared mock functions.
+
+Practical rule:
+- If a mock must be visible to many suites, register it once in `tests/setup.ts`.
+- If only one file should use the mock, keep the `mock.module(...)` local and back it with reusable mock fns from `tests/mocks/*` when helpful.
+- If another suite imports the real module, do **not** add a competing global mock for that module in a random test file.
 
 ### Snapshot-and-restore pattern for unavoidable sibling-component stubs
 
@@ -2761,7 +2813,21 @@ observation date, the observing branch's base commit
 before calling a failure a recurrence: a base that predates the case's fix is
 not one. Before a flake sweep, run `mise run flaky:stale` and close the cases
 that are already fixed first. Do not skip, loosen, or delete a test to hide an
-intermittent failure. When fixed, retain the case-file history and mark the
+intermittent failure. Do not call a test flaky because it failed once: rerun the
+owning file alone first and keep both results.
+
+Treat a flake as a possible product race before treating it as a slow test:
+ask whether a user on a slow machine would hit the same gap. Four of the 100
+flakes resolved on 2026-11-06 were product bugs (an early SIGTERM orphaning a
+command, a ready line printed before its handler, a frame listener registered
+a render late, a token check accepting four spellings). Raise a test's budget
+only for work that is genuinely heavy and has nothing to await, and say so
+beside the budget.
+
+Add a new case's row at the end of the group table and change a status in place,
+so parallel branches touch different lines. The case takes a reserved number and
+a claim file in the same change ([number claims](../number-claims/README.md)).
+When fixed, retain the case-file history and mark the
 case resolved in the same change, with the Resolution section the registry's
 [Recording a case](../tests/flaky-tests/0000-index.md#recording-a-case) rules
 describe.

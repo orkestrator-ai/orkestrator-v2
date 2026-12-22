@@ -80,7 +80,7 @@ cited as `0026 (retired)`.
   (`scripts/coordinator-probes/claude-sandbox-write-probe.mjs`). Denying the
   checkout closes that whatever the hook admits; the hook is the whole
   boundary where no sandbox starts, so it also refuses every writing form it
-  can recognise (see `AGENTS.md`, "Coordinator shell allowlist"). Regression
+  can recognise (see [`bridges/claude-bridge/AGENTS.md`](../../bridges/claude-bridge/AGENTS.md#coordinator-shell-allowlist)). Regression
   test: `bridges/claude-bridge/src/conformance-coordinator-sandbox-live.test.ts`.
 - Pros: two independent layers on macOS and Linux; the network-only refusals
   cost nothing, because sandboxed coordinator commands have no network anyway.

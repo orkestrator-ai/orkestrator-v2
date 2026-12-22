@@ -2,7 +2,8 @@
 
 Status: Living — formatter, linter and type checker configuration and rationale.
 
-The short rules live in the root `AGENTS.md`. This guide keeps the reasons.
+This guide holds the rules and their reasons; the root `AGENTS.md` names the
+commands and points here.
 
 Formatting is [`bun fmt`](https://bun.com/docs/format), built into the pinned
 Bun runtime, and linting is [oxlint](https://oxc.rs) (`.oxlintrc.json`). Both
@@ -50,7 +51,8 @@ The repository-wide guards that need no build run in one fast stage,
 `mise run guards` (`scripts/guards.ts`; testing guide, "Guards"): the source
 guards below, the DOM absence scan, inheritance chains, test suite ownership,
 the raw-console directive scan, the [retired to-do citation](#retired-to-do-citations)
-scan, the patched-dependency install check, and the flaky-test index, to-do index and
+scan, the [instruction file sizes](#instruction-file-sizes), the patched-dependency
+install check, and the flaky-test index, to-do index and
 number-claim checks (`tests/unit/flaky-tests-index.test.ts`,
 `tests/unit/todo-index.test.ts`, `tests/unit/number-claims.test.ts`). `mise run
 test` runs that stage first, so review preparation hears about a broken guard
@@ -341,6 +343,30 @@ sample text) go in the module's `DATA_FILES` list with their reason. The check
 reads only the `to-do` forms: a bare `(NNNN)` or `NNNN task N` cannot be told
 apart from a flaky-test case or a report part number, so those are repointed by
 hand.
+
+## Instruction file sizes
+
+The `instruction-file-size` guard (`tests/source-guards/instruction-file-size.ts`)
+fails when an `AGENTS.md` or `CLAUDE.md` is larger than its limit, and names the
+file, its size and its limit:
+
+| File | Limit |
+| --- | --- |
+| Root `AGENTS.md` | 32 KiB (32,768 bytes), fixed. Codex reads no more than that by default. |
+| An area file listed in `tests/source-guards/instruction-file-limits.json` | Its recorded ceiling, which only goes down |
+| Any other instruction file | 32 KiB |
+
+The root file was split into area files once and grew back to 142 KB in three
+months, mostly as second copies of area rules that then went out of date. So a
+rule goes where the root table points, in one copy, and the root holds only what
+applies everywhere.
+
+When a listed file is full, shorten it, move detail to a guide under `docs/`, or
+split the area. After it shrinks, the guard also fails until its ceiling
+follows: run `bun tests/source-guards/instruction-file-size.ts`, which lowers
+ceilings and never raises one. Raising a ceiling takes a hand edit of the JSON
+file; say why in the pull request. After merging a branch that changed the same
+file, rerun the guard: both sides' rules must fit.
 
 ## Module boundaries
 

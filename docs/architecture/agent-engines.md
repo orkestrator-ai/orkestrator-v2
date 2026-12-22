@@ -1243,6 +1243,11 @@ database through `/api/integration` and `/api/credential`
 
 ### Maintaining the OpenCode integration
 
+OpenCode 2.x is the only OpenCode line; OpenCode 1.x and its
+`@opencode-ai/sdk` were retired on 2026-11-11. The backend talks to OpenCode
+2's own `/api/*` server through `OpenCode2Client`
+(`apps/backend/src/core/opencode2/client.ts`); do not add an OpenCode SDK.
+
 Agent version bumps follow
 [`docs/development/upgrade-agents.md`](../development/upgrade-agents.md). On an
 OpenCode bump, re-check:

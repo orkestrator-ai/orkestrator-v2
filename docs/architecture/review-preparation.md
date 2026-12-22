@@ -372,7 +372,8 @@ limitation says what ran instead and why. A skipped suite covers nothing. When
 the worker cannot read the changed paths, or the backend could not name the
 target branch, every command runs as planned. This repository marks `test:full`
 (replaced by `test`), `test:slow`, `test:all` and the real-stack
-`test:agent:*:isolated` suites, with the trigger paths AGENTS.md gives for each.
+`test:agent:*:isolated` suites, with the trigger paths the testing guide gives for each
+([Choosing validation for a change](../development/testing-guide.md#choosing-validation-for-a-change)).
 
 Each workspace has one validation lock, preventing separate review jobs from
 interfering. Waiting for another job is bounded by

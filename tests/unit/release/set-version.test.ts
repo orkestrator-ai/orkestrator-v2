@@ -69,10 +69,11 @@ function fixture() {
 
 describe("version bump", () => {
   test("documented manifest inventory agrees with the script", () => {
-    const instructions = readFileSync(path.resolve(import.meta.dir, "../../../AGENTS.md"), "utf8");
-    const section = instructions
-      .split("## Application Version Bumps")[1]!
-      .split("## Public CLI contract")[0]!;
+    const guide = readFileSync(
+      path.resolve(import.meta.dir, "../../../docs/development/releasing.md"),
+      "utf8",
+    );
+    const section = guide.split("\n## Application Version Bumps\n")[1]!.split("\n## ")[0]!;
     const documented = Array.from(
       section.matchAll(/^- `([^`]+package\.json|package\.json)`$/gm),
       (match) => match[1],

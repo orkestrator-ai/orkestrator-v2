@@ -30,7 +30,7 @@ and their real-provider, GitHub and answer-relay runs are on the
 (1021 (retired)).
 Engine internals live in [`agent-engines.md`](agent-engines.md). Control MCP
 operator detail lives in [`control-mcp.md`](control-mcp.md). Qualification
-invariants for agents live in `AGENTS.md` under **Coordinator qualification**.
+invariants for agents are under [Changing qualification](#changing-qualification).
 
 ## Ownership
 
@@ -2094,9 +2094,9 @@ the mutation whatever the agent attempts. It requires both:
   process authority, so a request body or a persisted record cannot widen a
   live conversation across a restart.
 
-`toolPolicy` cannot carry that translation: its strings are Codex's tool names,
-so the same list means "Write, Edit" on one bridge and nothing at all on
-another. Use `capabilityPolicy`, which names the operation rather than the tool.
+`toolPolicy` cannot carry that translation: its strings are Codex's tool names
+and it is also the user-editable override surface, so the same list means
+"Write, Edit" on one bridge and nothing at all on another. Use `capabilityPolicy`, which names the operation rather than the tool.
 
 Before moving a platform to `enforced`, run the live read-only suite for it
 (`mise run test:agent:coordinator --credential-source <platform>`) and keep the

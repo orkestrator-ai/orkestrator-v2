@@ -36,6 +36,7 @@ import {
 import { reviewOwnership } from "../tests/source-guards/backend-ownership";
 import type { GuardId, SourceGuard } from "../tests/source-guards/guard";
 import { checkInheritanceChains, findChains } from "../tests/source-guards/inheritance-chains";
+import { checkRepositoryInstructionFiles } from "../tests/source-guards/instruction-file-size";
 import { checkPatchedDependencies } from "../tests/source-guards/patched-dependencies";
 import { createLibBackendCommandDefaultGuard } from "../tests/source-guards/lib-backend-command-default";
 import { RAW_WEBREQUEST_LISTENER_ROOTS } from "../tests/source-guards/raw-webrequest-listener";
@@ -220,6 +221,16 @@ export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
       "data rather than a citation goes in DATA_FILES in tests/source-guards/retired-todo-citations.ts " +
       'with its reason (docs/development/linting.md, "Retired to-do citations").',
     run: ({ index }) => checkRetiredTodoCitations(index),
+  },
+  {
+    id: "instruction-file-size",
+    description: "No AGENTS.md or CLAUDE.md is larger than its limit",
+    advice:
+      "Move the rule to the area file or guide the root AGENTS.md points at, or merge it with " +
+      "the copy that is already there; do not repeat it. The root limit is fixed. An area " +
+      "file's ceiling is in tests/source-guards/instruction-file-limits.json and only goes " +
+      'down (docs/development/linting.md, "Instruction file sizes").',
+    run: ({ index }) => checkRepositoryInstructionFiles(index),
   },
   {
     id: "patched-dependencies",

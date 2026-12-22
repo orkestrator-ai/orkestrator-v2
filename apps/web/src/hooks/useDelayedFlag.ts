@@ -18,7 +18,7 @@ export interface DelayedFlagOptions {
  *
  * A load shorter than the delay never shows its indicator. Use it for
  * spinners and "Connecting…" labels; a skeleton stands in for content and
- * does not need it (see AGENTS.md, "UI Components").
+ * does not need it (see apps/web/AGENTS.md, "Loading states").
  */
 export function useDelayedFlag(active: boolean, options: DelayedFlagOptions): boolean {
   const { delayMs, minVisibleMs = 0, attemptKey } = options;

@@ -49,7 +49,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 - Live events stay incremental hints over authoritative snapshots. A missed event stays detectable (a revision gap, a token mismatch or a reconcile frame) and falls back to a full read.
 - Older clients, older backends and older nodes keep working: a new field or answer form is negotiated or ignored when unknown. Follow [version-compatibility.md](../../docs/architecture/version-compatibility.md#domain-contracts) for any command or contract change.
-- The board keeps its last known cards while a read is in flight (loading-state rule in `AGENTS.md`).
+- The board keeps its last known cards while a read is in flight (loading-state rule in `apps/web/AGENTS.md`).
 
 ## Decisions
 

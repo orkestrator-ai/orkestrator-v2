@@ -48,7 +48,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 ## Invariants to keep
 
 - The settings search contract in `settings-search.md` holds for every field.
-- Loading states follow the `AGENTS.md` rule: a skeleton, never an empty state before a load answers.
+- Loading states follow the `apps/web/AGENTS.md` rule: a skeleton, never an empty state before a load answers.
 
 ## Decisions
 

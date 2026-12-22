@@ -12,7 +12,7 @@ import type { StructuredReviewReport } from "@orkestrator/protocol/structured-re
 import { workflowVocabularyFixtures } from "./workflow-vocabulary.test-support";
 
 // Other suites import the real command wrappers, so snapshot and restore per
-// the Bun mock rules in AGENTS.md rather than leaving this module faked.
+// the Bun mock rules in the testing guide rather than leaving this module faked.
 import * as realBackend from "@/lib/backend";
 
 const realBackendSnapshot = { ...realBackend };

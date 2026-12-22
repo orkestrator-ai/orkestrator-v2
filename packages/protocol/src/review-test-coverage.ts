@@ -61,7 +61,3 @@ export const LENIENT_TEST_COVERAGE_STEPS = `3. Report a missing test only when y
 
 export const LENIENT_TEST_COVERAGE_SCOPE_STEP =
   "6. State the mistake and why the existing checks would miss it in the finding itself. The same standard applies to an issue in the `testing` category that asks for a test. It applies only to findings about tests: report bugs, security problems and every other issue exactly as the code review above requires.";
-
-/** Said to the consolidator only in lenient mode, so merging does not bring gaps back. */
-export const LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE =
-  "This review asks for tests leniently. Carry a coverage gap, or an issue that asks for a missing test, forward only when a report names a realistic mistake the test would catch and explains why the type checker, linter and existing tests would miss it; leave out any that does not, and never add one. Carry forward a finding that a test added by this change could not fail for a realistic mistake or repeats an existing test. This is the only exception to carrying every finding forward, and it applies only to findings about tests.";

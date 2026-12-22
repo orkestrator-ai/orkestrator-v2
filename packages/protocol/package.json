@@ -378,6 +378,7 @@
     "./review-fanout": "./src/review-fanout.ts",
     "./review-instruction": "./src/review-prompt.ts",
     "./review-lens": "./src/review-lens.ts",
+    "./review-lens-prompt": "./src/review-lens-prompt.ts",
     "./review-test-coverage": "./src/review-test-coverage.ts",
     "./review-prompt": "./src/review-prompt.ts",
     "./review-results": "./src/review-results.ts",

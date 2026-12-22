@@ -62,7 +62,8 @@ import {
   promptCarrierJson,
   wrapSystemInstructions,
 } from "@orkestrator/protocol/review-evidence-frames";
-import { withReviewLens, type ReviewLens } from "@orkestrator/protocol/review-lens";
+import type { ReviewLens } from "@orkestrator/protocol/review-lens";
+import { withReviewLens } from "@orkestrator/protocol/review-lens-prompt";
 import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import type { ReviewAddressFindingsResult } from "@orkestrator/protocol/review-results";
 import {

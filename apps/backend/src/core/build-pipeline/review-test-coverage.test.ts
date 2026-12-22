@@ -1,15 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { isBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
-import {
-  LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE,
-  LENIENT_TEST_COVERAGE_STEPS,
-} from "@orkestrator/protocol/review-test-coverage";
+import { LENIENT_TEST_COVERAGE_STEPS } from "@orkestrator/protocol/review-test-coverage";
 import {
   advanceUntil,
   startInput,
   withPipeline,
   type FanoutProvider,
 } from "./review-fanout-test-support.js";
+import { LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE } from "../review/multi-review-prompts.js";
 
 /** The test coverage mode a round's review starts with, and what keeps or renews it. */
 

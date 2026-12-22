@@ -15,11 +15,9 @@ import {
 } from "@orkestrator/protocol/review-evidence-frames";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import { MULTI_REVIEW_PLAN_TOOL_PROHIBITION } from "@orkestrator/protocol/multi-review";
-import { reviewLensSection, type ReviewLens } from "@orkestrator/protocol/review-lens";
-import {
-  LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE,
-  type ReviewTestCoverageMode,
-} from "@orkestrator/protocol/review-test-coverage";
+import type { ReviewLens } from "@orkestrator/protocol/review-lens";
+import { reviewLensSection } from "@orkestrator/protocol/review-lens-prompt";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA } from "./consolidation-scope.js";
 import { consolidatedReviewExampleSection } from "./consolidation-example.js";
 import { disputedReviewChecks } from "./disputed-checks.js";
@@ -33,6 +31,10 @@ import {
   worktreeSnapshotSection,
   type WorktreeSnapshotWording,
 } from "../build-pipeline/index.js";
+
+/** Said to the consolidator only in lenient mode, so merging does not bring gaps back. */
+export const LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE =
+  "This review asks for tests leniently. Carry a coverage gap, or an issue that asks for a missing test, forward only when a report names a realistic mistake the test would catch and explains why the type checker, linter and existing tests would miss it; leave out any that does not, and never add one. Carry forward a finding that a test added by this change could not fail for a realistic mistake or repeats an existing test. This is the only exception to carrying every finding forward, and it applies only to findings about tests.";
 
 /**
  * A Multi Review is started by hand, from whatever state the environment is in.

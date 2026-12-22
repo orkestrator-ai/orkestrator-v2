@@ -1,22 +1,19 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { createReviewPrompt } from "@orkestrator/protocol/git-workflow-prompts";
+import { SHIPPED_REVIEW_LENS_PRESETS, type ReviewLens } from "@orkestrator/protocol/review-lens";
 import {
   LENIENT_TESTS_AND_COVERAGE_INSTRUCTION,
   reviewLensSection,
-  SHIPPED_REVIEW_LENS_PRESETS,
-  type ReviewLens,
-} from "@orkestrator/protocol/review-lens";
-import {
-  LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE,
-  type ReviewTestCoverageMode,
-} from "@orkestrator/protocol/review-test-coverage";
+} from "@orkestrator/protocol/review-lens-prompt";
+import { type ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import type { ReviewPackageReference } from "@orkestrator/protocol/review-workflow";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import {
   createMultiReviewConsolidationPrompt,
   createMultiReviewerPrompt,
   createPackagedMultiReviewerPrompt,
+  LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE,
 } from "./multi-review-prompts.js";
 import { createDiscoveryPrompt } from "./prompts.js";
 

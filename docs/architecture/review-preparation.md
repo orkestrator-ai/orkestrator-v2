@@ -1265,9 +1265,12 @@ continuations late, so the status read still shows the restart they continue.
 ## Test coverage mode
 
 `reviewTestCoverage` sets how strongly a review asks for tests: `strict` (the
-default) or `lenient`. The modes, their UI text and the lenient wording live in
+default) or `lenient`. The modes, their UI text and the lenient coverage steps
+live in
 [`review-test-coverage.ts`](../../packages/protocol/src/review-test-coverage.ts)
-(`@orkestrator/protocol/review-test-coverage`).
+(`@orkestrator/protocol/review-test-coverage`). Wording only the backend renders
+stays out of the renderer's startup graph: the consolidation rule is in
+`review/multi-review-prompts.ts` and the lenient focus in `review-lens-prompt.ts`.
 
 - **Setting.** The app setting (config.json `global.reviewTestCoverage`,
   Settings → Review) applies unless the project has its own
@@ -1315,9 +1318,11 @@ default) or `lenient`. The modes, their UI text and the lenient wording live in
 A reviewer in a panel can have a focus, a lens: `lens?: { label, instruction }`
 on `ReviewerModelSelection`
 ([`review-fanout.ts`](../../packages/protocol/src/review-fanout.ts)). The
-guard, presets and prompt section live in
+guard and presets live in
 [`review-lens.ts`](../../packages/protocol/src/review-lens.ts)
-(`@orkestrator/protocol/review-lens`).
+(`@orkestrator/protocol/review-lens`), and the prompt section in
+[`review-lens-prompt.ts`](../../packages/protocol/src/review-lens-prompt.ts),
+which only the backend imports.
 
 - **Bounds.** The label is one line of at most 64 characters
   (`REVIEW_LENS_LABEL_MAX_CHARS`, counted in code points); the instruction is

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isMultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import {
-  LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE,
   LENIENT_TEST_COVERAGE_STEPS,
   type ReviewTestCoverageMode,
 } from "@orkestrator/protocol/review-test-coverage";
@@ -11,6 +10,7 @@ import {
   REAL_AGENT_NODE,
 } from "./graph-interleaving-test-support.js";
 import { advanceUntil, consolidatedReport, Provider, withService } from "./service-test-support.js";
+import { LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE } from "./multi-review-prompts.js";
 
 /** The mode a Multi Review takes at its start, and keeps on both engines. */
 

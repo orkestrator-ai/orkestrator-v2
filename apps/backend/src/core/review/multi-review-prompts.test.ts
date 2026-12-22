@@ -10,11 +10,11 @@ import {
   reviewerPanelSection,
   reviewerPanelTail,
 } from "./multi-review-prompts.js";
+import { SHIPPED_REVIEW_LENS_PRESETS } from "@orkestrator/protocol/review-lens";
 import {
   REVIEW_LENS_FRAME_OPEN,
-  SHIPPED_REVIEW_LENS_PRESETS,
   reviewLensSection,
-} from "@orkestrator/protocol/review-lens";
+} from "@orkestrator/protocol/review-lens-prompt";
 import { parseReviewPackageReference } from "./package.js";
 import { testGeneratedReviewPackage } from "../build-pipeline/test-fixtures.js";
 

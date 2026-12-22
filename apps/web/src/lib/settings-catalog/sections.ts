@@ -30,6 +30,7 @@ export const SETTINGS_SECTION_LABELS: Record<GlobalSettingsSection, string> = {
   schedules: "Schedules",
   "self-improvement": "Self-improvement",
   permissions: "Permissions",
+  "remote-access": "Remote access",
   credentials: "Credentials",
   sounds: "Sounds",
   docker: "Docker",

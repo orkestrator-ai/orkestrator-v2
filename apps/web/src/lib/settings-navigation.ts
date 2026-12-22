@@ -32,6 +32,7 @@ export const GLOBAL_SETTINGS_SECTIONS = [
   "schedules",
   "self-improvement",
   "permissions",
+  "remote-access",
   "credentials",
   "sounds",
   "docker",

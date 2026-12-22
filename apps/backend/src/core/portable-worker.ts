@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { linkSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
-import type { NodeRoute } from "@orkestrator/protocol/command-nodes";
+import { SHELL_KEY_HEADER, type NodeRoute } from "@orkestrator/protocol/command-nodes";
 
 export const PORTABLE_RUNTIME = "/dev/shm/ork-worker";
 /** Git settings a managed worker login adds. The worker writes them to
@@ -121,10 +121,11 @@ export async function exchangePairCode(
   code: string,
   routes: NodeRoute[],
   fetchImpl = fetch,
+  shellPublicKey?: string,
 ): Promise<string> {
   if (!PAIR.test(code)) throw new Error("Issue a fresh pairing code using worker-pair.");
   const url = workerOrigin(routes);
-  return redeem(url, code, fetchImpl);
+  return redeem(url, code, fetchImpl, shellPublicKey);
 }
 
 export function workerOrigin(routes: NodeRoute[]): URL {
@@ -146,11 +147,19 @@ export function workerOrigin(routes: NodeRoute[]): URL {
   return url;
 }
 
-async function redeem(url: URL, code: string, fetchImpl: typeof fetch): Promise<string> {
+async function redeem(
+  url: URL,
+  code: string,
+  fetchImpl: typeof fetch,
+  shellPublicKey?: string,
+): Promise<string> {
   try {
     const response = await fetchImpl(new URL(PAIR_PATH, url), {
       method: "POST",
-      headers: { authorization: "Bearer " + code },
+      headers: {
+        authorization: "Bearer " + code,
+        ...(shellPublicKey ? { [SHELL_KEY_HEADER]: shellPublicKey } : {}),
+      },
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });

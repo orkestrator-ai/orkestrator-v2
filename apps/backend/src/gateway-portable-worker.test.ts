@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { isBridgeAuthorityKey } from "@orkestrator/protocol/node/bridge-authority";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -94,6 +95,7 @@ async function startWorkerGateway(
     workerGitHubPresent?: () => Promise<boolean>;
     state?: string;
     attached?: (id: string) => boolean;
+    pairShellController?: (key: unknown) => void;
   } = {},
 ) {
   const runtime = tempDir("ork-worker-runtime-");
@@ -134,6 +136,7 @@ async function startWorkerGateway(
       profile: {} as never,
     }),
     nodeHooks: {
+      pairShellController: options.pairShellController,
       controllerAttached: options.attached ?? ((id: string) => id === "bk_attached"),
       applyWorkerGitHub,
       workerGitHubPresent: options.workerGitHubPresent,
@@ -195,7 +198,13 @@ describe("a portable worker's gateway", () => {
     await storage.init();
     try {
       const hooks = storageHooks(storage);
-      const { info, runtime } = await startWorkerGateway(hooks.applyWorkerGitHub, hooks);
+      let shellVerifierReceived = false;
+      const { info, runtime } = await startWorkerGateway(hooks.applyWorkerGitHub, {
+        ...hooks,
+        pairShellController: (key) => {
+          shellVerifierReceived = isBridgeAuthorityKey(key);
+        },
+      });
       seedPairCode(runtime);
       const net = new TestNodeNetwork();
       const leaf = await net.add("worker", { extra: { portable: true } });
@@ -218,6 +227,7 @@ describe("a portable worker's gateway", () => {
         token: CODE,
         routes: [{ id: "primary", kind: "https", enabled: true, origin: leaf.origin }],
       });
+      expect(shellVerifierReceived).toBe(true);
       const gh = path.join(dir, "gh");
       await writeFile(
         gh,

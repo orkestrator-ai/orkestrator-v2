@@ -1,6 +1,7 @@
 // Session Manager Service
 // Handles session state and interacts with Claude Agent SDK
 
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
   SessionState,
@@ -80,7 +81,7 @@ export class ToolTracker {
     // Only add if we don't have this tool yet, or update state if we do
     const existing = this.tools.get(toolUseId);
     if (!existing) {
-      this.tools.set(toolUseId, { ...part, toolUseId, parentTaskUseId });
+      this.tools.set(toolUseId, redactRemoteShellPart({ ...part, toolUseId, parentTaskUseId }));
     }
   }
 
@@ -111,16 +112,19 @@ export class ToolTracker {
   ): void {
     const existing = this.tools.get(toolUseId);
     if (existing) {
-      this.tools.set(toolUseId, {
-        ...existing,
-        toolState: result.state,
-        toolOutput: result.output,
-        toolError: result.error,
-        taskSnapshot: result.taskSnapshot ?? existing.taskSnapshot,
-        // First result wins. A tool is only settled once, and a later edge
-        // rewriting the stamp would move a card the reader has already placed.
-        settledAt: existing.settledAt ?? result.settledAt,
-      });
+      this.tools.set(
+        toolUseId,
+        redactRemoteShellPart({
+          ...existing,
+          toolState: result.state,
+          toolOutput: result.output,
+          toolError: result.error,
+          taskSnapshot: result.taskSnapshot ?? existing.taskSnapshot,
+          // First result wins. A tool is only settled once, and a later edge
+          // rewriting the stamp would move a card the reader has already placed.
+          settledAt: existing.settledAt ?? result.settledAt,
+        }),
+      );
     }
   }
 

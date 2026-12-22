@@ -180,6 +180,11 @@ const MENU_ITEMS: SettingsMenuItem<GlobalSettingsSection>[] = [
     icon: <TrendingUp className="h-4 w-4" />,
   },
   {
+    id: "remote-access",
+    label: globalSettingsLabel("remote-access"),
+    icon: <Terminal className="h-4 w-4" />,
+  },
+  {
     id: "permissions",
     label: globalSettingsLabel("permissions"),
     icon: <ShieldCheck className="h-4 w-4" />,
@@ -622,6 +627,7 @@ export function SettingsPage({
                           activeSection === "messaging" ||
                           (activeSection === "schedules" && schedulingEnabled) ||
                           (activeSection === "self-improvement" && selfImprovementEnabled) ||
+                          activeSection === "remote-access" ||
                           activeSection === "permissions" ||
                           activeSection === "credentials" ||
                           activeSection === "docker" ? (

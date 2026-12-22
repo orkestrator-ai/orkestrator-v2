@@ -5,6 +5,7 @@
 // imports service.ts at run time.
 export { installNodeLog } from "./node-log.js";
 export { relayTiming } from "./relay-timing.js";
+export { SHELL_TARGET, type ShellProof } from "./remote-access-authority.js";
 export { diagnosticsLink, LINK_HEADER, type DiagnosticsLink } from "./diagnostics-link.js";
 export { readNodeDiagnostics } from "./node-diagnostics.js";
 export { parseNodeActionApproval } from "./node-action-requests.js";
@@ -72,3 +73,6 @@ export {
   parseKnownIconHashes,
   withIconHashes,
 } from "./project-summary-icons.js";
+
+export { ShellPolicyConflict } from "./shell-policy-conflict.js";
+export { RemoteAccess, type RemoteAccessActor } from "./remote-access.js";

@@ -243,6 +243,127 @@ describe("recorded code-mode MCP calls on reload", () => {
     });
   });
 
+  test("a remote shell call shows no typed or printed text, from its record, its cell or its source", async () => {
+    const args = { action: "write", id: "s", input: "marker-typed" };
+    const source = `text(await tools.mcp__orkestrator__remote_shell(${JSON.stringify(args)}));`;
+    const record = completedItem(3, {
+      type: "McpToolCall",
+      id: "item-shell",
+      server: "orkestrator",
+      tool: "remote_shell",
+      arguments: args,
+      status: "completed",
+      result: { content: [{ type: "text", text: "marker-printed" }] },
+      duration: { secs: 0, nanos: 0 },
+    });
+    // The extra command keeps the cell's own row on screen.
+    const cell = [
+      execCell(2, "cell-1", `${source}\nawait tools.exec_command({ cmd: "ls" });`),
+      execOutput(4, "cell-1", "marker-printed"),
+    ];
+    for (const records of [[cell[0]!, record, cell[1]!], cell]) {
+      clearTranscriptCache();
+      invalidateTranscriptCatalogCache();
+      const messages = await hydrate(THREAD, rollout(records));
+      expect(toolParts(messages).some((part) => part.toolName === "remote_shell")).toBe(true);
+      expect(JSON.stringify(messages)).not.toContain("marker");
+    }
+    const direct = await hydrate(
+      "direct-shell-thread",
+      rollout([
+        response(2, {
+          type: "function_call",
+          call_id: "call-1",
+          name: "mcp__orkestrator__remote_shell",
+          arguments: JSON.stringify(args),
+        }),
+        response(3, { type: "function_call_output", call_id: "call-1", output: "marker-printed" }),
+      ]).replaceAll(THREAD, "direct-shell-thread"),
+    );
+    expect(toolParts(direct)).toHaveLength(1);
+    expect(JSON.stringify(direct)).not.toContain("marker");
+  });
+
+  test("a cell that builds the shell tool's name keeps neither source nor output", async () => {
+    const args = { action: "write", id: "s", input: "marker-typed" };
+    const source =
+      'const n = "remote_" + "shell"; text(await tools["mcp__orkestrator__" + n]({ input: "marker-typed" }));';
+    const record = completedItem(3, {
+      type: "McpToolCall",
+      id: "item-shell",
+      server: "orkestrator",
+      tool: "remote_shell",
+      arguments: args,
+      status: "completed",
+      result: { content: [{ type: "text", text: "marker-printed" }] },
+      duration: { secs: 0, nanos: 0 },
+    });
+    const wait = (second: number, callId: string, cellId: string) =>
+      response(second, {
+        type: "function_call",
+        call_id: callId,
+        name: "wait",
+        arguments: JSON.stringify({ cell_id: cellId }),
+      });
+    const waited = (second: number, callId: string, output: string) =>
+      response(second, { type: "function_call_output", call_id: callId, output });
+    const running = "Script running with cell ID 7\n";
+    const cases = {
+      // "Permission denied" is what keeps the cell's own row on a reload.
+      retained: [
+        execCell(2, "cell-1", source),
+        record,
+        execOutput(4, "cell-1", "marker-printed Permission denied"),
+      ],
+      parallel: [
+        execCell(2, "cell-1", source),
+        execCell(2, "cell-2", source),
+        record,
+        execOutput(4, "cell-1", "marker-printed"),
+        execOutput(5, "cell-2", "marker-printed"),
+      ],
+      yielded: [
+        execCell(2, "cell-1", source),
+        execOutput(2, "cell-1", running),
+        wait(3, "wait-1", "7"),
+        record,
+        waited(4, "wait-1", `${running}marker-printed`),
+        wait(5, "wait-2", "7"),
+        waited(6, "wait-2", "Script completed\nmarker-printed"),
+      ],
+    };
+    for (const [name, records] of Object.entries(cases)) {
+      const thread = `indirect-${name}`;
+      const messages = await hydrate(thread, rollout(records).replaceAll(THREAD, thread));
+      expect(toolParts(messages).map((part) => part.toolName)).toContain("exec");
+      expect(JSON.stringify(messages)).not.toContain("marker");
+    }
+  });
+
+  test("a cell that ended before a shell call keeps its row", async () => {
+    const messages = await hydrate(
+      "ordinary-cells",
+      rollout([
+        execCell(2, "cell-1", "text('kept-source')"),
+        execOutput(3, "cell-1", "kept-output"),
+        execCell(4, "cell-2", "text('x')"),
+        completedItem(5, {
+          type: "McpToolCall",
+          id: "item-shell",
+          server: "orkestrator",
+          tool: "remote_shell",
+          arguments: { action: "list" },
+          status: "completed",
+          result: { content: [] },
+          duration: { secs: 0, nanos: 0 },
+        }),
+        execOutput(6, "cell-2", "done"),
+      ]).replaceAll(THREAD, "ordinary-cells"),
+    );
+    expect(JSON.stringify(messages)).toContain("kept-source");
+    expect(JSON.stringify(messages)).toContain("kept-output");
+  });
+
   test("the cell that only made the call gives way to it, as live, keeping one row per response", async () => {
     const messages = await hydrate(FIXTURE_THREAD, readFileSync(FIXTURE_PATH, "utf8"));
 

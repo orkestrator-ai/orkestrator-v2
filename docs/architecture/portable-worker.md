@@ -427,6 +427,19 @@ pending handover and no forgotten machine whose detach is still pending. A
 backend that finds one refuses to start before its gateway opens, and a
 portable backend never opens an outgoing node link or retries a detach.
 
+## Agent shell over HTTPS
+
+[Remote access](remote-access.md) lets a command node agent request a shell
+inside this worker over its paired HTTPS route. It defaults to off. Pairing
+with a single-use code also trusts the command machine's
+[controller key](remote-access.md#controller-keys) and lifts a block on that
+machine. The installed desktop app keeps its key across restarts. When the key
+does change, pair again before using shells or changing their settings from the
+command desktop. A machine
+shell has the same account access as the SSH shell below. A shell targeting a
+container environment runs as uid 1000 inside that environment. The two
+access settings are independent.
+
 ## Optional Tailscale SSH
 
 SSH opens a shell as `bun` inside the portable worker. This account controls

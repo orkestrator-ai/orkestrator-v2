@@ -3591,6 +3591,7 @@ export class NativeAgentService {
             input.owner.projectId,
             tabId,
             environment.environmentType === "local" ? "host" : "container",
+            null,
           )
         : undefined;
     const accountHomeId =

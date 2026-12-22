@@ -310,14 +310,21 @@ export class TestNodeNetwork {
 
   async add(
     name: string,
-    options: { forceRegistration?: boolean; extra?: Partial<NodeServiceOptions> } = {},
+    options: {
+      forceRegistration?: boolean;
+      extra?: Partial<NodeServiceOptions>;
+      /** What an earlier process of this node left behind. */
+      storage?: MemoryNodeStorage;
+    } = {},
   ): Promise<TestNode> {
-    const storage = new MemoryNodeStorage(`bk_${name}`, {
-      revision: 1,
-      displayName: `${name} machine`,
-      colorToken: "teal",
-      updatedAt: "2026-10-21T00:00:00.000Z",
-    });
+    const storage =
+      options.storage ??
+      new MemoryNodeStorage(`bk_${name}`, {
+        revision: 1,
+        displayName: `${name} machine`,
+        colorToken: "teal",
+        updatedAt: "2026-10-21T00:00:00.000Z",
+      });
     const events: TestNode["events"] = [];
     const service = new NodeService({
       storage,

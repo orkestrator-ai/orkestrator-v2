@@ -7,6 +7,7 @@
  * engine-neutral. Two engines rendering the same conversation identically is the
  * parity requirement that makes rollback safe.
  */
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { readFile } from "node:fs/promises";
 import type {
   CommandExecutionItem,
@@ -213,7 +214,7 @@ function fileChangeToolState(status: PatchApplyStatus): "success" | "failure" | 
  */
 export function mcpToolCallParts(item: McpToolCallItem): NormalizedPart[] {
   return [
-    {
+    redactRemoteShellPart<NormalizedPart>({
       type: "tool-invocation",
       toolUseId: item.id,
       content: item.tool,
@@ -226,7 +227,7 @@ export function mcpToolCallParts(item: McpToolCallItem): NormalizedPart[] {
       toolError: item.error?.message,
       ...finishedDuration(item),
       ...(item.environment_id ? { environmentId: item.environment_id } : {}),
-    },
+    }),
   ];
 }
 
@@ -341,7 +342,7 @@ export async function itemToParts(
         }
       }
       return [
-        {
+        redactRemoteShellPart<NormalizedPart>({
           type: "tool-invocation",
           toolUseId: item.id,
           content: item.tool,
@@ -354,7 +355,7 @@ export async function itemToParts(
           toolOutput: item.status === "failed" ? undefined : output,
           toolError: item.status === "failed" ? (output ?? "Tool failed") : undefined,
           ...finishedDuration(item),
-        },
+        }),
       ];
     }
     case "web_search":

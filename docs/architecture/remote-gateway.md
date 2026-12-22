@@ -489,8 +489,11 @@ legacy opt-out under the packaged `file://` policy.
   the preload the backend's origin. The preload then exposes
   `orkestratorDesktopHost` instead of `orkestrator`, because a context-bridge
   property cannot be replaced. `installLocalDesktopGateway` composes
-  `window.orkestrator` from that host and a gateway client, so commands and events
-  cross no bridge. File-draft saves and deletes are an exception: they are
+  `window.orkestrator` from that host and a gateway client. Most commands
+  and events cross no bridge. [Remote access](remote-access.md) calls,
+  reads included, go through trusted IPC so main can sign them for its own
+  child backend.
+  File-draft saves and deletes are also exceptions. They are
   handed immediately to a bounded main-owned IPC queue with per-client CAS
   revision tracking. Queued writes survive renderer reload or close, including
   payloads above fetch keepalive limits; a failed revision fences its successors.

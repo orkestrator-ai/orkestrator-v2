@@ -1,3 +1,13 @@
+import {
+  mintBridgeAuthorityKeyPair,
+  type BridgeAuthorityKeyPair,
+} from "@orkestrator/protocol/node/bridge-authority";
+import {
+  RemoteAccessAuthority,
+  shellKeyFingerprint,
+  type ShellBinding,
+  type ShellProof,
+} from "./remote-access-authority.js";
 import { createHmac } from "node:crypto";
 import type { DiagnosticsLink } from "./diagnostics-link.js";
 import { changeWorkerGitHub } from "./worker-github.js";
@@ -108,6 +118,12 @@ export interface NodeServiceStorage extends ControllerSettingsStorage {
 export interface NodeServiceOptions {
   storage: NodeServiceStorage;
   emit: BackendEmit;
+  /**
+   * The key destinations trust for this command node's shells. The desktop
+   * keeps it across restarts; without one a new key is minted, and each
+   * destination has to confirm it again.
+   */
+  shellSigner?: BridgeAuthorityKeyPair;
   /** `--command-node`: registration is always enabled (the desktop's local backend). */
   forceRegistration?: boolean;
   portable?: boolean;
@@ -173,6 +189,9 @@ const CONTACT_PERSIST_MS = 30_000;
 const DETACH_RETRY_MS = 5 * 60_000;
 
 export class NodeService {
+  private readonly shellSigner: BridgeAuthorityKeyPair;
+  private readonly shellAuthority = new RemoteAccessAuthority();
+  private readonly shellPairedListeners = new Set<(controllerId: BackendId) => void>();
   private readonly storage: NodeServiceStorage;
   private readonly emit: BackendEmit;
   private readonly options: NodeServiceOptions;
@@ -207,6 +226,7 @@ export class NodeService {
 
   constructor(options: NodeServiceOptions) {
     this.options = options;
+    this.shellSigner = options.shellSigner ?? mintBridgeAuthorityKeyPair();
     this.storage = options.storage;
     this.emit = options.emit;
     this.now = options.now ?? Date.now;
@@ -438,11 +458,74 @@ export class NodeService {
     return digest !== undefined && digest === link.digest;
   }
 
+  pairShellController(key: unknown) {
+    if (this.options.portable) this.shellAuthority.pair(key);
+  }
+
+  /** Portable workers have no desktop of their own to answer for them. */
+  get portable(): boolean {
+    return !!this.options.portable;
+  }
+
+  /** This command node's own key, for the user to compare on a destination. */
+  shellFingerprint(): string {
+    return shellKeyFingerprint(this.shellSigner.publicKey);
+  }
+
+  /** A controller's key and whether this node trusts it. `changed`: it trusts another one. */
+  shellController(controllerId: string) {
+    const trusted = this.attachments.controllers.find(
+      (entry) => entry.controllerId === controllerId,
+    )?.shellSignerDigest;
+    const fingerprint = this.shellAuthority.offered(controllerId) ?? trusted;
+    if (!fingerprint) return undefined;
+    const state = !trusted ? "new" : trusted === fingerprint ? "trusted" : "changed";
+    return { fingerprint, state } as const;
+  }
+
+  reviewShellControllers(controllers: readonly { id: string; fingerprint: string }[]) {
+    return this.shellAuthority.reviewed(controllers);
+  }
+
+  /** Trusts exactly the keys {@link reviewShellControllers} matched. */
+  async confirmShellControllers(selected: ReadonlyMap<string, ShellBinding>) {
+    if (!selected.size) return;
+    this.attachments = await this.storage.nodes.mutateNodeAttachments((current) => {
+      const controllers = current.controllers.map((controller) => {
+        const offer = selected.get(controller.controllerId);
+        return offer && controller.linkDigest === offer.digest
+          ? { ...controller, shellSignerDigest: offer.fingerprint }
+          : controller;
+      });
+      const next = { ...current, controllers };
+      return { next, result: next };
+    });
+    for (const controller of this.attachments.controllers) {
+      const offer = selected.get(controller.controllerId);
+      if (offer) this.shellAuthority.attach(controller, offer);
+    }
+  }
+
+  /** A single-use pairing code has just authorized this controller's key. */
+  onShellControllerPaired(listener: (controllerId: BackendId) => void): () => void {
+    this.shellPairedListeners.add(listener);
+    return () => this.shellPairedListeners.delete(listener);
+  }
+
+  admitsShell(link: DiagnosticsLink, proof?: ShellProof): boolean {
+    return this.admitsDiagnostics(link) && this.shellAuthority.admits(link, proof);
+  }
+
   async attachController(
     args: Record<string, unknown>,
     link?: DiagnosticsLink,
+    proof?: ShellProof,
   ): Promise<AttachControllerResult> {
     const parsed = parseAttachControllerArgs(args);
+    const offer =
+      link && link.controllerId === parsed.controllerId
+        ? this.shellAuthority.offer(link, proof)
+        : undefined;
     const selfId = await this.self();
     if (parsed.controllerId === selfId) {
       throw new NodeRefusalError(NODE_REFUSAL_CODES.selfAttach, "A node cannot command itself.");
@@ -460,6 +543,7 @@ export class NodeService {
       await this.inheritedSettings.forget(parsed.controllerId);
     }
     const timestamp = new Date(this.now()).toISOString();
+    let paired: string | undefined;
     const next = await this.storage.nodes.mutateNodeAttachments((current) => {
       if (current.detachedControllers.some((entry) => entry.controllerId === parsed.controllerId)) {
         throw new NodeRefusalError(
@@ -482,6 +566,10 @@ export class NodeService {
         log.warn("controller.link-replacement-refused", { controllerId: parsed.controllerId });
       }
       const linkDigest = existing?.linkDigest ?? offered;
+      paired =
+        offered && offered === linkDigest
+          ? this.shellAuthority.pairedFingerprint(offer, proof)
+          : undefined;
       const controllers = existing
         ? current.controllers.map((controller) =>
             controller.controllerId === parsed.controllerId
@@ -491,6 +579,7 @@ export class NodeService {
                   portalOrigins: parsed.portalOrigins,
                   lastContactAt: timestamp,
                   ...(linkDigest ? { linkDigest } : {}),
+                  ...(paired ? { shellSignerDigest: paired } : {}),
                 }
               : controller,
           )
@@ -503,6 +592,7 @@ export class NodeService {
               attachedAt: timestamp,
               lastContactAt: timestamp,
               ...(linkDigest ? { linkDigest } : {}),
+              ...(paired ? { shellSignerDigest: paired } : {}),
             },
           ];
       const value: NodeAttachments = { ...current, controllers };
@@ -512,6 +602,10 @@ export class NodeService {
     this.pendingContacts.delete(parsed.controllerId);
     const wasLeaf = this.isLeaf();
     this.attachments = next;
+    const attached = next.controllers.find((item) => item.controllerId === parsed.controllerId);
+    if (attached && offer) this.shellAuthority.attach(attached, offer);
+    if (offer && paired === offer.fingerprint)
+      for (const listener of this.shellPairedListeners) listener(parsed.controllerId);
     if (!wasLeaf) this.applyMode();
     this.emitStatus();
     return { nodeId: selfId, mode: this.mode() };
@@ -549,6 +643,7 @@ export class NodeService {
     this.pendingContacts.delete(controllerId);
     this.lastPersistedContact.delete(controllerId);
     if (result.detached) {
+      this.shellAuthority.detach(controllerId);
       for (const listener of this.detachListeners) listener(controllerId);
       this.applyMode();
       this.emitStatus();
@@ -799,7 +894,7 @@ export class NodeService {
     }
     if (isPairCode(input) || workerSession(input)) workerOrigin(routes);
     const token = isPairCode(input)
-      ? await exchangePairCode(input, routes, this.options.fetchImpl)
+      ? await exchangePairCode(input, routes, this.options.fetchImpl, this.shellSigner.publicKey)
       : input;
     const hello = await this.identify(routes, routeOrder, token);
     await this.assertRegistrable(hello.installationId);
@@ -892,7 +987,12 @@ export class NodeService {
       }
       const target = routes ?? node.routes;
       pairedOrigin = workerOrigin(target).origin;
-      token = await exchangePairCode(token!, target, this.options.fetchImpl);
+      token = await exchangePairCode(
+        token!,
+        target,
+        this.options.fetchImpl,
+        this.shellSigner.publicKey,
+      );
       sameSession = token === node.credential?.token;
       const hello = await this.identify(target, [], token);
       if (hello.installationId !== nodeId)
@@ -1755,10 +1855,11 @@ export class NodeService {
   }
 
   /**
-   * This node's diagnostics proof for one leaf: an HMAC of its own gateway
-   * token, which no leaf and no other client holds, so it stays the same across
-   * restarts. Rotating that token changes every proof; a leaf keeps the old
-   * binding until the node is detached and attached again.
+   * This node's attachment proof for one leaf: an HMAC of its own gateway
+   * token, stable across restarts. Another holder of that token can derive
+   * the same proof, so Remote access also requires a separately pinned signer.
+   * Rotating the token changes every proof. A leaf keeps the old binding
+   * until the node is detached and attached again.
    */
   private async linkProofFor(nodeId: BackendId): Promise<string | undefined> {
     const access = await this.options.selfAccess?.().catch(() => null);
@@ -1776,6 +1877,7 @@ export class NodeService {
     const link = new NodeLink(record, {
       selfId: this.selfId!,
       linkProof: () => this.linkProofFor(nodeId),
+      shellSigner: this.shellSigner,
       attachInfo: async () => ({
         displayName: (await this.storage.previewServices.getBackendProfile()).displayName,
         portalOrigins: this.options.portalOrigins?.() ?? [],

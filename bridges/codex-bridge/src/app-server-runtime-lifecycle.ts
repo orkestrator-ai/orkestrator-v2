@@ -1517,6 +1517,8 @@ export class CodexRuntimeLifecycle {
     )
       return;
     if (
+      // Its output, the evidence of a refusal, was withheld by the tail.
+      !cell.remoteShell &&
       !reportsRefusal(cell.output) &&
       cell.startedAtMs !== undefined &&
       cell.completedAtMs !== undefined &&

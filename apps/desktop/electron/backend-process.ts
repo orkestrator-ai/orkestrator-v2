@@ -1,3 +1,16 @@
+import {
+  isRemoteAccessDesktopCommand,
+  REMOTE_ACCESS_CONTROLLER_STDIN_ENV,
+  REMOTE_ACCESS_DESKTOP_ENV,
+  REMOTE_ACCESS_DESKTOP_TARGET,
+} from "@orkestrator/protocol/command-nodes";
+import {
+  BRIDGE_AUTHORITY_HEADER,
+  type BridgeAuthorityKeyPair,
+  bridgeAuthorityKeyEnv,
+  mintBridgeAuthorityKeyPair,
+  signBridgeRequest,
+} from "@orkestrator/protocol/node/bridge-authority";
 import { answeredCommand, timingId, READ_THRESHOLD_MS } from "@orkestrator/protocol/open-timing";
 import { recordTiming } from "@orkestrator/protocol/node/open-timing";
 import {
@@ -639,6 +652,7 @@ export class BackendHttpClient {
   private serviceWebUrl?: string | null;
   /** Local renderers subscribe to terminal output themselves. */
   private readonly local: boolean;
+  private remoteAccessSigner?: string;
   /**
    * Set for a client whose credential is renewed for it (a workspace grant):
    * told when the gateway refuses the current credential, so a new one is
@@ -684,6 +698,8 @@ export class BackendHttpClient {
       terminalSendTimeoutMs?: number;
       eventReconnectDelayMs?: number;
       local?: boolean;
+      /** Only the client of the child we spawned. Never a service or remote route. */
+      remoteAccessSigner?: string;
       /** See the field: a workspace connection reopens its grant on a refusal. */
       onCredentialRefused?: () => void;
       /**
@@ -711,6 +727,7 @@ export class BackendHttpClient {
     this.serviceWebUrl = options.serviceWebUrl;
     this.eventReconnectDelayMs = options.eventReconnectDelayMs ?? EVENT_RECONNECT_DELAY_MS;
     this.local = options.local ?? false;
+    if (this.local) this.remoteAccessSigner = options.remoteAccessSigner;
     this.onCredentialRefused = options.onCredentialRefused ?? null;
     this.dispatcher = options.dispatcher;
     this.relayedEvents = this.createRelayedEventStream();
@@ -939,6 +956,7 @@ export class BackendHttpClient {
   ): void {
     this.suspended = false;
     this.serviceWebUrl = options.serviceWebUrl;
+    this.remoteAccessSigner = undefined;
     this.retireOrigin(this.origin, new URL(baseUrl).origin);
     this.baseUrl = baseUrl;
     this.token = token;
@@ -1047,12 +1065,26 @@ export class BackendHttpClient {
     let payload: { result?: T; error?: string } = {};
     let response: Response | undefined;
     try {
+      const body = JSON.stringify(contract ? { command, args, ...contract } : { command, args });
+      const signature =
+        this.remoteAccessSigner && isRemoteAccessDesktopCommand(command, args)
+          ? signBridgeRequest(this.remoteAccessSigner, {
+              method: "POST",
+              url: REMOTE_ACCESS_DESKTOP_TARGET,
+              body,
+            })
+          : undefined;
       response = await fetch(
         this.endpoint("/__orkestrator/invoke"),
         this.init({
           method: "POST",
-          headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-          body: JSON.stringify(contract ? { command, args, ...contract } : { command, args }),
+          headers: {
+            authorization: `Bearer ${this.token}`,
+            "content-type": "application/json",
+            ...(signature ? { [BRIDGE_AUTHORITY_HEADER]: signature } : {}),
+          },
+          ...(signature ? { redirect: "error" } : {}),
+          body,
           signal,
         }),
       );
@@ -1609,6 +1641,8 @@ export class BackendProcess {
     inheritedEnv?: NodeJS.ProcessEnv;
     /** Exact agent tools port (`--agent-tools-port`); agent-test profiles only. */
     agentToolsPort?: number;
+    /** The key pair the backend signs remote shell calls with; absent, it makes its own. */
+    controllerKey?: () => Promise<BridgeAuthorityKeyPair>;
     onEvent: (event: string, payload: unknown) => void;
     /** Invalidate the desktop connection immediately, before diagnostics drain. */
     onUnavailable?: (error: Error) => void;
@@ -1737,8 +1771,20 @@ export class BackendProcess {
     }
     this.startAbort?.signal.throwIfAborted();
     // The child environment's PATH also determines which development Bun runs.
-    const child = spawn(bun, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    // The child gets only the verifier. The signer's lifetime is this child generation.
+    const authority = mintBridgeAuthorityKeyPair();
+    env[bridgeAuthorityKeyEnv(REMOTE_ACCESS_DESKTOP_ENV)] = authority.publicKey;
+    const controllerKey = await options.controllerKey?.();
+    this.startAbort?.signal.throwIfAborted();
+    if (controllerKey) env[REMOTE_ACCESS_CONTROLLER_STDIN_ENV] = "1";
+    const child = spawn(bun, args, {
+      env,
+      stdio: [controllerKey ? "pipe" : "ignore", "pipe", "pipe"],
+    });
     this.child = child;
+    // A child that died first reports it through its exit, not through this pipe.
+    child.stdin?.on("error", () => undefined);
+    if (controllerKey) child.stdin?.end(JSON.stringify(controllerKey));
     options.launchTimeline?.mark("backend-spawned");
     // `exit` can precede the last stdout/stderr lines. Keep the drain wait
     // even after childFailure clears the process state on exit.
@@ -1850,6 +1896,7 @@ export class BackendProcess {
       }
       this.info = ready;
       this.client = new BackendHttpClient(ready.url, auth.token, {
+        remoteAccessSigner: authority.privateKey,
         local: true,
       });
       this.client.listen(options.onEvent, {

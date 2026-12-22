@@ -72,7 +72,7 @@ const builders: Array<{
   },
   {
     name: "Multi Review instruction with the rerun rule",
-    digest: "b9c6d614ea24da16741d205f2ca73b1f53ce4f6095e944aaff1aea8af26a36c0",
+    digest: "5b4d78121b9c9e387e66afffd7bb7e3083ed4bcfcc8f9a17f1abdaea8c7b803d",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,

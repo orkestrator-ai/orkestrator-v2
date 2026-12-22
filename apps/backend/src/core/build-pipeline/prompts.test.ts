@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import {
+  boundPipelineAddressFindingsResult,
+  PIPELINE_ADDRESS_FINDINGS_RESULT_LIMITS,
+} from "@orkestrator/protocol/build-pipeline-address-findings-report";
 import { MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION } from "@orkestrator/protocol/multi-review";
 import { LENIENT_TEST_COVERAGE_STEPS } from "@orkestrator/protocol/review-test-coverage";
 import {
@@ -1416,8 +1420,49 @@ describe("build pipeline prompts", () => {
     );
     expect(STOPPED_EARLY_RERUN_RULE).toContain("They are not a limitation");
     expect(keyInformationInstruction("address-findings")).toContain(
-      "put checks you left unrun because a recorded command stopped early in `notDone`",
+      "put checks you left unrun because a recorded command stopped early in `notDone`, as one entry with the total count first and at most 600 characters",
     );
+  });
+
+  test("a command whose first-stage gate failed before its tests started is still rerun in full", () => {
+    // `mise run test` starts no test group when its guards fail, so without
+    // this the suite would never run for the branch.
+    const gate = STOPPED_EARLY_RERUN_RULE.indexOf(
+      "Nor is this exception for a failed preliminary gate: when the step that failed was a quick first stage (guards, format, lint, typecheck, build or setup) and the tests or other checks behind it never started, rerun that exact command in full after the repair",
+    );
+    const narrowed = STOPPED_EARLY_RERUN_RULE.indexOf(
+      "For a command that did stop early partway through its list of checks, rerun only the check it failed at",
+    );
+    expect(gate).toBeGreaterThan(-1);
+    // The gate case is settled before the instruction not to rerun the command.
+    expect(narrowed).toBeGreaterThan(gate);
+    expect(STOPPED_EARLY_RERUN_RULE.indexOf("Do not rerun the whole command")).toBeGreaterThan(
+      narrowed,
+    );
+  });
+
+  test("the Not run note leads with its count and fits the stored note length", () => {
+    const { entryLength } = PIPELINE_ADDRESS_FINDINGS_RESULT_LIMITS;
+    expect(STOPPED_EARLY_RERUN_RULE).toContain(
+      "Start that entry with the total count and the command they belong to, then name the checks, or name groups with a count each when there are more than a few.",
+    );
+    expect(STOPPED_EARLY_RERUN_RULE).toContain(`Keep the entry under ${entryLength} characters`);
+
+    const bounded = (note: string) =>
+      boundPipelineAddressFindingsResult({
+        complete: true,
+        summary: "Repaired the failed check.",
+        filesChanged: [],
+        commandsRun: [],
+        notes: [note],
+        limitations: [],
+      }).notes[0];
+    const grouped =
+      "Not run: 140 checks of `mise run test:review`: 90 desktop browser specs, 38 mobile browser specs, 12 container specs.";
+    expect(bounded(grouped)).toBe(grouped);
+    // Why the rule asks for groups: 140 names do not survive the stored copy.
+    const named = `Not run: ${Array.from({ length: 140 }, (_, i) => `browser-check-${i}.spec.ts`).join(", ")}`;
+    expect(bounded(named)).not.toContain("browser-check-139.spec.ts");
   });
 
   test("Multi Review's address instruction is empty without a review package", () => {

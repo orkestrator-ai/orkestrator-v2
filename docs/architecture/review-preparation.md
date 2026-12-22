@@ -131,12 +131,17 @@ It is built from the pipeline's own pieces:
   unreached checks that cover the branch's changes
   (`STOPPED_EARLY_RERUN_RULE`, in the pipeline and in Multi Review). It lists
   the rest in a `Not run:` note, which does not make the result incomplete, and
-  in the pipeline's key information under `notDone`. A failure in one of those
+  in the pipeline's key information under `notDone`. The note starts with the
+  total count and groups the checks when there are more than a few, because the
+  stored copy of a note is cut at 600 characters. A failure in one of those
   checks can therefore surface later, in CI or another round. The alternative,
   rerunning the whole command, made one session spend three hours running
   about 140 browser checks for a repair that was already committed. A command
   that ran everything and then failed, or that timed out, is still rerun in
-  full.
+  full. So is one whose quick first stage (guards, format, lint, typecheck,
+  build or setup) failed before the checks behind it started: `mise run test`
+  starts no test group when its guards fail, so without the rerun the suite
+  would never run for the branch: Verify runs the owning tests at most.
 - **The excuse rule.** A failure unrelated to the branch may be left as
   pre-existing, flaky or environmental only on the triage's `unrelated`
   verdict or a demonstrated environmental cause, never by changing unrelated

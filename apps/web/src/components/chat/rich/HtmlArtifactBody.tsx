@@ -112,7 +112,7 @@ const SOURCE_DISPLAY_CHARACTERS = 200_000;
 
 /**
  * A published HTML artifact, part of the reply rather than a card in it: the
- * document alone, with its actions over the corner on hover or focus.
+ * document alone, with its actions above the corner on hover or focus.
  *
  * A static document is shown in its own frame; an interactive one runs in the
  * row (`InlineInteractiveArtifact`) wherever this page can reach the backend's

@@ -45,6 +45,10 @@ const AUTHORED_SCRIPT = `(() => {
   document.getElementById("away").addEventListener("click", () => {
     location.href = "https://example.com/away";
   });
+  const corner = document.getElementById("corner");
+  corner.addEventListener("click", () => {
+    corner.textContent = "Reset " + (Number(corner.textContent.slice(6)) + 1);
+  });
   draw();
 })();`;
 
@@ -59,7 +63,9 @@ h1{font-size:16px;margin:0 0 4px}p{margin:0 0 12px;color:var(--ork-muted-foregro
 .row{display:flex;align-items:center;gap:8px;margin:6px 0}.row span{width:56px;color:var(--ork-muted-foreground)}
 .row i{height:16px;border-radius:0 4px 4px 0;background:var(--ork-chart-1,#4f7fe0)}
 #extra{height:320px}
+#corner{position:absolute;top:0;right:0;height:24px}
 </style></head><body>
+<button id="corner">Reset 0</button>
 <h1>How long will the queue take?</h1><p>Drag a slider to change the estimate.</p>
 <div class="controls"><label>Tasks <input id="tasks" type="range" min="1" max="20" value="8"></label>
 <label>Minutes each <input id="minutes" type="range" min="1" max="60" value="12"></label></div>
@@ -209,6 +215,36 @@ test.describe("interactive HTML in its row", () => {
     await expect.poll(live).toBe(0);
   });
 
+  test("a control in the page's top right corner and the actions above it both work", async ({
+    page,
+  }) => {
+    await open(page);
+    const content = await running(page);
+    const corner = content.locator("#corner");
+    const toolbar = page.getByRole("toolbar", { name: "Artifact actions" });
+    const box = (await corner.boundingBox())!;
+    const frame = (await page.locator(SHELL).boundingBox())!;
+    // Flush with the corner, where the actions used to be drawn.
+    expect(Math.round(box.y - frame.y)).toBe(0);
+    expect(Math.round(frame.x + frame.width - box.x - box.width)).toBe(0);
+    const actions = (await toolbar.boundingBox())!;
+    expect(actions.y + actions.height).toBeLessThanOrEqual(frame.y);
+
+    // Raw input at the point, not `click()`: whatever is on top receives it.
+    const touch = await page.evaluate(() => navigator.maxTouchPoints > 0);
+    const press = (x: number, y: number) =>
+      touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+    const x = box.x + box.width / 2;
+    for (const y of [box.y + 3, box.y + box.height / 2, box.y + box.height - 3]) await press(x, y);
+    await expect(corner).toHaveText("Reset 3");
+
+    const stop = page.getByRole("button", { name: "Stop interactive" });
+    const target = (await stop.boundingBox())!;
+    await press(target.x + target.width / 2, target.y + target.height / 2);
+    await expect(page.locator(SHELL)).toHaveCount(0);
+    await expect(page.locator('[data-artifact-capture="true"]')).toBeVisible();
+  });
+
   test("a page that tries to leave is stopped, and Retry starts it afresh", async ({ page }) => {
     await open(page);
     const content = await running(page);
@@ -246,5 +282,17 @@ test.describe("interactive HTML in its row", () => {
     );
     await expect(page.locator('[data-artifact-interactive-state="running"]')).toHaveCount(3);
     await expect.poll(() => sessions.opened - sessions.closed.length).toBe(3);
+    // The latest request wins however many rows were asked for before it.
+    for (let press = 0; press < 5; press++) {
+      const states = await page
+        .locator(STATE)
+        .evaluateAll((rows) =>
+          rows.map((row) => row.getAttribute("data-artifact-interactive-state")),
+        );
+      const row = page.locator(STATE).nth(states.indexOf("deferred"));
+      await row.getByRole("button", { name: "Run this one" }).click();
+      await expect(row).toHaveAttribute("data-artifact-interactive-state", "running");
+      await expect(page.locator('[data-artifact-interactive-state="running"]')).toHaveCount(3);
+    }
   });
 });

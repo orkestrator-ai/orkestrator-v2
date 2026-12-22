@@ -126,14 +126,17 @@ artifact:
   cancels agent work or deletes anything.
 
 At most three interactive pages run in a conversation at once. Another one shows
-its saved preview and offers **Run this one**. A page you are using keeps running
-while you scroll; any other ends when it is far enough out of view and starts
-again, with its initial values, when you return. In-memory state is not saved.
+its saved preview and offers **Run this one**, which stops another to make room;
+the one you asked for last wins. A page you are using keeps running while you
+scroll; any other ends when it is far enough out of view and starts again, with
+its initial values, when you return. In-memory state is not saved.
 
 From the menu you can open a page in the side panel or full screen, one at a time
-per window. It starts afresh there, keeps its state while you scroll the
-conversation, and closes on its own when its environment is deleted, when you
-switch to another environment, or when the backend connection or session changes.
+per window. It starts afresh there and keeps its state while you scroll the
+conversation. **Show inline** runs it in the reply again; after **Stop** the reply
+shows the saved preview until you run it. The page also closes on its own when its
+environment is deleted, when you switch to another environment, or when the
+backend connection or session changes.
 
 If your browser cannot reach the backend's content origin, the conversation shows
 the saved preview, and **Run interactive** opens the page in that separate view.

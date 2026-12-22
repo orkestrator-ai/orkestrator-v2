@@ -47,6 +47,12 @@ export function activeDocumentOccurrence(
 /** Bubbles from a static document's iframe when its match has a new position. */
 export const STATIC_FIND_MATCH_EVENT = "orkestrator:static-find-match";
 
+/**
+ * Bubbles from a block that put its searchable text in another place without
+ * changing it (a table sorted while Find is open), so the matches are drawn again.
+ */
+export const SEARCH_TEXT_MOVED_EVENT = "orkestrator:search-text-moved";
+
 const FRAME_WITH_MATCH = "iframe[data-find-match-top]";
 
 /** Where a frame says its active match is, in its own viewport. Numbers only. */

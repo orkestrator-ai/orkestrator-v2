@@ -10,6 +10,8 @@ import { TRANSCRIPT_ARTIFACT_COMMANDS } from "@orkestrator/protocol/transcript-a
 import type { TranscriptArtifactRef } from "@orkestrator/protocol/transcript-artifacts";
 import { invoke } from "@/lib/native/backend";
 import {
+  artifactConversationStatus,
+  noteArtifactConversationContent,
   resetArtifactConversationRevocations,
   revokeArtifactConversation,
 } from "@/lib/chat/artifact-requests";
@@ -48,6 +50,7 @@ const READY = { type: "ready", protocolVersion: 1, nonce: NONCE };
 
 let sessions = 0;
 let open: (publicationId: string) => unknown;
+let ledger: () => unknown;
 
 function sessionFor(publicationId: string) {
   sessions += 1;
@@ -155,13 +158,18 @@ function say(id: string, frame: HTMLIFrameElement, body: Record<string, unknown>
 beforeEach(() => {
   sessions = 0;
   open = sessionFor;
+  ledger = () => ({ publications: [], nextSequence: null });
   onExpand.mockClear();
   resetInteractiveFrameSlots();
   resetArtifactConversationRevocations();
   useRichContentViewStore.getState().reset();
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (command: string, args: { publicationId: string }) =>
-    command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession ? open(args.publicationId) : undefined,
+    command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession
+      ? open(args.publicationId)
+      : command === TRANSCRIPT_ARTIFACT_COMMANDS.listPublications
+        ? ledger()
+        : undefined,
   );
 });
 
@@ -245,6 +253,26 @@ describe("InlineInteractiveArtifact", () => {
     expect(closed()).toHaveLength(1);
   });
 
+  test("the latest 'Run this one' wins, however many rows asked before it", async () => {
+    const ids = Array.from({ length: LIMIT + 1 }, (_, index) => String.fromCharCode(97 + index));
+    render(
+      <>
+        {ids.map((id) => (
+          <Row key={id} id={id} />
+        ))}
+      </>,
+    );
+    await mountedFrame("a");
+    // Past the first round every running row was asked for by name too.
+    for (let press = 0; press < 2 * (LIMIT + 1); press++) {
+      const id = ids.find((candidate) => state(candidate) === "deferred")!;
+      fireEvent.click(screen.getByRole("button", { name: "Run this one" }));
+      expect(state(id)).toBe("starting");
+      expect(interactiveFrameSlotStats().granted).toBe(LIMIT);
+      expect(ids.filter((other) => state(other) === "deferred")).toHaveLength(1);
+    }
+  });
+
   test("a page that cannot start keeps the saved preview, frees its slot and can be retried", async () => {
     open = () => {
       throw Object.assign(new Error("The viewer is not available."), { code: "unavailable" });
@@ -301,6 +329,45 @@ describe("InlineInteractiveArtifact", () => {
     expect(state("a")).toBe("revoked");
     expect(screen.queryByText("Preview a") === null).toBe(true);
     expect(sessions).toBe(0);
+  });
+
+  const refusal = (code: string) => () => {
+    throw new Error(JSON.stringify({ code, message: "You cannot open this." }));
+  };
+
+  test.each(["forbidden", "not_found"])(
+    "access lost after the preview was cached (%s) removes the preview once confirmed",
+    async (code) => {
+      noteArtifactConversationContent(SCOPE, "read");
+      open = refusal(code);
+      const answer = Promise.withResolvers<void>();
+      ledger = () => answer.promise.then(refusal(code));
+      render(<Row id="a" />);
+      expect(screen.getByText("Preview a")).toBeTruthy();
+      await act(async () => answer.resolve());
+      await waitFor(() => expect(state("a")).toBe("revoked"));
+      expect(screen.queryByText("Preview a") === null).toBe(true);
+      expect(interactiveFrameSlotStats().claims).toBe(0);
+    },
+  );
+
+  test("a refused page in a conversation that can still be read keeps its preview", async () => {
+    noteArtifactConversationContent(SCOPE, "read");
+    open = refusal("forbidden");
+    ledger = () => ({ publications: [{}], nextSequence: null });
+    render(<Row id="a" />);
+    await waitFor(() => expect(state("a")).toBe("failed"));
+    expect(screen.getByText("Preview a")).toBeTruthy();
+    expect(screen.getByText(/You cannot open this\./)).toBeTruthy();
+    expect(artifactConversationStatus(SCOPE)).toBe("seen");
+  });
+
+  test("an ordinary failure asks nothing about the conversation", async () => {
+    open = refusal("unavailable");
+    ledger = mock(() => ({ publications: [], nextSequence: null }));
+    render(<Row id="a" />);
+    await waitFor(() => expect(state("a")).toBe("failed"));
+    expect(ledger).not.toHaveBeenCalled();
   });
 
   test("focus inside the frame keeps the row: the list hears a focusin", async () => {

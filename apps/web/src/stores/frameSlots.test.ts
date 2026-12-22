@@ -25,4 +25,18 @@ describe("frame slots", () => {
     slots.setClaim("b", null);
     expect(slots.granted("a")).toBe(true);
   });
+
+  test("among blocks the reader asked for, the latest request holds the slot", () => {
+    const slots = createFrameSlots(1);
+    for (const id of ["a", "b", "a", "b"]) {
+      slots.setClaim(id, "interacting", slots.nextRequest());
+      expect(slots.granted(id)).toBe(true);
+      expect(slots.stats().granted).toBe(1);
+    }
+    // Asking still ranks below an expanded document.
+    slots.setClaim("c", "expanded");
+    slots.setClaim("a", "interacting", slots.nextRequest());
+    expect(slots.granted("c")).toBe(true);
+    expect(slots.granted("a")).toBe(false);
+  });
 });

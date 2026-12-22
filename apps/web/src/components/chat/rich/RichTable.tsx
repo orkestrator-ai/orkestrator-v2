@@ -42,6 +42,7 @@ import { nextTableSort, numericColumn, sortedRowOrder } from "@/lib/chat/rich-ma
 import { useRichMarkdownRender } from "@/lib/chat/rich-markdown/render-context";
 import { useRichViewField, type RichTableSort } from "@/stores/richContentViewStore";
 import { cn } from "@/lib/utils";
+import { SEARCH_TEXT_MOVED_EVENT } from "../chat-find-context";
 import { RichBlockFrame, RichToolbarButton } from "./RichBlockFrame";
 
 export interface RichTableProps {
@@ -269,6 +270,13 @@ export function RichTable({
     () => (sort.column < 0 ? null : sortedRowOrder(model.rows, sort)),
     [model, sort],
   );
+  // Moving a row takes its nodes out of any Find range drawn over them.
+  const drawnOrder = useRef(order);
+  useLayoutEffect(() => {
+    if (drawnOrder.current === order) return;
+    drawnOrder.current = order;
+    scrollRef.current?.dispatchEvent(new CustomEvent(SEARCH_TEXT_MOVED_EVENT, { bubbles: true }));
+  }, [order]);
   const content =
     arrangeTable(children, model, {
       order,

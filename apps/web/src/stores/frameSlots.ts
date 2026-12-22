@@ -5,8 +5,9 @@ import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
  *
  * Ranks, highest first: an expanded document, one the reader is focused in or
  * has selected text in, a visible one, and one that scrolled out of view but
- * is still mounted. A frame that already holds a slot keeps it against an equal
- * rank, so scrolling does not churn reloads, and a held frame is released only
+ * is still mounted. Within a rank, a frame the reader asked for by name comes
+ * first, the latest request before earlier ones; then a frame that already holds
+ * a slot keeps it, so scrolling does not churn reloads. A held frame is released only
  * when another block needs its slot. Nothing claims a slot before it has been
  * visible, so a long history preloads nothing.
  */
@@ -21,18 +22,22 @@ const RANK_ORDER: Record<FrameRank, number> = {
 
 interface Claim {
   rank: FrameRank;
+  /** From `nextRequest`; 0 when the reader never asked for this frame. */
+  request: number;
   order: number;
   granted: boolean;
 }
 
 export interface FrameSlots {
-  setClaim: (id: string, rank: FrameRank | null) => void;
+  setClaim: (id: string, rank: FrameRank | null, request?: number) => void;
   granted: (id: string) => boolean;
   /**
    * Hold a claim while mounted. `rank` is the claim's current rank; `"held"`
    * keeps a slot this block already has and never asks for a new one.
    */
-  useSlot: (id: string, rank: FrameRank | null) => boolean;
+  useSlot: (id: string, rank: FrameRank | null, request?: number) => boolean;
+  /** A number above every earlier one, for a frame the reader just asked for. */
+  nextRequest: () => number;
   stats: () => { claims: number; granted: number };
   reset: () => void;
 }
@@ -41,6 +46,7 @@ export function createFrameSlots(maxGranted: number): FrameSlots {
   const claims = new Map<string, Claim>();
   const listeners = new Set<() => void>();
   let nextOrder = 0;
+  let lastRequest = 0;
   let version = 0;
 
   const publish = () => {
@@ -52,6 +58,7 @@ export function createFrameSlots(maxGranted: number): FrameSlots {
     const ordered = Array.from(claims.values()).sort(
       (a, b) =>
         RANK_ORDER[b.rank] - RANK_ORDER[a.rank] ||
+        b.request - a.request ||
         Number(b.granted) - Number(a.granted) ||
         a.order - b.order,
     );
@@ -70,17 +77,18 @@ export function createFrameSlots(maxGranted: number): FrameSlots {
     if (changed) publish();
   };
 
-  const setClaim = (id: string, rank: FrameRank | null) => {
+  const setClaim = (id: string, rank: FrameRank | null, request = 0) => {
     const existing = claims.get(id);
     if (rank === null) {
       if (!existing) return;
       claims.delete(id);
     } else if (existing) {
-      if (existing.rank === rank) return;
+      if (existing.rank === rank && existing.request === request) return;
       existing.rank = rank;
+      existing.request = request;
     } else {
       if (rank === "held") return;
-      claims.set(id, { rank, order: nextOrder++, granted: false });
+      claims.set(id, { rank, request, order: nextOrder++, granted: false });
     }
     allocate();
   };
@@ -97,12 +105,13 @@ export function createFrameSlots(maxGranted: number): FrameSlots {
   return {
     setClaim,
     granted,
-    useSlot(id, rank) {
+    nextRequest: () => ++lastRequest,
+    useSlot(id, rank, request = 0) {
       useSyncExternalStore(subscribe, readVersion, readVersion);
       const claim = rank === "held" && !claims.has(id) ? null : rank;
       useLayoutEffect(() => {
-        setClaim(id, claim);
-      }, [id, claim]);
+        setClaim(id, claim, request);
+      }, [id, claim, request]);
       useEffect(
         () => () => {
           setClaim(id, null);
@@ -119,6 +128,7 @@ export function createFrameSlots(maxGranted: number): FrameSlots {
     reset: () => {
       claims.clear();
       nextOrder = 0;
+      lastRequest = 0;
       publish();
     },
   };

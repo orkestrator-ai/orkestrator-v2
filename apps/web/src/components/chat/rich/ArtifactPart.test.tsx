@@ -30,6 +30,7 @@ import {
   resetInteractiveFrameSlots,
 } from "@/stores/interactiveFrameSlots";
 import {
+  chooseArtifactAction,
   chooseArtifactView,
   openArtifactMenu,
   toggleArtifactDiagnostics,
@@ -506,6 +507,39 @@ describe("ArtifactPart — published kinds", () => {
       await waitFor(() =>
         expect(container.querySelector("iframe[data-artifact-live-frame]")).not.toBeNull(),
       );
+    });
+
+    test.each(["Source", "Saved preview"])(
+      "Show inline runs the page in a row that was showing %s",
+      async (view) => {
+        const { container } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+        await screen.findByRole("button", { name: "Stop interactive" });
+        await chooseArtifactView(view);
+        await waitFor(() => expect(container.querySelector("iframe") === null).toBe(true));
+        await chooseArtifactAction("Open in side panel");
+        expect(useArtifactLiveHostStore.getState().active?.placement).toBe("panel");
+        act(() => useArtifactLiveHostStore.getState().setPlacement("inline"));
+        await waitFor(() =>
+          expect(container.querySelector("iframe[data-artifact-live-frame]")).not.toBeNull(),
+        );
+      },
+    );
+
+    test("Stop in the movable host leaves the row stopped, also after it was scrolled away", async () => {
+      const first = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      fireEvent.click(await screen.findByRole("button", { name: "Full screen" }));
+      expect(useArtifactLiveHostStore.getState().active?.placement).toBe("fullscreen");
+      // The host outlives its row, so the choice cannot live in the row.
+      first.unmount();
+      act(() => useArtifactLiveHostStore.getState().stop());
+      const before = opened().length;
+      const { container } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      await waitFor(() =>
+        expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull(),
+      );
+      expect(screen.getByRole("button", { name: "Run interactive" })).toBeTruthy();
+      expect(container.querySelector("iframe") === null).toBe(true);
+      expect(opened()).toHaveLength(before);
     });
 
     test("where the content origin is out of reach, Run opens the movable host", async () => {

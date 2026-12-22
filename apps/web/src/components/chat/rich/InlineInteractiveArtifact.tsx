@@ -12,13 +12,17 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
 import {
   artifactConversationStatus,
   artifactErrorInfo,
+  noteScopedReadFailure,
   type ArtifactReadScope,
 } from "@/lib/chat/artifact-requests";
 import { useAppAppearance } from "@/lib/chat/artifact-theme";
 import { createFrameHeightStabilizer } from "@/lib/chat/frame-height-stabilizer";
 import { useRichBlockVisibility, useRichRenderPriority } from "@/lib/chat/rich-render-priority";
 import type { FrameRank } from "@/stores/frameSlots";
-import { useInteractiveFrameSlot } from "@/stores/interactiveFrameSlots";
+import {
+  nextInteractiveFrameRequest,
+  useInteractiveFrameSlot,
+} from "@/stores/interactiveFrameSlots";
 import { useRichViewField } from "@/stores/richContentViewStore";
 import { cn } from "@/lib/utils";
 import { ArtifactLinkRequest, ArtifactStatusNote } from "./ArtifactNotes";
@@ -99,7 +103,7 @@ function InteractiveRun({
   events,
 }: {
   artifactRef: TranscriptArtifactRef;
-  scope: ArtifactReadScope;
+  scope: ArtifactReadScope & { backendId: string };
   attach: (element: HTMLIFrameElement | null) => void;
   className?: string;
   events: RunEvents;
@@ -112,7 +116,7 @@ function InteractiveRun({
     latest.current = events;
   });
   const { publicationId, artifactId, revision } = artifactRef;
-  const { environmentId, logicalSessionKey } = scope;
+  const { backendId, environmentId, logicalSessionKey, generation } = scope;
 
   useEffect(() => {
     let over = false;
@@ -134,7 +138,15 @@ function InteractiveRun({
         opened = live;
         setSession(live);
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
+        // The saved preview may be cached from before access ended, so a refusal
+        // is checked against the conversation before that preview is kept. A
+        // confirmed revocation clears it, even when this row has gone.
+        await noteScopedReadFailure(
+          { backendId, environmentId, logicalSessionKey, generation },
+          error,
+          backend,
+        );
         if (over) return;
         const { message } = artifactErrorInfo(error);
         latest.current.onFailure(
@@ -146,7 +158,16 @@ function InteractiveRun({
       if (opened) close(opened);
       latest.current.onReleased();
     };
-  }, [artifactId, backend, environmentId, logicalSessionKey, publicationId, revision]);
+  }, [
+    artifactId,
+    backend,
+    backendId,
+    environmentId,
+    generation,
+    logicalSessionKey,
+    publicationId,
+    revision,
+  ]);
 
   const report = useCallback<Parameters<typeof ArtifactLiveHostFrame>[0]["report"]>((patch) => {
     if (patch.height !== undefined) latest.current.onHeight(patch.height);
@@ -190,7 +211,8 @@ export function InlineInteractiveArtifact({
   const { priority } = useRichRenderPriority(visibility);
   const visible = priority === "visible";
   const [attempt, setAttempt] = useState(0);
-  const [asked, setAsked] = useState(false);
+  /** When the reader last asked for this page to run; the latest request wins a slot. */
+  const [asked, setAsked] = useState(0);
   const runKey = `${scope.generation}:${artifactRef.publicationId}:${attempt}`;
   const [settled, setSettled] = useState<{ key: string; failure: string } | null>(null);
   const [readyKey, setReadyKey] = useState<string | null>(null);
@@ -204,12 +226,12 @@ export function InlineInteractiveArtifact({
   const rank: FrameRank | null =
     failure !== null || revoked
       ? null
-      : interacting || (asked && visible)
+      : interacting || (asked > 0 && visible)
         ? "interacting"
         : visible
           ? "visible"
           : "held";
-  const granted = useInteractiveFrameSlot(occurrenceKey, rank);
+  const granted = useInteractiveFrameSlot(occurrenceKey, rank, asked);
   const running = granted && failure === null && !revoked;
   const ready = running && readyKey === runKey;
 
@@ -272,7 +294,11 @@ export function InlineInteractiveArtifact({
       {state === "deferred" ? (
         <ArtifactStatusNote
           action={
-            <button type="button" onClick={() => setAsked(true)} className="underline">
+            <button
+              type="button"
+              onClick={() => setAsked(nextInteractiveFrameRequest())}
+              className="underline"
+            >
               Run this one
             </button>
           }

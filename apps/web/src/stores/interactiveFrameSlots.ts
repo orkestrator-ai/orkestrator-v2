@@ -9,6 +9,7 @@ import { createFrameSlots } from "./frameSlots";
 const slots = createFrameSlots(FRONTEND_RENDER_POLICY.inlineInteractiveFramesPerWindow);
 
 export const useInteractiveFrameSlot = slots.useSlot;
+export const nextInteractiveFrameRequest = slots.nextRequest;
 export const interactiveFrameSlotStats = slots.stats;
 /** Tests only. */
 export const resetInteractiveFrameSlots = slots.reset;

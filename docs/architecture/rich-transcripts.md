@@ -23,10 +23,11 @@ Both share `RichBlockFrame` (error boundary, source fallback and, for the kinds
 that keep a card, title and toolbar), the scoped view-state store, the render
 scheduler and the copy / search conventions. HTML artifacts and charts are drawn
 `bare`: they sit in the reply with no border, header or background. An HTML
-artifact's actions (`ArtifactActionsMenu`) appear over its top right corner while
-the pointer or focus is on it, and always where there is no hover: Stop or Run,
-Full screen, and a menu holding the views, exports, side panel, verification
-details and diagnostics.
+artifact's actions (`ArtifactActionsMenu`) sit in their own row above it, at the
+right, so they never cover a control the page puts in its corner. The row always
+takes its space; its buttons appear while the pointer or focus is on the artifact,
+and always where there is no hover: Stop or Run, Full screen, and a menu holding
+the views, exports, side panel, verification details and diagnostics.
 
 ## Shared contracts (`packages/protocol`)
 
@@ -430,7 +431,9 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   that is still streaming or was cut off cannot be sorted. Find counts matches
   in source order, so `find-reveal.ts` reads a sorted body back in that order
   before pairing matches with rows; a match that spans two rows of a sorted
-  table is counted but not highlighted.
+  table is counted but not highlighted. Sorting while Find is open moves rows
+  without changing the text, so the table announces it
+  (`SEARCH_TEXT_MOVED_EVENT`) and the list draws the highlights again.
 - **Media**: a shared environment-scoped resolver (existing detail refs and
   file reads, the image preview cache), a gallery dialog with keyboard
   navigation, zoom, pan, fit, original size, Copy image and Download
@@ -1119,7 +1122,7 @@ avoid, and re-verifying a revision stores its text.
 **Theme.** `--ork-*` tokens and `--ork-chart-1…8` (`readStaticHtmlThemeTokens`).
 The application currently ships dark only (`class="dark"`), and verified captures
 default to the same dark profile with the application's own values
-(`artifact-theme-defaults.ts`; `artifact-theme.test.ts` keeps them equal to
+(`artifact-theme-defaults.ts`; `artifact-theme-defaults.test.ts` keeps them equal to
 `index.css`). Authored documents often hard-code colours, and inheriting a dark
 theme's pale text would make them unreadable, so a document
 adopts the application theme only if its source names an `--ork-` variable. Any
@@ -1210,6 +1213,9 @@ it (`service-verification.ts`), so their answer already holds the picture, the
 page's errors and the receipt; `publish_artifact` is the other call. The
 inspect-and-repair step stays between them: nothing is published until the agent
 asks for it, and a preview that outlasts the wait is reported as still running.
+The preview is read back only for a caller that may read the artifact, checked
+again after the wait: a call whose permission covers only creating or updating,
+or ends meanwhile, gets the stored draft and the operation's id, not its result.
 `preview_artifact` and `get_artifact_operation` remain for previewing again and
 for reading such a preview. Until 2026-12-22 all four were separate calls. The
 manual-test checklist collects how real agents get on

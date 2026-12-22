@@ -41,7 +41,7 @@ function sourceOrderRows(body: Element): Element[] {
  * document order everywhere except in a table the reader has sorted, whose
  * rows are read back in source order: the message projection indexes the
  * source, and a match pairs with its DOM range by ordinal. (A match that runs
- * across two rows has no contiguous range there and is counted, not drawn.)
+ * across two rows has no contiguous range there: `crossesSortedRows`.)
  */
 export function collectSearchTextRuns(root: HTMLElement): { text: string; runs: SearchTextRun[] } {
   const runs: SearchTextRun[] = [];
@@ -79,6 +79,16 @@ export function collectSearchTextRuns(root: HTMLElement): { text: string; runs: 
   };
   collect(root);
   return { text, runs };
+}
+
+/**
+ * Whether a match from `start` to `end` leaves or enters a row of a sorted table.
+ * Its text is contiguous in the source but not on screen, so a range over it
+ * would cover rows that do not match: it is counted, not drawn.
+ */
+export function crossesSortedRows(start: Text, end: Text): boolean {
+  const row = (node: Text) => node.parentElement?.closest("[data-source-row]") ?? null;
+  return row(start) !== row(end);
 }
 
 /** The walker's next node after the whole subtree of its current one. */

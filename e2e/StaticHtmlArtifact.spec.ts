@@ -242,7 +242,9 @@ test.describe("static HTML presentation", () => {
     ).toBe("light");
   });
 
-  test("the document is part of the reply, with its actions over it on hover", async ({ page }) => {
+  test("the document is part of the reply, with its actions above it on hover", async ({
+    page,
+  }) => {
     await open(page);
     await rendered(page);
     const card = page.locator('[data-rich-block="artifact"]');
@@ -260,6 +262,10 @@ test.describe("static HTML presentation", () => {
     await expect(card.locator("figcaption")).toHaveCount(0);
     const toolbar = page.getByRole("toolbar", { name: "Artifact actions" });
     const opacity = () => toolbar.evaluate((element) => getComputedStyle(element).opacity);
+    // In a row of their own: shown or hidden, they cover nothing in the document.
+    const actions = (await toolbar.boundingBox())!;
+    const frame = (await page.locator(IFRAME).boundingBox())!;
+    expect(actions.y + actions.height).toBeLessThanOrEqual(frame.y);
     if (await page.evaluate(() => matchMedia("(hover: none)").matches)) {
       // Nothing to hover with: the actions stay on screen.
       expect(await opacity()).toBe("1");

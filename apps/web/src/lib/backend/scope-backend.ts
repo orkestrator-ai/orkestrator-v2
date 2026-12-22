@@ -40,7 +40,6 @@ import { createUsageApi } from "./usage";
 import { createTranscriptArtifactsApi } from "./transcript-artifacts";
 import { createChangesApi } from "./changes";
 import { createMachineProfileApi } from "./machine-profile";
-import { createGithubPullRequestsApi } from "./github-pull-requests";
 import { createScheduledJobsApi } from "./scheduled-jobs";
 import { createUserCommandsApi } from "./user-commands";
 import { createPermissionRulesApi } from "./permission-rules";
@@ -77,7 +76,6 @@ const FACTORIES = [
   createTranscriptArtifactsApi,
   createChangesApi,
   createMachineProfileApi,
-  createGithubPullRequestsApi,
   createScheduledJobsApi,
   createUserCommandsApi,
   createPermissionRulesApi,

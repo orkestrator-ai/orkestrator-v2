@@ -10,6 +10,7 @@ import type { GitHubPullRequestUser } from "@orkestrator/protocol/github-pull-re
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
+import { openInBrowser } from "@/lib/backend";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { writeText } from "@/lib/native/clipboard";
 import { cn } from "@/lib/utils";
@@ -312,5 +313,11 @@ export function RelativeTime({ value, className }: { value: string; className?: 
     >
       {formatRelativeTime(value)}
     </time>
+  );
+}
+
+export function openExternalLink(url: string): void {
+  void openInBrowser(url).catch((error) =>
+    toast.error(errorMessage(error, "Could not open the browser.")),
   );
 }

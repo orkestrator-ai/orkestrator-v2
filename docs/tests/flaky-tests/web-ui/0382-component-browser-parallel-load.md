@@ -1358,6 +1358,29 @@ group deadline before finishing. `mise run flaky:recurrence -- 0382
 ORKESTRATOR_E2E_PORT=<free> ORKESTRATOR_PUBLIC_E2E_PORT=<free> mise run test:logged -- --name browser -- mise run test:browser
 ```
 
+### Recurrence 2026-12-22 (failing-check actions review, address findings)
+
+Branch `fix-pr-checks-da865d12b89c-r1` (base `27af89592`), which changes the
+pull request viewer and not the Tools popover or the machine picker. Mobile
+`e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the Machine list inside
+Tools and returns focus on dismissal”, failed both attempts (33.3 s and
+33.5 s) in the recorded `cd '.' && mise run test:browser` at `f7de37419`, which
+was interrupted before it finished (exit 130). Review triage: undetermined.
+
+It also failed without the rest of the suite, so parallel suite load is not
+needed. With `origin/main` at `a98e479ee` merged in, it failed once in a
+one-worker run of three owners, and 3 of 8 repeats failed in the run below
+(two workers, host load about 19 on 12 cores). Every failure whose output was
+read is at `:58`: after the tap on the Tools panel's padding closes the list,
+the Machine combobox never gets focus back. The same assertion after Escape
+(`:49`) passed. The cause is not confirmed. No assertion, deadline, retry or
+skip changed. `mise run flaky:recurrence -- 0382 --base 27af89592
+--registry-ref origin/main` returned open.
+
+```bash
+mise run test:logged -- --name machine-switcher-repeat -- env NODE_ENV= PLAYWRIGHT_HTML_OPEN=never bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --output=output/playwright/findings-machine --workers=2 --retries=0 --repeat-each=8 --project=mobile-chromium --reporter=line e2e/ProjectMachineSwitcher.spec.ts:25
+```
+
 ## Progress note validation (2026-12-22)
 
 - Base `120eaf34a9ff3887499bcef654330872f825d0b0`, head `dcc117a62a74f367542bfaefad205b958050fa1d`. The recurrence check returned `open`.

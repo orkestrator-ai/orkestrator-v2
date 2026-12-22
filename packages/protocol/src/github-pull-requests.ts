@@ -52,6 +52,8 @@ export type GitHubPullRequestListItem = {
   labels: GitHubPullRequestLabel[];
   /** Absent when the list endpoint does not report it. */
   checksState?: GitHubPullRequestChecksState;
+  /** The head lives in a fork (or a deleted one). Absent from older backends. */
+  isCrossRepository?: boolean;
 };
 
 export type GitHubPullRequestListResult = {
@@ -95,6 +97,8 @@ export type GitHubPullRequestCheck = {
   conclusion: GitHubPullRequestCheckConclusion;
   detailsUrl?: string;
   summary?: string;
+  /** GitHub Actions itself reported it. Any other check may link to a workflow run too. */
+  githubActions?: true;
 };
 
 export type GitHubPullRequestComment = {
@@ -160,6 +164,8 @@ export type GitHubPullRequestDetail = {
   reviewers: GitHubPullRequestReviewer[];
   checks: GitHubPullRequestCheck[];
   checksState: GitHubPullRequestChecksState;
+  /** GitHub refused to list some of the checks, so `checks` may miss failures. */
+  checksUnreadable?: true;
   /** Top-level conversation comments (issue comments), oldest first. */
   comments: GitHubPullRequestComment[];
   /** Older loaded subset; GitHub contains additional comments. */

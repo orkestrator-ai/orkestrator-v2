@@ -29,6 +29,7 @@ import {
   type GitHubPullRequestState,
   type GitHubPullRequestUser,
 } from "@orkestrator/protocol/github-pull-requests";
+import { isFailingCheck } from "@orkestrator/protocol/github-pull-request-checks";
 import { githubGraphql } from "./github-graphql.js";
 import {
   GitHubApiError,
@@ -479,6 +480,7 @@ const LIST_QUERY = `query PullRequestList($owner: String!, $name: String!, $quer
         url
         state
         isDraft
+        isCrossRepository
         createdAt
         updatedAt
         headRefName
@@ -539,6 +541,9 @@ function listItemFromGraphql(node: unknown, fullName: string): GitHubPullRequest
     commentsCount: numberValue(comments.totalCount),
     labels: prLabels(labels),
   };
+  if (typeof node.isCrossRepository === "boolean") {
+    item.isCrossRepository = node.isCrossRepository;
+  }
   if (commit) {
     item.checksState = rollupState(
       isRecord(commit.statusCheckRollup) ? commit.statusCheckRollup.state : null,
@@ -614,13 +619,6 @@ const MAX_REVIEWS = 300;
 const MAX_DETAIL_COMMENTS = 500;
 const MAX_CHECK_RUN_PAGES = 3;
 
-const FAILING_CONCLUSIONS = new Set<GitHubPullRequestCheckConclusion>([
-  "failure",
-  "timed-out",
-  "action-required",
-  "cancelled",
-]);
-
 function checkRunConclusion(run: Record<string, unknown>): GitHubPullRequestCheckConclusion {
   if (run.status !== "completed") return "pending";
   switch (run.conclusion) {
@@ -656,6 +654,31 @@ function statusConclusion(state: unknown): GitHubPullRequestCheckConclusion {
   }
 }
 
+/** `app.slug` of GitHub Actions. Only GitHub can use it; an app's name is free text. */
+const GITHUB_ACTIONS_APP = "github-actions";
+const MAX_CHECK_SUMMARY_CHARS = 500;
+
+/**
+ * What a check run says about its result. Many apps put a generic title over
+ * the actual reason, so a failure carries both, on one bounded line.
+ */
+function checkRunSummary(
+  output: Record<string, unknown>,
+  conclusion: GitHubPullRequestCheckConclusion,
+): string | undefined {
+  const title = optionalString(output.title);
+  if (!isFailingCheck({ conclusion })) return title;
+  const line = (text: string) => text.replace(/\s+/g, " ").trim();
+  // Collapsing whitespace of a huge report is wasted work past the bound.
+  const reason = line(stringValue(output.summary).slice(0, 4 * MAX_CHECK_SUMMARY_CHARS));
+  const text = [line(title ?? ""), reason]
+    .filter((part, index, parts) => part && parts.indexOf(part) === index)
+    .join(": ");
+  return text.length > MAX_CHECK_SUMMARY_CHARS
+    ? `${text.slice(0, MAX_CHECK_SUMMARY_CHARS)}…`
+    : text || undefined;
+}
+
 /**
  * Keep independent check runs and legacy contexts. Only revisions of the same
  * API check identity and latest statuses in one context collapse.
@@ -674,13 +697,14 @@ export function mergeChecks(checkRuns: unknown[], statuses: unknown[]): GitHubPu
         : `check:${app.id ?? app.slug ?? app.name ?? "unknown"}:${name}`;
     const existing = byName.get(key);
     if (existing && existing.at > at) continue;
-    const output = isRecord(value.output) ? value.output : {};
+    const conclusion = checkRunConclusion(value);
     byName.set(key, {
       name,
       context: optionalString(app.name),
-      conclusion: checkRunConclusion(value),
+      conclusion,
       detailsUrl: optionalString(value.details_url) ?? optionalString(value.html_url),
-      summary: optionalString(output.title),
+      summary: checkRunSummary(isRecord(value.output) ? value.output : {}, conclusion),
+      ...(app.slug === GITHUB_ACTIONS_APP ? { githubActions: true as const } : {}),
       at,
     });
   }
@@ -709,7 +733,7 @@ export function rollUpChecks(
   checks: readonly GitHubPullRequestCheck[],
 ): GitHubPullRequestChecksState {
   if (checks.length === 0) return "none";
-  if (checks.some((check) => FAILING_CONCLUSIONS.has(check.conclusion))) return "failure";
+  if (checks.some(isFailingCheck)) return "failure";
   if (checks.some((check) => check.conclusion === "pending")) return "pending";
   if (checks.some((check) => check.conclusion === "success")) return "success";
   return "neutral";
@@ -720,8 +744,8 @@ async function loadChecks(
   ref: GitHubPullRequestRef,
   sha: string,
   strict = false,
-): Promise<GitHubPullRequestCheck[]> {
-  if (!isCommitSha(sha)) return [];
+): Promise<{ checks: GitHubPullRequestCheck[]; unreadable: boolean }> {
+  if (!isCommitSha(sha)) return { checks: [], unreadable: false };
   const commitPath = `${repoPath(ref)}/commits/${encodePathSegment(sha)}`;
   const loadRuns = async (): Promise<unknown[]> => {
     const runs: unknown[] = [];
@@ -753,6 +777,7 @@ async function loadChecks(
       throw new Error("GitHub commit statuses incomplete.");
     return isRecord(data) && Array.isArray(data.statuses) ? data.statuses : [];
   };
+  let unreadable = false;
   // A token without checks/statuses read access still shows the rest of the PR.
   const tolerate = (error: unknown): unknown[] => {
     if (strict) throw error;
@@ -760,6 +785,7 @@ async function loadChecks(
       error instanceof GitHubApiError &&
       (error.code === "permission" || error.code === "not-found")
     ) {
+      unreadable = true;
       return [];
     }
     throw error;
@@ -768,7 +794,7 @@ async function loadChecks(
     loadRuns().catch(tolerate),
     loadStatuses().catch(tolerate),
   ]);
-  return mergeChecks(runs, statuses);
+  return { checks: mergeChecks(runs, statuses), unreadable };
 }
 
 /**
@@ -900,7 +926,8 @@ export async function getGitHubPullRequest(
     comments: commentValues.values,
     commentsTruncated: commentValues.truncated,
     identity,
-    checks,
+    checks: checks.checks,
+    checksUnreadable: checks.unreadable,
   });
 }
 
@@ -939,7 +966,7 @@ export async function getGitHubPullRequestStatus(
           loadChecks(client, ref, pullHeadSha(pull)),
           getList(client, `${pullPath(ref)}/reviews`, "load pull request reviews", MAX_REVIEWS),
         ])
-      : [[], { values: [] as unknown[] }];
+      : [{ checks: [] }, { values: [] as unknown[] }];
   const reviewers = buildReviewers(ref, pull, reviews.values);
   return {
     title: stringValue(pull.title),
@@ -949,7 +976,7 @@ export async function getGitHubPullRequestStatus(
     ),
     state,
     isDraft,
-    checksState: rollUpChecks(checks),
+    checksState: rollUpChecks(checks.checks),
     mergeability: mergeabilityFromApi(pull, state, isDraft),
     reviewDecision: reviewers.some((reviewer) => reviewer.state === "changes-requested")
       ? "changes-requested"
@@ -1006,6 +1033,7 @@ export function buildPullRequestDetail(
     commentsTruncated?: boolean;
     identity: GitHubViewerIdentity;
     checks: GitHubPullRequestCheck[];
+    checksUnreadable?: boolean;
   },
 ): GitHubPullRequestDetail {
   const { identity } = parts;
@@ -1054,6 +1082,7 @@ export function buildPullRequestDetail(
     reviewers: buildReviewers(ref, pull, parts.reviews),
     checks: parts.checks,
     checksState: rollUpChecks(parts.checks),
+    ...(parts.checksUnreadable ? { checksUnreadable: true as const } : {}),
     comments,
     commentsTruncated: parts.commentsTruncated ?? false,
     mergeability: mergeabilityFromApi(pull, state, isDraft),
@@ -1195,7 +1224,7 @@ export async function readReadyMerge(
     loadChecks(client, ref, expectedHeadSha, true),
   ]);
   assertReviewsAllowMerge(ref, pull, reviews);
-  const status = rollUpChecks(checks);
+  const status = rollUpChecks(checks.checks);
   if (status === "failure" || status === "pending" || pull.mergeable_state === "unstable")
     throw new Error("GitHub checks are failing or pending.");
   if (!mergeable)

@@ -111,6 +111,13 @@ export {
   type ResizableGitHubConditionalCache,
 } from "./github-pull-requests.js";
 export {
+  readFailedCheckLog,
+  readFailedChecks,
+  rerunFailedChecks,
+  unreadableChecksError,
+  type FailedCheckReport,
+} from "./github-failed-checks.js";
+export {
   githubRangesSeedMountArguments,
   prepareGithubRangesSeedBind,
 } from "./github-ranges-cache.js";

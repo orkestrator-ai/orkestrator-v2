@@ -359,6 +359,33 @@ describe("pull request detail", () => {
     );
     const detail = await getGitHubPullRequest(TOKEN, REF, fake.options);
     expect(detail.checks).toEqual([]);
+    expect(detail.checksUnreadable).toBe(true);
+  });
+
+  test("a failing check keeps its explanation, and only GitHub Actions is marked as such", () => {
+    const output = { title: "Coverage fell", summary: `61% of\n80%. ${"x".repeat(2_000)}` };
+    const run = (id: number, conclusion: string, slug: string) => ({
+      id,
+      name: `check ${id}`,
+      status: "completed",
+      conclusion,
+      app: { name: "CI", slug },
+      output,
+    });
+    const [failed, passed, actions] = mergeChecks(
+      [
+        run(1, "failure", "coverage"),
+        run(2, "success", "coverage"),
+        { ...run(3, "failure", "github-actions"), output: { title: null, summary: null } },
+      ],
+      [],
+    );
+    expect(failed?.summary).toStartWith("Coverage fell: 61% of 80%. x");
+    expect(failed?.summary?.length).toBeLessThanOrEqual(501);
+    expect(failed?.githubActions).toBeUndefined();
+    expect(passed?.summary).toBe("Coverage fell");
+    expect(actions).toMatchObject({ githubActions: true });
+    expect(actions?.summary).toBeUndefined();
   });
 
   test.each([

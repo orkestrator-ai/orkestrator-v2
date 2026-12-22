@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { act } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import {
@@ -23,12 +23,16 @@ import {
   installControlledTimeout,
   type ControlledTimeout,
 } from "../../../../tests/helpers/controlled-timeout";
-import type { GitHubPullRequestFilePatch } from "@orkestrator/protocol/github-pull-requests";
+import type {
+  GitHubPullRequestCheck,
+  GitHubPullRequestFilePatch,
+} from "@orkestrator/protocol/github-pull-requests";
 import {
   MAX_CACHED_PULL_REQUESTS,
   MAX_CACHED_FILE_PATCHES,
   MAX_CACHED_FILE_PATCH_ROWS,
   PULL_REQUEST_DETAIL_POLL_MS,
+  RERUN_CHECKS_PENDING_MS,
   filePatchKey,
   pullRequestListKey,
   pullRequestsStore,
@@ -564,6 +568,102 @@ describe("pullRequestsStore mutations", () => {
       { owner: "acme", repo: "widget", number: 42, action: "close" },
     ]);
     expect(callsFor("get_github_pull_request_timeline")).toHaveLength(1);
+  });
+});
+
+describe("re-running failed checks", () => {
+  const jobUrl = (run: number, job: number) =>
+    `https://github.com/acme/widget/actions/runs/${run}/job/${job}`;
+  const failed = (name: string, run: number, job: number): GitHubPullRequestCheck => ({
+    name,
+    conclusion: "failure",
+    detailsUrl: jobUrl(run, job),
+    githubActions: true,
+  });
+  const store = () => appCommandStore(pullRequestsStore).getState();
+  const conclusions = () =>
+    store()
+      .details.get(key)
+      ?.checks.map(({ name, conclusion }) => [name, conclusion]);
+
+  function setup(rerun: () => unknown, initial: GitHubPullRequestCheck[]) {
+    const github = { checks: initial };
+    installBackend({
+      get_github_pull_request: () =>
+        makeDetail({ checks: github.checks, checksState: "failure" as const }),
+      list_github_pull_requests: () => makeList([makeListItem(42, { checksState: "failure" })]),
+      rerun_github_pull_request_failed_checks: rerun,
+    });
+    return github;
+  }
+
+  test("a new attempt that failed before the re-run answered stays failed", async () => {
+    const answer = deferred<unknown>();
+    const github = setup(() => answer.promise, [failed("unit", 50, 11)]);
+    await store().loadDetail(prRef);
+    const rerun = store().rerunFailedChecks(prRef);
+    // GitHub accepted it, and its replacement ran and failed meanwhile.
+    github.checks = [failed("unit", 50, 12)];
+    await store().loadDetail(prRef);
+    answer.resolve({ runIds: [50], attempts: [jobUrl(50, 11)], failures: [] });
+    await rerun;
+    expect(conclusions()).toEqual([["unit", "failure"]]);
+    expect(store().details.get(key)?.checksState).toBe("failure");
+  });
+
+  test("only the attempts that were re-run show as running", async () => {
+    setup(
+      () => ({
+        runIds: [50],
+        attempts: [jobUrl(50, 11)],
+        failures: [{ runId: 51, message: "already running" }],
+      }),
+      [failed("unit", 50, 11), failed("lint", 51, 12)],
+    );
+    await store().loadDetail(prRef);
+    await store().rerunFailedChecks(prRef);
+    expect(conclusions()).toEqual([
+      ["unit", "pending"],
+      ["lint", "failure"],
+    ]);
+    expect(store().details.get(key)?.checksState).toBe("failure");
+  });
+
+  test("the pull request's row in a loaded list shows running too", async () => {
+    setup(
+      () => ({ runIds: [50], attempts: [jobUrl(50, 11)], failures: [] }),
+      [failed("unit", 50, 11)],
+    );
+    await store().loadDetail(prRef);
+    await store().loadList("project-1", "open");
+    const row = () =>
+      Array.from(store().lists.values())
+        .flatMap((list) => list.pullRequests)
+        .find((item) => item.number === 42);
+    expect(row()?.checksState).toBe("failure");
+    await store().rerunFailedChecks(prRef);
+    expect(row()?.checksState).toBe("pending");
+  });
+
+  test("shows the failure again when GitHub still reports the old attempt after the wait", async () => {
+    setup(
+      () => ({ runIds: [50], attempts: [jobUrl(50, 11)], failures: [] }),
+      [failed("unit", 50, 11)],
+    );
+    await store().loadDetail(prRef);
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    try {
+      await store().rerunFailedChecks(prRef);
+      clock.mockReturnValue(start + RERUN_CHECKS_PENDING_MS - 1);
+      await store().loadDetail(prRef);
+      expect(conclusions()).toEqual([["unit", "pending"]]);
+      clock.mockReturnValue(start + RERUN_CHECKS_PENDING_MS);
+      await store().loadDetail(prRef);
+      expect(conclusions()).toEqual([["unit", "failure"]]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

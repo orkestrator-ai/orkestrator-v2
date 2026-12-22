@@ -50,7 +50,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { openInBrowser } from "@/lib/backend";
-import type { GitHubPullRequestStateAction } from "@/lib/backend";
+import type { GitHubPullRequestStateAction } from "@/lib/backend/github-pull-requests";
 import {
   configuredPrTargetForPullRequest,
   prTargetMismatch,

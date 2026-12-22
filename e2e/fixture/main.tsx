@@ -209,6 +209,11 @@ const PullRequestCodeFixture = lazy(async () => ({
 const PullRequestMergeMenuFixture = lazy(async () => ({
   default: (await import("./PullRequestMergeMenuFixture")).PullRequestMergeMenuFixture,
 }));
+const PullRequestFailedChecksFixture = lazy(async () => {
+  const fixture = await import("./PullRequestFailedChecksFixture");
+  fixture.installPullRequestFailedChecksFixture();
+  return { default: fixture.PullRequestFailedChecksFixture };
+});
 const PullRequestNotFoundFixture = lazy(async () => ({
   default: (await import("./PullRequestNotFoundFixture")).PullRequestNotFoundFixture,
 }));
@@ -2691,6 +2696,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <PullRequestMergeMenuFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/pull-request-failed-checks") {
+    return (
+      <Suspense fallback={null}>
+        <PullRequestFailedChecksFixture />
       </Suspense>
     );
   }

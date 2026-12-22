@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:eb1b85416ab2e1404efef5759e1b48a6fb6bf01474b99c2c7dc799615abe08b8",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "headSha": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "jobId": {
+          "type": "number"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "number"
+        }
+      },
+      "required": ["headSha", "jobId", "owner", "repo", "runId"],
+      "type": "object"
+    }
+  }
+}

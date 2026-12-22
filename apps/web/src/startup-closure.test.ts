@@ -118,6 +118,9 @@ const ON_DEMAND_MODULES = [
   // The design client and its domain load when a design surface is first used;
   // the file tree and the delete dialog's notice reach them dynamically.
   "lib/design-client.ts",
+  // The pull request viewer's client: its store and components import it by
+  // path, so the `@/lib/backend` barrel leaves it out.
+  "lib/backend/github-pull-requests.ts",
   "../../../packages/protocol/src/contract/domains/design/index.ts",
   // The aggregate events barrel names every domain's events: shell code
   // imports the one domain's `events` it listens to (plan item 3003). The
@@ -241,6 +244,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * budget. Loading the command handover dialog (11 KB) on its first request
  * left 886 modules and 7,642,980 bytes, under the unchanged budget: its
  * wrapper, `LazyCommandHandoverDialog.tsx`, takes its place in the count.
+ * The failing-checks branch merged with main at a98e479ee measured 888
+ * modules and 7,654,008 bytes. Taking the pull request viewer's client
+ * (13 KB) out of the `@/lib/backend` barrel left 887 modules and 7,641,315
+ * bytes, under the unchanged budget.
  * The usage limit resume branch, on the same main, separately measured 888
  * modules and 7,698,348 bytes. Loading the coordinator and pull-request
  * contract domains with their first call, as the other feature domains do,
@@ -249,6 +256,9 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * unchanged budget.
  * The alerts filter branch merged with main at 45e7ebdc5 (all of these
  * repairs) measures 874 modules and 7,542,210 bytes, under the unchanged
+ * budget.
+ * The failing-checks branch merged with main at 5351339ce (all of these
+ * repairs) measures 875 modules and 7,545,414 bytes, under the unchanged
  * budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };

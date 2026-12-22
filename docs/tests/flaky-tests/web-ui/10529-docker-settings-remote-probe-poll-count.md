@@ -24,3 +24,12 @@
   may not have run yet.
 - **Next step:** delay that effect in a copy of the test to reproduce it, then
   wait for the third poll before counting.
+
+## Recurrence 2026-12-22 (failing-check actions review, address findings)
+
+Branch `fix-pr-checks-da865d12b89c-r1` at `a87d505b3`, with `origin/main` at
+`a98e479ee` merged in. The branch changes the pull request viewer, not this
+component, its polls or its test. `mise run test` failed only here: the same
+assertion at `:276` received `2` (40.48 ms) at host load 17–22 on 12 cores. The
+runner's one-file rerun passed (1.7 s). `mise run flaky:recurrence -- 10529
+--base a98e479ee --registry-ref origin/main` returned open.

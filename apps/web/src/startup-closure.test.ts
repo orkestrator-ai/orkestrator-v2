@@ -28,6 +28,7 @@ const ON_DEMAND_MODULES = [
   // Only the expanded sidebar needs the carousel and per-machine CPU reads.
   "components/federation/MachineTiles.tsx",
   "components/federation/ProjectCopyDialog.tsx",
+  // Making another machine the command node, only once the user asks for it.
   "components/federation/CommandHandoverDialog.tsx",
   // Sidebar and row dialogs shown only once their action is chosen.
   "components/projects/AddToFolderDialog.tsx",
@@ -227,9 +228,9 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * the backend writes, into `agent-mail-carrier.ts` left 884 modules and
  * 7,644,410 bytes, under the unchanged budget.
  * Main at 27af89592 measured 886 modules and 7,652,431 bytes, over the bytes.
- * Loading the command handover dialog on its first request, with the shell
- * features (`LazyCommandHandoverDialog.tsx`), left 886 modules and 7,642,857
- * bytes, under the unchanged budget.
+ * Loading the command node handover on its first request, with the on-demand
+ * shell features (`LazyCommandHandoverDialog.tsx`), left 886 modules and
+ * 7,642,831 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

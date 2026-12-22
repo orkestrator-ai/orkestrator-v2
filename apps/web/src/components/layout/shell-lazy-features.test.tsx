@@ -6,13 +6,15 @@
  * to check the visible delay, cancellation, and reminder failure.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { LazyBugReportSheetHost } from "@/components/bug-report/LazyBugReportSheetHost";
+import { LazyCommandHandoverDialog } from "@/components/federation/LazyCommandHandoverDialog";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
 import { LazyHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { TerminalProvider } from "@/contexts/TerminalContext";
+import { requestCommandHandover } from "@/lib/command-handover";
 import { pickHostPath, useHostPathPickerStore } from "@/lib/host-path-picker";
 import { useBugReportStore } from "@/stores/bugReportStore";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
@@ -86,6 +88,43 @@ describe("features loaded on demand (3003, LA-7)", () => {
     );
     expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
     expect(await screen.findByTestId("project-copy-dialog")).toBeTruthy();
+  });
+
+  test("the command node handover opens from a request made while cold, and again after a cancel", async () => {
+    const previous = window.orkestrator;
+    const previewed: string[] = [];
+    window.orkestrator = {
+      connections: {
+        // Never answers, so the dialog stays on its checking step.
+        previewCommandHandover: (id: string) => {
+          previewed.push(id);
+          return new Promise(() => undefined);
+        },
+        handOverCommand: () => Promise.reject(new Error("not expected")),
+      },
+    } as unknown as typeof window.orkestrator;
+    try {
+      renderInAppCommandScope(<LazyCommandHandoverDialog />);
+      expect(screen.queryByTestId("lazy-dialog-loading") === null).toBe(true);
+      act(() => requestCommandHandover({ name: "Machine B", connectionId: "b" }));
+      expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
+      const dialog = await screen.findByTestId("command-handover-dialog");
+      expect(dialog.textContent).toContain("Make Machine B the command node");
+      expect(screen.queryByTestId("lazy-dialog-loading") === null).toBe(true);
+
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() =>
+        expect(screen.queryByTestId("command-handover-dialog") === null).toBe(true),
+      );
+      act(() => requestCommandHandover({ name: "Machine C", connectionId: "c" }));
+      expect((await screen.findByTestId("command-handover-dialog")).textContent).toContain(
+        "Make Machine C the command node",
+      );
+      expect(previewed).toEqual(["b", "c"]);
+    } finally {
+      cleanup();
+      window.orkestrator = previous;
+    }
   });
 
   test("the GitHub sign-in panel shows its placeholder while cold, then the panel", async () => {

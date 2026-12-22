@@ -38,7 +38,9 @@ function finish(target: HandoverTarget): void {
  * Settings → Machines. When the new command node lacks machines the current
  * one has, the user chooses which go with it (all by default); otherwise it
  * happens at once. The window then follows the new command node.
- * `LazyCommandHandoverDialog` mounts one per request.
+ *
+ * One instance per request: `LazyCommandHandoverDialog` owns the request and
+ * mounts this on demand. `onClose` must be stable.
  */
 export function CommandHandoverDialog({
   target,
@@ -89,9 +91,7 @@ export function CommandHandoverDialog({
     }
   };
 
-  // Neither restarts the plan read: only another target does.
-  const executeAtOnce = useEffectEvent(execute);
-  const closeAfterFailure = useEffectEvent(onClose);
+  const executeUnasked = useEffectEvent(execute);
 
   useEffect(() => {
     let active = true;
@@ -117,7 +117,7 @@ export function CommandHandoverDialog({
           loaded.repairs.length === 0 &&
           loaded.targetInspectionComplete
         ) {
-          await executeAtOnce(target, loaded, keys, true);
+          await executeUnasked(target, loaded, keys, true);
           return;
         }
         setBusy(false);
@@ -125,12 +125,12 @@ export function CommandHandoverDialog({
       .catch((error: unknown) => {
         if (!active) return;
         toast.error("Could not change the command node", { description: errorText(error) });
-        closeAfterFailure();
+        onClose();
       });
     return () => {
       active = false;
     };
-  }, [target]);
+  }, [target, onClose]);
 
   const close = () => {
     if (busy && plan) return;

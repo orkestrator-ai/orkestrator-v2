@@ -4,7 +4,7 @@
  * project copy and GitHub sign-in dialogs, joined later by the Add project
  * dialog, the confirmation dialogs behind menu choices (delete project and
  * the coordinator's restart backend; `LazyConfirmationDialogs.tsx`) and the
- * command handover dialog.
+ * command node handover.
  * Each `Lazy*` wrapper imports this one module, so they are one dynamic chunk
  * rather than one each.
  *

@@ -9,13 +9,13 @@ import { useProjects } from "@/hooks/useProjects";
 import { startsOnSelection } from "@/lib/environment-auto-start";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { openDialog } from "@/lib/federation/open-workspace";
-import { returnFromGoneEnvironmentLink } from "@/lib/open-environment-link";
+import { returnFromEnvironmentLink } from "@/lib/open-environment-link";
 import type { WorkspaceRequest } from "@/lib/federation/workspace-request";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
 import { useConfigStore } from "@/stores/configStore";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { environmentStore } from "@/stores/environmentStore";
+import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import {
@@ -133,6 +133,12 @@ export function NodeWorkspaceHost() {
   );
   const [resumedSeq] = useState(() => appliedRequests.get(scope) ?? 0);
   const appliedSeq = useRef(resumedSeq);
+  // A link's own read of its project's environments: which request, and whether it answered.
+  const linkReadSeq = useRef(0);
+  const [linkRead, setLinkRead] = useState<{ seq: number; answered: boolean } | null>(null);
+  const requestedProjectRead = useEnvironmentStore((state) =>
+    Boolean(request?.projectId && state.authoritativeProjectIds.has(request.projectId)),
+  );
   // The request whose dialog the user closed.
   const [closedSeq, setClosedSeq] = useState(resumedSeq);
 
@@ -171,6 +177,20 @@ export function NodeWorkspaceHost() {
   const closeDialog = () => {
     if (request) setClosedSeq(request.seq);
   };
+
+  // A link's target is confirmed by the machine itself. The rows here can be a
+  // cache or predate a suspension, and waiting for every project would let
+  // another project's failed read strand the link.
+  useEffect(() => {
+    if (!request?.link || !request.projectId || !request.environmentId) return;
+    if (appliedSeq.current >= request.seq || linkReadSeq.current === request.seq) return;
+    const { seq } = request;
+    linkReadSeq.current = seq;
+    loadAuthoritativeEnvironments(request.projectId).then(
+      () => setLinkRead({ seq, answered: true }),
+      () => setLinkRead({ seq, answered: false }),
+    );
+  }, [loadAuthoritativeEnvironments, request]);
 
   // Select what was asked for, as the node's own sidebar would.
   useEffect(() => {
@@ -214,15 +234,27 @@ export function NodeWorkspaceHost() {
       return;
     }
     const environment = allEnvironments.find((candidate) => candidate.id === request.environmentId);
+    if (request.link) {
+      if (linkRead?.seq !== seq) return;
+      // A failed read leaves only what an earlier one confirmed.
+      if (!requestedProjectRead && linkRead.answered) return;
+      const deleting = scope.store(environmentStore).getState().isDeleting(request.environmentId);
+      if (!requestedProjectRead || !environment || deleting) {
+        // It names this environment and nothing else, so go back.
+        applied();
+        returnFromEnvironmentLink(
+          request.link,
+          environment && deleting
+            ? { reason: "deleting", name: environment.name }
+            : { reason: linkRead.answered ? "gone" : "unread" },
+        );
+        return;
+      }
+    }
     if (!environment) {
-      // Gone since the window listed it: show its project instead, or for a
-      // link, which names this environment and nothing else, go back.
+      // Gone since the window listed it: show its project instead.
       if (environmentsReady) {
         applied();
-        if (request.link) {
-          returnFromGoneEnvironmentLink(request.link);
-          return;
-        }
         ui.selectProject(request.projectId, { landingTab: request.landingTab });
         if (request.boardTab) ui.setProjectBoardTab(request.boardTab);
       }
@@ -232,6 +264,7 @@ export function NodeWorkspaceHost() {
     ui.setProjectCollapsed(environment.projectId, false);
     ui.selectProjectAndEnvironment(environment.projectId, environment.id, {
       landingTab: request.landingTab,
+      navigationOnly: request.link !== undefined,
     });
     // A project home opens on its Home tab, as its own sidebar opens it.
     if (request.boardTab) ui.setProjectBoardTab(request.boardTab);
@@ -258,9 +291,11 @@ export function NodeWorkspaceHost() {
     allEnvironments,
     configLoaded,
     environmentsReady,
+    linkRead,
     projectsLoaded,
     projectsLoading,
     request,
+    requestedProjectRead,
     scope,
     selection,
     startEnvironment,

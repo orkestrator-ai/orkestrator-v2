@@ -57,6 +57,23 @@ describe("the window selection", () => {
     expect(reloaded.leaf.store(uiStore).getState().selectedProjectId).toBeNull();
   });
 
+  test("a reload remembers that a transcript link chose the environment", () => {
+    const first = openWindow();
+    stops.push(bindWindowSelectionPersistence(first.windowScope, { restore: true }));
+    first.command
+      .store(uiStore)
+      .getState()
+      .selectProjectAndEnvironment("p-1", "env-1", { navigationOnly: true });
+    first.windowScope.dispose();
+
+    const reloaded = openWindow();
+    stops.push(bindWindowSelectionPersistence(reloaded.windowScope, { restore: true }));
+    const ui = reloaded.command.store(uiStore);
+    expect(ui.getState().navigationOnly).toBe(true);
+    ui.getState().selectProjectAndEnvironment("p-1", "env-1");
+    expect(readStoredWindowSelection()).toEqual({ projectId: "p-1", environmentId: "env-1" });
+  });
+
   test("keeps only the command node's selection; another node keeps its own", () => {
     const first = openWindow();
     stops.push(bindWindowSelectionPersistence(first.windowScope, { restore: true }));

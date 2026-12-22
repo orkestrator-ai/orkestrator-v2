@@ -25,7 +25,7 @@ import { getAllLeaves, paneLayoutStore, type PaneLayoutState } from "@/stores/pa
 import { environmentStore } from "@/stores/environmentStore";
 import { finishedUnreadTabId } from "./unread-result-view";
 import type { StoreApi } from "zustand/vanilla";
-import { uiStore } from "@/stores/uiStore";
+import { uiStore, type SelectEnvironmentOptions } from "@/stores/uiStore";
 import type { CoordinatorWorkTarget } from "./coordinator-work-items";
 import type { Environment } from "@/types";
 import type { PersistedPaneLayout } from "@/types/paneLayout";
@@ -61,10 +61,15 @@ const defaultNavigation: CoordinatorWorkNavigation = {
   openBuild: scheduleBuildPipelineTabActivation,
 };
 
-function selectEnvironment(scope: NodeScope, projectId: string, environmentId: string): void {
+function selectEnvironment(
+  scope: NodeScope,
+  projectId: string,
+  environmentId: string,
+  options?: SelectEnvironmentOptions,
+): void {
   const ui = scope.store(uiStore).getState();
   ui.setProjectCollapsed(projectId, false);
-  ui.selectProjectAndEnvironment(projectId, environmentId);
+  ui.selectProjectAndEnvironment(projectId, environmentId, options);
 }
 
 /**
@@ -89,8 +94,15 @@ function focusTab(scope: NodeScope, environmentId: string, tabId: string): void 
 }
 
 type ReviewTarget = Extract<CoordinatorWorkTarget, { type: "review" }>;
-type PendingTab =
-  { kind: "named"; tabId: string; reportMissing?: true } | { kind: "unread-result" };
+type PendingTab = { kind: "named"; tabId: string; link?: PendingLink } | { kind: "unread-result" };
+
+/** A tab a transcript link named: it lasts as long as the navigation that asked for it. */
+interface PendingLink {
+  /** The node's `projectSelectionRevision` for that navigation. */
+  readonly revision: number;
+  /** Looked up while the environment was being set up, so look again once it is. */
+  awaitingSetup: boolean;
+}
 
 /**
  * One node's open requests still waiting for their environment's layout:
@@ -103,6 +115,8 @@ interface CoordinatorNavigationState {
   readonly layouts: StoreApi<PaneLayoutState>;
   readonly pendingTabs: Map<string, PendingTab>;
   offTabs: (() => void) | undefined;
+  /** What ends or rechecks a pending link: the node's selection and environments. */
+  offLinks: (() => void) | undefined;
   // The layout can still be hydrating when Open selects another environment.
   // Keep the intent outside React and let the normal layout persistence publish
   // a restored tab only after the authoritative snapshot has been installed.
@@ -118,12 +132,15 @@ const navigationState = defineScopedSlot<CoordinatorNavigationState>(
       layouts: scope.store(paneLayoutStore),
       pendingTabs: new Map(),
       offTabs: undefined,
+      offLinks: undefined,
       pendingReviews: new Map(),
       offReviews: undefined,
     };
     scope.onDispose("coordinator-work-navigation", () => {
       state.offTabs?.();
       state.offTabs = undefined;
+      state.offLinks?.();
+      state.offLinks = undefined;
       state.offReviews?.();
       state.offReviews = undefined;
       state.pendingTabs.clear();
@@ -152,10 +169,43 @@ function reconcileTabs(state: CoordinatorNavigationState): void {
       if (tabId) focusTab(state.scope, environmentId, tabId);
     }
   }
-  if (!pendingTabs.size) {
+  releaseTabs(state);
+}
+
+/** Ends the subscriptions nothing pending needs any more. */
+function releaseTabs(state: CoordinatorNavigationState): void {
+  const pending = Array.from(state.pendingTabs.values());
+  if (!pending.some((tab) => tab.kind === "named" && tab.link)) {
+    state.offLinks?.();
+    state.offLinks = undefined;
+  }
+  if (!pending.length) {
     state.offTabs?.();
     state.offTabs = undefined;
   }
+}
+
+/**
+ * Drops each pending link the user has navigated away from, so it neither
+ * takes focus nor reports over what is shown now, and looks again for the tab
+ * of one whose environment has finished being set up.
+ */
+function reconcileLinks(state: CoordinatorNavigationState): void {
+  const { projectSelectionRevision, selectedEnvironmentId } = state.scope.store(uiStore).getState();
+  const { getEnvironmentById } = state.scope.store(environmentStore).getState();
+  for (const [environmentId, pending] of Array.from(state.pendingTabs)) {
+    if (pending.kind !== "named" || !pending.link) continue;
+    const { link } = pending;
+    if (selectedEnvironmentId !== environmentId || projectSelectionRevision !== link.revision) {
+      state.pendingTabs.delete(environmentId);
+      continue;
+    }
+    const environment = getEnvironmentById(environmentId);
+    if (!link.awaitingSetup || !environment || settingUp(environment)) continue;
+    link.awaitingSetup = false;
+    void reportMissingTab(state, environmentId, pending);
+  }
+  releaseTabs(state);
 }
 
 function queueTabActivation(scope: NodeScope, environmentId: string, pending: PendingTab): void {
@@ -165,12 +215,19 @@ function queueTabActivation(scope: NodeScope, environmentId: string, pending: Pe
   while (pendingTabs.size > 64) pendingTabs.delete(pendingTabs.keys().next().value!);
   state.offTabs ??= state.layouts.subscribe(() => reconcileTabs(state));
   reconcileTabs(state);
-  if (
-    pending.kind === "named" &&
-    pending.reportMissing &&
-    pendingTabs.get(environmentId) === pending
-  )
-    void reportMissingTab(state, environmentId, pending);
+  if (pending.kind !== "named" || !pending.link || pendingTabs.get(environmentId) !== pending)
+    return;
+  if (!state.offLinks) {
+    const reconcile = () => reconcileLinks(state);
+    const stops = [
+      scope.store(uiStore).subscribe(reconcile),
+      scope.store(environmentStore).subscribe(reconcile),
+    ];
+    state.offLinks = () => {
+      for (const stop of stops) stop();
+    };
+  }
+  void reportMissingTab(state, environmentId, pending);
 }
 
 /** An environment still being set up can name a tab its layout does not hold yet. */
@@ -187,13 +244,23 @@ function settingUp(environment: Environment): boolean {
  * Drops an activation whose tab is gone and says so. The environment's saved
  * layout decides, read from its own node: the layout in this window hydrates
  * only once the environment runs, so a stopped one would wait forever. A
- * failed read claims nothing.
+ * failed read claims nothing. While the environment is being set up the
+ * question waits, and `reconcileLinks` asks it again.
  */
 async function reportMissingTab(
   state: CoordinatorNavigationState,
   environmentId: string,
   pending: Extract<PendingTab, { kind: "named" }>,
 ): Promise<void> {
+  const { link } = pending;
+  if (!link) return;
+  const currentEnvironment = () =>
+    state.scope.store(environmentStore).getState().getEnvironmentById(environmentId);
+  const before = currentEnvironment();
+  if (before && settingUp(before)) {
+    link.awaitingSetup = true;
+    return;
+  }
   let layout: PersistedPaneLayout | null;
   try {
     layout = await backendApiForScope(state.scope, createFilesSessionsApi, {
@@ -204,11 +271,12 @@ async function reportMissingTab(
   }
   // Opened meanwhile, or another click replaced it.
   if (state.pendingTabs.get(environmentId) !== pending) return;
-  const environment = state.scope
-    .store(environmentStore)
-    .getState()
-    .getEnvironmentById(environmentId);
-  if (!environment || settingUp(environment)) return;
+  const environment = currentEnvironment();
+  if (!environment) return;
+  if (settingUp(environment)) {
+    link.awaitingSetup = true;
+    return;
+  }
   if (state.layouts.getState().findPaneWithTab(pending.tabId, environmentId)) return;
   if (layout) {
     // A layout this client cannot read claims nothing either.
@@ -284,12 +352,18 @@ export function openCoordinatorWorkTarget(
             }
           : null,
       );
-      selectEnvironment(scope, target.projectId, target.environmentId);
+      selectEnvironment(
+        scope,
+        target.projectId,
+        target.environmentId,
+        target.link ? { navigationOnly: true } : undefined,
+      );
       if (target.tabId) {
+        const revision = scope.store(uiStore).getState().projectSelectionRevision;
         queueTabActivation(scope, target.environmentId, {
           kind: "named",
           tabId: target.tabId,
-          ...(target.reportMissingTab ? { reportMissing: true as const } : {}),
+          ...(target.link ? { link: { revision, awaitingSetup: false } } : {}),
         });
       }
       return;

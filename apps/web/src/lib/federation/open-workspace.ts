@@ -74,6 +74,7 @@ export function openMachineWorkspace(spec: MachineWorkspaceSpec): void {
     if (spec.environmentId) {
       ui.selectProjectAndEnvironment(spec.projectId, spec.environmentId, {
         landingTab: spec.landingTab,
+        navigationOnly: spec.link !== undefined,
       });
       // A project home opens on its Home tab, as its own sidebar opens it.
       if (spec.boardTab) ui.setProjectBoardTab(spec.boardTab);

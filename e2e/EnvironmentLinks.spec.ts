@@ -24,7 +24,7 @@ test("table links open their environments on two machines, by click", async ({ p
     path: `output/visual-previews/environment-links-${info.project.name}.png`,
   });
   await table.getByRole("link", { name: "remote-feature" }).click();
-  await expect(shown(page)).toHaveText("bk_remote / r-env");
+  await expect(shown(page)).toHaveText("bk_remote / r-env / agent");
 
   // The same environment ID on another machine, linked through inline code.
   await table.getByRole("link", { name: "spare-feature" }).click();
@@ -52,6 +52,28 @@ test("a tab link opens on its tab; a closed tab still opens its environment", as
   await expect(page.getByText("That tab is no longer open")).toBeVisible();
 });
 
+test("another machine's closed tab still opens its environment, and says so once", async ({
+  page,
+}, info) => {
+  await link(page, "remote draft").click();
+  await expect(page.getByText("That tab is no longer open")).toHaveCount(1);
+  await expect(page.getByText("Showing remote-feature without it.")).toBeVisible();
+  await expect(shown(page)).toHaveText("bk_remote / r-env / agent");
+  await page.screenshot({
+    path: `output/visual-previews/environment-links-remote-tab-${info.project.name}.png`,
+    animations: "disabled",
+  });
+});
+
+test("an environment deleted since its machine was listed returns to what was shown", async ({
+  page,
+}) => {
+  await link(page, "the review tab").click();
+  await link(page, "remote-fix").click();
+  await expect(page.getByText("That environment is not available")).toBeVisible();
+  await expect(shown(page)).toHaveText("this machine / p-env-1 / review");
+});
+
 test("an offline machine and a deleted environment open nothing and say why", async ({
   page,
 }, info) => {
@@ -63,10 +85,10 @@ test("an offline machine and a deleted environment open nothing and say why", as
     // Past the message's entry transition.
     animations: "disabled",
   });
-  await expect(shown(page)).toHaveText("bk_remote / r-env");
+  await expect(shown(page)).toHaveText("bk_remote / r-env / agent");
   await link(page, "retired").click();
   await expect(page.getByText("That environment is not available on Remote")).toBeVisible();
-  await expect(shown(page)).toHaveText("bk_remote / r-env");
+  await expect(shown(page)).toHaveText("bk_remote / r-env / agent");
 });
 
 test("Tab moves between table links and Enter opens the focused one", async ({ page }) => {
@@ -90,7 +112,7 @@ test("no gesture leaves the page or starts work, and a hostile link is only text
   await remote.click({ button: "middle" });
   await remote.click({ modifiers: ["ControlOrMeta"] });
   await remote.click({ modifiers: ["Shift"] });
-  await expect(shown(page)).toHaveText("bk_remote / r-env");
+  await expect(shown(page)).toHaveText("bk_remote / r-env / agent");
 
   await expect(link(page, "hostile")).toHaveCount(0);
   await transcript(page).getByText("hostile", { exact: true }).click();

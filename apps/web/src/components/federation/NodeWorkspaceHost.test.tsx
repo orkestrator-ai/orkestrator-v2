@@ -577,6 +577,193 @@ test("a linked environment that is gone on its machine returns to what was shown
   expect(getWindowScope().selection.get()).toEqual(previous);
 });
 
+/** What the window showed before the click, which a link that opens nothing returns to. */
+const beforeLink = () => ({
+  nodeId: commandNodeId(),
+  projectId: "elsewhere",
+  environmentId: "shown-before",
+});
+
+/**
+ * Clicks a link to one of the node's environments, as the window hands it
+ * over. The window selects the environment at once; the named board tab shows
+ * whether the host has applied the request.
+ */
+function openLink(target: Environment) {
+  resetSonnerMocks();
+  return open(
+    {
+      projectId: project.id,
+      environmentId: target.id,
+      boardTab: "kanban",
+      link: { previous: beforeLink() },
+    },
+    <NodeWorkspaceHost />,
+  );
+}
+
+const linkApplied = () => {
+  const { projectBoardTab, selectedEnvironmentId } = appCommandStore(uiStore).getState();
+  return projectBoardTab === "kanban" && selectedEnvironmentId === environment.id;
+};
+
+test.each([
+  ["cached", []],
+  ["read before the environment was deleted", [project.id]],
+])("a link waits for its machine over rows %s", async (_name, authoritative) => {
+  const listed = Promise.withResolvers<Environment[]>();
+  nativeInvoke.mockImplementation(async (command: string) => {
+    if (command === "get_projects") return [project];
+    if (command === "get_environments" || command === "get_environment_snapshots")
+      return listed.promise;
+    return undefined;
+  });
+  appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
+  appCommandStore(environmentStore).setState({
+    environments: [environment],
+    authoritativeProjectIds: new Set(authoritative),
+  });
+  openLink(environment);
+  await settle();
+  expect(linkApplied()).toBe(false);
+  expect(mockToastInfo).not.toHaveBeenCalled();
+  await act(async () => listed.resolve([]));
+  await waitFor(() =>
+    expect(mockToastInfo.mock.calls).toEqual([
+      [
+        "That environment is not available",
+        { description: "It may have been deleted. Nothing was opened." },
+      ],
+    ]),
+  );
+  expect(getWindowScope().selection.get()).toEqual(beforeLink());
+});
+
+test("a link opens over cached rows once its machine confirms the environment", async () => {
+  const listed = Promise.withResolvers<Environment[]>();
+  nativeInvoke.mockImplementation(async (command: string) => {
+    if (command === "get_projects") return [project];
+    if (command === "get_environments" || command === "get_environment_snapshots")
+      return listed.promise;
+    return undefined;
+  });
+  appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
+  appCommandStore(environmentStore).setState({ environments: [environment] });
+  openLink(environment);
+  await settle();
+  expect(linkApplied()).toBe(false);
+  await act(async () => listed.resolve([environment]));
+  await waitFor(() => expect(linkApplied()).toBe(true));
+  expect(mockToastInfo).not.toHaveBeenCalled();
+});
+
+test("a link to an environment its machine is deleting opens nothing", async () => {
+  nativeInvoke.mockImplementation(async (command: string) => {
+    if (command === "get_projects") return [project];
+    if (command === "get_environments" || command === "get_environment_snapshots")
+      return [{ ...environment, deletionRequestedAt: "2026-12-22T00:00:00Z" }];
+    return undefined;
+  });
+  openLink(environment);
+  await waitFor(() =>
+    expect(mockToastInfo.mock.calls).toEqual([
+      ["Feature is being deleted", { description: "Nothing was opened." }],
+    ]),
+  );
+  expect(getWindowScope().selection.get()).toEqual(beforeLink());
+});
+
+test.each([
+  ["opens a live environment", [environment]],
+  ["returns from a deleted one", []],
+])("while another project's list fails, a link %s", async (_name, rows) => {
+  const other = { ...project, id: "unreadable", name: "Unreadable" };
+  nativeInvoke.mockImplementation(async (command: string, args?: { projectId?: string }) => {
+    if (command === "get_projects") return [project, other];
+    if (command === "get_environments" || command === "get_environment_snapshots") {
+      if (args?.projectId !== project.id) throw new Error("disk unavailable");
+      return rows;
+    }
+    return undefined;
+  });
+  openLink(environment);
+  if (rows.length) {
+    await waitFor(() => expect(linkApplied()).toBe(true));
+    expect(mockToastInfo).not.toHaveBeenCalled();
+  } else {
+    await waitFor(() => expect(mockToastInfo).toHaveBeenCalledTimes(1));
+    expect(getWindowScope().selection.get()).toEqual(beforeLink());
+  }
+});
+
+test.each([
+  ["opens what an earlier list confirmed", true],
+  ["does not trust a cached row", false],
+])("when its machine does not answer, a link %s", async (_name, confirmed) => {
+  nativeInvoke.mockImplementation(async (command: string) => {
+    if (command === "get_projects") return [project];
+    if (command === "get_environments" || command === "get_environment_snapshots")
+      throw new Error("offline");
+    return undefined;
+  });
+  appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
+  appCommandStore(environmentStore).setState({
+    environments: [environment],
+    authoritativeProjectIds: new Set(confirmed ? [project.id] : []),
+  });
+  openLink(environment);
+  if (confirmed) {
+    await waitFor(() => expect(linkApplied()).toBe(true));
+    expect(mockToastInfo).not.toHaveBeenCalled();
+  } else {
+    await waitFor(() =>
+      expect(mockToastInfo.mock.calls).toEqual([
+        [
+          "Could not check that environment",
+          { description: "Its machine did not answer. Try the link again in a moment." },
+        ],
+      ]),
+    );
+    expect(getWindowScope().selection.get()).toEqual(beforeLink());
+  }
+});
+
+test.each([false, true])(
+  "a stopped project home is started by a sidebar click, never by a link (link=%s)",
+  async (link) => {
+    const stoppedHome = { ...home, status: "stopped" } as Environment;
+    nativeInvoke.mockImplementation(async (command: string) => {
+      if (command === "get_projects") return [project];
+      if (command === "ensure_project_home_environment") return home;
+      if (command === "get_environments" || command === "get_environment_snapshots")
+        return [stoppedHome];
+      return undefined;
+    });
+    open({
+      projectId: project.id,
+      environmentId: home.id,
+      boardTab: "home",
+      ...(link ? { link: { previous: null } } : {}),
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText("Visible workspace").textContent).toBe(home.name),
+    );
+    const changes = () =>
+      nativeInvoke.mock.calls
+        .map(([command]) => String(command))
+        .filter((command) => /ensure|start|lifecycle|environment_work/.test(command));
+    if (!link) {
+      await waitFor(() => expect(changes()).toContain("ensure_project_home_environment"));
+      return;
+    }
+    await settle();
+    expect(changes()).toEqual([]);
+    // Choosing the project in the sidebar afterwards is a request to use it.
+    act(() => appCommandStore(uiStore).getState().selectProject(project.id));
+    await waitFor(() => expect(changes()).toContain("ensure_project_home_environment"));
+  },
+);
+
 test("remote Updates Rebuild reaches the node's visible Container section without starting a stopped environment", async () => {
   const stopped = {
     ...home,

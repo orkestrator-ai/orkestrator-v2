@@ -35,7 +35,7 @@ tab. A result with `addressFindingsTabId` also has `addressFindingsLink`.
 
 | Conversation | Results with links |
 | --- | --- |
-| Project coordinator and its side agents | Environments, tabs and agents (`list_environments` with its other-machine rows, `get_environment`, `list_tabs`, `list_agents`, the tab reads), launches and prompts (`launch_environment`, `launch_job`, `send_prompt_to_tab`, `fork_worker`), `list_workflows`, Build pipelines, Multi Reviews and saved graph runs, pull request actions, `list_mailboxes`, `read_node_environment` |
+| Project coordinator and its side agents | Environments, tabs and agents (`list_environments` with its other-machine rows, `get_environment`, `list_tabs`, `list_agents`, the tab reads), launches and prompts (`launch_environment`, `launch_job`, `send_prompt_to_tab`, `fork_worker`), `list_workflows` and `adopt_workflow` with their job and Resolve conflicts tabs, the tabs a usage limit stopped (`get_usage_limits`, `switch_provider_account`), Build pipelines, Multi Reviews and saved graph runs, pull request actions, `list_mailboxes`, `read_node_environment` |
 | Top-level Orkestrator conversation | `get_project_status`: each environment and pipeline, on its own machine |
 
 `apps/backend/src/core/control-mcp/environment-links.ts` adds them in one pass
@@ -48,20 +48,27 @@ no link. Some things have none on purpose:
   machine.
 - **Pipeline workers.** A pipeline worker's address is a mailbox, not a tab, so
   its link opens the environment.
+- **Launches with no environment yet.** An association whose environment is
+  still being created names a pending resource, not an environment.
 - **Operator credentials.** Voice and external clients have no transcript that
   opens these links.
 
 `COORDINATOR_ENVIRONMENT_LINK_RULE` (`packages/protocol/src/coordinator.ts`) is
 the one-line instruction to use them. A new tool needs no work when its result
 uses `environmentId`, `tabId` and `nodeId` under a key in that module's
-`STRUCTURAL_KEYS`.
+`STRUCTURAL_KEYS`. A new key goes in that set; `unlinkedRecords`
+(`control-mcp/test-support.ts`) lists the records of a real result that have no
+link.
 
 ## What a click does
 
 The text is untrusted, so a link only navigates. It never starts, stops,
 approves, sends or changes anything, and never opens a page or another window.
 Unlike a click on a sidebar row, it does not start a stopped environment, even
-when that setting is on.
+when that setting is on. That includes a project's Home, which otherwise starts
+when it is shown: the window's selection remembers that a link chose it
+(`NodeSelection.navigationOnly`), also over a reload, until the user chooses
+something, including the same project in the sidebar.
 
 `openEnvironmentLink` (`apps/web/src/lib/open-environment-link.ts`) looks the IDs
 up in what the window already knows, and opens only an exact match on an
@@ -77,22 +84,44 @@ available machine:
 | Machine offline | Opens nothing and says "`<machine>` is unavailable" |
 | Machine the window does not know | Opens nothing and says so |
 | Machines or their environments still loading | Opens nothing and says to try again |
+| This machine's environments could not be read | Opens nothing, says so and says to try again |
+| Not in a list its machine cut short | Opens nothing and says the list is incomplete, not that the environment is gone |
 | Malformed or hostile address | Is not a link: the text renders as plain text and the rest of the reply is unaffected |
 
-An environment can be deleted after the window last heard from its machine. Its
-own machine then answers that it is gone, and the window goes back to what it
-was showing and says so.
+On this machine, a row from the saved list cache is not enough: its project's
+list must have been read since the window connected.
+
+### On another machine
+
+The window only has a summary of another machine, so that machine confirms the
+environment. `NodeWorkspaceHost` reads the project's environments again for each
+link and waits for that answer, whatever rows it already has. Another project's
+failed read does not hold it up.
+
+- **It is there.** The environment opens.
+- **It is gone or being deleted.** The window goes back to what it was showing
+  and says so.
+- **The machine does not answer.** An environment that an earlier read confirmed
+  still opens. Otherwise the window goes back and says "Could not check that
+  environment".
+
+### A linked tab
 
 Whether a tab is gone is read from the environment's saved layout on its own
-machine, because a stopped environment loads no layout in the window. While the
-environment is still being set up, or when that read fails, nothing is claimed.
+machine, because a stopped environment loads no layout in the window. When that
+read fails, nothing is claimed. While the environment is still being set up the
+question waits, and is asked once more when setup ends.
+
+The wait lasts as long as the navigation that asked. Once the user goes anywhere
+else, on any machine, the tab is neither focused nor reported.
 
 ## Rendering
 
 `MessageMarkdown`'s `EnvironmentLink` renders the link with the link role, a tab
 stop and Enter activation, and no `href`. Without one, middle-click, a modifier
 key and the browser's own menu have nowhere to go. The narrow layout closes the
-projects drawer on a click, as it does for a sidebar row.
+projects drawer on a click, as it does for a sidebar row. A link with no text
+or image is named "Open this environment".
 
 Every other link is unchanged: files, pull requests, previews and web pages go
 through `ExternalMarkdownLink`.
@@ -104,5 +133,9 @@ through `ExternalMarkdownLink`.
 - [Environment mentions](coordinator.md#environment-mentions) are the other
   direction: the user naming an environment to an agent.
 - Tests: `packages/protocol/src/environment-links.test.ts`,
-  `MessageMarkdown.environment-links.test.tsx`,
-  `control-mcp/environment-links.test.ts` and `e2e/EnvironmentLinks.spec.ts`.
+  `MessageMarkdown.environment-links.test.tsx`, `NodeWorkspaceHost.test.tsx`
+  (confirmation on another machine), `coordinator-work-navigation.test.ts`
+  (linked tabs), `control-mcp/environment-links.test.ts`,
+  `coordinator/timers-and-accounts.test.ts` and
+  `server-coordinator-workflows.test.ts` (real tool results), and
+  `e2e/EnvironmentLinks.spec.ts`.

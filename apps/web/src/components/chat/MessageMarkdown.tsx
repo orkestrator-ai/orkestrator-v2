@@ -176,15 +176,14 @@ function MarkdownListItem({ className, children, ...props }: HTMLAttributes<HTML
 
 const LINK_CLASS_NAME = "cursor-pointer text-blue-300 hover:underline";
 
-/** The visible text of a link's children, to tell whether it has any. */
-function hasLinkText(children: ReactNode): boolean {
-  return Children.toArray(children).some((child) =>
-    typeof child === "string"
-      ? child.trim().length > 0
-      : isValidElement<{ children?: ReactNode }>(child)
-        ? hasLinkText(child.props.children)
-        : true,
-  );
+/** Whether a link's children show anything: text, or an image. */
+function hasLinkContent(children: ReactNode): boolean {
+  return Children.toArray(children).some((child) => {
+    if (typeof child === "string") return child.trim().length > 0;
+    if (!isValidElement<{ children?: ReactNode; alt?: string; src?: string }>(child)) return true;
+    const { alt, src } = child.props;
+    return Boolean(alt?.trim() || src) || hasLinkContent(child.props.children);
+  });
 }
 
 /**
@@ -204,7 +203,7 @@ function EnvironmentLink({
   const target = parseEnvironmentLink(href);
   if (!target) return <span className={className}>{children}</span>;
   const label = target.tabId ? "Open this environment on the linked tab" : "Open this environment";
-  const named = hasLinkText(children);
+  const named = hasLinkContent(children);
   return (
     <a
       {...props}

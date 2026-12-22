@@ -42,8 +42,11 @@ export type WorkspaceWorkTarget =
       environmentId: string;
       tabId?: string;
       interactionId?: string;
-      /** Say so when the environment has no such tab, instead of waiting for it. */
-      reportMissingTab?: true;
+      /**
+       * A transcript link asked: only navigate, drop the tab when the user
+       * goes elsewhere, and say so when the environment has no such tab.
+       */
+      link?: true;
     }
   /** A build pipeline's tab; the environment may not exist yet. */
   | { type: "build"; projectId: string; pipelineId: string; environmentId?: string }
@@ -52,9 +55,9 @@ export type WorkspaceWorkTarget =
 
 /**
  * A link in a transcript asked for this environment. Its text is untrusted, so
- * it only navigates: it never starts the environment, and when the environment
- * turns out to be gone the window returns to `previous` rather than showing
- * something the link did not name.
+ * it only navigates: it never starts the environment, and when its machine does
+ * not confirm the environment the window returns to `previous` rather than
+ * showing something the link did not name.
  */
 export interface WorkspaceLinkOrigin {
   /** What the window showed when the link was clicked. */

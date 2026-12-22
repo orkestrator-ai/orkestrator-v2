@@ -1128,7 +1128,9 @@ checkout is represented by one **project home** environment per project
 is a local environment whose `worktreePath` is the canonical repository root.
 `ensure_project_home_environment` creates it on first use and re-reads the
 checkout's current branch on every call. It has no sidebar row: selecting a
-project with a checkout activates its home (`useProjectHomeActivation`). The
+project with a checkout activates its home (`useProjectHomeActivation`), except
+that a link in a transcript shows the home without starting it
+([environment-links.md](environment-links.md#what-a-click-does)). The
 toolbar then shows the ordinary environment controls, acting on the home, so
 Review, Multi Review, its Address Findings session and Create PR run directly on the main
 checkout. The project tabs sit on a row beneath: **Home** shows the home's own

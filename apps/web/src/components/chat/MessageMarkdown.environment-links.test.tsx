@@ -3,7 +3,7 @@
  * hostile address do, and which environment on which machine opens.
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Components } from "react-markdown";
 import { formatEnvironmentLink } from "@orkestrator/protocol/environment-links";
 import type { BackendId } from "@orkestrator/protocol/federation";
@@ -16,7 +16,8 @@ import { invoke } from "@/lib/native/backend";
 import { onDrawerNavigation } from "@/lib/mobile-shell";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { portalStore } from "@/lib/portal/portal-store";
-import { environmentStore, paneLayoutStore, uiStore } from "@/stores";
+import { useProjectHomeActivation } from "@/hooks/useProjectHomeActivation";
+import { environmentStore, paneLayoutStore, projectStore, uiStore } from "@/stores";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { clientEnvironmentFixture } from "@/test/environments-results";
@@ -30,6 +31,8 @@ const invokeMock = invoke as unknown as ReturnType<typeof mock>;
 const originalPortal = portalStore.getState();
 const originalRemote = useRemoteWorkspaceStore.getState();
 const originalPanes = appCommandStore(paneLayoutStore).getState();
+const originalEnvironments = appCommandStore(environmentStore).getState();
+const originalProjects = appCommandStore(projectStore).getState();
 const RICH_COMPONENTS = richMarkdownComponents as unknown as Components;
 const self = "bk_self" as BackendId;
 const beelink = "bk_beelink" as BackendId;
@@ -97,6 +100,12 @@ beforeEach(() => {
       } as never),
     ],
     deletingEnvironments: new Set(),
+    authoritativeProjectIds: new Set(["project-1"]),
+    failedInitialProjectIds: new Set(),
+  });
+  appCommandStore(projectStore).setState({
+    projects: [{ id: "project-1", name: "Checkout", localPath: "/checkout", order: 0 } as never],
+    hasLoaded: true,
   });
   appCommandStore(uiStore).getState().selectProject("elsewhere");
   portalStore.store.setState({
@@ -124,8 +133,9 @@ afterEach(() => {
   useRemoteWorkspaceStore.setState(originalRemote, true);
   portalStore.store.setState(originalPortal, true);
   appCommandStore(paneLayoutStore).setState(originalPanes, true);
-  appCommandStore(environmentStore).setState({ environments: [] });
   appCommandStore(uiStore).getState().selectProject(null);
+  appCommandStore(environmentStore).setState(originalEnvironments, true);
+  appCommandStore(projectStore).setState(originalProjects, true);
 });
 
 describe("rendering", () => {
@@ -187,6 +197,14 @@ describe("rendering", () => {
   test("a link with no text still has a name", () => {
     show(`[](${address})`);
     expect(screen.getByRole("link", { name: "Open this environment" })).toBeTruthy();
+  });
+
+  test("a link whose only content is an image keeps it", () => {
+    show(`[![Build passing](https://example.com/badge.png)](${address})`);
+    const anchor = screen.getByRole("link", { name: "Build passing" });
+    expect(anchor.textContent).not.toContain("Open this environment");
+    fireEvent.click(anchor);
+    expect(remoteRequest(beelink)?.environmentId).toBe("twin");
   });
 
   test("a name on its own, in text or code, is not a link", () => {
@@ -258,6 +276,42 @@ describe("opening", () => {
     });
   });
 
+  test("a stopped project's home opens here without being started", async () => {
+    appCommandStore(environmentStore).setState({
+      environments: [
+        clientEnvironmentFixture({
+          id: "home-1",
+          name: "Home",
+          projectHome: true,
+          status: "stopped",
+        } as never),
+      ],
+    });
+    // What the app shell mounts around a selected project.
+    function Shell() {
+      useProjectHomeActivation();
+      return <MessageMarkdown content={`[home](${link(self, "home-1")})`} />;
+    }
+    renderInAppCommandScope(<Shell />);
+    invokeMock.mockClear();
+    fireEvent.click(screen.getByRole("link", { name: "home" }));
+    expect(appCommandStore(uiStore).getState()).toMatchObject({
+      selectedEnvironmentId: "home-1",
+      projectBoardTab: "home",
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const changes = () =>
+      invokeMock.mock.calls
+        .map(([command]) => String(command))
+        .filter((command) => /ensure|start|lifecycle|environment_work/.test(command));
+    expect(changes()).toEqual([]);
+    // The same Home chosen in the sidebar does start.
+    act(() => appCommandStore(uiStore).getState().selectProject("project-1"));
+    await waitFor(() => expect(changes()).toContain("ensure_project_home_environment"));
+  });
+
   test("on a phone the projects drawer gives way to the environment", () => {
     const closed = mock(() => undefined);
     const stop = onDrawerNavigation(closed);
@@ -280,7 +334,7 @@ describe("opening", () => {
         projectId: "p",
         environmentId: "twin",
         tabId: "multi-review:r1",
-        reportMissingTab: true,
+        link: true,
       },
       link: { previous },
     });
@@ -340,6 +394,49 @@ describe("targets that cannot open", () => {
     expect(selection()).toEqual(before);
     expect(useRemoteWorkspaceStore.getState().requests).toEqual({});
     expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["a cached row", "env-1", {}, "This machine is still loading"],
+    ["an environment not listed yet", "never", {}, "This machine is still loading"],
+    [
+      "an environment whose project could not be read",
+      "never",
+      { failedInitialProjectIds: new Set(["project-1"]) },
+      "This machine's environments could not be loaded",
+    ],
+  ])("before its list was read here, %s is not called deleted", (_name, id, state, title) => {
+    appCommandStore(environmentStore).setState({ authoritativeProjectIds: new Set(), ...state });
+    const before = selection();
+    clickLink(link(self, id));
+    expect(toasts()).toEqual([[title, "Try the link again in a moment."]]);
+    expect(selection()).toEqual(before);
+  });
+
+  test("before this machine's projects are known, an environment is not called deleted", () => {
+    appCommandStore(projectStore).setState({ projects: [], hasLoaded: false });
+    clickLink(link(self, "never"));
+    expect(toasts()).toEqual([
+      ["This machine is still loading", "Try the link again in a moment."],
+    ]);
+  });
+
+  test("an environment left out of a machine's incomplete list is not called deleted", () => {
+    portalStore.store.setState({
+      nodes: [node(beelink, "Beelink", [{ id: "twin", name: "links" }], { truncated: true })],
+    });
+    const before = selection();
+    clickLink(link(beelink, "past-the-limit"));
+    expect(toasts()).toEqual([
+      [
+        "That environment is not in this window's list for Beelink",
+        expect.stringContaining("The list is incomplete"),
+      ],
+    ]);
+    expect(selection()).toEqual(before);
+    cleanup();
+    clickLink(link(beelink, "twin"));
+    expect(remoteRequest(beelink)?.environmentId).toBe("twin");
   });
 
   test("before the machines are known, an unknown one is not called unknown", () => {

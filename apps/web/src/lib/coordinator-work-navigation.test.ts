@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { appCommandScope } from "@/lib/node-scope-slots";
+import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { clientEnvironmentFixture } from "@/test/environments-results";
@@ -346,14 +347,14 @@ describe("a named tab that may be gone", () => {
     updatedAt: "2026-12-22T00:00:00Z",
     revision: 1,
   });
-  const openTab = (tabId: string, reportMissingTab?: true) =>
+  const openTab = (tabId: string, link?: true) =>
     openCoordinatorWorkTarget(
       {
         type: "worker-tab",
         projectId: "project-1",
         environmentId: "env-1",
         tabId,
-        reportMissingTab,
+        link,
       },
       navigation(),
     );
@@ -370,6 +371,8 @@ describe("a named tab that may be gone", () => {
     });
   });
   afterEach(() => {
+    // Leaving the environment ends any link still waiting for its tab.
+    appCommandStore(uiStore).getState().selectProject(null);
     nativeInvoke.mockReset();
     environments.setState({ environments: [] });
   });
@@ -439,5 +442,144 @@ describe("a named tab that may be gone", () => {
     openTab("gone-quietly");
     await settle();
     expect(mockToastInfo).not.toHaveBeenCalled();
+  });
+
+  const setEnvironment = (record: Record<string, unknown>) =>
+    environments.setState({
+      environments: [
+        clientEnvironmentFixture({ id: "env-1", name: "feature", ...record } as never),
+      ],
+    });
+
+  test.each([
+    ["setupPhase", { setupPhase: "running" }, { setupPhase: "ready" }],
+    ["the agent launch", { pendingAgentLaunch: true }, { pendingAgentLaunch: false }],
+  ])("is reported once when %s settles without it", async (_name, during, after) => {
+    setEnvironment(during);
+    answer(layoutOf("other"));
+    openTab("gone", true);
+    await settle();
+    expect(mockToastInfo).not.toHaveBeenCalled();
+    setEnvironment(after);
+    await settle();
+    // Later changes to the environment do not ask again.
+    setEnvironment({ ...after, name: "renamed" });
+    await settle();
+    expect(mockToastInfo.mock.calls).toEqual([
+      ["That tab is no longer open", { description: "Showing feature without it." }],
+    ]);
+    // Nor does a later tab that reuses the ID take focus.
+    panes.getState().addTab("pane-1", { id: "gone", type: "plain" } as never, "env-1");
+    panes.getState().setActiveTab("pane-1", "terminal-1", "env-1");
+    expect(activeTab("pane-1")).toBe("terminal-1");
+  });
+
+  test("is asked again when setup begins during the layout read", async () => {
+    const read = Promise.withResolvers<unknown>();
+    nativeInvoke.mockImplementation(async (command: string) =>
+      command === "get_pane_layout" ? read.promise : undefined,
+    );
+    openTab("gone", true);
+    setEnvironment({ setupPhase: "running" });
+    read.resolve(layoutOf("other"));
+    await settle();
+    expect(mockToastInfo).not.toHaveBeenCalled();
+    setEnvironment({ setupPhase: "ready" });
+    await settle();
+    expect(mockToastInfo).toHaveBeenCalledTimes(1);
+  });
+
+  test("a tab that setup itself opens is focused, not reported", async () => {
+    setEnvironment({ setupPhase: "running" });
+    answer(layoutOf("launched"));
+    openTab("launched", true);
+    await settle();
+    panes.getState().addTab("pane-1", { id: "launched", type: "plain" } as never, "env-1");
+    expect(activeTab("pane-1")).toBe("launched");
+    setEnvironment({ setupPhase: "ready" });
+    await settle();
+    expect(mockToastInfo).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [
+      "another environment",
+      () => appCommandStore(uiStore).getState().selectProjectAndEnvironment("project-1", "env-2"),
+    ],
+    [
+      "another environment and back",
+      () => {
+        const ui = appCommandStore(uiStore).getState();
+        ui.selectProjectAndEnvironment("project-1", "env-2");
+        ui.selectProjectAndEnvironment("project-1", "env-1");
+      },
+    ],
+    [
+      "an environment on another machine",
+      () =>
+        getWindowScope().select({
+          nodeId: "bk_other" as BackendId,
+          projectId: "p",
+          environmentId: "env-1",
+        }),
+    ],
+  ])("a delayed lookup neither reports nor focuses over %s", async (_name, navigate) => {
+    const read = Promise.withResolvers<unknown>();
+    nativeInvoke.mockImplementation(async (command: string) =>
+      command === "get_pane_layout" ? read.promise : undefined,
+    );
+    openTab("gone", true);
+    navigate();
+    read.resolve(layoutOf("other"));
+    await settle();
+    expect(mockToastInfo).not.toHaveBeenCalled();
+    panes.getState().addTab("pane-1", { id: "gone", type: "plain" } as never, "env-1");
+    panes.getState().setActiveTab("pane-1", "terminal-1", "env-1");
+    expect(activeTab("pane-1")).toBe("terminal-1");
+  });
+
+  test.each([
+    ["is reported when that machine's saved layout lacks it", () => layoutOf("other"), 1],
+    [
+      "is not called gone when that machine does not answer",
+      () => {
+        throw new Error("offline");
+      },
+      0,
+    ],
+  ])("on another machine it %s", async (_name, read, reports) => {
+    const windowScope = new WindowScope();
+    const client = new FakeNodeClient({ nodeId: "bk_leaf" as BackendId });
+    client.respond("get_pane_layout", read);
+    const leaf = windowScope.open({ role: "leaf", client });
+    try {
+      // The command node's environment of the same ID still has the tab.
+      answer(layoutOf("gone"));
+      leaf.store(environmentStore).setState({
+        environments: [clientEnvironmentFixture({ id: "env-1", name: "on the leaf" })],
+      });
+      openCoordinatorWorkTarget(
+        {
+          type: "worker-tab",
+          projectId: "project-1",
+          environmentId: "env-1",
+          tabId: "gone",
+          link: true,
+        },
+        navigation(),
+        leaf,
+      );
+      for (let turn = 0; turn < 5; turn += 1) await settle();
+      expect(mockToastInfo.mock.calls).toEqual(
+        reports
+          ? [["That tab is no longer open", { description: "Showing on the leaf without it." }]]
+          : [],
+      );
+      expect(client.calls("get_pane_layout").length).toBeGreaterThan(0);
+      expect(nativeInvoke).not.toHaveBeenCalled();
+      expect(leaf.store(uiStore).getState().selectedEnvironmentId).toBe("env-1");
+    } finally {
+      windowScope.dispose();
+    }
   });
 });

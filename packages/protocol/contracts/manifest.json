@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1196,
-    "defined": 1196,
+    "commands": 1199,
+    "defined": 1199,
     "untyped": 0,
     "events": 49
   },
@@ -3049,6 +3049,15 @@
       "argsDigest": "sha256:63ba29867d4ef87acc8a00c8af30440483d4e3f0c12c8b052cb75e9815ec6937",
       "resultDigest": "sha256:4c80f02863a93c08d111b95c7d0060ef225a41cab840ed177e69067ca9d183c0"
     },
+    "fix_github_pull_request_checks": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:fa21e2c4893e9ff0e13a2bcbf524d6a13742dc078891ce408fdd7c59eb162664",
+      "resultDigest": "sha256:3bad7727adbf9fa16db72ae8cd4beb1893a8215abd4c339f21a381c0f9446988"
+    },
     "forget_node": {
       "domain": "nodes",
       "since": 1,
@@ -4065,6 +4074,15 @@
       "critical": [],
       "argsDigest": "sha256:319a430c940edcbe078fe9ed08dcbf9bb0feddd95cb0af1c6424a3d23b0cbbf3",
       "resultDigest": "sha256:b72033f2219774a0591e182ab7aaed05572b48222d6c20911121f6ebc8614591"
+    },
+    "get_github_failed_check_log": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a97d5302e0bb7e1c2b27cac8af2cf663cb9971db0486ced927c193f0864fc74f",
+      "resultDigest": "sha256:065a821c2c3416832c7c78a68eb040e34ad221bdb941683b4ded0d51f98ca026"
     },
     "get_github_issue": {
       "domain": "pull-requests",
@@ -7943,6 +7961,15 @@
       "critical": [],
       "argsDigest": "sha256:38ec56a5dc83c379977eebf62d958ff72082ab31cc8ed0415989859c257a48b9",
       "resultDigest": "sha256:9ded879e34bcbb72386c6781a2655f0f75e17d0883146e0d2e932eb5a5faaf60"
+    },
+    "rerun_github_pull_request_failed_checks": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:9fc2a21bbb4038b3d76a1027356507ea2340d65085e90dff42dd67104bff8a0d",
+      "resultDigest": "sha256:8ec89b853dcfd8963a99a89dff1a1a8531de63295a59a5c3438411f3b6cbf3bf"
     },
     "reset_global_settings": {
       "domain": "config",

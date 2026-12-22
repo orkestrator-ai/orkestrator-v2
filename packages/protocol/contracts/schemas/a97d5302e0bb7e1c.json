@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:a97d5302e0bb7e1c2b27cac8af2cf663cb9971db0486ced927c193f0864fc74f",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "jobId": {
+          "type": "number"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": ["jobId", "owner", "repo"],
+      "type": "object"
+    }
+  }
+}

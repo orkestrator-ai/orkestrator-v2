@@ -23,7 +23,10 @@ import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { pullRequestsDomain } from "./domain.js";
 import {
+  GitHubCheckFixResultSchema,
   GitHubCompletionCommentResultSchema,
+  GitHubFailedCheckLogSchema,
+  GitHubFailedChecksRerunSchema,
   GitHubIssueCommentSchema,
   GitHubIssueDetailSchema,
   GitHubIssueSchema,
@@ -471,6 +474,50 @@ export const listGitHubRepositoryLabelsCommand = defineCommand({
   critical: [],
 });
 
+/** The failed part of one GitHub Actions job's log, for a failing check in the viewer. */
+export const getGitHubFailedCheckLogCommand = defineCommand({
+  domain: pullRequestsDomain,
+  name: "get_github_failed_check_log",
+  since: 4,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ ...repositoryRef, jobId: Schema.Finite }),
+  result: GitHubFailedCheckLogSchema,
+  critical: [],
+});
+
+/** Runs the failed GitHub Actions jobs of the pull request's current commit again. */
+export const rerunGitHubPullRequestFailedChecksCommand = defineCommand({
+  domain: pullRequestsDomain,
+  name: "rerun_github_pull_request_failed_checks",
+  since: 4,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct(pullRequestRef),
+  result: GitHubFailedChecksRerunSchema,
+  critical: [],
+});
+
+/**
+ * Starts an environment at the pull request's current commit whose agent is
+ * told what failed. One environment per pull request and commit: a repeat
+ * answers with the existing one.
+ */
+export const fixGitHubPullRequestChecksCommand = defineCommand({
+  domain: pullRequestsDomain,
+  name: "fix_github_pull_request_checks",
+  since: 4,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...pullRequestRef,
+    /** Preferred when several projects track the repository. */
+    projectId: Schema.optionalKey(Schema.NonEmptyString),
+  }),
+  result: GitHubCheckFixResultSchema,
+  critical: [],
+});
+
 export const GITHUB_PULL_REQUEST_COMMANDS = [
   listGitHubPullRequestsCommand,
   getGitHubPullRequestCommand,
@@ -493,6 +540,9 @@ export const GITHUB_PULL_REQUEST_COMMANDS = [
   setGitHubPullRequestLabelsCommand,
   listGitHubRepositoryAssignableUsersCommand,
   listGitHubRepositoryLabelsCommand,
+  getGitHubFailedCheckLogCommand,
+  rerunGitHubPullRequestFailedChecksCommand,
+  fixGitHubPullRequestChecksCommand,
 ] as const;
 
 /**

@@ -52,6 +52,8 @@ export type GitHubPullRequestListItem = {
   labels: GitHubPullRequestLabel[];
   /** Absent when the list endpoint does not report it. */
   checksState?: GitHubPullRequestChecksState;
+  /** The head lives in a fork (or a deleted one). Absent from older backends. */
+  isCrossRepository?: boolean;
 };
 
 export type GitHubPullRequestListResult = {

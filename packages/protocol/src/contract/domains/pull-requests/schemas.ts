@@ -36,6 +36,11 @@ import type {
   GitHubPullRequestTimeline,
   GitHubRepositoryMemberOption,
 } from "../../../github-pull-requests.js";
+import type {
+  GitHubCheckFixResult,
+  GitHubFailedCheckLog,
+  GitHubFailedChecksRerun,
+} from "../../../github-pull-request-checks.js";
 import type { PrMonitorEnvironmentState, PrMonitorSnapshot } from "../../../pr-monitor.js";
 import type { ReviewPackageReference } from "../../../review-workflow.js";
 import { modelRecord, mutableArray, openRecord } from "../../model-schema.js";
@@ -280,6 +285,32 @@ export const GitHubPullRequestMergeResultSchema = modelRecord<GitHubPullRequestM
   message: optionalString,
   branchDeleted: optionalBoolean,
 }).annotate({ identifier: "GitHubPullRequestMergeResult" });
+
+export const GitHubFailedCheckLogSchema = modelRecord<GitHubFailedCheckLog>()({
+  jobId: Schema.Finite,
+  jobName: Schema.String,
+  htmlUrl: Schema.String,
+  failedSteps: Schema.Array(Schema.String),
+  annotations: Schema.Array(openRecord({ level: Schema.String, message: Schema.String })),
+  log: optionalString,
+  truncated: Schema.Boolean,
+  unavailableReason: optionalString,
+}).annotate({ identifier: "GitHubFailedCheckLog" });
+
+export const GitHubFailedChecksRerunSchema = modelRecord<GitHubFailedChecksRerun>()({
+  runIds: Schema.Array(Schema.Finite),
+  failures: Schema.Array(openRecord({ runId: Schema.Finite, message: Schema.String })),
+}).annotate({ identifier: "GitHubFailedChecksRerun" });
+
+const CheckFixEnvironmentSchema = openRecord({ id: Schema.String, name: Schema.String });
+
+export const GitHubCheckFixResultSchema = modelRecord<GitHubCheckFixResult>()({
+  outcome: Schema.String,
+  headSha: Schema.String,
+  projectId: Schema.String,
+  environment: Schema.optional(CheckFixEnvironmentSchema),
+  otherEnvironments: Schema.Array(CheckFixEnvironmentSchema),
+}).annotate({ identifier: "GitHubCheckFixResult" });
 
 export const GitHubRepositoryMemberOptionSchema = modelRecord<GitHubRepositoryMemberOption>()({
   login: Schema.String,

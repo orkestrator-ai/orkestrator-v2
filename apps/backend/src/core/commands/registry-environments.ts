@@ -1,5 +1,8 @@
 import type { ArgsOf } from "@orkestrator/protocol/contract/command";
 import { registerEnvironmentWork } from "../public-api/index.js";
+import { createCheckFixLauncher } from "../check-fix/index.js";
+import { fixGitHubPullRequestChecksCommand } from "@orkestrator/protocol/contract/domains/pull-requests";
+import { pullRequestRefArgs } from "./registry-github-pull-requests.js";
 import {
   acknowledgeStartupAgentSessionCommand,
   applyEnvironmentAllowedDomainsCommand,
@@ -561,6 +564,14 @@ export function registerEnvironmentCommands(
   // `async` keeps argument failures rejections (withAsyncArgumentFailures).
   register(createEnvironmentCommand, async (args, context) => createRecord(args, context));
   registerEnvironmentWork(register, dependencies, createRecord);
+  const launchCheckFix = createCheckFixLauncher({
+    createEnvironment: createRecord,
+    startEnvironment: async (environmentId, context) =>
+      dependencies.commands.get("start_environment_background")?.({ environmentId }, context),
+  });
+  register(fixGitHubPullRequestChecksCommand, async ({ projectId, ...args }, context) =>
+    launchCheckFix({ ref: pullRequestRefArgs(args), projectId }, context),
+  );
   register(ensureProjectHomeEnvironmentCommand, async (args, context) => {
     const projectId = asString(args.projectId, "projectId");
     const { storage } = context;

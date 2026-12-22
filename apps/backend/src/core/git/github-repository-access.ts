@@ -11,6 +11,7 @@
  * body, and the command layer strips the token from them.
  */
 import { Kind, OperationTypeNode, parse } from "graphql/language/index.js";
+import type { GitHubCheckAnnotation } from "@orkestrator/protocol/github-pull-request-checks";
 import {
   encodePathSegment,
   GitHubApiError,
@@ -656,18 +657,25 @@ export async function listWorkflowRuns(
   return { repository: gitHubRepositoryName(repository), runs, truncated: total > runs.length };
 }
 
+export type JobLogTail =
+  /** `cut`: the download stopped at its byte limit, so this is not the log's end. */
+  | { status: "available"; text: string; clipped: boolean; cut: boolean }
+  | { status: "missing" }
+  | { status: "unavailable"; httpStatus?: number };
+
 /**
  * The end of a job's log. GitHub answers the log route with a redirect to a
  * short-lived download URL on another host, which gets no credential. The
  * download is read as a stream, keeping only the tail, and stops at
  * `L.logDownloadBytes`.
  */
-export async function readJobLogTail(
+export async function downloadJobLogTail(
   token: string,
   repository: GitHubRepositoryRef,
   jobId: number,
+  tailChars: number,
   fetchImpl: GitHubFetch = fetch,
-): Promise<string> {
+): Promise<JobLogTail> {
   const signal = AbortSignal.timeout(LOG_TIMEOUT_MS);
   let response = await fetchImpl(
     requestUrl(`${repoPath(repository)}/actions/jobs/${positiveInteger(jobId, "jobId")}/logs`),
@@ -684,14 +692,14 @@ export async function readJobLogTail(
   if (response.status >= 300 && response.status < 400) {
     const location = response.headers.get("location");
     await response.body?.cancel().catch(() => undefined);
-    if (!location || !location.startsWith("https://")) return "(log unavailable)";
+    if (!location || !location.startsWith("https://")) return { status: "unavailable" };
     response = await fetchImpl(location, { signal });
   }
   if (!response.ok || !response.body) {
     await response.body?.cancel().catch(() => undefined);
     return response.status === 410 || response.status === 404
-      ? "(log expired or not available)"
-      : `(log unavailable: HTTP ${response.status})`;
+      ? { status: "missing" }
+      : { status: "unavailable", httpStatus: response.status };
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -703,20 +711,34 @@ export async function readJobLogTail(
     if (done) break;
     const bounded = value.subarray(0, L.logDownloadBytes - read);
     read += bounded.byteLength;
-    tail = (tail + decoder.decode(bounded, { stream: true })).slice(-L.logTailChars);
+    tail = (tail + decoder.decode(bounded, { stream: true })).slice(-tailChars);
     if (read >= L.logDownloadBytes) {
       cut = true;
       await reader.cancel().catch(() => undefined);
       break;
     }
   }
-  tail = (tail + decoder.decode()).slice(-L.logTailChars);
-  const prefix = cut
-    ? `(log longer than ${L.logDownloadBytes / (1024 * 1024)} MiB; this is the end of its first part)\n`
-    : read > tail.length
-      ? "…\n"
-      : "";
-  return prefix + tail;
+  tail = (tail + decoder.decode()).slice(-tailChars);
+  return { status: "available", text: tail, clipped: read > tail.length, cut };
+}
+
+export const CUT_LOG_NOTICE = `(log longer than ${L.logDownloadBytes / (1024 * 1024)} MiB; this is the end of its first part)`;
+
+/** {@link downloadJobLogTail} as one string, saying in brackets why there is no log. */
+export async function readJobLogTail(
+  token: string,
+  repository: GitHubRepositoryRef,
+  jobId: number,
+  fetchImpl: GitHubFetch = fetch,
+): Promise<string> {
+  const tail = await downloadJobLogTail(token, repository, jobId, L.logTailChars, fetchImpl);
+  if (tail.status === "missing") return "(log expired or not available)";
+  if (tail.status === "unavailable") {
+    return tail.httpStatus === undefined
+      ? "(log unavailable)"
+      : `(log unavailable: HTTP ${tail.httpStatus})`;
+  }
+  return (tail.cut ? `${CUT_LOG_NOTICE}\n` : tail.clipped ? "…\n" : "") + tail.text;
 }
 
 /**
@@ -725,12 +747,16 @@ export async function readJobLogTail(
  * never started it (billing, a missing runner, an invalid workflow), and the
  * failures a test reporter or problem matcher pinned to a file and line.
  */
-async function readJobAnnotations(
+export async function readJobAnnotations(
   token: string,
   repository: GitHubRepositoryRef,
   jobId: number,
   fetchImpl: GitHubFetch,
-): Promise<Json> {
+): Promise<{
+  annotations?: GitHubCheckAnnotation[];
+  annotationsTruncated: boolean;
+  annotationsUnavailable?: string;
+}> {
   const { rows, truncated, error } = await readPages(
     token,
     `${repoPath(repository)}/check-runs/${positiveInteger(jobId, "jobId")}/annotations?per_page=50`,

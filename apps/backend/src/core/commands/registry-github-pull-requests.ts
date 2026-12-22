@@ -16,6 +16,7 @@ import {
   addGitHubPullRequestReviewCommentCommand,
   changeGitHubPullRequestBaseCommand,
   changeGitHubPullRequestLabelCommand,
+  getGitHubFailedCheckLogCommand,
   getGitHubPullRequestCommand,
   getGitHubPullRequestFilePatchCommand,
   getGitHubPullRequestFilesCommand,
@@ -26,6 +27,7 @@ import {
   listGitHubRepositoryLabelsCommand,
   mergeGitHubPullRequestCommand,
   replyGitHubPullRequestReviewThreadCommand,
+  rerunGitHubPullRequestFailedChecksCommand,
   setGitHubPullRequestFileViewedCommand,
   setGitHubPullRequestLabelsCommand,
   setGitHubPullRequestReviewersCommand,
@@ -65,7 +67,9 @@ import {
   listGitHubRepositoryBranches,
   listGitHubRepositoryLabels,
   mergeGitHubPullRequest,
+  readFailedCheckLog,
   replyGitHubPullRequestReviewThread,
+  rerunFailedChecks,
   sanitizeGitHubError,
   setGitHubPullRequestFileViewed,
   setGitHubPullRequestLabels,
@@ -103,7 +107,7 @@ const MAX_SEARCH_QUERY_LENGTH = 256;
  * argument keys refused); with their definitions they drop unknown keys
  * (plan item 7006), so only the reference itself is checked here.
  */
-function refArgs(args: Args): GitHubPullRequestRef {
+export function pullRequestRefArgs(args: Args): GitHubPullRequestRef {
   const ref = { owner: args.owner, repo: args.repo, number: args.number };
   if (!isGitHubPullRequestRef(ref)) {
     throw new Error("Expected owner, repo and number to identify a GitHub pull request");
@@ -248,23 +252,23 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(getGitHubPullRequestCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const detail = await withGitHubToken(context, (token) => getGitHubPullRequest(token, ref));
     return fingerprintedPullRequestRead(detail, args.knownFingerprint);
   });
 
   register(getGitHubPullRequestTimelineCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     return withGitHubToken(context, (token) => getGitHubPullRequestTimeline(token, ref));
   });
 
   register(getGitHubPullRequestFilesCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     return withGitHubToken(context, (token) => getGitHubPullRequestFiles(token, ref));
   });
 
   register(getGitHubPullRequestFilePatchCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const input = {
       path: asString(args.path, "path"),
       headSha: asString(args.headSha, "headSha"),
@@ -274,8 +278,20 @@ export function registerGitHubPullRequestCommands(
     return withGitHubToken(context, (token) => getGitHubPullRequestFilePatch(token, ref, input));
   });
 
+  register(getGitHubFailedCheckLogCommand, async (args, context) => {
+    const repository = repositoryArgs(args);
+    return withGitHubToken(context, (token) => readFailedCheckLog(token, repository, args.jobId));
+  });
+
+  register(rerunGitHubPullRequestFailedChecksCommand, async (args, context) => {
+    const ref = pullRequestRefArgs(args);
+    const result = await withGitHubToken(context, (token) => rerunFailedChecks(token, ref));
+    void refreshMonitoredPullRequest(ref, context);
+    return result;
+  });
+
   register(mergeGitHubPullRequestCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const input = {
       method: oneOf(args.method, MERGE_METHODS, "method"),
       deleteBranch: asRequiredBoolean(args.deleteBranch, "deleteBranch"),
@@ -310,7 +326,7 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(changeGitHubPullRequestBaseCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const result = await withGitHubToken(context, (token) =>
       changeGitHubPullRequestBase(token, ref, args.expectedBaseRef, args.baseRef),
     );
@@ -319,7 +335,7 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(updateGitHubPullRequestStateCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const action = oneOf(args.action, STATE_ACTIONS, "action");
     const detail = await withGitHubToken(context, (token) =>
       updateGitHubPullRequestState(token, ref, action),
@@ -329,13 +345,13 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(addGitHubPullRequestCommentCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const body = asString(args.body, "body");
     return withGitHubToken(context, (token) => addGitHubPullRequestComment(token, ref, body));
   });
 
   register(updateGitHubPullRequestCommentCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const commentId = asNumber(args.commentId, "commentId");
     const body = asString(args.body, "body");
     return withGitHubToken(context, (token) =>
@@ -344,7 +360,7 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(submitGitHubPullRequestReviewCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const review = {
       event: oneOf(args.event, REVIEW_EVENTS, "event"),
       body: asString(args.body, "body"),
@@ -355,7 +371,7 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(addGitHubPullRequestReviewCommentCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const commitId = asString(args.commitId, "commitId");
     const comment = inlineComment(args.comment, "comment");
     return withGitHubToken(context, (token) =>
@@ -364,7 +380,7 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(replyGitHubPullRequestReviewThreadCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const threadId = asString(args.threadId, "threadId");
     const body = asString(args.body, "body");
     return withGitHubToken(context, (token) =>
@@ -373,7 +389,7 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(setGitHubPullRequestThreadResolvedCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const threadId = asString(args.threadId, "threadId");
     const resolved = asRequiredBoolean(args.resolved, "resolved");
     return withGitHubToken(context, (token) =>
@@ -382,7 +398,7 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(setGitHubPullRequestFileViewedCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const path = asString(args.path, "path");
     const viewed = asRequiredBoolean(args.viewed, "viewed");
     return withGitHubToken(context, (token) =>
@@ -391,13 +407,13 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(setGitHubPullRequestReviewersCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const changes = { add: stringList(args.add, "add"), remove: stringList(args.remove, "remove") };
     return withGitHubToken(context, (token) => setGitHubPullRequestReviewers(token, ref, changes));
   });
 
   register(changeGitHubPullRequestLabelCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const name = asString(args.name, "name");
     const present = asRequiredBoolean(args.present, "present");
     return withGitHubToken(context, (token) =>
@@ -406,7 +422,7 @@ export function registerGitHubPullRequestCommands(
   });
 
   register(setGitHubPullRequestLabelsCommand, async (args, context) => {
-    const ref = refArgs(args);
+    const ref = pullRequestRefArgs(args);
     const labels = stringList(args.labels, "labels");
     return withGitHubToken(context, (token) => setGitHubPullRequestLabels(token, ref, labels));
   });

@@ -29,6 +29,7 @@ import {
   type GitHubPullRequestState,
   type GitHubPullRequestUser,
 } from "@orkestrator/protocol/github-pull-requests";
+import { isFailingCheck } from "@orkestrator/protocol/github-pull-request-checks";
 import { githubGraphql } from "./github-graphql.js";
 import {
   GitHubApiError,
@@ -479,6 +480,7 @@ const LIST_QUERY = `query PullRequestList($owner: String!, $name: String!, $quer
         url
         state
         isDraft
+        isCrossRepository
         createdAt
         updatedAt
         headRefName
@@ -539,6 +541,9 @@ function listItemFromGraphql(node: unknown, fullName: string): GitHubPullRequest
     commentsCount: numberValue(comments.totalCount),
     labels: prLabels(labels),
   };
+  if (typeof node.isCrossRepository === "boolean") {
+    item.isCrossRepository = node.isCrossRepository;
+  }
   if (commit) {
     item.checksState = rollupState(
       isRecord(commit.statusCheckRollup) ? commit.statusCheckRollup.state : null,
@@ -613,13 +618,6 @@ export async function listGitHubPullRequests(
 const MAX_REVIEWS = 300;
 const MAX_DETAIL_COMMENTS = 500;
 const MAX_CHECK_RUN_PAGES = 3;
-
-const FAILING_CONCLUSIONS = new Set<GitHubPullRequestCheckConclusion>([
-  "failure",
-  "timed-out",
-  "action-required",
-  "cancelled",
-]);
 
 function checkRunConclusion(run: Record<string, unknown>): GitHubPullRequestCheckConclusion {
   if (run.status !== "completed") return "pending";
@@ -709,7 +707,7 @@ export function rollUpChecks(
   checks: readonly GitHubPullRequestCheck[],
 ): GitHubPullRequestChecksState {
   if (checks.length === 0) return "none";
-  if (checks.some((check) => FAILING_CONCLUSIONS.has(check.conclusion))) return "failure";
+  if (checks.some(isFailingCheck)) return "failure";
   if (checks.some((check) => check.conclusion === "pending")) return "pending";
   if (checks.some((check) => check.conclusion === "success")) return "success";
   return "neutral";

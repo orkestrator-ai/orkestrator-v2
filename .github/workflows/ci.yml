@@ -26,8 +26,9 @@ jobs:
   # Path flags for the six narrow job runs (scripts/ci-changes.ts): the preview
   # worker context and its two parity hosts, the mobile shell in two browsers
   # and Claude's Windows hook-only qualification. A pull request runs each only
-  # when it touches that job's inputs; a push to main runs them all. The `test`
-  # gate below treats a job its flag skipped as passing, and carries no path
+  # when it touches that job's inputs; a push to main runs them all. The backend
+  # and workspace test shards have flags too, false only when no changed path
+  # can reach them. The `test` gate below treats a job its flag skipped as passing, and carries no path
   # condition itself, so the one required check reports on every pull request.
   changes:
     name: Changed paths
@@ -40,6 +41,8 @@ jobs:
       worker-context: ${{ steps.flags.outputs.worker-context }}
       mobile-shell: ${{ steps.flags.outputs.mobile-shell }}
       claude-windows: ${{ steps.flags.outputs.claude-windows }}
+      test-backend: ${{ steps.flags.outputs.test-backend }}
+      test-workspace: ${{ steps.flags.outputs.test-workspace }}
     steps:
       # A pull request checks out its merge commit; its first parent is the
       # base branch, so the two-commit history lists exactly what merging adds.
@@ -493,8 +496,13 @@ jobs:
   # The suite runs as shards, one runner each. On a single four-core runner the
   # workspace group (backend then web, one Turbo slot) took over 30 minutes
   # and the concurrent groups slowed tests past their per-test timeouts.
-  # `ORKESTRATOR_TEST_GROUPS` picks each shard's groups; together the shards
-  # cover every group (tests/unit/ci-workflows.test.ts).
+  # `ORKESTRATOR_TEST_GROUPS` and `ORKESTRATOR_TEST_GROUP_CONTENTION` pick each
+  # shard's groups; together the shards run every group once
+  # (tests/unit/ci-workflows.test.ts).
+  # `test-shard` runs on every change. `test-backend` and `test-workspace` run
+  # unless every changed path is known not to reach them (SHARD_IGNORED_PATHS
+  # in scripts/ci-changes.ts), and always on main. A job's `if` cannot read its
+  # matrix, so they are separate jobs with the same steps.
   test-shard:
     name: Tests (${{ matrix.shard }})
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
@@ -506,21 +514,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The two shards whose groups build through Turbo restore and save
-          # its cache; root, bridges and the protocol check build nothing
-          # cacheable.
-          - shard: backend
-            groups: backend
-            turbo-cache: true
-          - shard: workspace
-            groups: workspace
-            turbo-cache: true
-          # The paired Claude qualification runs on exactly one host.
+          # The paired Claude qualification runs on exactly one host. Root,
+          # bridges and the protocol check build nothing cacheable; the other
+          # shards build through Turbo and restore and save its cache.
           - shard: root-bridges
             groups: root,bridges,codex-protocol
             qualify-claude: true
 
-    steps:
+    steps: &test-shard-steps
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -632,6 +633,8 @@ jobs:
           # A known place for the failing groups' full logs, uploaded below.
           ORKESTRATOR_TEST_LOG_DIR: ${{ runner.temp }}/orkestrator-test-logs
           ORKESTRATOR_TEST_GROUPS: ${{ matrix.groups }}
+          # Empty runs both contention classes.
+          ORKESTRATOR_TEST_GROUP_CONTENTION: ${{ matrix.contention }}
           TURBO_RUN_SUMMARY: ${{ matrix.turbo-cache || 'false' }}
           # The lint job already ran `mise run guards`.
           ORKESTRATOR_TEST_SKIP_GUARDS: "1"
@@ -662,6 +665,47 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  test-backend:
+    name: Tests (${{ matrix.shard }})
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.test-backend == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The backend's two contention classes never run together on one host,
+          # so each half gets its own runner.
+          - shard: backend
+            groups: backend
+            contention: tolerant
+            turbo-cache: true
+          - shard: backend-sensitive
+            groups: backend
+            contention: sensitive
+            turbo-cache: true
+    steps: *test-shard-steps
+
+  test-workspace:
+    name: Tests (${{ matrix.shard }})
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.test-workspace == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: workspace
+            groups: workspace
+            turbo-cache: true
+    steps: *test-shard-steps
+
   # The one status for the whole run, and the context the planned required
   # check names (docs/todo/cross-cutting/0030-test-suite-and-ci-health.md). It
   # needs every job and has no path condition of its own, so it reports on
@@ -681,6 +725,8 @@ jobs:
       - typecheck
       - claude-hook-only-windows
       - test-shard
+      - test-backend
+      - test-workspace
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -707,5 +753,7 @@ jobs:
             --path-flag worker-context-parity=worker-context \
             --path-flag mobile-shell-browser=mobile-shell \
             --path-flag claude-hook-only-windows=claude-windows \
+            --path-flag test-backend=test-backend \
+            --path-flag test-workspace=test-workspace \
             --macos-job 'worker-context-parity=Preview worker staging parity (ubuntu-24.04-arm)' \
             --macos-job 'worker-context-parity=Preview worker staging parity (macos-15)'

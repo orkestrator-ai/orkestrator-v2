@@ -31,6 +31,22 @@ function prepared(kind: string) {
     .filter((call) => call.args.descriptor.input.kind === kind);
 }
 
+/**
+ * The named layer row of one frame. Each frame's layers arrive on their own, so
+ * waiting for any row of that name can resolve before this frame has one.
+ */
+function findLayer(name: string, frameId: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const layer = screen
+      .getAllByRole("button", { name })
+      .find((button) =>
+        button.closest('[role="treeitem"]')?.getAttribute("data-row-key")?.startsWith(frameId),
+      );
+    if (!layer) throw new Error(`No "${name}" layer for frame ${frameId} yet`);
+    return layer;
+  });
+}
+
 describe("DesignCanvasTab", () => {
   beforeEach(() => {
     backend = new FakeBackend();
@@ -675,22 +691,22 @@ describe("DesignCanvasTab", () => {
         <DesignCanvasTab canvasId={canvasId} environmentId="env-1" isActive ownsGlobalShortcuts />,
       );
       const titleA = await screen.findByRole("button", { name: "Move frame A" });
-      fireEvent.load(screen.getByTitle("B"));
-      const layer = (await screen.findAllByRole("button", { name: "target" })).find((button) =>
-        button.closest('[role="treeitem"]')?.getAttribute("data-row-key")?.startsWith(frameB),
-      );
-      expect(layer !== undefined).toBe(true);
+      // Happy DOM loads the frame itself; a load fired here as well would leave
+      // a second bridge holding frame B's content (flake 10411).
+      const layer = await findLayer("target", frameB);
       fireEvent.click(titleA);
       await waitFor(() => expect(titleA.getAttribute("aria-pressed")).toBe("true"));
-      const bridge = Array.from(bridges).find(
+      // A closed bridge keeps its content id, so clear every one that holds
+      // frame B's: the canvas asks whichever it registered last.
+      const renderedB = Array.from(bridges).filter(
         (candidate) => candidate.renderedContentId === backend.frames.get(frameB)!.contentId,
       );
-      expect(bridge !== undefined).toBe(true);
-      bridge!.renderedContentId = null;
-      fireEvent.click(layer!);
+      expect(renderedB.length).toBeGreaterThan(0);
+      for (const bridge of renderedB) bridge.renderedContentId = null;
+      fireEvent.click(layer);
       await waitFor(() => expect(titleA.getAttribute("aria-pressed")).toBe("false"));
       expect(ask.mock.calls.some(([operation]) => operation.op === "inspectElement")).toBe(false);
-      fireEvent.keyDown(layer!, { key: "Delete" });
+      fireEvent.keyDown(layer, { key: "Delete" });
       expect(prepared("delete_frame")).toHaveLength(0);
     } finally {
       ask.mockRestore();
@@ -775,11 +791,10 @@ describe("DesignCanvasTab", () => {
         <DesignCanvasTab canvasId={canvasId} environmentId="env-1" isActive ownsGlobalShortcuts />,
       );
       await screen.findByRole("button", { name: "Move frame A" });
-      fireEvent.load(screen.getByTitle("A"));
-      fireEvent.load(screen.getByTitle("B"));
-      layer = (await screen.findAllByRole("button", { name: "target" })).find((button) =>
-        button.closest('[role="treeitem"]')?.getAttribute("data-row-key")?.startsWith(frameB),
-      )!;
+      // happy-dom loads each iframe itself, a frame or more after it mounts. A
+      // load fired here as well gave every frame a second bridge at an
+      // uncontrolled time, which closed the one captured below (flake 10411).
+      layer = await findLayer("target", frameB);
       await waitFor(() =>
         expect(bridgesByFrame.get(frameB)?.renderedContentId).toBe(
           backend.frames.get(frameB)!.contentId,
@@ -999,9 +1014,7 @@ describe("DesignCanvasTab", () => {
       );
       const titleA = await screen.findByRole("button", { name: "Move frame A" });
       fireEvent.load(screen.getByTitle("B"));
-      const layer = (await screen.findAllByRole("button", { name: "target" })).find((button) =>
-        button.closest('[role="treeitem"]')?.getAttribute("data-row-key")?.startsWith(frameB),
-      )!;
+      const layer = await findLayer("target", frameB);
       // Frame B has not rendered yet: no bridge holds its content. More than
       // one bridge can have rendered it (a remounted frame gets a new one),
       // and the canvas asks whichever it registered last, so clear them all.

@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # Sourced by check.sh, which owns the fixture, after update-helpers.sh.
-# shellcheck disable=SC2154 # command, config, repo and host_path are its own.
+# shellcheck disable=SC2154 # command, config, phases and host_path are its own.
 
 # Kill ork-worker around every single Docker call, then run it once more.
 interrupted() {
@@ -17,7 +17,7 @@ interrupted() {
     at=$((at + 1))
     PATH=$host_path find "$HOME" -mindepth 1 -delete
     PATH=$host_path cp -R "$HOME.start/." "$HOME"
-    echo "$at $when" >killat
+    kill_at "$at" "$when"
     case $scenario in
       reset) set -- reset --yes ;;
       limits) set -- limits 2 4g 4096 ;;
@@ -88,11 +88,11 @@ for scenario in full relaxed backend limits reset; do
   # The daemon still has SSH on from a live change that failed. No start on
   # any path may bring it back.
   echo true >live-ssh
-  for when in before after; do PATH=$host_path cp -R "$start" "$start-$scenario-$when"; done
+  for when in $phases; do PATH=$host_path cp -R "$start" "$start-$scenario-$when"; done
 done
 running=
 for scenario in full relaxed backend limits reset; do
-  for when in before after; do
+  for when in $phases; do
     (interrupted "$scenario" "$when") >"$fixture/$scenario-$when" 2>&1 &
     running="$running $!:$scenario-$when"
   done

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseChartSpec, validateChartSpec } from "./chart-spec";
+import { parseChartSpec, validateChartSpec, type BarChartSpecV1 } from "./chart-spec";
 import { REPRESENTATIVE_BAR_CHART } from "./testing/rich-content-fixtures";
 import { CHART_POLICY } from "./rich-content-policy";
 
@@ -161,5 +161,100 @@ describe("ChartSpecV1 validation", () => {
     let nested: unknown = 1;
     for (let i = 0; i < 40; i++) nested = [nested];
     expect(errorsOf({ ...REPRESENTATIVE_BAR_CHART, categories: nested })[0]?.code).toBe("too_deep");
+  });
+});
+
+describe("bar comparison options", () => {
+  const base = REPRESENTATIVE_BAR_CHART as BarChartSpecV1;
+  const found = (spec: unknown) => errorsOf(spec).map((error) => [error.path, error.code]);
+  const grouped = (groups: Array<string | undefined>): BarChartSpecV1 => ({
+    ...base,
+    series: base.series.map((series, index) => ({
+      ...series,
+      ...(groups[index] === undefined ? {} : { group: groups[index] }),
+    })),
+  });
+  /** The first point (value 40) with extra fields. */
+  const interval = (fields: Record<string, unknown>) => {
+    const spec = structuredClone(base);
+    Object.assign(spec.series[0]!.points[0]!, fields);
+    return spec;
+  };
+
+  test("accepts every option, and each combination that can be read", () => {
+    for (const options of [
+      { orientation: "vertical", layout: "grouped", sort: "none" },
+      { orientation: "horizontal", sort: "ascending" },
+      { layout: "small-multiples", sort: "descending" },
+      { layout: "small-multiples", orientation: "horizontal" },
+    ]) {
+      expect(found({ ...base, ...options })).toEqual([]);
+    }
+    expect(found(grouped(["Acme", "Bolt"]))).toEqual([]);
+    expect(found(grouped(["Acme", undefined]))).toEqual([]);
+    expect(found({ ...grouped(["Acme", "Acme"]), orientation: "horizontal" })).toEqual([]);
+    expect(found(interval({ low: 38, high: 40 }))).toEqual([]);
+  });
+
+  test("rejects unknown values with the field's path, and the options on other kinds", () => {
+    expect(found({ ...base, orientation: "diagonal" })).toEqual([["orientation", "enum"]]);
+    expect(found({ ...base, layout: "stacked" })).toEqual([["layout", "enum"]]);
+    expect(found({ ...base, sort: true })).toEqual([["sort", "enum"]]);
+    expect(found(grouped([""]))).toEqual([["series[0].group", "empty"]]);
+    const donut = {
+      schemaVersion: 1,
+      kind: "donut",
+      title: "t",
+      description: "",
+      valueLabel: "v",
+      slices: [],
+      sort: "descending",
+    };
+    expect(found(donut)).toEqual([["sort", "unknown_field"]]);
+  });
+
+  test("rejects combinations no reader could use", () => {
+    const small = { ...base, layout: "small-multiples" as const };
+    expect(found({ ...small, orientation: "vertical" })).toEqual([["orientation", "incompatible"]]);
+    expect(found({ ...small, series: base.series.slice(0, 1) })).toEqual([
+      ["layout", "incompatible"],
+    ]);
+    expect(found(grouped(["Acme", "Acme"]))).toEqual([["series[1].group", "incompatible"]]);
+  });
+
+  test("an interval is a complete pair around a value", () => {
+    const point = "series[0].points[0]";
+    expect(found(interval({ low: 38 }))).toEqual([[`${point}.high`, "incomplete_interval"]]);
+    expect(found(interval({ low: 41, high: 39 }))).toEqual([
+      [`${point}.low`, "out_of_range"],
+      [`${point}.high`, "out_of_range"],
+    ]);
+    expect(found(interval({ low: "38", high: 42 }))).toEqual([[`${point}.low`, "type"]]);
+    expect(found(interval({ value: null, low: 1, high: 2 }))).toEqual([
+      [`${point}.low`, "interval_without_value"],
+    ]);
+  });
+
+  test("bounds panels and rows, which set the height of the chart", () => {
+    const sized = (categories: number, series: number): BarChartSpecV1 => {
+      const ids = Array.from({ length: categories }, (_, index) => `c${index}`);
+      return {
+        ...base,
+        categories: ids.map((id) => ({ id, label: id })),
+        series: Array.from({ length: series }, (_, index) => ({
+          id: `s${index}`,
+          label: `S${index}`,
+          points: ids.map((categoryId) => ({ categoryId, value: 1 })),
+        })),
+      };
+    };
+    const panels = CHART_POLICY.maxSmallMultiplePanels;
+    const small = { layout: "small-multiples" };
+    expect(found({ ...sized(panels, CHART_POLICY.maxSeries), ...small })).toEqual([]);
+    expect(found({ ...sized(panels + 1, 2), ...small })).toEqual([["categories", "too_many"]]);
+    const horizontal = { orientation: "horizontal" };
+    expect(found({ ...sized(100, 1), ...horizontal })).toEqual([]);
+    expect(found({ ...sized(100, 2), ...horizontal })).toEqual([["categories", "too_many"]]);
+    expect(found(sized(100, 2))).toEqual([]);
   });
 });

@@ -296,6 +296,31 @@ describe("HostMaintenanceService", () => {
     });
   });
 
+  test.each(["downloading", "waiting-for-idle", "awaiting-restart"] as const)(
+    "a restart during %s does not blame the update helper, which had replaced nothing",
+    (state) => {
+      const before = create().service;
+      const job = before.requestUpdate({ requestedVersion: null, drain: "when-idle" });
+      before.report({ type: "job", jobId: job.id, helper: true, state, targetVersion: "2.22.0" });
+      before.close();
+      expect(create().service.snapshot().job).toMatchObject({
+        helper: true,
+        state: "failed",
+        error: "The app restarted before the update was installed",
+      });
+    },
+  );
+
+  test("a helper that went silent during the replacement is what the user is sent to check", () => {
+    const { service } = create();
+    const job = service.requestUpdate({ requestedVersion: null });
+    for (const state of ["downloading", "awaiting-restart", "restarting"] as const) {
+      service.report({ type: "job", jobId: job.id, helper: true, state });
+    }
+    service.settleHelperUpdate(job.id, null);
+    expect(service.job(job.id)?.error).toContain("Run ork-worker doctor on the Docker host");
+  });
+
   test("runs one task of each kind and fails tasks a restart cut short", () => {
     const { service } = create();
     const task = service.startTask("toolchain-repair", "Checking");

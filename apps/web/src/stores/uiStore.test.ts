@@ -38,6 +38,23 @@ afterEach(() => {
 });
 
 describe("the per-node uiStore", () => {
+  test.each([
+    ["the same environment", (ui: UIState) => ui.selectProjectAndEnvironment("p", "env")],
+    ["another environment", (ui: UIState) => ui.selectEnvironment("other")],
+    ["its project", (ui: UIState) => ui.selectProject("p")],
+  ])("a link's navigation-only selection ends when the user chooses %s", (_name, choose) => {
+    uiB.getState().selectProjectAndEnvironment("p", "env", { navigationOnly: true });
+    expect(uiB.getState().navigationOnly).toBe(true);
+    expect(windowScope.selection.get()?.navigationOnly).toBe(true);
+    expect(uiA.getState().navigationOnly).toBe(false);
+    // Naming the shown environment again, as background code does, keeps it.
+    uiB.getState().selectEnvironment("env");
+    expect(uiB.getState().navigationOnly).toBe(true);
+    choose(uiB.getState());
+    expect(uiB.getState().navigationOnly).toBe(false);
+    expect(windowScope.selection.get()?.navigationOnly).toBeUndefined();
+  });
+
   test("selecting on node B does not change node A's per-node state", () => {
     uiA.getState().selectProject("shared-id");
     uiA.getState().setProjectCollapsed("shared-id", true);

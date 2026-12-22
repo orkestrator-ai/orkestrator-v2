@@ -30,6 +30,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants, createWriteStream, existsSync, realpathSync } from "node:fs";
 import {
+  chmod,
   cp,
   lstat,
   mkdir,
@@ -569,8 +570,11 @@ export async function installLibraries(
   for (const library of libraries) {
     const target = path.join(libraryDirectory, library.name);
     if (await lstat(target).catch(() => undefined)) continue;
-    if (library.data) await writeFile(target, library.data, { mode: 0o644, flag: "wx" });
-    else if (library.linkTarget) await symlink(library.linkTarget, target);
+    if (library.data) {
+      await writeFile(target, library.data, { flag: "wx" });
+      // Not a creation mode: the umask would narrow it.
+      await chmod(target, 0o644);
+    } else if (library.linkTarget) await symlink(library.linkTarget, target);
     else continue;
     installed += 1;
   }

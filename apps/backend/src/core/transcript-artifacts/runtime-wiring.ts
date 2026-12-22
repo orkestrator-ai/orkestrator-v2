@@ -8,6 +8,7 @@
  * chart and workflow artifacts work and HTML/Mermaid report
  * `renderer_unavailable`.
  */
+import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import type { StorageService } from "../storage/index.js";
 import { logArtifactEvent } from "./metrics.js";
 import {
@@ -18,7 +19,12 @@ import {
 import { TranscriptArtifactService, type TranscriptArtifactServiceOptions } from "./service.js";
 
 export function createTranscriptArtifactService(
-  storage: Pick<StorageService, "getMultiReviewWorkflow" | "getBuildPipeline" | "getEnvironment">,
+  storage: Pick<
+    StorageService,
+    "getMultiReviewWorkflow" | "getBuildPipeline" | "getEnvironment"
+  > & {
+    coordinators?: Pick<StorageService["coordinators"], "getCoordinatorWorkspaceById">;
+  },
   options: Omit<TranscriptArtifactServiceOptions, "workflows" | "environmentProject">,
 ): TranscriptArtifactService {
   return new TranscriptArtifactService({
@@ -27,8 +33,14 @@ export function createTranscriptArtifactService(
       getMultiReviewWorkflow: (id) => storage.getMultiReviewWorkflow(id),
       getBuildPipeline: (id) => storage.getBuildPipeline(id),
     },
-    environmentProject: async (environmentId) =>
-      (await storage.getEnvironment(environmentId))?.projectId ?? null,
+    environmentProject: async (environmentId) => {
+      const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+      if (coordinatorId !== null) {
+        const workspace = await storage.coordinators?.getCoordinatorWorkspaceById(coordinatorId);
+        return workspace?.projectId ?? null;
+      }
+      return (await storage.getEnvironment(environmentId))?.projectId ?? null;
+    },
   });
 }
 

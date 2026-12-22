@@ -304,7 +304,11 @@ function onServiceContents<T>(
         case "isDevToolsOpened":
           return contents.isDevToolsOpened();
         case "closeDevTools":
-          contents.closeDevTools();
+          // From its own task, not inside the evaluate: see `closeDevToolsWindows`.
+          await new Promise<void>((resolve) => {
+            contents.once("devtools-closed", () => resolve());
+            setImmediate(() => contents.closeDevTools());
+          });
           return true;
         case "capturePage": {
           const image = await contents.capturePage();

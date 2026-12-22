@@ -135,7 +135,7 @@ export function classifyKey(
     direction &&
     (event.key === " " || event.key === "Spacebar") &&
     target instanceof HTMLElement &&
-    target.closest("button, a[href], [role='button'], summary")
+    target.closest("button, a[href], [role='button'], [role='link'], summary")
   ) {
     return null;
   }

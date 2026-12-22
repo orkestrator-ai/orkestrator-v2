@@ -6,6 +6,7 @@ import {
   COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_CONTEXT_OPEN_TAG,
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
+  COORDINATOR_ENVIRONMENT_LINK_RULE,
   COORDINATOR_MESSAGING_OFF_NOTE,
   COORDINATOR_PARALLEL_WORK_RULE,
   COORDINATOR_PR_RULE,
@@ -88,6 +89,7 @@ describe("buildCoordinatorContext", () => {
     for (const rule of [
       COORDINATOR_ROUTING_RULE,
       COORDINATOR_ENVIRONMENT_CHOICE_RULE,
+      COORDINATOR_ENVIRONMENT_LINK_RULE,
       COORDINATOR_PARALLEL_WORK_RULE,
       COORDINATOR_PR_RULE,
       COORDINATOR_AGENTS_MD_RULE,
@@ -146,6 +148,7 @@ describe("buildCoordinatorContext", () => {
       input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } }),
     );
     expect(on).toContain("you are Side 1");
+    expect(on).toContain(COORDINATOR_ENVIRONMENT_LINK_RULE);
     expect(on).toContain('send_message to toEnvironmentId "coordinator"');
     expect(on).not.toContain(COORDINATOR_ASYNC_CONTRACT);
     expect(on).not.toContain(COORDINATOR_AGENTS_MD_RULE);
@@ -263,7 +266,9 @@ describe("buildCoordinatorContext", () => {
     // Actions marking adds 99 characters of per-turn guidance.
     // The parallel-work rule adds 189: workers launched side by side edited the
     // same files, and every merge of their branches conflicted.
-    expect(buildCoordinatorContext(longest).length).toBeLessThan(9_600);
+    // The visuals rule adds 336 (2026-12-22): a coordinator gets no general
+    // block, and drew no charts or diagrams without being told it could.
+    expect(buildCoordinatorContext(longest).length).toBeLessThan(9_800);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_000);
   });

@@ -104,6 +104,19 @@ export async function loadMainWindowRenderer(
   }
 }
 
+/**
+ * Interactive artifacts run in frames of the renderer. Their Content Security
+ * Policy refuses every connection it can name, but WebRTC opens sockets it
+ * does not cover. The app itself uses none, so UDP that bypasses a proxy is off
+ * for the whole window, as it is for the artifact host view
+ * (`artifact-host-session.ts`). Browser tabs are separate views and keep theirs.
+ */
+export function restrictRendererWebRtc(webContents: {
+  setWebRTCIPHandlingPolicy(policy: "disable_non_proxied_udp"): void;
+}): void {
+  webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+}
+
 type GuardedWebContents = {
   on(
     event: "will-navigate" | "will-frame-navigate" | "will-redirect",
@@ -177,6 +190,7 @@ export async function createMainWindow(options: CreateMainWindowOptions): Promis
   installRendererRecovery(mainWindow.webContents);
   installRendererNavigationGuards(mainWindow.webContents, trustedRendererUrl);
   installRendererPermissionPolicy(mainWindow.webContents.session, trustedRendererUrl);
+  restrictRendererWebRtc(mainWindow.webContents);
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
   await options.beforeLoad?.(mainWindow);

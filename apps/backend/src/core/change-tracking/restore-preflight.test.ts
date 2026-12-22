@@ -3,9 +3,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChangeMeasurement } from "@orkestrator/protocol/change-measurements";
 import {
+  captureWorktree,
   ContainerCaptureExecutor,
   decodePath,
+  describeBatchSize,
   HostCaptureExecutor,
+  type CaptureExecutor,
   type CaptureLimits,
 } from "./capture.js";
 import { CHANGE_TRACKING_POLICY_V1, type ChangeTrackingPolicy } from "./policy-registry.js";
@@ -51,6 +54,60 @@ function slowDestinationChecks(delayMs: number) {
 }
 
 describe("restore preflight deadline", () => {
+  test("describes 5,000 container paths, or one host path, per call", () => {
+    expect(describeBatchSize(new ContainerCaptureExecutor("fake"))).toBe(5_000);
+    expect(describeBatchSize(new HostCaptureExecutor("/workspace"))).toBe(1);
+  });
+
+  test.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 5_001])(
+    "a describe batch of %p is refused before any path is described",
+    async (describeBatch) => {
+      expect(() => new ContainerCaptureExecutor("fake", "/workspace", { describeBatch })).toThrow(
+        RangeError,
+      );
+      let calls = 0;
+      const executor: CaptureExecutor = {
+        kind: "container-worker",
+        label: "custom",
+        describeBatch,
+        inventory: async () => {
+          calls++;
+          return { records: [{ pathId: "u:a", tracked: true }], truncated: false, head: null };
+        },
+        describe: async () => {
+          calls++;
+          return [];
+        },
+        fetch: async () => [],
+      };
+      expect(() => describeBatchSize(executor)).toThrow(RangeError);
+      const h = harness({});
+      await expect(captureWorktree({ executor, store: h.service.objects })).rejects.toThrow(
+        RangeError,
+      );
+      const turn = await addFilesInTurn(h, 1);
+      const owner = h.service.registry.ownerById(turn.worktreeId)!;
+      const lookup = spyOn(h.service.registry, "ownerById").mockReturnValue(
+        Object.assign(Object.create(owner), { executor }),
+      );
+      try {
+        await expect(
+          h.service.restore.prepare({ measurementId: turn.measurementId }),
+        ).rejects.toThrow(RangeError);
+      } finally {
+        lookup.mockRestore();
+      }
+      expect(calls).toBe(0);
+    },
+  );
+
+  test("a describe batch from 1 to the cap is accepted", () => {
+    for (const describeBatch of [1, 5_000]) {
+      const executor = new ContainerCaptureExecutor("fake", "/workspace", { describeBatch });
+      expect(describeBatchSize(executor)).toBe(describeBatch);
+    }
+  });
+
   test("is the floor for small plans, grows with the plan, and stops at the ceiling", () => {
     const policy = CHANGE_TRACKING_POLICY_V1;
     expect(restorePreflightDeadlineMs(0, policy)).toBe(10_000);
@@ -100,14 +157,14 @@ describe("restore preflight deadline", () => {
   });
 
   test.each([
-    { name: "covers multiple container batches beyond the floor", files: 5_001, perPathMs: 100 },
+    { name: "covers multiple container batches beyond the floor", files: 6, perPathMs: 5_000 },
     { name: "refuses a container batch that exceeds the whole deadline", files: 20, perPathMs: 0 },
   ])("$name", async ({ files, perPathMs }) => {
     const h = harness({
       restorePreflightDeadlineMs: 40,
       // The per-path budget is generous on purpose: what is asserted is that
       // the deadline grows past the 40 ms floor with the plan and covers every
-      // batch, not that the host finishes 5,001 real checks inside a tight
+      // batch, not that the host finishes its checks inside a tight
       // wall-clock window.
       restorePreflightPerPathMs: perPathMs,
       restorePreflightMaxDeadlineMs: 600_000,
@@ -115,7 +172,8 @@ describe("restore preflight deadline", () => {
     const turn = await addFilesInTurn(h, files);
     const owner = h.service.registry.ownerById(turn.worktreeId)!;
     const host = owner.executor;
-    const executor = new ContainerCaptureExecutor("fake", h.repo);
+    const batchSize = perPathMs === 0 ? undefined : files - 1;
+    const executor = new ContainerCaptureExecutor("fake", h.repo, { describeBatch: batchSize });
     // Replace only the remote transport. Exercise the real container executor's
     // framing and describe path without a Docker daemon or container lifecycle.
     const transport = executor as unknown as {
@@ -176,7 +234,7 @@ describe("restore preflight deadline", () => {
         if (result.kind !== "preview") throw new Error(`expected a preview, got ${result.kind}`);
         expect(result.files).toHaveLength(files);
         expect(result.files.every((file) => file.action === "delete")).toBe(true);
-        expect(batches.map((batch) => batch.length)).toEqual([5_000, 1]);
+        expect(batches.map((batch) => batch.length)).toEqual([files - 1, 1]);
         expect(new Set(batches.flat()).size).toBe(files);
         expect(signals[1]).toBe(signals[0]);
         expect(signals[0]?.aborted).toBe(false);

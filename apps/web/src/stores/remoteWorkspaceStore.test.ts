@@ -45,6 +45,19 @@ test("opening another node supersedes its predecessor before either host mounts"
   expect(useRemoteWorkspaceStore.getState().openNodes).toEqual(["bk_1", "bk_2"]);
 });
 
+test("only a transcript link's request selects without leave to start anything", () => {
+  const store = useRemoteWorkspaceStore.getState();
+  const target = { projectId: "p", environmentId: "e" };
+  store.open("bk_1", { ...target, link: { previous: null } });
+  expect(getWindowScope().selection.get()).toEqual({
+    nodeId: "bk_1" as never,
+    ...target,
+    navigationOnly: true,
+  });
+  store.open("bk_1", target);
+  expect(getWindowScope().selection.get()).toEqual({ nodeId: "bk_1" as never, ...target });
+});
+
 test("direct window navigation invalidates deferred requests even before sync starts", () => {
   useRemoteWorkspaceStore.getState().open("bk_1", { addProject: true });
   getWindowScope().select(null);

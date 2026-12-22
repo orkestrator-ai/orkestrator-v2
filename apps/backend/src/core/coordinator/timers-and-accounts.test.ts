@@ -26,7 +26,7 @@ import { SCHEDULED_JOB_LIMITS } from "@orkestrator/protocol/scheduled-jobs";
 import { readProjectUsageLimits } from "../agent-usage-limits.js";
 import type { CommandContext } from "../commands/context.js";
 import { registerScheduledJobCommands } from "../commands/registry-scheduled-jobs.js";
-import { rpc } from "../control-mcp/test-support.js";
+import { rpc, unlinkedRecords } from "../control-mcp/test-support.js";
 import { ControlMcpServer, type ControlMcpInvoker } from "../control-mcp/server.js";
 import { coordinatorRoleCapabilities } from "../control-mcp/tools.js";
 import type { Environment, PersistedNativeAgentSession } from "../models.js";
@@ -409,6 +409,8 @@ async function call(role: "main" | "side", name: string, args: Record<string, un
   });
   const { body } = await rpc(issued.url, issued.token, "tools/call", { name, arguments: args });
   if (body.error) throw new Error(body.error.message);
+  // Every environment and tab a coordinator is told about comes with its link.
+  expect(unlinkedRecords(body.result!.structuredContent)).toEqual([]);
   return body.result!;
 }
 
@@ -958,6 +960,7 @@ describe("usage-limit reader", () => {
           tabId: "tab-a",
           agent: "claude",
           resetHint: "3pm (Europe/London)",
+          environmentLink: `orkestrator-environment://${SELF}/env-a/tab-a`,
         },
       ],
       activeAccounts: expect.arrayContaining([
@@ -1059,6 +1062,7 @@ test("scenario: check in 2 hours, find usage limits, switch to an account with a
         tabId: "tab-a",
         observedAt: "2026-10-30T10:00:00.000Z",
         signal: "text",
+        environmentLink: `orkestrator-environment://${SELF}/env-a/tab-a`,
       },
     ],
     resumeStep: expect.stringContaining("send_prompt_to_tab"),
@@ -1242,7 +1246,12 @@ test.each([false, true])(
       expect(switched.structuredContent!.resumeStep).toContain("Call get_usage_limits");
     } else {
       expect(switched.structuredContent!.limitedTabs).toEqual([
-        expect.objectContaining({ environmentId: "remote-env", tabId: "remote-tab", nodeId: LEAF }),
+        expect.objectContaining({
+          environmentId: "remote-env",
+          tabId: "remote-tab",
+          nodeId: LEAF,
+          environmentLink: `orkestrator-environment://${LEAF}/remote-env/remote-tab`,
+        }),
       ]);
     }
   },

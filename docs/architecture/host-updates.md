@@ -18,7 +18,7 @@ What has been qualified against real releases, and how to run it again, is
 in [Qualification](#qualification). Its scripts install real service units:
 run them only in a disposable VM, container or user account.
 
-The [portable Docker worker](portable-worker.md) uses the standalone installer layout and requires a compatible release. Its outer image has a separate lifecycle: `ork-worker update` on the Docker host updates the image and activates its bundled backend release through this same layout, following the update channel saved here ([full update](portable-worker.md#full-update)).
+The [portable Docker worker](portable-worker.md) uses the standalone installer layout and requires a compatible release. Its outer image has a separate lifecycle: `ork-worker update` on the Docker host updates the image and activates its bundled backend release through this same layout, following the update channel saved here ([full update](portable-worker.md#full-update)). With its optional update helper on, the updates described here do that too ([below](#portable-workers)).
 
 ## Who does what
 
@@ -465,6 +465,38 @@ Plan item 5006 (unified federation design §11.6,
 the host is back on the new version (within ten minutes of the update), it
 reloads a page served by that backend, once. `BackendVersionReminder` offers
 **Update backend** for an older backend whose host can update itself.
+
+## Portable workers
+
+A [portable worker](portable-worker.md) uses the `standalone` updater. Its
+snapshot also has `worker`: the release of the container image, whether the
+[update helper](portable-worker.md#update-helper) of its Docker host is on, and
+whether the container is older than the backend.
+
+- **Helper off (the default).** An update replaces the backend only. When the
+  container is out of date, Settings says so and shows `ork-worker update` to
+  run on the Docker host, and the machine's **Updates** button is marked.
+- **Helper on.** The job carries `helper: true`, and
+  [`host-helper-update.ts`](../../apps/backend/src/host-helper-update.ts) runs
+  it. `downloading` covers the helper's preparation of the image, then waiting
+  for idle, the countdown and Cancel work as above. In `restarting` the helper
+  replaces the container, which ends this backend. The next backend finds the
+  job still `restarting` and settles it from the helper's report: `succeeded`,
+  with a `note` if something minor is left to do, or `failed` with the reason
+  the previous worker was restored. If the helper is silent for three minutes,
+  the job is settled from the running version, as for any interrupted restart.
+  A helper that answers but never begins fails the job too: after seven minutes,
+  or after three once the worker has restarted. Preparation has an hour.
+  `targetVersion` is then the backend that runs, and `containerVersion` the
+  release of the container and command, which can be older.
+- **A named release.** The helper chooses the release itself. If a request
+  names another one (`--release`, or "Keep machines on this machine's version"
+  when a newer release is out), the backend updates itself alone as before.
+
+The backend and the helper exchange two small files in the worker's private
+runtime directory
+([`portable-worker/helper.ts`](../../apps/backend/src/portable-worker/helper.ts)).
+[How a request travels](portable-worker.md#how-a-request-travels) has the rest.
 
 ## CLI
 

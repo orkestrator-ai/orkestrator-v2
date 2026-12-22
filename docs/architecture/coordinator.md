@@ -1134,7 +1134,9 @@ checkout is represented by one **project home** environment per project
 is a local environment whose `worktreePath` is the canonical repository root.
 `ensure_project_home_environment` creates it on first use and re-reads the
 checkout's current branch on every call. It has no sidebar row: selecting a
-project with a checkout activates its home (`useProjectHomeActivation`). The
+project with a checkout activates its home (`useProjectHomeActivation`), except
+that a link in a transcript shows the home without starting it
+([environment-links.md](environment-links.md#what-a-click-does)). The
 toolbar then shows the ordinary environment controls, acting on the home, so
 Review, Multi Review, its Address Findings session and Create PR run directly on the main
 checkout. The project tabs sit on a row beneath: **Home** shows the home's own
@@ -2072,6 +2074,9 @@ the mention, and never inside Markdown code
 (`packages/protocol/src/markdown-code-ranges.ts`); anything else, including a
 branch with unbalanced parentheses, is shown in full.
 
+In the other direction, a coordinator names environments to the user as links
+that open them ([environment-links.md](environment-links.md)).
+
 ## Attachments
 
 Pasted images and other prompt attachments are staged under application data, in
@@ -2540,6 +2545,10 @@ the workers still being waited on, filtered before the 200-row cap, so it answer
 `coordinatorDelegationBucket` (`packages/protocol/src/coordinator.ts`) is the one
 definition of a delegation's bucket.
 
+Every coordinator result that identifies an environment or a tab carries a
+ready-made `environmentLink` to it
+([environment-links.md](environment-links.md#where-agents-get-the-address)).
+
 The poll guard (`apps/backend/src/core/control-mcp/poll-guard.ts`) covers
 `read_messages`, `get_message_status`, `list_environments`, `list_agents`,
 `get_environment`, `get_tab_state`, `get_tab_transcript`, `get_build_pipeline`,
@@ -2592,6 +2601,33 @@ stays quiet: no `pr-checks-failed` wake, and still not ready to merge. When
 GitHub does not answer, or an older node does not relay the count, it is
 null and every failing check counts; that notice says the check may not be
 required.
+
+### Visuals
+
+A coordinator shows a visual in its own conversation. Mermaid and chart fences
+need no tool. For anything durable, custom or interactive it has five of the
+transcript artifact tools: `create_artifact`, `update_artifact`,
+`preview_artifact`, `publish_artifact` and `get_artifact_operation`
+(`control-mcp/coordinator-artifacts.ts`; the
+[tool guide](transcript-artifacts-agent-guide.md) describes them). They write
+only to that conversation's transcript, never to the checkout, so a read-only
+coordinator and its side agents have them. Before 2026-12-22 a visual needed a
+worker, and it landed in the worker's transcript.
+
+- **Owner.** An artifact belongs to the runtime id
+  `coordinator:<coordinatorId>:<conversationId>` where an environment's belongs to
+  the environment. The conversation's tab comes from the revalidated workspace,
+  never from the caller, and the credential already names the conversation, so
+  the tools take no `scopeCapability`.
+- **Kinds.** Every kind but `workflow-snapshot`, which reads a run of an
+  environment that a coordinator does not have.
+- **Lifetime.** Closing a conversation keeps its artifacts. They are deleted
+  with the project: removal first fences them, so nothing can add one, then
+  removes the project and deletes them last. If that last step fails, the removal
+  reports it and the artifact cleanup finishes the deletion.
+- **Cost.** Every schema is sent on every turn. The five cost about 6.8 KB
+  (`coordinator-schema-size.test.ts`), so `get_artifact` and
+  `cancel_artifact_operation` are left out.
 
 ### GitHub
 

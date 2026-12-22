@@ -778,6 +778,8 @@ export class Viewer {
   disconnect(): void {
     const stream = this.stream;
     this.stream = null;
+    const writer = this.stack.writers.get(this);
+    if (stream && writer) this.pushStack().closingWriters.add(writer);
     stream?.socket.destroy();
     this.client.streamDisconnected();
   }
@@ -1014,6 +1016,8 @@ export class AcceptanceStack {
   readonly bridge: FakeClaudeBridge;
   readonly writers = new Map<Viewer, EventWriter>();
   readonly viewers: Viewer[] = [];
+  /** Streams a viewer dropped whose gateway side may not have closed yet. */
+  readonly closingWriters = new Set<EventWriter>();
   service!: NativeAgentService;
   push: BackendPush | null = null;
   gateway!: OrkestratorGateway;
@@ -1202,8 +1206,17 @@ export class AcceptanceStack {
     return this.gatewayMetrics().stream.sourceBytes;
   }
 
+  /** Whether the gateway still holds a stream its viewer dropped: it learns of that in real time. */
+  private streamsClosing(): boolean {
+    const open = this.eventWriters();
+    for (const writer of Array.from(this.closingWriters))
+      if (!open.has(writer)) this.closingWriters.delete(writer);
+    return this.closingWriters.size > 0;
+  }
+
   hasPendingWork(): boolean {
     return (
+      this.streamsClosing() ||
       this.observerReads > 0 ||
       this.viewers.some((viewer) => viewer.inFlight > 0 || !viewer.streamDrained())
     );

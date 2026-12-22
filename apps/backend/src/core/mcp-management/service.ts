@@ -181,7 +181,10 @@ export interface McpManagementServiceOptions {
   probeContainerPaths?: ContainerPathProbe;
   /** Reads the stored rollout settings (`global.mcpManagement`). Absent: everything enabled. */
   loadRollout?: () => Promise<unknown>;
-  /** How long a write waits for another Orkestrator writer before `busy`. */
+  /**
+   * How long a write waits for another Orkestrator writer before `busy`, and
+   * an account copy's refresh for a running Claude before it is skipped.
+   */
   lockWaitMs?: number;
   /** Added Claude accounts, whose `.claude.json` copies the backend user's servers. */
   claudeAccountHomes?: ClaudeAccountHomes;
@@ -268,6 +271,7 @@ export class McpManagementService {
       options.claudeAccountHomes,
       options.env ?? process.env,
       this.homes.home,
+      options.lockWaitMs,
     );
     this.overlays = new EnvironmentOverlays({
       dataDir: options.dataDir,

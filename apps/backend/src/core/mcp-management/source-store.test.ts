@@ -75,7 +75,7 @@ describe("McpSourceStore", () => {
   test("keeps the existing file mode on replacement", async () => {
     const file = path.join(root, "a.json");
     writeFileSync(file, "{}");
-    // Not the write's `mode`: a private umask (077) would strip the group bit.
+    // Not a creation mode: a host umask of 077 would drop the group bit.
     chmodSync(file, 0o640);
     const snapshot = await store.read(file, policy);
     await store.withLock(file, () => store.commit(snapshot, snapshot.revision!, '{"b":1}', policy));

@@ -13,6 +13,7 @@
  * ancestors, runtime and policy versions) always produce byte-identical output.
  */
 import { artifactFrameRuntimeScript } from "@orkestrator/protocol/artifact-frame-channel";
+import { artifactDocumentBaseStyle } from "@orkestrator/protocol/artifact-theme-defaults";
 import { scanCssResources } from "@orkestrator/protocol/css-resource-scan";
 import {
   DIAGNOSTIC_POLICY,
@@ -920,7 +921,7 @@ export class TranscriptInteractivePreparer implements InteractivePreparer {
       artifactFrameRuntimeScript({ artifactId: input.artifactId, revision: input.revision, nonce }),
       ...dependencyBytes.map(({ text }) => text),
     ].map(escapeInlineScript);
-    const injected = `<meta charset="utf-8">${injectedSources.map((source) => `<script>${source}</script>`).join("")}`;
+    const injected = `<meta charset="utf-8"><style>${artifactDocumentBaseStyle()}</style>${injectedSources.map((source) => `<script>${source}</script>`).join("")}`;
 
     let document: string;
     if (sawHead) {

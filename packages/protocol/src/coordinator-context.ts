@@ -18,6 +18,7 @@ import {
   COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_CONTEXT_OPEN_TAG,
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
+  COORDINATOR_ENVIRONMENT_LINK_RULE,
   COORDINATOR_LAUNCH_DEFAULTS_RULE,
   COORDINATOR_MAIL_ADDRESS,
   COORDINATOR_MESSAGING_OFF_NOTE,
@@ -153,7 +154,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
   if (delegation.kind === "side") {
     return (
       `${COORDINATOR_ACTION_GUIDANCE}\n` +
-      `Side agent: you are ${bounded(delegation.title, MAX_LABEL_LENGTH)}, a side agent of this project's coordinator. You can read the project and Orkestrator state, including a worker's changes with get_worker_changes, but you cannot launch environments or jobs. ` +
+      `Side agent: you are ${bounded(delegation.title, MAX_LABEL_LENGTH)}, a side agent of this project's coordinator. You can read the project and Orkestrator state, including a worker's changes with get_worker_changes, but you cannot launch environments or jobs. ${COORDINATOR_ENVIRONMENT_LINK_RULE} ` +
       (delegation.messagingEnabled
         ? `Exchange mail only with the main coordinator: send_message to toEnvironmentId "${COORDINATOR_MAIL_ADDRESS}". Workers and other agents cannot reach you.\n`
         : `Agent messaging is off, so you cannot exchange mail with anyone until the user turns it on in Settings.\n`)
@@ -173,6 +174,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     `${COORDINATOR_ENVIRONMENT_CHOICE_RULE}\n` +
     `${COORDINATOR_PARALLEL_WORK_RULE}\n` +
     `Actions: launch_multi_review runs the Multi Review button action; open_multi_review and open_multi_review_address_findings show saved work. ${COORDINATOR_REQUEST_ID_RULE} Inspect outcome, ui and recovery before reporting completion.\n` +
+    `${COORDINATOR_ENVIRONMENT_LINK_RULE}\n` +
     `Workers: verify reports with get_worker_changes (commits, files, diff). fork_worker starts from a worker's last commit.\n` +
     // Workers start where a normal environment would: the latest commit of the
     // configured base branch, not wherever this checkout happens to be.
@@ -197,6 +199,9 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
 const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through approved Orkestrator controls. Never attempt to alter the project checkout directly.\n`;
 const SCOPE_LINE = `Scope: keep your own work to quick reads, searches and lookups. Anything more serious (a multi-file investigation, running builds or tests, reproducing a bug, writing or reviewing code in depth) belongs in a worker environment you launch, even when it only reads.\n`;
 const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you called it and the call was refused; never assume a refusal you have not seen.\n`;
+
+/** A coordinator gets no general visual block, so this names what it can show and how. */
+const VISUALS_LINE = `Visuals: show flows and structure as a \`mermaid\` fence, and a comparison or trend as a \`chart\` fence holding one JSON chart spec (the chart payload of create_artifact lists its fields). Make a custom or interactive visual yourself with create_artifact, then publish_artifact: they write only to this conversation, never the checkout.\n`;
 
 /** Opens the rules when they travel in the provider's system channel. */
 export const COORDINATOR_RULES_HEADING =
@@ -226,6 +231,7 @@ export function buildCoordinatorRules(delegation: CoordinatorContextDelegation):
     ROLE_LINE +
     SCOPE_LINE +
     TOOLS_LINE +
+    VISUALS_LINE +
     delegationLines(delegation)
   ).trimEnd();
 }
@@ -249,7 +255,7 @@ export function buildCoordinatorContext(
     (inline ? ROLE_LINE + SCOPE_LINE : COORDINATOR_RULES_POINTER) +
     input.researchLine +
     input.nodeLine +
-    (inline ? TOOLS_LINE + delegationLines(input.delegation) : "") +
+    (inline ? TOOLS_LINE + VISUALS_LINE + delegationLines(input.delegation) : "") +
     `Repository context revision: ${input.repository.contextRevision}\n` +
     `Branch: ${inlineCoordinatorContextText(input.repository.branch ?? "unknown")}\n` +
     `Commit: ${input.repository.headCommit ?? "unknown"}\n` +

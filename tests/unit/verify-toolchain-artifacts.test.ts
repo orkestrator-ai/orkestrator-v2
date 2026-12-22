@@ -17,6 +17,7 @@ import {
   validateDownloadUrl,
   verifyArtifact,
 } from "../../scripts/verify-toolchain-artifacts";
+import { zipArchive } from "../../scripts/zip-archive";
 
 function testArtifact(overrides: Partial<ToolchainArtifact> = {}): ToolchainArtifact {
   return {
@@ -452,15 +453,10 @@ describe("verify-toolchain-artifacts", () => {
     const root = await mkdtemp(join(tmpdir(), "ork-artifact-test-"));
     try {
       const executable = Buffer.from("#!/bin/sh\nprintf 'opencode\\n'\n");
-      await writeFile(join(root, "opencode"), executable);
       const archivePath = join(root, "fixture.zip");
-      const zip = Bun.spawn(["zip", "-q", "-X", archivePath, "opencode"], {
-        cwd: root,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(await zip.exited).toBe(0);
-      const archive = await readFile(archivePath);
+      // Built here: a host with `unzip` need not have `zip`.
+      const archive = zipArchive([{ name: "opencode", data: executable }]);
+      await writeFile(archivePath, archive);
       const digest = (contents: Uint8Array) => ({
         size: contents.byteLength,
         sha256: createHash("sha256").update(contents).digest("hex"),

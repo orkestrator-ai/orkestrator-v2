@@ -20,6 +20,7 @@ import path from "node:path";
 import type { RuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { prepareFixtureRepository } from "../../apps/desktop/scripts/dev/fixture";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
+import { waitForRendererDocument } from "./electron-startup-document";
 import { watchElectronStartup } from "./electron-startup-recovery";
 import { expandProjectUntilVisible } from "./sidebar-project";
 
@@ -125,6 +126,7 @@ export async function openDesignWindow(
       )
       .toBe(profile.electronTitle);
   }
+  await waitForRendererDocument(window, { timeoutMs });
   await expect
     .poll(
       () =>

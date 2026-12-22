@@ -35,7 +35,8 @@
  *
  * Environment: NEEDS (`${{ toJSON(needs) }}`), GITHUB_TOKEN (with
  * `actions: read`), and GitHub's own GITHUB_API_URL, GITHUB_REPOSITORY,
- * GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_STEP_SUMMARY.
+ * GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_STEP_SUMMARY. Tests also set
+ * CI_GATE_RETRY_DELAY_MS.
  */
 
 import { appendFileSync } from "node:fs";
@@ -199,6 +200,12 @@ async function fetchAttemptJobs(url: string, token: string): Promise<RunJob[]> {
   throw new Error("the run lists more than 1000 jobs");
 }
 
+/** The first retry's delay; the next one doubles it. Tests shorten it. */
+function retryDelayMs(): number {
+  const configured = Number(process.env.CI_GATE_RETRY_DELAY_MS);
+  return configured > 0 ? configured : 2_000;
+}
+
 async function fetchJson(url: string, token: string): Promise<unknown> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -217,7 +224,7 @@ async function fetchJson(url: string, token: string): Promise<unknown> {
     } catch (error) {
       lastError = error;
     }
-    await Bun.sleep(attempt * 2_000);
+    if (attempt < 3) await Bun.sleep(attempt * retryDelayMs());
   }
   throw lastError;
 }

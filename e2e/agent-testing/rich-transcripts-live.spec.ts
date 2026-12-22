@@ -12,12 +12,12 @@
  *
  * 1. A real agent authors the offline calculator through the ordinary tools:
  *    a deliberately wrong first revision fails its declared probe, the repair
- *    passes, and only the matching receipt publishes. The transcript shows the
- *    verified card; Run interactive frames the trusted viewer shell, whose
- *    `frame-src` names only the document, and the document runs inside
- *    `sandbox="allow-scripts"` and computes 96; the document is served with
- *    the generated CSP and no-store/nosniff/no-referrer; it never paints over
- *    application chrome; a reload recovers the same publication from the
+ *    passes, and only the matching receipt publishes. The transcript runs the
+ *    verified page in its row without a click: it frames the trusted viewer
+ *    shell, whose `frame-src` names only the document, and the document runs
+ *    inside `sandbox="allow-scripts"` and computes 96; the document is served
+ *    with the generated CSP and no-store/nosniff/no-referrer; it never paints
+ *    over application chrome; a reload recovers the same publication from the
  *    ledger.
  * 2. The same agent echoes the specification's rich Markdown fixture plus a
  *    chart fence: callout, disclosure, table, Mermaid and the native chart
@@ -273,6 +273,15 @@ test.describe("rich transcripts live", () => {
         description: calculator!.ref.publicationId,
       });
 
+      const shellResponse = page.waitForResponse((response) =>
+        /\/s\/[A-Za-z0-9_-]{20,}$/.test(response.url()),
+      );
+      const documentResponse = page.waitForResponse((response) =>
+        /\/a\/[A-Za-z0-9_-]{20,}$/.test(response.url()),
+      );
+      // Read once the card is on screen; a failure before then reports itself.
+      shellResponse.catch(() => undefined);
+      documentResponse.catch(() => undefined);
       stage("card");
       await openConversation(page, status.browserUrl!, environmentName, providerTab);
       const card = page
@@ -286,17 +295,14 @@ test.describe("rich transcripts live", () => {
       const paintedCard = await card.elementHandle();
       await page.waitForTimeout(1_500);
       expect(await paintedCard?.evaluate((node) => node.isConnected)).toBe(true);
-      await expect(card.locator("figcaption")).toContainText("Revision 2");
-      await expect(card.locator("figcaption")).toContainText("Interactions verified by 5 probes");
+      await card.getByRole("button", { name: "More artifact actions" }).click();
+      const menu = page.getByRole("menu");
+      await expect(menu).toContainText("Revision 2");
+      await expect(menu).toContainText("Interactions verified by 5 probes");
+      await page.keyboard.press("Escape");
 
-      const shellResponse = page.waitForResponse((response) =>
-        /\/s\/[A-Za-z0-9_-]{20,}$/.test(response.url()),
-      );
-      const documentResponse = page.waitForResponse((response) =>
-        /\/a\/[A-Za-z0-9_-]{20,}$/.test(response.url()),
-      );
-      stage("run-interactive");
-      await card.getByRole("button", { name: /Run interactive/i }).click();
+      stage("running-in-its-row");
+      await expect(card.locator('[data-artifact-interactive-state="running"]')).toBeVisible();
       // The application page frames the trusted viewer shell, whose policy
       // allows exactly the one document URL as a child frame.
       const shell = await shellResponse;
@@ -322,18 +328,14 @@ test.describe("rich transcripts live", () => {
       await frame.locator('[data-artifact-test="tasks"]').fill("8");
       await expect(frame.locator('[data-artifact-test="total"]')).toHaveText("96");
 
-      // Scroll the card partly under the tab strip: the live document is clipped to the transcript.
-      await card.evaluate((element) => element.scrollIntoView({ block: "start" }));
-      await page.mouse.wheel(0, 250);
-      await page.waitForTimeout(600);
-      const clipPath = await page.evaluate(() => {
-        let element =
-          document.querySelector("iframe[data-artifact-live-frame]")?.parentElement ?? null;
-        while (element && !getComputedStyle(element).clipPath.startsWith("inset"))
-          element = element.parentElement;
-        return element ? getComputedStyle(element).clipPath : "none";
+      // The page scrolls with its row, inside the transcript's own clipped scroller.
+      const scrollers = page.locator("[data-virtuoso-scroller]").filter({
+        has: page.locator("iframe[data-artifact-live-frame]"),
       });
-      expect(clipPath).toMatch(/^inset\(\d/);
+      await expect(scrollers).toHaveCount(1);
+      expect(await scrollers.evaluate((element) => getComputedStyle(element).overflowY)).not.toBe(
+        "visible",
+      );
 
       stage("reload");
       await page.reload();

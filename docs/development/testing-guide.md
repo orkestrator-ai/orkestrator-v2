@@ -539,15 +539,25 @@ instead of passing on less. A backend-only run sizes the backend pool for the
 whole host (one core left free, within the tier's ceiling). Unset runs every
 group.
 
-CI uses it to run `mise run test:full` as three shards on separate runners
-(each runs its tolerant groups, then waits for its runner's capacity for the
-sensitive ones):
-`backend`; `workspace`; and `root,bridges,codex-protocol`, which also carries the
-paired Claude AppArmor qualification. The `Unit and integration tests` job needs
+`ORKESTRATOR_TEST_GROUP_CONTENTION` narrows a run further, to its
+contention-`tolerant` or contention-`sensitive` groups. Unset or empty runs
+both. An unknown value, a value beside `ORKESTRATOR_TEST_CONTENTION_SPLIT=0`, or
+a selection with no such group ends the run as incomplete (exit 75).
+
+CI uses both to run `mise run test:full` as four shards on separate runners:
+
+- `backend` runs the backend's tolerant tests and `backend-sensitive` its
+  sensitive ones. The two classes never run together on one host, so one runner
+  took both times in turn.
+- `workspace` runs the other workspace packages, tolerant then sensitive.
+- `root-bridges` runs `root,bridges,codex-protocol`, tolerant then sensitive,
+  and carries the paired Claude AppArmor qualification.
+
+The `Unit and integration tests` job needs
 every other CI job and passes only when each passed or was skipped by its path
 flag (below), so it stays the run's single status; it has no path condition of
-its own. `tests/unit/ci-workflows.test.ts` checks that the shards cover every
-group once and that the gate reports on every pull request.
+its own. `tests/unit/ci-workflows.test.ts` checks that the shards run every
+group and both backend classes once and that the gate reports on every pull request.
 
 GitHub Actions runs on the organisation's Free plan: at most 20 jobs at once,
 5 of them on macOS. When every merge kept its own full run and the packaged
@@ -562,8 +572,21 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   narrow job runs (the preview worker context and its two parity hosts, the
   mobile shell in two browsers, Claude's Windows hook-only qualification) run
   only when their flag is set, so a documentation-only pull request skips them. Lint,
-  typecheck and the test shards always run, and a push to `main` runs every
+  typecheck and the `root-bridges` shard always run, and a push to `main` runs every
   job, so a missing pattern costs one pull request's signal at most.
+- The backend and workspace shards have flags that work the other way round. A
+  shard runs unless every changed path is on its `SHARD_IGNORED_PATHS` list in
+  `scripts/ci-changes.ts`, so an unknown path always runs it. A change confined
+  to the web app, `e2e/`, `tests/unit/` or documentation skips the backend
+  shards; one confined to `tests/unit/` or documentation skips the workspace shard
+  too. Its tests import most of the backend, so a backend change runs both.
+  When a backend or workspace source starts to import or read a file in an
+  ignored tree, `tests/unit/ci-workflows.test.ts` fails and names the file to
+  add to that shard's `except` list. That includes the root `AGENTS.md` and
+  `README.md`, which web tests read. The check follows relative paths, paths from
+  the repository root, and the runtime `@/` imports of web files a backend test
+  runs. Name such a file in one relative string literal: the check cannot see a
+  path built from parts, or a bare root file name.
 - CI jobs that install dependencies share steps in [ci.yml](../../.github/workflows/ci.yml).
   They restore Bun's install cache by lockfile key with a two-minute step limit.
   If the restore fails, the frozen install clears the partial cache and runs
@@ -2002,7 +2025,7 @@ Do not make a larger limit the normal configuration. The deadline exists to
 catch a wedged run, not a slow one. The slowest group is the workspace group:
 roughly four minutes cold on the 18-core reference host. On GitHub's four-core
 runner it grew past 33 minutes in November 2026 (backend 23 minutes on one
-worker, then web 7), which is why CI now runs the backend as its own shard
+worker, then web 7), which is why CI now runs the backend on its own runners
 rather than raising the limit. A default `mise run test` that gets anywhere near
 thirty minutes needs investigation rather than a raised limit.
 

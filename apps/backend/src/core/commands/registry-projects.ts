@@ -1348,6 +1348,18 @@ export async function cleanupProjectForRemoval(
   if (typeof storage.deleteAgentMailByProject === "function") {
     await storage.deleteAgentMailByProject(id);
   }
-  await context.coordinators?.removeProject(id);
+  // Fenced while the coordinator can still be found, so a failure or a crash
+  // from here on leaves a durable record that artifact cleanup finishes.
+  if (coordinator) context.transcriptArtifacts?.fenceCoordinator(coordinator.id);
+  try {
+    await context.coordinators?.removeProject(id);
+  } catch (error) {
+    if (coordinator && (await storage.coordinators.getCoordinatorWorkspace(id)))
+      context.transcriptArtifacts?.unfenceCoordinator(coordinator.id);
+    throw error;
+  }
   await removeProjectGitMirror(context, id);
+  // Last: it reports conversations it could not remove, and nothing else may
+  // be skipped because of them. Repeating the project removal then succeeds.
+  if (coordinator) await context.transcriptArtifacts?.deleteCoordinator(coordinator.id);
 }

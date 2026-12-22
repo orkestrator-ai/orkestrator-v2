@@ -25,8 +25,9 @@ export interface PreviewRunnerStatus {
   reason?: string;
   /**
    * Boundary that authored JavaScript (`html-interactive`) would run in.
-   * `unavailable` when interactive previews are refused (process mode without
-   * the explicit opt-in, or no runner); static HTML and Mermaid may still run.
+   * `unavailable` when interactive previews are refused (process mode on a
+   * host that requires the container worker, or no runner); static HTML and
+   * Mermaid may still run.
    */
   interactiveIsolation?: "container" | "process" | "unavailable";
   /** Why interactive previews are refused, when `interactiveIsolation` is `unavailable`. */

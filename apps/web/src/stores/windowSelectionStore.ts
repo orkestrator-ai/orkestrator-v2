@@ -102,6 +102,8 @@ interface StoredWindowSelection {
   version: 1;
   projectId: string | null;
   environmentId: string | null;
+  /** A transcript link chose it, so a reload does not start it either. */
+  navigationOnly?: true;
 }
 
 function storedId(value: unknown): string | null | undefined {
@@ -127,7 +129,7 @@ function selectionStorageKey(): string {
 /** The command node's selection the window kept before a reload, if any. */
 export function readStoredWindowSelection(
   storage: Storage | null = sessionStore(),
-): Pick<NodeSelection, "projectId" | "environmentId"> | null {
+): Pick<NodeSelection, "projectId" | "environmentId" | "navigationOnly"> | null {
   if (!storage) return null;
   try {
     const raw = storage.getItem(selectionStorageKey());
@@ -138,7 +140,11 @@ export function readStoredWindowSelection(
     const environmentId = storedId(parsed.environmentId);
     if (projectId === undefined || environmentId === undefined) return null;
     if (projectId === null && environmentId === null) return null;
-    return { projectId, environmentId };
+    return {
+      projectId,
+      environmentId,
+      ...(parsed.navigationOnly === true ? { navigationOnly: true } : {}),
+    };
   } catch {
     return null;
   }
@@ -161,6 +167,7 @@ function writeStoredWindowSelection(
       version: 1,
       projectId: selection.projectId,
       environmentId: selection.environmentId,
+      ...(selection.navigationOnly ? { navigationOnly: true as const } : {}),
     };
     storage.setItem(selectionStorageKey(), JSON.stringify(record));
   } catch {

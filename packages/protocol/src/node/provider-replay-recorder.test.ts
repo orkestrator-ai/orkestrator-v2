@@ -267,7 +267,7 @@ describe("provider replay recorder", () => {
 
       const publicDirectory = join(root, "public");
       await mkdir(publicDirectory);
-      // Not mkdir's `mode`: a private umask (077) would strip the public bits.
+      // Not a creation mode: a host umask of 077 would make the directory private.
       await chmod(publicDirectory, 0o755);
       const refused = new ProviderReplayRecorder({ ...options, directory: publicDirectory });
       refused.prompt("sample");

@@ -9,23 +9,64 @@
 # A start that breaks a rule leaves a file: shared (two containers on the
 # volume), exposed (SSH other than the saved choice) or wrongprofile (a seccomp
 # policy of another image).
+# The update helper really runs, as a process group whose ID is in p.<id>.
+# survived names a helper that could not be killed. killat asks for a kill, and
+# killed then names the process, or as a negative number the group, that it is
+# for. The kill is over once that has ended. slowcall delays the call before it.
+# endpoint is this host's Docker endpoint and sockets lists the paths a
+# container can mount a usable socket from (default /var/run/docker.sock).
+# hangpull and hangprobe hold a download or a sandbox check for as long as they
+# exist, and timelimit makes the time limit of a download pass at once.
 set -eu
 cd "$HOME"
 # Kill ork-worker, like a lost session or a power cut, before or after a call.
 # A read changes nothing, so a kill after it repeats the one before it.
 kill_here() {
   [ -f killat ] && [ -L .config/ork-worker/lock ] || return 1
-  read -r left when <killat
+  # The helper also reads and reports beside the step that holds the lock. Only
+  # a step has this variable set. Two calls that count at once would lose count.
+  if [ -n "${HELPER_ID:-}" ]; then
+    [ -n "${ORK_WORKER_WITHDRAWN+set}" ] || return 1
+    case "$*" in container*|*' worker-helper '*) return 1 ;; esac
+    case $(readlink .config/ork-worker/lock) in "helper.$HELPER_ID."*) ;; *) return 1 ;; esac
+  fi
+  read -r left when only <killat
+  [ -z "$only" ] || [ "$only" = "$1" ] || return 1
   case $when:$1 in after:--version|after:info|after:image|after:container|after:ps|after:logs) return 1 ;; esac
 }
-if kill_here "$1"; then
-  echo "$((left - 1)) $when" >killat
-  if [ "$left" = 1 ]; then
+# Kill the holder $1 of the lock. A helper dies as a whole, and with it this
+# very call if the helper made it. Any other caller goes on once that is done.
+# Without a signal name, dash takes no -- and would kill nothing.
+kill_holder() {
+  case $1 in
+    -*)
+      stop-group "${1#-}" || { echo "$1" >>survived; exit 1; }
+      if [ -n "${HELPER_ID:-}" ]; then echo "$1" >>survived; exit 1; fi ;;
+    *) kill -s KILL -- "$1" || { echo "$1" >>survived; exit 1; } ;;
+  esac
+}
+if kill_here "$@"; then
+  if [ "$left" != 1 ]; then
+    echo "$((left - 1)) $when $only" >killat.new
+    mv killat.new killat
+  else
+    # The lock names its holder as "<pid>.<nonce>" or "helper.<id>.<nonce>".
+    holder=$(readlink .config/ork-worker/lock)
+    case $holder in
+      helper.*)
+        holder=${holder#helper.}
+        holder=-$(cat "p.${holder%%.*}") ;;
+      *) holder=${holder%%.*} ;;
+    esac
+    # Without killat no further call counts. That is not yet the kill: whoever
+    # waits for it waits for the end of what killed names.
+    echo "$holder" >killed
     rm killat
-    if [ "$when" = before ]; then kill -9 "$(readlink .config/ork-worker/lock)"; exit 1; fi
+    if [ "$when" = before ]; then kill_holder "$holder"; exit 1; fi
+    if [ -f slowcall ]; then /bin/sleep 0.5; fi
     status=0
     "$0" "$@" || status=$?
-    kill -9 "$(readlink .config/ork-worker/lock)"
+    kill_holder "$holder"
     exit "$status"
   fi
 fi
@@ -49,9 +90,11 @@ release() {
   if [ -f "r.${1##*:}" ]; then cat "r.${1##*:}"; else echo 2.42.0-beta; fi
 }
 full() { case $(release "$1") in *' full') return 0 ;; esac; return 1; }
-# Nothing may use the volume beside a running worker.
+# Nothing may use the volume beside a running worker. The helper has no part
+# in the volume.
 alone() {
   for file in c.*; do
+    case $file in c.ork-worker-helper*) continue ;; esac
     [ -f "$file" ] || continue
     read -r other active _ <"$file"
     if [ "$active" = running ] && [ "$other" != "${1:-}" ]; then echo "$*" >>shared; fi
@@ -61,6 +104,9 @@ alone() {
 boot() {
   alone "$1"
   rm -f inner
+  # The runtime directory is in memory.
+  rm -rf runtime
+  mkdir -p runtime
   if [ ! -f backend ]; then
     bundled=$(release "$2")
     echo "${bundled% full}" >backend
@@ -79,6 +125,42 @@ boot() {
     # Older images keep the sign-in and pairing in memory only.
     rm -f signin paired
   fi
+}
+image_command() {
+  if [ -f "cmd.${1##*:}" ]; then cat "cmd.${1##*:}"; else cat released-command; fi
+}
+# Run the helper of container $1 from its own image, like a (re)start of it.
+serve() {
+  read -r _ _ _ image _ <"$(by_id "$1")"
+  image_command "$image" >"serve.$1"
+  # A process group of its own, so that the helper can be killed as a whole.
+  # Not with set -m: without a terminal dash has no job control. The helper
+  # saves its group itself, before this call returns and also if this call is
+  # killed: the pipe closes once the helper runs.
+  HELPER_ID=$1 ORK_WORKER_HELPER=1 perl -e '
+    my $file = shift;
+    pipe(my $running, my $starting) or die "pipe: $!";
+    defined(my $child = fork) or die "fork: $!";
+    if ($child) {
+      close $starting;
+      <$running>;
+      exit(-f $file ? 0 : 1);
+    }
+    setpgrp(0, 0) or die "setpgrp: $!";
+    my $group;
+    open($group, ">", "new.$file") && print($group "$$\n") && close($group) &&
+      rename("new.$file", $file) or die "$file: $!";
+    open(STDIN, "<", "/dev/null") && open(STDOUT, ">>", "helper-log") &&
+      open(STDERR, ">&", \*STDOUT) or die "helper-log: $!";
+    # Of the step that started it, a container inherits nothing.
+    delete $ENV{ORK_WORKER_WITHDRAWN};
+    exec @ARGV or die "exec: $!";
+  ' "p.$1" sh "serve.$1" helper-serve
+}
+kill_helper() {
+  [ -f "p.$1" ] || return 0
+  stop-group "$(cat "p.$1")" || { echo "$1" >>survived; exit 1; }
+  rm -f "p.$1"
 }
 in_worker() {
   image=$1
@@ -183,21 +265,43 @@ case "$1" in
     if [ -f suffixed ]; then echo 'Docker version 20.10.24+dfsg1, build test'; else echo 'Docker version 29.0.1, build test'; fi ;;
   info)
     if [ -f offline ]; then echo 'error secret-canary' >&2; exit 1; fi
+    if [ "$*" = 'info --format {{.ID}}' ]; then
+      if [ -f otherengine ] && [ -n "${ORK_WORKER_HELPER:-}" ]; then echo other; else echo this-engine; fi
+      exit 0
+    fi
     if [ -f suffixed ]; then version=20.10.24+dfsg1; else version=29.0.1; fi
     echo "$version linux arm64 runc [\"name=seccomp,profile=builtin\",\"name=rootless\",\"secret-canary\"] Docker Desktop" ;;
   pull)
+    while [ -f hangpull ]; do /bin/sleep 0.05; done
     if [ -f unavailable ]; then echo 'denied secret-canary' >&2; exit 1; fi
     if [ -f bootstrap ] && [ "${2##*:}" = release ]; then echo 'manifest unknown'; exit 1; fi
     if [ -f "none.${2##*:}" ]; then echo 'manifest unknown'; exit 1; fi
     if [ -f "t.${2##*:}" ]; then echo "Digest: sha256:$(cat "t.${2##*:}")"; exit 0; fi
     if [ "${2##*:}" = 2.42.1-beta ] && [ -f bootstrap-sha ]; then echo "Digest: sha256:$(cat bootstrap-sha)"; exit 0; fi
     echo "Digest: sha256:$(cat sha)" ;;
-  image) [ "$2" = inspect ] ;;
+  image)
+    [ "$2" = inspect ] || exit 1
+    # noimage names a digest that is not on this host.
+    if [ -f noimage ]; then case $* in *"$(cat noimage)"*) exit 1 ;; esac; fi ;;
+  context) cat endpoint 2>/dev/null || echo unix:///var/run/docker.sock ;;
   ps)
+    case $4 in id=*) if by_id "${4#id=}" >/dev/null; then echo "${4#id=}"; fi; exit 0 ;; esac
     target=${4#name=^/}
     target=${target%\$}
     if [ -f "c.$target" ]; then echo "$target"; fi ;;
   container)
+    case $4 in
+      '{{.Id}}'|'{{.State.Running}}'|'{{.Config.Image}}'|'{{.Name}}')
+        file=$(by_id "$5") || exit 1
+        read -r cid status _ image _ <"$file"
+        case $4 in
+          '{{.Id}}') echo "$cid" ;;
+          '{{.State.Running}}') if [ "$status" = running ]; then echo true; else echo false; fi ;;
+          '{{.Config.Image}}') echo "$image" ;;
+          '{{.Name}}') echo "/${file#c.}" ;;
+        esac
+        exit 0 ;;
+    esac
     [ -f "c.$5" ] || exit 1
     cat "c.$5" ;;
   volume)
@@ -213,6 +317,7 @@ case "$1" in
     esac ;;
   run)
     for arg in "$@"; do case $arg in *@sha256:*) image=$arg; break ;; esac; done
+    all=$*
     case "$*" in
       *'--name ork-worker-task '*)
         [ ! -f c.ork-worker-task ] || { echo 'name already in use' >&2; exit 1; }
@@ -229,6 +334,30 @@ case "$1" in
             in_worker "$image" "$@" ;;
           *) exit 1 ;;
         esac ;;
+      *' find-socket '*)
+        source=${all##*type=bind,src=}
+        grep -qxF "${source%%,*}" sockets 2>/dev/null ||
+          { [ ! -f sockets ] && [ "${source%%,*}" = /var/run/docker.sock ]; } || exit 1
+        echo 998 ;;
+      *'test -x /usr/local/bin/worker-helper') full "$image" && [ ! -f nohelper ] ;;
+      *' helper-check')
+        # Only the socket's group, or root of a rootless engine, may use it.
+        case $* in *"--user ${socketuser:-$(id -u):$(id -g)} --group-add 998 "*) ;; *) exit 1 ;; esac
+        [ ! -f "badhelper.${image##*:}" ] || exit 1
+        check=${all##*ORK_WORKER_CHECK=}
+        image_command "$image" >check-command
+        ORK_WORKER_HELPER=1 ORK_WORKER_CHECK=${check%% *} sh check-command helper-check ;;
+      *' helper-serve')
+        helper=${all##*--name }
+        helper=${helper%% *}
+        [ ! -f "c.$helper" ] || exit 1
+        [ ! -f helperfail ] || exit 1
+        owner=${all##*dev.orkestrator.portable-worker=}
+        cid=beef$(cat nexthelper 2>/dev/null || echo 0)
+        echo $((${cid#beef} + 1)) >nexthelper
+        echo "$cid running 2026-12-18T12:00:00Z $image ${owner%% *}" >"c.$helper"
+        serve "$cid"
+        echo "$cid" ;;
       *'orkestrator/package.json'*)
         bundled=$(release "$image")
         echo "${bundled% full}"
@@ -245,6 +374,7 @@ case "$1" in
           case $arg in type=volume,src=*) scratch=${arg#type=volume,src=}; scratch=${scratch%%,*} ;; esac
         done
         [ -f "v.${scratch:-none}" ] || { echo 'probe without its scratch volume'; exit 1; }
+        while [ -f hangprobe ]; do /bin/sleep 0.05; done
         if [ -f candidatefail ]; then
           case $* in *"sha256:$(cat candidatefail) "*) echo 'Probe timed out.' >&2; exit 1 ;; esac
         fi
@@ -297,7 +427,11 @@ case "$1" in
     file=$(by_id "$2") || exit 1
     read -r _ status _ <"$file"
     if [ "$status" = running ] && { [ "$force" = no ] || [ -f rmfail ]; }; then exit 1; fi
-    rm "$file" ;;
+    rm "$file"
+    kill_helper "$2" ;;
+  # Not a Docker command: a crash or a reboot, and what a restart policy does.
+  crash) kill_helper "$2" ;;
+  restart-policy) kill_helper "$2"; set_status "$2" running; serve "$2" ;;
   logs)
     target=$(eval "echo \${$#}")
     file=$(by_id "$target") || exit 1
@@ -322,6 +456,12 @@ case "$1" in
       *' docker ps '*)
         [ ! -f listfail ] || { echo 'engine secret-canary' >&2; exit 1; }
         if [ -f inner ]; then cat inner; fi ;;
+      *' worker-helper '*)
+        by_id "$2" >/dev/null || exit 1
+        shift 3
+        # The real step, without its wait.
+        if [ "$1" = off ]; then set -- off; else shift; set -- 0 "$@"; fi
+        XDG_RUNTIME_DIR=$HOME/runtime bash "${workerhelper:?}" "$@" ;;
       *' worker-admin '*)
         file=$(by_id "$2") || exit 1
         read -r _ _ _ image _ <"$file"

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# The worker's side of the optional update helper. The helper on the Docker
+# host runs this through docker exec: the worker cannot reach the helper.
+#   worker-helper SECONDS SEEN ID STATE VERSION MESSAGE
+# saves how the request ID goes for the backend, then prints the line in which
+# the backend asks for an update, waiting up to SECONDS for one other than SEEN.
+#   worker-helper off
+# removes that report once the helper is turned off.
+set -euo pipefail
+umask 077
+# The entrypoint creates this directory. Never get ahead of it.
+[[ -d $XDG_RUNTIME_DIR ]] || exit 0
+directory=$XDG_RUNTIME_DIR/helper
+if [[ ${1:-} == off ]]; then
+  rm -f "$directory/status"
+  exit 0
+fi
+[[ $# == 6 && $1 =~ ^[0-9]{1,3}$ ]] || exit 2
+mkdir -p "$directory"
+staged=$(mktemp "$directory/.status.XXXXXXXX")
+copy=$(mktemp "$directory/.asked.XXXXXXXX")
+trap 'rm -f "$staged" "$copy"' EXIT
+printf '%s\n' "$3" "$4" "$5" "$6" >"$staged"
+mv -f "$staged" "$directory/status"
+deadline=$((SECONDS + $1))
+while :; do
+  asked=
+  # Judge the bytes themselves. A shell string has lost its trailing newlines,
+  # so a longer file could pass for the valid line it begins with.
+  if [[ -f $directory/request ]] && head -c 201 "$directory/request" >"$copy" 2>/dev/null &&
+    [[ $(wc -c <"$copy") -le 200 && $(wc -l <"$copy") -eq 1 ]]; then
+    IFS= read -r asked <"$copy" || asked=
+    printf '%s\n' "$asked" | cmp -s - "$copy" || asked=
+  fi
+  if [[ -n $asked && $asked != "$2" ]]; then
+    printf '%s\n' "$asked"
+    exit 0
+  fi
+  [[ $SECONDS -lt $deadline ]] || exit 0
+  sleep 1
+done

@@ -61,6 +61,9 @@ function framed(html: string): string {
       maxTextCharacters: MAX,
       textChunkCharacters: STATIC_PRESENTATION_POLICY.searchTextChunkCharacters,
       maxFindQueryCharacters: STATIC_HTML_MAX_FIND_QUERY_CHARACTERS,
+      layoutStyle: "",
+      themedStyle: "",
+      verifiedStyle: "",
     }),
   );
   frame.dispatchEvent(

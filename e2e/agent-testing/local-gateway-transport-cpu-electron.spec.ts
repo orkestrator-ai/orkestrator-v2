@@ -241,7 +241,10 @@ async function measureRun(run: number, root: string): Promise<RunResult> {
         );
       // A development window opens DevTools once its page has loaded.
       await expect.poll(() => devTools("isDevToolsOpened()"), { timeout: 15_000 }).toBe(true);
-      await devTools("closeDevTools()");
+      // From its own task, not inside the evaluate: see `closeDevToolsWindows`.
+      await main.evaluate<boolean>(
+        `Boolean(setImmediate(() => globalThis.__electron.BrowserWindow.fromId(${windowId})?.webContents.closeDevTools()))`,
+      );
       await expect.poll(() => devTools("isDevToolsOpened()")).toBe(false);
       expect(
         await main.evaluate<boolean>(inPage(windowId, `"orkestratorDesktopHost" in window`)),

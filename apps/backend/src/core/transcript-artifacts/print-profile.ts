@@ -3,9 +3,10 @@
  * HTML artifact revision to PDF, and its identity.
  *
  * Nothing in the profile comes from artifact content: the paper is one of two
- * fixed sizes chosen by the host UI, margins/scale/backgrounds/motion are
- * constants, and the theme and viewport are those of the revision's own
- * verified preview receipt. A stored PDF records the profile identity, so a
+ * fixed sizes chosen by the host UI, margins/scale/backgrounds/motion and the
+ * light theme are constants (previews default to dark, which would print pale
+ * text on white paper), and the viewport is that of the revision's own verified
+ * preview receipt. A stored PDF records the profile identity, so a
  * different profile (or a new profile version) is a different representation.
  */
 import { createHash } from "node:crypto";
@@ -15,7 +16,7 @@ import { PDF_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import type { ArtifactPrintPaper } from "@orkestrator/protocol/transcript-artifact-commands";
 import type { ArtifactPreviewProfile } from "@orkestrator/protocol/transcript-artifacts";
 
-export const ARTIFACT_PRINT_PROFILE_VERSION = "artifact-print-profile:v1";
+export const ARTIFACT_PRINT_PROFILE_VERSION = "artifact-print-profile:v2";
 
 /** Playwright `page.pdf` paper formats for the two fixed papers. */
 export const PRINT_PAPER_FORMAT: Readonly<Record<ArtifactPrintPaper, "A4" | "Letter">> = {
@@ -26,13 +27,13 @@ export const PRINT_PAPER_FORMAT: Readonly<Record<ArtifactPrintPaper, "A4" | "Let
 export interface ArtifactPrintProfile {
   version: typeof ARTIFACT_PRINT_PROFILE_VERSION;
   paper: ArtifactPrintPaper;
-  /** Backgrounds are always printed so the PDF matches the verified preview. */
+  /** Backgrounds are always printed, so charts and shaded cells keep their fills. */
   printBackground: true;
   marginMm: number;
   scale: 1;
   reducedMotion: "reduce";
+  theme: "light";
   /** Taken from the revision's verified preview profile. */
-  theme: "light" | "dark";
   viewport: { width: number; height: number };
   maxPages: number;
   maxBytes: number;
@@ -49,7 +50,7 @@ export function artifactPrintProfile(
     marginMm: PDF_POLICY.printMarginMm,
     scale: 1,
     reducedMotion: "reduce",
-    theme: preview.theme,
+    theme: "light",
     viewport: { width: preview.viewport.width, height: preview.viewport.height },
     maxPages: PDF_POLICY.maxPages,
     maxBytes: PDF_POLICY.maxBytes,

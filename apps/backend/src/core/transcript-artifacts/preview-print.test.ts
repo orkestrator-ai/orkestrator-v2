@@ -112,8 +112,8 @@ async function chromiumPdf(html: string): Promise<Uint8Array> {
 }
 
 beforeAll(() => {
-  // Interactive printing runs authored JavaScript: process mode needs the
-  // explicit opt-in (container isolation is the production default).
+  // Interactive printing runs authored JavaScript: `strictRunner` stands for
+  // a host that requires the container worker for it.
   runner = new TranscriptPreviewRunner({
     isolation: "process",
     allowProcessInteractive: true,
@@ -134,6 +134,8 @@ describe("print profile", () => {
       printBackground: true,
       reducedMotion: "reduce",
       scale: 1,
+      // Paper is white, whatever appearance the preview used.
+      theme: "light",
       maxPages: PDF_POLICY.maxPages,
       maxBytes: PDF_POLICY.maxBytes,
     });

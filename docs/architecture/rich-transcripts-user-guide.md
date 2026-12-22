@@ -10,14 +10,14 @@ the limits that apply.
 | Code | Highlighted source (24 lines, then **Expand**, up to 400 lines inline; longer code opens in the viewer) | Copy code, Copy as Markdown, Wrap lines, Expand, Open in viewer, Run in terminal (single-line shell commands only, after you click) |
 | File references in inline code | `src/app.ts:12`, `src/app.ts:12:4` or `src/a.ts#L10` become links that open the file at that line | Click; bare names, URLs and fenced code stay plain |
 | Diagrams (Mermaid) | Rendered diagram with its source one click away | Source/Preview, Copy source, Expand, Fit, Reset zoom, pan and zoom, Download SVG / PNG |
-| Tables | Scrollable table; wide tables scroll inside the message | Wrap cells, Expand, Copy as Markdown, Copy as CSV, Download CSV, Download CSV (spreadsheet-safe) |
+| Tables | Scrollable table; wide tables scroll inside the message | Click a column header to sort (copies and exports keep the original order), Wrap cells, Expand, Copy as Markdown, Copy as CSV, Download CSV, Download CSV (spreadsheet-safe) |
 | Callouts | Note, Tip, Important, Warning, Caution blocks with an icon and a text label | — |
 | Disclosures | `<details>` sections that open and close | Click or keyboard; state is remembered |
 | Images and files | Thumbnails and file cards; images keep their size while loading and say whether they are loading, blocked, denied, unavailable, too large, unsupported or could not be decoded | Gallery viewer (previous/next, zoom, fit, original size), Copy image, Download original; video and audio previews load only when you press **Load video** / **Load audio** and never autoplay; they stream from the environment (seeking fetches only what is needed; up to 2 GiB for local files, 512 MiB for container files), and where streaming is not available (for example a remote browser without a hosted content origin) files over 8 MiB offer Download original instead |
-| Charts | Bar, line, area, scatter and donut charts | Legend toggles, hover/focus values, Data table, Source JSON, Copy CSV, Download CSV / JSON / SVG, Reset view, Expand |
+| Charts | Bar (columns, rows or one small panel per category), line, area, scatter and donut charts | Legend toggles, hover/focus values, Data table, Source JSON, Copy CSV, Download CSV / JSON / SVG, Reset view, Expand |
 | Workflow snapshots | A historical **Snapshot** of a review or build run | Open live workflow, node links, table view |
-| Static HTML reports | The verified document itself: selectable text, sharp vector graphics, working disclosures, sized to the transcript | Document, Saved preview, Source, Expand document, Download PNG, Print saved preview, Download PDF, HTML source, Diagnostics |
-| Interactive HTML artifacts | A saved preview image until you press **Run interactive** | Run interactive, Preview, Source, Enlarge preview, Download, Print |
+| Static HTML reports | The verified document itself, as part of the reply: selectable text, sharp vector graphics, working disclosures, sized to the transcript | Hover (or tab into) the report for **Expand document** and a menu: Document, Saved preview, Source, downloads, print, diagnostics |
+| Interactive HTML artifacts | The page itself, running in the reply once you scroll to it | Hover (or tab into) the page for **Stop**, full screen and a menu: Preview, Source, side panel, downloads, print, diagnostics |
 
 ## Expanded views
 
@@ -95,7 +95,7 @@ without blur and resize the window; it fits the width of the transcript.
   **Retry**).
 - **Several reports.** At most four documents are open per window. Others keep
   their saved preview and say so; **Open this report** shows one at once.
-  Static reports do not count against the single interactive artifact.
+  Interactive pages have a limit of their own.
 - **Replay.** A published report reopens from its stored bytes, including when
   the preview renderer is unavailable. Reopening shows the published revision,
   never a later draft.
@@ -112,27 +112,34 @@ range. As with any message, scrolling far enough away ends the selection.
 
 ## Interactive HTML artifacts
 
-Interactive artifacts show their verified preview image until you press
-**Run interactive**. The running artifact:
+An interactive artifact starts by itself when you scroll to it. Its verified
+preview image shows until it is ready, and again if it cannot run. The running
+artifact:
 
 - runs in an isolated sandbox with no network access, no access to your
   files, the conversation, the agent or Orkestrator's APIs;
 - can ask to open a link — Orkestrator shows the destination host and opens
   it only when you click;
-- keeps its state while you scroll, expand it or switch themes (theme changes
-  are cosmetic and do not re-verify it);
-- can be stopped at any time with **Stop**. Closing it ends only that view;
-  it never cancels agent work or deletes anything;
-- closes on its own when its environment is deleted, when you switch to
-  another environment, or when the backend connection or session changes.
-  The card then shows the saved preview and why the view closed.
+- grows with its content up to 1,600 px, then scrolls inside its frame and
+  offers **Full screen**;
+- can be stopped at any time with **Stop**. That ends only this view; it never
+  cancels agent work or deletes anything.
 
-Only one interactive artifact runs per window. Starting another offers to
-switch. Restarting creates a fresh session with the artifact's initial
-values; in-memory state is not saved.
+At most three interactive pages run in a conversation at once. Another one shows
+its saved preview and offers **Run this one**. A page you are using keeps running
+while you scroll; any other ends when it is far enough out of view and starts
+again, with its initial values, when you return. In-memory state is not saved.
 
-The preview badge says which profile was verified (for example *light,
-960 × 640*) and whether interactions were checked by declared probes or
+From the menu you can open a page in the side panel or full screen, one at a time
+per window. It starts afresh there, keeps its state while you scroll the
+conversation, and closes on its own when its environment is deleted, when you
+switch to another environment, or when the backend connection or session changes.
+
+If your browser cannot reach the backend's content origin, the conversation shows
+the saved preview, and **Run interactive** opens the page in that separate view.
+
+The menu says which profile was verified (for example *dark,
+768 × 480*) and whether interactions were checked by declared probes or
 *not assessed*. A preview proves the artifact rendered, not that its content
 is correct.
 
@@ -150,14 +157,16 @@ unavailable.
 
 ## Platform notes
 
-- Desktop runs interactive artifacts in a separate sandboxed browser view
-  with its own empty session and request filtering.
-- Browser access runs them in a sandboxed frame on a separate content origin.
+- Interactive pages in a conversation run in a sandboxed frame on a separate
+  content origin. In the desktop app the side panel and full screen use a
+  separate sandboxed browser view with its own empty session and request
+  filtering.
   Browsers isolate origins but cannot guarantee CPU isolation: a runaway
   artifact can slow the tab until you press Stop.
 - The hosted web client shows static reports as selectable documents, like the
   desktop and browser clients.
 - Previews, Mermaid diagrams and HTML verification need the backend's
-  headless Chromium. Without it, new diagrams and HTML cannot be verified, and
+  headless Chromium. They need no Docker, unless the host is set to require it
+  for interactive pages. Without Chromium, new diagrams and HTML cannot be verified, and
   agents are told so; charts, tables, code and workflow snapshots still render,
   and published static reports still display.

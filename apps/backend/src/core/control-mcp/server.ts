@@ -37,6 +37,8 @@ import {
   RETIRED_COORDINATOR_TOOLS,
   type CoordinatorControlScope,
 } from "./tools.js";
+import type { CoordinatorArtifacts } from "./coordinator-artifacts.js";
+import type { TranscriptArtifactToolHost } from "../transcript-artifacts/index.js";
 import { CoordinatorPollTracker } from "./poll-guard.js";
 import { isRecord, type JsonRecord } from "./tool-support.js";
 import { DEFAULT_CONTROL_MCP_PORT } from "../../fixed-ports.js";
@@ -124,6 +126,8 @@ export type ControlMcpServerOptions = {
    * reply fails as unavailable.
    */
   agentVoiceChatReply?: AgentVoiceChatHost["reply"];
+  /** The transcript artifact service; omitted or null: coordinators have no artifact tools. */
+  artifactTools?: () => TranscriptArtifactToolHost | null;
 };
 
 /** What `backend-instance.json` publishes about the Control MCP. */
@@ -231,6 +235,7 @@ export class ControlMcpServer {
   private agentVoiceChats = new AgentVoiceChats();
   private readonly voiceStorage: StorageService;
   private readonly agentVoiceChatReply: AgentVoiceChatHost["reply"];
+  private readonly artifactTools: () => TranscriptArtifactToolHost | null;
   private info: ControlMcpInfo | null = null;
   private startError: string | null = null;
   private lifecycle: Promise<void> = Promise.resolve();
@@ -262,6 +267,7 @@ export class ControlMcpServer {
     this.port = options.port ?? configuredControlMcpPort();
     this.bindRetry = options.retry ?? DEFAULT_BIND_RETRY;
     this.retryDelayMs = this.bindRetry.initialDelayMs;
+    this.artifactTools = options.artifactTools ?? (() => null);
     this.agentVoiceChatReply =
       options.agentVoiceChatReply ??
       (async () => {
@@ -561,10 +567,14 @@ export class ControlMcpServer {
    * the command invoker its tools run through: every project, environment
    * and command it names is checked at this boundary.
    */
-  private async coordinatorInvoker(
-    coordinatorScope: CoordinatorControlScope,
-  ): Promise<
-    | { ok: true; invoke: ControlMcpInvoker; scope: CoordinatorControlScope }
+  private async coordinatorInvoker(coordinatorScope: CoordinatorControlScope): Promise<
+    | {
+        ok: true;
+        invoke: ControlMcpInvoker;
+        scope: CoordinatorControlScope;
+        /** The revalidated conversation's tab. */
+        tabId?: string;
+      }
     | { ok: false; status: 401 | 409; error: string }
   > {
     const snapshot = await this.invoke<unknown>("get_project_coordinator", {
@@ -738,7 +748,14 @@ export class ControlMcpServer {
         },
       };
     }
-    return { ok: true, invoke, scope: coordinatorScope };
+    return {
+      ok: true,
+      invoke,
+      scope: coordinatorScope,
+      ...(typeof conversation.tabId === "string" && conversation.tabId
+        ? { tabId: conversation.tabId }
+        : {}),
+    };
   }
 
   private coordinatorServer(coordinatorScope: CoordinatorControlScope, invoke: ControlMcpInvoker) {
@@ -829,6 +846,7 @@ export class ControlMcpServer {
       return;
     }
     let scopedInvoke: ControlMcpInvoker = this.invoke;
+    let artifacts: CoordinatorArtifacts | undefined;
     if (coordinatorScope) {
       const checked = await this.coordinatorInvoker(coordinatorScope);
       if (!checked.ok) {
@@ -850,6 +868,8 @@ export class ControlMcpServer {
       }
       scopedInvoke = checked.invoke;
       coordinatorScope = checked.scope;
+      const host = checked.tabId ? this.artifactTools() : null;
+      if (host && checked.tabId) artifacts = { host, tabId: checked.tabId };
     }
     const pollGuard = coordinatorScope ? this.coordinatorPolls.guard(coordinatorScope) : undefined;
     if (operatorCredential) this.credentials.markUsed(operatorCredential.id);
@@ -862,6 +882,7 @@ export class ControlMcpServer {
           operatorCredential
             ? (messagingEnabled) => this.operatorCaller(operatorCredential, messagingEnabled)
             : undefined,
+          artifacts,
         ),
       { legacy: "stateless" },
     );

@@ -213,9 +213,8 @@ Isolation (`ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION`):
   namespace can do. The profile is passed to `docker run`, never built into the image, so a
   change to it does not ask for the worker to be prepared again.
   No host environment is passed (only `HOME=/tmp`). The job package goes in
-  on stdin and bounded results come back on stdout. This is the OS-level
-  network boundary and the only boundary that runs authored JavaScript by
-  default. Containers carry an owner label derived from the data directory,
+  on stdin and bounded results come back on stdout. This is the only mode with
+  an OS-level network boundary. Containers carry an owner label derived from the data directory,
   and startup removes only this backend's orphans.
 - `process`: each job runs in a fresh worker process with its own Chromium
   started through Playwright `launchServer()`, Chromium's sandbox required.
@@ -244,15 +243,20 @@ Isolation (`ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION`):
   lives in the backend, kills the whole process tree on deadline or memory
   breach (single process over 1 GiB or tree over 4 GiB, sampled every
   500 ms), and verifies exit before freeing the slot. Network denial is
-  defense in depth only: resolver and proxy launch flags, WebRTC limited to
+  the browser's, not the OS's: resolver and proxy launch flags, WebRTC limited to
   proxied UDP, request interception installed before page creation, and the
-  CSP. Because there is no OS network or filesystem boundary, process mode
-  **refuses `html-interactive`** with `renderer_unavailable` ("interactive
-  previews need the container worker; set
-  ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION=container or explicitly allow process
-  isolation with ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=1").
-  `html-static` (only the design runtime's own bootstrap executes) and
-  Mermaid (application-owned renderer code only) still run.
+  CSP. It runs `html-interactive` too, since 2026-12-22, so interactive pages
+  need no Docker. The published page runs in the reader's own Chromium behind the
+  same browser sandbox and CSP, so checking it that way adds no new kind of
+  exposure, and `preview-escape.test.ts` finds no way out in either mode
+  (below). What the container adds is a second, OS-level boundary should
+  Chromium's sandbox fail, which matters most where a container environment's
+  agent writes pages that are checked on the host. A host that wants it for authored
+  JavaScript sets `ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=0`;
+  process mode there refuses `html-interactive` previews and PDFs with
+  `renderer_unavailable`, while `html-static` (only the design runtime's own
+  bootstrap executes) and Mermaid (application-owned renderer code only) still
+  run.
 - `disabled`: HTML and Mermaid previews report `renderer_unavailable`;
   charts and workflow snapshots still verify.
 
@@ -266,8 +270,8 @@ documents. Instructions are read when a client connects, so `preview_artifact`'s
 `renderer_unavailable` stays the authority at call time.
 
 `PreviewRunnerStatus` reports the boundary honestly: `isolation` (where jobs
-run), `interactiveIsolation` (`container`, `process` only with the opt-in, or
-`unavailable` with `interactiveReason`), `isolationSelection`,
+run), `interactiveIsolation` (`container`, `process`, or `unavailable` with
+`interactiveReason` on a host that requires the container and lacks it), `isolationSelection`,
 `quarantinedWorkers`, and `workerImage { reference, pinned }`.
 
 Capacity is released only on positive evidence that the boundary is gone:
@@ -533,14 +537,15 @@ runtime are refused as for live sessions. Authored `window.print()` is a
 no-op installed before any document script and is never called; printing
 uses DevTools print-to-PDF.
 
-The print profile (`print-profile.ts`, version `artifact-print-profile:v1`)
-fixes the paper, 10 mm margins, scale 1, backgrounds on, reduced motion, and
-takes theme and viewport from the receipt's preview profile; its SHA-256
+The print profile (`print-profile.ts`, version `artifact-print-profile:v2`)
+fixes the paper, 10 mm margins, scale 1, backgrounds on, reduced motion and the
+light theme (previews default to dark, which would print pale text on white
+paper), and takes the viewport from the receipt's preview profile; its SHA-256
 identity is recorded. Output is bounded to 100 pages (the worker prints
 pages 1–101 and refuses when more than 100 come back) and 20 MiB, and the
 backend re-checks the signature, size and page count. Interactive printing
-runs authored JavaScript, so process isolation refuses it exactly like
-interactive previews. Charts and Mermaid have no `pdf` representation (their
+runs authored JavaScript, so it follows the same isolation rule as interactive
+previews. Charts and Mermaid have no `pdf` representation (their
 SVG and PNG exports remain); workflow snapshots neither.
 
 The PDF is stored as a content-addressed asset (counted against the
@@ -632,7 +637,9 @@ being served even before the capability expires.
 Default `frame-ancestors` are the desktop shell plus those exact application
 origins (no loopback port wildcards); before the gateway binds only the
 desktop shell may frame documents. `ORKESTRATOR_ARTIFACT_FRAME_ANCESTORS`
-replaces the application origins with an explicit list. The prepared
+replaces the application origins with an explicit list. The desktop shell is two
+sources: the movable host's scheme and `file:`, which matches only a page the
+user's own machine loaded from disk. The prepared
 document's stored policy carries only the stable configured ancestors; the
 content server re-applies the current list to every response.
 
@@ -728,10 +735,35 @@ capability with the document capabilities.
 `ARTIFACT_VERSIONS`: old bytes never run under a newer policy; the saved
 preview stays readable.
 
-The transcript shows the saved capture; **Run interactive** opens one live
-session per window (`artifactLiveHostStore`, mounted once outside the
-virtualized list) that keeps the same document across inline, panel and
-fullscreen placement.
+A page runs in one of two places.
+
+- **In its transcript row** (`InlineInteractiveArtifact`), started when the
+  reader scrolls to it. It holds one of the window's three interactive slots
+  (`FRONTEND_RENDER_POLICY.inlineInteractiveFramesPerWindow`,
+  `interactiveFrameSlots.ts`), ranked like the static ones
+  ([allocation](rich-transcripts.md#static-document-presentation)); a page with
+  no slot shows its saved preview and offers **Run this one**. The saved preview
+  also stands in until the page is ready and after any failure. The height
+  follows the page through `createFrameHeightStabilizer`, which settles a page
+  whose size chases its frame. Leaving the row, **Stop** or a scope change closes the
+  live session, and coming back starts the page afresh. A page holding focus
+  keeps its row mounted, so what the reader is typing is not lost to scrolling.
+- **In the movable host** (`artifactLiveHostStore`, one per window, mounted once
+  outside the virtualized list) for the side panel and full screen. Opening it
+  starts a second session; returning it inline closes it.
+
+The row can run a page only where its frame may load the content origin
+(`mediaStreamingAvailable`): the desktop app and any browser the content origin is
+reachable from. Elsewhere the row keeps the saved preview, and **Run interactive** opens
+the movable host, which can also sit over the row.
+
+An inline page uses the browser-mode isolation below on every client, the
+desktop included. There the main window itself frames the shell, so the shell's and
+the document's `frame-ancestors` also name `file:` (`DESKTOP_RENDERER_ANCESTOR`,
+the origin of the packaged renderer), and the main window's WebRTC policy is
+`disable_non_proxied_udp` (`restrictRendererWebRtc` in `window.ts`), because a CSP
+does not cover peer connections. The movable host on desktop is still a
+separate view.
 
 - **Browser**: the page frames the viewer shell (`session.shellUrl`), never
   the document: `<iframe sandbox="allow-scripts allow-same-origin"
@@ -947,9 +979,9 @@ default model is unusable, the model from `ORKESTRATOR_AGENT_TEST_RICH_MODEL`
 (Pi's first catalogue entry was a retired model that ended the turn with no
 reply and no error). One run checks: a calculator draft whose probe fails,
 the agent's `update_artifact` repair, publication of only the repaired
-revision with its receipt, the verified card, Run interactive through the
-trusted viewer shell under the generated CSP and headers, the live frame
-clipped to its card, reload recovery, the specification's rich Markdown
+revision with its receipt, the page starting in its reply through the trusted
+viewer shell under the generated CSP and headers, the side panel's live frame
+clipped to its place, reload recovery, the specification's rich Markdown
 fixture sent fenced so every rich block comes from the agent's reply, Find
 revealing and restoring a closed disclosure, and the 390 px layout.
 
@@ -997,7 +1029,7 @@ that the model saw it.
 | Setting | Effect |
 | --- | --- |
 | `ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION` | `auto` (default: `container` when Docker and the image are present, else `process`), `container`, `process`, `disabled` |
-| `ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE` | `1` lets `html-interactive` run in process isolation (no OS network boundary); off by default |
+| `ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE` | `0` requires the container worker for `html-interactive`; by default it also runs in process isolation |
 | `ORKESTRATOR_ARTIFACT_PREVIEW_IMAGE`, `…_DOCKER`, `…_SECCOMP` | Container worker image (tag, `sha256:<id>` or `name@sha256:<digest>`), Docker binary, seccomp profile |
 | `ORKESTRATOR_DESIGN_CHROMIUM_PATH` | Chromium executable (shared with the design renderer) |
 | `ORKESTRATOR_ARTIFACT_CONTENT_ORIGIN`, `…_CONTENT_PORT` | Public content origin for hosted deployments; listener port |

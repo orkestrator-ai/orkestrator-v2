@@ -24,6 +24,7 @@ import type { PublicationListOptions } from "./service-ui.js";
  *   operation, publication or deletion change.
  */
 import type { WorkflowLiveSnapshotResponse } from "@orkestrator/protocol/contract/domains/transcripts";
+import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import { randomUUID } from "node:crypto";
 import type { ArtifactToolName } from "@orkestrator/protocol/transcript-artifacts";
 import type {
@@ -73,6 +74,7 @@ import { ArtifactPreviews } from "./service-preview.js";
 import { ArtifactPublisher } from "./service-publish.js";
 import { ArtifactReads } from "./service-read.js";
 import { ArtifactUiReads } from "./service-ui.js";
+import { ArtifactVerification, DEFAULT_VERIFICATION_WAIT_MS } from "./service-verification.js";
 import { MediaPdfPreviews } from "./service-media-pdf.js";
 import {
   TranscriptArtifactStore,
@@ -107,6 +109,11 @@ export interface TranscriptArtifactServiceOptions {
   identityOverrides?: ArtifactIdentityOverrides;
   assetBytesPerEnvironment?: number;
   /**
+   * How long an authoring call waits for its preview. 0 neither starts one
+   * with a draft nor waits: every step is then its own call.
+   */
+  verificationWaitMs?: number;
+  /**
    * Content-free live hint after a committed change to a conversation's
    * drafts, operations or ledger (resource kind `transcript-artifact`, id =
    * conversation key). Must not throw; failures are ignored.
@@ -135,6 +142,7 @@ export class TranscriptArtifactService {
   private readonly ctx: ArtifactServiceContext;
   private readonly authoring: ArtifactAuthoring;
   private readonly previews: ArtifactPreviews;
+  private readonly verification: ArtifactVerification;
   private readonly publisher: ArtifactPublisher;
   private readonly reads: ArtifactReads;
   private readonly ui: ArtifactUiReads;
@@ -201,6 +209,11 @@ export class TranscriptArtifactService {
     this.previews = new ArtifactPreviews(this.ctx);
     this.publisher = new ArtifactPublisher(this.ctx);
     this.reads = new ArtifactReads(this.ctx);
+    this.verification = new ArtifactVerification(
+      this.previews,
+      this.reads,
+      options.verificationWaitMs ?? DEFAULT_VERIFICATION_WAIT_MS,
+    );
     this.ui = new ArtifactUiReads(this.ctx);
     this.mediaPdf = new MediaPdfPreviews(this.ctx);
     this.drafts = new ArtifactDraftReads(this.ctx);
@@ -335,12 +348,11 @@ export class TranscriptArtifactService {
     meta: { toolCallId?: string } = {},
   ): Promise<ArtifactResponse> {
     if (this.closed) return errorResponse(toArtifactError(null));
-    let caller;
-    try {
-      caller = resolveArtifactCaller(
+    const resolveCaller = (tool: ArtifactToolName) =>
+      resolveArtifactCaller(
         scope,
         typeof args.scopeCapability === "string" ? args.scopeCapability : undefined,
-        TOOL_VERBS[name],
+        TOOL_VERBS[tool],
         {
           backendId: this.backendId(),
           grants: this.grants,
@@ -350,26 +362,40 @@ export class TranscriptArtifactService {
             null,
         },
       );
+    let caller;
+    try {
+      caller = resolveCaller(name);
     } catch (error) {
       return errorResponse(toArtifactError(error));
     }
     switch (name) {
       case "create_artifact":
-        return this.authoring.create(caller, { requestKey: args.requestKey, draft: args.draft });
+        return this.verification.afterDraft(
+          await this.authoring.create(caller, { requestKey: args.requestKey, draft: args.draft }),
+          `create:${String(args.requestKey)}`,
+          () => resolveCaller("preview_artifact"),
+        );
       case "update_artifact":
-        return this.authoring.update(caller, {
-          requestKey: args.requestKey,
-          artifactId: args.artifactId,
-          expectedRevision: args.expectedRevision,
-          draft: args.draft,
-        });
+        return this.verification.afterDraft(
+          await this.authoring.update(caller, {
+            requestKey: args.requestKey,
+            artifactId: args.artifactId,
+            expectedRevision: args.expectedRevision,
+            draft: args.draft,
+          }),
+          `update:${String(args.requestKey)}`,
+          () => resolveCaller("preview_artifact"),
+        );
       case "preview_artifact":
-        return this.previews.preview(caller, {
-          requestKey: args.requestKey,
-          artifactId: args.artifactId,
-          revision: args.revision,
-          ...(args.profile !== undefined ? { profile: args.profile } : {}),
-        });
+        return this.verification.afterPreview(
+          caller,
+          await this.previews.preview(caller, {
+            requestKey: args.requestKey,
+            artifactId: args.artifactId,
+            revision: args.revision,
+            ...(args.profile !== undefined ? { profile: args.profile } : {}),
+          }),
+        );
       case "publish_artifact":
         return this.publisher.publish(
           caller,
@@ -659,6 +685,19 @@ export class TranscriptArtifactService {
     this.turns.delete(`${environmentId}\0${conversationKey}`);
     this.ctx.announceConversation(environmentId, conversationKey);
     return { removed: deletion.removed };
+  }
+
+  /** Project removal: every conversation of its coordinator, closed ones included. */
+  async deleteCoordinator(coordinatorId: string): Promise<void> {
+    for (const environmentId of await this.store.knownEnvironmentIds()) {
+      if (coordinatorIdFromRuntimeId(environmentId) !== coordinatorId) continue;
+      await this.deleteEnvironment(environmentId).catch((error: unknown) => {
+        logArtifactEvent("coordinator-delete-failed", {
+          environmentId,
+          reason: error instanceof Error ? error.name : "unknown",
+        });
+      });
+    }
   }
 
   async deleteEnvironment(environmentId: string): Promise<void> {

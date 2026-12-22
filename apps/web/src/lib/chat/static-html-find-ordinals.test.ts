@@ -45,6 +45,8 @@ function renderDocument(html: string) {
       maxTextCharacters: STATIC_PRESENTATION_POLICY.maxSearchTextCharacters,
       textChunkCharacters: STATIC_PRESENTATION_POLICY.searchTextChunkCharacters,
       maxFindQueryCharacters: STATIC_HTML_MAX_FIND_QUERY_CHARACTERS,
+      themedStyle: "",
+      verifiedStyle: "",
     }),
   );
   const send = (message: Record<string, unknown>) =>

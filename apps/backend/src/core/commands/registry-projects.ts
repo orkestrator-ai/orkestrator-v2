@@ -1336,5 +1336,7 @@ export async function cleanupProjectForRemoval(
     await storage.deleteAgentMailByProject(id);
   }
   await context.coordinators?.removeProject(id);
+  // After the workspace is gone, so no late turn can publish into it.
+  if (coordinator) await context.transcriptArtifacts?.deleteCoordinator(coordinator.id);
   await removeProjectGitMirror(context, id);
 }

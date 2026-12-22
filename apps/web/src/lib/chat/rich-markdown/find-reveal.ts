@@ -27,35 +27,66 @@ export interface SearchTextRun {
   end: number;
 }
 
-/** Searchable text nodes under `root`, in document order, skipping chrome. */
+/** Marks the body of a table shown in another order than its source; its rows carry the source index. */
+export const SORTED_ROWS_SELECTOR = "[data-rich-sorted-rows]";
+
+/** The rows of a sorted table body, in source order. */
+function sourceOrderRows(body: Element): Element[] {
+  const index = (row: Element) => Number(row.getAttribute("data-source-row"));
+  return Array.from(body.children).sort((a, b) => index(a) - index(b));
+}
+
+/**
+ * Searchable text nodes under `root`, in source order, skipping chrome. That is
+ * document order everywhere except in a table the reader has sorted, whose
+ * rows are read back in source order: the message projection indexes the
+ * source, and a match pairs with its DOM range by ordinal. (A match that runs
+ * across two rows has no contiguous range there and is counted, not drawn.)
+ */
 export function collectSearchTextRuns(root: HTMLElement): { text: string; runs: SearchTextRun[] } {
   const runs: SearchTextRun[] = [];
   let text = "";
   const document = root.ownerDocument;
   const view = document.defaultView;
   const elementType = view?.Node.ELEMENT_NODE ?? 1;
-  const walker = document.createTreeWalker(root, 0x1 | 0x4 /* SHOW_ELEMENT | SHOW_TEXT */, {
-    acceptNode(node) {
-      if (node.nodeType === elementType) {
-        // Reject skips the whole subtree; skip descends into it.
-        return (node as Element).matches(SEARCH_EXCLUDE_SELECTOR) ? 2 : 3;
+  const collect = (from: Element) => {
+    const walker = document.createTreeWalker(from, 0x1 | 0x4 /* SHOW_ELEMENT | SHOW_TEXT */, {
+      acceptNode(node) {
+        if (node.nodeType === elementType) {
+          // Reject skips the whole subtree; skip descends into it.
+          if ((node as Element).matches(SEARCH_EXCLUDE_SELECTOR)) return 2;
+          return (node as Element).matches(SORTED_ROWS_SELECTOR) ? 1 : 3;
+        }
+        return 1;
+      },
+    });
+    let current = walker.nextNode();
+    while (current) {
+      if (current.nodeType === elementType) {
+        // Only a sorted table body is accepted as an element: read it here, then step past it.
+        for (const row of sourceOrderRows(current as Element)) collect(row);
+        current = nextOutside(walker);
+        continue;
       }
-      return 1;
-    },
-  });
-  let current = walker.nextNode();
-  while (current) {
-    if (current.nodeType !== elementType) {
       const data = (current as Text).data;
       if (data.length > 0) {
         const start = text.length;
         text += data;
         runs.push({ node: current as Text, start, end: text.length });
       }
+      current = walker.nextNode();
     }
-    current = walker.nextNode();
-  }
+  };
+  collect(root);
   return { text, runs };
+}
+
+/** The walker's next node after the whole subtree of its current one. */
+function nextOutside(walker: TreeWalker): Node | null {
+  const inside = walker.currentNode;
+  let next = walker.nextNode();
+  while (next && inside.contains(next)) next = walker.nextNode();
+  return next;
 }
 
 /** The searchable text of one search root (what find indexes for it). */

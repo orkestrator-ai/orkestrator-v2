@@ -27,7 +27,9 @@ import { selectionOnScope } from "@/stores/windowSelectionStore";
  * Owned outside the virtualized transcript: rows only render a placeholder
  * and register it as the inline anchor; the host component mounted once at
  * the app root positions one persistent document over it (or in a panel or
- * full screen) without reparenting or reloading it. At most one session is
+ * full screen) without reparenting or reloading it. Where the row can run the
+ * document itself (`InlineInteractiveArtifact`), this host is used only for the
+ * panel and full screen. At most one session is
  * active (`FRONTEND_RENDER_POLICY.liveExecutableHostsPerWindow`); starting
  * another artifact asks for an explicit switch.
  *
@@ -73,6 +75,13 @@ export interface LiveArtifactTarget {
   previewDataUrl?: string;
   /** Initial frame height before the document reports its own. */
   initialHeight?: number;
+  /** Where the view opens (default inline). */
+  placement?: LivePlacement;
+  /**
+   * The transcript row runs this artifact in a frame of its own, so this view
+   * exists only outside the conversation: returning it inline closes it.
+   */
+  runsInTranscript?: boolean;
 }
 
 /** What a producer asks for; `request` adds the asking scope's `nodeId`. */
@@ -282,7 +291,7 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
         target,
         phase: "opening",
         session: null,
-        placement: get().active?.placement ?? "inline",
+        placement: get().active?.placement ?? target.placement ?? "inline",
         frameHeight: clampArtifactFrameHeight(target.initialHeight ?? DEFAULT_LIVE_FRAME_HEIGHT),
         linkRequest: null,
         message: null,
@@ -421,6 +430,10 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
     setPlacement: (placement) => {
       const active = get().active;
       if (!active || active.placement === placement) return;
+      if (placement === "inline" && active.target.runsInTranscript) {
+        get().stop();
+        return;
+      }
       set({ active: { ...active, placement } });
     },
     report: (hostId, patch) => {

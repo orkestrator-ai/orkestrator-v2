@@ -840,6 +840,8 @@ export class OrkestratorBackend {
             }
             return this.agentVoiceChatReplier.reply(input);
           },
+          // Constructed after this; resolved per request.
+          artifactTools: () => this.transcriptArtifacts ?? null,
         },
       );
     this.environmentLifecycleTasks =

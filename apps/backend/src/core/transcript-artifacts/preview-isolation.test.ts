@@ -76,10 +76,7 @@ describe("interactive isolation policy", () => {
       error: { code: "renderer_unavailable", message: PROCESS_INTERACTIVE_REFUSAL },
     });
     expect(PROCESS_INTERACTIVE_REFUSAL).toContain(
-      "ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION=container",
-    );
-    expect(PROCESS_INTERACTIVE_REFUSAL).toContain(
-      "ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=1",
+      "ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=0",
     );
     expect(target.status()).toMatchObject({
       available: true,
@@ -97,7 +94,7 @@ describe("interactive isolation policy", () => {
     expect(mermaid.ok).toBe(true);
   });
 
-  test("the explicit opt-in lets interactive jobs reach a process worker and reports it", async () => {
+  test("an allowed host lets interactive jobs reach a process worker and reports it", async () => {
     const target = create({ allowProcessInteractive: true, isolationSelection: "auto" });
     expect(target.status()).toMatchObject({
       interactiveIsolation: "process",

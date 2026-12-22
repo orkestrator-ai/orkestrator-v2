@@ -25,6 +25,15 @@ import { clearArtifactRequestCache } from "@/lib/chat/artifact-requests";
 import type { NativeArtifactPart } from "@/lib/chat/native-message-types";
 import { useRichContentViewStore } from "@/stores/richContentViewStore";
 import { useArtifactLiveHostStore } from "@/stores/artifactLiveHostStore";
+import {
+  interactiveFrameSlotStats,
+  resetInteractiveFrameSlots,
+} from "@/stores/interactiveFrameSlots";
+import {
+  chooseArtifactView,
+  openArtifactMenu,
+  toggleArtifactDiagnostics,
+} from "@/test/artifact-menu";
 import { ArtifactPart } from "./ArtifactPart";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
@@ -117,14 +126,15 @@ function representation(
   };
 }
 
-const capabilities = {
+let contentOrigin: string | null = null;
+const capabilities = () => ({
   backendId: BACKEND,
   authoring: true,
   previewRenderer: { available: true, isolation: "container" },
   liveInteractive: true,
-  contentOrigin: "http://127.0.0.1:9999",
+  contentOrigin,
   rolloutFlags: { richMarkdown: true, artifactPublication: true, liveInteractive: true },
-};
+});
 
 type Handler = (command: string, args: Record<string, unknown>) => unknown;
 let handler: Handler = () => undefined;
@@ -154,10 +164,13 @@ beforeEach(() => {
   clearArtifactRequestCache();
   useRichContentViewStore.getState().reset();
   useArtifactLiveHostStore.getState().resetForTests();
+  resetInteractiveFrameSlots();
+  contentOrigin = "https://content.example";
   invokeMock.mockReset();
   handler = () => undefined;
   invokeMock.mockImplementation((command: string, args: Record<string, unknown>) => {
-    if (command === TRANSCRIPT_ARTIFACT_COMMANDS.capabilities) return Promise.resolve(capabilities);
+    if (command === TRANSCRIPT_ARTIFACT_COMMANDS.capabilities)
+      return Promise.resolve(capabilities());
     return Promise.resolve(handler(command, args ?? {}));
   });
 });
@@ -276,7 +289,7 @@ describe("ArtifactPart — published kinds", () => {
     handler = () => undefined;
     invokeMock.mockImplementation((command: string, args: Record<string, unknown>) => {
       if (command === TRANSCRIPT_ARTIFACT_COMMANDS.capabilities)
-        return Promise.resolve(capabilities);
+        return Promise.resolve(capabilities());
       if (command === TRANSCRIPT_ARTIFACT_COMMANDS.getPublication) {
         return new Promise((resolve) => pending.set(`call-${pending.size + 1}`, resolve));
       }
@@ -381,74 +394,150 @@ describe("ArtifactPart — published kinds", () => {
       expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull(),
     );
     expect(container.querySelector("iframe") === null).toBe(true);
-    expect(screen.getByText("Verified at light 960×640")).toBeTruthy();
-    expect(screen.getByText(/Semantics not assessed/)).toBeTruthy();
+    // Part of the reply: named for assistive technology, with no card around it.
+    const figure = screen.getByRole("group", { name: "Artifact: Illustrative artifact" });
+    expect(figure.className).not.toContain("border");
+    expect(figure.querySelector("figcaption") === null).toBe(true);
+    expect(screen.queryByRole("button", { name: "Run interactive" }) === null).toBe(true);
+    const menu = await openArtifactMenu();
+    expect(menu.textContent).toContain("Verified at light 960×640");
+    expect(menu.textContent).toContain("Semantics not assessed");
     expect(
-      screen.getByRole("button", {
-        name: "Download HTML source — runs outside Orkestrator's isolation",
+      screen.getByRole("menuitem", {
+        name: "Download HTML source. Runs outside Orkestrator's isolation once saved",
       }),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Download PNG" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Print saved preview" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Run interactive" }) === null).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    expect(screen.getByRole("menuitem", { name: "Download PNG" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Print saved preview" })).toBeTruthy();
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu") === null).toBe(true));
+    await toggleArtifactDiagnostics();
     expect(container.querySelector('[data-artifact-diagnostics="true"]')?.textContent).toContain(
       "rcpt_abcdefgh1",
     );
   });
 
-  test("interactive HTML shows the saved preview and starts only on an explicit Run interactive", async () => {
+  describe("interactive HTML", () => {
     const ref = refOf("html-interactive");
-    handler = (command, args) => {
-      if (command === TRANSCRIPT_ARTIFACT_COMMANDS.getPublication) return viewOf(ref);
-      if (args.representation === "capture")
-        return representation(ref, "capture", "iVBORw0KGgo=", "base64", "image/png");
-      if (command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession) {
-        return {
-          contentUrl: "http://127.0.0.1:9999/artifact/doc?cap=x",
-          shellUrl: "http://127.0.0.1:9999/shell/doc?cap=x",
-          expiresAt: "2026-10-20T11:00:00.000Z",
-          preparedSha256: "e".repeat(64),
-          artifactId: ref.artifactId,
-          revision: ref.revision,
-          generation: "live-gen-1",
-          readinessNonce: "nonce-12345678",
-        };
-      }
-      return undefined;
+    const liveSession = {
+      contentUrl: "https://content.example/artifact/doc?cap=x",
+      shellUrl: "https://content.example/shell/doc?cap=x",
+      expiresAt: "2026-10-20T11:00:00.000Z",
+      preparedSha256: "e".repeat(64),
+      artifactId: ref.artifactId,
+      revision: ref.revision,
+      generation: "live-gen-1",
+      readinessNonce: "nonce-12345678",
     };
-    const { container } = render(wrap(<ArtifactPart part={partOf(ref)} />));
-    await waitFor(() =>
-      expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull(),
-    );
-    expect(screen.getByText(/Interactions verified by 3 probes/)).toBeTruthy();
-    expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession)).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Run interactive" }));
-    await waitFor(() => expect(useArtifactLiveHostStore.getState().active?.phase).toBe("loading"));
-    expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession)[0]).toEqual({
-      environmentId: "env-1",
-      logicalSessionKey: "session-1",
-      publicationId: "pub_abcdefgh1",
-    });
-    expect(container.querySelector('[data-artifact-live-placeholder="inline"]')).not.toBeNull();
-    // The document never runs inside the transcript row itself.
-    expect(container.querySelector("iframe") === null).toBe(true);
+    const opened = () => calls(TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession);
+    const closed = () => calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession);
 
-    // A scope invalidation disposes the view; the card shows the saved preview with the reason.
-    act(() =>
-      useArtifactLiveHostStore.getState().invalidate("The conversation's environment was deleted."),
-    );
-    await waitFor(() =>
-      expect(container.querySelector('[data-artifact-live-ended="true"]')?.textContent).toContain(
-        "Interactive view closed: The conversation's environment was deleted.",
-      ),
-    );
-    expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull();
-    expect(container.querySelector("[data-artifact-live-placeholder]") === null).toBe(true);
-    expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toEqual([
-      { generation: "live-gen-1" },
-    ]);
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(container.querySelector('[data-artifact-live-ended="true"]') === null).toBe(true);
+    beforeEach(() => {
+      handler = (command, args) => {
+        if (command === TRANSCRIPT_ARTIFACT_COMMANDS.getPublication) return viewOf(ref);
+        if (args.representation === "capture")
+          return representation(ref, "capture", "iVBORw0KGgo=", "base64", "image/png");
+        if (command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession) return liveSession;
+        return undefined;
+      };
+    });
+
+    test("runs in its row without a click, and Stop returns to the saved preview", async () => {
+      const { container } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      await waitFor(() =>
+        expect(container.querySelector("iframe[data-artifact-live-frame]")).not.toBeNull(),
+      );
+      expect(opened()).toEqual([
+        {
+          environmentId: "env-1",
+          logicalSessionKey: "session-1",
+          publicationId: "pub_abcdefgh1",
+        },
+      ]);
+      // The window's movable host is not involved.
+      expect(useArtifactLiveHostStore.getState().active).toBeNull();
+      expect(interactiveFrameSlotStats().granted).toBe(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Stop interactive" }));
+      await waitFor(() =>
+        expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull(),
+      );
+      expect(container.querySelector("iframe") === null).toBe(true);
+      expect(closed()).toEqual([{ generation: "live-gen-1" }]);
+      expect(interactiveFrameSlotStats().claims).toBe(0);
+
+      fireEvent.click(screen.getByRole("button", { name: "Run interactive" }));
+      await waitFor(() => expect(opened()).toHaveLength(2));
+    });
+
+    test("the menu names the check it passed and offers the preview and source views", async () => {
+      const { container } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      const menu = await openArtifactMenu();
+      expect(menu.textContent).toContain("Interactions verified by 3 probes");
+      expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+        "Interactive",
+        "Saved preview",
+        "Source",
+      ]);
+      fireEvent.keyDown(menu, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu") === null).toBe(true));
+      await chooseArtifactView("Saved preview");
+      await waitFor(() =>
+        expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull(),
+      );
+      expect(container.querySelector("iframe") === null).toBe(true);
+    });
+
+    test("Full screen hands the page to the movable host and ends the inline run", async () => {
+      const { container } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      await waitFor(() =>
+        expect(container.querySelector("iframe[data-artifact-live-frame]")).not.toBeNull(),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
+      await waitFor(() =>
+        expect(useArtifactLiveHostStore.getState().active?.placement).toBe("fullscreen"),
+      );
+      await waitFor(() => expect(container.querySelector("iframe") === null).toBe(true));
+      expect(container.querySelector('[data-artifact-live-placeholder="detached"]')).not.toBeNull();
+
+      // Bringing it back into the row stops the host; the row runs its own again.
+      act(() => useArtifactLiveHostStore.getState().setPlacement("inline"));
+      expect(useArtifactLiveHostStore.getState().active).toBeNull();
+      await waitFor(() =>
+        expect(container.querySelector("iframe[data-artifact-live-frame]")).not.toBeNull(),
+      );
+    });
+
+    test("where the content origin is out of reach, Run opens the movable host", async () => {
+      contentOrigin = null;
+      const { container } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      await waitFor(() =>
+        expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull(),
+      );
+      expect(opened()).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: "Run interactive" }));
+      await waitFor(() =>
+        expect(useArtifactLiveHostStore.getState().active?.phase).toBe("loading"),
+      );
+      expect(container.querySelector('[data-artifact-live-placeholder="inline"]')).not.toBeNull();
+      expect(container.querySelector("iframe") === null).toBe(true);
+
+      // A scope invalidation disposes the view; the saved preview returns with the reason.
+      act(() =>
+        useArtifactLiveHostStore
+          .getState()
+          .invalidate("The conversation's environment was deleted."),
+      );
+      await waitFor(() =>
+        expect(container.querySelector('[data-artifact-live-ended="true"]')?.textContent).toContain(
+          "Interactive view closed: The conversation's environment was deleted.",
+        ),
+      );
+      expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull();
+      expect(container.querySelector("[data-artifact-live-placeholder]") === null).toBe(true);
+      expect(closed()).toEqual([{ generation: "live-gen-1" }]);
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(container.querySelector('[data-artifact-live-ended="true"]') === null).toBe(true);
+    });
   });
 });

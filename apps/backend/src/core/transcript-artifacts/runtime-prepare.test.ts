@@ -249,7 +249,7 @@ describe("worker preparation", () => {
     });
     cleanups.push(() => runtime.close());
     expect(runtime.config.isolation).toBe("process");
-    expect(runtime.config.interactiveIsolation).toBe("unavailable");
+    expect(runtime.config.interactiveIsolation).toBe("process");
     expect(runtime.workerPreparation()).toMatchObject({ available: true, state: "idle" });
     const before = runtime.runner;
     const switched: PreviewRunner[] = [];
@@ -320,7 +320,7 @@ describe("worker preparation", () => {
       method: "build",
       image: BUILT_ID,
       isolation: "process",
-      interactiveIsolation: "unavailable",
+      interactiveIsolation: "process",
     });
     expect(runtime.runner).toBe(before);
     expect(docker.log().filter((args) => args[0] === "build")).toHaveLength(1);
@@ -426,7 +426,7 @@ describe("a locally prepared worker after an upgrade", () => {
       expect(upgraded.config).toMatchObject({
         isolation: "process",
         isolationSelection: "auto",
-        interactiveIsolation: "unavailable",
+        interactiveIsolation: "process",
         workerImage: null,
       });
       expect(upgraded.workerPreparation()).toEqual({

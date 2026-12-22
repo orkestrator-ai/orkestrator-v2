@@ -2,8 +2,7 @@
  * Real-Chromium qualification of bundled module scripts: the d3 and Chart.js
  * module fixtures run offline under the generated CSP (a hash mismatch would
  * block the module and fail the probes). Process mode runs whenever Chromium
- * is found (the explicit opt-in that ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=1
- * sets); container mode runs when Docker and the worker image are present.
+ * is found; container mode runs when Docker and the worker image are present.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";

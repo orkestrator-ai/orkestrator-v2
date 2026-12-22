@@ -37,16 +37,45 @@ export interface ChartCommonFields {
   sourceNotes?: string[];
 }
 
+export const BAR_ORIENTATIONS = ["vertical", "horizontal"] as const;
+export type BarOrientation = (typeof BAR_ORIENTATIONS)[number];
+export const BAR_LAYOUTS = ["grouped", "small-multiples"] as const;
+export type BarLayout = (typeof BAR_LAYOUTS)[number];
+export const BAR_SORTS = ["none", "ascending", "descending"] as const;
+export type BarSort = (typeof BAR_SORTS)[number];
+
+export interface BarChartPoint {
+  categoryId: string;
+  value: number | null;
+  /** Interval around `value`, drawn as a whisker. Given together or not at all. */
+  low?: number;
+  high?: number;
+}
+
+export interface BarChartSeries {
+  id: string;
+  label: string;
+  /** Entity the series belongs to (a vendor, a team). Colour and legend follow it. */
+  group?: string;
+  points: BarChartPoint[];
+}
+
 export interface BarChartSpecV1 extends ChartCommonFields {
   kind: "bar";
   xAxis: { kind: "category"; label: string };
   yAxis: ChartValueAxis;
+  /** Default `vertical`. Small multiples are always horizontal. */
+  orientation?: BarOrientation;
+  /** Default `grouped`. `small-multiples` draws one panel per category. */
+  layout?: BarLayout;
+  /**
+   * Default `none`. Display order only: bars within each category or panel,
+   * or the categories themselves when the chart has a single series. The data
+   * view and exports of the data keep source order.
+   */
+  sort?: BarSort;
   categories: Array<{ id: string; label: string }>;
-  series: Array<{
-    id: string;
-    label: string;
-    points: Array<{ categoryId: string; value: number | null }>;
-  }>;
+  series: BarChartSeries[];
 }
 
 export interface ContinuousXAxis {
@@ -192,7 +221,105 @@ function checkXValue(
   return checkFiniteNumber(value, path, errors, { maxAbs: CHART_POLICY.maxAbsoluteValue });
 }
 
+/** An optional `low`/`high` pair must be complete, ordered and hold the value. */
+function checkInterval(
+  point: Record<string, unknown>,
+  path: string,
+  errors: FieldErrorCollector,
+): void {
+  if (point.low === undefined && point.high === undefined) return;
+  for (const field of ["low", "high"] as const) {
+    if (point[field] === undefined) {
+      errors.add(
+        joinPath(path, field),
+        "incomplete_interval",
+        "Give both low and high, or neither",
+      );
+      return;
+    }
+  }
+  const lowOk = checkChartValue(point.low, joinPath(path, "low"), errors, false);
+  const highOk = checkChartValue(point.high, joinPath(path, "high"), errors, false);
+  if (!lowOk || !highOk) return;
+  if (point.value === null) {
+    errors.add(
+      joinPath(path, "low"),
+      "interval_without_value",
+      "A missing (null) value cannot have low and high",
+    );
+    return;
+  }
+  if (typeof point.value !== "number") return;
+  if ((point.low as number) > point.value) {
+    errors.add(joinPath(path, "low"), "out_of_range", "low must not be above value");
+  }
+  if ((point.high as number) < point.value) {
+    errors.add(joinPath(path, "high"), "out_of_range", "high must not be below value");
+  }
+}
+
+/**
+ * Bar options and the combinations that cannot be read as a chart. Everything
+ * else combines freely, and each option left out keeps the V1 default.
+ */
+function checkBarOptions(spec: Record<string, unknown>, errors: FieldErrorCollector): void {
+  const { orientation, layout, sort, categories, series } = spec;
+  if (orientation !== undefined) checkEnum(orientation, "orientation", errors, BAR_ORIENTATIONS);
+  if (layout !== undefined) checkEnum(layout, "layout", errors, BAR_LAYOUTS);
+  if (sort !== undefined) checkEnum(sort, "sort", errors, BAR_SORTS);
+  if (!Array.isArray(series)) return;
+  const smallMultiples = layout === "small-multiples";
+  if (smallMultiples && orientation === "vertical") {
+    errors.add(
+      "orientation",
+      "incompatible",
+      "Small multiples draw horizontal bars; leave orientation out or use 'horizontal'",
+    );
+  }
+  if (smallMultiples && series.length === 1) {
+    errors.add(
+      "layout",
+      "incompatible",
+      "Small multiples compare series inside each category; with one series use orientation 'horizontal' instead",
+    );
+  }
+  const horizontal = smallMultiples || orientation === "horizontal";
+  if (!horizontal) {
+    // Side by side, two series of one group would be the same colour with
+    // nothing beside them to say which is which.
+    const groups = new Set<string>();
+    series.forEach((entry, index) => {
+      const group = (entry as { group?: unknown } | null)?.group;
+      if (typeof group !== "string") return;
+      if (groups.has(group)) {
+        errors.add(
+          joinPath(joinPath("series", index), "group"),
+          "incompatible",
+          "Series that share a group need row labels to tell them apart; use layout 'small-multiples' or orientation 'horizontal'",
+        );
+      }
+      groups.add(group);
+    });
+    return;
+  }
+  if (!Array.isArray(categories)) return;
+  if (smallMultiples && categories.length > CHART_POLICY.maxSmallMultiplePanels) {
+    errors.add(
+      "categories",
+      "too_many",
+      `Small multiples show at most ${CHART_POLICY.maxSmallMultiplePanels} categories`,
+    );
+  } else if (categories.length * series.length > CHART_POLICY.maxHorizontalBars) {
+    errors.add(
+      "categories",
+      "too_many",
+      `Horizontal bars show at most ${CHART_POLICY.maxHorizontalBars} rows (categories × series)`,
+    );
+  }
+}
+
 function validateBar(spec: Record<string, unknown>, errors: FieldErrorCollector): void {
+  checkBarOptions(spec, errors);
   if (checkObject(spec.xAxis, "xAxis", ["kind", "label"], errors)) {
     checkEnum(spec.xAxis.kind, "xAxis.kind", errors, ["category"] as const);
     checkText(spec.xAxis.label, "xAxis.label", errors, CHART_POLICY.maxLabelCharacters);
@@ -213,9 +340,13 @@ function validateBar(spec: Record<string, unknown>, errors: FieldErrorCollector)
   let total = 0;
   spec.series.forEach((series, seriesIndex) => {
     const path = joinPath("series", seriesIndex);
-    if (!checkObject(series, path, ["id", "label", "points"], errors)) return;
+    if (!checkObject(series, path, ["id", "label", "group", "points"], errors)) return;
     checkId(series.id, joinPath(path, "id"), errors);
     checkText(series.label, joinPath(path, "label"), errors, CHART_POLICY.maxLabelCharacters);
+    checkText(series.group, joinPath(path, "group"), errors, CHART_POLICY.maxLabelCharacters, {
+      optional: true,
+      min: 1,
+    });
     const pointsPath = joinPath(path, "points");
     if (!checkArray(series.points, pointsPath, errors, { max: CHART_POLICY.maxBarCategories })) {
       return;
@@ -224,7 +355,7 @@ function validateBar(spec: Record<string, unknown>, errors: FieldErrorCollector)
     const seen = new Set<string>();
     series.points.forEach((point, pointIndex) => {
       const pointPath = joinPath(pointsPath, pointIndex);
-      if (!checkObject(point, pointPath, ["categoryId", "value"], errors)) return;
+      if (!checkObject(point, pointPath, ["categoryId", "value", "low", "high"], errors)) return;
       const categoryPath = joinPath(pointPath, "categoryId");
       if (checkId(point.categoryId, categoryPath, errors)) {
         if (!categoryIds.has(point.categoryId)) {
@@ -239,6 +370,7 @@ function validateBar(spec: Record<string, unknown>, errors: FieldErrorCollector)
         seen.add(point.categoryId);
       }
       checkChartValue(point.value, joinPath(pointPath, "value"), errors, true);
+      checkInterval(point, pointPath, errors);
     });
     for (const categoryId of categoryIds) {
       if (!seen.has(categoryId)) {
@@ -344,7 +476,16 @@ export function validateChartSpec(value: unknown): FieldValidation<ChartSpecV1> 
     return errors.result(value as ChartSpecV1);
   const kind = record.kind;
   const allowed: Record<ChartKind, readonly string[]> = {
-    bar: [...COMMON_FIELDS, "xAxis", "yAxis", "categories", "series"],
+    bar: [
+      ...COMMON_FIELDS,
+      "xAxis",
+      "yAxis",
+      "orientation",
+      "layout",
+      "sort",
+      "categories",
+      "series",
+    ],
     line: [...COMMON_FIELDS, "xAxis", "yAxis", "series"],
     area: [...COMMON_FIELDS, "xAxis", "yAxis", "series"],
     scatter: [...COMMON_FIELDS, "xAxis", "yAxis", "series"],

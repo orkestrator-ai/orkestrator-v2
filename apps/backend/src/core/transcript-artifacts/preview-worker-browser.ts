@@ -5,8 +5,14 @@
  */
 import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 
-import { PREVIEW_CAPTURE_POLICY } from "@orkestrator/protocol/rich-content-policy";
-import type { ArtifactPreviewProfile } from "@orkestrator/protocol/transcript-artifacts";
+import {
+  FRAME_CHANNEL_POLICY,
+  PREVIEW_CAPTURE_POLICY,
+} from "@orkestrator/protocol/rich-content-policy";
+import type {
+  ArtifactDiagnostic,
+  ArtifactPreviewProfile,
+} from "@orkestrator/protocol/transcript-artifacts";
 
 import type { WorkerCapture, WorkerResult } from "./preview-worker-protocol.js";
 
@@ -68,15 +74,23 @@ export async function capture(
   page: Page,
   profile: ArtifactPreviewProfile,
   label: WorkerCapture["label"],
+  background: string | undefined,
   timeoutMs: number,
 ): Promise<WorkerCapture> {
-  // Viewport-only capture: never an unbounded full-page allocation.
+  const stopped = () => new JobFailure("render_timeout", "The page stopped responding", "runtime");
+  const paint = (color: string) =>
+    deadline(page.evaluate(paintTransparentPage, color), Math.min(2_000, timeoutMs), stopped);
+  await paint(background ?? "");
+  // The viewport was fitted to the content (`fitViewport`) within the inline
+  // limit, so this is the whole page or its first screenful, never an
+  // unbounded full-page allocation.
   const png = await page.screenshot({
     type: "png",
     animations: "disabled",
     timeout: Math.max(1, timeoutMs),
     fullPage: false,
   });
+  await paint("");
   if (png.byteLength > PREVIEW_CAPTURE_POLICY.maxPngBytes) {
     throw new JobFailure(
       "package_size_exceeded",
@@ -86,10 +100,112 @@ export async function capture(
   }
   return {
     pngBase64: png.toString("base64"),
-    width: profile.viewport.width,
-    height: profile.viewport.height,
+    width: page.viewportSize()?.width ?? profile.viewport.width,
+    height: page.viewportSize()?.height ?? profile.viewport.height,
     label,
   };
+}
+
+/**
+ * Runs in the page, after the document has been serialized: what the
+ * transcript's static frame adds to it. The rules match `applyTheme` and
+ * `render` in `@orkestrator/protocol/static-html-presentation`.
+ */
+export function applyStaticTheme(theme: {
+  tokens: Record<string, string>;
+  baseStyle?: string;
+  appearance: "light" | "dark";
+}): void {
+  const root = document.documentElement;
+  if (theme.baseStyle) {
+    const style = document.createElement("style");
+    style.textContent = theme.baseStyle;
+    document.head.prepend(style);
+  }
+  for (const [name, value] of Object.entries(theme.tokens)) root.style.setProperty(name, value);
+  root.dataset.orkTheme = theme.appearance;
+  root.style.colorScheme = theme.appearance;
+}
+
+/** Runs in the page: the size its frame would report, and any sideways overflow. */
+export function measurePage(): { height: number; overflowX: number } {
+  const root = document.documentElement;
+  const height =
+    root.scrollHeight > root.clientHeight
+      ? root.scrollHeight
+      : Math.max(root.getBoundingClientRect().height, document.body?.scrollHeight ?? 0);
+  return {
+    height: Math.ceil(height),
+    overflowX: Math.max(0, root.scrollWidth - root.clientWidth),
+  };
+}
+
+/**
+ * Runs in the page around a capture. The transcript shows through a page that
+ * sets no background of its own; on its own it would be captured on the
+ * browser's canvas colour instead. An empty colour removes the paint again.
+ */
+export function paintTransparentPage(color: string): void {
+  const root = document.documentElement;
+  if (!color) {
+    if (root.dataset.orkCanvas) {
+      root.style.removeProperty("background-color");
+      delete root.dataset.orkCanvas;
+    }
+    return;
+  }
+  const transparent = [root, document.body].every((element) => {
+    if (!element) return true;
+    const style = getComputedStyle(element);
+    return style.backgroundImage === "none" && style.backgroundColor === "rgba(0, 0, 0, 0)";
+  });
+  if (!transparent) return;
+  root.dataset.orkCanvas = "true";
+  root.style.backgroundColor = color;
+}
+
+/**
+ * Resize the viewport to the content, as the transcript sizes the frame, and
+ * report what the author should know about the fit. Content taller than the
+ * inline limit scrolls there, so only its first part is captured.
+ */
+export async function fitViewport(
+  page: Page,
+  profile: ArtifactPreviewProfile,
+  timeoutMs: number,
+): Promise<ArtifactDiagnostic[]> {
+  const stopped = () => new JobFailure("render_timeout", "The page stopped responding", "runtime");
+  const measure = () => deadline(page.evaluate(measurePage), timeoutMs, stopped);
+  const { width } = profile.viewport;
+  const { minInlineHeight, maxInlineHeight } = FRAME_CHANNEL_POLICY;
+  const first = await measure();
+  const height = Math.min(maxInlineHeight, Math.max(minInlineHeight, first.height));
+  await page.setViewportSize({ width, height });
+  await deadline(page.evaluate(settleAssets, 500), timeoutMs, stopped);
+  const fitted = await measure();
+  const notes: ArtifactDiagnostic[] = [];
+  if (first.height <= maxInlineHeight && fitted.height > height + 1) {
+    notes.push({
+      severity: "warning",
+      code: "height_follows_viewport",
+      message:
+        "The page grows when its frame grows, so the frame can never fit it. Size the page by its content: no vh units, and no height: 100% on html or body",
+    });
+  } else if (fitted.height > maxInlineHeight) {
+    notes.push({
+      severity: "warning",
+      code: "taller_than_inline",
+      message: `The page is ${fitted.height} px tall; the reply shows ${maxInlineHeight} px and scrolls the rest. The capture is cropped there`,
+    });
+  }
+  if (fitted.overflowX > 0) {
+    notes.push({
+      severity: "warning",
+      code: "wider_than_reply",
+      message: `The page is ${fitted.overflowX} px wider than its ${width} px frame. Let it shrink, or scroll the wide part inside its own container`,
+    });
+  }
+  return notes;
 }
 
 /** Runs in the page: settle fonts and images, bounded so capture cannot hang. */

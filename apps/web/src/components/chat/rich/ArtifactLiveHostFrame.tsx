@@ -2,16 +2,18 @@ import {
   clearArtifactResultCandidates,
   publishArtifactResultCandidate,
 } from "@/lib/chat/artifact-result-candidates";
-import { useEffect, useMemo, useRef, useLayoutEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useLayoutEffect } from "react";
 import type { ArtifactLiveSessionResponse } from "@orkestrator/protocol/transcript-artifact-commands";
 import { PREVIEW_ADMISSION_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import { ArtifactFrameSession, artifactShellLocation } from "@/lib/chat/artifact-frame-session";
 import {
   prefersReducedMotion,
-  readArtifactThemeTokens,
+  readStaticHtmlThemeTokens,
   type AppAppearance,
 } from "@/lib/chat/artifact-theme";
 import type { LiveHostSession } from "@/stores/artifactLiveHostStore";
+import { HOST_DETACHING_EVENT } from "@/lib/stable-host";
+import { cn } from "@/lib/utils";
 
 /**
  * Browser-mode executable document, loaded through the trusted viewer shell
@@ -53,49 +55,52 @@ export function ArtifactLiveHostFrame({
   appearance,
   report,
   readyTimeoutMs = LIVE_READY_TIMEOUT_MS,
+  onDetaching,
+  attach,
+  className,
 }: {
   session: ArtifactLiveSessionResponse;
   title: string;
   appearance: AppAppearance;
   report: Report;
   readyTimeoutMs?: number;
+  /**
+   * A layout move is about to reload this frame: its channel is over, through no
+   * fault of the document. The owner replaces it with a new live session.
+   */
+  onDetaching?: () => void;
+  /** The mounted frame element, for its owner's focus tracking. */
+  attach?: (element: HTMLIFrameElement | null) => void;
+  className?: string;
 }) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const shell = useMemo(() => artifactShellLocation(session, window.location.origin), [session]);
   const shellOrigin = shell?.origin ?? null;
-  const channel = useMemo(
-    () =>
-      new ArtifactFrameSession({
-        artifactId: session.artifactId,
-        revision: session.revision,
-        generation: session.generation,
-        readinessNonce: session.readinessNonce,
-        // Without a usable shell no frame is mounted; this origin then matches nothing.
-        expectedOrigin: shellOrigin ?? "invalid:",
-      }),
-    [session.artifactId, session.generation, session.readinessNonce, session.revision, shellOrigin],
-  );
+  // Opened by the effect that listens for it, and invalidated with it: an effect
+  // that runs again (StrictMode's second mount) must not inherit a dead channel.
+  const channelRef = useRef<ArtifactFrameSession | null>(null);
   const reportRef = useRef(report);
   useLayoutEffect(() => {
     reportRef.current = report;
   });
 
-  const sendTheme = useMemo(
-    () => (nextAppearance: AppAppearance) => {
+  const sendTheme = useCallback(
+    (nextAppearance: AppAppearance) => {
+      const channel = channelRef.current;
       const frame = frameRef.current;
       const target = frame?.contentWindow;
-      if (!frame || !target || !shellOrigin) return;
+      if (!channel || !frame || !target || !shellOrigin) return;
       const message = channel.themeMessage({
         appearance: nextAppearance,
         reducedMotion: prefersReducedMotion(),
         viewport: { width: frame.clientWidth, height: frame.clientHeight },
-        tokens: readArtifactThemeTokens(),
+        tokens: readStaticHtmlThemeTokens(nextAppearance),
       });
       // Addressed to the shell's exact origin; the shell re-validates the
       // theme and hands it to the artifact frame it captured.
       if (message) target.postMessage(message, shellOrigin);
     },
-    [channel, shellOrigin],
+    [shellOrigin],
   );
   const appearanceRef = useRef(appearance);
   useLayoutEffect(() => {
@@ -112,6 +117,14 @@ export function ArtifactLiveHostFrame({
 
   useEffect(() => {
     if (!shell) return;
+    const channel = new ArtifactFrameSession({
+      artifactId: session.artifactId,
+      revision: session.revision,
+      generation: session.generation,
+      readinessNonce: session.readinessNonce,
+      expectedOrigin: shell.origin,
+    });
+    channelRef.current = channel;
     const clearCandidates = () =>
       clearArtifactResultCandidates(session.artifactId, session.revision, session.generation);
     const onMessage = (event: MessageEvent) => {
@@ -170,19 +183,19 @@ export function ArtifactLiveHostFrame({
       clearCandidates();
     };
   }, [
-    channel,
     readyTimeoutMs,
     sendTheme,
     session.artifactId,
     session.generation,
+    session.readinessNonce,
     session.revision,
     shell,
   ]);
 
   // Theme changes are presentation only; they never claim verification.
   useEffect(() => {
-    if (channel.ready) sendTheme(appearance);
-  }, [appearance, channel, sendTheme]);
+    if (channelRef.current?.ready) sendTheme(appearance);
+  }, [appearance, sendTheme]);
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -192,7 +205,7 @@ export function ArtifactLiveHostFrame({
       if (timer) return;
       timer = setTimeout(() => {
         timer = null;
-        if (channel.ready) sendTheme(appearanceRef.current);
+        if (channelRef.current?.ready) sendTheme(appearanceRef.current);
       }, 250);
     });
     observer.observe(frame);
@@ -200,25 +213,53 @@ export function ArtifactLiveHostFrame({
       observer.disconnect();
       if (timer) clearTimeout(timer);
     };
-  }, [channel, sendTheme]);
+  }, [sendTheme]);
 
+  const detachingRef = useRef(onDetaching);
+  useLayoutEffect(() => {
+    detachingRef.current = onDetaching;
+  });
+  const detached = useRef(false);
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const onDetach = () => {
+      if (!detachingRef.current) return;
+      detached.current = true;
+      channelRef.current?.invalidate();
+      detachingRef.current();
+    };
+    frame.addEventListener(HOST_DETACHING_EVENT, onDetach);
+    return () => frame.removeEventListener(HOST_DETACHING_EVENT, onDetach);
+  }, []);
+
+  const setFrame = useCallback(
+    (element: HTMLIFrameElement | null) => {
+      frameRef.current = element;
+      attach?.(element);
+    },
+    [attach],
+  );
   const loads = useRef(0);
   if (!shell) return null;
   return (
     <iframe
-      ref={frameRef}
+      ref={setFrame}
       title={`Interactive artifact: ${title}`}
       src={shell.url}
       sandbox={ARTIFACT_SHELL_SANDBOX}
       referrerPolicy="no-referrer"
       allow=""
       data-artifact-live-frame={session.generation}
-      className="block h-full w-full border-0 bg-background"
+      className={cn("block h-full w-full border-0 bg-transparent", className)}
+      // The shell and the document follow the theme's colour scheme; a frame
+      // whose scheme differs from this element's gets an opaque white canvas.
+      style={{ colorScheme: appearance }}
       onLoad={() => {
         loads.current += 1;
-        if (loads.current > 1) {
+        if (loads.current > 1 && !detached.current) {
           // The shell itself reloaded or navigated: this channel is over.
-          channel.invalidate();
+          channelRef.current?.invalidate();
           clearArtifactResultCandidates(session.artifactId, session.revision, session.generation);
           reportRef.current({
             phase: "navigation-blocked",

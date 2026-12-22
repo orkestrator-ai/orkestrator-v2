@@ -22,12 +22,21 @@ import { FRONTEND_RENDER_POLICY } from "@orkestrator/protocol/rich-content-polic
 
 export type RichViewChoice = "preview" | "source" | "data" | "document";
 
+/** A table column the reader sorted by; display only, exports keep source order. */
+export interface RichTableSort {
+  column: number;
+  direction: "ascending" | "descending";
+}
+
 export interface RichViewState {
   open?: boolean;
   view?: RichViewChoice;
   wrap?: boolean;
   expanded?: boolean;
   hiddenSeries?: readonly string[];
+  /** The series followed across a small-multiples chart; the others are dimmed. */
+  selectedSeries?: string;
+  tableSort?: RichTableSort;
   viewport?: { x: number; y: number; scale: number };
   /** Last measured inline height of a displayed static document, in CSS pixels. */
   measuredHeight?: number;

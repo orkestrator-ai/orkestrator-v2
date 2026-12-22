@@ -235,3 +235,28 @@ describe("saved preview bytes in the window budget", () => {
     expect(budget.usedBytes).toBe(60);
   });
 });
+
+describe("a view whose row runs the page itself", () => {
+  test("opens where it was asked to, and stops when brought back into the row", async () => {
+    const { b } = open();
+    const store = useArtifactLiveHostStore.getState();
+    store.request(b, target("a", { placement: "panel", runsInTranscript: true }));
+    await waitForPhase("loading");
+    expect(useArtifactLiveHostStore.getState().active?.placement).toBe("panel");
+    store.setPlacement("fullscreen");
+    expect(useArtifactLiveHostStore.getState().active?.placement).toBe("fullscreen");
+    store.setPlacement("inline");
+    expect(useArtifactLiveHostStore.getState().active).toBeNull();
+    expect(clientB.calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toHaveLength(1);
+  });
+
+  test("any other view returns to its row and keeps running", async () => {
+    const { b } = open();
+    const store = useArtifactLiveHostStore.getState();
+    store.request(b, target("a", { placement: "panel" }));
+    await waitForPhase("loading");
+    store.setPlacement("inline");
+    expect(useArtifactLiveHostStore.getState().active?.placement).toBe("inline");
+    expect(clientB.calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toHaveLength(0);
+  });
+});

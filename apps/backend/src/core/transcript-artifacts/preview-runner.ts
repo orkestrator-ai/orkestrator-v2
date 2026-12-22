@@ -23,6 +23,10 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { installArtifactFrameRuntime } from "@orkestrator/protocol/artifact-frame-channel";
+import {
+  artifactThemeDefaults,
+  staticArtifactBaseStyle,
+} from "@orkestrator/protocol/artifact-theme-defaults";
 import { installDesignRuntime } from "@orkestrator/protocol/design-runtime";
 import { createStaticHtmlSanitizer } from "@orkestrator/protocol/static-html-sanitizer";
 import {
@@ -121,7 +125,7 @@ export const DEFAULT_REAPER_DELAYS_MS: readonly number[] = [
 ];
 
 export const PROCESS_INTERACTIVE_REFUSAL =
-  "interactive previews need the container worker; set ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION=container or explicitly allow process isolation with ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=1";
+  "this host requires the container worker for interactive previews (ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=0); prepare the worker, or remove that setting to use process isolation";
 
 export interface ContainerIsolationConfig {
   docker: string;
@@ -137,9 +141,11 @@ export interface ContainerIsolationConfig {
 export interface PreviewRunnerOptions {
   isolation: "process" | "container";
   /**
-   * Process mode only: run `html-interactive` (authored JavaScript) without an
-   * OS boundary. Off by default; interactive jobs are then refused with
-   * `renderer_unavailable`. Static HTML and Mermaid execute no authored code.
+   * Process mode only: run `html-interactive` (authored JavaScript) in the
+   * supervised local browser. `createTranscriptArtifactRuntime` sets it unless
+   * the host requires the container worker; without it interactive jobs are
+   * refused with `renderer_unavailable`. Static HTML and Mermaid execute no
+   * authored code and always run.
    */
   allowProcessInteractive?: boolean;
   /** Reported in status: whether `isolation` came from auto-detection. */
@@ -597,7 +603,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
     const missing = this.missingCapability();
     if (missing)
       return Promise.reject(new ArtifactFailure(artifactError("renderer_unavailable", missing)));
-    // Authored JavaScript never runs without an OS boundary unless the operator opted in.
+    // A host may require the container worker for authored JavaScript.
     if (runsAuthoredScript(job) && this.interactiveRefused())
       return Promise.reject(
         new ArtifactFailure(artifactError("renderer_unavailable", PROCESS_INTERACTIVE_REFUSAL)),
@@ -1067,7 +1073,15 @@ export class TranscriptPreviewRunner implements PreviewRunner {
   private toWorkerJob(job: PreviewJob): WorkerJob {
     switch (job.kind) {
       case "html-static":
-        return { kind: "html-static", html: job.html, profile: job.profile };
+        return {
+          kind: "html-static",
+          html: job.html,
+          profile: job.profile,
+          theme: {
+            tokens: artifactThemeDefaults(job.profile.theme),
+            baseStyle: staticArtifactBaseStyle(job.html),
+          },
+        };
       case "mermaid":
         return { kind: "mermaid", source: job.source, theme: job.theme };
       case "html-interactive":
@@ -1076,6 +1090,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
           preparedDocument: job.preparedDocument,
           contentSecurityPolicy: job.contentSecurityPolicy,
           profile: job.profile,
+          theme: { tokens: artifactThemeDefaults(job.profile.theme) },
           probes: job.probes ?? [],
           ...(job.readinessNonce ? { readinessNonce: job.readinessNonce } : {}),
           ...(job.identity ? { identity: job.identity } : {}),
@@ -1084,7 +1099,14 @@ export class TranscriptPreviewRunner implements PreviewRunner {
         return {
           kind: "html-print",
           print: job.print,
-          profile: job.profile,
+          // Paper is white whatever the preview's appearance was.
+          profile: { ...job.profile, theme: job.print.theme },
+          theme: {
+            tokens: artifactThemeDefaults(job.print.theme),
+            ...(job.document.type === "static"
+              ? { baseStyle: staticArtifactBaseStyle(job.document.html) }
+              : {}),
+          },
           document: job.document,
         };
       case "pdf-thumbnail":

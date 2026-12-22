@@ -42,9 +42,11 @@ import {
   JobFailure,
   PREVIEW_DOCUMENT_URL,
   PREVIEW_ORIGIN,
+  applyStaticTheme,
   capture,
   checkProfile,
   deadline,
+  fitViewport,
   increment,
   isolatedContext,
   readinessListener,
@@ -74,6 +76,9 @@ export const NETWORK_DENIAL_ARGS = [
 
 /** Port 9 is "discard"; nothing should listen on it, and the proxy fails closed. */
 export const DEAD_PROXY = { server: "http://127.0.0.1:9", bypass: "<-loopback>" };
+
+/** Distinct console and page errors returned to the author per preview. */
+const MAX_REPORTED_ERRORS = 5;
 
 type Emit = (event: WorkerEvent) => void;
 
@@ -202,6 +207,7 @@ async function runStatic(
   remaining: () => number,
 ): Promise<void> {
   checkProfile(job.profile);
+  const background = job.theme.tokens["--ork-background"];
   const context = await isolatedContext(
     browser,
     job.profile,
@@ -253,7 +259,7 @@ async function runStatic(
     throw new JobFailure("validation_failed", outcome.message.slice(0, 300));
   }
   await page.evaluate(settleAssets, Math.min(5_000, Math.floor(remaining() / 3)));
-  result.captures.push(await capture(page, job.profile, "initial", remaining()));
+  // Read the verified document first: the theme applied below is the frame's, not the author's.
   result.effectiveHtml = (await page.evaluate(() =>
     (window as unknown as { orkDesign: (input: unknown) => unknown }).orkDesign({
       op: "serialize",
@@ -272,6 +278,9 @@ async function runStatic(
   } catch {
     // Not a verification failure, and nothing the author can act on.
   }
+  await page.evaluate(applyStaticTheme, { ...job.theme, appearance: job.profile.theme });
+  result.diagnostics.push(...(await fitViewport(page, job.profile, Math.min(5_000, remaining()))));
+  result.captures.push(await capture(page, job.profile, "initial", background, remaining()));
   result.ok = true;
 }
 
@@ -317,6 +326,7 @@ async function runInteractivePage(
   state: { crashed: boolean },
 ): Promise<void> {
   checkProfile(job.profile);
+  const background = job.theme.tokens["--ork-background"];
   let served = 0;
   let mainPage: Page | undefined;
   const context = await isolatedContext(
@@ -357,6 +367,15 @@ async function runInteractivePage(
   );
   let runtimeErrors = 0;
   let consoleErrors = 0;
+  // What the page reported, for its author: artifact content, so it goes only
+  // into this revision's diagnostics and never into a log.
+  const reported: ArtifactDiagnostic[] = [];
+  const report = (code: string, severity: ArtifactDiagnostic["severity"], text: string) => {
+    const message = text.replace(/\s+/g, " ").trim().slice(0, 400);
+    if (!message || reported.length >= MAX_REPORTED_ERRORS) return;
+    if (!reported.some((entry) => entry.message === message))
+      reported.push({ severity, code, message });
+  };
   let unexpectedNavigations = 0;
   await context.addInitScript(readinessListener, job.readinessNonce ?? null);
   const page = await context.newPage();
@@ -364,12 +383,17 @@ async function runInteractivePage(
   page.on("crash", () => {
     state.crashed = true;
   });
-  page.on("pageerror", () => runtimeErrors++);
+  page.on("pageerror", (error) => {
+    runtimeErrors++;
+    report("uncaught_error", "error", `${error.name}: ${error.message}`);
+  });
   page.on("console", (message) => {
     if (message.type() !== "error") return;
-    // Counted, never logged: console text is artifact content.
     if (/content security policy/i.test(message.text())) increment(result.blockedRequests, "csp");
-    else consoleErrors++;
+    else {
+      consoleErrors++;
+      report("console_error", "warning", message.text());
+    }
   });
   page.on("popup", (popup) => {
     increment(result.blockedRequests, "popup");
@@ -392,6 +416,7 @@ async function runInteractivePage(
     );
   } catch (error) {
     if (state.crashed) throw error;
+    result.diagnostics.push(...reported);
     result.diagnostics.push({
       severity: "error",
       code: "readiness_timeout",
@@ -418,7 +443,7 @@ async function runInteractivePage(
         appearance: job.profile.theme,
         reducedMotion: true,
         viewport: { width: job.profile.viewport.width, height: job.profile.viewport.height },
-        tokens: {},
+        tokens: job.theme.tokens,
       }),
       2_000,
       () => new JobFailure("render_timeout", "The page stopped responding", "runtime"),
@@ -447,8 +472,9 @@ async function runInteractivePage(
     }
   };
   await checkDom("after loading");
+  const fit = await fitViewport(page, job.profile, Math.min(3_000, remaining()));
   emit({ t: "phase", phase: "capturing" });
-  result.captures.push(await capture(page, job.profile, "initial", remaining()));
+  result.captures.push(await capture(page, job.profile, "initial", background, remaining()));
 
   let probesPassed = true;
   if (job.probes.length) {
@@ -469,17 +495,25 @@ async function runInteractivePage(
       // must not hold the worker for its whole budget just for a diagnostic.
       await checkDom("after probes");
     }
+    if (probesPassed) fit.push(...(await fitViewport(page, job.profile, 3_000)));
     result.captures.push(
       await capture(
         page,
         job.profile,
         probesPassed ? "final" : "diagnostic",
+        background,
         probesPassed ? remaining() : Math.min(3_000, remaining()),
       ),
     );
   }
   await checkDom("after probes");
 
+  const noted = new Set<string>();
+  for (const entry of [...fit, ...reported]) {
+    if (noted.has(`${entry.code}:${entry.message}`)) continue;
+    noted.add(`${entry.code}:${entry.message}`);
+    result.diagnostics.push(entry);
+  }
   result.runtimeErrors = runtimeErrors + consoleErrors;
   if (unexpectedNavigations > 0) increment(result.blockedRequests, "navigation");
   const prohibited = Object.values(result.blockedRequests).reduce((sum, value) => sum + value, 0);

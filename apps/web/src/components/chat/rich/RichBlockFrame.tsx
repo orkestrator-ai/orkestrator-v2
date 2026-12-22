@@ -47,6 +47,11 @@ export interface RichBlockFrameProps {
   kind: string;
   /** Accessible group label when `title` is not plain text. */
   ariaLabel?: string;
+  /**
+   * The block is part of the reply: no border, background or caption. It keeps
+   * the group's name and the error boundary; its actions are its own.
+   */
+  bare?: boolean;
 }
 
 export function RichBlockFrame({
@@ -64,6 +69,7 @@ export function RichBlockFrame({
   blockKey,
   kind,
   ariaLabel,
+  bare = false,
 }: RichBlockFrameProps) {
   return (
     <figure
@@ -72,29 +78,32 @@ export function RichBlockFrame({
       data-rich-block={kind}
       data-rich-block-key={blockKey}
       className={cn(
-        "not-prose my-2 min-w-0 max-w-full overflow-hidden rounded-md border border-border bg-muted/40 text-sm",
+        "not-prose my-2 min-w-0 max-w-full text-sm",
+        !bare && "overflow-hidden rounded-md border border-border bg-muted/40",
         className,
       )}
     >
-      <figcaption
-        data-rich-chrome="true"
-        className="flex min-h-8 select-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/70 px-2 py-1 text-xs"
-      >
-        <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
-        {subtitle ? (
-          <span className="min-w-0 truncate text-muted-foreground">{subtitle}</span>
-        ) : null}
-        {status ? <span className="shrink-0 text-muted-foreground">{status}</span> : null}
-        {actions ? (
-          <span
-            role="toolbar"
-            aria-label="Block actions"
-            className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-0.5"
-          >
-            {actions}
-          </span>
-        ) : null}
-      </figcaption>
+      {bare ? null : (
+        <figcaption
+          data-rich-chrome="true"
+          className="flex min-h-8 select-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/70 px-2 py-1 text-xs"
+        >
+          <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
+          {subtitle ? (
+            <span className="min-w-0 truncate text-muted-foreground">{subtitle}</span>
+          ) : null}
+          {status ? <span className="shrink-0 text-muted-foreground">{status}</span> : null}
+          {actions ? (
+            <span
+              role="toolbar"
+              aria-label="Block actions"
+              className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-0.5"
+            >
+              {actions}
+            </span>
+          ) : null}
+        </figcaption>
+      )}
       <div className={cn("relative min-w-0", bodyClassName)}>
         <span aria-live="polite" data-rich-chrome="true" className="sr-only">
           {loading

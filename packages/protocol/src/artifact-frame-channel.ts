@@ -370,7 +370,11 @@ export function installArtifactFrameRuntime(identity: {
   const reportSize = () => {
     const fields = identityFields();
     if (!fields) return;
-    const height = Math.ceil(document.documentElement.scrollHeight);
+    // `scrollHeight` is never less than the frame's own height, so a page that
+    // shrank is measured by its box; one that overflows its box, by its overflow.
+    const root = document.documentElement;
+    const overflowing = root.scrollHeight > root.clientHeight;
+    const height = Math.ceil(overflowing ? root.scrollHeight : root.getBoundingClientRect().height);
     if (height === pendingHeight) return;
     pendingHeight = height;
     if (sizeTimer) return;

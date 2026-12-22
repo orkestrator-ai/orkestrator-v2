@@ -522,13 +522,17 @@ needs (Claude's read-before-edit rule, its background-command limit, its
 claude.ai connector note) is passed to `agentSystemInstructions` by that
 provider alone, after the general block. Add a new rule to the general block
 unless it truly concerns one provider. A read-only coordinator gets none of
-it on any provider: its rules ask the agent to write a file, publish a visual
-or start containers, which a coordinator delegates. Cursor and Grok run every
+it on any provider: its rules ask the agent to write a file or start
+containers, which a coordinator delegates. Cursor and Grok run every
 read-only session under the coordinator policy, so a read-only review there
 gets none either.
 A Claude coordinator's system prompt carries the coordinator rules instead,
 which the backend sends beside each prompt; the other platforms keep them in
 the turn's message ([The context block](coordinator.md#the-context-block)).
+Those rules include one line on visuals, which a coordinator makes itself
+([Visuals](coordinator.md#visuals)). Claude also gets a line telling it to load
+its bundled `dataviz` skill before drawing a chart, on every session including a
+coordinator's, because only Claude Code ships it.
 
 | Provider | Channel | Where |
 | --- | --- | --- |

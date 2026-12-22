@@ -1,0 +1,321 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
+import { ARTIFACT_FRAME_CHANNEL } from "@orkestrator/protocol/artifact-frame-channel";
+import {
+  FRAME_CHANNEL_POLICY,
+  FRONTEND_RENDER_POLICY,
+} from "@orkestrator/protocol/rich-content-policy";
+import { TRANSCRIPT_ARTIFACT_COMMANDS } from "@orkestrator/protocol/transcript-artifact-commands";
+import type { TranscriptArtifactRef } from "@orkestrator/protocol/transcript-artifacts";
+import { invoke } from "@/lib/native/backend";
+import {
+  resetArtifactConversationRevocations,
+  revokeArtifactConversation,
+} from "@/lib/chat/artifact-requests";
+import { RichRowVisibilityContext, type RichRowVisibility } from "@/lib/chat/rich-render-priority";
+import { HOST_DETACHING_EVENT } from "@/lib/stable-host";
+import {
+  interactiveFrameSlotStats,
+  resetInteractiveFrameSlots,
+} from "@/stores/interactiveFrameSlots";
+import { useRichContentViewStore } from "@/stores/richContentViewStore";
+import { InlineInteractiveArtifact } from "./InlineInteractiveArtifact";
+
+const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+const CONTENT_ORIGIN = "http://127.0.0.1:9999";
+const NONCE = "nonce-12345678";
+const LIMIT = FRONTEND_RENDER_POLICY.inlineInteractiveFramesPerWindow;
+const SCOPE = {
+  backendId: "backend-1",
+  environmentId: "env-1",
+  logicalSessionKey: "session-1",
+  generation: "g1",
+};
+
+const refOf = (id: string): TranscriptArtifactRef => ({
+  schemaVersion: 1,
+  artifactId: `art_${id}abcdefgh`,
+  revision: 1,
+  publicationId: `pub_${id}abcdefgh`,
+  kind: "html-interactive",
+  title: `Explorer ${id}`,
+  summary: "",
+  provenance: { backendId: "backend-1", origin: "agent" },
+});
+
+const READY = { type: "ready", protocolVersion: 1, nonce: NONCE };
+
+let sessions = 0;
+let open: (publicationId: string) => unknown;
+
+function sessionFor(publicationId: string) {
+  sessions += 1;
+  const id = publicationId.slice(4);
+  return {
+    contentUrl: `${CONTENT_ORIGIN}/artifact/${id}?cap=${sessions}`,
+    shellUrl: `${CONTENT_ORIGIN}/shell/${id}?cap=${sessions}`,
+    expiresAt: "2026-10-20T11:00:00.000Z",
+    preparedSha256: "e".repeat(64),
+    artifactId: `art_${id}`,
+    revision: 1,
+    generation: `live-gen-${sessions}`,
+    readinessNonce: NONCE,
+  };
+}
+
+function closed(): unknown[] {
+  return invokeMock.mock.calls
+    .filter((call) => call[0] === TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)
+    .map((call) => (call[1] as { generation: string }).generation);
+}
+
+/** A transcript row whose visibility the test controls. */
+function row(initial = true) {
+  let visible = initial;
+  const listeners = new Set<() => void>();
+  const value: RichRowVisibility = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    visible: () => visible,
+  };
+  return {
+    value,
+    show(next: boolean) {
+      visible = next;
+      act(() => {
+        for (const listener of Array.from(listeners)) listener();
+      });
+    },
+  };
+}
+
+const onExpand = mock(() => {});
+
+function Row({ id, visibility = row().value }: { id: string; visibility?: RichRowVisibility }) {
+  return (
+    <RichRowVisibilityContext.Provider value={visibility}>
+      <div data-testid={`row-${id}`}>
+        <InlineInteractiveArtifact
+          artifactRef={refOf(id)}
+          scope={SCOPE}
+          occurrenceKey={`occurrence-${id}`}
+          preview={<p>Preview {id}</p>}
+          captureHeight={300}
+          onExpand={onExpand}
+        />
+      </div>
+    </RichRowVisibilityContext.Provider>
+  );
+}
+
+const state = (id: string) =>
+  screen
+    .getByTestId(`row-${id}`)
+    .querySelector("[data-artifact-interactive-state]")
+    ?.getAttribute("data-artifact-interactive-state");
+const frameOf = (id: string) =>
+  screen.getByTestId(`row-${id}`).querySelector<HTMLIFrameElement>("iframe");
+
+async function mountedFrame(id: string): Promise<HTMLIFrameElement> {
+  await waitFor(() => expect(frameOf(id)).not.toBeNull());
+  const frame = frameOf(id)!;
+  // happy-dom loads no cross-origin frame; stand in for the shell's window.
+  Object.defineProperty(frame, "contentWindow", {
+    configurable: true,
+    value: { postMessage: () => {} },
+  });
+  return frame;
+}
+
+/** What the viewer shell relays from the document it frames. */
+function say(id: string, frame: HTMLIFrameElement, body: Record<string, unknown>) {
+  const generation = frame.getAttribute("data-artifact-live-frame");
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        origin: CONTENT_ORIGIN,
+        data: {
+          channel: ARTIFACT_FRAME_CHANNEL,
+          v: 1,
+          // Only messages after the handshake name the artifact they come from.
+          ...(body.type === "ready"
+            ? {}
+            : { artifactId: refOf(id).artifactId, revision: 1, generation }),
+          ...body,
+        },
+      }),
+    );
+  });
+}
+
+beforeEach(() => {
+  sessions = 0;
+  open = sessionFor;
+  onExpand.mockClear();
+  resetInteractiveFrameSlots();
+  resetArtifactConversationRevocations();
+  useRichContentViewStore.getState().reset();
+  invokeMock.mockReset();
+  invokeMock.mockImplementation(async (command: string, args: { publicationId: string }) =>
+    command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession ? open(args.publicationId) : undefined,
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  resetArtifactConversationRevocations();
+});
+
+describe("InlineInteractiveArtifact", () => {
+  test("shows the saved preview until the page is ready, then grows to its height", async () => {
+    render(<Row id="a" />);
+    const frame = await mountedFrame("a");
+    expect(state("a")).toBe("starting");
+    expect(screen.getByText("Preview a")).toBeTruthy();
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin");
+    say("a", frame, READY);
+    expect(state("a")).toBe("running");
+    expect(screen.queryByText("Preview a") === null).toBe(true);
+    say("a", frame, { type: "size", height: 512 });
+    expect(frame.parentElement!.style.height).toBe("512px");
+    // The frame that became ready is the one still mounted: nothing reloaded.
+    expect(frameOf("a")).toBe(frame);
+  });
+
+  test("a development double mount still ends in one running page", async () => {
+    render(
+      <StrictMode>
+        <Row id="a" />
+      </StrictMode>,
+    );
+    const frame = await mountedFrame("a");
+    say("a", frame, READY);
+    expect(state("a")).toBe("running");
+    // The first mount's session was closed; only the shown one stays open.
+    expect(closed()).toHaveLength(sessions - 1);
+    expect(closed()).not.toContain(frame.getAttribute("data-artifact-live-frame"));
+  });
+
+  test("a page taller than the inline limit says so and offers full screen", async () => {
+    render(<Row id="a" />);
+    const frame = await mountedFrame("a");
+    say("a", frame, READY);
+    say("a", frame, { type: "size", height: FRAME_CHANNEL_POLICY.maxInlineHeight + 400 });
+    fireEvent.click(await screen.findByRole("button", { name: "Full screen" }));
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    expect(frame.parentElement!.style.height).toBe(`${FRAME_CHANNEL_POLICY.maxInlineHeight}px`);
+  });
+
+  test("nothing starts before its row has been on screen", async () => {
+    const visibility = row(false);
+    render(<Row id="a" visibility={visibility.value} />);
+    expect(state("a")).toBe("waiting");
+    expect(sessions).toBe(0);
+    visibility.show(true);
+    await mountedFrame("a");
+    // Scrolled just out of view, a running page keeps running while nobody needs its slot.
+    visibility.show(false);
+    expect(frameOf("a")).not.toBeNull();
+    expect(closed()).toEqual([]);
+  });
+
+  test("only a few pages run at once; the reader can start another", async () => {
+    const ids = Array.from({ length: LIMIT + 1 }, (_, index) => String.fromCharCode(97 + index));
+    const last = ids[LIMIT]!;
+    const rows = ids.map(() => row());
+    render(
+      <>
+        {ids.map((id, index) => (
+          <Row key={id} id={id} visibility={rows[index]!.value} />
+        ))}
+      </>,
+    );
+    await mountedFrame("a");
+    expect(interactiveFrameSlotStats().granted).toBe(LIMIT);
+    expect(state(last)).toBe("deferred");
+    expect(screen.getByText(`Preview ${last}`)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run this one" }));
+    await mountedFrame(last);
+    expect(interactiveFrameSlotStats().granted).toBe(LIMIT);
+    expect(ids.filter((id) => state(id) === "deferred")).toHaveLength(1);
+    expect(closed()).toHaveLength(1);
+  });
+
+  test("a page that cannot start keeps the saved preview, frees its slot and can be retried", async () => {
+    open = () => {
+      throw Object.assign(new Error("The viewer is not available."), { code: "unavailable" });
+    };
+    render(<Row id="a" />);
+    await waitFor(() => expect(state("a")).toBe("failed"));
+    expect(screen.getByText(/The viewer is not available\./)).toBeTruthy();
+    expect(screen.getByText("Preview a")).toBeTruthy();
+    expect(interactiveFrameSlotStats().claims).toBe(0);
+    open = sessionFor;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await mountedFrame("a");
+    expect(state("a")).toBe("starting");
+  });
+
+  test("a page that navigates its frame is stopped and its session closed", async () => {
+    render(<Row id="a" />);
+    const frame = await mountedFrame("a");
+    say("a", frame, READY);
+    fireEvent.load(frame);
+    fireEvent.load(frame);
+    await waitFor(() => expect(state("a")).toBe("failed"));
+    expect(screen.getByText(/tried to navigate or reload and was stopped/)).toBeTruthy();
+    expect(closed()).toEqual(["live-gen-1"]);
+  });
+
+  test("a layout move that reloads the frame starts a new session, not a failure", async () => {
+    render(<Row id="a" />);
+    const frame = await mountedFrame("a");
+    say("a", frame, READY);
+    act(() => {
+      frame.dispatchEvent(new Event(HOST_DETACHING_EVENT));
+    });
+    await waitFor(() => expect(sessions).toBe(2));
+    await waitFor(() => expect(closed()).toEqual(["live-gen-1"]));
+    const fresh = await mountedFrame("a");
+    expect(fresh).not.toBe(frame);
+    expect(state("a")).toBe("starting");
+  });
+
+  test("a session that opens after its row has gone is closed, not leaked", async () => {
+    const opening = Promise.withResolvers<unknown>();
+    open = () => opening.promise;
+    const view = render(<Row id="a" />);
+    view.unmount();
+    await act(async () => opening.resolve(sessionFor("pub_aabcdefgh")));
+    expect(closed()).toEqual(["live-gen-1"]);
+    expect(interactiveFrameSlotStats().claims).toBe(0);
+  });
+
+  test("the owning conversation losing access removes the page and its preview", () => {
+    revokeArtifactConversation(SCOPE, "permission");
+    render(<Row id="a" />);
+    expect(state("a")).toBe("revoked");
+    expect(screen.queryByText("Preview a") === null).toBe(true);
+    expect(sessions).toBe(0);
+  });
+
+  test("focus inside the frame keeps the row: the list hears a focusin", async () => {
+    const heard = mock(() => {});
+    document.addEventListener("focusin", heard);
+    try {
+      render(<Row id="a" />);
+      const frame = await mountedFrame("a");
+      heard.mockClear();
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => frame });
+      window.dispatchEvent(new Event("blur"));
+      await waitFor(() => expect(heard).toHaveBeenCalled());
+    } finally {
+      delete (document as { activeElement?: unknown }).activeElement;
+      document.removeEventListener("focusin", heard);
+    }
+  });
+});

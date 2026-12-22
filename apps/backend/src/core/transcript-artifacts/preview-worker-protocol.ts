@@ -25,9 +25,18 @@ export interface WorkerLimits {
   workerWallMs: number;
 }
 
+/**
+ * How the page is themed: the `--ork-*` values the application would send, and
+ * for a static page the base style its transcript frame adds.
+ */
+export interface WorkerTheme {
+  tokens: Record<string, string>;
+  baseStyle?: string;
+}
+
 export type WorkerJob =
   | { kind: "probe" }
-  | { kind: "html-static"; html: string; profile: ArtifactPreviewProfile }
+  | { kind: "html-static"; html: string; profile: ArtifactPreviewProfile; theme: WorkerTheme }
   | {
       kind: "html-interactive";
       preparedDocument: string;
@@ -35,6 +44,7 @@ export type WorkerJob =
       readinessNonce?: string;
       identity?: { artifactId: string; revision: number };
       profile: ArtifactPreviewProfile;
+      theme: WorkerTheme;
       probes: ArtifactProbeV1[];
     }
   | { kind: "mermaid"; source: string; theme: "light" | "dark" }
@@ -43,6 +53,7 @@ export type WorkerJob =
       kind: "html-print";
       print: ArtifactPrintProfile;
       profile: ArtifactPreviewProfile;
+      theme: WorkerTheme;
       document:
         | { type: "static"; html: string }
         | {

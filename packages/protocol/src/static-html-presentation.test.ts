@@ -1,3 +1,7 @@
+import {
+  ARTIFACT_THEMED_BASE_STYLE,
+  ARTIFACT_VERIFIED_BASE_STYLE,
+} from "./artifact-theme-defaults.js";
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { designRuntimeSource, installDesignRuntime } from "./design-runtime.js";
@@ -54,6 +58,8 @@ async function frameWith(url = "https://frame.invalid/doc"): Promise<Frame> {
       maxTextCharacters: STATIC_PRESENTATION_POLICY.maxSearchTextCharacters,
       textChunkCharacters: STATIC_PRESENTATION_POLICY.searchTextChunkCharacters,
       maxFindQueryCharacters: STATIC_HTML_MAX_FIND_QUERY_CHARACTERS,
+      themedStyle: ARTIFACT_THEMED_BASE_STYLE,
+      verifiedStyle: ARTIFACT_VERIFIED_BASE_STYLE,
     }),
   );
   return {
@@ -290,6 +296,8 @@ describe("presentation runtime", () => {
       maxTextCharacters: 1,
       textChunkCharacters: 1,
       maxFindQueryCharacters: 1,
+      themedStyle: "",
+      verifiedStyle: "",
     });
     expect(source).toContain(sanitizer);
     expect(designRuntimeSource()).toContain(sanitizer);

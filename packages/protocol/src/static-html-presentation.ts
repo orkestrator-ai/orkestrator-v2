@@ -21,6 +21,10 @@
  * window.
  */
 import { normalizeArtifactLink } from "./artifact-frame-channel.js";
+import {
+  ARTIFACT_THEMED_BASE_STYLE,
+  ARTIFACT_VERIFIED_BASE_STYLE,
+} from "./artifact-theme-defaults.js";
 import { FRAME_CHANNEL_POLICY, STATIC_PRESENTATION_POLICY } from "./rich-content-policy.js";
 import { createStaticHtmlSanitizer } from "./static-html-sanitizer.js";
 
@@ -31,7 +35,7 @@ export const STATIC_HTML_FRAME_PROTOCOL_VERSION = 1;
  * identity of a displayed document; it is not part of any verification
  * receipt, so changing it never re-verifies or rewrites a publication.
  */
-export const STATIC_HTML_PRESENTATION_RUNTIME_VERSION = "static-html-presentation:v3";
+export const STATIC_HTML_PRESENTATION_RUNTIME_VERSION = "static-html-presentation:v4";
 
 /**
  * The longest Find query a frame is asked about. Three-byte characters this many
@@ -277,6 +281,10 @@ export function installStaticHtmlPresentationRuntime(
     maxTextCharacters: number;
     textChunkCharacters: number;
     maxFindQueryCharacters: number;
+    /** `ARTIFACT_THEMED_BASE_STYLE`, for a document that uses the theme tokens. */
+    themedStyle: string;
+    /** `ARTIFACT_VERIFIED_BASE_STYLE`, for one that does not. */
+    verifiedStyle: string;
   },
   createSanitizer: typeof createStaticHtmlSanitizer,
 ) {
@@ -338,12 +346,6 @@ export function installStaticHtmlPresentationRuntime(
     "::highlight(ork-find-match){color:inherit;background-color:rgb(250 204 21/.32)}" +
     "::highlight(ork-find-active){color:inherit;background-color:rgb(251 146 60/.78)}" +
     "[data-ork-reduced-motion=true] *{animation-duration:0s!important;transition-duration:0s!important}";
-  const THEMED_STYLE =
-    ":where(html){color:var(--ork-foreground,CanvasText);font-family:var(--ork-font-sans,system-ui,sans-serif)}" +
-    ":where(body){margin:12px}" +
-    ":where(a){color:var(--ork-primary,LinkText)}";
-  const VERIFIED_STYLE =
-    ":where(html){background:Canvas;color:CanvasText;font-family:system-ui,-apple-system,sans-serif}";
 
   function measure(): number {
     const root = document.documentElement.getBoundingClientRect().height;
@@ -574,7 +576,7 @@ export function installStaticHtmlPresentationRuntime(
     const style = document.createElement("style");
     style.setAttribute("data-ork-presentation", "");
     themed = /--ork-/.test(html);
-    style.textContent = HOST_STYLE + (themed ? THEMED_STYLE : VERIFIED_STYLE);
+    style.textContent = HOST_STYLE + (themed ? config.themedStyle : config.verifiedStyle);
     document.head.prepend(style);
     applyTheme(
       themed
@@ -739,6 +741,8 @@ function runtimeScript(nonce: string | null): string {
     maxTextCharacters: STATIC_PRESENTATION_POLICY.maxSearchTextCharacters,
     textChunkCharacters: STATIC_PRESENTATION_POLICY.searchTextChunkCharacters,
     maxFindQueryCharacters: STATIC_HTML_MAX_FIND_QUERY_CHARACTERS,
+    themedStyle: ARTIFACT_THEMED_BASE_STYLE,
+    verifiedStyle: ARTIFACT_VERIFIED_BASE_STYLE,
   };
   return staticHtmlPresentationRuntimeSource(config);
 }

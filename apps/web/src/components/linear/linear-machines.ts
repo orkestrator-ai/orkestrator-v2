@@ -4,7 +4,9 @@
  * this tab is on, plus every other machine the window knows of that has a
  * project for the same repository (matched by `repositoryHint`, as ticket
  * sync pairs projects). Without a Git remote there is nothing to match on, so
- * only this machine is offered.
+ * only this machine is offered. They are listed where the machine tiles show
+ * them (`inTileOrder`), like every other list of machines, so the list reads
+ * the same from every machine's tab.
  */
 import { useMemo } from "react";
 import { useStore } from "zustand";
@@ -13,7 +15,9 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import type { ScopeRows } from "@/lib/federation/scope-overlay";
 import { repositoryHint, type NodeSummary } from "@orkestrator/protocol/node-summaries";
 import type { AccountMachine } from "@/lib/backend/client";
+import { inTileOrder } from "@/lib/federation/sidebar-layout";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { usePortalMachineOrder } from "@/lib/portal/portal-layout";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useFederationScope } from "@/components/federation/FederationProvider";
 import { projectStore } from "@/stores/projectStore";
@@ -63,7 +67,12 @@ interface TargetInput {
   scopeRows?: ReadonlyMap<BackendId, ScopeRows>;
   /** Whether this tab's own project has a checkout; true when unknown. */
   currentHasCheckout?: boolean;
+  /** The order the command node keeps for its machines (`PortalLayout.machineOrder`). */
+  machineOrder?: readonly string[];
 }
+
+/** Stands in for the command node in the machine order while its id is unknown. */
+const UNKNOWN_COMMAND_NODE = "node:command";
 
 export function linearMachineTargets(input: TargetInput): LinearMachineTarget[] {
   const hint = repositoryHint(input.gitUrl);
@@ -126,7 +135,17 @@ export function linearMachineTargets(input: TargetInput): LinearMachineTarget[] 
       hasCheckout: Boolean(liveProject?.localPath ?? summaryProject?.pathName),
     });
   }
-  return targets;
+  const commandNodeId = input.commandNodeId ?? UNKNOWN_COMMAND_NODE;
+  return inTileOrder(
+    targets,
+    (target) =>
+      target.machine === null || (target.current && input.currentRole === "command")
+        ? commandNodeId
+        : target.nodeId,
+    input.machineOrder ?? [],
+    commandNodeId,
+    input.nodes.map((node) => node.nodeId),
+  );
 }
 
 /** The connect dialog's machines for `projectId` on this tab's node. */
@@ -150,6 +169,8 @@ export function useLinearMachineTargets(
   const gitUrl = currentProject?.gitUrl;
   // As `useLocalEnvironmentAvailable`: an unknown project is not refused here.
   const currentHasCheckout = currentProject ? Boolean(currentProject.localPath) : true;
+  // The order matters only with another machine to list.
+  const machineOrder = usePortalMachineOrder(nodes.length > 0);
   return useMemo(
     () =>
       linearMachineTargets({
@@ -164,6 +185,7 @@ export function useLinearMachineTargets(
         nodes,
         scopeRows,
         currentHasCheckout,
+        machineOrder,
       }),
     [
       commandColorToken,
@@ -171,6 +193,7 @@ export function useLinearMachineTargets(
       commandProjects,
       currentHasCheckout,
       gitUrl,
+      machineOrder,
       nodes,
       projectId,
       scope,

@@ -320,6 +320,39 @@ test("the heading menu reaches each other machine's copy for a new environment",
   expect(createRequest()).toEqual({ nodeId: "bk_bee", projectId: "project-1" });
 });
 
+test("the heading menu lists the other machines in machine order, whatever the repository order", async () => {
+  const [mini, beelink] = fleet();
+  const omarchy = remote("bk_oma", "omarchy", "amber", []);
+  // The stored repository order names omarchy's copy before beelink's. Its
+  // revision keeps it when the fake command node's own layout is read.
+  portalLayoutStore.setState({
+    layout: {
+      ...emptyPortalLayout(),
+      revision: 99,
+      repositoryOrder: [mini!, omarchy, beelink!].map((machine) => machine.projects[0]!.key),
+    },
+    loaded: true,
+    error: null,
+  });
+  renderWithFederation(
+    <RepositoryEnvironmentList
+      machines={[mini!, beelink!, omarchy]}
+      shownIds={new Set(["bk_mini", "bk_bee", "bk_oma"])}
+      ordering="machine"
+      bound={bound()}
+    />,
+  );
+  await act(async () => {
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Open acme/app on mini" }));
+  });
+  const menu = await screen.findByRole("menu");
+  expect(
+    within(menu)
+      .getAllByRole("menuitem", { name: /^New environment on / })
+      .map((item) => item.textContent),
+  ).toEqual(["New environment on beelink", "New environment on omarchy"]);
+});
+
 function renderFleet() {
   renderWithFederation(
     <RepositoryEnvironmentList

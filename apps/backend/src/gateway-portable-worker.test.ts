@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { isBridgeAuthorityKey } from "@orkestrator/protocol/node/bridge-authority";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -16,6 +17,8 @@ import { loadPortableGatewayToken } from "./gateway-support-extra.js";
 import { WORKER_GITHUB_PATH, PAIR_PATH } from "./core/portable-worker.js";
 import { workerGitHubApplyOptions } from "./core/nodes/worker-github.js";
 import type { NodeLink } from "./core/nodes/node-link.js";
+import { startEnvironments } from "./portable-worker/environments.js";
+import { pairingSaved, prepareIdentity } from "./portable-worker/identity.js";
 
 // A portable worker's gateway: its boot credential comes only from private
 // tmpfs, its pairing endpoint is narrow, and it enforces GitHub trust for
@@ -90,7 +93,9 @@ async function startWorkerGateway(
   applyWorkerGitHub?: ApplyWorkerGitHub,
   options: {
     workerGitHubPresent?: () => Promise<boolean>;
+    state?: string;
     attached?: (id: string) => boolean;
+    pairShellController?: (key: unknown) => void;
   } = {},
 ) {
   const runtime = tempDir("ork-worker-runtime-");
@@ -116,6 +121,7 @@ async function startWorkerGateway(
     },
     dataDir,
     portableRuntimeDir: runtime,
+    portableStateDir: options.state ?? path.join(dataDir, "no-volume-state"),
     rendererRoot: path.join(dataDir, "dist"),
     bindAddress: "127.0.0.1",
     port: 0,
@@ -130,6 +136,7 @@ async function startWorkerGateway(
       profile: {} as never,
     }),
     nodeHooks: {
+      pairShellController: options.pairShellController,
       controllerAttached: options.attached ?? ((id: string) => id === "bk_attached"),
       applyWorkerGitHub,
       workerGitHubPresent: options.workerGitHubPresent,
@@ -152,13 +159,52 @@ async function startWorkerGateway(
 }
 
 describe("a portable worker's gateway", () => {
+  test("notes on the volume that its saved token was redeemed, once and without the token", async () => {
+    const root = tempDir("ork-worker-state-");
+    const state = path.join(root, "state");
+    const saved = path.join(root, "boot");
+    await mkdir(saved, { mode: 0o700 });
+    await mkdir(state, { mode: 0o700 });
+    writeFileSync(path.join(state, "gateway-auth.json"), JSON.stringify({ token: TOKEN }), {
+      mode: 0o600,
+    });
+    prepareIdentity({ state, runtime: saved });
+    const { info, runtime } = await startWorkerGateway(undefined, { state });
+    const redeem = (code: string) =>
+      fetch(new URL(PAIR_PATH, info.browserUrl!), {
+        method: "POST",
+        headers: { authorization: `Bearer ${code}` },
+      });
+    seedPairCode(runtime);
+    expect((await redeem(`${CODE.slice(0, -1)}x`)).status).toBe(403);
+    expect(pairingSaved({ state, runtime: saved })).toBe(false);
+    expect((await redeem(CODE)).status).toBe(204);
+    expect(pairingSaved({ state, runtime: saved })).toBe(true);
+    expect(await Bun.file(path.join(state, "paired")).text()).not.toContain(TOKEN);
+  });
+
+  test("an update's restart step reaches the backend with this boot's token only", async () => {
+    const { info, invoked } = await startWorkerGateway();
+    const gateway = `${info.browserUrl}__orkestrator/`;
+    expect(await startEnvironments(["env-a"], { gateway, token: `${TOKEN}x` })).toEqual(["env-a"]);
+    expect(invoked).toEqual([]);
+    expect(await startEnvironments(["env-a"], { gateway, token: TOKEN })).toEqual([]);
+    expect(invoked).toEqual(["sync_environment_status", "start_environment"]);
+  });
+
   test("only a trusted link provisions the worker's pipeline shell and optional container login", async () => {
     const dir = tempDir("ork-worker-store-");
     const storage = new StorageService(dir);
     await storage.init();
     try {
       const hooks = storageHooks(storage);
-      const { info, runtime } = await startWorkerGateway(hooks.applyWorkerGitHub, hooks);
+      let shellVerifierReceived = false;
+      const { info, runtime } = await startWorkerGateway(hooks.applyWorkerGitHub, {
+        ...hooks,
+        pairShellController: (key) => {
+          shellVerifierReceived = isBridgeAuthorityKey(key);
+        },
+      });
       seedPairCode(runtime);
       const net = new TestNodeNetwork();
       const leaf = await net.add("worker", { extra: { portable: true } });
@@ -181,6 +227,7 @@ describe("a portable worker's gateway", () => {
         token: CODE,
         routes: [{ id: "primary", kind: "https", enabled: true, origin: leaf.origin }],
       });
+      expect(shellVerifierReceived).toBe(true);
       const gh = path.join(dir, "gh");
       await writeFile(
         gh,

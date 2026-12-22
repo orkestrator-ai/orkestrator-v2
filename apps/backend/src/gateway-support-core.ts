@@ -141,6 +141,7 @@ export interface BackendHelloIdentity {
 
 /** Command-node hooks: attached controllers' portal origins and their last contact. */
 export interface GatewayNodeHooks {
+  pairShellController?(publicKey: unknown): void;
   isPortalOriginAllowed(origin: string): boolean;
   noteControllerContact(controllerId: string): void;
   /**
@@ -192,6 +193,7 @@ export interface GatewayNodeHooks {
 }
 
 export interface OrkestratorGatewayOptions {
+  desktopAuthority?: import("@orkestrator/protocol/node/bridge-authority").BridgeAuthority;
   backend: BackendInvoker;
   dataDir: string;
   /**
@@ -200,6 +202,8 @@ export interface OrkestratorGatewayOptions {
    * temporary directory.
    */
   portableRuntimeDir?: string;
+  /** Where a portable worker notes on its volume that its token was redeemed. */
+  portableStateDir?: string;
   rendererRoot: string;
   rendererDevServerUrl?: string;
   bindAddress?: string;

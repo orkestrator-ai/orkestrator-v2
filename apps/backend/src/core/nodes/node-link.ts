@@ -1,5 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { NODE_DIAGNOSTICS_WIRE_BYTES } from "@orkestrator/protocol/contract/domains/nodes";
+import {
+  BRIDGE_AUTHORITY_HEADER,
+  signBridgeRequest,
+  type BridgeAuthorityKeyPair,
+} from "@orkestrator/protocol/node/bridge-authority";
+import { SHELL_TARGET } from "./remote-access-authority.js";
 import { LINK_HEADER } from "./diagnostics-link.js";
 import { WorkerGitHubSync } from "./worker-github.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
@@ -21,6 +27,7 @@ import type { InvokeEnvelope } from "@orkestrator/protocol/contract/envelope";
 import { fromWire } from "@orkestrator/protocol/contract/errors";
 import {
   CONTROLLER_HEADER,
+  SHELL_KEY_HEADER,
   NodeRefusalError,
   orderedNodeRoutes,
   parseNodeRefusal,
@@ -84,6 +91,7 @@ export const NODE_HEARTBEAT_MS = 30_000;
 const MAX_INVOKE_RESPONSE_BYTES = 64 * 1024 * 1024;
 /** Commands whose answer has a published bound far below the generic ceiling. */
 const RESPONSE_BYTE_LIMITS: Readonly<Record<string, number>> = {
+  remote_shell_exchange: 256 * 1024,
   get_node_diagnostics: NODE_DIAGNOSTICS_WIRE_BYTES,
 };
 
@@ -156,11 +164,12 @@ export interface NodeLinkTimers {
 export interface NodeLinkDeps {
   selfId: BackendId;
   /**
-   * This command node's diagnostics proof for the leaf (`orklink_` and 43
+   * This command node's attachment proof for the leaf (`orklink_` and 43
    * base64url characters), stable across restarts. Without one the link uses
    * a random proof for its lifetime.
    */
   linkProof?: () => Promise<string | undefined>;
+  shellSigner?: BridgeAuthorityKeyPair;
   /** Name and client origins the command node registers on its leaves. */
   attachInfo(): Promise<{ displayName: string; portalOrigins: string[] }>;
   fetchImpl?: typeof fetch;
@@ -667,7 +676,7 @@ export class NodeLink {
   }
 
   /**
-   * The proof that binds diagnostics to this link on the leaf. Stable across
+   * The proof that binds diagnostics and remote shells to this link on the leaf. Stable across
    * this command node's restarts when the node service can derive one, so a
    * restarted command node presents the proof the leaf already holds and the
    * leaf never has to accept a replacement.
@@ -701,9 +710,21 @@ export class NodeLink {
     );
     const coded = options.codedBodies ? await codedInvokeBody(json) : null;
     const proof =
-      command === "attach_controller" || command === "get_node_diagnostics"
+      command === "attach_controller" ||
+      command === "get_node_diagnostics" ||
+      command === "get_remote_access" ||
+      command === "manage_remote_access" ||
+      command === "remote_shell_exchange"
         ? await this.linkProof()
         : undefined;
+    const signer = proof && command !== "get_node_diagnostics" ? this.deps.shellSigner : undefined;
+    const signature = signer
+      ? signBridgeRequest(signer.privateKey, {
+          method: "POST",
+          url: SHELL_TARGET,
+          body: json,
+        })
+      : undefined;
     options.signal?.throwIfAborted();
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -722,6 +743,10 @@ export class NodeLink {
           ...(coded ? { "content-encoding": "gzip" } : {}),
           [CONTROLLER_HEADER]: this.deps.selfId,
           ...(proof ? { [LINK_HEADER]: proof } : {}),
+          ...(signature ? { [BRIDGE_AUTHORITY_HEADER]: signature } : {}),
+          ...(signer && command === "attach_controller"
+            ? { [SHELL_KEY_HEADER]: signer.publicKey }
+            : {}),
         },
         body: coded
           ? new Uint8Array(coded.buffer as ArrayBuffer, coded.byteOffset, coded.byteLength)

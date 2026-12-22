@@ -56,8 +56,10 @@ export type GatewayCredentialChecks = Pick<
  */
 export class GatewayContext {
   readonly backend: BackendInvoker;
+  readonly desktopAuthority: OrkestratorGatewayOptions["desktopAuthority"];
   readonly dataDir: string;
   readonly portableRuntimeDir?: string;
+  readonly portableStateDir?: string;
   readonly rendererRoot: string;
   readonly rendererDevServerUrl?: string;
   /** Host-generated compressed siblings of the web client; null when off. */
@@ -132,12 +134,14 @@ export class GatewayContext {
     private readonly credentials: GatewayCredentialChecks,
   ) {
     this.backend = options.backend;
+    this.desktopAuthority = options.desktopAuthority;
     this.traffic = new GatewayTrafficSummary({
       ...options.trafficSummary,
       openSockets: () => this.sockets.size,
     });
     this.dataDir = options.dataDir;
     this.portableRuntimeDir = options.portableRuntimeDir;
+    this.portableStateDir = options.portableStateDir;
     this.rendererRoot = options.rendererRoot;
     this.rendererDevServerUrl = options.rendererDevServerUrl;
     this.precompressedSiblings =

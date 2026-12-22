@@ -1801,6 +1801,7 @@ export class NativeAgentPromptDispatch {
           durable.owner.projectId,
           tabId,
           environment.environmentType === "local" ? "host" : "container",
+          durable.providerSessionId,
         );
       };
       let dispatchAgentMcp: ProviderSendOptions["agentMcp"];
@@ -1889,7 +1890,7 @@ export class NativeAgentPromptDispatch {
         const result = await this.host.storage.dispatchNativeAgentPromptOnce(
           session.key,
           input.requestId,
-          async (durable) => {
+          async (durable, sending) => {
             if (!preparation.dispatch) {
               return {
                 dispatched: false as const,
@@ -1974,6 +1975,21 @@ export class NativeAgentPromptDispatch {
               }
               // Rechecked here, after every await: nothing was sent yet.
               this.assertRuntimeGeneration(durable.environmentId, runtimeGeneration);
+              const executionAgent =
+                preparation.executionAgent ??
+                input.executionAgent ??
+                (input.mode === undefined
+                  ? (durable.controls?.executionProfileId ?? undefined)
+                  : undefined);
+              const mode = reviewOptions
+                ? reviewOptions.mode
+                : (input.mode ?? durable.controls?.mode);
+              const turnAgent = executionAgent ?? input.subAgent;
+              const limits = {
+                ...(mode ? { mode } : {}),
+                ...(turnAgent ? { executionAgent: turnAgent } : {}),
+              };
+              sending(limits);
               await provider.send(durable.providerSessionId, providerPrompt, {
                 requestId: input.requestId,
                 // Set only by the coordinator trust boundary (network-bytes 3007).
@@ -1990,7 +2006,7 @@ export class NativeAgentPromptDispatch {
                 schema: input.schema,
                 // Resolve inheritance under the session lease: Claude's
                 // permission payload treats an omitted mode as Build.
-                mode: reviewOptions ? reviewOptions.mode : (input.mode ?? durable.controls?.mode),
+                mode,
                 ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
                 ...(reviewOptions
                   ? {
@@ -2002,12 +2018,7 @@ export class NativeAgentPromptDispatch {
                   : {}),
                 fastMode: input.fastMode,
                 subAgent: input.subAgent,
-                executionAgent:
-                  preparation.executionAgent ??
-                  input.executionAgent ??
-                  (input.mode === undefined
-                    ? (durable.controls?.executionProfileId ?? undefined)
-                    : undefined),
+                executionAgent,
                 includeLocalSettings: input.includeLocalSettings,
                 promptSuggestions: input.promptSuggestions,
                 model: preparation.model ?? input.model,
@@ -2073,7 +2084,7 @@ export class NativeAgentPromptDispatch {
               return {
                 dispatched: true as const,
                 ...(carrier?.fullDelivery ? { goalCarrier: carrier.fullDelivery } : {}),
-                mode: reviewOptions ? reviewOptions.mode : (input.mode ?? durable.controls?.mode),
+                ...limits,
                 ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
                 ...(outgoing.deliveredId ? { deliveredAgentHandoffId: outgoing.deliveredId } : {}),
               };
@@ -2084,6 +2095,7 @@ export class NativeAgentPromptDispatch {
               // Ambiguous dispatch may still be running. Reconciliation owns
               // settlement and the artifact grant until the outcome is known.
               if (!(error instanceof AmbiguousPromptDispatchError)) {
+                sending();
                 this.host.settleArtifactTurn(durable, input.requestId);
                 if (opening) {
                   await this.host.storage

@@ -217,7 +217,7 @@ export class NodePortal {
    */
   async invokeOnNode(
     args: Record<string, unknown>,
-    options: { envelope?: ContractEnvelope; signal?: AbortSignal } = {},
+    options: { envelope?: ContractEnvelope; signal?: AbortSignal; desktopRemoteAccess?: true } = {},
   ): Promise<RoutedResult<unknown>> {
     const nodeId = args.nodeId;
     if (!isBackendId(nodeId)) throw new Error("Expected nodeId to be a node identity.");
@@ -230,6 +230,7 @@ export class NodePortal {
       nodeId,
       link: this.options.nodes.isLeaf() ? null : this.options.nodes.link(nodeId),
       command: args.command,
+      ...(options.desktopRemoteAccess ? { desktopRemoteAccess: true } : {}),
       args: commandArgs,
       ...(typeof args.requestKey === "string" ? { requestKey: args.requestKey.slice(0, 128) } : {}),
       ...(options.envelope ? { envelope: options.envelope } : {}),

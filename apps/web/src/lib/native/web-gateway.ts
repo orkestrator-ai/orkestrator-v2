@@ -4,6 +4,7 @@
  * transport (`createNodeTransport`, `node-transport.ts`) and the window shell
  * (`window-shell.ts`). Module load installs it, as before.
  */
+import { isRemoteAccessDesktopCommand } from "@orkestrator/protocol/command-nodes";
 import { resolveGatewayApiUrl } from "@/lib/gateway-url";
 import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
 import { LOCAL_GATEWAY_MOVED_EVENT } from "@orkestrator/protocol/connections";
@@ -235,9 +236,9 @@ export function installBrowserGatewayApi(
 
 /**
  * A local Electron window. Commands and backend events go
- * straight to the local backend, with terminal output on its own filtered
- * stream; main adds the credential at the network layer, so the page never
- * holds it. Everything else stays the preload's: native APIs, and the events
+ * straight to the local backend except for Remote access writes through
+ * main. Terminal output has its own filtered stream. Main adds the credential
+ * at the network layer so the page never holds it. Everything else stays the preload's: native APIs, and the events
  * main raises itself (menus, connection lists, a stopped backend).
  *
  * This window is still a local client, so it sets no `orkestratorGateway`.
@@ -271,7 +272,15 @@ export function installLocalDesktopGateway(
   followLocalGateway();
   targetWindow.orkestrator = {
     ...host.api,
-    invoke: gateway.invoke,
+    invoke<T = unknown>(
+      command: string,
+      args?: Record<string, unknown>,
+      options?: { envelope?: Record<string, unknown> },
+    ) {
+      return isRemoteAccessDesktopCommand(command, args)
+        ? host.api.invoke<T>(command, args, options)
+        : gateway.invoke<T>(command, args, options);
+    },
     hello: gateway.hello,
     listen<T = unknown>(event: string, callback: EventCallback<T>): () => void {
       const unlistenGateway = gateway.listen(event, callback);

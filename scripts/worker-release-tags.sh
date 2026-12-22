@@ -15,11 +15,13 @@
 #     Prints the highest stable release version among the repository's tags
 #     (`1.2.3` or `v1.2.3`), or nothing when there is none.
 #
-#   worker-release-tags.sh promote release|latest
+#   worker-release-tags.sh promote release|beta|latest
 #     Reads IMAGE, VERSION and DIGEST. Moves the moving tag to this release
-#     unless a newer version in the same channel (prereleases included for
-#     `release`, stable only for `latest`) is already published. A newer Git
-#     tag whose worker never reached the registry does not hold promotion
+#     unless a newer version in the same channel (every release for
+#     `release`, beta and stable for `beta`, stable only for `latest`) is
+#     already published. `ork-worker update` reads the tag of its machine's
+#     update channel: Unstable, Beta and Stable in that order (Beta compares
+#     all three). A newer Git tag whose worker never reached the registry does not hold promotion
 #     back. Run it only while holding the channel's promotion lock.
 set -euo pipefail
 
@@ -32,7 +34,8 @@ newer_versions() {
       [($parts[0] | split(".") | map(tonumber)), $suffix[0], ($suffix[1] // "-1" | tonumber)];
     split("\n") | map(ltrimstr("v") |
       select(test("^[0-9]+[.][0-9]+[.][0-9]+(-(alpha|beta)([.][0-9]+)?)?$")) |
-      select($channel == "release" or (contains("-") | not))) | unique |
+      select($channel == "release" or (contains("-") | not) or
+        ($channel == "beta" and contains("-beta")))) | unique |
       map(select(key > ($version | key))) | sort_by(key) | reverse | .[]'
 }
 
@@ -92,8 +95,9 @@ case ${1:-} in
     channel=${2:-}
     case $channel in
       release) tag=release ;;
+      beta) tag=beta ;;
       latest) tag=latest ;;
-      *) echo "usage: worker-release-tags.sh promote release|latest" >&2; exit 2 ;;
+      *) echo "usage: worker-release-tags.sh promote release|beta|latest" >&2; exit 2 ;;
     esac
     # IMAGE, VERSION and DIGEST come from the workflow job's environment.
     : "${IMAGE:?}" "${VERSION:?}" "${DIGEST:?}"
@@ -104,6 +108,10 @@ case ${1:-} in
     }
     if [[ $channel == latest && $VERSION == *-* ]]; then
       echo "Leaving latest alone: $VERSION is a prerelease."
+      exit 0
+    fi
+    if [[ $channel == beta && $VERSION == *-alpha* ]]; then
+      echo "Leaving beta alone: $VERSION is an alpha."
       exit 0
     fi
     candidates=$(newer_versions "$VERSION" "$channel")

@@ -1,3 +1,4 @@
+import { RemoteAccess } from "./nodes/index.js";
 import { PortableWorkerPolicyError, portableWorker } from "./portable-worker.js";
 import {
   detectEnvironmentPullRequest,
@@ -667,6 +668,8 @@ export class OrkestratorBackend {
     transcriptArtifactRuntime?: boolean;
     /** `--command-node`: command-node registration is always enabled. */
     commandNode?: boolean;
+    /** The controller key pair the desktop keeps; absent, one is made per process. */
+    nodeShellSigner?: NodeServiceOptions["shellSigner"];
     /** Test seam: node links (fetch, SSH, timers). */
     nodeLinks?: Pick<NodeServiceOptions, "fetchImpl" | "createSsh" | "timers" | "heartbeatMs">;
   }) {
@@ -1090,6 +1093,7 @@ export class OrkestratorBackend {
       emit,
       forceRegistration: options.commandNode === true,
       portable: portableWorker(),
+      ...(options.nodeShellSigner ? { shellSigner: options.nodeShellSigner } : {}),
       resolveGitHub: async () =>
         resolveGitHubTokenStrict((await storage.loadConfig()).global, this.runtime.gitHubCli),
       clearWorkerGitHub: (onlyIf) => this.applyWorkerGitHub(null, false, { onlyIf }),
@@ -1155,6 +1159,9 @@ export class OrkestratorBackend {
       emit,
     });
     context.nodeCoordination = this.nodeCoordination;
+    context.remoteAccess = new RemoteAccess(this.nodes, storage);
+    if (this.agentTools instanceof AgentToolsServer)
+      this.agentTools.setRemoteAccess(context.remoteAccess);
     this.usageSync = new NodeUsageSync({
       selfId: () => this.nodes.selfIdentity(),
       isCommandNode: () => this.nodes.mode() === "command",
@@ -1639,7 +1646,13 @@ export class OrkestratorBackend {
             ...(input.policy ? { policy: input.policy } : {}),
           });
         },
-        resolveAgentToolConnection: async (environmentId, projectId, tabId, target) => {
+        resolveAgentToolConnection: async (
+          environmentId,
+          projectId,
+          tabId,
+          target,
+          conversation,
+        ) => {
           if (target === "container" && this.containerHostReachability) {
             const environment = await storage.getEnvironment(environmentId);
             if (!environment?.containerId) throw new Error("Container is unavailable");
@@ -1652,7 +1665,14 @@ export class OrkestratorBackend {
               this.agentTools.servicePort?.() ?? null,
             );
           }
-          return this.agentTools.connection(environmentId, projectId, target, tabId);
+          return this.agentTools.connection(
+            environmentId,
+            projectId,
+            target,
+            tabId,
+            undefined,
+            conversation,
+          );
         },
         artifactLedger,
         artifactDispatch,
@@ -3618,6 +3638,7 @@ export class OrkestratorBackend {
       noteControllerContact: (id) => this.nodes.noteControllerContact(id),
       ...(portableWorker()
         ? {
+            pairShellController: (key) => this.nodes.pairShellController(key),
             applyWorkerGitHub: (token, containers, controllerId) =>
               this.applyWorkerGitHub(
                 token,
@@ -3768,7 +3789,9 @@ export class OrkestratorBackend {
     stopStepNow("web-annotation-reconciler", () => this.webAnnotations.stopReconciler());
     // Start no new merge or Resolve launch; the durable flag resumes it next start.
     stopStepNow("pr-auto-merge", () => this.prAutoMerge.dispose());
-    // Closes node links and owned SSH tunnels only; nothing on any node stops.
+    const shellsStopped = beginShutdownStep(async () => {
+      await this.context.remoteAccess?.dispose();
+    });
     stopStepNow("node-coordination", () => this.nodeCoordination.dispose());
     stopStepNow("capabilities", () => this.context.capabilities?.dispose());
     stopStepNow("usage-sync", () => {
@@ -3898,6 +3921,7 @@ export class OrkestratorBackend {
           log.warn("shutdown.step-failed", { step: "suborks", error: formatLogError(error) });
         }
         await nodesStopped;
+        await shellsStopped;
         await fleetStopped;
         await scheduledJobsStopped;
         await selfImprovementStopped;

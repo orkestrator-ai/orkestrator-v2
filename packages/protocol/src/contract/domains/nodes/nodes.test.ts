@@ -1,5 +1,5 @@
 /**
- * The `nodes` domain (plan item 7009): its 61 definitions classify reads as
+ * The `nodes` domain (plan item 7009): its 64 definitions classify reads as
  * the routing classifier does and access as recorded, decode arguments
  * tolerantly (the handlers were strict), keep model records open, and its
  * client sends typed, enveloped calls to a node with the domain while a
@@ -44,6 +44,7 @@ const INTERNAL = new Set([
   "get_project_seed_files",
   "get_node_diagnostics",
   "read_env_values",
+  "remote_shell_exchange",
   "renew_client_grant",
   "revoke_client_grant",
   "run_granted_agent_account_switch",
@@ -59,10 +60,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("nodes definitions", () => {
-  it("defines the domain's 61 commands once each, at version 1", () => {
+  it("defines the domain's 64 commands once each, at version 1", () => {
     const names = NODES_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(61);
-    expect(new Set(names).size).toBe(61);
+    expect(names).toHaveLength(64);
+    expect(new Set(names).size).toBe(64);
     expect(nodesDomain).toMatchObject({ name: "nodes", version: 1, min: 1 });
     for (const def of NODES_COMMANDS) {
       expect(def.domain).toBe(nodesDomain);

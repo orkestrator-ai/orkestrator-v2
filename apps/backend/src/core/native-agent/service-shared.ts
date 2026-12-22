@@ -688,11 +688,13 @@ export interface NativeAgentServiceOptions {
     environmentId: string,
     provider: AgentPlatform,
   ) => Promise<CapabilitySessionPlugin[]>;
+  /** `conversation` is the provider session, or null while it is being created. */
   resolveAgentToolConnection?: (
     environmentId: string,
     projectId: string,
     tabId: string,
     target: "host" | "container",
+    conversation: string | null,
   ) => { url: string; token: string } | Promise<{ url: string; token: string }>;
   /**
    * Transcript-artifact turn bookkeeping. `beginTurn` attributes the

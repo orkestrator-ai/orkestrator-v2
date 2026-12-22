@@ -7,6 +7,7 @@ import {
   arrangeMachines,
   buildRepositoryTree,
   inMachineOrder,
+  inTileOrder,
   mergeOrder,
   mergedProjectList,
   orderMachines,
@@ -123,6 +124,54 @@ describe("machine order", () => {
       inMachineOrder(ids, (id) => id, ["bk_b", "bk_control", "bk_gone", "bk_a"], "bk_control"),
     ).toEqual(["bk_control", "bk_b", "bk_new", "bk_a"]);
     expect(inMachineOrder(ids, (id) => id, [], null)).toEqual(ids);
+  });
+
+  test("menus and pickers list their machines where the tiles show them", () => {
+    const leafC = machine("bk_c");
+    const machines = registryOrder([control, leafA, leafB, leafC], [...registry, "bk_c"]);
+    // A menu's own order (this tab's machine first, say), with a machine twice
+    // and one the registry does not know.
+    const items = ["bk_c", "bk_unknown", "bk_a", "bk_control", "bk_b", "bk_a"].map((id, index) => ({
+      id,
+      index,
+    }));
+    for (const stored of [
+      layout(),
+      layout({ machineOrder: ["bk_b", "bk_control", "bk_a"] }),
+      layout({ machineOrder: ["bk_gone", "bk_c"] }),
+    ]) {
+      const tiles = orderMachines(machines, stored, "bk_control").map((m) => m.connectionId);
+      const listed = inTileOrder(
+        items,
+        (item) => item.id,
+        stored.machineOrder,
+        "bk_control",
+        registry.concat("bk_c"),
+      );
+      expect(Array.from(new Set(listed.map((item) => item.id)))).toEqual([...tiles, "bk_unknown"]);
+      // Two entries of one machine keep the order they came in.
+      expect(listed.filter((item) => item.id === "bk_a").map((item) => item.index)).toEqual([2, 5]);
+    }
+    // The command node is not moved to the front, unlike `inMachineOrder`.
+    expect(
+      inTileOrder(
+        ["bk_control", "bk_a", "bk_b"],
+        (id) => id,
+        ["bk_b", "bk_control", "bk_a"],
+        "bk_control",
+        registry,
+      ),
+    ).toEqual(["bk_b", "bk_control", "bk_a"]);
+    // A registry that lists the command node, or does not, gives the same order.
+    expect(inTileOrder(["bk_a", "bk_control"], (id) => id, [], "bk_control", ["bk_a"])).toEqual([
+      "bk_control",
+      "bk_a",
+    ]);
+    expect(inTileOrder(["bk_b", null, "bk_a"], (id) => id, [], null, ["bk_a", "bk_b"])).toEqual([
+      "bk_a",
+      "bk_b",
+      null,
+    ]);
   });
 
   test("moving the machines around the command node leaves its stored place alone", () => {

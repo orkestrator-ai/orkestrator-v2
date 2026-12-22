@@ -331,6 +331,31 @@ test("dragging a tile reorders the machines without filtering", async ({ page })
     ]);
 });
 
+test("a heading's menu lists the other machines in tile order", async ({ page }) => {
+  await page.goto("/repository-environment-list");
+  const newEnvironmentOn = async () => {
+    await heading(page, "acme/orkestrator-v2").click({ button: "right" });
+    const items = await page
+      .getByRole("menuitem", { name: /^New environment on / })
+      .allTextContents();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    return items.map((item) => item.slice("New environment on ".length));
+  };
+  // The repository is on mini (which the heading opens), beelink, rkmbp and mbp3.
+  expect(await newEnvironmentOn()).toEqual(["beelink", "rkmbp", "mbp3"]);
+  // A heading drag stores the repository order, which from then on names every
+  // project in the machine order of that moment.
+  await drag(page, heading(page, "acme/telegram-scraper"), heading(page, "acme/orkestrator-v2"));
+  await expect(page.locator("[data-project-folder]").first()).toHaveAttribute(
+    "data-project-folder",
+    TELEGRAM,
+  );
+  await drag(page, tile(page, "mbp3"), tile(page, "beelink"));
+  await expect(page.getByTestId("machine-tile").nth(1)).toHaveAttribute("data-machine", "bk_mbp3");
+  expect(await newEnvironmentOn()).toEqual(["mbp3", "beelink", "rkmbp"]);
+});
+
 test("an unavailable machine's tile dims and its environments leave the list", async ({ page }) => {
   await page.goto("/repository-environment-list?offline=mbp3");
   const mbp3 = tile(page, "mbp3");

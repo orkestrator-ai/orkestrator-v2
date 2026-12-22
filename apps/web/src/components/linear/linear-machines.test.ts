@@ -68,8 +68,8 @@ describe("linearMachineTargets", () => {
       nodes: coloured,
     });
     expect(onLeaf.map((target) => [target.name, target.colorToken])).toEqual([
-      ["Laptop", "teal"],
       ["Home server", "violet"],
+      ["Laptop", "teal"],
       ["CI box", undefined],
     ]);
   });
@@ -159,8 +159,8 @@ describe("linearMachineTargets", () => {
         current,
       })),
     ).toEqual([
-      { name: "Laptop", machine: undefined, projectId: "laptop-web", current: true },
       { name: "Home server", machine: null, projectId: "home-web", current: false },
+      { name: "Laptop", machine: undefined, projectId: "laptop-web", current: true },
       { name: "CI box", machine: "node-ci", projectId: "ci-web", current: false },
     ]);
   });
@@ -205,7 +205,59 @@ describe("linearMachineTargets checkouts", () => {
         nodes: [],
       });
     expect(build("/work/web").map((target) => target.hasCheckout)).toEqual([true, true]);
-    expect(build(null).map((target) => target.hasCheckout)).toEqual([true, false]);
+    expect(build(null).map((target) => target.hasCheckout)).toEqual([false, true]);
+  });
+});
+
+describe("linearMachineTargets order", () => {
+  const matching = ["node-home", "node-laptop", "node-ci"];
+  const targetsFrom = (current: string, machineOrder: string[], commandNodeId = "node-home") =>
+    linearMachineTargets({
+      currentNodeId: current,
+      currentRole: current === "node-home" ? "command" : "leaf",
+      projectId: `${current}-web`,
+      gitUrl: "https://github.com/acme/web",
+      commandNodeId,
+      commandName: "Home server",
+      commandProjects: [{ id: "home-web", gitUrl: "https://github.com/acme/web" }],
+      // The registry order: the laptop, a machine without the repository, the CI box.
+      nodes: [nodes[0]!, nodes[2]!, nodes[1]!],
+      machineOrder,
+    });
+
+  for (const { saved, expected } of [
+    // Nothing stored: the command node, then the registry order.
+    { saved: [], expected: ["node-home", "node-laptop", "node-ci"] },
+    { saved: ["node-ci", "node-home"], expected: ["node-ci", "node-home", "node-laptop"] },
+    // A machine the order does not name follows its registry predecessor.
+    { saved: ["node-other", "node-home"], expected: ["node-ci", "node-home", "node-laptop"] },
+    {
+      saved: ["node-ci", "node-other", "node-laptop", "node-home"],
+      expected: ["node-ci", "node-laptop", "node-home"],
+    },
+  ]) {
+    test(`lists the machines where the tiles show them, from every machine's tab [${saved}]`, () => {
+      for (const current of matching) {
+        const targets = targetsFrom(current, saved);
+        expect(targets.map((target) => target.nodeId)).toEqual(expected);
+        expect(targets.find((target) => target.current)?.nodeId).toBe(current);
+      }
+    });
+  }
+
+  test("the command node leads while its id is unknown", () => {
+    const targets = linearMachineTargets({
+      currentNodeId: "node-laptop",
+      currentRole: "leaf",
+      projectId: "laptop-web",
+      gitUrl: "https://github.com/acme/web",
+      commandNodeId: null,
+      commandName: "Home server",
+      commandProjects: [{ id: "home-web", gitUrl: "https://github.com/acme/web" }],
+      nodes,
+      machineOrder: ["node-ci", "node-laptop"],
+    });
+    expect(targets.map((target) => target.name)).toEqual(["Home server", "CI box", "Laptop"]);
   });
 });
 

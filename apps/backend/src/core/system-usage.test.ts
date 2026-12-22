@@ -315,6 +315,134 @@ describe("system usage", () => {
     expect((await read("/data")).cpuPercent).toBe(80);
   });
 
+  describe("CPU over the idle 30-second cadence", () => {
+    /** A one-CPU host whose counters advance with the clock, busy only when told to be. */
+    function idleHost() {
+      const host = { clock: 0, idle: 0, busy: 0, freshBaselines: 0 };
+      const pass = (milliseconds: number, busy = false) => {
+        host.clock += milliseconds;
+        host[busy ? "busy" : "idle"] += milliseconds;
+      };
+      const read = createSystemUsageReader({
+        platform: "linux",
+        cpus: () => [cpu(host.idle, host.busy)],
+        totalMemory: () => 1_000,
+        freeMemory: () => 500,
+        diskPercent: async () => 20,
+        gpuPercent: async () => null,
+        now: () => host.clock,
+        delay: async (milliseconds) => {
+          host.freshBaselines += 1;
+          pass(milliseconds);
+        },
+      });
+      return { host, pass, read };
+    }
+
+    test("a burst between two idle reads is averaged in, not missed", async () => {
+      const { host, pass, read } = idleHost();
+      expect((await read("/data")).cpuPercent).toBe(0);
+      pass(10_000);
+      pass(3_000, true);
+      pass(17_000);
+      expect((await read("/data")).cpuPercent).toBe(10);
+      // A read that arrives late still covers the whole time since the last one.
+      pass(4_000, true);
+      pass(36_000);
+      expect((await read("/data")).cpuPercent).toBe(10);
+      expect(host.freshBaselines).toBe(1);
+    });
+
+    test("a second client reading just after the first gets the same average", async () => {
+      const { pass, read } = idleHost();
+      await read("/data");
+      pass(3_000, true);
+      pass(27_000);
+      expect((await read("/data")).cpuPercent).toBe(10);
+      pass(150);
+      expect((await read("/data")).cpuPercent).toBe(10);
+      // Reusing the figure must not discard the time it did not cover.
+      pass(3_000, true);
+      pass(26_850);
+      expect((await read("/data")).cpuPercent).toBe(10);
+    });
+
+    test("two idle clients polling 3 seconds apart both report a burst between polls", async () => {
+      const { host, pass, read } = idleHost();
+      const percent = async () => (await read("/data")).cpuPercent;
+      await percent(); // client A
+      pass(3_000);
+      expect(await percent()).toBe(0); // client B
+      pass(27_000);
+      expect(await percent()).toBe(0); // A
+      pass(3_000);
+      expect(await percent()).toBe(0); // B
+      pass(7_000);
+      pass(3_000, true);
+      pass(17_000);
+      expect(await percent()).toBe(10); // A: 3 s of its last 30 s
+      pass(3_000);
+      // B's window reaches back past A's reading 3 s ago, to at least its own last one.
+      expect(await percent()).toBe(9.1); // 3 s of its last 33 s
+      pass(27_000);
+      expect(await percent()).toBeLessThan(10); // A
+      pass(3_000);
+      expect(await percent()).toBe(0); // B: the burst has left the window
+      expect(host.freshBaselines).toBe(1);
+    });
+
+    test("an open popover polling every 3 seconds hides no burst from an idle client", async () => {
+      const { host, pass, read } = idleHost();
+      const percent = async () => (await read("/data")).cpuPercent;
+      await percent();
+      for (let poll = 0; poll < 20; poll += 1) {
+        pass(3_000);
+        expect(await percent()).toBe(0);
+      }
+      // The idle client read at this moment; the burst starts right after it.
+      pass(3_000, true);
+      expect(await percent()).toBeGreaterThan(0);
+      for (let poll = 0; poll < 9; poll += 1) {
+        pass(3_000);
+        await percent();
+      }
+      // Its next poll, slightly late, 3 s after the popover's.
+      pass(2_500);
+      expect(await percent()).toBeGreaterThan(5);
+      // The window is bounded: the burst does not linger once it is out of it.
+      for (let poll = 0; poll < 5; poll += 1) {
+        pass(3_000);
+        await percent();
+      }
+      expect(await percent()).toBe(0);
+      expect(host.freshBaselines).toBe(1);
+    });
+
+    test("a changing workload moves the figure on every 3-second poll", async () => {
+      const { pass, read } = idleHost();
+      const percent = async () => (await read("/data")).cpuPercent;
+      await percent();
+      pass(3_000, true);
+      expect(await percent()).toBe(100);
+      pass(3_000);
+      expect(await percent()).toBe(50);
+      pass(3_000, true);
+      expect(await percent()).toBe(66.7);
+      pass(3_000);
+      expect(await percent()).toBe(50);
+    });
+
+    test("a figure is reused for under 2 seconds and averaged again from 2 seconds", async () => {
+      const { pass, read } = idleHost();
+      const percent = async () => (await read("/data")).cpuPercent;
+      expect(await percent()).toBe(0);
+      pass(1_999, true);
+      expect(await percent()).toBe(0);
+      pass(1, true);
+      expect(await percent()).toBe(100);
+    });
+  });
+
   test("coalesces overlapping reads instead of consuming a near-zero CPU interval", async () => {
     let clock = 0;
     const sampleDelay = deferred<void>();

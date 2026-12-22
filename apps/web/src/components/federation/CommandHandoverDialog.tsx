@@ -180,45 +180,55 @@ export function CommandHandoverDialog() {
         </DialogHeader>
 
         <div className="space-y-1">
-          <label className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/[0.04]">
-            <Checkbox
-              checked={includeSelf}
-              disabled={!preview.self.reachable || busy}
-              onCheckedChange={(value) => setIncludeSelf(value === true)}
-              aria-label={`${preview.self.displayName}, the current command node`}
-            />
-            <MachineDot
-              colorToken={preview.self.colorToken}
-              machineName={preview.self.displayName}
-            />
-            <span className="min-w-0 flex-1 truncate text-sm">
-              {preview.self.displayName}
-              <span className="ml-2 text-xs text-muted-foreground">current command node</span>
-            </span>
-          </label>
-          {plan.machines.map((machine) => (
-            <label
-              key={machine.key}
-              className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/[0.04]"
-            >
-              <Checkbox
-                checked={chosen.has(machine.key)}
-                disabled={busy}
-                onCheckedChange={(value) => toggle(machine.key, value === true)}
-                aria-label={machine.name}
-              />
-              <MachineDot colorToken={machine.colorToken} machineName={machine.name} />
-              <span className="min-w-0 flex-1 truncate text-sm">
-                {machine.name}
-                {machine.from === "device" ? (
-                  <span className="ml-2 text-xs text-muted-foreground">saved on this device</span>
-                ) : null}
-                {machine.note ? (
-                  <span className="ml-2 text-xs text-amber-300/80">{machine.note}</span>
-                ) : null}
-              </span>
-            </label>
-          ))}
+          {plan.rows.map((row) => {
+            if (row.kind === "self") {
+              return (
+                <label
+                  key="self"
+                  className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/[0.04]"
+                >
+                  <Checkbox
+                    checked={includeSelf}
+                    disabled={!preview.self.reachable || busy}
+                    onCheckedChange={(value) => setIncludeSelf(value === true)}
+                    aria-label={`${preview.self.displayName}, the current command node`}
+                  />
+                  <MachineDot
+                    colorToken={preview.self.colorToken}
+                    machineName={preview.self.displayName}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-sm">
+                    {preview.self.displayName}
+                    <span className="ml-2 text-xs text-muted-foreground">current command node</span>
+                  </span>
+                </label>
+              );
+            }
+            const { machine } = row;
+            return (
+              <label
+                key={machine.key}
+                className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-white/[0.04]"
+              >
+                <Checkbox
+                  checked={chosen.has(machine.key)}
+                  disabled={busy}
+                  onCheckedChange={(value) => toggle(machine.key, value === true)}
+                  aria-label={machine.name}
+                />
+                <MachineDot colorToken={machine.colorToken} machineName={machine.name} />
+                <span className="min-w-0 flex-1 truncate text-sm">
+                  {machine.name}
+                  {machine.from === "device" ? (
+                    <span className="ml-2 text-xs text-muted-foreground">saved on this device</span>
+                  ) : null}
+                  {machine.note ? (
+                    <span className="ml-2 text-xs text-amber-300/80">{machine.note}</span>
+                  ) : null}
+                </span>
+              </label>
+            );
+          })}
         </div>
 
         {plan.repairs.length > 0 ? (

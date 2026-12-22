@@ -12,6 +12,7 @@ import { holdInTreeScope } from "@/lib/federation/in-tree-scopes";
 import { pickHostPath } from "@/lib/host-path-picker";
 import { projects, type ProjectsApi } from "@/lib/node-scope/domains/projects";
 import { useNodeScope, useWindowScope } from "@/lib/node-scope/providers";
+import { useTileOrder } from "@/lib/portal/machine-order";
 import { routedBackendClient } from "@/lib/portal/routed-backend-client";
 import { createUuid } from "@/lib/uuid";
 import { projectStore } from "@/stores/projectStore";
@@ -49,6 +50,7 @@ export function ProjectFolders({ project, disabled }: { project: Project; disabl
   const command = useWindowScope().findCommandScope();
   const local = useStore((command ?? scope).store(projectStore), (state) => state.projects);
   const nodes = usePortalNodes();
+  const tileOrder = useTileOrder();
   const { boundMachine } = useFederationScope();
   const hint = repositoryHint(project.gitUrl);
   const copies: Copy[] = [];
@@ -114,7 +116,8 @@ export function ProjectFolders({ project, disabled }: { project: Project; disabl
         Move files on one machine at a time. The project name stays the same.
       </p>
       <div className="divide-y divide-border rounded-lg border border-border">
-        {copies.map((copy) => (
+        {/* One row per copy, its machines where the machine tiles show them. */}
+        {tileOrder(copies, (copy) => copy.nodeId).map((copy) => (
           <FolderRow
             key={JSON.stringify([copy.nodeId, copy.projectId])}
             copy={copy}

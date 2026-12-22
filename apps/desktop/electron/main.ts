@@ -73,6 +73,7 @@ import { registerFederationIpc } from "./federation-ipc.js";
 import { SshPromptBroker } from "./ssh-prompt-broker.js";
 import { createSshAdapterContext, SshTunnelSupervisor } from "./ssh/index.js";
 import { createUnavailableLocalBackend } from "./unavailable-local-backend.js";
+import { RemoteAccessControllerKey } from "./remote-access-key.js";
 import { installRemoteGatewayRequestAuth } from "./remote-gateway-request-auth.js";
 import { createServiceWindowRefresh } from "./service-window-refresh.js";
 import { createLocalWindowGateway } from "./local-window-gateway.js";
@@ -1688,8 +1689,13 @@ async function startApplication(): Promise<void> {
     isQuitting: () => quitReopen.isQuitting(),
     notifyMoved: (window) => emitToWindow(window, LOCAL_GATEWAY_MOVED_EVENT, null),
   });
+  const controllerKey = new RemoteAccessControllerKey({
+    dataDir,
+    secureStorage: app.isPackaged && runtimeFlavor === "production" ? safeStorage : null,
+  });
   const startLocal = () =>
     backendProcess.start({
+      controllerKey: () => controllerKey.load(),
       mode,
       onServiceRestart: () => {
         serviceWindows.refresh();

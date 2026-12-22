@@ -18,6 +18,7 @@
  * the stage start) rather than stamped "now", and an entry the normalizer
  * cannot read becomes an empty row instead of failing the whole read.
  */
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { providerInlineErrorMessageId } from "@orkestrator/protocol/native-agent";
 import { redactArtifactGrantArgs } from "@orkestrator/protocol/transcript-artifacts";
 import { toolDiffFromOpenCodeToolState } from "@orkestrator/protocol/tool-diff";
@@ -325,40 +326,44 @@ export function normalizeOpenCodeEnvelope(
           title: typeof state?.title === "string" ? state.title : undefined,
           output: toolOutput,
         });
-    parts.push({
-      type: isSubagent ? "subagent" : "tool-invocation",
-      content: typeof state?.title === "string" ? state.title : toolName,
-      toolName,
-      // A shared registration's artifact grant never leaves the provider
-      // record: every consumer of this normalization sees it redacted.
-      ...(input
-        ? {
-            toolArgs:
-              redactArtifactGrantArgs(toolName, input, { toolTitle: state?.title }) ?? input,
-          }
-        : {}),
-      ...(normalizedToolState ? { toolState: normalizedToolState } : {}),
-      ...(toolDurationMs === undefined ? {} : { toolDurationMs }),
-      ...(typeof state?.title === "string" ? { toolTitle: state.title } : {}),
-      ...(toolOutput === undefined ? {} : { toolOutput }),
-      ...(state?.error === undefined ? {} : { toolError: stringifyOpenCodeToolValue(state.error) }),
-      ...(toolDiff ? { toolDiff } : {}),
-      ...(isSubagent
-        ? {
-            // The fallback path: recognised from the tool call's shape rather
-            // than reported as a sub-agent by the server.
-            subagentSource: "tool" as const,
-            ...(subagentId ? { subagentId } : {}),
-            ...(subagentName ? { subagentName } : {}),
-            ...(subagentRole ? { subagentRole } : {}),
-            ...(subagentPrompt ? { subagentPrompt } : {}),
-            ...(subagentModelId ? { subagentModelId } : {}),
-            subagentActions: [],
-            subagentActionCount: 0,
-          }
-        : {}),
-      ...source,
-    });
+    parts.push(
+      redactRemoteShellPart({
+        type: isSubagent ? "subagent" : "tool-invocation",
+        content: typeof state?.title === "string" ? state.title : toolName,
+        toolName,
+        // A shared registration's artifact grant never leaves the provider
+        // record: every consumer of this normalization sees it redacted.
+        ...(input
+          ? {
+              toolArgs:
+                redactArtifactGrantArgs(toolName, input, { toolTitle: state?.title }) ?? input,
+            }
+          : {}),
+        ...(normalizedToolState ? { toolState: normalizedToolState } : {}),
+        ...(toolDurationMs === undefined ? {} : { toolDurationMs }),
+        ...(typeof state?.title === "string" ? { toolTitle: state.title } : {}),
+        ...(toolOutput === undefined ? {} : { toolOutput }),
+        ...(state?.error === undefined
+          ? {}
+          : { toolError: stringifyOpenCodeToolValue(state.error) }),
+        ...(toolDiff ? { toolDiff } : {}),
+        ...(isSubagent
+          ? {
+              // The fallback path: recognised from the tool call's shape rather
+              // than reported as a sub-agent by the server.
+              subagentSource: "tool" as const,
+              ...(subagentId ? { subagentId } : {}),
+              ...(subagentName ? { subagentName } : {}),
+              ...(subagentRole ? { subagentRole } : {}),
+              ...(subagentPrompt ? { subagentPrompt } : {}),
+              ...(subagentModelId ? { subagentModelId } : {}),
+              subagentActions: [],
+              subagentActionCount: 0,
+            }
+          : {}),
+        ...source,
+      }),
+    );
   }
   const providerId = nonEmptyString(info.providerID);
   const modelId = nonEmptyString(info.modelID);

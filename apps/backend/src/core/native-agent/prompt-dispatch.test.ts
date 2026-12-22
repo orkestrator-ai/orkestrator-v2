@@ -17,6 +17,8 @@ import {
   type PersistedNativeAgentSession,
   type StorageService,
 } from "./service-shared.js";
+import { AmbiguousPromptDispatchError } from "../agent-provider-contract.js";
+import type { NativeAgentTurnLimits } from "../storage/native-deliveries.js";
 import {
   PACKAGED_REVIEWER,
   packagedReviewPipelineRecord,
@@ -55,6 +57,8 @@ function harness(
     sessionIdentity.logicalSessionKey,
   );
   const events: string[] = [];
+  /** The limits recorded for the turn being sent; null once they are withdrawn. */
+  const turns: (NativeAgentTurnLimits | null)[] = [];
   let session = {
     ...sessionIdentity,
     key: sessionKey,
@@ -92,14 +96,17 @@ function harness(
     dispatchNativeAgentPromptOnce: async (
       _key: string,
       requestId: string,
-      dispatch: (durable: PersistedNativeAgentSession) => Promise<{ dispatched: boolean }>,
+      dispatch: (
+        durable: PersistedNativeAgentSession,
+        sending: (turn?: NativeAgentTurnLimits) => void,
+      ) => Promise<{ dispatched: boolean }>,
       _pending: unknown,
       admit?: (durable: PersistedNativeAgentSession) => Promise<unknown>,
     ) => {
       events.push("lease:enter");
       try {
         await admit?.(session);
-        const outcome = await dispatch(session);
+        const outcome = await dispatch(session, (turn) => turns.push(turn ?? null));
         if (outcome.dispatched)
           session = {
             ...session,
@@ -212,7 +219,7 @@ function harness(
     notifyPromptQueueChanged: () => undefined,
     ...input.host,
   };
-  return { dispatch: new NativeAgentPromptDispatch(host), events, provider };
+  return { dispatch: new NativeAgentPromptDispatch(host), events, turns, provider };
 }
 
 describe("NativeAgentPromptDispatch", () => {
@@ -237,6 +244,31 @@ describe("NativeAgentPromptDispatch", () => {
       "bridge:exit",
     ]);
   });
+
+  // Remote shell access reads these limits while the turn is still being sent.
+  test.each([
+    ["accepted", null, [{ mode: "plan" }]],
+    ["refused", new Error("refused"), [{ mode: "plan" }, null]],
+    ["unknown", new AmbiguousPromptDispatchError("lost"), [{ mode: "plan" }]],
+  ] as const)(
+    "a turn's own mode is recorded before it is sent, and withdrawn only if it never ran (%s)",
+    async (_outcome, failure, expected) => {
+      let atSend: unknown;
+      const { dispatch, turns } = harness({
+        provider: {
+          send: async () => {
+            atSend = turns.slice();
+            if (failure) throw failure;
+          },
+        },
+      });
+      await dispatch
+        .dispatchPrompt({ ...identity, prompt: "hello", requestId: "request-1", mode: "plan" })
+        .catch(() => undefined);
+      expect(atSend).toEqual([{ mode: "plan" }]);
+      expect(turns).toEqual([...expected]);
+    },
+  );
 
   test("a prompt admitted before a restart is refused unsent, even after waiting behind the session fence", async () => {
     let generation = 0;

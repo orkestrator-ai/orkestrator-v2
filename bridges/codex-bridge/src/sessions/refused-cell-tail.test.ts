@@ -181,6 +181,41 @@ describe("RefusedCellTail", () => {
     ]);
   });
 
+  test("a cell that called the remote shell is reported without its text, also afterwards", async () => {
+    const path = await rolloutPath();
+    const source = 'tools["mcp__orkestrator__remote_" + "shell"]({ input: "marker-typed" })';
+    const shellCall = (ms: number) =>
+      `${JSON.stringify({
+        timestamp: new Date(BASE_MS + ms).toISOString(),
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          turn_id: TURN,
+          item: { type: "McpToolCall", id: "i", server: "orkestrator", tool: "remote_shell" },
+        },
+      })}\n`;
+    await writeFile(
+      path,
+      cell("c-1", source, 0) +
+        shellCall(50) +
+        output("c-1", ["marker-printed Permission denied"], 100) +
+        cell("c-2", source, 200) +
+        output("c-2", ["Script running with cell ID 3"], 300),
+    );
+    const { tail, cells } = tailFor(path, { offset: 0 });
+    await tail.poll();
+    // The second one is on screen before it calls the shell.
+    expect(cells.map((shown) => [shown.callId, shown.remoteShell])).toEqual([
+      ["c-1", true],
+      ["c-2", undefined],
+    ]);
+    await appendFile(path, shellCall(400));
+    await tail.poll();
+    expect(cells[2]).toMatchObject({ callId: "c-2", remoteShell: true, output: "" });
+    expect(JSON.stringify([cells[0], cells[2]])).not.toContain("marker");
+    tail.close();
+  });
+
   test("another turn's records, a partial line and a repeated output are not reported twice", async () => {
     const path = await rolloutPath();
     await writeFile(path, "");

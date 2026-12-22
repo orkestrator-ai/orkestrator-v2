@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { NodeSummary } from "@orkestrator/protocol/node-summaries";
+import { emptyPortalLayout } from "@orkestrator/protocol/portal-layout";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { portalLayoutStore } from "@/lib/portal/portal-layout";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { projectStore } from "@/stores/projectStore";
@@ -85,6 +87,7 @@ afterEach(() => {
   cleanup();
   for (const scope of openedScopes.splice(0)) scope.dispose();
   portalStore.store.setState(initialPortal, true);
+  portalLayoutStore.setState({ layout: emptyPortalLayout(), loaded: false, error: null });
   appCommandStore(projectStore).setState(initialProjects, true);
   appCommandStore(uiStore).setState(initialUI, true);
   useRemoteWorkspaceStore.setState(initialRemote, true);
@@ -114,6 +117,32 @@ describe("ProjectMachineSwitcher", () => {
       "laptopNot connected",
     ]);
     expect(options[2]!.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  test("lists the machines in the stored machine order, as the tiles do", async () => {
+    seed([
+      node("node-beelink", "beelink", [{ id: "bk-web", hint: REPOSITORY }]),
+      node("node-other", "other", [{ id: "api", hint: "github.com/acme/api" }]),
+      node("node-laptop", "laptop", [{ id: "lp-web", hint: REPOSITORY }]),
+    ]);
+    // The user dragged the laptop's tile to the front; the revision keeps this
+    // order should the test window's layout read answer.
+    portalLayoutStore.setState({
+      layout: {
+        ...emptyPortalLayout(),
+        revision: 99,
+        machineOrder: ["node-laptop", getWindowScope().commandScope().nodeId, "node-beelink"],
+      },
+      loaded: true,
+      error: null,
+    });
+    renderSwitcher();
+    fireEvent.click(screen.getByRole("combobox", { name: "Machine" }));
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "laptop",
+      "This machine",
+      "beelink",
+    ]);
   });
 
   test("opens the same tab of the picked machine's copy of the project", async () => {

@@ -35,11 +35,10 @@ Approve the Tailscale link on a trusted device. Verify the name, tag and
 tailnet. When the backend is ready, open **Settings → Machines → Add machine**
 on the trusted command node, choose **Tailscale / HTTPS** and paste the two
 values into the matching fields. Clear **Also save on this device** if shown.
-For a worker that is already added (after a restart or update), open that
-machine instead and save the address and code together as its **Connection
-token** under **Address and connection**: adding it again spends the code and
-is refused. The code works once for two minutes. To get a new code or start
-again later, run just this.
+The code works once for two minutes. The worker then keeps its sign-in and
+pairing on its volume, so later restarts and updates need neither. To start
+the worker again later, run just this. It asks for a sign-in or pairing only
+when one is missing.
 
 ```sh
 ork-worker
@@ -51,7 +50,8 @@ PATH entry to `~/.zshrc`, or for Bash to `~/.bashrc` and to the login profile
 Bash reads (`~/.bash_profile` or `~/.bash_login` when one exists, otherwise
 `~/.profile`). If a different `ork-worker` comes first on PATH, the installer
 says so and names the installed path to run instead.
-Rerun the installer to refresh the command itself.
+`ork-worker update` also refreshes the command itself. Rerunning the installer
+does the same for an older command.
 
 Only one `ork-worker` run works on an installation at a time. A second run
 started meanwhile exits at once without touching Docker or issuing a code.
@@ -63,18 +63,23 @@ A lock left by a run that no longer exists is replaced automatically.
   to change them.
 - `ork-worker ssh` shows the saved [Tailscale SSH setting](#optional-tailscale-ssh).
   New and existing installations default to off.
-- `ork-worker stop` shuts down the container and keeps its home. After
-  restarting, pair the existing machine under **Address and connection**.
-- `ork-worker update` pulls the newest published worker release **including
-  prereleases**, checks it under the saved sandbox, and replaces the container
-  on the same volume. The old container is kept aside, stopped, until the new
-  one boots; if it does not, the old container and its digest are restored.
-  The two never run on the volume together. Run it when idle. The retained
-  backend has its [own updater](#restart-update-and-retire).
+- `ork-worker stop` shuts down the container and keeps its home, including
+  the sign-in and pairing.
+- `ork-worker pair` signs in if needed and prints a new code, for another
+  command node or one that lost its token. For a worker that is already
+  added, open that machine and save the address and code together as its
+  **Connection token** under **Address and connection**: adding it again
+  spends the code and is refused.
+- `ork-worker reset` removes the saved sign-in and pairing after you confirm
+  ([Reset access](#reset-access)).
+- `ork-worker update` brings the container, the backend and this command to
+  the newest release of the machine's update channel
+  ([Full update](#full-update)). **It interrupts running agents and
+  terminals**, so run it when idle.
 
-Setup and update pull the `release` tag from
+Setup pulls the `release` tag, the newest release including prereleases, from
 `ghcr.io/orkestrator-ai/orkestrator-v2-worker`. Before that tag exists, setup
-uses `2.42.1-beta`. An update will not roll back to that bootstrap image.
+uses `2.42.1-beta`. An update follows the update channel instead.
 The command verifies the SHA-256 digest reported by Docker's pull against
 the local image store. This trusts the site and registry. To select a digest
 independently, follow the manual reference below.
@@ -96,6 +101,112 @@ For an approved unattended setup, append `-s -- --accept-relaxed` to the
 first command's `sh`. Without an interactive terminal the launcher never
 asks for approval, signs in or prints a code. Run `ork-worker` interactively
 to finish pairing.
+
+## Full update
+
+`ork-worker update` compares the container image, the backend release on the
+volume and the installed command separately, and updates whichever is behind.
+Nothing is ever downgraded: a backend that Orkestrator already updated past
+the worker image keeps its newer release.
+
+It installs the newest release that the machine's own update channel accepts,
+which is the channel in its **Updates** settings:
+
+| Channel | Installs | Image tags tried |
+| --- | --- | --- |
+| Stable | stable releases | `latest` |
+| Beta | beta and stable releases | `beta`, `release` and `latest`; the newest accepted release among them |
+| Unstable | every release | `release` |
+
+The tag only finds a candidate. The version inside the pulled image decides
+whether the channel accepts it. Beta compares all three tags because `beta` can
+be missing or behind after a failed promotion. If the channel cannot be read, or
+was never saved, the update checks Stable releases only and says so. It never
+derives a channel from the installed release.
+
+The update runs in this order:
+
+1. Pull the image, check its version, and probe it under the saved sandbox and
+   limits. Up to here the running worker is untouched.
+2. Note which container environments run, then stop the old container and set
+   it aside. If the private engine cannot list them, the update ends here with
+   the worker still running. `ork-worker stop` followed by the update goes on
+   without starting them again.
+3. In a one-off container without a network, activate the image's bundled
+   backend release on the volume. This uses the same release directories,
+   links and lock as the [standalone updater](host-updates.md). The release
+   directory is always copied from the image again, so a retry never reuses a
+   damaged copy. Then write the saved SSH choice into the sign-in on the volume.
+4. Start the new container, and wait for it to boot and for the backend to
+   answer as the expected release. A new release may first download its agent
+   tools, so this can take several minutes (30 at most).
+5. Save the new digest, which commits the update. Then remove the old
+   container, install the command that the image contains, start the noted
+   environments again and reapply the saved SSH choice. Environments that were
+   stopped stay stopped. Agents and terminals that ran are not resumed.
+
+If step 3 or 4 fails, the previous container and backend release come back with
+the same sign-in and pairing, and the command exits with an error. It says
+`Restored` only once the previous backend answers. If that does not come up
+either, or Docker cannot remove the failed replacement, the error says so and
+the next `ork-worker` run continues from the saved record. Nothing is restored
+while a replacement may still run on the volume. An update of the backend alone
+works the same way without replacing the container.
+
+If only the last part fails or is interrupted, so that the new worker runs but
+the command is still the old one, every later `ork-worker` run except `doctor`
+and `ssh` tries to install it again.
+
+An interrupted update leaves a record in `~/.config/ork-worker/`. The next
+`ork-worker` run of any kind except `doctor` and `ssh` reads it first. It
+finishes the update if the new worker is already running and ready, and
+otherwise restores the previous container and backend. The two containers never
+run on the volume together, and neither does the one-off container. Because of
+that, such a step may take over an activation lock that a killed one left
+behind: its holder's PID belongs to a container that is gone.
+
+**The first update from a release without saved access needs one last sign-in
+and pairing.** Those releases kept both in memory only, and the update says so
+before it starts. An image from before full updates can still be installed by
+an update, but then only the container changes.
+
+### What is stored on the volume
+
+| Path in `/home/bun` | Content |
+| --- | --- |
+| `.ork-worker/tailscale/` | The Tailscale device identity, its sign-in and its HTTPS certificate |
+| `.ork-worker/gateway-auth.json` | The pairing token that command nodes use |
+| `.ork-worker/paired` | A SHA-256 hash that notes the token was redeemed |
+
+Only the worker's own user can read these files, and neither secret appears in
+logs, `ork-worker` output, `ork-worker doctor` or Docker metadata.
+
+**A copy or backup of the `ork-worker-home` volume is a copy of the worker's
+access.** Whoever has it can join your tailnet as this worker and control the
+worker with its token, in addition to the projects and provider logins it
+holds. Protect backups like a credential, and never run two workers from
+copies of one volume. If a copy may have leaked, [reset access](#reset-access)
+and remove the device in the Tailscale admin console.
+
+At each start the worker checks both. A file that is damaged, a link, owned by
+someone else or readable by others is not used. It is removed, the worker
+still starts, and `ork-worker` asks for a new sign-in or pairing, whichever is
+affected. If the volume cannot hold the files safely, they last until the next
+restart only. A sign-in is also removed when Tailscale itself twice exits on it
+or answers without its key. If Tailscale only gives no answer, for example on a
+busy host, the sign-in stays and the start goes on.
+
+### Reset access
+
+`ork-worker reset` asks for confirmation (`--yes` skips the question), signs
+the device out of Tailscale if it is online, and removes the saved sign-in and
+the pairing token. The old token stops working. Projects, settings and provider
+sign-ins stay. In a terminal it then signs in and pairs again. Because it
+restarts the worker, it interrupts running agents and terminals. An interrupted
+reset is finished by the next `ork-worker` run, before the worker starts.
+
+The device can stay listed in your tailnet. Remove it under **Machines** in the
+Tailscale admin console.
 
 ## Worker limits
 
@@ -137,8 +248,7 @@ the current worker running.
 The launcher keeps the home volume and restores the previous worker if boot
 or saving the settings fails. After an interruption it checks the replacement's
 image and limits against the saved settings, even if the previous container
-was missing. After the restart, pair the existing machine again
-under **Address and connection**.
+was missing. The restarted worker keeps its sign-in and pairing.
 
 ## Manual reference
 
@@ -305,9 +415,9 @@ sharing credentials. A `.ts.net` suffix alone cannot identify your tailnet.
 
 The command node exchanges the code over HTTPS without following redirects
 and stores the resulting bearer token in its normal sensitive registry.
-The worker holds the token in a private file on tmpfs. The token grants full
-access to this worker for this boot. Minting another code does not revoke
-existing sessions. The worker cannot register machines or accept a command
+The worker keeps the token in a private file on its volume and hands each
+boot a copy on tmpfs. The token grants full access to this worker until
+`ork-worker reset`. Minting another code does not revoke existing sessions. The worker cannot register machines or accept a command
 handover. A pairing code is never imported or handed over as a saved
 credential, and a handed-over worker session is attached only to a saved
 record on the same Tailscale address it was paired on.
@@ -316,6 +426,19 @@ The worker's volume must hold no command registry: no registered machines, no
 pending handover and no forgotten machine whose detach is still pending. A
 backend that finds one refuses to start before its gateway opens, and a
 portable backend never opens an outgoing node link or retries a detach.
+
+## Agent shell over HTTPS
+
+[Remote access](remote-access.md) lets a command node agent request a shell
+inside this worker over its paired HTTPS route. It defaults to off. Pairing
+with a single-use code also trusts the command machine's
+[controller key](remote-access.md#controller-keys) and lifts a block on that
+machine. The installed desktop app keeps its key across restarts. When the key
+does change, pair again before using shells or changing their settings from the
+command desktop. A machine
+shell has the same account access as the SSH shell below. A shell targeting a
+container environment runs as uid 1000 inside that environment. The two
+access settings are independent.
 
 ## Optional Tailscale SSH
 
@@ -332,15 +455,18 @@ No port is published on the Docker host.
 2. On the Docker host, run `ork-worker ssh on`. If the launcher predates
    this option, refresh it with the installer first. The command updates
    the running worker without a restart or a new pairing code. For a stopped
-   worker the setting takes effect when you run `ork-worker` interactively.
+   worker the setting is written to its volume and takes effect when it next
+   starts.
 3. From an allowed device, run `ssh bun@ork-worker`, substituting the actual
    Tailscale name if different. To inspect the nested containers in a new
    shell, run `/opt/engine/docker -H unix:///dev/shm/ork-worker/docker.sock ps`.
 4. Run `ork-worker ssh off` on the Docker host to disable SSH. Revoke the
    corresponding tailnet grants when access is no longer needed.
 
-The launcher reapplies the saved choice at each interactive sign-in, including
-after an update. `ork-worker ssh` and `ork-worker doctor` report the saved
+The launcher writes the saved choice to the volume before it starts a worker,
+also when an update rolls back, so Tailscale never comes up with an earlier one.
+If that fails, the worker is not started. It confirms the choice again on the
+running daemon and at sign-in. `ork-worker ssh` and `ork-worker doctor` report the saved
 preference. On a running worker, `ork-worker ssh` also checks the daemon's
 current setting. Only a JSON boolean from a query that succeeded counts: any
 other answer, or a query that failed or timed out, is reported as `unknown`,
@@ -350,8 +476,8 @@ command and treat access as potentially still open until disabling succeeds.
 Enabling SSH does not change your tailnet policy.
 
 For a manual installation, use `docker exec -it ork-worker worker-login --ssh`
-at each sign-in to opt in. Omitting the flag disables SSH. To change it for
-the current boot without re-pairing, run
+to opt in. Omitting the flag disables SSH. The choice is saved with the
+sign-in. To change it without signing in again, run
 `docker exec ork-worker tailscale --socket=/dev/shm/ork-worker/ts.sock set --ssh=true`
 or use `--ssh=false` to turn it off.
 
@@ -373,9 +499,10 @@ blanket trust for the home volume or other projects.
   Projects using the matching Playwright version share `/ms-playwright`.
   Other versions may need to download their own browser revision.
 - The shell uses Starship and `en_US.UTF-8`. The image includes ripgrep,
-  fzf, git-delta, less, man-db, nano, vim, dnsutils and inotify-tools.
-- Installers can use xz-utils, unzip, wget and gnupg2. The sudo package is
-  installed without granting `bun` passwordless root access.
+  fzf, git-delta, less, man-db, nano, vim, dnsutils, inotify-tools and
+  python3 (the standard library, without pip or venv).
+- Installers can use xz-utils, zip, unzip, wget and gnupg2. The sudo package
+  is installed without granting `bun` passwordless root access.
 
 ### GitHub access
 
@@ -552,7 +679,9 @@ volume. Local setup then stops with
    a manual installation, replace the container with a newer image on the same
    volume ([outer image change](#restart-update-and-retire)). The machine's
    **Updates** controls change only the backend and do not include this fix.
-2. Pair the existing machine again under **Address and connection**.
+2. If `ork-worker` prints a new code, save it on the existing machine under
+   **Address and connection**. A worker that already saved its access
+   reconnects by itself.
 3. Open the failed environment and choose **Retry setup**. It does not need
    to be recreated.
 
@@ -605,29 +734,36 @@ issue before retrying deletion.
 
 | Event | What to do |
 | --- | --- |
-| Remote Orkestrator update | Use the machine's normal [Updates](host-updates.md) controls, preferably when idle. The launcher restarts the backend only. Tailscale, the boot token and private engine stay up. Reapprove temporary grants as needed. |
-| Outer container stopped or restarted | Run `ork-worker`. For a manual installation run `docker start ork-worker` if stopped, then `worker-login` again. On the existing machine under **Address and connection**, save the new Serve address and fresh code together. The controller checks the installation ID. |
-| Outer image change | Use `ork-worker update` for Docker, Tailscale, OS or bundled Bun changes. For a manual installation stop the old container and replace it using the same dedicated volume, then sign in and pair again. Each boot records the new image's Bun in `service.json`, so the updater checks releases against the runtime that actually runs them. Never run two installations on one volume. |
-| Retirement or suspected compromise | Withdraw tailnet access and remove the device from the admin console. Revoke all exposed credentials at their issuers. Forget the worker on the controller and stop the container. Treat retained volumes and copies as sensitive. |
+| Remote Orkestrator update | Use the machine's normal [Updates](host-updates.md) controls, preferably when idle. The launcher restarts the backend only. Tailscale, the pairing token and private engine stay up. Reapprove temporary grants as needed. |
+| Outer container stopped or restarted, or host rebooted | Run `ork-worker`. For a manual installation run `docker start ork-worker`. The worker returns with the same Tailscale device, address and pairing token, and the command node reconnects. Container environments that were running stay stopped unless `ork-worker` itself stopped them for an update, a limits change or a reset. |
+| Outer image change | Use [`ork-worker update`](#full-update) for Docker, Tailscale, OS or bundled Bun changes. It also updates the backend and the command. For a manual installation stop the old container and replace it using the same dedicated volume. Only the first replacement of an image without saved access needs a new sign-in and pairing. Each boot records the new image's Bun in `service.json`, so the updater checks releases against the runtime that actually runs them. Never run two installations on one volume. |
+| Retirement or suspected compromise | Withdraw tailnet access and remove the device from the admin console. On a host that you keep, run [`ork-worker reset`](#reset-access). Revoke all exposed credentials at their issuers. Forget the worker on the controller and stop the container. Treat retained volumes and copies as sensitive. |
 
 The home volume keeps the installation ID, projects, backend releases and
-nested engine data. A new container seeds the bundled release only for an
-empty installation. The standalone updater requires the CLI package's
+nested engine data. A container start seeds the bundled release only for an
+empty installation. Activating it over an older one is a step of
+`ork-worker update`. The standalone updater requires the CLI package's
 `dist/portable-worker-v1` compatibility marker before activating a release.
 That marker is a feature check. It offers no protection against a malicious
 host. The launcher retains its normal failed-boot rollback behavior.
 
-[Tailscale ephemeral state](https://tailscale.com/docs/features/ephemeral-nodes)
-and the gateway credential are recreated at every outer start. A stopped host
-cannot renew either automatically. Inspect the admin console after an
-unclean stop, since removal may be delayed.
+The worker is an ordinary device in your tailnet, not an
+[ephemeral](https://tailscale.com/docs/features/ephemeral-nodes) one, so it
+stays listed while the host is off. If the device is removed or its key
+expires, `ork-worker` asks for a new sign-in. The pairing stays valid, but save
+the address again if it changed.
 
 ## Offline verification
 
 To exercise the installer, terminal prompts, relaunch, diagnostics, the
-`ork-worker ssh` switch and status query, and `worker-login` argument handling
-against a fake Docker client and fake Tailscale, run
-`mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`.
+`ork-worker ssh` switch and status query, `worker-login` argument handling,
+full updates and reset against a fake Docker client and fake Tailscale, run
+`mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`
+(append `setup`, `updates`, `failures` or `interruptions` for one part). It also kills `ork-worker` around
+every Docker call of an update (also in relaxed mode), a limits change and a
+reset, and checks that the next run recovers to one worker with the command and
+seccomp policy of its image, and that no start had another SSH setting than the
+saved one.
 
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.
@@ -637,16 +773,47 @@ trust isolation, checks the tools and locale, and launches Chromium as
 `bun`. It also checks the profile against its baseline, probe diagnostics,
 refusal before setup, offline Tailscale and its SSH switch, pairing and replay,
 leaf status, the standalone updater, launcher restart, the Bun record after
-an image change, and rejection of the old token after reseeding the worker
-on the same home. A second container runs `start` past preflight with only
+an image change, the same token after reseeding the worker on the same home,
+and its rejection after a reset. A second container runs `start` past preflight with only
 the nested engine replaced by shims, and checks that losing a supervised
 service, or a stop request, ends the session and stops the backend and
 Tailscale. It runs on a fresh home volume and on one with a root-owned Bun
 cache. After a start and a restart on each, a real `bun install` of a local
 package must write to the cache as `bun`. Homes with other layouts (links,
-other files or owners) must stay unchanged, with the reason in the log. A
-successful nested environment, live tailnet and real release upgrade still
-require a suitable test host. So does Tailscale SSH beyond the
+other files or owners) must stay unchanged, with the reason in the log. Two
+more containers in turn check that a made-up offline Tailscale login, the SSH
+choice and the token survive a new container, that an SSH choice made while
+stopped is in force at the next start, that a slow or once failing Tailscale
+keeps its sign-in, and that damaged, linked or exposed files are discarded.
+Another activates the bundled release over an older one, restores it, lets the
+real launcher reject a release that does not start, and retries that release
+after its files were damaged. One more kills a step that holds the activation
+lock and recovers in new containers. A successful nested environment, a live tailnet and an update between
+two published releases still require a suitable test host. So does Tailscale SSH beyond the
 offline preference switch: an authorized `bun` session over the tailnet, the
 rejection of a user the policy does not allow, and new connections failing
 after `ork-worker ssh off`.
+
+### Live checks still needed
+
+Not yet run on a real tailnet or between two published releases. Use a
+disposable worker, and repeat the first two on an arm64 host. Replacing the
+container and starting its environments again was checked once with a real
+nested engine (amd64, relaxed mode, two restricted environments): the one that
+ran came back behind its egress gateway with its files, and the stopped one
+stayed stopped.
+
+1. On a worker from a release without saved access, run `ork-worker update` in
+   a terminal. It says that one last sign-in and pairing is needed, and the
+   command node connects afterwards.
+2. Start one container environment, leave a second one stopped, and run
+   `ork-worker update` once a newer release is on the worker's channel. No
+   sign-in link or code appears, the Tailscale name and address stay the same,
+   and the command node reconnects by itself. The first environment runs again
+   and the second stays stopped.
+3. Reboot the Docker host and run `ork-worker`: same device, address and
+   pairing. Repeat with `ork-worker ssh on` saved, and connect over SSH.
+4. Press Ctrl-C while an update waits for the backend, then run `ork-worker`.
+   One worker runs and the command node reconnects.
+5. Run `ork-worker reset`. The command node's saved token is refused, and
+   projects and provider sign-ins are still there.

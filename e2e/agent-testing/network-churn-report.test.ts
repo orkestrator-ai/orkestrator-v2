@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { zipArchive } from "../../scripts/zip-archive";
 import { networkChurnReport } from "./network-churn-report";
 
 const temporaryDirectories: string[] = [];
@@ -22,11 +23,11 @@ async function artifacts(): Promise<string> {
 async function failedCase(root: string, name: string, files: Record<string, string>) {
   const directory = path.join(root, name);
   await mkdir(directory);
-  for (const [file, content] of Object.entries(files)) {
-    await writeFile(path.join(directory, file), content);
-  }
-  const zipped = spawnSync("zip", ["-q", "trace.zip", ...Object.keys(files)], { cwd: directory });
-  expect(zipped.status).toBe(0);
+  const entries = Object.entries(files).map(([name, content]) => ({
+    name,
+    data: Buffer.from(content),
+  }));
+  await writeFile(path.join(directory, "trace.zip"), zipArchive(entries));
 }
 
 const aborted = 'console {"text":"Failed to load resource: net::ERR_NETWORK_CHANGED"}\n';
@@ -111,5 +112,6 @@ test("discards the partial output of an oversized read whose unzip still exits 0
     else process.env.PATH = original;
   }
   expect(process.env.PATH).toBe(original);
-  expect(spawnSync("zip", ["-v"]).status).toBe(0);
+  // The real unzip is back: it reads the one line the archive holds.
+  expect(networkChurnReport(root)).toContain("oversized: 1");
 });

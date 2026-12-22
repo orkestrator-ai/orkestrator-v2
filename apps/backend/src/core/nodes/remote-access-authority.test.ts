@@ -10,7 +10,9 @@ import {
   mintBridgeAuthorityKeyPair,
   signBridgeRequest,
 } from "@orkestrator/protocol/node/bridge-authority";
-import { caller, pair, request, stopPairs } from "./remote-access-test-support.js";
+import { isPublicActionName } from "@orkestrator/protocol/public-api";
+import type { InvokeBatchAnswer } from "@orkestrator/protocol/invoke-batch";
+import { caller, pair, policy, request, shells, stopPairs } from "./remote-access-test-support.js";
 import { readStoredNodeAttachments } from "./node-store-format.js";
 import { LINK_HEADER } from "./diagnostics-link.js";
 import { RemoteAccessAuthority, SHELL_TARGET } from "./remote-access-authority.js";
@@ -46,9 +48,13 @@ async function invoke(
   gateway: Gateway,
   body: object,
   headers: Record<string, string> = {},
-  browser = false,
+  route: "control" | "browser" | "relay" = "control",
 ) {
-  const url = new URL("/__orkestrator/invoke", browser ? gateway.browserUrl : gateway.controlUrl);
+  const prefix = route === "relay" ? "/__orkestrator/nodes/bk_leaf" : "";
+  const url = new URL(
+    prefix + "/__orkestrator/invoke",
+    route === "control" ? gateway.controlUrl : gateway.browserUrl,
+  );
   const res = await fetch(url, {
     method: "POST",
     headers: {
@@ -58,8 +64,127 @@ async function invoke(
     },
     body: JSON.stringify(body),
   });
-  return (await res.json()) as { result?: unknown; error?: string };
+  return (await res.json()) as { result?: unknown; error?: string } & Partial<InvokeBatchAnswer>;
 }
+
+function controllerCaller(
+  leaf: Gateway,
+  id: string,
+  signer: ReturnType<typeof mintBridgeAuthorityKeyPair>,
+  proof = "orklink_" + "C".repeat(43),
+) {
+  return (body: object) =>
+    invoke(
+      leaf,
+      body,
+      {
+        [CONTROLLER_HEADER]: id,
+        [LINK_HEADER]: proof,
+        [SHELL_KEY_HEADER]: signer.publicKey,
+        [BRIDGE_AUTHORITY_HEADER]: signBridgeRequest(signer.privateKey, {
+          method: "POST",
+          url: SHELL_TARGET,
+          body: JSON.stringify(body),
+        }),
+      },
+      "browser",
+    );
+}
+
+test("a bearer alone cannot approve, change mode, unblock a peer or trust an offered key while a shell waits", async () => {
+  const {
+    source,
+    target,
+    startSourceGateway,
+    destinationGateway: leaf,
+    launched,
+  } = await shells(["ask", "ask"]);
+  const desk = await startSourceGateway();
+  await policy(target, "ask", ["bk_blocked"]);
+  // A second controller can offer its own key while the first has a real pending request.
+  const pending = await source.tool(caller, request);
+  expect(pending.state).toBe("pending");
+  const id = "bk_other";
+  const offer = controllerCaller(leaf, id, mintBridgeAuthorityKeyPair());
+  expect(
+    (
+      await offer({
+        command: "attach_controller",
+        args: { controllerId: id, displayName: "Other" },
+      })
+    ).result,
+  ).toBeDefined();
+  const before = await target.view();
+  const offered = before.machines.find((machine) => machine.id === id)!.key!;
+  expect(offered.state).toBe("new");
+  expect(before.disabled).toEqual(["bk_blocked"]);
+  const local = await source.view();
+  const waiting = await source.view(true);
+  expect(waiting.sessions).toHaveLength(1);
+  expect(waiting.sessions[0]!.id).toBe(String(pending.id));
+  const unchanged = async () => {
+    expect(await source.view(true)).toEqual(waiting);
+    expect(await source.view()).toEqual(local);
+    expect(await target.view()).toEqual(before);
+    expect(launched).toHaveLength(0);
+  };
+  const approve = {
+    command: "manage_remote_access",
+    args: { nodeId: "bk_desk", action: "approve", id: pending.id },
+  };
+  const unblock = change("bk_leaf", "ask", before.revision);
+  const trust = {
+    command: unblock.command,
+    args: {
+      ...unblock.args,
+      disabled: before.disabled,
+      controllers: [{ id, fingerprint: offered.fingerprint }],
+    },
+  };
+  const route = (body: object) => ({
+    command: "invoke_on_node",
+    args: { nodeId: "bk_leaf", ...body },
+  });
+  const exchange = {
+    command: "remote_shell_exchange",
+    args: {
+      sourceId: "bk_desk",
+      targetId: "bk_leaf",
+      agent: "agent-1",
+      action: "request",
+      ask: false,
+    },
+  };
+  for (const [gateway, body] of [
+    [desk, approve],
+    [desk, change("bk_desk", "always", local.revision)],
+    [leaf, unblock],
+    [leaf, trust],
+    [desk, route(approve)],
+    [desk, route(unblock)],
+    [desk, route(trust)],
+  ] as const) {
+    for (const listener of ["control", "browser"] as const) {
+      expect((await invoke(gateway, body, {}, listener)).error).toContain("local desktop");
+      await unchanged();
+    }
+    expect(await invoke(gateway, { batch: [body] })).toEqual({ results: [{ single: true }] });
+    await unchanged();
+  }
+  expect((await invoke(desk, route(exchange))).error).toContain("cannot be run on another node");
+  await unchanged();
+  for (const body of [approve, unblock, trust, route(trust), exchange]) {
+    expect(isPublicActionName(body.command)).toBe(false);
+    for (const payload of [body, { batch: [body] }]) {
+      expect((await invoke(desk, payload, {}, "relay")).error).toContain("cannot be relayed");
+      await unchanged();
+    }
+  }
+  // The exact trust request was valid, and the original approval is still usable.
+  expect((await invoke(leaf, trust, sign(leaf, trust))).result).toEqual({ ok: true });
+  expect((await invoke(desk, approve, sign(desk, approve))).result).toEqual({ ok: true });
+  expect(launched).toHaveLength(1);
+}, 15000);
 
 test("even the durable gateway bearer cannot change either policy or consume a pending approval", async () => {
   const {
@@ -78,16 +203,16 @@ test("even the durable gateway bearer cannot change either policy or consume a p
     [desk, routed],
     [leaf, remote],
   ] as const) {
-    for (const browser of [false, true]) {
+    for (const listener of ["control", "browser"] as const) {
       const reply = await invoke(
         gateway,
         { ...body, desktopRemoteAccess: true, shellProof: {} },
         {},
-        browser,
+        listener,
       );
       expect(reply.error).toContain("local desktop");
     }
-    expect((await invoke(gateway, body, sign(gateway, body), true)).error).toContain(
+    expect((await invoke(gateway, body, sign(gateway, body), "browser")).error).toContain(
       "local desktop",
     );
   }
@@ -175,22 +300,7 @@ test("a token holder cannot enroll a new controller, replace a pinned signer or 
       .digest("base64url");
   const impostor = mintBridgeAuthorityKeyPair();
   for (const id of ["bk_other", "bk_desk"]) {
-    const forged = (body: object) =>
-      invoke(
-        leaf,
-        body,
-        {
-          [CONTROLLER_HEADER]: id,
-          [LINK_HEADER]: id === "bk_desk" ? boundProof : "orklink_" + "C".repeat(43),
-          [SHELL_KEY_HEADER]: impostor.publicKey,
-          [BRIDGE_AUTHORITY_HEADER]: signBridgeRequest(impostor.privateKey, {
-            method: "POST",
-            url: SHELL_TARGET,
-            body: JSON.stringify(body),
-          }),
-        },
-        true,
-      );
+    const forged = controllerCaller(leaf, id, impostor, id === "bk_desk" ? boundProof : undefined);
     expect(
       (
         await forged({

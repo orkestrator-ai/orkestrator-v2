@@ -22,6 +22,7 @@ import type { NodeService } from "./node-service.js";
 import type { PtyExitEvent } from "../pty.js";
 import type { destination, ShellProcess } from "./remote-shell-process.js";
 import { stopTestNodeNetworks, TestNodeNetwork, waitUntil } from "./node-network-test-support.js";
+import { registryCommandAccess, registryCommandBatchable } from "./workspace-grant-test-support.js";
 
 /** Undone newest first by {@link stopPairs}, which every file calls in afterEach. */
 export const clean: Array<() => Promise<unknown> | void> = [];
@@ -111,7 +112,13 @@ export async function pair(
           return (await handler(args, context, invocation)) as T;
         },
         hasCommand: (key) => commands.has(key),
-        commandAccess: () => "internal",
+        commandAccess: registryCommandAccess,
+        commandBatchable: registryCommandBatchable,
+      },
+      nodeHooks: {
+        isPortalOriginAllowed: () => false,
+        noteControllerContact: () => {},
+        relayTarget: (id) => context.nodePortal?.relayTarget(id) ?? null,
       },
       dataDir: context.storage.getDataDir(),
       rendererRoot: dir,

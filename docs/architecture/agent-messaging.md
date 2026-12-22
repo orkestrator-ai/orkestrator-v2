@@ -162,8 +162,8 @@ is what Control MCP restricts
 The reply is not mail to Orkestrator. On the command node it is written to the
 round. From a leaf it travels in the durable outbox as a home report whose ID
 names a status question, and the collector writes it to the round. A reply
-that matches no question, comes from another machine, or differs from the one
-already recorded is a `HomeReportRefusedError` and leaves the outbox.
+that matches no question, comes from another machine, is for a project deleted
+since, or differs from the one already recorded is a `HomeReportRefusedError` and leaves the outbox.
 
 Orkestrator receives one `home-status-update` message per round. Besides
 `home-report`, it is the only source its mailbox accepts. The card names its

@@ -22,6 +22,8 @@ export const NODES_LOG_AREAS = defineLogAreas({
         "Handing a status question to a project coordinator failed here; the question stays recorded and is retried.",
       "home-status.advance-failed":
         "The next status questions could not be started; the due job retries.",
+      "home-status.settle-failed":
+        "A finished status question's combined update could not be handed to Agent Mail; it is kept and retried. Logged once until a pass succeeds.",
       "contact.record-failed": "The latest controller contact could not be recorded.",
       "controller.link-replacement-refused":
         "An attach for an already attached controller offered a different link proof; the bound link was kept.",

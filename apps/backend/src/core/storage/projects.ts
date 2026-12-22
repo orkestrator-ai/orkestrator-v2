@@ -713,7 +713,10 @@ export class ProjectsRepository {
       // And the pull requests its coordinator watched.
       this.repos.watchedPullRequests.deleteWatchedPullRequestsForProject(projectId);
       // And what its coordinator answered to status questions asked here.
-      await this.repos.homeStatusRounds.deleteHomeStatusRepliesForProject(projectId);
+      await this.repos.homeStatusRounds.deleteHomeStatusRepliesForProject(
+        projectId,
+        async () => (await this.repos.previewServices.getPreviewBackendIdentity()).instanceId,
+      );
       await this.enqueueProjectMutation(async () => {
         this.context.updateStoreRow(this.files.projectsFile(), projectId, (current) => {
           if (current === undefined) throw new Error(`Project not found: ${projectId}`);

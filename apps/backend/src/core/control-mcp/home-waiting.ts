@@ -16,16 +16,19 @@ import { isRecord, type JsonRecord } from "./tool-support.js";
 const COMMAND = "list_waiting_on_user";
 export const HOME_WAITING_PAGE = 50;
 const NODE_TIMEOUT_MS = 10_000;
-const MAX_UNKNOWN = 100;
+export const HOME_WAITING_UNKNOWN_PAGE = 100;
 /** Sorts after every ISO time, as each machine sorts an item without one. */
 const NO_TIME = "~";
 /** Sorts after every item ID. */
 const LAST = "\uffff";
 
 type Fleet = ReturnType<typeof homeFleet>;
-type Cursor = { since: string; nodeId: string; id: string };
+type Position = { since: string; nodeId: string; id: string };
+/** `unknown` is set once every item was read and only unknown entries are left. */
+type Cursor = { item: Position | null; unknown: string[] | null };
 type Waiting = JsonRecord & { id: string; nodeId: string; since: string | null };
-type Unknown = { machine: string; project?: string; reason: string };
+/** `at` orders and pages the entries; it is not part of the answer. */
+type Unknown = { at: string[]; machine: string; project?: string; reason: string };
 
 function text(value: unknown, max = 200): string | undefined {
   return typeof value === "string" && value ? value.slice(0, max) : undefined;
@@ -35,13 +38,13 @@ function compare(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-const position = (item: Waiting): Cursor => ({
+const position = (item: Waiting): Position => ({
   since: item.since ?? NO_TIME,
   nodeId: item.nodeId,
   id: item.id,
 });
 
-function comparePositions(left: Cursor, right: Cursor): number {
+function comparePositions(left: Position, right: Position): number {
   return (
     compare(left.since, right.since) ||
     compare(left.nodeId, right.nodeId) ||
@@ -49,17 +52,51 @@ function comparePositions(left: Cursor, right: Cursor): number {
   );
 }
 
-function encodeCursor(cursor: Cursor): string {
-  return Buffer.from(JSON.stringify([cursor.since, cursor.nodeId, cursor.id])).toString(
-    "base64url",
-  );
+/** Names first, so the list reads in order; the IDs keep equal names apart. */
+function unknownEntry(
+  machine: { nodeId: string; machine: string },
+  reason: string,
+  project?: { id: string; label: string },
+): Unknown {
+  return {
+    at: [
+      machine.machine.slice(0, 100),
+      project?.label.slice(0, 100) ?? "",
+      machine.nodeId,
+      project?.id ?? "",
+      reason,
+    ],
+    machine: machine.machine,
+    ...(project ? { project: project.label } : {}),
+    reason,
+  };
+}
+
+function compareUnknown(left: readonly string[], right: readonly string[]): number {
+  for (const [index, part] of left.entries()) {
+    const order = compare(part, right[index] ?? "");
+    if (order) return order;
+  }
+  return 0;
+}
+
+const texts = (value: unknown, length: number): value is string[] =>
+  Array.isArray(value) && value.length === length && value.every((v) => typeof v === "string");
+
+function encodeCursor({ item, unknown }: Cursor): string {
+  return Buffer.from(
+    JSON.stringify([item && [item.since, item.nodeId, item.id], unknown]),
+  ).toString("base64url");
 }
 
 function decodeCursor(cursor: string): Cursor {
   try {
     const parsed: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-    if (Array.isArray(parsed) && parsed.length === 3 && parsed.every((v) => typeof v === "string"))
-      return { since: parsed[0]!, nodeId: parsed[1]!, id: parsed[2]! };
+    if (Array.isArray(parsed) && parsed.length === 2) {
+      const [item, unknown] = parsed as unknown[];
+      if ((item === null || texts(item, 3)) && (unknown === null || texts(unknown, 5)))
+        return { item: item && { since: item[0]!, nodeId: item[1]!, id: item[2]! }, unknown };
+    }
   } catch {
     // Refused below.
   }
@@ -67,7 +104,7 @@ function decodeCursor(cursor: string): Cursor {
 }
 
 /** Where one machine's own list continues after a position in the merged one. */
-function after(cursor: Cursor, nodeId: string): { since: string; id: string } {
+function after(cursor: Position, nodeId: string): { since: string; id: string } {
   const order = compare(nodeId, cursor.nodeId);
   return { since: cursor.since, id: order === 0 ? cursor.id : order < 0 ? LAST : "" };
 }
@@ -102,11 +139,12 @@ export async function readWaitingOnUser(
       const machine = machines.get(backendId);
       if (!machine) continue;
       if (!machine.reachable) {
-        unknown.push({
-          machine: machine.machine,
-          project: entry.project.label,
-          reason: "Its machine is not connected.",
-        });
+        unknown.push(
+          unknownEntry(machine, "Its machine is not connected.", {
+            id: projectId,
+            label: entry.project.label,
+          }),
+        );
         continue;
       }
       const copies = wanted.get(backendId) ?? new Map();
@@ -117,15 +155,9 @@ export async function readWaitingOnUser(
   if (!keys)
     for (const machine of fleet.machines) {
       if (!machine.reachable && machine.projects.length === 0)
-        unknown.push({
-          machine: machine.machine,
-          reason: "It is not connected and its projects are not known.",
-        });
+        unknown.push(unknownEntry(machine, "It is not connected and its projects are not known."));
       else if (machine.truncated)
-        unknown.push({
-          machine: machine.machine,
-          reason: "It has more projects than could be listed.",
-        });
+        unknown.push(unknownEntry(machine, "It has more projects than could be listed."));
     }
 
   let total = 0;
@@ -133,25 +165,23 @@ export async function readWaitingOnUser(
   await Promise.all(
     Array.from(wanted, async ([nodeId, copies]) => {
       const machine = machines.get(nodeId)!;
-      try {
+      const read = async (projectIds: string[], signal: AbortSignal) => {
         const args = {
-          projectIds: Array.from(copies.keys()),
-          after: from ? after(from, nodeId) : null,
+          projectIds,
+          after: from?.item ? after(from.item, nodeId) : null,
           // One more than a page, so the merged list knows whether another follows.
           limit: HOME_WAITING_PAGE + 1,
         };
-        const answer = await runWithTimeout(
-          async (signal) => {
-            if (machine.local) return invoke<unknown>(COMMAND, args, { signal });
-            const routed = await invoke<{ outcome: string; result?: unknown }>(
-              "invoke_on_node",
-              { nodeId, command: COMMAND, args },
-              { signal },
-            );
-            return routed.outcome === "ok" ? routed.result : null;
-          },
-          { timeoutMs: options.timeoutMs ?? NODE_TIMEOUT_MS },
-        );
+        let answer: unknown;
+        if (machine.local) answer = await invoke<unknown>(COMMAND, args, { signal });
+        else {
+          const routed = await invoke<{ outcome: string; result?: unknown }>(
+            "invoke_on_node",
+            { nodeId, command: COMMAND, args },
+            { signal },
+          );
+          answer = routed.outcome === "ok" ? routed.result : null;
+        }
         if (
           !isRecord(answer) ||
           !Array.isArray(answer.items) ||
@@ -159,33 +189,65 @@ export async function readWaitingOnUser(
           typeof answer.total !== "number"
         )
           throw new Error("Unreadable answer");
-        const confirmed = new Map(
-          answer.projects.filter(isRecord).map((row) => [row.projectId, row]),
-        );
-        const counted = new Set<string>();
-        for (const [projectId, { label, copy }] of copies) {
-          const row = confirmed.get(projectId);
-          const note = (reason: string) =>
-            unknown.push({ machine: machine.machine, project: label, reason });
-          if (!row) note("Its machine did not report on it.");
-          else if (row.found !== true) note("It is no longer on that machine.");
-          else if ((row.repositoryHint ?? undefined) !== copy.repositoryHint)
-            note("Its repository changed; read the project list again.");
-          else {
-            counted.add(projectId);
-            total += typeof row.count === "number" ? row.count : 0;
-            if (Array.isArray(row.unreadable))
-              for (const part of row.unreadable.slice(0, 20)) {
-                const what = text(part);
-                if (what) note(`Could not read ${what}.`);
+        return {
+          items: answer.items as unknown[],
+          projects: new Map(answer.projects.filter(isRecord).map((row) => [row.projectId, row])),
+        };
+      };
+      /** Why this machine's rows for a project cannot be used, or null when they can. */
+      const refusal = (row: JsonRecord | undefined, copy: NodeProjectSummary): string | null => {
+        if (!row) return "Its machine did not report on it.";
+        if (row.found !== true) return "It is no longer on that machine.";
+        if ((row.repositoryHint ?? undefined) !== copy.repositoryHint)
+          return "Its repository changed; read the project list again.";
+        return null;
+      };
+      try {
+        const refused = new Map<string, string>();
+        const answer = await runWithTimeout(
+          async (signal) => {
+            for (;;) {
+              const projectIds = Array.from(copies.keys()).filter((id) => !refused.has(id));
+              const page = await read(projectIds, signal);
+              const before = refused.size;
+              for (const projectId of projectIds) {
+                const reason = refusal(page.projects.get(projectId), copies.get(projectId)!.copy);
+                if (reason) refused.set(projectId, reason);
               }
+              // The machine cut its page before these projects were refused, so
+              // their rows may stand in front of usable ones: read without them.
+              // Each repeat asks for fewer projects, so this ends.
+              if (
+                refused.size === before ||
+                refused.size === copies.size ||
+                page.items.length <= HOME_WAITING_PAGE
+              )
+                return page;
+            }
+          },
+          { timeoutMs: options.timeoutMs ?? NODE_TIMEOUT_MS },
+        );
+        for (const [id, { label }] of copies) {
+          const note = (reason: string) =>
+            unknown.push(unknownEntry(machine, reason, { id, label }));
+          const reason = refused.get(id);
+          if (reason) {
+            note(reason);
+            continue;
           }
+          const row = answer.projects.get(id)!;
+          total += typeof row.count === "number" ? row.count : 0;
+          if (Array.isArray(row.unreadable))
+            for (const part of row.unreadable.slice(0, 20)) {
+              const what = text(part);
+              if (what) note(`Could not read ${what}.`);
+            }
         }
         for (const item of answer.items) {
           if (!isRecord(item) || typeof item.projectId !== "string") continue;
           const id = text(item.id, 512);
           const project = copies.get(item.projectId);
-          if (!id || !project || !counted.has(item.projectId)) continue;
+          if (!id || !project || refused.has(item.projectId)) continue;
           merged.push({
             id,
             project: project.label,
@@ -204,25 +266,35 @@ export async function readWaitingOnUser(
         }
       } catch (error) {
         const reason = failure(error);
-        for (const { label } of copies.values())
-          unknown.push({ machine: machine.machine, project: label, reason });
+        for (const [id, { label }] of copies)
+          unknown.push(unknownEntry(machine, reason, { id, label }));
       }
     }),
   );
   merged.sort((left, right) => comparePositions(position(left), position(right)));
   const items = merged.slice(0, HOME_WAITING_PAGE);
   const last = items.at(-1);
-  unknown.sort(
-    (left, right) =>
-      compare(left.machine, right.machine) || compare(left.project ?? "", right.project ?? ""),
-  );
+  unknown.sort((left, right) => compareUnknown(left.at, right.at));
+  const unknownFrom = from?.unknown;
+  const unknownLeft = unknownFrom
+    ? unknown.filter((entry) => compareUnknown(entry.at, unknownFrom) > 0)
+    : unknown;
+  const unknownPage = unknownLeft.slice(0, HOME_WAITING_UNKNOWN_PAGE);
+  const moreItems = merged.length > items.length;
+  const moreUnknown = unknownLeft.length > unknownPage.length;
+  const next: Cursor = {
+    item: last ? position(last) : (from?.item ?? null),
+    // Every page of items repeats the first unknown entries, so a machine that
+    // fails between two pages is named. The rest follow once the items end.
+    unknown: moreItems ? (unknownFrom ?? null) : (unknownPage.at(-1)?.at ?? unknownFrom ?? null),
+  };
   return {
     total,
     items: items.map(({ id: _id, ...item }) => item),
-    nextCursor: last && merged.length > items.length ? encodeCursor(position(last)) : null,
+    nextCursor: moreItems || moreUnknown ? encodeCursor(next) : null,
     /** Not the same as nothing waiting. */
     unknownTotal: unknown.length,
-    unknown: unknown.slice(0, MAX_UNKNOWN),
+    unknown: unknownPage.map(({ at: _at, ...entry }) => entry),
     ...(keys
       ? {
           notVisible: Array.from(keys).filter(

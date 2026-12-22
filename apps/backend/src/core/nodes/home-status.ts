@@ -1,5 +1,6 @@
 import {
   AGENT_MAIL_MAX_BODY_BYTES,
+  AgentMailError,
   normalizeAgentMessagingSettings,
 } from "@orkestrator/protocol/agent-mail";
 import {
@@ -51,8 +52,9 @@ export function validStatusReply(body: unknown): body is string {
 /**
  * Records a project coordinator's one reply. The question's id names the
  * round and the project; the authenticated link names the machine. A reply
- * after the round ended is kept and marked late. Nothing here sends mail or
- * starts a turn: the combined update does, once.
+ * after the wait ended is kept and marked late, even when no pass has closed
+ * the round yet: it is closed here first, so its update says the same either
+ * way. Nothing here sends mail or starts a turn: the combined update does, once.
  */
 export async function receiveHomeStatusReply(
   storage: StorageService,
@@ -74,12 +76,13 @@ export async function receiveHomeStatusReply(
   let conflict = false;
   const stored = storage.homeStatusRounds.updateHomeStatusRound(round.id, (current) => {
     const target = current.targets.find(owns);
-    if (!target) return null;
+    if (!target || target.deleted) return null;
     if (target.reply) {
       // A lost acknowledgement replays the same reply; a second, different one is refused.
       conflict = target.reply.body !== body;
       return null;
     }
+    if (!current.closedAt && now >= current.deadline) closeRound(current, now);
     target.state = "replied";
     delete target.reason;
     delete target.retryAt;
@@ -131,6 +134,46 @@ export function lastActiveText(at: string | null | undefined): string {
   return at ? `last active ${at.slice(0, 10)}` : "no recorded activity";
 }
 
+const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+
+const SHORTENED = "\n(shortened; get_status_update has the full reply)";
+/** A reply gets at least this much, heading included; below it, later ones are counted instead. */
+const MIN_REPLY_SECTION = 320;
+/** Kept free for the line that counts replies left out, and the blank lines around it. */
+const OMITTED_RESERVE = 128;
+
+/** Each reply under its project's name, in at most `room` bytes, and how many did not fit. */
+function replySections(replied: readonly HomeStatusTarget[], room: number): string[] {
+  const sections: string[] = [];
+  let left = room - OMITTED_RESERVE;
+  for (const target of replied) {
+    const { body, late } = target.reply!;
+    const title = `${clipBytes(target.label, 80)} (${clipBytes(target.machine, 60)}) replied${late ? " late" : ""}:\n`;
+    const quoted = body
+      .trim()
+      .split(/\r\n|[\r\n\u2028\u2029]/)
+      .map((line) => `> ${line}`)
+      .join("\n");
+    // What is left is shared evenly, so one long reply cannot crowd out another.
+    const even = Math.floor(left / (replied.length - sections.length));
+    // The 2 is the blank line before the next section.
+    const space = Math.min(left, Math.max(even, MIN_REPLY_SECTION)) - bytes(title) - 2;
+    let text = quoted;
+    if (bytes(quoted) > space) {
+      if (space < MIN_REPLY_SECTION / 2) break;
+      text = clipBytes(quoted, space - bytes(SHORTENED)) + SHORTENED;
+    }
+    sections.push(title + text);
+    left -= bytes(title) + bytes(text) + 2;
+  }
+  const omitted = replied.length - sections.length;
+  if (omitted > 0)
+    sections.push(
+      `${count(omitted, "more project")} replied, left out here for length; get_status_update has every reply.`,
+    );
+  return sections;
+}
+
 /**
  * The one combined update. Every project is accounted for: a section that
  * does not fit ends with how many it left out, and `get_status_update` has
@@ -155,7 +198,7 @@ export function renderHomeStatusUpdate(round: HomeStatusRound): string {
       const detail =
         state === "not-asked" ? lastActiveText(target.lastActiveAt) : (target.reason ?? "");
       const line = `- ${clipBytes(target.label, 80)} (${clipBytes(target.machine, 60)})${detail ? `: ${clipBytes(detail, 200)}` : ""}`;
-      used += Buffer.byteLength(line, "utf8") + 1;
+      used += bytes(line) + 1;
       if (used > 3_500) break;
       lines.push(line);
     }
@@ -167,22 +210,32 @@ export function renderHomeStatusUpdate(round: HomeStatusRound): string {
     lists.push(
       `Projects unknown, because these machines could not be read in full: ${clipBytes(round.unlisted.join(", "), 1_000)}`,
     );
-  const fixed = [...head, ...lists].join("\n\n");
-  // What is left is shared evenly, so one long reply cannot crowd out another.
-  const room = AGENT_MAIL_MAX_BODY_BYTES - Buffer.byteLength(fixed, "utf8") - 512;
-  const share = Math.floor(room / Math.max(1, replied.length));
-  const replies = replied.map((target) => {
-    const title = `${clipBytes(target.label, 80)} (${clipBytes(target.machine, 60)}) replied:`;
-    const quoted = target
-      .reply!.body.trim()
-      .split(/\r\n|[\r\n\u2028\u2029]/)
-      .map((line) => `> ${line}`)
-      .join("\n");
-    const space = Math.max(0, share - Buffer.byteLength(title, "utf8") - 64);
-    const text = clipBytes(quoted, space);
-    return `${title}\n${text}${text === quoted ? "" : "\n(shortened; get_status_update has the full reply)"}`;
-  });
-  return clipBytes([...head, ...replies, ...lists].join("\n\n"), AGENT_MAIL_MAX_BODY_BYTES);
+  const room = AGENT_MAIL_MAX_BODY_BYTES - bytes([...head, ...lists].join("\n\n")) - 2;
+  return clipBytes(
+    [...head, ...replySections(replied, room), ...lists].join("\n\n"),
+    AGENT_MAIL_MAX_BODY_BYTES,
+  );
+}
+
+const writeUpdate = (round: HomeStatusRound) => ({
+  subject: homeStatusSubject(round),
+  body: renderHomeStatusUpdate(round),
+});
+
+/** Ends the wait: whoever has not answered is named as such, and the update's text is fixed. */
+function closeRound(round: HomeStatusRound, now: number): void {
+  for (const target of round.targets) {
+    if (target.state === "pending" && !target.contacted) {
+      target.state = "unavailable";
+      target.reason ??= "The wait ended before it could be asked.";
+    } else if (target.state === "pending" || target.state === "asked") {
+      target.state = "no-answer";
+    }
+    delete target.retryAt;
+  }
+  round.closedAt = new Date(now).toISOString();
+  round.updatePending = true;
+  round.update = writeUpdate(round);
 }
 
 /** Ends rounds that are complete or out of time and hands each combined update to Agent Mail. */
@@ -204,22 +257,12 @@ export async function settleHomeStatusRounds(
         changed = true;
       }
       if (now < round.deadline && (has("pending") || has("asked"))) return changed ? round : null;
-      for (const target of round.targets) {
-        if (target.state === "pending" && !target.contacted) {
-          target.state = "unavailable";
-          target.reason ??= "The wait ended before it could be asked.";
-        } else if (target.state === "pending" || target.state === "asked") {
-          target.state = "no-answer";
-        }
-        delete target.retryAt;
-      }
-      round.closedAt = new Date(now).toISOString();
-      round.update = renderHomeStatusUpdate(round);
+      closeRound(round, now);
       return round;
     });
   }
   const waiting = (await storage.homeStatusRounds.listHomeStatusRounds()).filter(
-    (round) => round.closedAt && round.update,
+    (round) => round.closedAt && round.updatePending,
   );
   if (waiting.length === 0) return;
   const settings = normalizeAgentMessagingSettings(
@@ -241,6 +284,13 @@ export async function settleHomeStatusRounds(
       storage.homeStatusRounds.updateHomeStatusRound(round.id, dropUpdate);
       continue;
     }
+    // Read again: a project may have been deleted since, and its reply with it.
+    const update = storage.homeStatusRounds.updateHomeStatusRound(round.id, (current) => {
+      if (!current.updatePending || current.update) return null;
+      current.update = writeUpdate(current);
+      return current;
+    })?.update;
+    if (!update) continue;
     try {
       // Idempotent by request id: a crash before the row is updated sends nothing twice.
       const sent = await storage.sendAgentMail(
@@ -255,8 +305,8 @@ export async function settleHomeStatusRounds(
           toEnvironmentId: coordinatorRuntimeId(home.id, main.id),
           toTabId: main.tabId,
           requestId: `status-update-${round.id}`,
-          subject: homeStatusSubject(round),
-          body: round.update!,
+          subject: update.subject,
+          body: update.body,
         },
         {
           notice: {
@@ -271,6 +321,11 @@ export async function settleHomeStatusRounds(
         ...(sent.placement === "bounced" ? {} : { updateMessageId: sent.id }),
       }));
     } catch (error) {
+      if (error instanceof AgentMailError && error.code === "idempotency-conflict") {
+        // An earlier text was accepted, then rewritten for a deleted project. One is enough.
+        storage.homeStatusRounds.updateHomeStatusRound(round.id, dropUpdate);
+        continue;
+      }
       // One refused update must not hold back another conversation's; retried next time.
       failure ??= error;
     }
@@ -280,6 +335,7 @@ export async function settleHomeStatusRounds(
 
 function dropUpdate(round: HomeStatusRound): HomeStatusRound {
   delete round.update;
+  delete round.updatePending;
   return round;
 }
 

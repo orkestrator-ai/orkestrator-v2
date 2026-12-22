@@ -226,8 +226,8 @@ coordinator conversation, and when it started waiting (null when that was
 never recorded). It lists:
 
 - questions and approvals pending in an environment's agent tabs and in
-  project coordinator conversations, unanswered inline questions, interaction
-  cards and credential requests;
+  project coordinator conversations, each unanswered inline question (with a
+  fixed title), interaction cards and credential requests;
 - terminal agents and shell commands that wait for input;
 - setup commands and coordinator requests that need approval;
 - environments that failed to set up, start, stop or be deleted, failed agent
@@ -243,10 +243,15 @@ body or transcript is included. The first page of an unfiltered read adds
 
 A page holds 50 items. `total` counts all of them, and the cursor is a
 position rather than an offset, so an item resolved between two pages never
-hides another. Whatever could not be read is in `unknown` with its machine,
+hides another. A machine cuts its page before the command node checks its
+projects, so when some are refused (gone, or another repository now) and the
+page was full, it is asked again without them. Whatever could not be read is in `unknown` with its machine,
 project and a fixed reason, and `unknownTotal` counts it: an offline machine,
 one too old for the command, one that did not answer within 10 seconds, a
-project whose repository changed, or a single session whose state is unknown.
+project whose repository changed, or a single session whose state is unknown
+or whose pending request could not be read again. A page names at most 100 of
+them: every page of items repeats the first 100, and once the items end the
+same cursor pages through the rest.
 An agent seen waiting whose request cannot be read is still listed, with a
 generic title.
 
@@ -271,13 +276,17 @@ projects:
   says to include every project.
 
 Only a turn the user started that is still running in the main conversation
-can ask, checked before and after the directory is read. A call from a mail
+can ask, checked before and after the directory is read. It must be the same
+turn with the same machine filter: a newer prompt that starts meanwhile
+refuses the call. A call from a mail
 turn, a side conversation or a finished turn is refused and sends nothing. One
 question reaches at most 200 coordinators.
 
 The question is recorded as a round (`home-status-rounds`) before anything is
 sent. The same request ID replays it, and so does the same question to the
-same selection while the round is open. `HomeStatusSender`
+same selection while the round is open. An ID that joined an open round this
+way (at most 50 per round) is kept with it, so it still replays after the
+round closed. `HomeStatusSender`
 (`commands/home-status-sender.ts`) then hands the questions over, at most four
 at a time, starting coordinators that are not open. Each project's question
 has one ID, which is its delivery key, so an attempt whose answer was lost, or
@@ -310,9 +319,14 @@ every 10 seconds. Agent Mail then delivers one combined update
 (`home-status-update`) that accounts for every project: who replied, did not
 answer in time, is offline, could not start, could not be asked, runs an older
 version or was not asked. Replies are quoted line by line as untrusted data
-and shortened evenly when they do not fit. When nobody could be asked, the
-tool's own answer is complete and no update follows. A reply that arrives
-later is kept and marked late, and does not start a turn. `get_status_update`
+and shortened evenly when they do not fit; when even that is not enough, the
+update says how many replies it left out. Its subject and text are fixed when
+the round closes. An update that cannot be mailed, because Orkestrator's inbox
+is muted or full, is kept and retried, and holds back no other question. When
+nobody could be asked, the tool's own answer is complete and no update
+follows. A reply that arrives after the deadline is kept and marked late, and does not start a turn.
+Deleting a project on the command node removes its reply from the round and
+from an update not sent yet, and refuses a later one. `get_status_update`
 reads any of the last 10 rounds at any time, with replies in full, and sends
 nothing.
 

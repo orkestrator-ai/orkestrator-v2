@@ -154,18 +154,18 @@ class Collector {
     if (!native) return this.unread(projectId, label);
     const base = { projectId, ...where };
     const id = `${environmentId}:${logicalSessionKey}`;
-    // Unanswered inline questions never park the turn: one item per session.
-    const inline = native.sessionInlineQuestion?.(environmentId, agent, logicalSessionKey);
-    if (inline)
+    // Unanswered inline questions never park the turn. Their text stays in the tab.
+    for (const question of native.sessionInlineQuestions?.(
+      environmentId,
+      agent,
+      logicalSessionKey,
+    ) ?? [])
       this.add({
         ...base,
-        id: `inline:${id}`,
+        id: `inline:${id}:${question.id}`,
         kind: "question",
-        title:
-          inline.count > 1
-            ? `${inline.count} questions for you`
-            : [inline.label, inline.detail].filter(Boolean).join(": "),
-        since: time(inline.since),
+        title: question.label,
+        since: time(question.since),
         blocking: false,
       });
     const cached = native
@@ -195,6 +195,8 @@ class Collector {
         since: time(request.createdAt),
         blocking: request.blocking !== false,
       });
+    // It held a request when last seen, and nothing says that one is settled.
+    if (!requests && activity !== "waiting") this.unread(projectId, label);
     // Seen waiting, but what it waits for is unreadable: still an item.
     if (!pending.length && activity === "waiting")
       this.add({

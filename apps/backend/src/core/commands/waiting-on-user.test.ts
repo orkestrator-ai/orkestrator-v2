@@ -69,7 +69,9 @@ function world(options: {
   layouts?: Record<string, unknown>;
   activity?: Record<string, string>;
   requests?: Record<string, unknown[] | Error>;
-  inline?: Record<string, unknown>;
+  inline?: Record<string, { id: string; label: string; since: number }[]>;
+  /** Sessions whose cached view shows a pending request. */
+  cached?: Record<string, unknown[]>;
   prompts?: unknown[];
   credentials?: unknown[];
   cards?: unknown[];
@@ -94,8 +96,9 @@ function world(options: {
       coordinators: { listCoordinatorWorkspaces: async () => options.workspaces ?? [] },
     },
     nativeAgents: {
-      sessionInlineQuestion: (_env: string, _agent: string, key: string) => options.inline?.[key],
-      cachedProjectionSnapshot: () => null,
+      sessionInlineQuestions: (_env: string, _agent: string, key: string) => options.inline?.[key],
+      cachedProjectionSnapshot: (_env: string, _agent: string, key: string) =>
+        options.cached?.[key] ? { interactions: options.cached[key] } : null,
       sessionTurnActivitySnapshot: (_env: string, _agent: string, key: string) =>
         options.activity?.[key] ?? "idle",
       sessionPendingInteractions: async ({ logicalSessionKey }: { logicalSessionKey: string }) => {
@@ -222,6 +225,45 @@ describe("what waits on the user on one machine", () => {
     ]);
     // The provider error's own text goes nowhere.
     expect(JSON.stringify(answer)).not.toContain("bridge is down");
+  });
+
+  test("a session last seen holding a request is unreadable, not clear, when the request cannot be read", async () => {
+    const held = [request("r1", "question", "Which region?", 2, { blocking: false })];
+    const { read } = world({
+      environments: [environment("one"), environment("two"), environment("three")],
+      layouts: { one: layout(["tab-1"]), two: layout(["tab-2"]), three: layout(["tab-3"]) },
+      activity: { "env-one:tab-1": "working", "env-two:tab-2": "idle", "env-three:tab-3": "idle" },
+      cached: { "env-one:tab-1": held, "env-two:tab-2": held, "env-three:tab-3": held },
+      // The third was answered since: a read that succeeds settles it.
+      requests: { "env-one:tab-1": new Error("bridge is down"), "env-two:tab-2": held },
+    });
+    const answer = await read();
+    expect(answer.items).toEqual([
+      expect.objectContaining({ environmentId: "two", kind: "question", blocking: false }),
+    ]);
+    expect(answer.projects[0]!.unreadable).toEqual(["an agent in Env one"]);
+  });
+
+  test("each unanswered inline question is its own item, stable across pages", async () => {
+    const { read } = world({
+      environments: [environment("one")],
+      layouts: { one: layout(["tab-1"]) },
+      inline: {
+        "env-one:tab-1": ["b", "a", "c"].map((id, index) => ({
+          id,
+          label: "Question for you",
+          since: ms(index === 2 ? 4 : 3),
+        })),
+      },
+    });
+    const first = await read({ limit: 2 });
+    expect(first.total).toBe(3);
+    const last = first.items.at(-1)!;
+    const second = await read({ limit: 2, after: { since: last.since!, id: last.id } });
+    const items = [...first.items, ...second.items];
+    expect(items.map((item) => item.id.split(":").at(-1))).toEqual(["a", "b", "c"]);
+    expect(items.map((item) => item.since)).toEqual([at(3), at(3), at(4)]);
+    expect(items[0]).toMatchObject({ kind: "question", blocking: false, tabId: "tab-1" });
   });
 
   test("an idle agent costs no provider read and lists nothing", async () => {
@@ -356,7 +398,7 @@ describe("what waits on the user on one machine", () => {
     const { read } = world({
       environments: [environment("one")],
       inline: {
-        "env-one:tab-1": { count: 1, label: `Choose\n\u001b[31m${"x".repeat(900)}`, since: ms(1) },
+        "env-one:tab-1": [{ id: "q", label: `Choose\n\u001b[31m${"x".repeat(900)}`, since: ms(1) }],
       },
       layouts: { one: layout(["tab-1"]) },
     });

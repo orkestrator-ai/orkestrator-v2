@@ -224,7 +224,7 @@ async function ask(input: Ask, context: CommandContext) {
   const reused = () =>
     refuse("This request ID already names a different question or selection. Use a fresh one.");
   // A lost answer is confirmed whatever has changed since, and asks nobody again.
-  const stored = storage.homeStatusRounds.getHomeStatusRound(id);
+  const stored = await storage.homeStatusRounds.findHomeStatusRound(conversationId, requestId);
   if (stored) {
     if (stored.payloadHash !== payloadHash) return reused();
     return { ...roundView(stored), replayed: true };
@@ -233,6 +233,13 @@ async function ask(input: Ask, context: CommandContext) {
     coordinatorConversationRunnable(home, conversation) &&
     userTurnActive(context, home, conversation);
   if (!isUserTurn(caller)) return refuse(onlyUser);
+  /** Admission stamps each turn with its start and the machine filter the user chose for it. */
+  const turnOf = ({ conversation }: typeof caller) =>
+    JSON.stringify([
+      conversation.lastTurnStartedAt ?? null,
+      readCoordinatorMachineFilter(conversation.homeMachineFilter),
+    ]);
+  const askingTurn = turnOf(caller);
 
   const [layout, summaries, projects, profile, config] = await Promise.all([
     storage.nodes.getPortalLayout(),
@@ -307,7 +314,7 @@ async function ask(input: Ask, context: CommandContext) {
   const asking = targets.filter((target) => target.state === "pending").length;
   if (asking > MAX_HOME_STATUS_ASKED)
     return refuse(
-      `That would ask ${asking} coordinators; one question reaches at most ${MAX_HOME_STATUS_ASKED}. Name fewer projects.`,
+      `That would ask ${asking} coordinators; one question reaches at most ${MAX_HOME_STATUS_ASKED}. Use scope named and split the projects over several questions.`,
     );
   const unlisted =
     input.scope === "named"
@@ -329,9 +336,12 @@ async function ask(input: Ask, context: CommandContext) {
     // Nobody to wait for: this answer is the whole update, so none is mailed.
     ...(asking === 0 ? { closedAt: new Date(now).toISOString() } : {}),
   };
-  // The reads above took time. The turn that asked must still be the user's.
+  // The reads above took time. The very turn that asked must still be running:
+  // a newer prompt may want something else, or show other machines.
   const current = await main();
   if (!current || !isUserTurn(current)) return refuse(onlyUser);
+  if (turnOf(current) !== askingTurn)
+    return refuse("The user's turn that asked has ended and a newer one is running.");
   const admission = storage.homeStatusRounds.admitHomeStatusRound(round);
   if (admission.outcome === "conflict") return reused();
   if (admission.outcome === "too-many-open")
@@ -433,7 +443,9 @@ export function registerHomeStatus(register: CommandRegistrar) {
       )
       .reverse();
     const requestId = input.requestId?.trim();
-    const round = requestId ? rounds.find((row) => row.requestId === requestId) : rounds[0];
+    const round = requestId
+      ? rounds.find((row) => row.requestId === requestId || row.aliases?.includes(requestId))
+      : rounds[0];
     const requests = rounds.map((row) => ({
       requestId: row.requestId,
       askedAt: row.createdAt,

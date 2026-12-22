@@ -5,7 +5,7 @@ import { toNodeProjectSummary } from "@orkestrator/protocol/node-summaries";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
 import type { homeFleet } from "../coordinator/index.js";
 import { NodeUnavailableError } from "../nodes/index.js";
-import { HOME_WAITING_PAGE, readWaitingOnUser } from "./home-waiting.js";
+import { HOME_WAITING_PAGE, HOME_WAITING_UNKNOWN_PAGE, readWaitingOnUser } from "./home-waiting.js";
 
 type Fleet = ReturnType<typeof homeFleet>;
 type Row = { id: string; projectId: string; since: string | null; [field: string]: unknown };
@@ -52,9 +52,11 @@ function world(
     const machine = machines[nodeId]!;
     if (machine.fail) throw machine.fail;
     const order = (item: Row) => [item.since ?? "~", item.id] as const;
-    const items = (machine.items ?? []).toSorted((left, right) =>
-      order(left).join("\0") < order(right).join("\0") ? -1 : 1,
-    );
+    // As the real command does: only the projects asked about, before the page is cut.
+    const unasked = new Set(machine.projects.filter((id) => !args.projectIds.includes(id)));
+    const items = (machine.items ?? [])
+      .filter((item) => !unasked.has(item.projectId))
+      .toSorted((a, b) => (order(a).join("\0") < order(b).join("\0") ? -1 : 1));
     const { after } = args;
     return {
       items: items
@@ -234,6 +236,93 @@ describe("everything waiting on the user, across machines", () => {
       "team/partly: Could not read environment Env two.",
       "team/silent: Its machine did not report on it.",
     ]);
+  });
+
+  test("a full machine page of rows that cannot be confirmed never hides the valid ones behind it", async () => {
+    const early = Array.from({ length: 120 }, (_, index) =>
+      row(`a${String(index).padStart(3, "0")}`, index % 2 ? "moved" : "gone", minute(0)),
+    );
+    // More than a page of valid rows, mixed with refused ones across the boundary.
+    const mixed = Array.from({ length: 130 }, (_, index) =>
+      row(`b${String(index).padStart(3, "0")}`, index % 2 ? "moved" : "app", minute(1)),
+    );
+    const { fleet, answer } = world({
+      bk_a: { projects: ["moved", "gone", "app"], items: [...early, ...mixed] },
+    });
+    let reads = 0;
+    const invoke = (async (_command: string, args: never) => {
+      reads += 1;
+      const reply = answer("bk_a", args);
+      return {
+        ...reply,
+        projects: reply.projects.map((project) =>
+          project.projectId === "moved"
+            ? { ...project, repositoryHint: "github.com/other/repo" }
+            : project.projectId === "gone"
+              ? { ...project, found: false }
+              : project,
+        ),
+      };
+    }) as unknown as ControlMcpInvoker;
+    const seen: unknown[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const page = await readWaitingOnUser(invoke, fleet, cursor ? { cursor } : {});
+      pages += 1;
+      expect(page.total).toBe(65);
+      expect(page.items.length).toBeGreaterThan(0);
+      expect(page.unknownTotal).toBe(2);
+      seen.push(...page.items.map((item) => item.title));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor && pages < 10);
+    expect(pages).toBe(2);
+    // One repeat at most: the second read leaves the refused projects out.
+    expect(reads).toBeLessThanOrEqual(4);
+    expect(seen).toEqual(
+      mixed.filter((item) => item.projectId === "app").map((item) => `Title ${item.id}`),
+    );
+  });
+
+  test("every unknown project can be read, however many there are, and items come first", async () => {
+    const offline = Array.from(
+      { length: 2 * HOME_WAITING_UNKNOWN_PAGE + 1 },
+      (_, index) => `off-${String(index).padStart(3, "0")}`,
+    );
+    const { fleet, invoke } = world({
+      bk_a: {
+        projects: ["app"],
+        items: Array.from({ length: HOME_WAITING_PAGE + 10 }, (_, index) =>
+          row(`i${String(index).padStart(3, "0")}`, "app", minute(1)),
+        ),
+      },
+      bk_off: { projects: offline, reachable: false },
+    });
+    const pages: Awaited<ReturnType<typeof readWaitingOnUser>>[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: (typeof pages)[number] = await readWaitingOnUser(
+        invoke,
+        fleet,
+        cursor ? { cursor } : {},
+      );
+      pages.push(page);
+      expect(page.unknownTotal).toBe(offline.length);
+      cursor = page.nextCursor;
+    } while (cursor && pages.length < 10);
+    expect(pages.map((page) => page.items.length)).toEqual([HOME_WAITING_PAGE, 10, 0, 0]);
+    // The first page of items already names unknown projects.
+    expect(pages[0]!.unknown).toEqual(pages[1]!.unknown);
+    expect(pages.slice(1).flatMap((page) => page.unknown.map(({ project }) => project))).toEqual(
+      offline.map((id) => `team/${id}`),
+    );
+    // With nothing waiting at all, the unknown entries still page.
+    const alone = world({ bk_off: { projects: offline, reachable: false } });
+    const first = await readWaitingOnUser(alone.invoke, alone.fleet);
+    const second = await readWaitingOnUser(alone.invoke, alone.fleet, {
+      cursor: first.nextCursor!,
+    });
+    expect(second.unknown[0]!.project).toBe(`team/off-${HOME_WAITING_UNKNOWN_PAGE}`);
   });
 
   test("keys narrow the read to those projects' machines and name keys that are not visible", async () => {

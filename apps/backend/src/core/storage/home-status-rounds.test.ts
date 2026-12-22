@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  MAX_HOME_STATUS_ALIASES,
   MAX_HOME_STATUS_ROUNDS,
   MAX_OPEN_HOME_STATUS_ROUNDS,
   type HomeStatusRound,
@@ -78,9 +79,41 @@ describe("status question rounds", () => {
       round: { id: "round-1" },
     });
     store.updateHomeStatusRound("round-1", (stored) => ({ ...stored, closedAt: "2026-12-02" }));
-    expect(store.admitHomeStatusRound(round(2, { payloadHash: "hash-1" }))).toMatchObject({
-      outcome: "admitted",
+    // A retry of either ID after the round closed and the backend restarted asks nobody again.
+    const later = new StorageService(directory);
+    await later.init();
+    for (const index of [1, 2]) {
+      expect(
+        await later.homeStatusRounds.findHomeStatusRound("main", `request-${index}`),
+      ).toMatchObject({ id: "round-1" });
+      expect(
+        later.homeStatusRounds.admitHomeStatusRound(round(index, { payloadHash: "hash-1" })),
+      ).toMatchObject({ outcome: "replayed", round: { id: "round-1" } });
+    }
+    expect(await later.homeStatusRounds.findHomeStatusRound("side", "request-2")).toBeNull();
+    // The joined ID is taken: it cannot stand for another question.
+    expect(later.homeStatusRounds.admitHomeStatusRound(round(2))).toEqual({ outcome: "conflict" });
+    // The same question under a third ID is a new round now that this one closed.
+    expect(
+      later.homeStatusRounds.admitHomeStatusRound(round(3, { payloadHash: "hash-1" })),
+    ).toMatchObject({ outcome: "admitted" });
+    expect(await later.homeStatusRounds.listHomeStatusRounds()).toHaveLength(2);
+  });
+
+  test("the request IDs that join one round are bounded, and a refused one is not replayed", async () => {
+    const storage = new StorageService(await openDirectory());
+    await storage.init();
+    const { homeStatusRounds: store } = storage;
+    store.admitHomeStatusRound(round(0, { payloadHash: "same" }));
+    for (let index = 1; index <= MAX_HOME_STATUS_ALIASES; index += 1)
+      expect(store.admitHomeStatusRound(round(index, { payloadHash: "same" })).outcome).toBe(
+        "replayed",
+      );
+    expect(store.admitHomeStatusRound(round(99, { payloadHash: "same" }))).toEqual({
+      outcome: "too-many-open",
     });
+    expect(store.admitHomeStatusRound(round(1, { payloadHash: "same" })).outcome).toBe("replayed");
+    expect(store.getHomeStatusRound("round-0")!.aliases).toHaveLength(MAX_HOME_STATUS_ALIASES);
   });
 
   test("open rounds are bounded and never dropped; only settled ones make room", async () => {
@@ -102,7 +135,7 @@ describe("status question rounds", () => {
     );
 
     // Round 0 stays open, and round 1's update was not handed over yet.
-    close(1, { update: "waiting for Agent Mail" });
+    close(1, { updatePending: true });
     for (let index = 2; index < MAX_OPEN_HOME_STATUS_ROUNDS; index += 1) close(index);
     for (let index = 5; index < 20; index += 1) {
       expect(store.admitHomeStatusRound(round(index)).outcome).toBe("admitted");
@@ -131,26 +164,47 @@ describe("status question rounds", () => {
     expect(store.updateHomeStatusRound("broken", (stored) => stored)).toBeNull();
   });
 
-  test("deleting a project drops its reply and leaves the others", async () => {
+  test("deleting a project drops its reply and unsent text, and leaves the others", async () => {
     const storage = new StorageService(await openDirectory());
     await storage.init();
     const project = await storage.addProject(createProject("https://github.com/team/app.git"));
     const { homeStatusRounds: store } = storage;
+    const nodeId = (await storage.previewServices.getPreviewBackendIdentity())
+      .instanceId as HomeStatusTarget["nodeId"];
     const reply = { body: "Private progress", at: "2026-12-01", late: false };
     store.admitHomeStatusRound(
       round(1, {
+        closedAt: "2026-12-02T00:00:00.000Z",
+        updatePending: true,
+        update: { subject: "Status update", body: "> Private progress" },
         targets: [
-          target(project.id, { state: "replied", reply }),
+          target(project.id, { nodeId, state: "replied", reply }),
+          // Another machine's project that happens to have the same ID there.
+          target(project.id, {
+            nodeId: "bk_remote" as HomeStatusTarget["nodeId"],
+            questionId: "q-remote",
+            state: "replied",
+            reply: { ...reply, body: "Remote progress" },
+          }),
           target("other", { state: "replied", reply: { ...reply, body: "Still here" } }),
         ],
       }),
     );
     await storage.removeProject(project.id);
-    expect(store.getHomeStatusRound("round-1")!.targets).toEqual([
+    const stored = store.getHomeStatusRound("round-1")!;
+    expect(JSON.stringify(stored)).not.toContain("Private progress");
+    // Still owed: the update is written again without that reply.
+    expect(stored).toMatchObject({ updatePending: true });
+    expect(stored.targets).toEqual([
       expect.not.objectContaining({ reply: expect.anything() }),
+      expect.objectContaining({
+        state: "replied",
+        reply: expect.objectContaining({ body: "Remote progress" }),
+      }),
       expect.objectContaining({ reply: expect.objectContaining({ body: "Still here" }) }),
     ]);
-    expect(store.getHomeStatusRound("round-1")!.targets[0]).toMatchObject({
+    expect(stored.targets[0]).toMatchObject({
+      deleted: true,
       state: "unavailable",
       reason: "The project was deleted.",
     });

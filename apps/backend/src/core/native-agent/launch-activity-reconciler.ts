@@ -125,8 +125,11 @@ type InlineQuestionMemory = {
 type ObservedSessionActivity = {
   /** Presentation only. Inline questions never park the provider turn. */
   inlineQuestion?: AgentPendingInteractionSummary;
-  /** The unanswered inline question IDs behind `inlineQuestion`, oldest first. */
-  inlineQuestionIds?: readonly string[];
+  /**
+   * The unanswered inline questions behind `inlineQuestion`, oldest first,
+   * each with when this backend first saw it open.
+   */
+  inlineQuestions?: readonly { id: string; since: number }[];
   providerSessionId: string;
   state: AgentActivityState;
   readyForInput?: boolean;
@@ -296,9 +299,7 @@ export class NativeAgentLaunchActivityReconciler {
         ? {
             ...activity,
             inlineQuestion: previous.inlineQuestion,
-            ...(previous.inlineQuestionIds
-              ? { inlineQuestionIds: previous.inlineQuestionIds }
-              : {}),
+            ...(previous.inlineQuestions ? { inlineQuestions: previous.inlineQuestions } : {}),
           }
         : activity,
     );
@@ -1673,10 +1674,17 @@ export class NativeAgentLaunchActivityReconciler {
               : this.host.now(),
         }
       : undefined;
+    const seenSince = new Map(
+      currentObservation?.inlineQuestions?.map((item) => [item.id, item.since]),
+    );
+    const inlineQuestions = inlineQuestionIds.map((id) => ({
+      id,
+      since: seenSince.get(id) ?? this.host.now(),
+    }));
     this.observedSessionActivity.set(session.key, {
       providerSessionId: session.providerSessionId,
       state,
-      ...(inlineQuestion ? { inlineQuestion, inlineQuestionIds: [...inlineQuestionIds] } : {}),
+      ...(inlineQuestion ? { inlineQuestion, inlineQuestions } : {}),
       ...(readyForInput !== undefined ? { readyForInput } : {}),
       ...(completionPending !== undefined ? { completionPending } : {}),
       ...(contentRevision !== undefined ? { contentRevision } : {}),

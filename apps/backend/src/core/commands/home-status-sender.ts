@@ -93,17 +93,30 @@ export async function deliverStatusQuestion(
 export class HomeStatusSender {
   private readonly running = new Map<string, Promise<void>>();
   private stopped = false;
+  /** The last pass could not settle, so the next failure is not logged again. */
+  private settleFailing = false;
 
   constructor(
     private readonly context: CommandContext,
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** Starts what is due and settles what is finished. Never waits for a delivery. */
+  /**
+   * Starts what is due and settles what is finished. Never waits for a
+   * delivery. A finished round whose update cannot be mailed (a muted or full
+   * inbox) keeps it for the next pass and holds back no question.
+   */
   async advance(): Promise<void> {
     if (this.stopped) return;
     const { storage } = this.context;
-    await settleHomeStatusRounds(storage, this.now());
+    try {
+      await settleHomeStatusRounds(storage, this.now());
+      this.settleFailing = false;
+    } catch (error) {
+      if (!this.settleFailing)
+        log.warn("home-status.settle-failed", { error: formatLogError(error, { message: false }) });
+      this.settleFailing = true;
+    }
     for (const round of await storage.homeStatusRounds.listHomeStatusRounds()) {
       if (round.closedAt) continue;
       for (const target of round.targets) {

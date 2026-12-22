@@ -973,6 +973,13 @@ reason.
 - **Cursor `sandboxOptions.binaryPath` (2026-12-03).** The vendored platform
   package already supplies the helper, and the path is process-wide: the
   first agent's value wins and a different one fails the run.
+- **Claude `projectConfigRoot` (2026-12-22).** It would load project settings
+  from a trusted directory instead of the checkout. Read-only reviewers and
+  coordinators already run with `settingSources: []`, and host sessions load
+  only `user` settings unless the user turns on Project resources, so an
+  untrusted branch's settings do not load there. A container holds one
+  checkout and so has no other root to name. The one place it could help is a
+  host worktree with Project resources on, which would need a new setting.
 
 ### Candidates
 

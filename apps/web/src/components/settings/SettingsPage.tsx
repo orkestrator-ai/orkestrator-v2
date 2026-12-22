@@ -345,7 +345,7 @@ export function SettingsPage({
           setLoading(false);
         }
       };
-      loadConfig();
+      void loadConfig();
     }
   }, [open, initialLoadDone, setConfig, setLoading]);
 

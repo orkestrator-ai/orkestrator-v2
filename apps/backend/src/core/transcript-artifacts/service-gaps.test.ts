@@ -317,25 +317,29 @@ describe("receipt freshness at publish", () => {
     }
   });
 
-  test("a different browser build makes a Mermaid receipt stale when a browser is known", async () => {
+  test("a diagram can be previewed and published without Chromium", async () => {
+    const status = h.runner.status();
+    h.runner.status = () => ({ ...status, available: false, diagramsAvailable: true });
+    const diagram = await receiptFor({
+      title: "Diagram",
+      summary: "Browser-free preview",
+      payload: { kind: "mermaid", source: "graph TD; A-->B" },
+    });
+    expect((await publish(diagram.artifactId, diagram.receiptId)).ok).toBe(true);
+  });
+
+  test("a Mermaid receipt names no browser, so a browser update leaves it publishable", async () => {
     const mermaid = await receiptFor({
       title: "M",
       summary: "",
       payload: { kind: "mermaid", source: "graph TD; A-->B" },
     });
     h.runner.browserBuild = "chromium-test-2";
-    const stale = await publish(mermaid.artifactId, mermaid.receiptId);
-    expect(stale.error.code).toBe("preview_stale");
-    expect(stale.error.message).toContain("browserBuild");
-    h.runner.browserBuild = "chromium-test-1";
     expect((await publish(mermaid.artifactId, mermaid.receiptId)).ok).toBe(true);
   });
 
   test("a Mermaid receipt stamped without worker attestation stays stale without a runner", async () => {
-    h.runner.bundleHashes.mermaid = dependencyListIdentity([
-      RENDERER_BUNDLES.mermaid,
-      RENDERER_BUNDLES.dompurify,
-    ]);
+    h.runner.bundleHashes.mermaid = dependencyListIdentity([RENDERER_BUNDLES.mermaid]);
     const { artifactId, receiptId } = await receiptFor({
       title: "M",
       summary: "",

@@ -473,7 +473,7 @@
     "./testing/antigravity-question-form": "./src/testing/antigravity-question-form.ts"
   },
   "dependencies": {
-    "effect": "4.1.5"
+    "effect": "4.2.1"
   },
   "scripts": {
     "test": "bun test --preload ../../tests/setup-node.ts src --parallel",

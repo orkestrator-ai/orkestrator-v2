@@ -191,6 +191,7 @@ function viteBuild(dist: string, env: NodeJS.ProcessEnv) {
       "bunx",
       "vite",
       "build",
+      "--bypass-lock",
       "--manifest",
       "--emptyOutDir",
       "--outDir",

@@ -93,6 +93,7 @@ export const TERMINAL_LOG_AREAS = defineLogAreas({
       "persistent-buffer.load-failed": "A saved session's buffer could not be loaded.",
       "persistent-buffer.save-failed": "Saving a session's buffer during cleanup failed.",
       "buffer.restore-failed": "Writing a saved buffer back into a terminal threw.",
+      "find.load-failed": "The terminal search add-on could not be loaded.",
       "buffer.serialize-failed": "Serializing a terminal's buffer during cleanup threw.",
       "command.launching": "A tab began launching its command in a new session.",
       "bootstrap.failed": "A launch request for a new session failed; it may retry.",
@@ -133,6 +134,7 @@ export const TERMINAL_LOG_AREAS = defineLogAreas({
     description: "The renderer attaching a backend-managed environment setup terminal.",
     events: {
       "session.bind-from-environment": "The environment hook bound a setup session to a tab.",
+      "setup.listen-failed": "The environment-setup event listeners could not be registered.",
       "setup.started-received": "An environment-setup-started event arrived.",
       "setup.complete-received": "An environment-setup-complete event arrived.",
       "attach.state-changed": "A setup tab's attach inputs changed; runs per effect pass.",

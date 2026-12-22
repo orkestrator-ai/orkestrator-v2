@@ -459,6 +459,7 @@ type MockTerminal = {
   options: Record<string, unknown>;
   refresh: ReturnType<typeof mock>;
   focus: ReturnType<typeof mock>;
+  loadAddon: ReturnType<typeof mock>;
   hasSelection: ReturnType<typeof mock>;
   getSelection: ReturnType<typeof mock>;
   selectAll: ReturnType<typeof mock>;
@@ -476,6 +477,31 @@ type MockTerminal = {
   };
 };
 
+const findAddon = {
+  onDidChangeResults: mock(
+    (listener: (event: { resultIndex: number; resultCount: number }) => void) => {
+      findResultsListener = listener;
+      return {
+        dispose: () => {
+          if (findResultsListener === listener) findResultsListener = undefined;
+        },
+      };
+    },
+  ),
+  findNext: mock((_term: string) => true),
+  findPrevious: mock((_term: string) => true),
+  clearDecorations: mock(() => {}),
+};
+let findResultsListener:
+  ((event: { resultIndex: number; resultCount: number }) => void) | undefined;
+mock.module("@xterm/addon-search", () => ({
+  SearchAddon: class {
+    constructor() {
+      return findAddon;
+    }
+  },
+}));
+
 function createMockTerminal(): MockTerminal {
   return {
     cols: 80,
@@ -491,6 +517,7 @@ function createMockTerminal(): MockTerminal {
     },
     refresh: mock(() => {}),
     focus: mock(() => {}),
+    loadAddon: mock(() => {}),
     hasSelection: mock(() => false),
     getSelection: mock(() => ""),
     selectAll: mock(() => {}),
@@ -6757,6 +6784,126 @@ describe("PersistentTerminal", () => {
     await releaseBootstrapAttempt(clocks);
     await waitFor(() => {
       expect(bootstrapWrites()).toContain('codex "Fix line one\nand line two"\n');
+    });
+  });
+
+  describe("find", () => {
+    const terminalView = (data = createTerminalData(), visible = true) => (
+      <PersistentTerminal
+        terminalData={data}
+        tabId="tab-1"
+        tabType="plain"
+        containerId="container-1"
+        environmentId="env-1"
+        isEnvironmentVisible={visible}
+        isActive
+        isFocused={visible}
+        isFirstTab={false}
+        paneId="pane-1"
+      />
+    );
+    const renderTerminal = () => renderInAppCommandScope(terminalView());
+    const press = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { cancelable: true, bubbles: true, ...init });
+      const stopPropagation = spyOn(event, "stopPropagation");
+      let handled: boolean | undefined;
+      act(() => {
+        handled = terminalKeyHandler?.(event);
+      });
+      return { event, handled, stopPropagation };
+    };
+
+    it("releases search when the environment hides with its terminal still active", async () => {
+      const data = createTerminalData();
+      const view = renderInAppCommandScope(terminalView(data));
+      press({ key: "f", metaKey: true });
+      await waitFor(() => expect(findResultsListener).toBeDefined());
+      fireEvent.change(screen.getByRole("textbox", { name: "Find in terminal" }), {
+        target: { value: "warning" },
+      });
+      findAddon.clearDecorations.mockClear();
+      view.rerender(terminalView(data, false));
+      expect(findResultsListener).toBeUndefined();
+      expect(findAddon.clearDecorations).toHaveBeenCalledTimes(1);
+      findAddon.findPrevious.mockClear();
+      view.rerender(terminalView(data));
+      await waitFor(() =>
+        expect(findAddon.findPrevious).toHaveBeenCalledWith(
+          "warning",
+          expect.objectContaining({ incremental: true }),
+        ),
+      );
+      expect(findResultsListener).toBeDefined();
+    });
+
+    it("reports an add-on failure and searches the retained query on retry", async () => {
+      renderTerminal();
+      portalTerminal!.loadAddon.mockImplementationOnce(() => {
+        throw new Error("load failed");
+      });
+      press({ key: "f", metaKey: true });
+      const input = screen.getByRole("textbox", { name: "Find in terminal" });
+      fireEvent.change(input, { target: { value: "warning" } });
+      expect((await screen.findByRole("alert")).textContent).toContain("Find unavailable");
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(findAddon.findPrevious).toHaveBeenLastCalledWith(
+          "warning",
+          expect.objectContaining({ incremental: true }),
+        ),
+      );
+      expect(screen.queryByRole("alert") === null).toBe(true);
+      expect(document.activeElement === input).toBe(true);
+    });
+
+    it("opens on Cmd+F and Ctrl+Shift+F, and leaves Ctrl+F to the shell", async () => {
+      renderTerminal();
+      expect(press({ key: "f", ctrlKey: true }).handled).toBe(true);
+      expect(screen.queryAllByRole("search")).toHaveLength(0);
+
+      const opened = press({ key: "f", metaKey: true });
+      expect(opened.handled).toBe(false);
+      expect(opened.event.defaultPrevented).toBe(true);
+      // A chat in another pane listens on the document for the same chord.
+      expect(opened.stopPropagation).toHaveBeenCalled();
+      const input = screen.getByRole("textbox", { name: "Find in terminal" });
+      expect(document.activeElement === input).toBe(true);
+
+      fireEvent.click(screen.getByRole("button", { name: "Close find" }));
+      expect(screen.queryAllByRole("search")).toHaveLength(0);
+      press({ key: "F", ctrlKey: true, shiftKey: true });
+      expect(screen.queryAllByRole("search")).toHaveLength(1);
+    });
+
+    it("searches as you type, moves with Enter and returns focus on Escape", async () => {
+      renderTerminal();
+      press({ key: "f", metaKey: true });
+      const input = screen.getByRole("textbox", { name: "Find in terminal" });
+      await waitFor(() => expect(findResultsListener).toBeDefined());
+      fireEvent.change(input, { target: { value: "error" } });
+      await waitFor(() =>
+        expect(findAddon.findPrevious).toHaveBeenLastCalledWith(
+          "error",
+          expect.objectContaining({ incremental: true }),
+        ),
+      );
+      act(() => findResultsListener!({ resultIndex: 2, resultCount: 3 }));
+      expect(screen.getByText("3 of 3")).toBeDefined();
+      act(() => findResultsListener!({ resultIndex: -1, resultCount: 1_000 }));
+      expect(screen.getByText("1000+")).toBeDefined();
+
+      findAddon.findPrevious.mockClear();
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(findAddon.findPrevious).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+      expect(findAddon.findNext).toHaveBeenCalledTimes(1);
+
+      portalTerminal!.focus.mockClear();
+      findAddon.clearDecorations.mockClear();
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(screen.queryAllByRole("search")).toHaveLength(0);
+      expect(findAddon.clearDecorations).toHaveBeenCalled();
+      expect(portalTerminal!.focus).toHaveBeenCalled();
     });
   });
 });

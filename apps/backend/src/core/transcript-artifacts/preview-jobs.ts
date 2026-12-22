@@ -26,17 +26,11 @@ import { designBootstrap } from "@orkestrator/protocol/design-runtime";
 import { ARTIFACT_FRAME_CHANNEL } from "@orkestrator/protocol/artifact-frame-channel";
 import {
   INTERACTIVE_HTML_POLICY,
-  MERMAID_POLICY,
   STATIC_PRESENTATION_POLICY,
 } from "@orkestrator/protocol/rich-content-policy";
 import { staticHtmlDocumentText } from "@orkestrator/protocol/static-html-document-text";
 import type { ArtifactDiagnostic } from "@orkestrator/protocol/transcript-artifacts";
 
-import {
-  RENDERER_BUNDLES,
-  loadPinnedBundle,
-  mermaidRendererBundleHash,
-} from "./dependency-manifest.js";
 import { runProbes } from "./preview-probes.js";
 import {
   JobFailure,
@@ -53,6 +47,7 @@ import {
   readinessListener,
   settleAssets,
 } from "./preview-worker-browser.js";
+import { runMermaid } from "./preview-worker-mermaid.js";
 import { runHtmlPrint, runPdfThumbnail } from "./preview-worker-print.js";
 import {
   PAGE_RENDERING_VERSION,
@@ -86,7 +81,8 @@ export const DEAD_PROXY = { server: "http://127.0.0.1:9", bypass: "<-loopback>" 
 /** Distinct console and page errors returned to the author per preview. */
 const MAX_REPORTED_ERRORS = 5;
 
-type Emit = (event: WorkerEvent) => void;
+/** Resolves once the event was handed to the supervisor's pipe. */
+type Emit = (event: WorkerEvent) => void | Promise<void>;
 
 function emptyResult(kind: WorkerResult["kind"], browserBuild: string): WorkerResult {
   return {
@@ -147,7 +143,7 @@ async function launch(pkg: WorkerJobPackage, emit: Emit): Promise<LaunchedBrowse
   const pid = server.process()?.pid ?? null;
   const browser = await chromium.connect(server.wsEndpoint(), { timeout: 10_000 });
   const build = `chromium/${browser.version()}`;
-  emit({ t: "launched", browserPid: pid, browserBuild: build });
+  void emit({ t: "launched", browserPid: pid, browserBuild: build });
   return { server, browser, build };
 }
 
@@ -165,6 +161,11 @@ export async function runWorkerJob(pkg: WorkerJobPackage, emit: Emit): Promise<W
   let launched: LaunchedBrowser | undefined;
   const result = emptyResult(job.kind, "unknown");
   try {
+    // Mermaid needs no DOM, so its jobs never start a browser.
+    if (job.kind === "mermaid") {
+      await runMermaid(job, pkg, result, emit);
+      return result;
+    }
     launched = await launch(pkg, emit);
     result.browserBuild = launched.build;
     switch (job.kind) {
@@ -176,9 +177,6 @@ export async function runWorkerJob(pkg: WorkerJobPackage, emit: Emit): Promise<W
         return result;
       case "html-interactive":
         await runInteractive(launched.browser, job, pkg, result, remaining, emit);
-        return result;
-      case "mermaid":
-        await runMermaid(launched.browser, job, pkg, result, emit);
         return result;
       case "html-print":
         await runHtmlPrint(launched.browser, job, pkg, result, remaining, emit);
@@ -419,7 +417,7 @@ async function runInteractivePage(
     if (frame === page.mainFrame() && loaded) unexpectedNavigations++;
   });
 
-  emit({ t: "phase", phase: "navigating" });
+  void emit({ t: "phase", phase: "navigating" });
   const readinessDeadline = Date.now() + pkg.limits.readinessMs;
   try {
     await page.goto(PREVIEW_DOCUMENT_URL, { waitUntil: "load", timeout: pkg.limits.readinessMs });
@@ -443,7 +441,7 @@ async function runInteractivePage(
       "readiness",
     );
   }
-  emit({ t: "phase", phase: "ready" });
+  void emit({ t: "phase", phase: "ready" });
 
   // Presentation theme, exactly as a viewer host would send it.
   if (job.identity) {
@@ -488,7 +486,7 @@ async function runInteractivePage(
   };
   await checkDom("after loading");
   const fit = await fitViewport(page, job.profile, Math.min(3_000, remaining()));
-  emit({ t: "phase", phase: "capturing" });
+  void emit({ t: "phase", phase: "capturing" });
   result.captures.push(await capture(page, job.profile, "initial", background, remaining()));
 
   let probesPassed = true;
@@ -564,302 +562,5 @@ async function runInteractivePage(
       "The document attempted prohibited network, navigation or dialog access",
       "network",
     );
-  result.ok = true;
-}
-
-/** Runs in the page with application-owned Mermaid and DOMPurify bundles. */
-async function renderMermaidInPage(input: {
-  source: string;
-  theme: "light" | "dark";
-  maxTextSize: number;
-  maxEdges: number;
-  maxSvgBytes: number;
-  maxSvgElements: number;
-  block: boolean;
-}) {
-  type MermaidApi = {
-    initialize: (config: Record<string, unknown>) => void;
-    parse: (text: string) => Promise<{ diagramType?: string } | false>;
-    render: (id: string, text: string) => Promise<{ svg: string; diagramType?: string }>;
-  };
-  type Purify = {
-    sanitize: (dirty: string, config: Record<string, unknown>) => string;
-    addHook: (
-      name: string,
-      hook: (
-        node: Element,
-        data: { attrName: string; attrValue: string; keepAttr: boolean },
-      ) => void,
-    ) => void;
-    removed: unknown[];
-  };
-  const globals = globalThis as unknown as { mermaid: MermaidApi; DOMPurify: Purify };
-  const { mermaid, DOMPurify } = globals;
-  const secure = [
-    "secure",
-    "securityLevel",
-    "startOnLoad",
-    "maxTextSize",
-    "maxEdges",
-    "htmlLabels",
-    "flowchart",
-    "theme",
-    "themeCSS",
-    "themeVariables",
-    "fontFamily",
-    "altFontFamily",
-    "dompurifyConfig",
-    "arrowMarkerAbsolute",
-    "deterministicIds",
-    "deterministicIDSeed",
-    "suppressErrorRendering",
-    "legacyMathML",
-    "forceLegacyMathML",
-    "elk",
-    "layout",
-    "look",
-    "handDrawnSeed",
-    "fontSize",
-    "markdownAutoWrap",
-    "wrap",
-  ];
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
-    htmlLabels: false,
-    flowchart: { htmlLabels: false },
-    maxTextSize: input.maxTextSize,
-    maxEdges: input.maxEdges,
-    secure,
-    theme: input.theme === "dark" ? "dark" : "default",
-    deterministicIds: true,
-    deterministicIDSeed: "orkestrator",
-    suppressErrorRendering: true,
-    arrowMarkerAbsolute: false,
-    logLevel: 5,
-  });
-  let parsedType: string | undefined;
-  try {
-    const parsed = await mermaid.parse(input.source);
-    parsedType = parsed ? parsed.diagramType : undefined;
-  } catch (error) {
-    const err = error as {
-      message?: string;
-      hash?: { line?: number; loc?: { first_line?: number; first_column?: number } };
-    };
-    // Jison reports the lexer line (0-based) beside the last token's location.
-    const line = typeof err.hash?.line === "number" ? err.hash.line + 1 : err.hash?.loc?.first_line;
-    const column =
-      err.hash?.loc && err.hash.loc.first_line === line ? err.hash.loc.first_column : undefined;
-    const message = String(err.message ?? "Syntax error")
-      .split("\n")
-      .filter(Boolean)
-      .slice(0, 4)
-      .join(" ")
-      .slice(0, 400);
-    if (/edge limit exceeded|maximum text size/i.test(message))
-      return { ok: false as const, kind: "limit" as const, message };
-    return { ok: false as const, kind: "syntax" as const, message, line, column };
-  }
-  if (input.block) {
-    // Test-only: a deliberately blocking renderer proves the external watchdog.
-    for (;;) {
-      /* spin */
-    }
-  }
-  let rendered: { svg: string; diagramType?: string };
-  try {
-    rendered = await mermaid.render("ork-mermaid", input.source);
-  } catch (error) {
-    const message = String((error as { message?: string }).message ?? "Render failed").slice(
-      0,
-      400,
-    );
-    return {
-      ok: false as const,
-      kind: /edge limit/i.test(message) ? ("limit" as const) : ("render" as const),
-      message,
-    };
-  }
-  document.querySelectorAll("[id^='dork-mermaid'], #ork-mermaid").forEach((node) => node.remove());
-  const countElements = (svg: string) => {
-    const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
-    return doc.getElementsByTagName("*").length;
-  };
-  const rawBytes = new TextEncoder().encode(rendered.svg).length;
-  const rawElements = countElements(rendered.svg);
-  const preSanitize = { bytes: rawBytes, elements: rawElements };
-  if (rawBytes > input.maxSvgBytes || rawElements > input.maxSvgElements) {
-    return {
-      ok: false as const,
-      kind: "limit" as const,
-      message: `Generated SVG is ${rawBytes} bytes with ${rawElements} elements; limits are ${input.maxSvgBytes} bytes and ${input.maxSvgElements} elements`,
-      preSanitize,
-    };
-  }
-  // Dedicated SVG profile: no scripts, foreignObject, event attributes or external references.
-  DOMPurify.addHook("uponSanitizeAttribute", (_node, data) => {
-    const name = data.attrName.toLowerCase();
-    const value = data.attrValue.trim();
-    if (name === "href" || name === "xlink:href") {
-      if (!value.startsWith("#")) data.keepAttr = false;
-      return;
-    }
-    if (
-      /url\s*\(/i.test(value) &&
-      !/^url\(\s*['"]?#[^)'"]*['"]?\s*\)$/i.test(value) &&
-      name !== "style"
-    )
-      data.keepAttr = false;
-  });
-  const clean = DOMPurify.sanitize(rendered.svg, {
-    USE_PROFILES: { svg: true, svgFilters: true },
-    FORBID_TAGS: [
-      "script",
-      "foreignObject",
-      "iframe",
-      "image",
-      "feImage",
-      "use",
-      "animate",
-      "set",
-      "animateMotion",
-      "animateTransform",
-      "a",
-    ],
-    FORBID_ATTR: ["target", "ping", "src", "action", "formaction"],
-    KEEP_CONTENT: true,
-    ALLOW_DATA_ATTR: false,
-  });
-  const removed = DOMPurify.removed.length;
-  const finalBytes = new TextEncoder().encode(clean).length;
-  const finalElements = countElements(clean);
-  const doc = new DOMParser().parseFromString(clean, "image/svg+xml");
-  const edges = doc.querySelectorAll(
-    ".flowchart-link, .edgePath, .relation, .transition, .messageLine0, .messageLine1, .relationshipLine",
-  ).length;
-  return {
-    ok: true as const,
-    svg: clean,
-    diagramType: rendered.diagramType ?? parsedType ?? "unknown",
-    preSanitize,
-    finalBytes,
-    finalElements,
-    removed,
-    edges,
-  };
-}
-
-async function runMermaid(
-  browser: Browser,
-  job: Extract<WorkerJobPackage["job"], { kind: "mermaid" }>,
-  pkg: WorkerJobPackage,
-  result: WorkerResult,
-  emit: Emit,
-): Promise<void> {
-  const sourceBytes = new TextEncoder().encode(job.source).length;
-  if (sourceBytes > MERMAID_POLICY.maxSourceBytes) {
-    throw new JobFailure(
-      "package_size_exceeded",
-      `Diagram source is ${sourceBytes} bytes; the limit is ${MERMAID_POLICY.maxSourceBytes}`,
-      "source-bytes",
-    );
-  }
-  const [mermaid, purify] = await Promise.all([
-    loadPinnedBundle(RENDERER_BUNDLES.mermaid),
-    loadPinnedBundle(RENDERER_BUNDLES.dompurify),
-  ]).catch(() => {
-    throw new JobFailure(
-      "renderer_unavailable",
-      "The pinned Mermaid renderer bundle is unavailable",
-      "mermaid-bundle",
-    );
-  });
-  const context = await isolatedContext(
-    browser,
-    { theme: job.theme, viewport: { width: 1200, height: 800 } },
-    result.blockedRequests,
-    async () => false,
-  );
-  const page = await context.newPage();
-  await page.setContent(
-    '<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>',
-  );
-  await page.addScriptTag({ content: new TextDecoder().decode(purify) });
-  await page.addScriptTag({ content: new TextDecoder().decode(mermaid) });
-  emit({ t: "phase", phase: "render-start" });
-  const output = await deadline(
-    page.evaluate(renderMermaidInPage, {
-      source: job.source,
-      theme: job.theme,
-      maxTextSize: MERMAID_POLICY.maxSourceBytes,
-      maxEdges: MERMAID_POLICY.maxEdges,
-      maxSvgBytes: MERMAID_POLICY.maxSvgBytes,
-      maxSvgElements: MERMAID_POLICY.maxSvgElements,
-      block: pkg.testing?.blockMermaidRender === true,
-    }),
-    // Backstop only: the external supervisor kills the worker at exactly
-    // mermaidRenderMs after render-start, which a blocked renderer cannot delay.
-    pkg.limits.mermaidRenderMs + 2_000,
-    () =>
-      new JobFailure(
-        "render_timeout",
-        `Diagram parse/layout exceeded ${pkg.limits.mermaidRenderMs} ms`,
-        "mermaid-render",
-      ),
-  );
-  emit({ t: "phase", phase: "render-done" });
-  if (!output.ok) {
-    if (output.kind === "syntax") {
-      const location =
-        output.line !== undefined
-          ? `line ${output.line}${output.column !== undefined ? `:${output.column + 1}` : ""}`
-          : undefined;
-      const diagnostic: ArtifactDiagnostic = {
-        severity: "error",
-        code: "mermaid_syntax",
-        message: output.message,
-        ...(location ? { location } : {}),
-      };
-      result.diagnostics.push(diagnostic);
-      throw new JobFailure(
-        "validation_failed",
-        `Mermaid syntax error${location ? ` at ${location}` : ""}: ${output.message}`.slice(0, 450),
-      );
-    }
-    result.diagnostics.push({
-      severity: "error",
-      code: output.kind === "limit" ? "mermaid_limit" : "mermaid_render",
-      message: output.message,
-    });
-    if ("preSanitize" in output && output.preSanitize) result.preSanitize = output.preSanitize;
-    const resource =
-      output.kind !== "limit"
-        ? undefined
-        : /edge limit/i.test(output.message)
-          ? "edges"
-          : /text size/i.test(output.message)
-            ? "source-bytes"
-            : "svg";
-    throw new JobFailure(
-      output.kind === "limit" ? "package_size_exceeded" : "validation_failed",
-      output.message,
-      resource,
-    );
-  }
-  if (output.removed > 0) {
-    result.diagnostics.push({
-      severity: "info",
-      code: "mermaid_sanitized",
-      message: `The SVG sanitizer removed ${output.removed} node(s) or attribute(s)`,
-    });
-  }
-  result.svg = output.svg;
-  result.diagramType = output.diagramType;
-  result.preSanitize = output.preSanitize;
-  result.svgElements = output.finalElements;
-  result.edges = output.edges;
-  // Both bundles injected above passed this worker's pinned SHA-256 checks.
-  result.rendererBundleHash = mermaidRendererBundleHash();
   result.ok = true;
 }

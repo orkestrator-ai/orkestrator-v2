@@ -13,7 +13,7 @@
 # playwright-core version, by multi-architecture index digest. Refresh with
 #   docker buildx imagetools inspect mcr.microsoft.com/playwright:v<version>-noble
 # whenever apps/backend/package.json changes playwright-core.
-FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+FROM mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
 
 ENV NODE_ENV=production \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
@@ -28,9 +28,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && npm cache clean --force
 
-# Worker bundle plus pinned Mermaid/DOMPurify/d3 bundles (hash-verified at
+# Worker bundle plus pinned Mermaid/d3 bundles (hash-verified at
 # stage time and again by the worker at load time) and their license texts.
-COPY preview-worker.mjs mermaid.min.js purify.min.js d3.min.js THIRD_PARTY_NOTICES.txt ./
+COPY preview-worker.mjs mermaid.min.js d3.min.js THIRD_PARTY_NOTICES.txt ./
 COPY licenses ./licenses
 # Pinned pdf.js (first-page previews of PDF attachments), verified the same way.
 COPY pdf.min.mjs pdf.worker.min.mjs ./

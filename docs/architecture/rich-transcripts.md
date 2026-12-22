@@ -409,15 +409,15 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   32 KB brotli. The packaged renderer, loaded from `file://` under
   `resources/web`, runs it under its `<meta>` policy (`worker-src 'self'
   blob:`); worker scripts carry no policy of their own.
-- **MermaidBlock**: rendered by the backend's supervised Chromium job
-  (`transcript_artifact_render_mermaid`, strict security, no HTML labels,
-  limits re-checked), sanitized again in the renderer (`svg-sanitize.ts`,
+- **MermaidBlock**: rendered by Mermaid 13 in the backend's supervised worker
+  process, without a browser (`transcript_artifact_render_mermaid`, strict
+  security, no HTML labels, sanitized, limits re-checked), sanitized again in the renderer (`svg-sanitize.ts`,
   dedicated DOMPurify SVG profile with tokenized CSS checks) before insertion.
   Source/preview toggle, pan/zoom/fit/reset, SVG and PNG export. Syntax
   errors are cached per source and never retried automatically; an earlier
-  preview is labelled while a new one renders. Without the headless renderer
+  preview is labelled while a new one renders. Without the preview worker
   the source is shown with an explanation. Math labels are not rendered
-  (HTML labels are off, KaTeX is not used); the backend refuses `$$…$$`
+  (HTML labels are off, Mermaid's math plugin is not bundled); the backend refuses `$$…$$`
   sources with diagnostic `math_labels_unsupported` and they fall back to
   source. The expanded dialog's
   open state is kept in the scoped view store, so it survives scrolling

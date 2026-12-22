@@ -34,8 +34,8 @@
     "typecheck": "bun check -p tsconfig.json"
   },
   "dependencies": {
-    "playwright-core": "1.65.1",
-    "sharp": "0.35.5"
+    "playwright-core": "1.66.1",
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@orkestrator/protocol": "workspace:*",

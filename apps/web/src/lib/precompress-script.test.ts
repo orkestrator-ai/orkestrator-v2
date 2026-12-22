@@ -222,7 +222,9 @@ describe("web build asset contract", () => {
       scripts?: { build?: string };
     };
     // Types are checked by the cached `typecheck` task `build` depends on (turbo.json).
-    expect(packageJson.scripts?.build).toBe("bunx vite build && bun run scripts/precompress.ts");
+    expect(packageJson.scripts?.build).toBe(
+      "bunx vite build --bypass-lock && bun run scripts/precompress.ts",
+    );
 
     const stylesheet = await readFile(path.join(webRoot, "src/index.css"), "utf8");
     for (const weight of ["Regular", "Bold"]) {

@@ -63,6 +63,8 @@ export const createXtermTerminal: CreateXtermTerminal = (appearance, scrollback,
 
   const terminal = new Terminal({
     linkHandler: { activate: activateLink },
+    // Find highlights matches with decorations, which xterm still calls proposed.
+    allowProposedApi: true,
     cursorBlink: true,
     cursorStyle: "block",
     // A program with mouse reporting on (tmux `mouse on`, full-screen TUIs)

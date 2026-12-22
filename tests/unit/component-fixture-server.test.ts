@@ -86,7 +86,7 @@ describe("the component suite's fixture server", () => {
   test("a run builds the fixture in development mode and never reuses a server", () => {
     const server = webServerFor({ [FIXTURE_SERVER_ENV]: "", CI: "" });
     expect(server.command).toMatch(
-      /^bunx vite build \.\.\/\.\.\/e2e\/fixture --config vite\.fixture\.config\.ts --emptyOutDir && bunx vite preview /,
+      /^bunx vite build \.\.\/\.\.\/e2e\/fixture --bypass-lock --config vite\.fixture\.config\.ts --emptyOutDir && bunx vite preview /,
     );
     expect(server.command).toContain("--strictPort");
     // A dev server would serve React's development build; so must the build.
@@ -136,7 +136,7 @@ describe("the component suite's fixture server", () => {
   test("the dev server mode is reused outside CI, as before", () => {
     const server = webServerFor({ [FIXTURE_SERVER_ENV]: "dev", CI: "" });
     expect(server.command).toStartWith(
-      "bunx vite ../../e2e/fixture --config vite.fixture.config.ts --host 127.0.0.1",
+      "bunx vite ../../e2e/fixture --bypass-lock --config vite.fixture.config.ts --host 127.0.0.1",
     );
     expect(server.reuseExistingServer).toBe(true);
     expect(webServerFor({ [FIXTURE_SERVER_ENV]: "dev", CI: "1" }).reuseExistingServer).toBe(false);

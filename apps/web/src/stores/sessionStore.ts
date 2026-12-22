@@ -434,7 +434,7 @@ export const sessionStore = defineScopedStore<SessionState>("session", (scope) =
       } catch (error) {
         // Revert on error - reload from server
         log.error("reorder.failed", { environmentId, error: formatLogError(error) });
-        get().loadSessionsForEnvironment(environmentId);
+        void get().loadSessionsForEnvironment(environmentId);
       }
     },
 

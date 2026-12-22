@@ -793,7 +793,9 @@ export function useEnvironmentLifecycleService(): void {
       else unlistenComplete = stopComplete;
     };
 
-    setupListeners();
+    void setupListeners().catch((error: unknown) => {
+      setupLog.error("setup.listen-failed", { error: formatLogError(error) });
+    });
 
     return () => {
       disposed = true;
@@ -888,7 +890,7 @@ export function useEnvironments(projectId: string | null, options: UseEnvironmen
   const { loadEnvironments } = actions;
   useEffect(() => {
     if (projectId) {
-      loadEnvironments(projectId);
+      void loadEnvironments(projectId);
     }
   }, [projectId, loadEnvironments]);
   // Data via narrow selectors: this hook is mounted at several call sites, and
@@ -997,7 +999,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       else unlisten = stop;
     };
 
-    setupListener();
+    void setupListener().catch((error: unknown) => {
+      log.error("rename.listen-failed", { error: formatLogError(error) });
+    });
 
     return () => {
       disposed = true;

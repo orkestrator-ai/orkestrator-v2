@@ -7,7 +7,8 @@ The short rules live in the root `AGENTS.md`. This guide keeps the reasons.
 Formatting is [`bun fmt`](https://bun.com/docs/format), built into the pinned
 Bun runtime, and linting is [oxlint](https://oxc.rs) (`.oxlintrc.json`). Both
 run over the whole repo in well under a second, so there is no turbo task and no
-per-package config — always run them from the repo root.
+per-package config — always run them from the repo root. `mise run lint` then
+makes a second, slower pass for the [rules that need types](#type-aware-rules).
 
 `bun fmt` is configured by the `[fmt]` section of the root `bunfig.toml`,
 which applies Prettier's defaults plus `printWidth = 100` and the ignore
@@ -270,6 +271,31 @@ the typo the rule is looking for.
 
 Warnings never fail the build, so `mise run lint` exiting `0` means zero errors,
 not zero findings. Read the output.
+
+## Type-aware rules
+
+`mise run lint` runs oxlint a second time with `.oxlintrc.types.json`, which
+turns on `options.typeAware`. That pass loads the TypeScript projects through
+`oxlint-tsgolint` (about 20 seconds on a busy host), so the fast syntax pass
+stays in `.oxlintrc.json`; the raw-console and module-boundary tests also copy
+that file and must not need types. Two rules are on, both errors, over
+production code only (tests, fixtures, scripts and live probes are ignored):
+
+- `typescript/no-floating-promises`: a promise nobody awaits or catches. An
+  unhandled rejection ends the backend or a bridge, so each one is a decision:
+  `await` it, `return` it, add `.catch`, or write `void` when the function
+  handles its own errors. Read the function before writing `void`.
+- `typescript/no-misused-promises` with `checksVoidReturn: false`: a promise
+  used as a condition, which is always true. Compare with `null` or
+  `undefined` when the question is whether the promise exists.
+  `checksVoidReturn` is off because async event handlers are normal in React.
+
+Tried on 2026-12-22 and left off: `typescript/await-thenable` (20 findings,
+almost all `Promise.all` over a mix of promises and values) and
+`typescript/switch-exhaustiveness-check` (6 findings, every one a deliberate
+fall-through).
+
+Keep `oxlint-tsgolint` inside the peer range of the pinned `oxlint`.
 
 ## Raw `console`
 

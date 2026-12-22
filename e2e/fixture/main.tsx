@@ -264,6 +264,10 @@ const TerminalCornerToolbarFixture = lazy(async () => ({
   default: (await import("./TerminalCornerToolbarFixture")).TerminalCornerToolbarFixture,
 }));
 
+const TerminalFindFixture = lazy(async () => ({
+  default: (await import("./TerminalFindFixture")).TerminalFindFixture,
+}));
+
 const TerminalLinksFixture = lazy(async () => ({
   default: (await import("./TerminalLinksFixture")).TerminalLinksFixture,
 }));
@@ -2254,6 +2258,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <ProjectNavigationFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/terminal-find") {
+    return (
+      <Suspense fallback={null}>
+        <TerminalFindFixture />
       </Suspense>
     );
   }

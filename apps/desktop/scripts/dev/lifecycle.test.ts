@@ -83,6 +83,17 @@ describe("renderer dev server environment", () => {
     expect(rendererServerCommand({ productionRenderer: true })).toEqual(["run", "preview"]);
   });
 
+  test("lets profiles of one checkout build and serve the renderer at the same time", async () => {
+    // Vite 8.4 refuses a second dev, build or preview of a project by default.
+    const manifest = path.resolve(import.meta.dir, "../../../web/package.json");
+    const { scripts } = JSON.parse(await readFile(manifest, "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    for (const name of ["build", "dev", "preview"]) {
+      expect(scripts[name]).toContain("--bypass-lock");
+    }
+  });
+
   test("keeps any other NODE_ENV", () => {
     expect(rendererDevServerEnv({ NODE_ENV: "development" }, profile, "i").NODE_ENV).toBe(
       "development",

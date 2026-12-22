@@ -81,6 +81,7 @@ declare global {
   interface Window {
     /** Commands the fixture backend left pending, for diagnosing a stuck pane. */
     paneBreakpointPendingCommands?: string[];
+    setBreakpointEnvironmentVisible?: (visible: boolean) => void;
     /** Writes into the shell pane's real xterm instance. */
     writeBreakpointTerminal?: (text: string) => Promise<void>;
     /** Scrolls the shell pane's terminal so a given buffer line is at the top. */
@@ -143,6 +144,7 @@ function installBackend() {
         name: "Breakpoint fixture",
         order: 0,
         environmentType: "local",
+        worktreePath: "/fixture/breakpoint",
         status: "running",
         setupPhase: "ready",
       } as never,
@@ -229,6 +231,11 @@ function installBackend() {
     useTerminalPortalStore
       .getState()
       .getTerminal(commandTerminalPortalNodeId(), ENVIRONMENT_ID, TERMINAL_TAB_ID)?.terminal;
+  window.setBreakpointEnvironmentVisible = (visible) => {
+    appCommandStore(usePaneLayoutStore.def).setState({
+      activeEnvironmentId: visible ? ENVIRONMENT_ID : "other-environment",
+    });
+  };
   window.writeBreakpointTerminal = (text) =>
     new Promise((resolve, reject) => {
       const instance = terminal();

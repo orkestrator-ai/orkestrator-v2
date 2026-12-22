@@ -12,12 +12,12 @@
     "dev": "bun --watch src/index.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.11",
+    "@hono/node-server": "^2.1.13",
     "@orkestrator/protocol": "workspace:*",
-    "hono": "^4.13.20"
+    "hono": "^5.0.4"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "typescript": "~7.1.2"
   }
 }

@@ -205,6 +205,10 @@ export function useClipboardImagePaste({
       // Only handle when active and a target is available (container or worktree)
       if (!isActive || (!containerId && !worktreePath)) return;
 
+      // A pane can stay active while its Find input owns the paste. Use the
+      // event target so a click back into xterm immediately restores paste.
+      if (event.target instanceof Element && event.target.closest('[role="search"]')) return;
+
       // Don't process if focus is within a compose bar (it handles its own paste)
       if (document.activeElement?.closest("[data-compose-bar]")) return;
 

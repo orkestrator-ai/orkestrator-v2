@@ -6,8 +6,8 @@
  * - `ARTIFACT_DEPENDENCY_MANIFEST`: libraries an interactive HTML artifact may
  *   request by id. Their bytes are inlined into the prepared document and run
  *   with the artifact's own (untrusted) authority under its CSP.
- * - `RENDERER_BUNDLES`: application-owned renderer code (Mermaid, DOMPurify)
- *   that runs only inside the network-denied preview worker.
+ * - `RENDERER_BUNDLES`: application-owned renderer code (Mermaid, pdf.js) that
+ *   runs only inside the preview worker.
  *
  * Bytes come from the installed packages during development and from
  * `dist/artifact-runtime/` in the packaged backend (copied by
@@ -114,26 +114,15 @@ export const ARTIFACT_DEPENDENCY_MANIFEST: readonly ArtifactDependency[] = Objec
 
 export const RENDERER_BUNDLES = Object.freeze({
   mermaid: {
-    id: "mermaid@12.3.0",
+    id: "mermaid@13.0.0",
     packageName: "mermaid",
-    version: "12.3.0",
+    version: "13.0.0",
     packageFile: "dist/mermaid.min.js",
     distName: "mermaid.min.js",
-    sha256: "336df803d87a38b70a01e736e666c8f7601d2ce42f5e47c8fafe5d721074b9a3",
+    sha256: "bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5",
     license: "MIT",
-    notice: "mermaid 12.3.0 https://mermaid.js.org (MIT License)",
-    licenseFiles: ["LICENSE"],
-  },
-  dompurify: {
-    id: "dompurify@3.5.0",
-    packageName: "dompurify",
-    version: "3.5.0",
-    packageFile: "dist/purify.min.js",
-    distName: "purify.min.js",
-    sha256: "f69a46022ab1f53e969c8ebbca98172c8995785a9b3be72ea4a12d25b1a1bf67",
-    license: "(MPL-2.0 OR Apache-2.0)",
-    notice: "DOMPurify 3.5.0 https://github.com/cure53/DOMPurify (MPL-2.0 OR Apache-2.0)",
-    licenseFiles: ["LICENSE", "LICENSE-MPL"],
+    notice: "mermaid 13.0.0 https://mermaid.js.org (MIT License)",
+    licenseFiles: ["LICENSE", "THIRD_PARTY_NOTICES"],
   },
   // pdf.js renders the first page of PDF attachments inside the preview
   // worker only (main-thread "fake worker": the worker module is loaded as a
@@ -168,7 +157,6 @@ export const RENDERER_BUNDLES = Object.freeze({
 export const ALL_PINNED_BUNDLES: readonly PinnedBundle[] = Object.freeze([
   ...ARTIFACT_DEPENDENCY_MANIFEST,
   RENDERER_BUNDLES.mermaid,
-  RENDERER_BUNDLES.dompurify,
   RENDERER_BUNDLES.pdfjs,
   RENDERER_BUNDLES.pdfjsWorker,
 ]);
@@ -268,11 +256,11 @@ export function artifactDependencyManifestHash(): string {
   return dependencyListIdentity(ARTIFACT_DEPENDENCY_MANIFEST);
 }
 
-/** Identity of the application-owned Mermaid renderer bundles used by the preview worker. */
+/** Identity of the application-owned Mermaid renderer bundle used by the preview worker. */
 export function mermaidRendererBundleHash(): string {
   // Invalidate receipts from backends that stamped their own hash on worker output.
-  const bundles = dependencyListIdentity([RENDERER_BUNDLES.mermaid, RENDERER_BUNDLES.dompurify]);
-  return sha256Hex(`mermaid-worker-attestation:v1:${bundles}`);
+  const bundles = dependencyListIdentity([RENDERER_BUNDLES.mermaid]);
+  return sha256Hex(`mermaid-worker-attestation:v2:${bundles}`);
 }
 
 /** Identity of the pinned pdf.js bundles the worker renders PDF previews with. */
@@ -309,7 +297,7 @@ export async function writePinnedBundleLicenses(
   const sections: string[] = [
     "Third-party software bundled with Orkestrator's transcript-artifact runtime.",
     "Each bundle is pinned by SHA-256 in apps/backend/src/core/transcript-artifacts/dependency-manifest.ts.",
-    "Mermaid's minified bundle also embeds its own dependencies; their notices are preserved inside mermaid.min.js.",
+    "Mermaid's bundle embeds the third-party code listed in its THIRD_PARTY_NOTICES below.",
     "Chart.js's UMD bundle embeds @kurkle/color; its license is listed with Chart.js below.",
     "",
   ];

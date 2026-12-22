@@ -1,11 +1,14 @@
 /**
- * Backend-side structural verification of sanitized Mermaid SVG.
+ * Backend-side sanitizing and structural verification of Mermaid SVG.
  *
- * DOMPurify ran inside the isolated worker page; this independent check runs
- * in the backend over the exact bytes that will be stored, so a sanitizer
- * regression or a compromised worker cannot hand the application an SVG with
- * scripts, foreign HTML, event attributes, navigation or external resources.
- * It never mutates the markup: anything unexpected fails verification.
+ * The worker's output is untrusted. `sanitizeMermaidSvg` removes the few
+ * things Mermaid's strict mode still draws that this application does not
+ * allow (links, remote images, external references). `verifyMermaidSvg` then
+ * checks the exact bytes that will be stored, so a sanitizer regression or a
+ * compromised worker cannot hand the application an SVG with scripts, foreign
+ * HTML, event attributes, navigation or external resources. Verification never
+ * mutates the markup: anything unexpected fails it. The renderer sanitizes
+ * once more, with DOMPurify, before the SVG reaches its DOM (`svg-sanitize.ts`).
  */
 import { scanCssResources } from "@orkestrator/protocol/css-resource-scan";
 import { MERMAID_POLICY, utf8ByteLength } from "@orkestrator/protocol/rich-content-policy";
@@ -45,6 +48,60 @@ export interface MermaidSvgVerification {
   problems: string[];
 }
 
+/** Whether `css` can fetch anything, or cannot be scanned. */
+function cssReachesOut(css: string): boolean {
+  const scan = scanCssResources(css);
+  return scan.importCount > 0 || scan.externalCount > 0 || scan.truncated;
+}
+
+export interface MermaidSvgSanitization {
+  svg: string;
+  /** Elements and attributes removed. */
+  removed: number;
+}
+
+/**
+ * Unwraps links (their label stays), drops images, and drops attributes that
+ * navigate, run script or load something. Everything else passes through for
+ * `verifyMermaidSvg` to judge.
+ */
+export function sanitizeMermaidSvg(svg: string): MermaidSvgSanitization {
+  let removed = 0;
+  const clean = new HTMLRewriter()
+    .on("*", {
+      element(element) {
+        const tag = element.tagName.toLowerCase();
+        if (tag === "a") {
+          element.removeAndKeepContent();
+          removed++;
+          return;
+        }
+        if (tag === "image" || tag === "feimage") {
+          element.remove();
+          removed++;
+          return;
+        }
+        for (const [name, rawValue] of Array.from(element.attributes)) {
+          const lower = name.toLowerCase();
+          const value = decodeAttributeValue(rawValue);
+          const unsafe =
+            value === null ||
+            lower.startsWith("on") ||
+            lower === "src" ||
+            lower === "srcset" ||
+            ((lower === "href" || lower === "xlink:href") && !value.trim().startsWith("#")) ||
+            (lower === "style" && cssReachesOut(value)) ||
+            (/url\s*\(/i.test(value) && lower !== "style" && cssReachesOut(`x{p:${value}}`));
+          if (!unsafe) continue;
+          element.removeAttribute(name);
+          removed++;
+        }
+      },
+    })
+    .transform(svg);
+  return { svg: clean, removed };
+}
+
 export async function verifyMermaidSvg(svg: string): Promise<MermaidSvgVerification> {
   const problems: string[] = [];
   const bytes = utf8ByteLength(svg);
@@ -54,9 +111,7 @@ export async function verifyMermaidSvg(svg: string): Promise<MermaidSvgVerificat
   let roots = 0;
   let style: string | null = null;
   const checkCss = (css: string, where: string) => {
-    const scan = scanCssResources(css);
-    if (scan.importCount > 0 || scan.externalCount > 0 || scan.truncated)
-      problems.push(`external CSS reference in ${where}`);
+    if (cssReachesOut(css)) problems.push(`external CSS reference in ${where}`);
   };
   if (bytes <= MERMAID_POLICY.maxSvgBytes) {
     await new HTMLRewriter()
@@ -111,11 +166,10 @@ export async function verifyMermaidSvg(svg: string): Promise<MermaidSvgVerificat
 }
 
 /**
- * Mermaid math labels (`$$…$$`, rendered by Mermaid through KaTeX) need HTML
- * labels, which this application keeps disabled (`htmlLabels: false`, strict
- * security): an SVG `foreignObject` label would reintroduce HTML into the
- * diagram. KaTeX is not bundled or used. Rather than render the raw `$$`
- * text silently, previews fail with this diagnostic so the author can write
+ * Mermaid math labels (`$$…$$`) need Mermaid's math plugin and HTML labels,
+ * which this application does not bundle: an SVG `foreignObject` label would
+ * reintroduce HTML into the diagram. Rather than render the raw `$$` text
+ * silently, previews fail with this diagnostic so the author can write
  * the expression as plain text or Unicode instead.
  */
 export const MERMAID_MATH_LABELS_UNSUPPORTED = "math_labels_unsupported";

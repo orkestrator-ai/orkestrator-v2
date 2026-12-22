@@ -32,6 +32,8 @@ const source = { kind: "registry" as const, registryId: "team", qualifiedId: "te
 const PACKAGE_ID = "registry:team/team/review";
 
 interface Installation {
+  /** Whether this backend holds command authority. */
+  authority: boolean;
   dir: string;
   storage: StorageService;
   service: CapabilityService;
@@ -96,6 +98,7 @@ async function install(
       keys.trusted.map((key) => ({ keyId: key.keyId, publicKey: key.publicKey, label: "Peer" })),
   };
   const registryFetch = fakeRegistryFetch(routes);
+  const node = { authority: true } as Installation;
   const service = new CapabilityService({
     storage: { capabilities: storage.capabilities },
     dataDir: path.join(dir, "data"),
@@ -103,7 +106,7 @@ async function install(
     selfName: async () => name,
     machines: async () => [],
     link: () => null,
-    isAuthority: () => true,
+    isAuthority: () => node.authority,
     emit: () => undefined,
     homes: () => testCapabilityHomes(home),
     inventory: {
@@ -117,7 +120,7 @@ async function install(
     },
   });
   await service.init();
-  const node = { dir, storage, service, keys };
+  Object.assign(node, { dir, storage, service, keys });
   installations.push(node);
   return node;
 }
@@ -181,6 +184,44 @@ describe("package registries", () => {
     const state = await node.storage.capabilities.loadCapabilityState();
     expect(state.packages[PACKAGE_ID]?.revision).toBe("1.1.0");
     expect(state.packages[PACKAGE_ID]?.previousRevisions?.[0]?.revision).toBe("1.0.0");
+  });
+
+  test("a stale update approval is refused cleanly when command authority moves mid-replan", async () => {
+    const routes = publish(["1.0.0"]);
+    const node = await install("authority-moves", routes);
+    await configureRegistry(node);
+    const inspection = await node.service.inspectSource({ source });
+    await addToSetup(node, inspection.inspectionId, MY_SETUP_ID);
+    publish(["1.1.0", "1.0.0"], routes);
+    const [update] = (await node.service.refreshUpdates({})).updates;
+    const preview = await node.service.previewUpdate({ updateId: update!.id });
+    // The plan no longer matches the preview.
+    node.storage.capabilities.mutateCapabilityState((state) => {
+      state.setups[MY_SETUP_ID]!.exclusions = [`provider:pi|${PACKAGE_ID}`];
+      return { result: undefined, changed: true };
+    });
+
+    const capabilities = node.storage.capabilities;
+    const load = capabilities.loadCapabilityState.bind(capabilities);
+    const spy = spyOn(capabilities, "loadCapabilityState").mockImplementation(async () => {
+      node.authority = false;
+      return load();
+    });
+    try {
+      // Withdrawing the stale preview fails without authority. That failure
+      // must not escape as an unhandled rejection, which ends the backend.
+      await expect(
+        node.service.applyChange({
+          operationId: preview.operation.id,
+          approvedDigest: preview.operation.planDigest,
+        }),
+      ).rejects.toMatchObject({ code: "approval-required" });
+      await Bun.sleep(0);
+    } finally {
+      spy.mockRestore();
+      node.authority = true;
+    }
+    expect((await load()).packages[PACKAGE_ID]?.revision).toBe("1.0.0");
   });
 
   test("exports refuse two toolkits with the same normalized name", async () => {

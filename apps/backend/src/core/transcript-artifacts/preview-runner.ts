@@ -42,6 +42,7 @@ import {
 } from "@orkestrator/protocol/rich-content-policy";
 import {
   ArtifactFailure,
+  NOT_APPLICABLE,
   artifactError,
   type ArtifactDiagnostic,
   type ArtifactError,
@@ -65,6 +66,7 @@ import {
 import {
   MERMAID_MATH_LABELS_UNSUPPORTED,
   detectMermaidMathLabels,
+  sanitizeMermaidSvg,
   verifyMermaidSvg,
 } from "./mermaid-svg.js";
 import { countPrintedPdfPages, looksLikePdf } from "./print-profile.js";
@@ -433,6 +435,25 @@ export class TranscriptPreviewRunner implements PreviewRunner {
     return this.options.isolation === "process" && this.options.allowProcessInteractive !== true;
   }
 
+  /**
+   * Whether a job of `kind` is unaffected by the browser probe: a diagram in
+   * process mode. A failed probe in container mode can mean the image itself is
+   * missing, which stops every kind.
+   */
+  private rendersWithoutBrowser(kind: PreviewJob["kind"]): boolean {
+    return kind === "mermaid" && this.options.isolation === "process";
+  }
+
+  /** Diagrams render whenever their worker can start and a slot can come free. */
+  private diagramsAvailable(): boolean {
+    return (
+      !this.stopping &&
+      this.rendersWithoutBrowser("mermaid") &&
+      !this.missingCapability("mermaid") &&
+      this.quarantinedCount() < this.limits.runningGlobal
+    );
+  }
+
   /** Honest isolation detail shared by every status answer. */
   private isolationDetail(): Partial<PreviewRunnerStatus> {
     const container = this.options.container;
@@ -458,8 +479,10 @@ export class TranscriptPreviewRunner implements PreviewRunner {
   }
 
   status(): PreviewRunnerStatus {
+    const status = this.baseStatus();
     return {
-      ...this.baseStatus(),
+      ...status,
+      diagramsAvailable: status.available || this.diagramsAvailable(),
       rendererBundleHashes: currentRendererBundleHashes(),
     };
   }
@@ -607,7 +630,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
           artifactError("renderer_unavailable", "The preview runner is stopping"),
         ),
       );
-    const missing = this.missingCapability();
+    const missing = this.missingCapability(job.kind);
     if (missing)
       return Promise.reject(new ArtifactFailure(artifactError("renderer_unavailable", missing)));
     // A host may require the container worker for authored JavaScript.
@@ -616,6 +639,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
         new ArtifactFailure(artifactError("renderer_unavailable", PROCESS_INTERACTIVE_REFUSAL)),
       );
     if (
+      !this.rendersWithoutBrowser(job.kind) &&
       this.probeRecord &&
       !this.probeRecord.status.available &&
       Date.now() - this.probeRecord.at < HEALTH_CACHE_MS
@@ -793,12 +817,13 @@ export class TranscriptPreviewRunner implements PreviewRunner {
     return this.closing;
   }
 
-  private missingCapability(): string | undefined {
+  /** Why no job can run here. A diagram needs no browser, only the worker. */
+  private missingCapability(kind?: PreviewJob["kind"]): string | undefined {
     if (this.options.isolation === "container") {
       if (!this.options.container?.image) return "No artifact preview worker image is configured";
       return undefined;
     }
-    if (!this.executablePath()) {
+    if (kind !== "mermaid" && !this.executablePath()) {
       return "HTML previews require Chromium. Install Chromium or set ORKESTRATOR_DESIGN_CHROMIUM_PATH to its executable.";
     }
     if (!this.workerCommand()) return "The preview worker entry is missing from this installation";
@@ -1209,7 +1234,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
       const delay = index < delays.length ? delays[index]! : (this.options.reaperPollMs ?? 60_000);
       const timer = setTimeout(() => {
         this.reaperTimers.delete(timer);
-        supervised
+        void supervised
           .reap()
           .catch(() => false)
           .then((gone) => {
@@ -1501,8 +1526,14 @@ export class TranscriptPreviewRunner implements PreviewRunner {
       });
       return;
     }
-    // Mermaid: independently verify the exact SVG bytes before anyone stores them.
-    const svg = result.svg ?? "";
+    // Mermaid: sanitize, then independently verify the exact SVG bytes before
+    // anyone stores them. The size check comes first, so an oversized answer is
+    // never rewritten.
+    const raw = result.svg ?? "";
+    const { svg, removed } =
+      utf8ByteLength(raw) > MERMAID_POLICY.maxSvgBytes
+        ? { svg: raw, removed: 0 }
+        : sanitizeMermaidSvg(raw);
     const verification = await verifyMermaidSvg(svg);
     if (ticket.settled) return;
     if (!verification.ok) {
@@ -1549,6 +1580,19 @@ export class TranscriptPreviewRunner implements PreviewRunner {
     }
     this.settle(ticket, {
       ...base,
+      browserBuild: NOT_APPLICABLE,
+      ...(removed > 0
+        ? {
+            diagnostics: [
+              ...base.diagnostics,
+              {
+                severity: "info" as const,
+                code: "mermaid_sanitized",
+                message: `The SVG sanitizer removed ${removed} node(s) or attribute(s)`,
+              },
+            ],
+          }
+        : {}),
       kind,
       ok: true,
       svg,

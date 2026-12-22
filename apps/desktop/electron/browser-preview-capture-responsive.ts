@@ -73,7 +73,7 @@ function responsiveProbe(
     const started = Date.now();
     let fontsReady = true;
     const fonts = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts;
-    if (fonts?.ready && typeof fonts.ready.then === "function") {
+    if (typeof fonts?.ready?.then === "function") {
       fontsReady = await Promise.race([
         fonts.ready.then(
           () => true,

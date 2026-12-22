@@ -13,13 +13,27 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 | Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.6.1` |
 | Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.116` (stable), ACP SDK `2.15.0` |
 | Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.6.1`, ACP SDK `2.15.0` |
-| Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.10.0` |
+| Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.11.0` |
 
 All versions are exact pins. Do not change them to ranges or `latest`.
 Checked on 2026-12-21 against npm releases, the upstream binary releases and
-Grok's stable channel. Pi's previous 1.9.1 hold was lifted for both delivery paths.
+Grok's stable channel; Pi again on 2026-12-22. Pi's previous 1.9.1 hold was lifted for both delivery paths.
 MCP client and server are at `2.6.0`, the Node transport at `2.1.3`, the v1 SDK
 at `1.32.3` and the GitHub CLI at `2.108.0`.
+
+### Adapter changes on 2026-12-22
+
+- Pi 1.11.0 opens a path as the model wrote it before trying other spellings
+  (a leading `@` removed, Unicode spaces normalised). The coordinator read
+  boundary used to judge only the rewritten spelling, so a checkout symlink
+  named `@x` could have led a read outside it.
+  `bridges/pi-bridge/src/read-boundary.ts` now checks every path Pi may open
+  (`piPaths`), for `read`, `ls`, `grep` and `find`. Compare that function
+  with Pi's own path resolution on every bump.
+- Pi 1.11.0 rewords the text beside an image read, adds Opus 5.6 and
+  Sonnet 5.6 to its catalogue, and disposes the model runtime that a replaced
+  `AgentSessionRuntime` held. The bridge owns one model runtime for the whole
+  process and does not use that replacement path.
 
 ### Adapter changes on 2026-12-21
 
@@ -2895,7 +2909,8 @@ published two ways:
   declared (`pi-mcp` also supplies the shared `mcpServers` validator, and
   `pi-ai` still imports `pi-telemetry` although 1.7.0 removed install
   telemetry from `pi`). Rechecked at `1.9.1`: the same set, all declared and
-  all published at `1.9.1`.
+  all published at `1.9.1`. Rechecked at `1.11.0`: the same set, all
+  declared.
 - `packages/toolchain/src/manifest.ts` — `PINNED_TOOLCHAIN_VERSIONS.pi`
   and four `bundleIntegrity` records.
 - `docker/Dockerfile` — `PI_CLI_VERSION` and the two Linux archive digests.
@@ -2903,12 +2918,11 @@ published two ways:
 `tests/unit/version-drift.test.ts` enforces that all three agree, and that the
 Dockerfile pins the same archive digests the manifest does.
 
-The root `patchedDependencies` entry for Pi 1.10.0
-(`patches/@earendil-works%2Fpi-coding-agent@1.10.0.patch`) checks cancellation
+The root `patchedDependencies` entry for Pi 1.11.0
+(`patches/@earendil-works%2Fpi-coding-agent@1.11.0.patch`) checks cancellation
 before the SDK mutates the tree and preserves the original leaf when writing a
-branch summary fails. It has two hunks, both still needed at 1.10.0 (ported
-from the 1.8.0 patch: `navigateTree` moved 12 lines, `session-manager.js` is
-byte-identical, and neither function's logic changed):
+branch summary fails. It has two hunks, both still needed at 1.11.0 (ported
+from the 1.10.0 patch; only line offsets changed):
 
 - `dist/core/agent-session.js`, `navigateTree`: return
   `{ cancelled: true, aborted: true }` when the summary's abort signal fired,

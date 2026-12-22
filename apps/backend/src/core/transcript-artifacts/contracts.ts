@@ -24,6 +24,11 @@ export interface PreviewRunnerStatus {
   browserBuild: string;
   reason?: string;
   /**
+   * Whether Mermaid jobs run. They need the worker but no browser, so this can
+   * hold while `available` is false. Absent: the same as `available`.
+   */
+  diagramsAvailable?: boolean;
+  /**
    * Boundary that authored JavaScript (`html-interactive`) would run in.
    * `unavailable` when interactive previews are refused (process mode on a
    * host that requires the container worker, or no runner); static HTML and
@@ -48,6 +53,15 @@ export interface PreviewRunnerStatus {
    * not compared.
    */
   rendererBundleHashes?: Partial<Record<"html-static" | "html-interactive" | "mermaid", string>>;
+}
+
+/** Whether `status` lets a job of `kind` run. */
+export function previewKindAvailable(
+  status: PreviewRunnerStatus | undefined,
+  kind: PreviewJob["kind"],
+): boolean {
+  if (!status) return false;
+  return kind === "mermaid" ? (status.diagramsAvailable ?? status.available) : status.available;
 }
 
 export interface PreviewJobScope {
@@ -163,7 +177,7 @@ export type PreviewJobResult =
   | (PreviewJobSuccessBase & {
       kind: "mermaid";
       ok: true;
-      /** DOMPurify-sanitized SVG, already re-counted against limits. */
+      /** Sanitized and verified SVG, already re-counted against limits. */
       svg: string;
       diagramType: string;
       svgElements: number;

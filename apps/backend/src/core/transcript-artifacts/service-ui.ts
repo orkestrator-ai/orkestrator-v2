@@ -29,6 +29,7 @@ import {
   safeArtifactFilename,
   type ArtifactCapture,
 } from "@orkestrator/protocol/transcript-artifacts";
+import { previewKindAvailable } from "./contracts.js";
 import { artifactSourceHash, sha256Hex } from "./hashing.js";
 import { notFound } from "./owner.js";
 import type { ArtifactServiceContext } from "./service-context.js";
@@ -647,7 +648,7 @@ export class ArtifactUiReads {
     key: string,
   ): Promise<MermaidRenderResponse> {
     const runner = this.ctx.runtime.runner;
-    if (!runner || !runner.status().available) {
+    if (!runner || !previewKindAvailable(runner.status(), "mermaid")) {
       return {
         ok: false,
         error: artifactError(
@@ -680,12 +681,13 @@ export class ArtifactUiReads {
         };
       } else if (!result.ok) {
         const location = result.diagnostics.find((entry) => entry.location)?.location;
-        const match = location ? /^(\d+):(\d+)$/.exec(location) : null;
+        const match = location ? /^line (\d+)(?::(\d+))?$/.exec(location) : null;
         response = {
           ok: false,
           error: {
             ...result.error,
-            ...(match ? { line: Number(match[1]), column: Number(match[2]) } : {}),
+            ...(match ? { line: Number(match[1]) } : {}),
+            ...(match?.[2] ? { column: Number(match[2]) } : {}),
           },
         };
       } else {

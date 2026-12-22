@@ -89,7 +89,8 @@ ENV TZ="$TZ"
 # ca-certificates are not present in the bun base image (the node base bundled
 # them) and are needed by the tool installers below. util-linux (setpriv) is
 # Essential in Debian and already present; it is named so the privilege drop's
-# dependency is explicit and stays in this one apt layer.
+# dependency is explicit and stays in this one apt layer. libatomic1 is a shared
+# library the official Node.js 26 binary links against and the base image lacks.
 RUN apt-get update && apt-get install -y --no-install-recommends \
   ca-certificates \
   curl \
@@ -120,6 +121,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   inotify-tools \
   locales \
   util-linux \
+  libatomic1 \
   && apt-get clean && rm -rf /var/lib/apt/lists/* \
   && sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen
 
@@ -129,12 +131,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN groupmod -n node bun \
   && usermod -l node -d /home/node -m bun
 
-# Install a real Node.js 24 LTS runtime. bun runs our bridge servers, but the agent
+# Install a real Node.js 26 LTS runtime. bun runs our bridge servers, but the agent
 # CLIs — especially `claude`, which is a Node app launched directly in container
 # terminals — need genuine Node (not bun's node shim). This also provides npm
 # for the global CLI installs below. /usr/local/bin precedes the bun-node
 # fallback on PATH, so this node takes precedence.
-ARG NODE_VERSION=24.22.3
+ARG NODE_VERSION=26.15.1
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
     amd64) NODE_ARCH=x64 ;; \
@@ -220,7 +222,7 @@ ENV VISUAL=nano
 # namespaces (the default seccomp profile blocks them), so an explicit
 # `chromiumSandbox: true` dies with "Chromium sandboxing failed!". The container
 # is the isolation boundary.
-ARG PLAYWRIGHT_VERSION=1.65.1
+ARG PLAYWRIGHT_VERSION=1.66.1
 # One shared browser root, readable by `node` and by the uid-0 `orkroot` used for
 # root terminals, instead of a per-user ~/.cache/ms-playwright copy.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
@@ -350,11 +352,11 @@ USER node
 # digests match the ones in packages/toolchain/src/manifest.ts for the same
 # version.
 USER root
-ARG PI_CLI_VERSION=1.10.0
+ARG PI_CLI_VERSION=1.11.0
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) PI_ARCH=x64; PI_SHA=9d3ab63c88f9974b74526b206592f50b2ef6e5858a5016d174a0234b28a6bd82 ;; \
-    arm64) PI_ARCH=arm64; PI_SHA=8a481b3a167f8442813e2263b1f6025a99480ac39b1d02f841b4627a8b2aaaba ;; \
+    amd64) PI_ARCH=x64; PI_SHA=347e2f9f2a33eca08b60587e227ea9262772bf1f344708a9b7fc31f7d2bcb6ba ;; \
+    arm64) PI_ARCH=arm64; PI_SHA=d13dfb0ea87bbac2b740b7a290e44aeded314aef8376a709cb01254528186ca9 ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL "https://github.com/earendil-works/pi/releases/download/v${PI_CLI_VERSION}/pi-linux-${PI_ARCH}.tar.gz" -o /tmp/pi.tar.gz && \

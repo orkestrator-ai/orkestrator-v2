@@ -487,6 +487,13 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
         other: ["Ctrl", "V"],
       },
       {
+        id: "terminal-find",
+        description: "Find in the terminal",
+        mac: ["⌘", "F"],
+        other: ["Ctrl", "Shift", "F"],
+        keywords: ["search"],
+      },
+      {
         id: "terminal-select-all",
         description: "Select all output",
         mac: ["⌘", "A"],

@@ -1,0 +1,20 @@
+# Docker settings remote probe test counts two polls, not three
+
+- **ID:** 10529
+- **Status:** open
+- **Date observed:** 2026-12-22
+- **Test:** `Docker settings section > remote probe errors preserve an open dialog and polling until recovery or confirmed shutdown`
+- **File:** `apps/web/src/components/docker/DockerSettings.test.tsx:276`
+- **Branch and base:** `package-audit-dc2b48eac4c4-r1` at `b1b893304`, merged
+  with `main` at `a57ae4af7`. The branch does not change this component or its
+  test. It does change the shared dialog, which the test opens only after the
+  line that failed.
+- **Original command:** CI "Tests (workspace)", run 51016260985.
+- **Failure:** `expect(callbacks.size).toBe(3)` received `2` (19.96 ms).
+- **Isolated rerun:** CI's one-file rerun passed (652 ms). Locally the file
+  passed 20 of 20 runs, four at a time.
+- **Hypothesis (from reading the test, not reproduced):** the test waits for the
+  text "System resources" and then counts polls at once. The last poll's effect
+  may not have run yet.
+- **Next step:** delay that effect in a copy of the test to reproduce it, then
+  wait for the third poll before counting.

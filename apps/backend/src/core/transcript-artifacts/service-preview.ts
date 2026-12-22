@@ -33,6 +33,7 @@ import {
   type ArtifactError,
   type ArtifactPreviewProfile,
 } from "@orkestrator/protocol/transcript-artifacts";
+import { previewKindAvailable } from "./contracts.js";
 import { diagnosticsHash } from "./hashing.js";
 import { logArtifactEvent } from "./metrics.js";
 import { notFound, ownsRecord, type ResolvedArtifactCaller } from "./owner.js";
@@ -274,11 +275,13 @@ export class ArtifactPreviews {
     if (kind === "chart" || kind === "workflow-snapshot") return;
     const runner = this.ctx.runtime.runner;
     const status = runner?.status();
-    if (!runner || !status?.available) {
+    if (!runner || !previewKindAvailable(status, kind)) {
       throw new ArtifactFailure(
         artifactError("renderer_unavailable", "Headless preview is unavailable on this host", {
           suggestion:
-            "HTML and Mermaid artifacts cannot be verified or published here; the draft source stays readable. Charts and workflow snapshots still work.",
+            kind === "mermaid"
+              ? "Mermaid artifacts cannot be verified or published here; the draft source stays readable. Charts and workflow snapshots still work."
+              : "HTML artifacts cannot be verified or published here; the draft source stays readable. Charts and workflow snapshots still work.",
         }),
       );
     }

@@ -1,11 +1,11 @@
 FROM docker:29-dind-rootless@sha256:e56c5ebc87cf108b571f65b11955793eeeda593c7ef40565e368a222c28f9ad9 AS engine
 FROM tailscale/tailscale:stable@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4 AS tailscale
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node
-FROM oven/bun:1.5.0-debian@sha256:5093ee12bc622d7a9bff71ead39a6f248e68d4161646ed6a208daa9464464709
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
+FROM oven/bun:1.5.0-debian@sha256:5093ee12bc622d7a9bff71ead39a6f248e68d4161646ed6a208daa9464464709 AS portable-browser
 USER root
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
     apt-get update && apt-get install -y --no-install-recommends \
-      busybox-static ca-certificates git gh openssh-client bash curl jq tmux tini zsh \
+      libatomic1 busybox-static ca-certificates git gh openssh-client bash curl jq tmux tini zsh \
       xz-utils zip unzip wget gnupg2 locales ripgrep fzf less man-db nano vim sudo dnsutils inotify-tools python3 \
       iptables iproute2 slirp4netns uidmap procps libcap2-bin && \
     sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen && \
@@ -32,7 +32,7 @@ RUN ARCH=$(dpkg --print-architecture) && \
 
 # Keep the large browser layer ahead of shell tools, engine and release files.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
-ARG PLAYWRIGHT_VERSION=1.65.1
+ARG PLAYWRIGHT_VERSION=1.66.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY install-playwright.sh /usr/local/share/
 RUN bash /usr/local/share/install-playwright.sh "$PLAYWRIGHT_VERSION" && \
@@ -40,6 +40,9 @@ RUN bash /usr/local/share/install-playwright.sh "$PLAYWRIGHT_VERSION" && \
 COPY verify-playwright.cjs /usr/local/share/
 USER bun
 RUN NODE_PATH=/opt/playwright/node_modules node /usr/local/share/verify-playwright.cjs
+
+# Qualification builds through the browser launch above without packaging a CLI.
+FROM portable-browser
 USER root
 
 ARG STARSHIP_VERSION=1.27.0

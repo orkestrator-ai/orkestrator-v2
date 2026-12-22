@@ -32,7 +32,7 @@ export function useMachineDockerAvailability(
     if (!enabled) return;
     let active = true;
     const client = machineBackendClient(scopeBackendClient(scope), machine);
-    domainApi(client, dockerClient)
+    void domainApi(client, dockerClient)
       .checkDocker()
       .then((result) => result.available === true)
       .catch(() => false)

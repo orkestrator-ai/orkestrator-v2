@@ -13,6 +13,7 @@ import {
   MODAL_WIDTH_CLASS_NAME,
   type ModalSize,
 } from "@/components/ui/modal-theme";
+import { AfterParentPortal } from "@/components/ui/after-parent-portal";
 import { cn } from "@/lib/utils";
 
 const DialogHeaderCloseButtonContext = React.createContext(true);
@@ -26,7 +27,11 @@ function DialogTrigger({ ...props }: React.ComponentProps<typeof DialogPrimitive
 }
 
 function DialogPortal({ ...props }: React.ComponentProps<typeof DialogPrimitive.Portal>) {
-  return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />;
+  return (
+    <AfterParentPortal>
+      <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
+    </AfterParentPortal>
+  );
 }
 
 function DialogClose({ ...props }: React.ComponentProps<typeof DialogPrimitive.Close>) {

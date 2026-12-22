@@ -364,11 +364,7 @@ describe("interactive preparation", () => {
   });
 
   test("pinned bundles verify integrity and fail closed", async () => {
-    for (const bundle of [
-      ...ARTIFACT_DEPENDENCY_MANIFEST,
-      RENDERER_BUNDLES.mermaid,
-      RENDERER_BUNDLES.dompurify,
-    ]) {
+    for (const bundle of [...ARTIFACT_DEPENDENCY_MANIFEST, RENDERER_BUNDLES.mermaid]) {
       const bytes = await loadPinnedBundle(bundle);
       expect(sha256Hex(bytes)).toBe(bundle.sha256);
     }

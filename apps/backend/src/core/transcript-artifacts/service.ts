@@ -45,6 +45,7 @@ import type {
   TranscriptMediaPdfPreviewResponse,
 } from "@orkestrator/protocol/transcript-artifact-commands";
 import type { ArtifactOwner } from "@orkestrator/protocol/transcript-artifacts";
+import { previewKindAvailable } from "./contracts.js";
 import { deleteConversationRecords } from "./conversation-deletion.js";
 import { ArtifactAssetStaging } from "./service-assets.js";
 import { ArtifactDraftReads } from "./service-drafts.js";
@@ -316,6 +317,7 @@ export class TranscriptArtifactService {
     const status = this.ctx.runtime.runner?.status();
     return {
       preview: status?.available === true,
+      diagramsAvailable: previewKindAvailable(status, "mermaid"),
       ...(status?.available === true
         ? {}
         : { previewReason: status?.reason ?? "Preview runtime is not installed" }),

@@ -679,7 +679,7 @@ export class TerminalRuntime {
   explicitlyCloseSession(id: string): void {
     this.processes.get(id)?.kill();
     this.cleanupSession(id, { explicit: true });
-    this.history.dispose(id);
+    void this.history.dispose(id);
   }
 
   private sessionIdsForEnvironment(environmentId: string): Set<string> {

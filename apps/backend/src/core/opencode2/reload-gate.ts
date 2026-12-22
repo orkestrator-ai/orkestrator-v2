@@ -54,7 +54,7 @@ export class OpenCode2ReloadGate {
     if (this.reloading) {
       this.waiting += 1;
       try {
-        while (this.reloading) await this.reloading.catch(() => undefined);
+        while (this.reloading !== null) await this.reloading.catch(() => undefined);
       } finally {
         this.waiting -= 1;
       }

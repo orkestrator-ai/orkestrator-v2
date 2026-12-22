@@ -27,6 +27,7 @@ export const WEB_ENVIRONMENT_LOG_AREAS = defineLogAreas({
       "status-sync.failed": "An environment's status could not be synced from the backend.",
       "list.refresh-failed": "A background refresh of a project's environments failed.",
       "setup-snapshot.reconcile-failed": "An environment's setup state could not be reconciled.",
+      "rename.listen-failed": "The environment-renamed listener could not be registered.",
       "rename.received": "An environment-renamed event arrived.",
       "rename.pr-state-cleared": "A rename changed the branch, so stale PR state was cleared.",
       "unread.clear-failed": "An environment's unread work could not be cleared on the backend.",

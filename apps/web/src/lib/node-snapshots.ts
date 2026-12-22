@@ -130,7 +130,7 @@ export function nodeSnapshotStore(): NodeSnapshotStore | null {
   const backend = indexedDbSnapshotBackend();
   appStore = backend ? createNodeSnapshotStore(backend) : null;
   // A clear the last page could not finish (a sign-out reloads at once).
-  if (appStore && localStorageOrNull()?.getItem(PENDING_CLEAR_KEY)) clearAllNodeSnapshots();
+  if (appStore && localStorageOrNull()?.getItem(PENDING_CLEAR_KEY)) void clearAllNodeSnapshots();
   return appStore;
 }
 

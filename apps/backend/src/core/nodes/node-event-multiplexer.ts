@@ -205,7 +205,7 @@ class MultiplexedResponse {
     );
     for (const node of this.nodes) {
       if (!this.options.workspaceOpen(node.workspaceId, node.nodeId)) {
-        this.announce(node.nodeId, "refused", "no-workspace");
+        void this.announce(node.nodeId, "refused", "no-workspace");
         continue;
       }
       const pump = new NodePump(this.options, node, this);
@@ -223,7 +223,7 @@ class MultiplexedResponse {
       // The workspace was closed or lapsed: this client holds no grant for it.
       pump.stop();
       this.pumps.delete(nodeId);
-      this.announce(nodeId, "refused", "no-workspace");
+      void this.announce(nodeId, "refused", "no-workspace");
     }
     if (this.closed) return;
     void this.write(": keepalive\n\n");

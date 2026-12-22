@@ -207,7 +207,7 @@ export class FakePreviewRunner implements PreviewRunner {
             ok: false,
             error: artifactError("validation_failed", "Parse error on line 1"),
             diagnostics: [
-              { severity: "error", code: "syntax", message: "Parse error", location: "1:5" },
+              { severity: "error", code: "syntax", message: "Parse error", location: "line 1:5" },
             ],
             omittedDiagnostics: 0,
             captures: [],

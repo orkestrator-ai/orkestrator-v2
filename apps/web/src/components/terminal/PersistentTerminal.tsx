@@ -77,7 +77,9 @@ import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-pr
 import { buildAgentLaunchCommand } from "@/lib/agent-launch-command";
 import { isKeyboardShortcutsShortcut } from "@/lib/keyboard-shortcuts";
 import { MobileTerminalKeyBar, resolveTerminalKeyData } from "./MobileTerminalKeyBar";
+import { FindBar } from "@/components/ui/find-bar";
 import { TerminalHistoryPanel } from "./TerminalHistoryPanel";
+import { isTerminalFindShortcut, useTerminalFind } from "./use-terminal-find";
 import { TerminalCornerToolbar, useTerminalCornerHover } from "./TerminalCornerToolbar";
 import { createLogger, formatLogError } from "@/lib/logger";
 
@@ -486,6 +488,9 @@ export function PersistentTerminal({
   }, [isComposeBarOpen]);
 
   // Toggle compose bar
+  const find = useTerminalFind(terminal, isActive && isEnvironmentVisible);
+  const openFind = find.open;
+
   const toggleComposeBar = useCallback(() => {
     setIsComposeBarOpen((prev) => !prev);
   }, []);
@@ -1567,7 +1572,7 @@ export function PersistentTerminal({
     // defensively remove any older input handler before installing this owner.
     terminalInputDisposables.get(terminal)?.dispose();
     const dataDisposable = terminal.onData((data) => {
-      writeRef.current(data);
+      void writeRef.current(data);
       updateActivityThrottledRef.current();
     });
     terminalInputDisposables.set(terminal, dataDisposable);
@@ -1612,6 +1617,14 @@ export function PersistentTerminal({
       // Cmd+I / Ctrl+I: Toggle compose bar
       if ((isMeta || isCtrl) && key === "i" && !isAlt && !isShift) {
         toggleComposeBar();
+        return false;
+      }
+
+      // Stopped here so a chat open in another pane does not open its own find.
+      if (isTerminalFindShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        openFind();
         return false;
       }
 
@@ -1734,6 +1747,7 @@ export function PersistentTerminal({
     handleCopySelection,
     handlePaste,
     handleSelectAll,
+    openFind,
     toggleComposeBar,
     connectToCurrentTarget,
     sessionKey,
@@ -2392,7 +2406,7 @@ export function PersistentTerminal({
   // ever reach it. They share a slot, so only the more actionable one shows.
   const showDisconnectedNotice =
     disconnectedNoticeVisible && !disconnectedNoticeDismissed && isActive;
-  const showHistoryButton = isActive && Boolean(sessionId) && !historyOpen;
+  const showHistoryButton = isActive && Boolean(sessionId) && !historyOpen && !find.isOpen;
   const showMarkSetupComplete =
     Boolean(isSetupTab) &&
     isActive &&
@@ -2422,6 +2436,14 @@ export function PersistentTerminal({
       {isActive && historyOpen && sessionId && (
         <TerminalHistoryPanel sessionId={sessionId} onClose={() => setHistoryOpen(false)} />
       )}
+      {find.isOpen && !historyOpen && (
+        <FindBar
+          {...find.bar}
+          label="Find in terminal"
+          inputLabel="Find in terminal"
+          enterMoves="previous"
+        />
+      )}
       <TerminalCornerToolbar
         showHistoryButton={showHistoryButton}
         showMarkSetupComplete={showMarkSetupComplete}
@@ -2449,7 +2471,15 @@ export function PersistentTerminal({
             style={{ backgroundColor: terminalBackgroundColor }}
           />
         </ContextMenuTrigger>
-        <ContextMenuContent>
+        <ContextMenuContent
+          onCloseAutoFocus={(event) => {
+            // Closing the menu returns focus to xterm, away from the find input
+            // the menu just opened.
+            if (!find.isOpen) return;
+            event.preventDefault();
+            openFind();
+          }}
+        >
           <ContextMenuItem onClick={() => void handleCopySelection()} disabled={!hasSelection}>
             Copy
           </ContextMenuItem>
@@ -2463,6 +2493,7 @@ export function PersistentTerminal({
           </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem onClick={handleSelectAll}>Select all</ContextMenuItem>
+          <ContextMenuItem onClick={openFind}>Find</ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
       {isMobile && isActive && (

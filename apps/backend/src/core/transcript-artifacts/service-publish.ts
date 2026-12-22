@@ -7,10 +7,9 @@
  * immutable revision's source and asset manifest, match current
  * renderer/policy/profile versions, the current renderer bundle of its kind
  * (the runner's `rendererBundleHashes`; the versioned chart renderer), the
- * current browser build (HTML always; Mermaid when a browser is known) and,
- * for interactive HTML, the dependency manifest; its evidence bytes must
- * still verify. The head
- * must still be `expectedRevision` inside the commit transaction. A
+ * current browser build (HTML only) and, for interactive HTML, the
+ * dependency manifest; its evidence bytes must still verify. The head must
+ * still be `expectedRevision` inside the commit transaction. A
  * publication is unique per (owner, artifact, revision); a second call with a
  * different request key returns the same canonical publication. Its
  * conversation sequence is allocated in the same transaction, together with
@@ -309,11 +308,6 @@ export class ArtifactPublisher {
           ),
         );
       }
-      current.browserBuild = status.browserBuild;
-    }
-    if (kind === "mermaid" && status?.available && status.browserBuild !== "unknown") {
-      // The saved SVG stays valid evidence without a browser, but when one is
-      // known a different build than the one that rendered it is stale.
       current.browserBuild = status.browserBuild;
     }
     if (kind === "html-static" || kind === "html-interactive" || kind === "mermaid") {

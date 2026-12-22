@@ -36,7 +36,9 @@ export interface ArtifactResponse {
 
 /** What a host's verification can do now; published documents replay regardless. */
 export interface ArtifactAuthoringAvailability {
+  /** HTML preview availability. Older hosts use the same value for diagrams. */
   preview: boolean;
+  diagramsAvailable?: boolean;
   /** Content-free reason, when preview is unavailable. */
   previewReason?: string;
   interactive: boolean;

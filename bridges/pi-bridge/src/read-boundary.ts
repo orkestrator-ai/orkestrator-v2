@@ -1,5 +1,3 @@
-import { homedir } from "node:os";
-import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
@@ -47,16 +45,29 @@ export function piCoordinatorReadBoundary(
   ]);
 }
 
-const UNICODE_SPACES = /[  -   　]/g;
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/** The spellings macOS gives names that a model types otherwise. */
+function variants(path: string): string[] {
+  const decomposed = path.normalize("NFD");
+  return [
+    path,
+    path.replace(/ (AM|PM)\./gi, "\u202f$1."),
+    decomposed,
+    path.replace(/'/g, "\u2019"),
+    decomposed.replace(/'/g, "\u2019"),
+  ];
+}
 
 /**
- * The path as Pi's `resolveToCwd` reads it (pinned SDK 1.4): unicode spaces
- * normalised, a leading `@` dropped, a `file://` URL decoded. `~` is expanded by
- * `readBoundaryRefuses`.
+ * Every path Pi may open for `value` (`readCandidates` in the pinned SDK's
+ * `path-utils.js`, 1.11.0): as written first, then its other spellings, then
+ * those with Unicode spaces as plain ones. A leading `@` is part of the name.
+ * Pi opens the first that exists, so all are checked: a later one must not
+ * reach a protected file. `~` is expanded by `readBoundaryRefuses`.
  */
-function piPath(value: string): string | undefined {
-  let path = value.replace(UNICODE_SPACES, " ");
-  if (path.startsWith("@")) path = path.slice(1);
+function piPaths(value: string): string[] | undefined {
+  let path = value;
   if (path.startsWith("file://")) {
     try {
       path = fileURLToPath(path);
@@ -64,7 +75,7 @@ function piPath(value: string): string | undefined {
       return undefined;
     }
   }
-  return path;
+  return [...new Set([...variants(path), ...variants(path.replace(UNICODE_SPACES, " "))])];
 }
 
 /** Built-in tools that search below their path, so one rooted above the directory walks into it. */
@@ -84,26 +95,9 @@ export function piReadToolRefused(
   // grep, find and ls default to the session's directory; read requires a path.
   const named = typeof raw === "string" && raw.trim() ? raw : toolName === "read" ? undefined : ".";
   if (named === undefined) return false;
-  const path = piPath(named);
+  const paths = piPaths(named);
   // A path Pi itself could not decode is refused rather than guessed at.
-  if (path === undefined) return true;
-  if (readBoundaryRefuses(boundary, path, cwd, { traversal: SEARCHES.has(toolName) })) {
-    return true;
-  }
-  if (toolName !== "read") return false;
-
-  // Pi 1.4's resolveReadPathAsync tries these spellings after resolveToCwd.
-  // Check all candidates, even if the literal file exists: a later fallback
-  // must not gain access to a protected target. Search tools have no fallback.
-  const expanded =
-    path === "~" ? homedir() : path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : path;
-  const resolved = resolve(cwd, expanded);
-  const nfd = resolved.normalize("NFD");
-  return [
-    resolved,
-    resolved.replace(/ (AM|PM)\./gi, "\u202f$1."),
-    nfd,
-    resolved.replace(/'/g, "\u2019"),
-    nfd.replace(/'/g, "\u2019"),
-  ].some((candidate) => readBoundaryRefuses(boundary, candidate, cwd));
+  if (paths === undefined) return true;
+  const traversal = SEARCHES.has(toolName);
+  return paths.some((path) => readBoundaryRefuses(boundary, path, cwd, { traversal }));
 }

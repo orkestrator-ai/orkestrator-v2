@@ -40,7 +40,9 @@ async function main(): Promise<void> {
   if (pkg?.v !== PREVIEW_WORKER_PROTOCOL || !pkg.job || !pkg.limits) throw new Error("bad package");
   const pending: Promise<void>[] = [];
   const result = await runWorkerJob(pkg, (event) => {
-    pending.push(write(event));
+    const written = write(event);
+    pending.push(written);
+    return written;
   });
   await Promise.all(pending);
   await write({ t: "result", result });

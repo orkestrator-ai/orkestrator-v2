@@ -22,6 +22,7 @@ async function viteBuild(
       process.execPath,
       join(web, "node_modules/vite/bin/vite.js"),
       "build",
+      "--bypass-lock",
       ...(options.config ? ["--config", options.config] : []),
       "--outDir",
       outDir,

@@ -279,6 +279,12 @@ export async function prepareIsolatedBackendEnvironment(
   ])
     delete env[key];
   const providerHomes = await isolateProviderHomes({ ...options, hostEnv, hostHome });
+  // Setup runs an interactive login shell. Without a startup file in a
+  // disposable home, zsh can wait for first-run input before executing -c.
+  // Keep the stub outside the provider files staged for container scenarios.
+  const zshConfig = path.join(options.root, "zsh");
+  await mkdir(zshConfig, { recursive: true, mode: 0o700 });
+  await writeFile(path.join(zshConfig, ".zshrc"), "", { mode: 0o600 });
   const config = hostEnv.XDG_CONFIG_HOME?.trim() || path.join(hostHome, ".config");
   const data = hostEnv.XDG_DATA_HOME?.trim() || path.join(hostHome, ".local", "share");
   const state = hostEnv.XDG_STATE_HOME?.trim() || path.join(hostHome, ".local", "state");
@@ -315,6 +321,7 @@ export async function prepareIsolatedBackendEnvironment(
     MISE_STATE_DIR: hostEnv.MISE_STATE_DIR || path.join(state, "mise"),
     GIT_CONFIG_GLOBAL: hostEnv.GIT_CONFIG_GLOBAL ?? gitConfig,
     ...providerHomes,
+    ZDOTDIR: zshConfig,
     ...INHERITED_AGENT_TOOL_ENV,
     ORKESTRATOR_CONTROL_MCP_DISABLED: "1",
     // Each scenario's backend is a new Docker owner stopped soon after boot;

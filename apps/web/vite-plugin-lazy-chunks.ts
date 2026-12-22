@@ -41,8 +41,16 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  * plugin does nothing.
  */
 
-/** On-demand shared chunks smaller than this, in minified bytes, are merged. */
-export const LAZY_CHUNK_FLOOR = 10 * 1024;
+/**
+ * On-demand shared chunks smaller than this, in minified bytes, are merged.
+ *
+ * Several shared chunks sit close to it. It was 10,240 until Vite 8.4's
+ * slightly smaller output took the attachment menu, the design frame and the
+ * image viewer's modules under that, and every view that loads the merged
+ * chunk (Settings among them) downloaded them. When a toolchain update moves
+ * the Settings figure, compare the default split's sizes around the floor first.
+ */
+export const LAZY_CHUNK_FLOOR = 10_000;
 
 export const LAZY_CHUNK_GROUPS_ENV = "ORKESTRATOR_LAZY_CHUNK_GROUPS";
 

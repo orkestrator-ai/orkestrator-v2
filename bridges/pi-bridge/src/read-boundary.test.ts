@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createReadTool } from "@earendil-works/pi-coding-agent";
+import { createLsTool, createReadTool } from "@earendil-works/pi-coding-agent";
 import { COORDINATOR_PROTECTED_DATA_DIR_ENV } from "@orkestrator/protocol/coordinator";
 import type { ReadBoundary } from "@orkestrator/protocol/node/coordinator-read-boundary";
 import {
@@ -67,7 +67,6 @@ describe("Pi's coordinator read boundary", () => {
   test("refuses read and ls on the data directory, however the path is spelled", () => {
     const credentials = join(dataDir, "control-mcp.json");
     expect(refused("read", { path: credentials })).toBe(true);
-    expect(refused("read", { path: `@${credentials}` })).toBe(true);
     expect(refused("read", { path: pathToFileURL(credentials).href })).toBe(true);
     expect(refused("read", { path: credentials.replace("data dir", "data dir") })).toBe(true);
     expect(refused("read", { path: "innocent.json" })).toBe(true);
@@ -98,6 +97,7 @@ describe("Pi's coordinator read boundary", () => {
     ["NFD", "café.txt", "cafe\u0301.txt"],
     ["NFD and curly quote", "café'.txt", "cafe\u0301’.txt"],
     ["AM/PM narrow space", "capture 10 PM.txt", "capture 10\u202fPM.txt"],
+    ["plain space", "wide\u3000name.txt", "wide name.txt"],
   ]) {
     test(`blocks the real SDK's ${label} fallback at the approval gate`, async () => {
       const secret = "FIXTURE-PI-PROTECTED-CONTENT";
@@ -126,6 +126,32 @@ describe("Pi's coordinator read boundary", () => {
       expect(JSON.stringify(await tool.execute("safe", safeInput))).toContain("checkout content");
     });
   }
+
+  // Since 1.11.0 Pi opens a path as written; it used to drop a leading "@" and
+  // turn Unicode spaces into plain ones.
+  for (const [label, name] of [
+    ["a leading @", "@innocent"],
+    ["a Unicode space", "innocent\u3000file"],
+  ]) {
+    test(`judges a path with ${label} as written, as the SDK opens it`, async () => {
+      const secret = "FIXTURE-PI-LITERAL-CONTENT";
+      const target = join(dataDir, "literal.txt");
+      writeFileSync(target, secret);
+      symlinkSync(target, join(checkout, name!));
+      const unguarded = await createReadTool(checkout).execute("control", { path: name! });
+      expect(JSON.stringify(unguarded)).toContain(secret);
+      expect(refused("read", { path: name })).toBe(true);
+    });
+  }
+
+  test("checks the other spellings ls tries", async () => {
+    symlinkSync(join(dataDir, "agent-accounts"), join(checkout, "it’s linked"));
+    const unguarded = await createLsTool(checkout).execute("control", { path: "it's linked" });
+    expect(JSON.stringify(unguarded)).toContain("pi/");
+    for (const tool of ["ls", "grep", "find"]) {
+      expect(refused(tool, { pattern: "x", path: "it's linked" })).toBe(true);
+    }
+  });
 
   test("judges only Pi's reading tools", () => {
     expect(refused("bash", { command: `cat ${dataDir}/control-mcp.json` })).toBe(false);

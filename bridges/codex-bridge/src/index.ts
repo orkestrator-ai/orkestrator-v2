@@ -25,6 +25,7 @@ import { promisify } from "node:util";
 import { serve } from "@hono/node-server";
 import { Hono, type Context, type Next } from "hono";
 import { compress } from "hono/compress";
+import { routePath } from "hono/route";
 import { isJsonSchema } from "@orkestrator/protocol/structured-output";
 import { normalizePendingSignIn } from "@orkestrator/protocol/native-agent";
 import { WorkspaceChangeProbe } from "@orkestrator/protocol/node/workspace-change-probe";
@@ -225,7 +226,7 @@ app.onError((error, c) => {
   }
   const fields = {
     method: c.req.method,
-    route: c.req.routePath,
+    route: routePath(c),
   };
   if (isCodexEngineFailure(error)) {
     log.warn("http.engine-failed", { ...fields, error: formatLogError(error, { stack: false }) });
@@ -1023,12 +1024,12 @@ for (const action of ["archive", "unarchive"] as const) {
 }
 
 app.post("/session/create", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   return c.json(appServerRuntime.createSession(body), 201);
 });
 
 app.post("/session/resume", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const resumed = await appServerRuntime.resumeSession(body);
   if (!resumed) return c.json({ error: "threadId is required" }, 400);
   return c.json(
@@ -1043,7 +1044,7 @@ app.post("/session/resume", async (c) => {
 
 app.post("/session/:id/config", async (c) => {
   const sessionId = c.req.param("id");
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const outcome = await appServerRuntime.updateConfig(sessionId, body);
   if (outcome === "not-found") return c.json({ error: "Session not found" }, 404);
   if (outcome === "invalid-policy") return c.json({ error: "Invalid execution policy" }, 400);
@@ -1193,7 +1194,7 @@ app.get("/session/:id/structured-output", (c) => {
 
 app.post("/session/:id/prompt", async (c) => {
   const sessionId = c.req.param("id");
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   appServerRuntime.assertPromptPolicyNotWidened(sessionId, body.policy);
   const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
   const requestId = typeof body.requestId === "string" ? body.requestId.trim() : "";
@@ -1322,7 +1323,7 @@ app.get("/session/:id/approvals", (c) => {
 });
 
 app.post("/session/:id/approvals/:approvalId", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   if (!isApprovalDecision(body.decision)) {
     return c.json({ error: `decision must be one of: ${APPROVAL_DECISIONS.join(", ")}` }, 400);
   }
@@ -1373,7 +1374,7 @@ app.get("/session/:id/interactions", (c) => {
 });
 
 app.post("/session/:id/interactions/:interactionId", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   if (body.action !== "accept" && body.action !== "decline" && body.action !== "cancel") {
     return c.json({ error: "action must be accept, decline, or cancel" }, 400);
   }
@@ -1420,7 +1421,7 @@ app.post("/session/:id/interactions/:interactionId/hold", async (c) => {
 });
 
 app.post("/session/:id/fork", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const result = await appServerRuntime.forkSession(
     c.req.param("id"),
     typeof body.lastMessageId === "string" ? body.lastMessageId : undefined,
@@ -1538,7 +1539,7 @@ app.get("/session/:id/steer/dispatch", async (c) => {
 });
 
 app.post("/session/:id/review", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   /**
    * A named target with a missing or blank field is a client bug, not a request
    * to review the working tree. Silently degrading it to `uncommittedChanges`
@@ -1680,7 +1681,7 @@ app.post("/session/:id/mcp/:name/:action", async (c) => {
 });
 
 app.post("/session/:id/rewind-messages", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const messageId = typeof body.messageId === "string" ? body.messageId.trim() : "";
   if (!messageId) return c.json({ error: "messageId is required" }, 400);
   const outcome = await appServerRuntime.rewindMessages(c.req.param("id"), messageId);
@@ -1691,10 +1692,11 @@ app.post("/session/:id/rewind-messages", async (c) => {
 });
 
 app.post("/session/:id/title", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const title = typeof body.title === "string" ? normalizeExplicitSessionTitle(body.title) : "";
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const requested = typeof body.title === "string" ? body.title : "";
+  const title = normalizeExplicitSessionTitle(requested);
   if (!title) return c.json({ error: "title is required" }, 400);
-  return (await appServerRuntime.setSessionTitle(c.req.param("id"), body.title))
+  return (await appServerRuntime.setSessionTitle(c.req.param("id"), requested))
     ? c.json({ title })
     : c.json({ error: "Session not found" }, 404);
 });

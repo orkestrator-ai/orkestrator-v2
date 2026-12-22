@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:982fc4d1215fca653874d3449888a57730993b166544526fe91cd84857e90ff2",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "input": {},
+        "reservedId": {},
+        "reviewTestCoverage": {}
+      },
+      "type": "object"
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:e972cceec6173ba14173fb7e1d074d70d03512dae64dde1a24416b5e948e24b1",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "activateTab": {},
+        "agent": {},
+        "agentDefaulted": {},
+        "attachments": {},
+        "autoMergeEnabledAt": {},
+        "autoMergePrUrl": {},
+        "completionAction": {},
+        "conversationMode": {},
+        "environmentId": {},
+        "fastMode": {},
+        "literal": {},
+        "modelId": {},
+        "prompt": {},
+        "reasoningId": {},
+        "requestId": {},
+        "reviewTab": {},
+        "reviewTestCoverage": {},
+        "tabId": {},
+        "tabReuse": {},
+        "title": {}
+      },
+      "type": "object"
+    }
+  }
+}

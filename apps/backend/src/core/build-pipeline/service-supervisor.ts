@@ -28,6 +28,7 @@ import {
   usesReviewFanout,
   executionModeForSessionPhase,
   pipelineReviewIssueCounts,
+  pipelineReviewTestCoverage,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   isReviewValidationRun,
@@ -68,6 +69,7 @@ import {
   recordedValidationFailed,
 } from "./service-helpers.js";
 import { addressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
+import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   reviewValidationDiscoveryPrompt,
   REVIEW_VALIDATION_PLAN_SCHEMA,
@@ -1707,6 +1709,21 @@ export class BuildPipelineSupervisor {
     }
   }
 
+  /**
+   * Takes the test coverage mode as a round's review starts. A retry of the
+   * same review finds it recorded and keeps it; an explicit restart drops the
+   * record first.
+   */
+  private async recordReviewTestCoverage(pipeline: BuildPipeline): Promise<void> {
+    if (pipeline.reviewTestCoverage?.iteration === pipeline.iteration) return;
+    let mode = pipeline.launchReviewTestCoverage;
+    if (!mode) {
+      const config = await this.ctx.storage.loadConfig();
+      mode = resolveReviewTestCoverageMode(config.global, config.repositories[pipeline.projectId]);
+    }
+    pipeline.reviewTestCoverage = { iteration: pipeline.iteration, mode };
+  }
+
   private async startClaimedStage(
     pipeline: BuildPipeline,
     sessionPhase: PipelineSessionPhase,
@@ -1720,6 +1737,7 @@ export class BuildPipelineSupervisor {
     // every pass through the fix loop.
     if (sessionPhase === "review" && !override) {
       discardSessionReviewReports(pipeline);
+      await this.recordReviewTestCoverage(pipeline);
     }
     // A multi-reviewer pipeline has no single review session to open, so the
     // review stage is delegated whole. An `override` is a hand-written prompt
@@ -1901,6 +1919,9 @@ export class BuildPipelineSupervisor {
         // The pre-existing failure policy its prompt was built with.
         ...(sessionPhase === "address-findings" && stagePrompt.addressFindingsPreExistingFailures
           ? { addressFindingsPreExistingFailures: stagePrompt.addressFindingsPreExistingFailures }
+          : {}),
+        ...(sessionPhase === "review"
+          ? { reviewTestCoverage: pipelineReviewTestCoverage(pipeline) }
           : {}),
         ...sessionWorkspaceBaselineFields(validationWorktree),
         ...(reworkWorktreeFingerprint

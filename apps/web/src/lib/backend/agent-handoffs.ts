@@ -1,5 +1,10 @@
 import { asWebModel, nativeSessions } from "@/lib/node-scope/domains/native-sessions";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import {
+  parseUsageLimitStopView,
+  type UsageLimitResumeAction,
+  type UsageLimitStopView,
+} from "@orkestrator/protocol/usage-limit-resume";
 import type { PersistedAgentHandoff } from "@/types";
 import { commandBackendClient, type BackendClient } from "./client";
 
@@ -58,15 +63,35 @@ export function createAgentHandoffsApi(client: BackendClient) {
     return native().get_native_agent_sign_in_resend(input);
   }
 
+  /**
+   * "Resume at reset" on the turn a usage limit stopped, and its cancel. Answers the
+   * stop as it now stands, or null once the conversation has moved on.
+   */
+  async function setNativeAgentUsageLimitResume(input: {
+    environmentId: string;
+    agent: AgentPlatform;
+    logicalSessionKey: string;
+    requestId: string;
+    action: UsageLimitResumeAction;
+  }): Promise<UsageLimitStopView | null> {
+    const { stop } = await native().set_native_agent_usage_limit_resume(input);
+    return parseUsageLimitStopView(stop) ?? null;
+  }
+
   return {
     getAgentHandoff,
     createAgentHandoff,
     getNativeAgentSignInResend,
+    setNativeAgentUsageLimitResume,
   };
 }
 
 export type AgentHandoffsApi = ReturnType<typeof createAgentHandoffsApi>;
 
 /** The window's command-scope binding (the counted shim, plan item 3002). */
-export const { getAgentHandoff, createAgentHandoff, getNativeAgentSignInResend } =
-  createAgentHandoffsApi(commandBackendClient);
+export const {
+  getAgentHandoff,
+  createAgentHandoff,
+  getNativeAgentSignInResend,
+  setNativeAgentUsageLimitResume,
+} = createAgentHandoffsApi(commandBackendClient);

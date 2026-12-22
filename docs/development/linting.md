@@ -611,7 +611,8 @@ new.
     `build-pipeline/handoff.ts` and `build-pipeline/service-helpers.ts` (for
     `user-prompt-display-contract.test.ts`),
     `native-agent/service-projection-test-support.ts` (for
-    `native-agent-deferred-normalization.test.ts`), and
+    `native-agent-deferred-normalization.test.ts` and
+    `components/UsageLimitResumeIntegration.test.tsx`), and
     `containers/network.ts` and `containers/replacement.ts` (for
     `firewall-refresh.test.ts` and the `migrate-copy*.test.ts` files, whose
     modules `containers/index.ts` cannot re-export), and

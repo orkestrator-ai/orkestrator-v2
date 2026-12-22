@@ -586,7 +586,9 @@ Records that name a node the registry no longer holds are released the same
 way on the sweep, with reason `unregistered`: this covers nodes forgotten
 before release existed, a release a restart interrupted, and any later path
 that removes a node without the hook. The registry read is skipped, never
-guessed, when it fails. An older backend ignores `nodeRelease` and keeps those
+guessed, when it fails, and logged as `node-release.reconcile-failed`. A
+registry that was never written (the first registration writes it) releases
+nothing either; it is logged only when a record names a node. An older backend ignores `nodeRelease` and keeps those
 records as it did before; their delegations are already closed and woken.
 
 **A node that stays unreachable.** An unreachable node is no news: its
@@ -774,7 +776,8 @@ Every session that really stops on a usage limit produces a notice: a user-start
 native tab, a delegated worker, a pipeline, review or branch session, and a
 coordinator conversation, on any provider. It names the session, machine, repository,
 account, the reset time when known (else the provider's words for it) and whether the
-session will resend, is waiting, or stays stopped.
+session will resend, is waiting, or stays stopped. "Stays stopped" does not say whether
+its tab is set to [resume at the reset](agent-accounts.md#resuming-at-the-reset).
 
 "Really stops" means the turn ended failed with a usage limit: the bridge's
 structured `failureKind`, or else the error text (`usageLimitFailure`, see

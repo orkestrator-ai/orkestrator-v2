@@ -35,6 +35,7 @@ import { NativeMessage } from "@/components/chat/NativeMessage";
 import { ToolDetailLoaderContext } from "@/components/chat/NativeMessage.shared";
 import { VirtualizedMessageList } from "@/components/chat/VirtualizedMessageList";
 import { getNativeMessageSearchText } from "@/components/chat/native-message-search";
+import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { StructuredReviewReportView } from "@/components/review/StructuredReviewReportView";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useVirtuosoScrollState } from "@/hooks";
@@ -449,6 +450,11 @@ export function MultiReviewReviewerTab({
   /** Token of the transcript this tab currently shows; reset with the view. */
   const sourceToken = useRef<string | undefined>(undefined);
   const replaceWorkflow = useMultiReviewStore((state) => state.replaceWorkflow);
+  // Unknown until the workflow has loaded, so the report then says nothing.
+  const testCoverage = useMultiReviewStore((state) => {
+    const workflow = state.workflows.get(data.workflowId);
+    return workflow && reviewTestCoverageMode(workflow.reviewTestCoverage);
+  });
   const workflowRevision = useMultiReviewStore(
     (state) => state.workflows.get(data.workflowId)?.backendRevision,
   );
@@ -938,6 +944,7 @@ export function MultiReviewReviewerTab({
         className="mx-auto max-w-3xl"
         report={snapshot.report}
         heading="Reviewer report"
+        testCoverage={testCoverage}
         collapsibleSections
         showRawJson={false}
       />

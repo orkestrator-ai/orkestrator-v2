@@ -24,7 +24,7 @@ import {
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
-import { reviewLensSection } from "@orkestrator/protocol/review-lens";
+import { reviewLensSection } from "@orkestrator/protocol/review-lens-prompt";
 import { reviewerPanelSection } from "./multi-review-prompts.js";
 import { newReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import type {

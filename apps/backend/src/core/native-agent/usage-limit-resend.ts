@@ -12,9 +12,10 @@
  *   is never guessed at;
  * - the id carries a count, so a chain of refusing accounts runs out.
  *
- * Only an edge seen while this backend is running starts one. A stop from before
- * a restart stays stopped, which is also why an account resetting later can never
- * resume work: nothing here looks again once it has decided.
+ * Only an edge seen while this backend is running starts one, and nothing here
+ * looks again once it has decided. A turn that stays stopped, one from before a
+ * restart included, is handed to `NativeAgentUsageLimitResumes`, which may
+ * continue it when the limit resets, under the same request id.
  *
  * Workflows have their own turns and results (see `usageLimitStop` on the
  * provider), and a coordinator's conversation is not a native tab.
@@ -30,6 +31,7 @@ import {
   usageLimitResendRequestId,
   type UsageLimitStopVerdict,
 } from "@orkestrator/protocol/agent-account-auto-switch";
+import type { NextTurnLimitReading, SessionLimitReading } from "../agent-accounts/index.js";
 import { usageLimitFailure, type TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import { isAgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
 import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
@@ -59,6 +61,19 @@ function sessionTabId(session: PersistedNativeAgentSession): { tabId?: string } 
     : {};
 }
 
+/**
+ * The tabs a usage limit's stop can be continued in: a user's own Claude or Codex
+ * tab. Workflows and coordinators have their own way of going on.
+ */
+export function continuesAfterUsageLimit(session: PersistedNativeAgentSession): boolean {
+  return (
+    isAgentAccountPlatform(session.agent) &&
+    session.origin === "interactive-native" &&
+    session.owner?.kind !== "coordinator" &&
+    coordinatorIdFromRuntimeId(session.environmentId) === null
+  );
+}
+
 /** The part of the auto-switcher a session needs; absent in tests and older wiring. */
 export interface UsageLimitStops {
   hasPendingLimitStop?(requestId: string): boolean;
@@ -85,6 +100,19 @@ export interface UsageLimitStops {
     turnStartedAt?: string;
     session?: { tabId?: string; label?: string };
   }): Promise<void>;
+  /** When the limit that stopped a turn lifts. Absent in narrow doubles. */
+  stoppedTurnLimit?(input: {
+    platform: "claude" | "codex";
+    environmentId: string;
+    turnStartedAt?: string;
+  }): Promise<SessionLimitReading>;
+  /** Whether the session's next turn has room, read afresh. Absent in narrow doubles. */
+  nextTurnLimit?(
+    platform: "claude" | "codex",
+    environmentId: string,
+  ): Promise<NextTurnLimitReading>;
+  /** The login the session's bridge sends on right now. Absent in narrow doubles. */
+  sendingLogin?(platform: "claude" | "codex", environmentId: string): Promise<string | undefined>;
 }
 
 export interface NativeAgentUsageLimitResendDependencies {
@@ -109,6 +137,11 @@ export interface NativeAgentUsageLimitResendDependencies {
       provider: NativeAgentRuntimeProvider,
     ) => Promise<PromptDispatchPreparation>,
   ): Promise<unknown>;
+  /** The turn ended and nothing here will resend it. */
+  noteStopped?(
+    session: PersistedNativeAgentSession,
+    input: { requestId: string; turnStartedAt?: string; restored?: boolean },
+  ): void;
 }
 
 type Candidate = {
@@ -133,13 +166,14 @@ export class NativeAgentUsageLimitResend {
 
   constructor(private readonly deps: NativeAgentUsageLimitResendDependencies) {}
 
-  private appliesTo(session: PersistedNativeAgentSession): boolean {
-    return (
-      isAgentAccountPlatform(session.agent) &&
-      session.origin === "interactive-native" &&
-      session.owner?.kind !== "coordinator" &&
-      coordinatorIdFromRuntimeId(session.environmentId) === null
-    );
+  /** When this process first saw the session's request, if that is still its newest. */
+  private turnStarted(key: string, requestId: string): { turnStartedAt?: string } {
+    const turn = this.turnsSeen.get(key);
+    return turn?.requestId === requestId ? { turnStartedAt: new Date(turn.at).toISOString() } : {};
+  }
+
+  private noteStopped(session: PersistedNativeAgentSession, requestId: string): void {
+    this.deps.noteStopped?.(session, { requestId, ...this.turnStarted(session.key, requestId) });
   }
 
   /** A retained candidate keeps its group from settling as idle, so it is looked at again. */
@@ -152,7 +186,7 @@ export class NativeAgentUsageLimitResend {
    * it has no resend to wait for. Workflows report through their own provider.
    */
   private noticeOnly(session: PersistedNativeAgentSession): boolean {
-    if (this.appliesTo(session)) return false;
+    if (continuesAfterUsageLimit(session)) return false;
     return (
       session.owner?.kind === "coordinator" ||
       coordinatorIdFromRuntimeId(session.environmentId) !== null ||
@@ -208,10 +242,13 @@ export class NativeAgentUsageLimitResend {
       this.seenRequests.set(session.key, requestId ?? "");
     }
     // A first observation is a restart or an adopted session, not a turn ending
-    // here. Its stop, whatever it was, stays stopped.
+    // here. Nothing resends its stop; at most a resume is offered for it.
+    if (previous === undefined && seen === undefined && requestId) {
+      this.deps.noteStopped?.(session, { requestId, restored: true });
+    }
     const newRequest = previous !== undefined && seen !== undefined && requestId !== seen;
     if (this.noticeCandidates.has(session.key)) this.reportNoticeOnlyStop(session);
-    if (!this.appliesTo(session)) {
+    if (!continuesAfterUsageLimit(session)) {
       if ((turnEnded || newRequest) && this.noticeOnly(session)) this.reportNoticeOnlyStop(session);
       return;
     }
@@ -285,6 +322,7 @@ export class NativeAgentUsageLimitResend {
           ...(outcome.failureKind ? { failureKind: outcome.failureKind } : {}),
           session: sessionTabId(session),
         });
+        this.noteStopped(session, requestId);
         if (this.noticeCandidates.get(session.key) === retained)
           this.noticeCandidates.delete(session.key);
       })
@@ -303,6 +341,7 @@ export class NativeAgentUsageLimitResend {
     const candidate = this.candidates.get(session.key);
     if (candidate && this.deps.now() - candidate.firstSeenAt >= USAGE_LIMIT_CANDIDATE_MAX_MS) {
       this.candidates.delete(session.key);
+      this.noteStopped(session, candidate.requestId);
       return;
     }
     if (
@@ -317,14 +356,20 @@ export class NativeAgentUsageLimitResend {
     const task = this.pass(session, candidate)
       .then((result) => {
         if (this.candidates.get(session.key) !== candidate) return;
-        if (result === "done") this.candidates.delete(session.key);
-        else candidate.retryAt = this.deps.now() + RETRY_MS;
+        if (result === "retry") {
+          candidate.retryAt = this.deps.now() + RETRY_MS;
+          return;
+        }
+        this.candidates.delete(session.key);
+        if (result === "stopped") this.noteStopped(session, candidate.requestId);
       })
       .catch(() => {
         // A failed decision or send leaves the turn as it stopped: the user sees
         // the provider's own error, and an unknown send stays in the journal.
         if (this.candidates.get(session.key) === candidate) this.candidates.delete(session.key);
         log.warn("usage-limit.resend-failed", { environmentId: session.environmentId });
+        // The reset can still continue it. A send that is parked holds that off.
+        this.noteStopped(session, candidate.requestId);
       })
       .finally(() => {
         if (this.tasks.get(session.key) === task) this.tasks.delete(session.key);
@@ -335,7 +380,7 @@ export class NativeAgentUsageLimitResend {
   private async pass(
     session: PersistedNativeAgentSession,
     candidate: Candidate,
-  ): Promise<"done" | "retry"> {
+  ): Promise<"done" | "retry" | "stopped"> {
     const stops = this.deps.stops();
     const platform = session.agent;
     if (!stops || !isAgentAccountPlatform(platform) || this.deps.isStopped()) return "done";
@@ -375,9 +420,7 @@ export class NativeAgentUsageLimitResend {
     }
     if (outcome.outcome !== "failed") return "done";
 
-    const turn = this.turnsSeen.get(session.key);
-    const turnStartedAt =
-      turn?.requestId === requestId ? { turnStartedAt: new Date(turn.at).toISOString() } : {};
+    const turnStartedAt = this.turnStarted(session.key, requestId);
     if (!resendable || !stoppedTurn) {
       await stops.noteUnresentStop?.({
         platform,
@@ -388,7 +431,7 @@ export class NativeAgentUsageLimitResend {
         ...turnStartedAt,
         session: sessionTabId(session),
       });
-      return "done";
+      return "stopped";
     }
     const verdict = await stops.handleLimitStop({
       platform,
@@ -400,7 +443,7 @@ export class NativeAgentUsageLimitResend {
       ...turnStartedAt,
       session: sessionTabId(session),
     });
-    if (verdict === "stop") return "done";
+    if (verdict === "stop") return "stopped";
     if (verdict === "wait") return "retry";
 
     let disposition: "done" | "retry" = "done";

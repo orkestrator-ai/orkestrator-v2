@@ -18,6 +18,7 @@ function harness(options: { environment?: Record<string, unknown> } = {}) {
   const created: Array<Record<string, unknown>> = [];
   const updates: Array<{ id: string; changes: Record<string, unknown> }> = [];
   const started: Array<Record<string, unknown>> = [];
+  const modes: unknown[] = [];
   const commands = new Map<string, CommandHandler>();
   commands.set("create_environment", async (args) => {
     created.push(args);
@@ -48,14 +49,15 @@ function harness(options: { environment?: Record<string, unknown> } = {}) {
       },
     },
     buildPipelines: {
-      start: async (input: Record<string, unknown>) => {
+      start: async (input: Record<string, unknown>, ...rest: unknown[]) => {
         started.push(input);
+        modes.push(rest.at(3));
         return { id: "pipeline-1", ...input };
       },
     },
   } as unknown as CommandContext;
   const run = (name: string, args: Record<string, unknown>) => registered.get(name)!(args, context);
-  return { run, created, updates, started };
+  return { run, created, updates, started, modes };
 }
 
 const build = {
@@ -121,6 +123,14 @@ describe("controller workflow commands", () => {
     await expect(
       run("start_controller_build_pipeline", { input: { ...build, projectId: "missing" } }),
     ).rejects.toThrow("does not exist on this node");
+  });
+
+  test("a controller build takes the command node project's test coverage mode", async () => {
+    const { run, modes } = harness();
+    await run("start_controller_build_pipeline", { input: build, reviewTestCoverage: "lenient" });
+    // A mode this node does not know leaves the choice to its own settings.
+    await run("start_controller_build_pipeline", { input: build, reviewTestCoverage: "future" });
+    expect(modes).toEqual(["lenient", undefined]);
   });
 
   test("a controller build must name a ticket in this node's copy of the project", async () => {

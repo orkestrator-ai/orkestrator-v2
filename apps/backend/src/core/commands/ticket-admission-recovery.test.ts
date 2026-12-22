@@ -196,6 +196,30 @@ test("a reservation held for a machine the operator removed is abandoned, not he
   await expect(admit(home, lost)).rejects.toThrow("was removed");
 });
 
+test("a registry never written or unreadable does not abandon an unreachable machine's reservation", async () => {
+  const { home, leaves, request } = await fleet(2);
+  const [a, b] = [leaves[0]!, leaves[1]!];
+  a.drop = true;
+  await expect(admit(home, request(a))).rejects.toThrow("unknown");
+  a.forgotten = true;
+  const nodes = home.h.context.nodes!;
+  const registered = nodes.registeredNodeIds.bind(nodes);
+  const unproven: Array<typeof nodes.registeredNodeIds> = [
+    async () => null,
+    async () => Promise.reject(new Error("registry unreadable")),
+  ];
+  for (const read of unproven) {
+    nodes.registeredNodeIds = read;
+    await reconcileTicketAdmissions(home.h.context);
+    expect((await ledger(home))[0]).toMatchObject({ state: "unknown" });
+    await expect(admit(home, request(b))).rejects.toThrow("unknown");
+  }
+  // A registry read whole that lacks the machine is what abandons it.
+  nodes.registeredNodeIds = registered;
+  await reconcileTicketAdmissions(home.h.context);
+  expect((await ledger(home))[0]).toMatchObject({ state: "failed", stage: "abandoned" });
+});
+
 test("fences are never evicted: a full store prunes only fences whose build is gone", async () => {
   const { home } = await fleet(0);
   const storage = home.h.storage;

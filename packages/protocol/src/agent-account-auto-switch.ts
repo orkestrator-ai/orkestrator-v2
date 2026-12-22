@@ -752,11 +752,16 @@ export const USAGE_LIMIT_RESEND_MARKER = "[Orkestrator automatic resend]";
 
 /**
  * What a native tab receives. The stopped prompt stays in the conversation, so
- * the new account continues it rather than being handed it a second time.
+ * the account continues it rather than being handed it a second time. `cause` is
+ * what gave the session room again.
  */
-export function usageLimitResendPrompt(): string {
+export function usageLimitResendPrompt(cause: "switched" | "reset" = "switched"): string {
+  const now =
+    cause === "switched"
+      ? "this session has moved to another account"
+      : "there is usage available again";
   return [
-    `${USAGE_LIMIT_RESEND_MARKER} The previous turn stopped because the account's 5-hour or weekly usage limit ran out, and this session has moved to another account. This message was sent automatically, not by the user.`,
+    `${USAGE_LIMIT_RESEND_MARKER} The previous turn stopped because the account's 5-hour or weekly usage limit ran out, and ${now}. This message was sent automatically, not by the user.`,
     "Continue the original request from where it stopped. Do not repeat work or tool calls that already completed; check the conversation so far and finish the request.",
   ].join("\n\n");
 }

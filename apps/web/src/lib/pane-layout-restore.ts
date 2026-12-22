@@ -4,6 +4,7 @@ import { isAgentPlatform, type AgentPlatform } from "@orkestrator/protocol/agent
 import { parseChangeResourceKey } from "@orkestrator/protocol/change-resources";
 import { isGitHubPullRequestRef } from "@orkestrator/protocol/github-pull-requests";
 import type { GraphTemplateRef } from "@orkestrator/protocol/graphs/library";
+import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { boundBrowserHistory, sanitizeBrowserHistoryForPersistence } from "@/lib/browser-history";
 import {
   isGitFileStatus,
@@ -184,6 +185,9 @@ function sanitizeTab(value: unknown, context: PaneLayoutRestoreContext): TabInfo
     ...(embeddedIn ? { embeddedIn } : {}),
     displayTitle: optionalString(value.displayTitle),
     isReviewTab: optionalBoolean(value.isReviewTab),
+    ...(isReviewTestCoverageMode(value.reviewTestCoverage)
+      ? { reviewTestCoverage: value.reviewTestCoverage }
+      : {}),
     ...(value.jobCompletionAction === "refresh-pr-after-agent-completion"
       ? { jobCompletionAction: "refresh-pr-after-agent-completion" as const }
       : {}),

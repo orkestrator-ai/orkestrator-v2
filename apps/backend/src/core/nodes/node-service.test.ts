@@ -346,30 +346,32 @@ describe("AT-05 older nodes", () => {
 describe("AT-02/RG-07/SC-03 forgetting and detaching", () => {
   test("forgetting a node tells the coordinator once, after the registry write", async () => {
     const network = new TestNodeNetwork();
-    const released: Array<{ nodes: string[]; reason: string; registered: string[] }> = [];
+    const released: Array<{ nodes: string[]; reason: string; registered: Set<string> | null }> = [];
     let command: TestNode;
     command = await network.add("command", {
       forceRegistration: true,
       extra: {
         onNodesReleased: (nodes, reason) => {
-          void command.service.registeredNodeIds().then((ids) =>
+          void command.service.registeredNodeIds().then((registered) =>
             released.push({
               nodes: nodes.map((node) => `${node.nodeId}:${node.name}`),
               reason,
-              registered: [...ids],
+              registered,
             }),
           );
         },
       },
     });
     const leaf = await network.add("leaf");
+    // Never written: says nothing about any node, unlike the empty set below.
+    expect(await command.service.registeredNodeIds()).toBeNull();
     await attach(command, leaf);
-    expect([...(await command.service.registeredNodeIds())]).toEqual(["bk_leaf"]);
+    expect(await command.service.registeredNodeIds()).toEqual(new Set(["bk_leaf"]));
     await command.service.forgetNode({ nodeId: "bk_leaf" });
     await command.service.forgetNode({ nodeId: "bk_leaf" });
     await settle();
     expect(released).toEqual([
-      { nodes: ["bk_leaf:leaf machine"], reason: "forgotten", registered: [] },
+      { nodes: ["bk_leaf:leaf machine"], reason: "forgotten", registered: new Set() },
     ]);
   });
 

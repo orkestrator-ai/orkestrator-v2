@@ -295,11 +295,12 @@ async function writeFileAtomic(file: string, contents: string): Promise<void> {
  */
 async function withClaudeJsonLock(
   file: string,
+  waitMs: number,
   operation: () => Promise<void>,
   now: () => number = Date.now,
 ): Promise<boolean> {
   const lock = `${file}.lock`;
-  const deadline = now() + CLAUDE_JSON_LOCK_WAIT_MS;
+  const deadline = now() + waitMs;
   for (;;) {
     try {
       await fs.mkdir(lock);
@@ -335,10 +336,12 @@ async function withClaudeJsonLock(
 export async function syncClaudeAccountSettings(
   accountHome: string,
   hostJsonPath: string,
+  /** How long to wait for a Claude process holding the account's lock. */
+  lockWaitMs = CLAUDE_JSON_LOCK_WAIT_MS,
 ): Promise<"synced" | "unchanged" | "skipped"> {
   const accountJsonPath = path.join(accountHome, ".claude.json");
   let outcome: "synced" | "unchanged" | "skipped" = "skipped";
-  const locked = await withClaudeJsonLock(accountJsonPath, async () => {
+  const locked = await withClaudeJsonLock(accountJsonPath, lockWaitMs, async () => {
     // A waiter must copy the latest revision, even if a newer save overtook it.
     const host = await readJsonObjectFile(hostJsonPath);
     if (!host) return;
@@ -392,7 +395,7 @@ export async function copyClaudeProjectEntry(
   fromPath: string,
   toPath: string,
 ): Promise<boolean> {
-  return withClaudeJsonLock(jsonPath, async () => {
+  return withClaudeJsonLock(jsonPath, CLAUDE_JSON_LOCK_WAIT_MS, async () => {
     // A linked file is the user's own arrangement; replacing it would unlink it.
     if ((await fs.lstat(jsonPath).catch(() => null))?.isSymbolicLink()) return;
     const current = await readJsonObjectFile(jsonPath);

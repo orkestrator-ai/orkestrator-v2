@@ -64,15 +64,22 @@ function captured(result: CaptureResult) {
   return result;
 }
 
-/** Wraps an executor to time the describe walk, the part S-1 measured. */
-function timedWalk(executor: CaptureExecutor) {
+/**
+ * Wraps an executor to time the describe walk, the part S-1 measured. Each
+ * call holds the thread for at least `holdMs`, so the walk lasts the same few
+ * yield intervals on any host, however fast. The hold is synchronous: only a
+ * yield of the capture's own can let a timer in.
+ */
+function timedWalk(executor: CaptureExecutor, holdMs: number) {
   const walk = { start: Number.POSITIVE_INFINITY, end: 0 };
   const timed: CaptureExecutor = {
     kind: executor.kind,
     label: executor.label,
     inventory: (limits, signal) => executor.inventory(limits, signal),
     describe: async (paths, limits, signal, statCache) => {
-      walk.start = Math.min(walk.start, performance.now());
+      const started = performance.now();
+      walk.start = Math.min(walk.start, started);
+      while (performance.now() - started < holdMs);
       try {
         return await executor.describe(paths, limits, signal, statCache);
       } finally {
@@ -107,8 +114,9 @@ describe("eventLoopYielder", () => {
 });
 
 describe("a warm host capture (S-1)", () => {
-  test("lets a short timer keep firing while it walks five thousand files", async () => {
-    const root = fixture(5_000);
+  test("lets a short timer keep firing while it walks two thousand files", async () => {
+    const files = 2_000;
+    const root = fixture(files);
     // The service's one-hour fence grace (policy-registry.ts): an unchanged,
     // recently fenced object is reused without I/O, the path S-1 measured.
     // The store's default grace of 0 renews every fence with an async utimes,
@@ -122,29 +130,36 @@ describe("a warm host capture (S-1)", () => {
     // the second pass: the warm path, which never leaves the thread.
     const executor = new HostCaptureExecutor(root, 0);
     const cold = captured(await captureWorktree({ executor, store }));
-    expect(cold.manifest.entries).toHaveLength(5_000);
+    expect(cold.manifest.entries).toHaveLength(files);
 
-    const { walk, timed } = timedWalk(executor);
-    const fires: number[] = [];
-    const probe = setInterval(() => fires.push(performance.now()), 2);
-    let warm: ReturnType<typeof captured>;
-    try {
-      warm = captured(
-        await captureWorktree({
-          executor: timed,
-          store,
-          previous: cold.manifest,
-          statCache: cold.statCache,
-        }),
-      );
-    } finally {
-      clearInterval(probe);
-    }
-    expect(warm.coverage.metadataReused).toBe(5_000);
-    expect(warm.manifestId).toBe(cold.manifestId);
-    const during = fires.filter((at) => at >= walk.start && at <= walk.end);
-    // A walk shorter than one yield interval has nothing to prove.
-    if (walk.end - walk.start >= 20) expect(during.length).toBeGreaterThan(0);
+    /** How often a 2 ms timer fired while a warm capture walked the files. */
+    const firesDuringWalk = async (yieldIntervalMs?: number) => {
+      const { walk, timed } = timedWalk(executor, 0.02);
+      const fires: number[] = [];
+      const probe = setInterval(() => fires.push(performance.now()), 2);
+      let warm: ReturnType<typeof captured>;
+      try {
+        warm = captured(
+          await captureWorktree({
+            executor: timed,
+            store,
+            previous: cold.manifest,
+            statCache: cold.statCache,
+            yieldIntervalMs,
+          }),
+        );
+      } finally {
+        clearInterval(probe);
+      }
+      expect(warm.coverage.metadataReused).toBe(files);
+      expect(warm.manifestId).toBe(cold.manifestId);
+      // 2,000 holds of 0.02 ms: ten of the default yield intervals.
+      expect(walk.end - walk.start).toBeGreaterThanOrEqual(40);
+      return fires.filter((at) => at >= walk.start && at <= walk.end).length;
+    };
+    expect(await firesDuringWalk()).toBeGreaterThan(0);
+    // The stall the yield removes: without it nothing else lets the timer in.
+    expect(await firesDuringWalk(Number.POSITIVE_INFINITY)).toBe(0);
   });
 
   test("publishes the same manifest, byte budget and skipped set with and without yielding", async () => {

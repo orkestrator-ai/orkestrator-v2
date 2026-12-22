@@ -75,10 +75,14 @@ describe("Settings (ticket 2021)", () => {
 });
 
 describe("on-demand chunks (ticket 2022)", () => {
-  /** 318 chunks, 232 under 10 KB, before the merge; 141 and 48 after it. */
+  /**
+   * 318 chunks, 232 under 10 KB, before the merge; 141 and 48 after it.
+   * Features took that to 176 and 64; folding small chunks into the larger
+   * one they import (`foldedSmallChunks`) left 162 and 50.
+   */
   const CHUNK_BUDGET = 170;
   const SMALL_CHUNK_BUDGET = 60;
-  /** The largest lazy closure took 135 requests before the merge and 44 after it. */
+  /** The largest lazy closure took 135 requests before the merge, 44 after it and 46 now. */
   const LAZY_REQUEST_BUDGET = 55;
 
   test("few on-demand chunks are under 10 KB and no lazy view loads in over fifty requests", async () => {

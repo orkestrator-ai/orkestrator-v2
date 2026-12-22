@@ -3,6 +3,8 @@ import {
   LAZY_CHUNK_FLOOR,
   LAZY_LIBRARY_FLOOR,
   MONACO_LANGUAGES,
+  foldedChunkNames,
+  foldedSmallChunks,
   imageViewerModules,
   lazyChunkGroupsEnabled,
   lazyChunksPlugin,
@@ -58,6 +60,80 @@ describe("mergeableSmallModules", () => {
       ]),
     );
     expect([...plan]).toEqual(["/m/ok.js"]);
+  });
+});
+
+describe("foldedSmallChunks", () => {
+  const big = (fileName: string, overrides: Partial<ReferenceChunk> = {}) =>
+    chunk(fileName, { size: 50_000, ...overrides });
+  const folds = (chunks: ReferenceChunk[]) =>
+    Object.fromEntries(foldedSmallChunks(reference(chunks)));
+
+  test("folds a small chunk into the import whose closure holds its other imports", () => {
+    expect(
+      folds([
+        chunk("app.js", { moduleIds: ["/m/app.js"], size: 400_000 }),
+        chunk("icon.js"),
+        big("library.js"),
+        big("message.js", { imports: ["library.js"] }),
+        // Startup code and merged small chunks never stand in the way.
+        chunk("question.js", { imports: ["library.js", "message.js", "app.js", "icon.js"] }),
+      ]),
+    ).toEqual({ "question.js": "message.js" });
+  });
+
+  test("follows a host that folds itself", () => {
+    expect(
+      folds([
+        chunk("outer.js", { imports: ["inner.js", "message.js"] }),
+        chunk("inner.js", { imports: ["message.js"] }),
+        big("message.js"),
+      ]),
+    ).toEqual({ "inner.js": "message.js", "outer.js": "message.js" });
+  });
+
+  test("never makes a host load something new, and never folds or hosts a lazy boundary", () => {
+    expect(
+      folds([
+        big("a.js"),
+        big("b.js"),
+        // Folding into either import would make its loaders fetch the other.
+        chunk("both.js", { imports: ["a.js", "b.js"] }),
+        chunk("lazy.js", { isDynamicEntry: true, imports: ["a.js"] }),
+        big("view.js", { isDynamicEntry: true }),
+        chunk("uses-view.js", { imports: ["view.js"] }),
+        big("large.js", { imports: ["a.js"], size: LAZY_CHUNK_FLOOR }),
+        // Merged by the small-chunk group instead.
+        chunk("icon.js"),
+      ]),
+    ).toEqual({});
+  });
+
+  test("leaves chunks that import each other alone", () => {
+    expect(
+      folds([
+        chunk("one.js", { imports: ["two.js", "library.js"] }),
+        big("two.js", { imports: ["one.js"] }),
+        big("library.js"),
+      ]),
+    ).toEqual({});
+  });
+
+  test("names each host's chunk after it, and apart from another host of the same name", () => {
+    const names = foldedChunkNames(
+      reference([
+        big("assets/prompts-AbCd1234.js"),
+        big("assets/prompts-EfGh5678.js"),
+        chunk("assets/one-AbCd1234.js", { imports: ["assets/prompts-AbCd1234.js"] }),
+        chunk("assets/two-AbCd1234.js", { imports: ["assets/prompts-EfGh5678.js"] }),
+      ]),
+    );
+    expect(Object.fromEntries(names)).toEqual({
+      "/m/assets/prompts-AbCd1234.js": "prompts",
+      "/m/assets/one-AbCd1234.js": "prompts",
+      "/m/assets/prompts-EfGh5678.js": "prompts-2",
+      "/m/assets/two-AbCd1234.js": "prompts-2",
+    });
   });
 });
 
@@ -224,7 +300,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     codeSplitting: { groups: [startup] },
   }).codeSplitting.groups;
   expect(preserved).toBe(startup);
-  expect(groups.map((group) => group.priority)).toEqual([3, 3, 2, 1, 1]);
+  expect(groups.map((group) => group.priority)).toEqual([3, 3, 2, 1, 1, 0]);
   expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
 
   const matches = (id: string) =>
@@ -246,7 +322,14 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
       moduleIds: ["/m/Editor.tsx", library],
       moduleSizes: { [library]: LAZY_LIBRARY_FLOOR },
     }),
+    chunk("message-AbCd1234.js", { moduleIds: ["/m/message.tsx"], size: 50_000 }),
+    chunk("question.js", { imports: ["message-AbCd1234.js"], moduleIds: ["/m/question.tsx"] }),
+    chunk("video.js", { imports: ["viewer.js"], moduleIds: ["/m/video.ts"] }),
   ]);
+  expect(matches("/m/message.tsx")).toEqual(["message"]);
+  expect(matches("/m/question.tsx")).toEqual(["message"]);
+  // What folds into the viewer joins its group rather than a second chunk.
+  expect(matches("/m/video.ts")).toEqual(["image-viewer"]);
   expect(matches(gallery)).toEqual(["image-viewer"]);
   expect(matches(viewer)).toEqual(["image-viewer"]);
   expect(matches(icon)).toEqual(["image-viewer"]);

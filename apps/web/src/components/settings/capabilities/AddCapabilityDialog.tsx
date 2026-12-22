@@ -607,7 +607,6 @@ export function AddCapabilityDialog({
                   type="file"
                   disabled={busy}
                   multiple
-                  // @ts-expect-error -- non-standard attribute for folder uploads
                   webkitdirectory=""
                   className="block text-xs"
                   onChange={(event) => void selectUpload(event.target.files)}

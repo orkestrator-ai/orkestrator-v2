@@ -114,25 +114,25 @@ export const ARTIFACT_DEPENDENCY_MANIFEST: readonly ArtifactDependency[] = Objec
 
 export const RENDERER_BUNDLES = Object.freeze({
   mermaid: {
-    id: "mermaid@12.3.0",
+    id: "mermaid@13.0.0",
     packageName: "mermaid",
-    version: "12.3.0",
+    version: "13.0.0",
     packageFile: "dist/mermaid.min.js",
     distName: "mermaid.min.js",
-    sha256: "336df803d87a38b70a01e736e666c8f7601d2ce42f5e47c8fafe5d721074b9a3",
+    sha256: "bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5",
     license: "MIT",
-    notice: "mermaid 12.3.0 https://mermaid.js.org (MIT License)",
+    notice: "mermaid 13.0.0 https://mermaid.js.org (MIT License)",
     licenseFiles: ["LICENSE"],
   },
   dompurify: {
-    id: "dompurify@3.5.0",
+    id: "dompurify@3.5.2",
     packageName: "dompurify",
-    version: "3.5.0",
+    version: "3.5.2",
     packageFile: "dist/purify.min.js",
     distName: "purify.min.js",
-    sha256: "f69a46022ab1f53e969c8ebbca98172c8995785a9b3be72ea4a12d25b1a1bf67",
+    sha256: "4393b00a2550753ce7ea2b54034f88d9a0759242af9d28c4315823ee52aaf4f9",
     license: "(MPL-2.0 OR Apache-2.0)",
-    notice: "DOMPurify 3.5.0 https://github.com/cure53/DOMPurify (MPL-2.0 OR Apache-2.0)",
+    notice: "DOMPurify 3.5.2 https://github.com/cure53/DOMPurify (MPL-2.0 OR Apache-2.0)",
     licenseFiles: ["LICENSE", "LICENSE-MPL"],
   },
   // pdf.js renders the first page of PDF attachments inside the preview

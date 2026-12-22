@@ -1084,7 +1084,7 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
 
     expect(nodeVersion).toBeDefined();
     // Keep the security floor when updating the image runtime.
-    expect(semver.satisfies(nodeVersion!, ">=24.22.1")).toBe(true);
+    expect(semver.satisfies(nodeVersion!, ">=26.15.0")).toBe(true);
     expect(dockerfile).toContain(
       'npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}"',
     );

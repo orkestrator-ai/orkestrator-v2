@@ -32,7 +32,7 @@ truth.
 Runtimes:
 - Bun, the base image's own binary, registered in mise's shared system tool
   directory with `mise link` (never downloaded a second time).
-- Node.js 24 LTS, installed over the base image and verified against the
+- Node.js 26 LTS, installed over the base image and verified against the
   published checksum. The agent CLIs need genuine Node, not bun's node shim.
 
 Agent CLIs, one per supported platform:

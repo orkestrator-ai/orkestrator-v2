@@ -314,7 +314,7 @@ function isBoundedClaudeQuestionAnswers(
 // Create a new session
 session.post("/create", async (c) => {
   try {
-    const body = await c.req.json().catch(() => ({}));
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const title = body.title as string | undefined;
     const clientSessionKey = body.clientSessionKey as string | undefined;
     // Process authority wins. A coordinator bridge is launched for exactly
@@ -800,7 +800,7 @@ session.post("/:id/prompt", async (c) => {
   }
 
   try {
-    const body = await c.req.json();
+    const body = (await c.req.json()) as Record<string, unknown>;
     const prompt = body.prompt;
     // `allowProviderCommands: false` is literal intent. The Claude Agent SDK
     // has no command-suppression option — the CLI interprets a leading `/`
@@ -1248,7 +1248,7 @@ session.post("/:id/fork", async (c) => {
   const sessionData = getSession(id) ?? (await ensurePersistedSession(id));
   if (!sessionData) return c.json({ error: "Session not found" }, 404);
 
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const upToMessageId =
     typeof body.upToMessageId === "string" && body.upToMessageId.trim()
       ? body.upToMessageId.trim()
@@ -1317,7 +1317,7 @@ session.post("/:id/rewind", async (c) => {
   const sessionData = getSession(id) ?? (await ensurePersistedSession(id));
   if (!sessionData) return c.json({ error: "Session not found" }, 404);
 
-  const body = await c.req.json().catch(() => ({}));
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const messageId = typeof body.messageId === "string" ? body.messageId.trim() : "";
   if (!messageId) return c.json({ error: "messageId is required" }, 400);
   const dryRun = body.dryRun === true;
@@ -1491,7 +1491,7 @@ session.post("/:id/questions/:questionId/answer", questionAnswerBodyLimit, async
   }
 
   try {
-    const body = await c.req.json();
+    const body = (await c.req.json()) as Record<string, unknown>;
     const answersArray: unknown = body.answers;
 
     if (!answersArray || !Array.isArray(answersArray)) {
@@ -1570,7 +1570,7 @@ session.post("/:id/plan-approvals/:approvalId/respond", planApprovalBodyLimit, a
   }
 
   try {
-    const body = await c.req.json();
+    const body = (await c.req.json()) as Record<string, unknown>;
     const approved = body.approved as boolean;
     const feedback = body.feedback;
 

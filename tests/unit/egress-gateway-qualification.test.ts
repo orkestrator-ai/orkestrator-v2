@@ -25,18 +25,18 @@ const LISTENER_START_TIMEOUT_MS = 20_000;
 /** Startup plus local requests and owned-child cleanup. */
 const LISTENER_TEST_TIMEOUT_MS = 30_000;
 
-const startProbeServer = (dir: string, env: Record<string, string | undefined> = process.env) =>
+const startProbeServer = (dir: string, preload: string[] = []) =>
   Bun.spawn({
     cmd: [
-      "python3",
-      join(root, "scripts/egress-probe-server.py"),
+      process.execPath,
+      ...preload.flatMap((file) => ["--preload", file]),
+      join(root, "scripts/egress-probe-server.ts"),
       "--bind",
       "127.0.0.1",
       "--ports-file",
       join(dir, "ports"),
     ],
     cwd: dir,
-    env,
     stdout: "ignore",
     stderr: "pipe",
   });
@@ -89,24 +89,28 @@ test(
   LISTENER_TEST_TIMEOUT_MS,
 );
 
-// HTTPServer.server_bind names the server with a reverse-DNS query; a slow
-// resolver held both listeners (and the qualification script waiting on them)
-// past their deadlines. A resolver that refuses outright must not matter.
+// The Python listener this replaced named itself with a reverse-DNS query; a
+// slow resolver held both listeners (and the qualification script waiting on
+// them) past their deadlines. A resolver that refuses outright must not matter.
 test(
   "probe listeners publish their ports without consulting the resolver",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "ork-egress-resolver-"));
-    const site = join(dir, "site");
-    mkdirSync(site);
+    const refuse = join(dir, "refuse-resolver.ts");
     writeFileSync(
-      join(site, "sitecustomize.py"),
-      "import socket\n" +
-        "def refuse(*_args, **_kwargs):\n" +
-        "    raise OSError('resolver consulted')\n" +
-        "socket.getfqdn = refuse\n" +
-        "socket.gethostbyaddr = refuse\n",
+      refuse,
+      `import dns from "node:dns";
+import { syncBuiltinESMExports } from "node:module";
+const refuse = () => {
+  throw new Error("resolver consulted");
+};
+for (const api of [dns, dns.promises, Bun.dns])
+  for (const name of ["lookup", "lookupService", "resolve", "reverse"])
+    if (name in api) Object.defineProperty(api, name, { value: refuse });
+syncBuiltinESMExports();
+`,
     );
-    const child = startProbeServer(dir, { ...process.env, PYTHONPATH: site });
+    const child = startProbeServer(dir, [refuse]);
     try {
       const ports = await publishedPorts(dir, child);
       expect(ports).toHaveLength(2);

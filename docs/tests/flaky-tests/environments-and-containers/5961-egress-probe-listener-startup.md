@@ -116,3 +116,11 @@ listener tests use the shared readiness helper with a 20 s startup bound and
 30 s test budgets. The resolver-refusal regression and fixed-response
 assertions remain intact. Earlier verification above describes the separate
 pre-merge fixes.
+
+## Listener ported to Bun — 2026-12-22
+
+`scripts/egress-probe-server.py` is now `scripts/egress-probe-server.ts`, and
+`qualify-egress-gateway.sh` no longer calls `python3`: a host without Python
+failed all five cases of the owning file. The listener looks nothing up, and
+the resolver test now preloads a module that makes Bun's and Node's DNS calls
+throw. The listeners' assertions and deadlines are unchanged.

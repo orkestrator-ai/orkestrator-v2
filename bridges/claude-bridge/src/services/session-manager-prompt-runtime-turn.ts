@@ -12,6 +12,7 @@ import {
 } from "./session-manager-prompt-hooks.js";
 import {
   pushSteerInput,
+  reserveSteerInput,
   stopWaitingForContinuation,
 } from "./session-manager-prompt-turn-lifecycle.js";
 import type { TurnState } from "./session-manager-prompt-turn.js";
@@ -23,6 +24,7 @@ export function createClaudeRuntimeTurn(turn: TurnState): ClaudeRuntimeTurn {
   return {
     handleMessage: (message) => handleTurnMessage(turn, message),
     pushSteerInput: (message) => pushSteerInput(turn, message),
+    reserveSteerInput: (uuid) => reserveSteerInput(turn, uuid),
     canUseTool: async (toolName, input, permissionContext) => {
       // The SDK hides the CLI's permission request behind this callback;
       // recorded in the request's own wire shape for the replay suite.

@@ -70,6 +70,7 @@ import {
   steerClaudeSession,
   answerIdleSteerPrompt,
   readClaudeSteerDispatch,
+  readClaudeSteerReading,
   configureClaudeSession,
   gracefulInterruptClaudeSession,
   refreshClaudeContextUsage,
@@ -708,10 +709,16 @@ session.post("/:id/mcp/:serverId/:action", async (c) => {
   }
 });
 
-session.get("/:id/steer/dispatch", (c) => {
+// `reading` says whether the model has read a dispatched steer, and
+// `interrupt: true` that `POST /:id/steer` takes `interrupt`. A backend reads
+// their absence as a bridge that predates both.
+session.get("/:id/steer/dispatch", async (c) => {
+  const id = c.req.param("id");
   const requestId = c.req.query("requestId")?.trim();
   return c.json({
-    dispatch: requestId ? readClaudeSteerDispatch(c.req.param("id"), requestId) : "unknown",
+    dispatch: requestId ? readClaudeSteerDispatch(id, requestId) : "unknown",
+    reading: requestId ? await readClaudeSteerReading(id, requestId) : "unknown",
+    interrupt: true,
   });
 });
 
@@ -727,9 +734,11 @@ session.post("/:id/steer", async (c) => {
   // `steerClaudeSession`. Only a literal `true` counts.
   const outcome = await steerClaudeSession(c.req.param("id"), text, requestId, expectedRunId, {
     relayed: body.relayed === true,
+    interrupt: body.interrupt === true,
   });
   if (typeof outcome === "object") return c.json(outcome, NATIVE_AGENT_STEER_REJECTION_HTTP_STATUS);
-  return c.json({ outcome }, outcome === "unknown" ? 503 : 200);
+  if (outcome !== "applied") return c.json({ outcome }, outcome === "unknown" ? 503 : 200);
+  return c.json({ outcome, reading: await readClaudeSteerReading(c.req.param("id"), requestId) });
 });
 
 session.delete("/:id/prompt-suggestion", (c) => {

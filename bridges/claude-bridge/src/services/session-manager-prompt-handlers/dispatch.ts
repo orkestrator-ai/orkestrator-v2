@@ -4,6 +4,8 @@ import {
   isKnownInternalSdkMessageType,
   sessionHealth,
 } from "../../types/index.js";
+import { noteSteerStepFrame } from "../claude-steer-background.js";
+import { handleSteerLifecycle } from "../claude-steer-delivery.js";
 import { observeClaudeMessage } from "../diagnostics.js";
 import { debugLog, isDebugLoggingEnabled } from "../logger.js";
 import type { TurnState } from "../session-manager-prompt-turn.js";
@@ -43,12 +45,16 @@ function handleUnknownMessage(turn: TurnState, message: SDKMessage): void {
   );
 }
 
-const MESSAGE_HANDLERS: Partial<Record<SDKMessage["type"], PromptMessageHandler>> = {
+const MESSAGE_HANDLERS: Partial<
+  Record<SDKMessage["type"] | "command_lifecycle", PromptMessageHandler>
+> = {
   ...LEAF_MESSAGE_HANDLERS,
   system: handleSystemFrame,
   assistant: handleAssistantMessage,
   user: handleUserMessage,
   result: handleResultMessage,
+  // Outside the SDK's union, see `KNOWN_INTERNAL_SDK_MESSAGE_TYPES`.
+  command_lifecycle: handleSteerLifecycle,
 };
 
 /** The handler for one SDK frame, by its `type`. */
@@ -85,6 +91,8 @@ export async function handleTurnMessage(turn: TurnState, message: SDKMessage): P
   // Deltas are coalesced; everything else must observe them in order, so
   // settle the pending snapshot before handling a non-delta message.
   if (message.type !== "stream_event") stream.flushStreamedAssistantMessage();
+
+  noteSteerStepFrame(turn.session, message);
 
   // Await handlers that must complete work before processing the next frame.
   const handled = promptMessageHandler(message.type)(turn, message);

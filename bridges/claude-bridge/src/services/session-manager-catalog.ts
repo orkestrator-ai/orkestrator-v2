@@ -7,13 +7,14 @@ import type {
   NativeAgentSteerRejectedOutcome,
 } from "@orkestrator/protocol/native-agent";
 import { idleSteerPromptReply } from "@orkestrator/protocol/agent-slash-commands";
+import { createLogger } from "@orkestrator/protocol/logger";
+import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { mcpScope, type McpServerLayers } from "./mcp-runtime-status.js";
 import {
   claudeExecutableOptions,
   generateMessageId,
   persistSessionMetadata,
-  sdkSessionIdFromBridgeId,
   sessionOperationError,
   sessions,
   setClaudePermissionMode,
@@ -23,11 +24,23 @@ import { resetClaudeSignInForTesting } from "./claude-sign-in.js";
 import { claudePermissionMode, claudeTurnPolicy } from "./claude-query-config.js";
 import { eventEmitter } from "./event-emitter.js";
 import { markTranscriptChanged } from "./transcript-revision.js";
-import { MAX_STEER_JOURNAL_ENTRIES, updateSessionPreferences } from "./session-preferences.js";
+import {
+  awaitSteerReading,
+  currentRolloutOffset,
+  durableClaudeSessionId,
+  persistSteerJournal,
+  rememberSteer,
+  trackWaitingSteer,
+  untrackWaitingSteer,
+} from "./claude-steer-delivery.js";
 import { idleSteerUserMessageId, recordPromptDispatch } from "./session-manager-lifecycle.js";
+import { diagnosticErrorClass } from "./session-manager-prompt-turn-lifecycle.js";
 import { ultracodeFlagSetting } from "./ultracode.js";
 import type { ClaudeSteerJournalEntry, PermissionMode, SessionState } from "../types/index.js";
 
+const log = createLogger("bridge.claude");
+
+export { readClaudeSteerReading } from "./claude-steer-delivery.js";
 export { readClaudeAuthStatus } from "./claude-sign-in.js";
 
 export function resetClaudeCatalogCachesForTesting(): void {
@@ -90,35 +103,6 @@ export function setClaudeSteerTestHooks(hooks?: ClaudeSteerTestHooks): void {
   steerTestHooks = hooks;
 }
 
-function rememberSteer(session: SessionState, entry: ClaudeSteerJournalEntry): void {
-  const journal = session.steerJournal ?? new Map<string, ClaudeSteerJournalEntry>();
-  journal.delete(entry.requestId);
-  journal.set(entry.requestId, entry);
-  while (journal.size > MAX_STEER_JOURNAL_ENTRIES) {
-    const oldest = journal.keys().next().value;
-    if (oldest === undefined) break;
-    journal.delete(oldest);
-  }
-  session.steerJournal = journal;
-}
-
-function durableClaudeSessionId(session: SessionState): string | null {
-  return session.sdkSessionId ?? sdkSessionIdFromBridgeId(session.id);
-}
-
-async function persistSteerJournal(session: SessionState): Promise<boolean> {
-  const sdkSessionId = durableClaudeSessionId(session);
-  if (!sdkSessionId || !session.steerJournal) return false;
-  try {
-    await updateSessionPreferences(sdkSessionId, {
-      steerJournal: Array.from(session.steerJournal.values()),
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function readClaudeSteerDispatch(
   sessionId: string,
   requestId: string,
@@ -128,27 +112,6 @@ export function readClaudeSteerDispatch(
   if (entry?.state === "dispatched") return "dispatched";
   if (entry?.state === "absent" || entry?.state === "capacity-exceeded") return "absent";
   return "unknown";
-}
-
-function appendSteerUserMessage(session: SessionState, text: string, requestId: string): void {
-  const existingId = `steer:${requestId}`;
-  if (session.messages.some((message) => message.id === existingId)) return;
-  session.splitAssistantAfterSteer?.();
-  const message = {
-    id: existingId,
-    role: "user" as const,
-    content: text,
-    parts: [{ type: "text" as const, content: text }],
-    createdAt: new Date().toISOString(),
-  };
-  session.messages.push(message);
-  markTranscriptChanged(session);
-  session.lastActivity = new Date();
-  eventEmitter.emit({
-    type: "message.updated",
-    sessionId: session.id,
-    data: { message },
-  });
 }
 
 function idleSteerMessageIds(requestId?: string): { userId: string; assistantId: string } {
@@ -391,8 +354,34 @@ export async function performSessionMcpAction(
   }
 }
 
+/** How long an "Interrupt and send" waits for the CLI to confirm the interrupt. */
+const STEER_INTERRUPT_WAIT_MS = 2_000;
+
+/**
+ * Stop the current step for a steer that is about to be pushed. Best effort:
+ * where it fails, the steer waits for the step like any other.
+ *
+ * Not `priority: "now"`: a running command ignores that and runs to its end,
+ * while an interrupt stops it at once (`test-fixtures/claude-steer-priority.json`).
+ * The turn is not marked as stopped by the user: the steer continues it, and
+ * the interrupted result is skipped as superseded.
+ */
+async function interruptForSteer(session: SessionState): Promise<void> {
+  const interrupt = session.queryControl?.interrupt;
+  if (!interrupt) return;
+  try {
+    await boundedWait(interrupt.call(session.queryControl), STEER_INTERRUPT_WAIT_MS);
+  } catch (error) {
+    log.warn("steer.interrupt-failed", { errorClass: diagnosticErrorClass(error) });
+  }
+}
+
 /**
  * Write `text` into the running turn as a mid-turn message.
+ *
+ * It waits for the current step (`claude-steer-delivery.ts`), so `applied`
+ * means the CLI holds it, not that the model has read it. With `interrupt` the
+ * current step is stopped first and the text is what Claude reads next.
  *
  * `relayed` marks text the user did not write: agent mail a backend relays
  * into the turn. Since Claude Code 2.1.332 a mid-turn message counts as the
@@ -408,7 +397,7 @@ export async function steerClaudeSession(
   text: string,
   requestId: string,
   expectedRunId: string,
-  options: { relayed?: boolean } = {},
+  options: { relayed?: boolean; interrupt?: boolean } = {},
 ): Promise<"applied" | "idle" | "mismatch" | "unknown" | NativeAgentSteerRejectedOutcome> {
   const capacityRefusal: NativeAgentSteerRejectedOutcome = {
     outcome: "rejected",
@@ -422,6 +411,8 @@ export async function steerClaudeSession(
     if (previous.inputDigest !== inputDigest || previous.expectedRunId !== expectedRunId) {
       return "unknown";
     }
+    // Withdrawn unread: this request will never be delivered.
+    if (previous.reading === "unread") return "idle";
     if (previous.state === "dispatched") return "applied";
     if (previous.state === "absent") return "idle";
     if (previous.state === "capacity-exceeded") return capacityRefusal;
@@ -443,13 +434,18 @@ export async function steerClaudeSession(
   if (String(session.latestTurnGeneration ?? "") !== expectedRunId) return "mismatch";
   if (!durableClaudeSessionId(session)) return "unknown";
 
-  rememberSteer(session, {
+  // Journaled before anything is awaited, so a concurrent retry of this id
+  // finds it and never writes a second copy.
+  const entry: ClaudeSteerJournalEntry = {
     requestId,
     inputDigest,
     expectedRunId,
     state: "prepared",
     createdAt: Date.now(),
-  });
+  };
+  rememberSteer(session, entry);
+  const rolloutOffset = await currentRolloutOffset(session);
+  if (rolloutOffset !== undefined) entry.rolloutOffset = rolloutOffset;
   await steerTestHooks?.beforePersistPrepared?.();
   const preparedOk = steerTestHooks?.failPersistPrepared
     ? false
@@ -461,48 +457,48 @@ export async function steerClaudeSession(
     type: "user",
     message: { role: "user", content: [{ type: "text", text }] },
     parent_tool_use_id: null,
-    priority: "now",
+    priority: "next",
     uuid: requestId as SDKUserMessage["uuid"],
     session_id: session.sdkSessionId,
     ...(options.relayed === true ? { isSynthetic: true } : {}),
   };
   await steerTestHooks?.beforePushInput?.();
-  const pushed = session.queryControl.pushInput(message);
+  const control = session.queryControl;
+  if (!control?.pushInput) {
+    // The turn ended first and nothing was written, so it was never sent.
+    entry.state = "absent";
+    await persistSteerJournal(session);
+    return "idle";
+  }
+  let pushed: boolean | "capacity-exceeded" | undefined;
+  if (options.interrupt) {
+    pushed = control.reserveInput?.(requestId);
+    if (pushed !== "capacity-exceeded") await interruptForSteer(session);
+  }
+  if (pushed !== "capacity-exceeded") {
+    trackWaitingSteer(session, requestId, text);
+    pushed = control.pushInput(message);
+    if (pushed !== true) untrackWaitingSteer(session, requestId);
+  }
   await steerTestHooks?.afterPushInput?.();
   if (pushed !== true) {
-    rememberSteer(session, {
-      requestId,
-      inputDigest,
-      expectedRunId,
-      state: pushed === "capacity-exceeded" ? "capacity-exceeded" : "unknown",
-      createdAt: Date.now(),
-    });
+    entry.state = pushed === "capacity-exceeded" ? "capacity-exceeded" : "unknown";
     await persistSteerJournal(session);
     return pushed === "capacity-exceeded" ? capacityRefusal : "unknown";
   }
 
-  rememberSteer(session, {
-    requestId,
-    inputDigest,
-    expectedRunId,
-    state: "dispatched",
-    createdAt: Date.now(),
-  });
+  entry.state = "dispatched";
+  // The model may have read it while this function was suspended.
+  entry.reading ??= "waiting";
+  awaitSteerReading(session, requestId);
   await steerTestHooks?.beforePersistDispatched?.();
   const dispatchedOk = steerTestHooks?.failPersistDispatched
     ? false
     : await persistSteerJournal(session);
   if (!dispatchedOk) {
-    rememberSteer(session, {
-      requestId,
-      inputDigest,
-      expectedRunId,
-      state: "prepared",
-      createdAt: Date.now(),
-    });
+    entry.state = "prepared";
     return "unknown";
   }
-  appendSteerUserMessage(session, text, requestId);
   return "applied";
 }
 
@@ -579,6 +575,9 @@ export async function configureClaudeSession(
   return effectiveMode;
 }
 
+/** `interrupt` can also withdraw the messages the CLI has not read. */
+const CANCEL_QUEUED_CAPABILITY = "interrupt_cancel_queued_v1";
+
 export async function gracefulInterruptClaudeSession(
   sessionId: string,
 ): Promise<{ interrupted: boolean; stillQueued: string[] }> {
@@ -587,8 +586,13 @@ export async function gracefulInterruptClaudeSession(
   if (!session || !control?.interrupt) return { interrupted: false, stillQueued: [] };
   // Before the request: the CLI can answer it with the turn's result first.
   session.interruptRequestedGeneration = session.latestTurnGeneration;
+  // A stop ends the turn, so a steer still waiting must not start another one:
+  // the CLI withdraws it, and the backend puts it back in the queue.
+  const cancelQueued =
+    Boolean(session.waitingSteers?.size) &&
+    session.sdkCapabilities?.includes(CANCEL_QUEUED_CAPABILITY) === true;
   try {
-    const receipt = await control.interrupt();
+    const receipt = await control.interrupt(cancelQueued ? { cancelQueued } : undefined);
     return { interrupted: true, stillQueued: receipt?.still_queued ?? [] };
   } catch (error) {
     // The turn ended on its own before the interrupt landed. That is the

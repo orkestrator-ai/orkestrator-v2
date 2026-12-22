@@ -1,3 +1,4 @@
+import { noteSteerStepHook } from "./claude-steer-background.js";
 import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
 import type {
   CanUseTool,
@@ -640,6 +641,11 @@ export function claudeQueryOptions(
               createWorkflowResultTurnHook((toolUseId) => turnFor(toolUseId).workflowResultTurn()),
               session.id,
             ),
+            // Which calls have started, for a steer waiting on a long command.
+            async (input) => {
+              noteSteerStepHook(session, input);
+              return {};
+            },
           ],
         },
         // Bypass and pre-approved calls can skip canUseTool. Consult the

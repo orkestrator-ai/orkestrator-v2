@@ -1463,6 +1463,16 @@ export type NativeAgentSteerMissedTurnPolicy = "new-turn" | "refuse";
  */
 export type NativeAgentSteerDelivery = "new-turn" | "queued";
 
+/**
+ * Whether the model has read a steer its provider accepted.
+ *
+ * - `waiting`: held until the current step ends.
+ * - `read`: part of the conversation.
+ * - `unread`: the turn ended first, and the provider will not deliver it.
+ * - `unknown`: nothing proves either, so it must not be sent again unasked.
+ */
+export type NativeAgentSteerReading = "waiting" | "read" | "unread" | "unknown";
+
 export type NativeAgentSessionActionOutcome =
   | {
       outcome: "applied" | "idle" | "mismatch" | "unknown";

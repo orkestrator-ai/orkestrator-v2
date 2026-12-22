@@ -1,0 +1,239 @@
+{
+  "about": "Recorded by src/services/claude-steer-priority.live-probe.ts --write: the real Claude CLI against a scripted loopback model, without credentials. Each scenario starts an 8 second Bash command and writes a message into the turn after 1 second; act happens at 3.5 seconds.",
+  "recordedWith": "Claude Agent SDK 0.3.354, Claude Code 2.1.354",
+  "scenarios": {
+    "now": {
+      "firstCommandFinished": true,
+      "toolResults": [
+        "first-done"
+      ],
+      "steerReadBeforeCommandEnd": false,
+      "steerReadInsideToolResult": false,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "aborted_tools",
+          "answers": [
+            "prompt"
+          ]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": [
+            "steer"
+          ]
+        }
+      ],
+      "steerLifecycle": [
+        "queued",
+        "started",
+        "completed"
+      ],
+      "reloadShowsSteer": true
+    },
+    "now, second call in the batch": {
+      "firstCommandFinished": true,
+      "toolResults": [
+        "first-done",
+        "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to pr"
+      ],
+      "steerReadBeforeCommandEnd": false,
+      "steerReadInsideToolResult": false,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "aborted_tools",
+          "answers": [
+            "prompt"
+          ]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": [
+            "steer"
+          ]
+        }
+      ],
+      "steerLifecycle": [
+        "queued",
+        "started",
+        "completed"
+      ],
+      "reloadShowsSteer": true
+    },
+    "next": {
+      "firstCommandFinished": true,
+      "toolResults": [
+        "first-done"
+      ],
+      "steerReadBeforeCommandEnd": false,
+      "steerReadInsideToolResult": true,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": [
+            "prompt",
+            "steer"
+          ]
+        }
+      ],
+      "steerLifecycle": [
+        "queued",
+        "started",
+        "completed"
+      ],
+      "reloadShowsSteer": true
+    },
+    "next, command moved to the background": {
+      "firstCommandFinished": true,
+      "toolResults": [
+        "Command was manually backgrounded by user with ID: <id>. Output is being written to: <output file> If it is still runnin"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": true,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": [
+            "prompt",
+            "steer"
+          ]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": []
+        }
+      ],
+      "steerLifecycle": [
+        "queued",
+        "started",
+        "completed"
+      ],
+      "reloadShowsSteer": true,
+      "act": "true"
+    },
+    "next, moved while a later call needs its result": {
+      "firstCommandFinished": true,
+      "toolResults": [
+        "Command was manually backgrounded by user with ID: <id>. Output is being written to: <output file> If it is still runnin",
+        "Exit code 1\ncat: first: No such file or directory"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": true,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": [
+            "prompt",
+            "steer"
+          ]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": []
+        }
+      ],
+      "steerLifecycle": [
+        "queued",
+        "started",
+        "completed"
+      ],
+      "reloadShowsSteer": true,
+      "act": "true"
+    },
+    "next, background tasks disabled": {
+      "firstCommandFinished": true,
+      "toolResults": [
+        "first-done"
+      ],
+      "steerReadBeforeCommandEnd": false,
+      "steerReadInsideToolResult": true,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": [
+            "prompt",
+            "steer"
+          ]
+        }
+      ],
+      "steerLifecycle": [
+        "queued",
+        "started",
+        "completed"
+      ],
+      "reloadShowsSteer": true,
+      "act": "threw: Background tasks are disabled in this session."
+    },
+    "next, then interrupt": {
+      "firstCommandFinished": false,
+      "toolResults": [
+        "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_strin"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": false,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "error_during_execution",
+          "terminalReason": "aborted_tools",
+          "answers": [
+            "prompt"
+          ]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": [
+            "steer"
+          ]
+        }
+      ],
+      "steerLifecycle": [
+        "queued",
+        "started",
+        "completed"
+      ],
+      "reloadShowsSteer": true,
+      "act": "still queued: steer; cancelled: none"
+    },
+    "next, then interrupt and cancel queued": {
+      "firstCommandFinished": false,
+      "toolResults": [
+        "(none)"
+      ],
+      "steerReadBeforeCommandEnd": false,
+      "steerReadInsideToolResult": false,
+      "steerCopies": 0,
+      "results": [
+        {
+          "subtype": "error_during_execution",
+          "terminalReason": "aborted_tools",
+          "answers": [
+            "prompt"
+          ]
+        }
+      ],
+      "steerLifecycle": [
+        "queued",
+        "cancelled"
+      ],
+      "reloadShowsSteer": false,
+      "act": "still queued: none; cancelled: steer"
+    }
+  }
+}

@@ -1,0 +1,422 @@
+// What a mid-turn message does to a command that is already running, on the
+// real pinned Claude CLI. The bridge's steering (`claude-steer-delivery.ts`,
+// `claude-steer-background.ts`) is built on these recordings.
+//
+// Credential-free: each scenario runs the CLI in a temporary home and
+// configuration directory with non-essential traffic off, against a scripted
+// loopback model. The model asks for a slow Bash call (or two), the probe
+// writes a message into the turn while it runs, and the result says whether
+// the command finished, what the model was sent, which result answered what,
+// and what a reload of the conversation shows.
+//
+//   env -u CLAUDE_CLI_PATH bun src/services/claude-steer-priority.live-probe.ts
+//   ... --write   records test-fixtures/claude-steer-priority.json again
+//
+// `claude-steer-priority.live.test.ts` runs it in the slow tier and compares
+// with that fixture, so a CLI bump that changes any of this fails there.
+import {
+  getSessionMessages,
+  query,
+  type SDKMessage,
+  type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { refuseRealDataDirClaudeCli } from "./live-cli-guard.js";
+import { claudeExecutableOptions } from "./session-manager-core.js";
+
+export const STEER_PRIORITY_RESULT_SENTINEL = "__CLAUDE_STEER_PRIORITY_RESULT__";
+export const STEER_PRIORITY_FIXTURE_PATH = join(
+  import.meta.dir,
+  "..",
+  "..",
+  "test-fixtures",
+  "claude-steer-priority.json",
+);
+
+const PROMPT_UUID = "11111111-1111-4111-8111-111111111111";
+const STEER_UUID = "22222222-2222-4222-8222-222222222222";
+const STEER_TEXT = "STEER-MARK";
+const COMMAND_SECONDS = 8;
+const STEER_AT_MS = 1_000;
+const ACT_AT_MS = 3_500;
+/** Long enough after the command for whatever the CLI does next. */
+const OBSERVE_MS = 12_500;
+
+type Scenario = {
+  /** Shell commands the scripted model asks for in one response. */
+  batch: string[];
+  priority: "now" | "next";
+  /** What the probe does at `ACT_AT_MS`, while the first command runs. */
+  act?: "background" | "interrupt" | "interrupt-cancel-queued";
+  disableBackgroundTasks?: true;
+};
+
+export type SteerPriorityOutcome = {
+  /** The first command ran to its end (it writes a file last). */
+  firstCommandFinished: boolean;
+  /** What each command's tool result said, ids and paths removed. */
+  toolResults: string[];
+  /** The model was sent the message before the first command could have ended. */
+  steerReadBeforeCommandEnd: boolean;
+  /** The message is written into a tool result, so it is read within the turn. */
+  steerReadInsideToolResult: boolean;
+  /** The most copies of the message any one model request held. */
+  steerCopies: number;
+  /** Each result: how it ended, and which of the two inputs it names. */
+  results: Array<{ subtype: string; terminalReason: string | null; answers: string[] }>;
+  /** The CLI's own record of the message, in order. */
+  steerLifecycle: string[];
+  /** The control request's answer, or the error it threw. */
+  act?: string;
+  /** `getSessionMessages`, the bridge's reload path, returned the message. */
+  reloadShowsSteer: boolean;
+};
+
+const slow = `sleep ${COMMAND_SECONDS}; echo first > first; echo first-done`;
+
+export const STEER_PRIORITY_SCENARIOS = {
+  now: { batch: [slow], priority: "now" },
+  "now, second call in the batch": { batch: [slow, "echo second-ran"], priority: "now" },
+  next: { batch: [slow], priority: "next" },
+  "next, command moved to the background": {
+    batch: [slow],
+    priority: "next",
+    act: "background",
+  },
+  "next, moved while a later call needs its result": {
+    batch: [slow, "cat first"],
+    priority: "next",
+    act: "background",
+  },
+  "next, background tasks disabled": {
+    batch: [slow],
+    priority: "next",
+    act: "background",
+    disableBackgroundTasks: true,
+  },
+  "next, then interrupt": { batch: [slow], priority: "next", act: "interrupt" },
+  "next, then interrupt and cancel queued": {
+    batch: [slow],
+    priority: "next",
+    act: "interrupt-cancel-queued",
+  },
+} satisfies Record<string, Scenario>;
+
+type Block = { type: string; [key: string]: unknown };
+
+function modelResponse(blocks: Block[], model: string, call: number): Response {
+  const usage = { input_tokens: 1, output_tokens: 1 };
+  const events: Array<{ type: string; [key: string]: unknown }> = [
+    {
+      type: "message_start",
+      message: {
+        id: `msg_fixture_${call}`,
+        type: "message",
+        role: "assistant",
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage,
+      },
+    },
+  ];
+  blocks.forEach((block, index) => {
+    const tool = block.type === "tool_use";
+    events.push(
+      {
+        type: "content_block_start",
+        index,
+        content_block: tool ? { ...block, input: {} } : { type: "text", text: "" },
+      },
+      {
+        type: "content_block_delta",
+        index,
+        delta: tool
+          ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) }
+          : { type: "text_delta", text: block.text },
+      },
+      { type: "content_block_stop", index },
+    );
+  });
+  const stop = blocks.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn";
+  events.push(
+    { type: "message_delta", delta: { stop_reason: stop, stop_sequence: null }, usage },
+    { type: "message_stop" },
+  );
+  return new Response(
+    events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+function contentBlocks(content: unknown): Block[] {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  return Array.isArray(content) ? (content as Block[]) : [];
+}
+
+function normalizedToolResult(content: unknown): string {
+  return contentBlocks(content)
+    .map((block) => String(block.text ?? ""))
+    .join("\n")
+    // The CLI appends its own reminders; a folded steer is one of them.
+    .replace(/<system-reminder>[\s\S]*/, "")
+    .trim()
+    .replace(/ID: \w+/g, "ID: <id>")
+    .replace(/\S*\/tasks\/\S+/g, "<output file>")
+    .slice(0, 120);
+}
+
+async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
+  const root = await mkdtemp(join(tmpdir(), "orkestrator-steer-priority-"));
+  const config = join(root, "config");
+  const cwd = join(root, "project");
+  await mkdir(config);
+  await mkdir(cwd);
+  await writeFile(join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true }));
+
+  let commandStartedAt = 0;
+  let calls = 0;
+  let sessionId = "";
+  const outcome: SteerPriorityOutcome = {
+    firstCommandFinished: false,
+    toolResults: [],
+    steerReadBeforeCommandEnd: false,
+    steerReadInsideToolResult: false,
+    steerCopies: 0,
+    results: [],
+    steerLifecycle: [],
+    reloadShowsSteer: false,
+  };
+  const toolResults = new Map<string, string>();
+  let steerSeen = false;
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 60,
+    async fetch(request) {
+      if (new URL(request.url).pathname.endsWith("/count_tokens")) {
+        return Response.json({ input_tokens: 1 });
+      }
+      const body = (await request.json()) as {
+        model: string;
+        messages: Array<{ role: string; content: unknown }>;
+      };
+      calls += 1;
+      const blocks = body.messages.flatMap((message) => contentBlocks(message.content));
+      for (const block of blocks) {
+        if (block.type === "tool_result") {
+          toolResults.set(String(block.tool_use_id), normalizedToolResult(block.content));
+        }
+      }
+      const copies = blocks.filter((block) => JSON.stringify(block).includes(STEER_TEXT));
+      outcome.steerCopies = Math.max(outcome.steerCopies, copies.length);
+      if (copies.length > 0 && !steerSeen) {
+        steerSeen = true;
+        outcome.steerReadBeforeCommandEnd =
+          Date.now() - commandStartedAt < COMMAND_SECONDS * 1_000 - 500;
+        outcome.steerReadInsideToolResult = copies.every((block) => block.type === "tool_result");
+      }
+      if (!body.messages.some((message) => message.role === "assistant")) {
+        return modelResponse(
+          scenario.batch.map((command, index) => ({
+            type: "tool_use",
+            id: `toolu_fixture_${index}`,
+            name: "Bash",
+            input: { command, description: "fixture" },
+          })),
+          body.model,
+          calls,
+        );
+      }
+      return modelResponse([{ type: "text", text: `reply ${calls}` }], body.model, calls);
+    },
+  });
+
+  const input: SDKUserMessage[] = [];
+  let wake: (() => void) | undefined;
+  let closed = false;
+  const push = (text: string, uuid: string, priority?: "now" | "next") => {
+    input.push({
+      type: "user",
+      message: { role: "user", content: [{ type: "text", text }] },
+      parent_tool_use_id: null,
+      uuid: uuid as SDKUserMessage["uuid"],
+      ...(priority ? { priority, session_id: sessionId } : {}),
+    });
+    wake?.();
+  };
+  async function* prompt(): AsyncGenerator<SDKUserMessage> {
+    while (!closed) {
+      const next = input.shift();
+      if (next) yield next;
+      else await new Promise<void>((resolve) => (wake = resolve));
+    }
+  }
+  push("go", PROMPT_UUID);
+
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  let finishObserving!: () => void;
+  const observed = new Promise<void>((resolve) => (finishObserving = resolve));
+  // A CLI that never asks for the command must fail the probe, not hang it.
+  timers.push(setTimeout(() => finishObserving(), 45_000));
+
+  const control = query({
+    prompt: prompt(),
+    options: {
+      cwd,
+      ...claudeExecutableOptions(),
+      settingSources: [],
+      model: "claude-sonnet-4-6",
+      permissionMode: "bypassPermissions",
+      allowDangerouslySkipPermissions: true,
+      hooks: {
+        PreToolUse: [
+          {
+            hooks: [
+              async () => {
+                if (commandStartedAt) return {};
+                commandStartedAt = Date.now();
+                timers.push(
+                  setTimeout(() => push(STEER_TEXT, STEER_UUID, scenario.priority), STEER_AT_MS),
+                  setTimeout(() => void act(), ACT_AT_MS),
+                  setTimeout(() => finishObserving(), OBSERVE_MS),
+                );
+                return {};
+              },
+            ],
+          },
+        ],
+      },
+      env: {
+        PATH: process.env.PATH,
+        HOME: root,
+        CLAUDE_CONFIG_DIR: config,
+        ANTHROPIC_BASE_URL: server.url.origin,
+        ANTHROPIC_API_KEY: "fixture-only",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISABLE_TELEMETRY: "1",
+        DISABLE_AUTOUPDATER: "1",
+        ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+        ENABLE_TOOL_SEARCH: "false",
+        ...(scenario.disableBackgroundTasks ? { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" } : {}),
+      },
+    },
+  });
+
+  async function act(): Promise<void> {
+    if (!scenario.act) return;
+    try {
+      if (scenario.act === "background") {
+        outcome.act = String(await control.backgroundTasks("toolu_fixture_0"));
+        return;
+      }
+      // `cancelQueued` is in the SDK's runtime but not its declarations.
+      const interrupt = control.interrupt.bind(control) as (options?: {
+        cancelQueued: boolean;
+      }) => Promise<{ still_queued?: string[]; cancelled?: string[] } | undefined>;
+      const receipt = await interrupt(
+        scenario.act === "interrupt-cancel-queued" ? { cancelQueued: true } : undefined,
+      );
+      const names = (uuids?: string[]) => (uuids ?? []).map(inputName).join(",") || "none";
+      outcome.act = `still queued: ${names(receipt?.still_queued)}; cancelled: ${names(receipt?.cancelled)}`;
+    } catch (error) {
+      outcome.act = `threw: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
+  const consume = async () => {
+    for await (const message of control) {
+      const frame = message as SDKMessage | { type: "command_lifecycle"; [key: string]: unknown };
+      if ("session_id" in frame && typeof frame.session_id === "string")
+        sessionId = frame.session_id;
+      if (frame.type === "command_lifecycle") {
+        if (frame.command_uuid === STEER_UUID) outcome.steerLifecycle.push(String(frame.state));
+      } else if (frame.type === "result") {
+        const result = frame as { terminal_reason?: string; user_message_uuids?: string[] };
+        outcome.results.push({
+          subtype: frame.subtype,
+          terminalReason: result.terminal_reason ?? null,
+          answers: (result.user_message_uuids ?? []).map(inputName),
+        });
+      }
+    }
+  };
+
+  try {
+    await Promise.race([observed, consume()]);
+    if (!commandStartedAt) throw new Error("The CLI never started the scripted command");
+    outcome.firstCommandFinished = existsSync(join(cwd, "first"));
+    outcome.toolResults = scenario.batch.map(
+      (_, index) => toolResults.get(`toolu_fixture_${index}`) ?? "(none)",
+    );
+    process.env.CLAUDE_CONFIG_DIR = config;
+    const sdkMessages = await getSessionMessages(sessionId, { dir: cwd });
+    outcome.reloadShowsSteer = JSON.stringify(
+      sdkMessages.filter((message) => message.type === "user"),
+    ).includes(STEER_TEXT);
+    return outcome;
+  } finally {
+    timers.forEach(clearTimeout);
+    closed = true;
+    wake?.();
+    control.close();
+    await server.stop(true);
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+function inputName(uuid: string): string {
+  return uuid === PROMPT_UUID ? "prompt" : uuid === STEER_UUID ? "steer" : "other";
+}
+
+export async function runSteerPriorityProbe(): Promise<{
+  scenarios: Record<string, SteerPriorityOutcome>;
+}> {
+  // Each scenario mostly sleeps. `CLAUDE_CONFIG_DIR` is process-wide and only
+  // the reload read uses it, so every scenario runs in its own process.
+  const entries = await Promise.all(
+    Object.keys(STEER_PRIORITY_SCENARIOS).map(async (name) => {
+      const child = Bun.spawn([process.execPath, import.meta.path, "--scenario", name], {
+        env: process.env,
+        stdout: "pipe",
+        stderr: "inherit",
+      });
+      const stdout = await new Response(child.stdout).text();
+      if ((await child.exited) !== 0) throw new Error(`Scenario "${name}" failed`);
+      const line = stdout.split("\n").find((item) => item.startsWith("{"));
+      if (!line) throw new Error(`Scenario "${name}" printed no result`);
+      return [name, JSON.parse(line) as SteerPriorityOutcome] as const;
+    }),
+  );
+  return { scenarios: Object.fromEntries(entries) };
+}
+
+if (import.meta.main) {
+  refuseRealDataDirClaudeCli();
+  const only = process.argv.indexOf("--scenario");
+  if (only !== -1) {
+    const scenario = STEER_PRIORITY_SCENARIOS[
+      process.argv[only + 1] as keyof typeof STEER_PRIORITY_SCENARIOS
+    ] as Scenario | undefined;
+    if (!scenario) throw new Error("Unknown scenario");
+    console.log(JSON.stringify(await runScenario(scenario)));
+    process.exit(0);
+  }
+  const result = await runSteerPriorityProbe();
+  if (process.argv.includes("--write")) {
+    const previous = existsSync(STEER_PRIORITY_FIXTURE_PATH)
+      ? (JSON.parse(await readFile(STEER_PRIORITY_FIXTURE_PATH, "utf8")) as object)
+      : {};
+    await writeFile(
+      STEER_PRIORITY_FIXTURE_PATH,
+      `${JSON.stringify({ ...previous, ...result }, null, 2)}\n`,
+    );
+  }
+  console.log(`${STEER_PRIORITY_RESULT_SENTINEL}${JSON.stringify(result)}`);
+  process.exit(0);
+}

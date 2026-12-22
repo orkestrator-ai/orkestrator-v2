@@ -13,6 +13,7 @@ import {
 } from "../claude-sign-in.js";
 import { eventEmitter } from "../event-emitter.js";
 import { liveInitializationResult } from "../live-claude-control.js";
+import { settleAnsweredSteers } from "../claude-steer-delivery.js";
 import { debugLog } from "../logger.js";
 import { appendLocalCommandResult } from "../session-manager-commands.js";
 import {
@@ -218,7 +219,13 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
       });
     }
   };
-  if (resultSupersededBySteer(resultMsg, turn.unansweredSteerUuids, turn.latestSteerUuid)) {
+  const superseded = resultSupersededBySteer(
+    resultMsg,
+    turn.unansweredSteerUuids,
+    turn.latestSteerUuid,
+  );
+  settleAnsweredSteers(turn);
+  if (superseded) {
     // The prompt was answered, if only by the interruption, so what
     // follows is no longer filtered as another input's result.
     if (resultInputUuids(resultMsg).includes(turn.promptUuid)) turn.receivedPromptResult = true;

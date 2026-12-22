@@ -204,6 +204,12 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
         "History from before a compaction could not be read, for the logged reason; the page ends there and a later read retries.",
       "transcript.hydrate-failed":
         "Hydrating a transcript before a prompt failed; the prompt runs and a later read retries.",
+      "steer.command-backgrounded":
+        "A long command was moved to the background so a waiting steer can be read (`attempts`).",
+      "steer.command-background-refused":
+        "The CLI refused to move a long command to the background; the steer waits for it (`attempts`).",
+      "steer.interrupt-failed":
+        "Stopping the current step for an Interrupt and send failed; the message waits instead. Error class only.",
     },
   },
   "bridge.codex": {

@@ -1,3 +1,4 @@
+import type { ClaudeDefaultModelResolver } from "../claude-default-model.js";
 import type { ChangeEvidencePosition } from "@orkestrator/protocol/session-activity-batch";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import type { CheckedContainerBridge } from "../container-bridge-connection-memo.js";
@@ -611,6 +612,8 @@ export interface NativeAgentServiceOptions {
   ) => void;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
+  /** The model Claude's "Default" stands for in an environment (`readClaudeDefaultModel`). */
+  claudeDefaultModel?: ClaudeDefaultModelResolver;
   /** Automatic account switching, which a weekly-limit stop in a native tab consults. */
   usageLimitStops?: UsageLimitStops;
   /**

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { CommandContext } from "../commands/context.js";
+import { hostAgentVersion } from "../host-agent-version.js";
 import { HOST_CATALOG_SEED_FAILURE_COOLDOWN_MS, HostCatalogSeeds } from "./seeds.js";
 import {
   resetHostModelCatalogSeedCooldown,
@@ -27,9 +28,16 @@ function fakeContext(
       cacheAgentModelCatalog,
       loadConfig: async () => ({ global: { enabledAgentPlatforms } }),
       getOpenCodeModelCatalog: async (scope: string) => cache[scope] ?? null,
-      cacheOpenCodeModelCatalog: async (scope: string, models: unknown[]) => {
-        cache[scope] = { updatedAt: "t", models };
+      cacheHostOpenCodeModels: async (
+        models: unknown[],
+        { hostScope, projectId }: { hostScope: string; projectId?: string },
+      ) => {
+        cache[projectId ?? hostScope] = { updatedAt: "t", models };
+        return true;
       },
+      listOpenCodeModelCatalogScopes: async () => [],
+      confirmHostModelCatalog: async () => undefined,
+      announceModelCatalogChanged: () => undefined,
     },
   } as unknown as CommandContext;
   return { context, cacheAgentModelCatalog };
@@ -46,7 +54,9 @@ describe("seedHostModelCatalogIfMissing", () => {
     const { context, cacheAgentModelCatalog } = fakeContext();
     const refresh = mock(async () => ({ agent: "claude" as const, models: [claudeModel] }));
     expect(await seedHostModelCatalogIfMissing(context, "claude", refresh as never)).toBe(true);
-    expect(cacheAgentModelCatalog).toHaveBeenCalledWith("claude", [claudeModel]);
+    expect(cacheAgentModelCatalog).toHaveBeenCalledWith("claude", [claudeModel], {
+      hostVersion: hostAgentVersion("claude"),
+    });
   });
 
   test("leaves an existing catalogue alone", async () => {
@@ -133,7 +143,9 @@ describe("seedHostModelCatalogIfMissing", () => {
     });
     await seedEnabledHostModelCatalogs(context, refresh as never);
     expect(cacheAgentModelCatalog).toHaveBeenCalledTimes(1);
-    expect(cacheAgentModelCatalog).toHaveBeenCalledWith("claude", [claudeModel]);
+    expect(cacheAgentModelCatalog).toHaveBeenCalledWith("claude", [claudeModel], {
+      hostVersion: hostAgentVersion("claude"),
+    });
   });
 
   test("reports a durable-cache read failure without rejecting", async () => {
@@ -181,7 +193,9 @@ describe("seedHostModelCatalogIfMissing", () => {
     await expect(staleSeed).resolves.toBe(false);
     await expect(authenticatedSeed).resolves.toBe(true);
     expect(refresh).toHaveBeenCalledTimes(2);
-    expect(cacheAgentModelCatalog).toHaveBeenCalledWith("claude", [claudeModel]);
+    expect(cacheAgentModelCatalog).toHaveBeenCalledWith("claude", [claudeModel], {
+      hostVersion: hostAgentVersion("claude"),
+    });
   });
 
   test("seeds every enabled platform that has no catalogue and skips the rest", async () => {

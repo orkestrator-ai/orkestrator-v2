@@ -21,6 +21,7 @@ import type { ClaudeModelCatalogSnapshot, Project } from "../models.js";
 import { enqueueContainerBridgeOperation, startLocalServer } from "./servers.js";
 import { startContainerClaudeServer, fetchClaudeBridgeModelCatalog } from "./containers.js";
 import type { CommandContext } from "./context.js";
+import { hostAgentVersion } from "../host-agent-version.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 type ClaudeCatalogRefreshDependencies = {
@@ -104,7 +105,11 @@ export async function refreshClaudeModelCatalog(
     // This host-level cache improves the next launch, but it is not part of the
     // authoritative per-environment refresh. Do not hold a successful response
     // or event behind storage lock contention or an unrelated cache failure.
-    void context.storage.cacheAgentModelCatalog("claude", catalog.models).catch((error) => {
+    const source =
+      environment.environmentType === "local"
+        ? { hostVersion: hostAgentVersion("claude") }
+        : { fillOnly: true };
+    void context.storage.cacheAgentModelCatalog("claude", catalog.models, source).catch((error) => {
       createLogger("models").warn("cache.write-failed", {
         agent: "claude",
         error: formatLogError(error),

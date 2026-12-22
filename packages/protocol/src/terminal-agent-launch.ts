@@ -100,6 +100,23 @@ export function parseTerminalOpenCodeLaunchCommand(
     : null;
 }
 
+const CLAUDE_LAUNCH_PREFIX = "claude --dangerously-skip-permissions";
+
+/** Whether this is a Claude line from {@link buildTerminalAgentLaunchCommand} that names no model. */
+export function isDefaultModelClaudeLaunch(data: string): boolean {
+  if (!data.startsWith(CLAUDE_LAUNCH_PREFIX)) return false;
+  const rest = data.slice(CLAUDE_LAUNCH_PREFIX.length);
+  // The builder puts the model first, so a prompt that mentions the flag is not one.
+  return /^(?:\s|$)/.test(rest) && !rest.startsWith(" --model ");
+}
+
+/** Name a model on a Claude line that {@link isDefaultModelClaudeLaunch} accepts. */
+export function withClaudeLaunchModel(data: string, model: string): string {
+  return (
+    CLAUDE_LAUNCH_PREFIX + " --model " + shellArg(model) + data.slice(CLAUDE_LAUNCH_PREFIX.length)
+  );
+}
+
 /** Build the exact one-shot command used to start an agent inside a PTY. */
 export function buildTerminalAgentLaunchCommand(options: {
   tabType: TerminalAgentTabType;
@@ -112,7 +129,7 @@ export function buildTerminalAgentLaunchCommand(options: {
   const hasExplicitModel = !!model && model !== "default";
 
   if (tabType === "claude") {
-    const args = ["claude", "--dangerously-skip-permissions"];
+    const args = [CLAUDE_LAUNCH_PREFIX];
     const claudeReasoning = claudeCliReasoningSelection(reasoningEffort);
     if (hasExplicitModel) args.push("--model", shellArg(model));
     if (claudeReasoning.effort) {

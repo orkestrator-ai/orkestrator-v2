@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
 
 import type { StorageService } from "../storage/index.js";
@@ -87,6 +87,7 @@ function harness(storage: StorageService, answer: (nodeId: string, work: RemoteW
   });
   return {
     asked,
+    checks,
     advance: (ms: number) => {
       now += ms;
     },
@@ -189,6 +190,115 @@ describe("CoordinatorRemoteGone", () => {
         expect(asked).toHaveLength(REMOTE_GONE_CHECK_BATCH);
         expect(marked(dataDir)).toEqual([]);
       }
+    });
+  });
+
+  test("answers that could not be saved are asked for again on the next sweep", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      seed(
+        dataDir,
+        launches(REMOTE_GONE_CHECK_RECORDS, (index) => ({
+          resourceId: index === 0 ? "still-there" : "shared",
+        })),
+      );
+      const { asked, sweep } = harness(storage, (_node, work) => work.id === "shared");
+      const save = spyOn(
+        storage.coordinators,
+        "updateCoordinatorWorkflowAssociations",
+      ).mockImplementationOnce(async () => {
+        throw new Error("disk full");
+      });
+      try {
+        await expect(sweep()).rejects.toThrow("disk full");
+        expect(marked(dataDir)).toEqual([]);
+        await sweep();
+        expect(marked(dataDir)).toHaveLength(REMOTE_GONE_CHECK_RECORDS - 1);
+        // Only the unsaved answer lost its cooldown.
+        expect(asked).toEqual(["leaf:still-there", "leaf:shared", "leaf:shared"]);
+      } finally {
+        save.mockRestore();
+      }
+    });
+  });
+
+  test("a deletion its node announces is asked about first, without waiting out the hour", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      seed(dataDir, launches(REMOTE_GONE_CHECK_RECORDS));
+      const deleted = new Set<string>();
+      const { asked, checks, sweep } = harness(storage, (_node, work) => deleted.has(work.id));
+      await sweep();
+      expect(asked).toContain("leaf:env-0");
+      deleted.add("env-0");
+      // Another node's environment with the same id is other work.
+      checks.noteDeleted("other", { kind: "environment", id: "env-0" });
+      await sweep();
+      expect(asked.filter((entry) => entry === "leaf:env-0")).toHaveLength(1);
+      checks.noteDeleted("leaf", { kind: "environment", id: "env-0" });
+      await sweep();
+      // First in its sweep, ahead of work never asked about.
+      expect(asked[REMOTE_GONE_CHECK_BATCH * 2]).toBe("leaf:env-0");
+      expect(marked(dataDir)).toEqual(["launch-0"]);
+    });
+  });
+
+  test("a deletion announced while its work is being read is asked about again", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      seed(
+        dataDir,
+        launches(REMOTE_GONE_CHECK_RECORDS, () => ({ resourceId: "shared" })),
+      );
+      let gone = false;
+      const { asked, checks, sweep } = harness(storage, (nodeId, work) => {
+        const answer = gone;
+        if (!gone) checks.noteDeleted(nodeId, work);
+        gone = true;
+        return answer;
+      });
+      await sweep();
+      expect(marked(dataDir)).toEqual([]);
+      await sweep();
+      expect(asked).toHaveLength(2);
+      expect(marked(dataDir)).toHaveLength(REMOTE_GONE_CHECK_RECORDS);
+    });
+  });
+
+  test("a deleted environment ends the cooldown of that node's reviews and pipelines", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      const work = [
+        { kind: "multi-review" as const, resourceId: "review", nodeId: "leaf" },
+        { kind: "build-pipeline" as const, resourceId: "pipeline", nodeId: "leaf" },
+        { kind: "multi-review" as const, resourceId: "elsewhere", nodeId: "other" },
+        { kind: "environment" as const, resourceId: "worker", nodeId: "leaf" },
+      ];
+      seed(
+        dataDir,
+        launches(REMOTE_GONE_CHECK_RECORDS, (index) => work[index % work.length]!),
+      );
+      const { asked, checks, sweep } = harness(storage, () => false);
+      await sweep();
+      expect(asked).toHaveLength(work.length);
+      checks.noteDeleted("leaf", { kind: "environment", id: "their-environment" });
+      await sweep();
+      expect(asked.slice(work.length).sort()).toEqual(["leaf:pipeline", "leaf:review"]);
+    });
+  });
+
+  test("the status sweep acts on a deletion relayed to the wakes", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      seed(
+        dataDir,
+        launches(REMOTE_GONE_CHECK_RECORDS, () => ({ resourceId: "shared" })),
+      );
+      let gone = false;
+      const wakes = new CoordinatorStatusWakes(storage);
+      wakes.setRemoteAccess({ workGone: async () => gone } as unknown as CoordinatorRemoteAccess);
+      await wakes.reconcile();
+      gone = true;
+      await wakes.reconcile();
+      expect(marked(dataDir)).toEqual([]);
+      wakes.noteRemoteWorkDeleted("leaf", { kind: "environment", id: "shared" });
+      await wakes.reconcile();
+      expect(marked(dataDir)).toHaveLength(REMOTE_GONE_CHECK_RECORDS);
     });
   });
 

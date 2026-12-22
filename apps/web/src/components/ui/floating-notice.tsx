@@ -141,7 +141,10 @@ interface LayerContext {
   setAnchor: (anchor: LayerState) => void;
   /** The column's shift while something claims it and the pane has room for one. */
   columnShift: { cardRem: number; shiftRem: number } | null;
-  /** Moves the column left to make room beside it until the returned release runs. */
+  /**
+   * Moves the column left to make room beside it until the returned release
+   * runs. The host's column while a host shows this layer's notices.
+   */
   claimColumnShift: () => () => void;
   /** The layer beneath this one that shows this layer's notices in its stack. */
   host: LayerContext | null;
@@ -152,14 +155,19 @@ interface LayerContext {
  * The layout a layer's notices use, with the column shifted when it is. Hosted
  * notices sit beside the host's column when its own do. Without room there they
  * keep the placement of their own, wider area, in a card that fits the host.
+ * `shifted: false` gives the layout as if no column had moved, for a caller
+ * that decides from it whether to move the column.
  */
-function layerLayout(layer: LayerContext | null): {
+function layerLayout(
+  layer: LayerContext | null,
+  shifted = true,
+): {
   placement: FloatingNoticePlacement;
   cardRem: number;
 } {
   if (!layer) return { placement: "beside", cardRem: CARD_MAX_REM };
   if (layer.host) {
-    const hosted = layerLayout(layer.host);
+    const hosted = layerLayout(layer.host, shifted);
     if (hosted.placement === "beside") return hosted;
     const own = floatingNoticeLayout(layer.state.widthRem, layer.state.columnRem);
     const opens = own.placement !== "pill" && hosted.cardRem >= CARD_MIN_REM;
@@ -168,7 +176,8 @@ function layerLayout(layer: LayerContext | null): {
       cardRem: Math.min(own.cardRem, hosted.cardRem),
     };
   }
-  if (layer.columnShift) return { placement: "beside", cardRem: layer.columnShift.cardRem };
+  if (shifted && layer.columnShift)
+    return { placement: "beside", cardRem: layer.columnShift.cardRem };
   return floatingNoticeLayout(layer.state.widthRem, layer.state.columnRem);
 }
 
@@ -262,7 +271,7 @@ function FloatingNoticeRoot({
   const [state, setState] = useState<LayerState>({ container: null, widthRem: 0 });
   const [claims, setClaims] = useState(0);
   const [host, setHost] = useState<LayerContext | null>(null);
-  const claimColumnShift = useCallback(() => {
+  const claimOwnColumnShift = useCallback(() => {
     setClaims((count) => count + 1);
     let released = false;
     return () => {
@@ -271,6 +280,7 @@ function FloatingNoticeRoot({
       setClaims((count) => count - 1);
     };
   }, []);
+  const claimColumnShift = host?.claimColumnShift ?? claimOwnColumnShift;
   const value = useMemo(
     () => ({
       state,
@@ -413,6 +423,28 @@ export function FloatingNotice({
   const noticeRef = useRef<HTMLDivElement>(null);
   const cardId = useId();
   const { placement, cardRem } = layerLayout(layer);
+  // Inside a layer whose anchor has not mounted yet this is null, and the notice
+  // renders nothing rather than in place, so it does not remount when it arrives.
+  const container = (layer?.host ?? layer)?.state.container ?? null;
+  // A notice that moves out of a host's stack (another pane took the corner) is
+  // recreated in the next one. It is not news there, so it stays quiet until
+  // what it says changes. The first move, from the layer's own anchor to a host
+  // that mounted a moment later, may have cut its announcement off, so that one
+  // still speaks.
+  const announcement = `${label}: ${summary}`;
+  const [shown, setShown] = useState<{
+    container: HTMLElement | null;
+    hosted: boolean;
+    quiet: string | null;
+  }>({ container: null, hosted: false, quiet: null });
+  if (container && container !== shown.container) {
+    setShown({
+      container,
+      hosted: shown.hosted || Boolean(layer?.host),
+      quiet: shown.hosted ? announcement : null,
+    });
+  }
+  const quiet = shown.quiet === announcement;
   // A choice applies to the placement it was made in; a resize across the
   // breakpoint starts the new placement in its default state.
   const [choice, setChoice] = useState<{ placement: FloatingNoticePlacement; open: boolean }>();
@@ -469,7 +501,7 @@ export function FloatingNotice({
           aria-live={open ? "off" : (ariaLive ?? (role === "alert" ? "assertive" : "polite"))}
           aria-atomic={ariaAtomic}
         >
-          {open ? null : `${label}: ${summary}`}
+          {open || quiet ? null : announcement}
         </div>
       )}
       {!open && (
@@ -478,7 +510,7 @@ export function FloatingNotice({
           type="button"
           style={{ maxWidth: `${Math.min(16, cardRem)}rem` }}
           aria-expanded={false}
-          aria-label={`${label}: ${summary}`}
+          aria-label={announcement}
           onClick={() => {
             moveFocus.current = true;
             setOpen(true);
@@ -496,8 +528,8 @@ export function FloatingNotice({
           ref={cardRef}
           tabIndex={-1}
           id={cardId}
-          role={role}
-          aria-live={ariaLive}
+          role={quiet ? "region" : role}
+          aria-live={quiet ? "off" : ariaLive}
           aria-label={label}
           style={{ ...style, width: `${cardRem}rem` }}
           className={cn(
@@ -543,9 +575,6 @@ export function FloatingNotice({
   );
 
   if (!layer) return notice;
-  // Inside a layer whose anchor has not mounted yet: render nothing rather
-  // than in place, so the notice does not remount when the anchor arrives.
-  const { container } = (layer.host ?? layer).state;
   if (!container) return null;
   return createPortal(notice, container);
 }
@@ -558,7 +587,8 @@ export const FLOATING_NOTICE_ACTION = "h-7 px-2.5 text-xs";
  * notices. `heightPx` is the stack's available height, from its top to the
  * pane's bottom margin, once measured. `columnShift` is the room a card gets
  * beside the column if it claims a shift
- * (`useClaimFloatingNoticeColumnShift`), when only a shift makes room.
+ * (`useClaimFloatingNoticeColumnShift`), when only a shift makes room. In a
+ * layer whose notices another pane hosts, all of these are the host's.
  */
 export function FloatingNoticeSlot({
   children,
@@ -571,12 +601,12 @@ export function FloatingNoticeSlot({
   ) => ReactNode;
 }) {
   const layer = useContext(FloatingNoticeContext);
-  const widthRem = layer?.state.widthRem ?? 0;
+  const target = (layer?.host ?? layer)?.state;
   const layout = {
-    ...floatingNoticeLayout(widthRem, layer?.state.columnRem),
-    heightPx: layer?.state.heightPx,
-    columnShift: shiftedColumnLayout(widthRem, layer?.state.columnRem),
+    ...(layer ? layerLayout(layer, false) : floatingNoticeLayout(0)),
+    heightPx: target?.heightPx,
+    columnShift: shiftedColumnLayout(target?.widthRem ?? 0, target?.columnRem),
   };
   const content = children(layout);
-  return layer?.state.container ? createPortal(content, layer.state.container) : content;
+  return target?.container ? createPortal(content, target.container) : content;
 }

@@ -5,6 +5,7 @@ import {
   FloatingNotice,
   FloatingNoticeAnchor,
   FloatingNoticeLayer,
+  FloatingNoticeSlot,
   TRANSCRIPT_COLUMN_REM,
   floatingNoticeLayout,
   shiftedColumnLayout,
@@ -85,6 +86,7 @@ describe("FloatingNotice", () => {
   beforeEach(() => {
     cleanup();
     paneWidth = 0;
+    paneHeight = 300;
     globalThis.ResizeObserver = class {
       constructor(private readonly callback: ResizeObserverCallback) {}
       observe() {
@@ -330,6 +332,116 @@ describe("FloatingNotice", () => {
       expect([holds("area"), holds("first"), holds("second")]).toEqual([true, false, false]);
       rerender(panel("first"));
       expect(holds("first")).toBe(true);
+    });
+
+    const alerting = (hosting: "first" | "second", summary: string) => (
+      <FloatingNoticeLayer anchor={false}>
+        <FloatingNotice label="Panel" summary={summary} role="alert" tone="error">
+          {summary}
+        </FloatingNotice>
+        <FloatingNoticeAnchor />
+        {(["first", "second"] as const).map((id) => (
+          <section key={id} data-testid={id}>
+            <FloatingNoticeLayer
+              independent
+              hostsOuterNotices={hosting === id}
+              columnRem={TRANSCRIPT_COLUMN_REM}
+            />
+          </section>
+        ))}
+      </FloatingNoticeLayer>
+    );
+
+    test("announces an open notice in its first host, not in the next until it changes", () => {
+      paneWidth = 1600;
+      const { rerender } = render(alerting("first", "one"));
+      expect(screen.getByRole("alert", { name: "Panel" }).textContent).toContain("one");
+      rerender(alerting("second", "one"));
+      expect(screen.queryByRole("alert") === null).toBe(true);
+      const moved = screen.getByRole("region", { name: "Panel" });
+      expect(screen.getByTestId("second").contains(moved)).toBe(true);
+      expect(moved.getAttribute("aria-live")).toBe("off");
+      rerender(alerting("second", "two"));
+      const changed = screen.getByRole("alert", { name: "Panel" });
+      expect(changed.textContent).toContain("two");
+      expect(changed.hasAttribute("aria-live")).toBe(false);
+    });
+
+    test("a moved pill keeps an empty live region until its summary changes", () => {
+      paneWidth = 200;
+      const { rerender } = render(alerting("first", "one"));
+      const live = () => screen.getByRole("alert", { name: "Notice announcement" });
+      expect(live().textContent).toBe("Panel: one");
+      rerender(alerting("second", "one"));
+      expect(screen.getByTestId("second").contains(live())).toBe(true);
+      expect(live().textContent).toBe("");
+      expect(screen.getByRole("button", { name: "Panel: one" })).toBeTruthy();
+      const moved = live();
+      rerender(alerting("second", "two"));
+      expect(live() === moved).toBe(true);
+      expect(moved.textContent).toBe("Panel: two");
+    });
+
+    describe("with a FloatingNoticeSlot", () => {
+      type SlotLayout = Parameters<Parameters<typeof FloatingNoticeSlot>[0]["children"]>[0];
+      let layout: SlotLayout | undefined;
+      function SlotCard({ value }: { value: SlotLayout }) {
+        layout = value;
+        const shift = value.placement === "beside" ? null : value.columnShift;
+        useClaimFloatingNoticeColumnShift(shift !== null);
+        return (
+          <div data-testid="slot" style={{ width: `${shift?.cardRem ?? value.cardRem}rem` }} />
+        );
+      }
+      function Column() {
+        return <div data-testid="column" data-shift={useFloatingNoticeColumnShift()} />;
+      }
+      const slotted = (hosted: boolean) => (
+        <FloatingNoticeLayer anchor={false}>
+          <FloatingNoticeSlot>{(value) => <SlotCard value={value} />}</FloatingNoticeSlot>
+          <FloatingNotice label="Panel" summary="panel" />
+          <section data-testid="area">
+            <FloatingNoticeAnchor />
+            <section data-testid="pane">
+              <FloatingNoticeLayer
+                independent
+                hostsOuterNotices={hosted}
+                columnRem={TRANSCRIPT_COLUMN_REM}
+              >
+                <Column />
+              </FloatingNoticeLayer>
+            </section>
+          </section>
+        </FloatingNoticeLayer>
+      );
+
+      test("puts the slot in the host's stack at the host's width", () => {
+        paneWidth = 1424; // 89rem: a 15rem card fits beside the column.
+        const { rerender } = render(slotted(true));
+        const slot = screen.getByTestId("slot");
+        const card = screen.getByRole("region", { name: "Panel" });
+        expect(stackOf(slot) === stackOf(card)).toBe(true);
+        expect(screen.getByTestId("pane").contains(slot)).toBe(true);
+        expect(layout).toMatchObject({ placement: "beside", cardRem: 15, columnShift: null });
+        expect(layout?.heightPx).toBe(288);
+        expect(slot.style.width).toBe(card.style.width);
+
+        rerender(slotted(false));
+        expect(screen.getByTestId("pane").contains(screen.getByTestId("slot"))).toBe(false);
+        expect(screen.getByTestId("area").contains(screen.getByTestId("slot"))).toBe(true);
+        expect(layout).toMatchObject({ placement: "over", cardRem: 18, columnShift: null });
+      });
+
+      test("a claimed shift moves the host's column, and is released with the host", () => {
+        paneWidth = 1280; // 80rem: a card fits only once the column moves 7.5rem.
+        const { rerender } = render(slotted(true));
+        const shift = () => screen.getByTestId("column").getAttribute("data-shift");
+        expect(layout?.columnShift).toEqual({ cardRem: 18, shiftRem: 7.5 });
+        expect(shift()).toBe("7.5");
+        rerender(slotted(false));
+        expect(layout?.columnShift).toBeNull();
+        expect(shift()).toBe("0");
+      });
     });
   });
 

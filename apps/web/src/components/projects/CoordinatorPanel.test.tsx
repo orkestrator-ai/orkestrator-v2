@@ -2667,6 +2667,51 @@ describe("CoordinatorPanel", () => {
     return split;
   }
 
+  test("switching the front conversation keeps the panel-wide notice's element", async () => {
+    const base = snapshot.workspace.conversations[0]!;
+    ensuredSnapshot = {
+      ...snapshot,
+      workflowStore: "full",
+      workspace: {
+        ...snapshot.workspace,
+        conversations: [
+          { ...base, role: "main", title: "Coordinator" },
+          {
+            ...base,
+            id: "side-1",
+            tabId: "side-tab",
+            role: "side",
+            title: "Side 1",
+            sideOrdinal: 1,
+          },
+        ],
+      },
+    };
+    select.mockImplementationOnce(async () => {
+      ensuredSnapshot = {
+        ...ensuredSnapshot,
+        workspace: { ...ensuredSnapshot.workspace, selectedConversationId: "side-1" },
+      };
+      return ensuredSnapshot;
+    });
+    renderInAppCommandScope(<CoordinatorPanel projectId="project-1" />);
+    await waitFor(() =>
+      expect(screen.getByTestId("native-agent").getAttribute("data-tab-id")).toBe(
+        "coordinator-tab",
+      ),
+    );
+    const notice = await screen.findByRole("alert", { name: "Work records full" });
+    const pane = screen.getByTestId("native-agent").closest("[data-coordinator-pane]")!;
+    expect(pane.contains(notice)).toBe(true);
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Side 1/ }));
+    await waitFor(() =>
+      expect(screen.getByTestId("native-agent").getAttribute("data-tab-id")).toBe("side-tab"),
+    );
+    expect(notice.isConnected).toBe(true);
+    expect(screen.getByRole("alert", { name: "Work records full" }) === notice).toBe(true);
+  });
+
   test("keeps the newest pane intent through deferred selection answers and view reads", async () => {
     setupGroups();
     const initial = ensuredSnapshot;

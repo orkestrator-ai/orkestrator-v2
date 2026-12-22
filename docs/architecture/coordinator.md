@@ -473,7 +473,13 @@ remote resource has stopped.
 the sweep asks for it (`CoordinatorRemoteGone`, `coordinator/remote-gone.ts`).
 Once the store holds 1,500 records, each sweep asks about at most 16 pieces of
 remote work older than the 24-hour replay window, longest-unasked first, and
-asks about the same work again after an hour. A worker launch, or a pipeline
+asks about the same work again after an hour. When a node announces that it
+deleted an environment, review or pipeline, the next sweep asks about that work
+first, whatever its cooldown (`noteDeleted`). A deleted environment also ends
+the cooldown of every review and pipeline on that node, because the record here
+does not name the environment it ran in. The event is only a hint: a missed one
+costs the hour, and the node is still asked before anything is marked. If the
+answers cannot be saved, the next sweep asks again. A worker launch, or a pipeline
 that created its environment, is gone when its node has no such environment. A
 review, or a pipeline in an existing environment, is gone when its node has no
 such workflow or no longer has the environment it ran in. The record then gets
@@ -2568,7 +2574,11 @@ switcher), above or below that conversation's own notices by severity, so
 neither covers the other. They sit beside its transcript column when its own
 cards do. Without room there they stay open over the content, as the area's
 width allows, and can be folded. While that corner holds no conversation they
-use the area's own anchor. Stacks and cards scroll within the measured pane height,
+use the area's own anchor. The stack belongs to the pane, not to the
+conversation in front, so switching tabs keeps the same notice elements. When
+another pane takes the corner (a mobile pane switch, a split or a move) the
+notices are recreated there, and stay out of the live regions until what they
+say changes. Stacks and cards scroll within the measured pane height,
 and pills stay within the pane width. Collapsed status and alert notices retain
 live summaries; opening a card returns announcements to its full content.
 

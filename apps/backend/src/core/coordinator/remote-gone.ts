@@ -30,7 +30,10 @@ export const REMOTE_GONE_CHECK_RECORDS = MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS /
 /** Pieces of remote work asked about per sweep. */
 export const REMOTE_GONE_CHECK_BATCH = 16;
 
-/** How long an answer (or a failed read) stands before the same work is asked about again. */
+/**
+ * How long an answer (or a failed read) stands before the same work is asked
+ * about again, unless its node announces a deletion first (`noteDeleted`).
+ */
 export const REMOTE_GONE_RECHECK_MS = 60 * 60 * 1000;
 
 interface Target {
@@ -43,6 +46,10 @@ export interface CoordinatorRemoteGoneHost {
   storage: StorageService;
   now(): number;
   remote(): CoordinatorRemoteAccess | null;
+}
+
+function targetKey(nodeId: string, work: RemoteWork): string {
+  return [nodeId, work.kind, work.id].join("\0");
 }
 
 /** The work whose absence ends this record, or null when nothing needs asking. */
@@ -75,13 +82,36 @@ export function remoteWorkOf(
 export class CoordinatorRemoteGone {
   /** When each piece of work was last asked about, by target key. */
   private readonly checkedAt = new Map<string, number>();
+  /** Work its node announced as deleted since the last sweep, asked about first. */
+  private readonly deleted = new Set<string>();
 
   constructor(private readonly host: CoordinatorRemoteGoneHost) {}
+
+  /**
+   * A node announced that this work was deleted. The event only ends the
+   * cooldown: the next sweep still asks the node before it marks anything. A
+   * review or pipeline is also gone with the environment it ran in, which its
+   * record here does not name, so a deleted environment ends the cooldown of
+   * every one on that node.
+   */
+  noteDeleted(nodeId: string, work: RemoteWork): void {
+    const key = targetKey(nodeId, work);
+    this.checkedAt.delete(key);
+    // Each sweep drops what it has no record of; between sweeps the set is bounded here.
+    if (this.deleted.size < MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS) this.deleted.add(key);
+    if (work.kind !== "environment") return;
+    const workflows = (["build-pipeline", "multi-review"] as const).map((kind) =>
+      targetKey(nodeId, { kind, id: "" }),
+    );
+    for (const checked of Array.from(this.checkedAt.keys()))
+      if (workflows.some((prefix) => checked.startsWith(prefix))) this.checkedAt.delete(checked);
+  }
 
   async reconcile(workflows: readonly CoordinatorWorkflowAssociation[]): Promise<void> {
     const remote = this.host.remote();
     if (!remote?.workGone || workflows.length < REMOTE_GONE_CHECK_RECORDS) {
       this.checkedAt.clear();
+      this.deleted.clear();
       return;
     }
     const now = this.host.now();
@@ -90,46 +120,65 @@ export class CoordinatorRemoteGone {
       const work = remoteWorkOf(association, now);
       if (!work) continue;
       const nodeId = association.nodeId!;
-      const key = [nodeId, work.kind, work.id].join("\0");
+      const key = targetKey(nodeId, work);
       const target = targets.get(key);
       if (target) target.associationIds.push(association.id);
       else targets.set(key, { nodeId, work, associationIds: [association.id] });
     }
     for (const key of Array.from(this.checkedAt.keys()))
       if (!targets.has(key)) this.checkedAt.delete(key);
+    for (const key of Array.from(this.deleted)) if (!targets.has(key)) this.deleted.delete(key);
 
     const due = [...targets]
-      .map(([key, target]) => ({ key, target, at: this.checkedAt.get(key) ?? -Infinity }))
+      .map(([key, target]) => ({
+        key,
+        target,
+        deleted: this.deleted.has(key),
+        at: this.checkedAt.get(key) ?? -Infinity,
+      }))
       .filter(({ at }) => now - at >= REMOTE_GONE_RECHECK_MS)
-      .sort((left, right) => (left.at === right.at ? 0 : left.at - right.at));
+      .sort(
+        (left, right) =>
+          Number(right.deleted) - Number(left.deleted) ||
+          (left.at === right.at ? 0 : left.at - right.at),
+      );
     const silent = new Set<string>();
-    const gone: string[] = [];
+    const gone: Array<{ key: string; target: Target }> = [];
     let asked = 0;
     for (const { key, target } of due) {
       if (asked >= REMOTE_GONE_CHECK_BATCH) break;
       // One failed read stands for its node until the next sweep.
       if (silent.has(target.nodeId)) continue;
       asked += 1;
+      // Stamped before the read, so a deletion announced during it still ends the cooldown.
+      // A failed read stays stamped, so one bad record cannot hold up its node's others.
+      this.checkedAt.set(key, now);
+      this.deleted.delete(key);
       const answer = await remote
         .workGone(target.nodeId, target.work)
         .catch(() => "unavailable" as const);
-      // A failed read is stamped too, so one bad record cannot hold up its node's others.
-      this.checkedAt.set(key, now);
       if (answer === "unavailable") silent.add(target.nodeId);
-      else if (answer) gone.push(...target.associationIds);
+      else if (answer) gone.push({ key, target });
     }
     if (gone.length === 0) return;
     const at = new Date(now).toISOString();
-    await this.host.storage.coordinators.updateCoordinatorWorkflowAssociations(
-      gone.map((associationId) => ({
-        associationId,
-        mutate: (current) => {
-          if (current.nodeRelease || current.remoteGoneAt) return false;
-          current.remoteGoneAt = at;
-          return true;
-        },
-      })),
-    );
-    log.info("store.workflows-remote-gone", { records: gone.length });
+    const associationIds = gone.flatMap(({ target }) => target.associationIds);
+    try {
+      await this.host.storage.coordinators.updateCoordinatorWorkflowAssociations(
+        associationIds.map((associationId) => ({
+          associationId,
+          mutate: (current) => {
+            if (current.nodeRelease || current.remoteGoneAt) return false;
+            current.remoteGoneAt = at;
+            return true;
+          },
+        })),
+      );
+    } catch (error) {
+      // Nothing was marked, so the next sweep asks about these again.
+      for (const { key } of gone) this.checkedAt.delete(key);
+      throw error;
+    }
+    log.info("store.workflows-remote-gone", { records: associationIds.length });
   }
 }

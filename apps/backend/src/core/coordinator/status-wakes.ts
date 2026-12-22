@@ -67,7 +67,7 @@ import {
   graphRunCoordinatorStatus,
   graphRunWaitNoticeIsNew,
 } from "../graph/run-coordinator-status.js";
-import type { CoordinatorRemoteAccess } from "./remote.js";
+import type { CoordinatorRemoteAccess, RemoteWork } from "./remote.js";
 import { CoordinatorRemoteGone } from "./remote-gone.js";
 import {
   prKeyTag,
@@ -757,6 +757,11 @@ export class CoordinatorStatusWakes {
         });
       }, RESOURCE_CHANGE_DEBOUNCE_MS),
     );
+  }
+
+  /** A node announced a deletion: the next sweep checks that work's records again. */
+  noteRemoteWorkDeleted(nodeId: string, work: RemoteWork): void {
+    this.remoteGone.noteDeleted(nodeId, work);
   }
 
   /** Observe workflow saves so a settled state is reported within seconds, not on the sweep. */

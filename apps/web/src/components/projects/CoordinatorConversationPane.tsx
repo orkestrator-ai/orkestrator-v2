@@ -1,5 +1,5 @@
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
-import { useCallback, useMemo } from "react";
+import { Fragment, useCallback, useMemo } from "react";
 import { Loader2, Plus, RotateCcw, Settings2, X } from "lucide-react";
 import {
   AGENT_PLATFORM_LABELS,
@@ -214,9 +214,12 @@ export function CoordinatorConversationPane({
   );
   const heldReason = sendingHeldReason(snapshot, conversation, platformOff);
   return (
-    <div key={conversation.id} className="relative flex h-full min-h-0 min-w-0 flex-col">
+    <div className="relative flex h-full min-h-0 min-w-0 flex-col">
       {launchError ? (
-        <div className="flex shrink-0 items-start gap-2 border-b border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-failure">
+        <div
+          key={conversation.id}
+          className="flex shrink-0 items-start gap-2 border-b border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-failure"
+        >
           <p
             role="alert"
             className="min-w-0 flex-1 max-h-28 overflow-auto break-words whitespace-pre-wrap"
@@ -234,73 +237,69 @@ export function CoordinatorConversationPane({
           </Button>
         </div>
       ) : null}
-      {/* Conversation notices stay inside this pane, including when it is hidden. */}
+      {/* Conversation notices stay inside this pane, including when it is hidden.
+          The stack belongs to the pane, not the conversation: switching tabs must
+          not recreate, and so announce again, the panel-wide notices it hosts. */}
       <FloatingNoticeLayer
         independent
         hostsOuterNotices={hostsPanelNotices}
         columnRem={TRANSCRIPT_COLUMN_REM}
       >
-        {conversation.startupError ? (
-          <CoordinatorStartupFailure
-            title={conversation.title}
-            error={conversation.startupError}
-            busy={conversationBusy}
-            onRetry={() => onRetryConversation(conversation.id)}
-            onClose={() => onCloseConversation(conversation.id)}
+        <Fragment key={conversation.id}>
+          {conversation.startupError ? (
+            <CoordinatorStartupFailure
+              title={conversation.title}
+              error={conversation.startupError}
+              busy={conversationBusy}
+              onRetry={() => onRetryConversation(conversation.id)}
+              onClose={() => onCloseConversation(conversation.id)}
+            />
+          ) : null}
+          {providerUnavailable && conversation.agent ? (
+            <CoordinatorBanner
+              tone="warning"
+              label="Agent unavailable"
+              summary={`${AGENT_PLATFORM_LABELS[conversation.agent]} is unavailable for Coordinator.`}
+              action={
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className={FLOATING_NOTICE_ACTION}
+                    onClick={() => requestGlobalSettings(platformOff ? "platforms" : "coordinator")}
+                  >
+                    <Settings2 className="size-3" />
+                    {platformOff ? "Platform settings" : "Coordinator settings"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={FLOATING_NOTICE_ACTION}
+                    onClick={onRetry}
+                  >
+                    <RotateCcw className="size-3" />
+                    Retry
+                  </Button>
+                </>
+              }
+            >
+              <span className="font-medium">
+                {AGENT_PLATFORM_LABELS[conversation.agent]} is unavailable for Coordinator.
+              </span>{" "}
+              <span className="text-muted-foreground">{providerState?.reason}</span>
+            </CoordinatorBanner>
+          ) : null}
+          <AgentMailBanner
+            environmentId={data.environmentId}
+            tabId={conversation.tabId}
+            agentAvailable={
+              conversation.agent ? !providerUnavailable : availablePlatforms.length > 0
+            }
+            deliveryHeldReason={heldReason}
           />
-        ) : null}
-        {providerUnavailable && conversation.agent ? (
-          <CoordinatorBanner
-            tone="warning"
-            label="Agent unavailable"
-            summary={`${AGENT_PLATFORM_LABELS[conversation.agent]} is unavailable for Coordinator.`}
-            action={
-              <>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className={FLOATING_NOTICE_ACTION}
-                  onClick={() => requestGlobalSettings(platformOff ? "platforms" : "coordinator")}
-                >
-                  <Settings2 className="size-3" />
-                  {platformOff ? "Platform settings" : "Coordinator settings"}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className={FLOATING_NOTICE_ACTION}
-                  onClick={onRetry}
-                >
-                  <RotateCcw className="size-3" />
-                  Retry
-                </Button>
-              </>
-            }
-          >
-            <span className="font-medium">
-              {AGENT_PLATFORM_LABELS[conversation.agent]} is unavailable for Coordinator.
-            </span>{" "}
-            <span className="text-muted-foreground">{providerState?.reason}</span>
-          </CoordinatorBanner>
-        ) : null}
-        <AgentMailBanner
-          environmentId={data.environmentId}
-          tabId={conversation.tabId}
-          agentAvailable={conversation.agent ? !providerUnavailable : availablePlatforms.length > 0}
-          deliveryHeldReason={heldReason}
-        />
-        <div className="relative min-h-0 flex-1">
-          <ConversationBoundary
-            sessionKey={createSessionKey(data.environmentId, conversation.tabId)}
-            loadingFallback={
-              <div role="status" className="grid h-full place-items-center">
-                <Loader2 className="size-6 animate-spin text-muted-foreground" aria-hidden="true" />
-                <span className="sr-only">Loading conversation</span>
-              </div>
-            }
-          >
-            <LazyAgentNativeTab
-              tabId={conversation.tabId}
+          <div className="relative min-h-0 flex-1">
+            <ConversationBoundary
+              sessionKey={createSessionKey(data.environmentId, conversation.tabId)}
               loadingFallback={
                 <div role="status" className="grid h-full place-items-center">
                   <Loader2
@@ -310,51 +309,64 @@ export function CoordinatorConversationPane({
                   <span className="sr-only">Loading conversation</span>
                 </div>
               }
-              data={data}
-              isActive
-              ownsGlobalShortcuts={paneFocused}
-              executionPolicy="coordinator-read-only"
-              coordinatorProjectId={projectId}
-              mentionHomeDirectory={home && !side}
-              coordinatorConversationId={conversation.id}
-              coordinatorWorkspacePath={snapshot.projectPath}
-              availablePlatforms={availablePlatforms}
-              platformNotes={platformNotes}
-              platformBadges={platformBadges}
-              // A side agent launches nothing, so it is not asked what to get
-              // done, and its hint says what it is for. The main has no line
-              // under its composer: the placeholder covers @ and ! instead.
-              composerPlaceholder={
-                home
-                  ? "Message Orkestrator"
-                  : side
-                    ? COORDINATOR_SIDE_COMPOSER_PLACEHOLDER
-                    : COORDINATOR_COMPOSER_PLACEHOLDER
-              }
-              {...(side ? { composerHint: COORDINATOR_SIDE_AGENT_EXPLANATION } : {})}
-              {...(heldReason ? { sendingHeldReason: heldReason } : {})}
-              // Only the main coordinator delegates, so only it is offered work
-              // that has to run in a pipeline or environment.
-              {...(!home && conversation.role === "main" ? MAIN_UNASSIGNED : {})}
-              emptyPlatformsMessage="No agent platform meets this Coordinator's read-only requirement on this machine. Enable a qualified platform, or lower the Coordinator safety level in Settings."
-              emptyPlatformsAction={EMPTY_PLATFORMS_ACTION}
-              onAssignPlatform={platform ? undefined : onAssignPlatform}
-              beforeSend={side ? undefined : beforeSend}
-              coordinatorOpeningPrompt={launch}
-              claimCoordinatorOpeningPrompt={claimOpeningPrompt}
-              onCoordinatorOpeningPromptSettled={onOpeningPromptSettled}
-              {...(launch?.ready
-                ? {
-                    initialAgentModel: launch.modelId,
-                    initialReasoningEffort: launch.reasoningId,
-                    initialConversationMode: launch.mode,
-                    initialFastMode: launch.fastMode,
-                    initialExecutionProfileId: launch.executionProfileId,
-                  }
-                : {})}
-            />
-          </ConversationBoundary>
-        </div>
+            >
+              <LazyAgentNativeTab
+                tabId={conversation.tabId}
+                loadingFallback={
+                  <div role="status" className="grid h-full place-items-center">
+                    <Loader2
+                      className="size-6 animate-spin text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="sr-only">Loading conversation</span>
+                  </div>
+                }
+                data={data}
+                isActive
+                ownsGlobalShortcuts={paneFocused}
+                executionPolicy="coordinator-read-only"
+                coordinatorProjectId={projectId}
+                mentionHomeDirectory={home && !side}
+                coordinatorConversationId={conversation.id}
+                coordinatorWorkspacePath={snapshot.projectPath}
+                availablePlatforms={availablePlatforms}
+                platformNotes={platformNotes}
+                platformBadges={platformBadges}
+                // A side agent launches nothing, so it is not asked what to get
+                // done, and its hint says what it is for. The main has no line
+                // under its composer: the placeholder covers @ and ! instead.
+                composerPlaceholder={
+                  home
+                    ? "Message Orkestrator"
+                    : side
+                      ? COORDINATOR_SIDE_COMPOSER_PLACEHOLDER
+                      : COORDINATOR_COMPOSER_PLACEHOLDER
+                }
+                {...(side ? { composerHint: COORDINATOR_SIDE_AGENT_EXPLANATION } : {})}
+                {...(heldReason ? { sendingHeldReason: heldReason } : {})}
+                // Only the main coordinator delegates, so only it is offered work
+                // that has to run in a pipeline or environment.
+                {...(!home && conversation.role === "main" ? MAIN_UNASSIGNED : {})}
+                emptyPlatformsMessage="No agent platform meets this Coordinator's read-only requirement on this machine. Enable a qualified platform, or lower the Coordinator safety level in Settings."
+                emptyPlatformsAction={EMPTY_PLATFORMS_ACTION}
+                onAssignPlatform={platform ? undefined : onAssignPlatform}
+                beforeSend={side ? undefined : beforeSend}
+                coordinatorOpeningPrompt={launch}
+                claimCoordinatorOpeningPrompt={claimOpeningPrompt}
+                onCoordinatorOpeningPromptSettled={onOpeningPromptSettled}
+                {...(launch?.ready
+                  ? {
+                      initialAgentModel: launch.modelId,
+                      initialReasoningEffort: launch.reasoningId,
+                      initialConversationMode: launch.mode,
+                      initialFastMode: launch.fastMode,
+                      initialExecutionProfileId: launch.executionProfileId,
+                    }
+                  : {})}
+              />
+            </ConversationBoundary>
+          </div>
+        </Fragment>
       </FloatingNoticeLayer>
     </div>
   );

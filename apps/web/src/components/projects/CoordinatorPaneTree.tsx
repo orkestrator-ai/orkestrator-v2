@@ -301,7 +301,11 @@ function PaneLeafView({ pane }: { pane: CoordinatorPaneLeaf }) {
       }}
       onFocusCapture={(event) => {
         if (!focusesPane(event.currentTarget, event.target)) return;
+        // Focus in a group that is not active always activates it. Where it came
+        // from does not settle that: a panel-wide notice hosted here is in this
+        // group's DOM, but belongs to the panel.
         if (
+          !isFocused ||
           !event.currentTarget.contains(event.relatedTarget) ||
           (event.relatedTarget instanceof Element &&
             event.relatedTarget.closest("[data-coordinator-tab-strip]"))

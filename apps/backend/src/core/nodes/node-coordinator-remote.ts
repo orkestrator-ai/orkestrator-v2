@@ -296,6 +296,8 @@ export function bridgeRemoteCoordinatorEvents(input: {
   ): void;
   /** An environment's record or PR monitor health changed there (followed pull requests). */
   noteRemotePullRequestChange?(nodeId: string, environmentId: string): void;
+  /** An environment, review or pipeline was deleted there, so its records may be clearable. */
+  noteRemoteWorkDeleted?(nodeId: string, work: RemoteWork): void;
   timers?: {
     setTimeout(callback: () => void, ms: number): unknown;
   };
@@ -307,6 +309,8 @@ export function bridgeRemoteCoordinatorEvents(input: {
     const change = payload as Partial<ResourceChange>;
     if (typeof change.id !== "string") return;
     if (change.resource === "multi-review" || change.resource === "build-pipeline") {
+      if (change.deleted === true)
+        input.noteRemoteWorkDeleted?.(nodeId, { kind: change.resource, id: change.id });
       input.noteRemoteWorkflowChange(nodeId, change.resource, change.id);
       return;
     }
@@ -315,6 +319,8 @@ export function bridgeRemoteCoordinatorEvents(input: {
       return;
     }
     if (change.resource !== "environment") return;
+    if (change.deleted === true)
+      input.noteRemoteWorkDeleted?.(nodeId, { kind: "environment", id: change.id });
     input.noteRemotePullRequestChange?.(nodeId, change.id);
     const key = `${nodeId}\0${change.id}`;
     if (pending.has(key)) return;

@@ -1,6 +1,10 @@
 import { memo, useMemo } from "react";
 import type { ChartSpecV1 } from "@orkestrator/protocol/chart-spec";
 import { chartDataTable } from "@orkestrator/protocol/chart-scene";
+import { cn } from "@/lib/utils";
+
+/** `chartDataTable` columns that hold numbers. */
+const NUMBER_COLUMNS = new Set(["value", "low", "high", "x", "y", "x_epoch_ms"]);
 
 /**
  * The equivalent semantic data view of a chart: a real table in exact source
@@ -26,7 +30,14 @@ export const NativeChartDataTable = memo(function NativeChartDataTable({
         <thead className="sticky top-0 bg-muted">
           <tr>
             {table.header.map((column) => (
-              <th key={column} scope="col" className="border-b border-border px-2 py-1 font-medium">
+              <th
+                key={column}
+                scope="col"
+                className={cn(
+                  "border-b border-border px-2 py-1 font-medium",
+                  NUMBER_COLUMNS.has(column) && "text-right",
+                )}
+              >
                 {column}
               </th>
             ))}
@@ -38,7 +49,10 @@ export const NativeChartDataTable = memo(function NativeChartDataTable({
               {row.map((cell, cellIndex) => (
                 <td
                   key={cellIndex}
-                  className="border-b border-border/50 px-2 py-0.5"
+                  className={cn(
+                    "border-b border-border/50 px-2 py-0.5",
+                    typeof cell === "number" && "text-right",
+                  )}
                   data-missing={cell === null ? "true" : undefined}
                 >
                   {cell === null ? (

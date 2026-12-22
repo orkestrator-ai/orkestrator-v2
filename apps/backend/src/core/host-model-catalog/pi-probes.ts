@@ -19,6 +19,8 @@ export class PiCatalogProbes {
   private discovery: Promise<AgentModel[]> | null = null;
   /** A user-requested follow-up probe, shared by concurrent manual refreshes. */
   private forcedDiscovery: Promise<AgentModel[]> | null = null;
+  /** The Pi login (`HostCatalogSeeds.loginRevision`) {@link forcedDiscovery} was asked under. */
+  private forcedLoginRevision = 0;
   /**
    * When the last probe produced no catalogue, as epoch milliseconds.
    *
@@ -46,12 +48,20 @@ export class PiCatalogProbes {
    * The catalogue from `run`, shared by concurrent callers. An automatic call
    * inside the backoff after an empty or failed probe answers `[]` without
    * running; `force` (a manual refresh) clears the backoff and starts a new
-   * generation once any automatic probe in flight has settled.
+   * generation once any automatic probe in flight has settled. Forced calls
+   * share one probe unless a sign-in (`loginRevision`) came between them.
    */
-  discover(force: boolean, run: () => Promise<AgentModel[]>): Promise<AgentModel[]> {
+  discover(
+    force: boolean,
+    run: () => Promise<AgentModel[]>,
+    loginRevision = 0,
+  ): Promise<AgentModel[]> {
     if (force) {
       this.emptyProbeAt = null;
-      if (this.forcedDiscovery) return this.forcedDiscovery;
+      if (this.forcedDiscovery && this.forcedLoginRevision === loginRevision) {
+        return this.forcedDiscovery;
+      }
+      this.forcedLoginRevision = loginRevision;
       const preceding = this.discovery;
       const forced = (preceding ? preceding.catch(() => []) : Promise.resolve([]))
         .then(() => {

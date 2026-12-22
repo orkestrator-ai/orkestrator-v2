@@ -466,6 +466,7 @@ for (const { name, settlement, dialog, message } of settlements) {
     await page.setViewportSize({ width: 1280, height: 820 });
     const bar = page.getByTestId("in-tree-workspace").locator('[data-presentation="bar"]');
     await expect(bar).toBeVisible();
+    await expect(page.locator("[data-mobile-toolbar]")).toHaveCount(2);
     await page.evaluate(
       (value) =>
         (
@@ -476,13 +477,15 @@ for (const { name, settlement, dialog, message } of settlements) {
     const report = page.getByRole("alertdialog", { name: dialog });
     await expect(report).toContainText(message);
 
-    // And back: the same toolbar keeps the report on the phone.
+    // And back: the same toolbar keeps the report on the phone. The desktop
+    // shell has two toolbars, the command node's behind the leaf's, and stays up
+    // until the page has handled the resize (WebKit does so after the call
+    // returns), so the report is checked only once the leaf's grid is alone.
     await page.setViewportSize(phone);
+    const toolbar = page.locator("[data-mobile-toolbar]");
+    await expect(toolbar).toHaveCount(1);
+    await expect(toolbar).toHaveAttribute("data-presentation", "grid");
     await expect(report).toContainText(message);
-    await expect(page.locator("[data-mobile-toolbar]")).toHaveAttribute(
-      "data-presentation",
-      "grid",
-    );
   });
 }
 

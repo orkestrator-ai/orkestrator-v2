@@ -136,14 +136,17 @@ import {
   addExistingProject,
   createProjectFromScratch,
 } from "./helpers.js";
+import { hostAgentVersion } from "../host-agent-version.js";
+import { environmentClaudeModels } from "../claude-default-model.js";
 import {
+  downloadHostCatalog,
   persistHostCatalog,
   persistCodexHostCatalog,
   seedEnabledHostModelCatalogs,
   HOST_OPENCODE_CATALOG_SCOPE,
   seedHostModelCatalogIfMissing,
-  refreshStaleHostModelCatalogs,
-  refreshStaleHostModelCatalogsInBackground,
+  checkHostModelCatalogsInBackground,
+  refreshHostModelCatalogAfterSignIn,
 } from "../host-model-catalog/index.js";
 import {
   CODEX_LIVE_MODEL_FETCH_TIMEOUT_MS,
@@ -647,8 +650,11 @@ export function registerProjectCommands(
   register(ensureHostPiModelCatalogCommand, async (_args, context) => {
     const cached = (await context.storage.getAgentModelCatalogCache()).pi?.models;
     if (cached?.length) return cached;
+    const loginRevision = context.runtime.localServers.catalogSeeds.loginRevision("pi");
     const models = await discoverHostPiModelCatalog(context);
-    if (models.length > 0) await context.storage.cacheAgentModelCatalog("pi", models);
+    if (models.length > 0) {
+      await persistHostCatalog(context, { agent: "pi", models }, { loginRevision });
+    }
     return models;
   });
   register(refreshHostAgentModelCatalogCommand, async (args, context) => {
@@ -659,9 +665,7 @@ export function registerProjectCommands(
     if (projectId && !(await context.storage.getProject(projectId))) {
       throw new Error(`Project not found: ${projectId}`);
     }
-    const catalog = await refreshHostModelCatalog(context, agent);
-    await persistHostCatalog(context, catalog, projectId);
-
+    const catalog = await downloadHostCatalog(context, agent, refreshHostModelCatalog, projectId);
     return { agent: catalog.agent, modelCount: catalog.models.length };
   });
   register(getAgentModelCatalogCacheCommand, async (args, context, invocation) => {
@@ -673,16 +677,16 @@ export function registerProjectCommands(
     // control surface, the pickers) keeps the Pi first-use probe below.
     if (args.seed === true) {
       await seedEnabledHostModelCatalogs(context, refreshHostModelCatalog).catch(() => undefined);
-      // Startup's background read is the one that may wait for a download, so
-      // a window opened after a day away shows the provider's current list.
-      await refreshStaleHostModelCatalogs(context, refreshHostModelCatalog).catch(() => undefined);
+      // The saved lists answer now. One the policy finds out of date is
+      // downloaded behind this read, and the window is told when it changed.
+      checkHostModelCatalogsInBackground(context, refreshHostModelCatalog, { restart: true });
     }
     let cache = await context.storage.getAgentModelCatalogCache();
     if (args.seed === false) return catalogForClient(cache, invocation?.version);
     // Every other read (a launcher opening, often on another machine's node)
-    // answers from the cache and lets the next read see a refreshed list.
+    // answers from the cache; a refreshed list is announced when it lands.
     if (args.seed === undefined) {
-      refreshStaleHostModelCatalogsInBackground(context, refreshHostModelCatalog, cache);
+      checkHostModelCatalogsInBackground(context, refreshHostModelCatalog);
     }
     if (!cache.pi?.models.length) {
       const config = await context.storage.loadConfig();
@@ -723,7 +727,7 @@ export function registerProjectCommands(
     const environment = await storage.getEnvironment(id);
     let cache = await storage.getAgentModelCatalogCache();
     if (!environment) {
-      refreshStaleHostModelCatalogsInBackground(context, refreshHostModelCatalog, cache);
+      checkHostModelCatalogsInBackground(context, refreshHostModelCatalog);
       // A bug report, like a coordinator, has no environment row; it belongs
       // to no project and offers only the bug-report agents.
       const bugReportId = bugReportIdFromRuntimeId(id);
@@ -942,7 +946,7 @@ export function registerProjectCommands(
       firstUseDeadline !== null && kind === ensureAgent
         ? firstUseCatalogFetchTimeoutMs(firstUseDeadline)
         : undefined;
-    const claudeModels = environment.claudeModelCatalog?.models ?? cache.claude?.models ?? [];
+    const claudeModels = environmentClaudeModels(environment, cache);
     let codexModels = cache.codex?.models ?? [];
     // The live catalogue is already filtered by the provider, but a cache
     // written before the allowlist changed is not. Filter here too so the
@@ -1018,7 +1022,7 @@ export function registerProjectCommands(
         }
       }
     }
-    refreshStaleHostModelCatalogsInBackground(context, refreshHostModelCatalog, cache);
+    checkHostModelCatalogsInBackground(context, refreshHostModelCatalog);
     const cursorModels = cursorFetch.models;
     const grokModels = grokFetch.models;
     const piModels = piFetch.models;
@@ -1031,7 +1035,13 @@ export function registerProjectCommands(
     ] as const) {
       if (models.length === 0) continue;
       try {
-        await storage.cacheAgentModelCatalog(agent, models);
+        await storage.cacheAgentModelCatalog(
+          agent,
+          models,
+          environment.environmentType === "local"
+            ? { hostVersion: hostAgentVersion(agent) }
+            : { fillOnly: true },
+        );
       } catch (error) {
         log.warn("cache.write-failed", { agent, error: formatLogError(error) });
       }
@@ -1200,6 +1210,7 @@ export function registerProjectCommands(
     }
     const config = redactAppConfig(await context.storage.setCursorApiKey(nextApiKey));
     announceCursorCredentialChanged(context);
+    if (nextApiKey) refreshHostModelCatalogAfterSignIn(context, "cursor", refreshHostModelCatalog);
     return config;
   });
   /**
@@ -1222,6 +1233,8 @@ export function registerProjectCommands(
         // machine. Without the flag (an older client) this machine's desktop
         // opens it, as before.
         openBrowser: payload.openBrowser !== false,
+        onSignedIn: () =>
+          refreshHostModelCatalogAfterSignIn(context, "cursor", refreshHostModelCatalog),
       });
     },
     ASYNC_HANDLER,
@@ -1335,6 +1348,18 @@ export async function cleanupProjectForRemoval(
   if (typeof storage.deleteAgentMailByProject === "function") {
     await storage.deleteAgentMailByProject(id);
   }
-  await context.coordinators?.removeProject(id);
+  // Fenced while the coordinator can still be found, so a failure or a crash
+  // from here on leaves a durable record that artifact cleanup finishes.
+  if (coordinator) context.transcriptArtifacts?.fenceCoordinator(coordinator.id);
+  try {
+    await context.coordinators?.removeProject(id);
+  } catch (error) {
+    if (coordinator && (await storage.coordinators.getCoordinatorWorkspace(id)))
+      context.transcriptArtifacts?.unfenceCoordinator(coordinator.id);
+    throw error;
+  }
   await removeProjectGitMirror(context, id);
+  // Last: it reports conversations it could not remove, and nothing else may
+  // be skipped because of them. Repeating the project removal then succeeds.
+  if (coordinator) await context.transcriptArtifacts?.deleteCoordinator(coordinator.id);
 }

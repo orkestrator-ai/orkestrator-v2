@@ -76,7 +76,8 @@ interface ActiveOperation {
 
 export class ArtifactPreviews {
   private readonly active = new Map<string, ActiveOperation>();
-  private readonly running = new Set<Promise<void>>();
+  /** Scheduled and running executions, by `<environment>/<operation>`. */
+  private readonly running = new Map<string, Promise<void>>();
   private readonly jobs: ArtifactPreviewJobs;
 
   constructor(private readonly ctx: ArtifactServiceContext) {
@@ -373,13 +374,26 @@ export class ArtifactPreviews {
           reason: error instanceof Error ? error.name : "unknown",
         });
       });
-    this.running.add(task);
-    void task.finally(() => this.running.delete(task));
+    const key = `${environmentId}/${operationId}`;
+    this.running.set(key, task);
+    void task.finally(() => this.running.delete(key));
+  }
+
+  /**
+   * Resolves when the operation has settled or `ms` has passed, whichever is
+   * first. An operation another process owns has nothing to wait for here.
+   */
+  async whenSettled(environmentId: string, operationId: string, ms: number): Promise<void> {
+    const task = this.running.get(`${environmentId}/${operationId}`);
+    if (!task) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([task, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
   }
 
   /** Resolves when every scheduled execution has settled (tests, shutdown). */
   async drain(): Promise<void> {
-    while (this.running.size > 0) await Promise.allSettled(Array.from(this.running));
+    while (this.running.size > 0) await Promise.allSettled(Array.from(this.running.values()));
   }
 
   abortAll(environmentId?: string): void {

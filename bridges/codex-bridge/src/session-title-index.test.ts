@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { formatDirectoryReference } from "@orkestrator/protocol/mention-references";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import {
@@ -55,6 +56,18 @@ describe("Codex session-title index", () => {
       { id: "excerpt-1", text: "Quoted output", comment: "" },
     ]);
     expect(buildFallbackSessionTitle(annotationsOnly)).toBe("Codex session");
+  });
+
+  test("derives a fallback from a mention, not the reference sent for it", () => {
+    const reference = formatDirectoryReference(
+      "org/app",
+      "project",
+      { projectKey: "github.com/org/app", nodeIds: ["bk_a", "bk_b", "bk_c"] },
+      { name: "org/app", machines: ["Laptop", "Studio", "Build box"] },
+    );
+    expect(buildFallbackSessionTitle(`Ask ${reference} to rename tabs`)).toBe(
+      "Ask @org/app to rename tabs",
+    );
   });
 
   test("sanitizes model titles without splitting Unicode", () => {

@@ -24,6 +24,7 @@ import type { PublicationListOptions } from "./service-ui.js";
  *   operation, publication or deletion change.
  */
 import type { WorkflowLiveSnapshotResponse } from "@orkestrator/protocol/contract/domains/transcripts";
+import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import { randomUUID } from "node:crypto";
 import type { ArtifactToolName } from "@orkestrator/protocol/transcript-artifacts";
 import type {
@@ -73,6 +74,7 @@ import { ArtifactPreviews } from "./service-preview.js";
 import { ArtifactPublisher } from "./service-publish.js";
 import { ArtifactReads } from "./service-read.js";
 import { ArtifactUiReads } from "./service-ui.js";
+import { ArtifactVerification, DEFAULT_VERIFICATION_WAIT_MS } from "./service-verification.js";
 import { MediaPdfPreviews } from "./service-media-pdf.js";
 import {
   TranscriptArtifactStore,
@@ -107,6 +109,11 @@ export interface TranscriptArtifactServiceOptions {
   identityOverrides?: ArtifactIdentityOverrides;
   assetBytesPerEnvironment?: number;
   /**
+   * How long an authoring call waits for its preview. 0 neither starts one
+   * with a draft nor waits: every step is then its own call.
+   */
+  verificationWaitMs?: number;
+  /**
    * Content-free live hint after a committed change to a conversation's
    * drafts, operations or ledger (resource kind `transcript-artifact`, id =
    * conversation key). Must not throw; failures are ignored.
@@ -135,6 +142,7 @@ export class TranscriptArtifactService {
   private readonly ctx: ArtifactServiceContext;
   private readonly authoring: ArtifactAuthoring;
   private readonly previews: ArtifactPreviews;
+  private readonly verification: ArtifactVerification;
   private readonly publisher: ArtifactPublisher;
   private readonly reads: ArtifactReads;
   private readonly ui: ArtifactUiReads;
@@ -201,6 +209,11 @@ export class TranscriptArtifactService {
     this.previews = new ArtifactPreviews(this.ctx);
     this.publisher = new ArtifactPublisher(this.ctx);
     this.reads = new ArtifactReads(this.ctx);
+    this.verification = new ArtifactVerification(
+      this.previews,
+      this.reads,
+      options.verificationWaitMs ?? DEFAULT_VERIFICATION_WAIT_MS,
+    );
     this.ui = new ArtifactUiReads(this.ctx);
     this.mediaPdf = new MediaPdfPreviews(this.ctx);
     this.drafts = new ArtifactDraftReads(this.ctx);
@@ -335,12 +348,11 @@ export class TranscriptArtifactService {
     meta: { toolCallId?: string } = {},
   ): Promise<ArtifactResponse> {
     if (this.closed) return errorResponse(toArtifactError(null));
-    let caller;
-    try {
-      caller = resolveArtifactCaller(
+    const resolveCaller = (tool: ArtifactToolName) =>
+      resolveArtifactCaller(
         scope,
         typeof args.scopeCapability === "string" ? args.scopeCapability : undefined,
-        TOOL_VERBS[name],
+        TOOL_VERBS[tool],
         {
           backendId: this.backendId(),
           grants: this.grants,
@@ -350,26 +362,41 @@ export class TranscriptArtifactService {
             null,
         },
       );
+    let caller;
+    try {
+      caller = resolveCaller(name);
     } catch (error) {
       return errorResponse(toArtifactError(error));
     }
     switch (name) {
       case "create_artifact":
-        return this.authoring.create(caller, { requestKey: args.requestKey, draft: args.draft });
+        return this.verification.afterDraft(
+          await this.authoring.create(caller, { requestKey: args.requestKey, draft: args.draft }),
+          `create:${String(args.requestKey)}`,
+          resolveCaller,
+        );
       case "update_artifact":
-        return this.authoring.update(caller, {
-          requestKey: args.requestKey,
-          artifactId: args.artifactId,
-          expectedRevision: args.expectedRevision,
-          draft: args.draft,
-        });
+        return this.verification.afterDraft(
+          await this.authoring.update(caller, {
+            requestKey: args.requestKey,
+            artifactId: args.artifactId,
+            expectedRevision: args.expectedRevision,
+            draft: args.draft,
+          }),
+          `update:${String(args.requestKey)}`,
+          resolveCaller,
+        );
       case "preview_artifact":
-        return this.previews.preview(caller, {
-          requestKey: args.requestKey,
-          artifactId: args.artifactId,
-          revision: args.revision,
-          ...(args.profile !== undefined ? { profile: args.profile } : {}),
-        });
+        return this.verification.afterPreview(
+          caller,
+          await this.previews.preview(caller, {
+            requestKey: args.requestKey,
+            artifactId: args.artifactId,
+            revision: args.revision,
+            ...(args.profile !== undefined ? { profile: args.profile } : {}),
+          }),
+          resolveCaller,
+        );
       case "publish_artifact":
         return this.publisher.publish(
           caller,
@@ -624,10 +651,6 @@ export class TranscriptArtifactService {
   // Lifecycle
 
   /**
-   * Environment deletion: abort in-flight work, revoke grants and live
-   * capabilities, then fence and remove every record and file.
-   */
-  /**
    * Explicit conversation deletion: fence and remove the conversation's
    * records in one transaction, then abort its running previews, revoke its
    * grants and live capabilities. Shared bytes are reclaimed by the collector
@@ -661,6 +684,50 @@ export class TranscriptArtifactService {
     return { removed: deletion.removed };
   }
 
+  /**
+   * Fences every artifact of a coordinator before its workspace goes: late
+   * work is refused, and cleanup finds what a failed or interrupted deletion
+   * leaves behind, also after a restart.
+   */
+  fenceCoordinator(coordinatorId: string): void {
+    this.store.fenceCoordinator(coordinatorId);
+  }
+
+  /** The coordinator's own removal failed and it still exists: it may publish again. */
+  unfenceCoordinator(coordinatorId: string): void {
+    this.store.unfenceCoordinator(coordinatorId);
+  }
+
+  /**
+   * Project removal: every conversation of its coordinator, closed ones
+   * included. Each is attempted; the caller then learns that some remain,
+   * which the startup and hourly cleanup retry.
+   */
+  async deleteCoordinator(coordinatorId: string): Promise<void> {
+    this.fenceCoordinator(coordinatorId);
+    let failed = 0;
+    for (const environmentId of await this.store.knownEnvironmentIds()) {
+      if (coordinatorIdFromRuntimeId(environmentId) !== coordinatorId) continue;
+      try {
+        await this.deleteEnvironment(environmentId);
+      } catch (error) {
+        failed += 1;
+        logArtifactEvent("coordinator-delete-failed", {
+          environmentId,
+          reason: error instanceof Error ? error.name : "unknown",
+        });
+      }
+    }
+    if (failed > 0)
+      throw new Error(
+        `Artifacts of ${failed} coordinator conversation${failed === 1 ? "" : "s"} could not be removed; cleanup will retry`,
+      );
+  }
+
+  /**
+   * Environment deletion: abort in-flight work, revoke grants and live
+   * capabilities, then fence and remove every record and file.
+   */
   async deleteEnvironment(environmentId: string): Promise<void> {
     let artifactIds: string[] = [];
     try {

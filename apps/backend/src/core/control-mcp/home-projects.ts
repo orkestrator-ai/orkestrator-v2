@@ -7,6 +7,7 @@ import type { PortalLayout } from "@orkestrator/protocol/portal-layout";
 import { homeDirectory } from "../coordinator/index.js";
 import type { CoordinatorControlScope } from "./tools.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
+import { addEnvironmentLinks } from "./environment-links.js";
 import { createProjectStatusReader } from "./home-status.js";
 import { int, list, str, toolInput, withDefault } from "../tool-schema.js";
 
@@ -149,7 +150,8 @@ export function homeProjectTools(
           };
         }),
       );
-      return result({ projects });
+      // Each copy names its own machine, so its environments' links do too.
+      return result(addEnvironmentLinks({ projects }));
     },
   );
   if (delegation) {

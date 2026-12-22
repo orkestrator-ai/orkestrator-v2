@@ -47,12 +47,12 @@ test("the changes step reads a real merge diff, preserving unusual filenames", (
     const blob = git("rev-parse", "HEAD:scripts/ci-changes.ts");
     expect(flags()).toBe(formatFlags(allFlags()));
 
-    for (const [file, mobile] of [
-      ["docs/README.md", false],
-      ["apps/web/src/café.ts", true],
-      ["apps/web/src/tab\tname.ts", true],
-      ["apps/web/src/line\nbreak.ts", true],
-      ["package.json ", false],
+    for (const [file, mobile, backend, workspace] of [
+      ["docs/README.md", false, false, false],
+      ["apps/web/src/café.ts", true, false, true],
+      ["apps/web/src/tab\tname.ts", true, false, true],
+      ["apps/web/src/line\nbreak.ts", true, false, true],
+      ["package.json ", false, true, true],
     ] as const) {
       git("read-tree", base);
       // Writing the index directly also works where these names cannot be checked out.
@@ -62,7 +62,13 @@ test("the changes step reads a real merge diff, preserving unusual filenames", (
       const merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", "merge");
       git("update-ref", "HEAD", merge);
       expect(flags(), file).toBe(
-        formatFlags({ "worker-context": false, "mobile-shell": mobile, "claude-windows": false }),
+        formatFlags({
+          "worker-context": false,
+          "mobile-shell": mobile,
+          "claude-windows": false,
+          "test-backend": backend,
+          "test-workspace": workspace,
+        }),
       );
     }
     expect(flags("push")).toBe(formatFlags(allFlags()));

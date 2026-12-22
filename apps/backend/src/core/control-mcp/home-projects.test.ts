@@ -354,18 +354,35 @@ describe("Orkestrator's project directory", () => {
                 items: [
                   {
                     name: "Local work",
+                    environmentLink: "orkestrator-environment://bk_self/same",
                     activity: "working",
                     pr: { state: "open", number: 45, confirmed: true, checks: { pending: 1 } },
                   },
                 ],
               },
-              pipelines: { items: [{ title: "Ship", phase: "reviewing" }] },
+              pipelines: {
+                items: [
+                  {
+                    title: "Ship",
+                    phase: "reviewing",
+                    environmentLink: "orkestrator-environment://bk_self/same",
+                  },
+                ],
+              },
             },
             {
               machine: "bk_first",
               projectId: "copy",
               coordinatorActivity: "working",
-              environments: { items: [{ activity: "waiting" }] },
+              // The same environment ID on another machine links to that machine.
+              environments: {
+                items: [
+                  {
+                    activity: "waiting",
+                    environmentLink: "orkestrator-environment://bk_first/same",
+                  },
+                ],
+              },
               tickets: {
                 items: [
                   {

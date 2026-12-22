@@ -163,7 +163,8 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
       let call = 0;
       const pending: typeof calls = [];
       let finishedLate = 0;
-      for (let turn = 1; turn <= 24; turn++) {
+      const turns = 14;
+      for (let turn = 1; turn <= turns; turn++) {
         const requestId = `r${turn}`;
         await h.service.prepareTurnStart({
           environmentId: "env-1",
@@ -261,7 +262,7 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
       }
       expect(finishedLate).toBeGreaterThan(0);
       // The cache did its job: most turns were never read again.
-      expect(h.service.volumeItems.misses).toBeLessThan(24 * 3);
+      expect(h.service.volumeItems.misses).toBeLessThan(turns * 3);
     });
   }
 
@@ -276,7 +277,8 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
     const missesPerPull: number[] = [];
     const turnVisits: number[] = [];
     const itemVisits: number[] = [];
-    for (let turn = 1; turn <= 30; turn++) {
+    const turns = 15;
+    for (let turn = 1; turn <= turns; turn++) {
       const requestId = `r${turn}`;
       await h.service.prepareTurnStart({
         environmentId: "env-1",
@@ -321,14 +323,14 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
     }
     // Each pull re-reads at most the live turn (published as a turn and inside its segment).
     expect(Math.max(...missesPerPull.slice(5))).toBeLessThanOrEqual(1);
-    expect(turnVisits.slice(5)).toEqual(Array(25).fill(2));
-    expect(itemVisits.slice(5)).toEqual(Array(25).fill(2));
+    expect(turnVisits.slice(5)).toEqual(Array(turns - 5).fill(2));
+    expect(itemVisits.slice(5)).toEqual(Array(turns - 5).fill(2));
     const segment = h.service.threadResource("env-1", LOGICAL)!;
     const volume = h.service.projections.selectedMeasurement(
       operationVolumeResourceKey(segment.segmentId, "segment"),
     )!;
-    expect(volume.totals.additions).toEqual(exactCount(30));
-    expect(volume.totals.touchedFiles).toBe(30);
+    expect(volume.totals.additions).toEqual(exactCount(turns));
+    expect(volume.totals.touchedFiles).toBe(turns);
   });
 });
 

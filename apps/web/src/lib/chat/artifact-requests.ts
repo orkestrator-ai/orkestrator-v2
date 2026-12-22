@@ -390,17 +390,19 @@ export function resetArtifactConversationRevocations(): void {
 }
 
 /**
- * A scoped read failed with `not_found` or a permission failure: decide
- * through the conversation-level ledger whether the whole scope is gone.
+ * A scoped request failed with `not_found` or a permission failure: decide
+ * through the conversation-level ledger whether the whole scope is gone. Null
+ * for any other failure, which says nothing about access.
  */
-function noteScopedReadFailure(
+export function noteScopedReadFailure(
   scope: ArtifactReadScope,
   error: unknown,
   reader: Pick<ArtifactReader, "listTranscriptArtifactPublications">,
-): void {
+): Promise<ArtifactConversationVerification> | null {
   if (isArtifactPermissionError(error) || artifactErrorInfo(error).code === "not_found") {
-    void verifyArtifactConversation(scope, reader);
+    return verifyArtifactConversation(scope, reader);
   }
+  return null;
 }
 
 export function artifactRequestCacheStats(): { entries: number; bytes: number; inflight: number } {
@@ -542,7 +544,7 @@ export function useScopedArtifactRead<T>(
         if (error instanceof StaleArtifactScopeError) return;
         // Even for an unmounted reader: deletion and revocation clear the
         // conversation's protected content wherever it is cached.
-        noteScopedReadFailure(scope, error, readerRef.current);
+        void noteScopedReadFailure(scope, error, readerRef.current);
         if (cancelled) return;
         setResult({
           key,

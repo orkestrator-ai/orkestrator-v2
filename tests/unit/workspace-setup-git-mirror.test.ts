@@ -29,6 +29,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GIT_MAINTENANCE_OFF_CONFIG } from "../git-maintenance-config";
 
 // The template setup runs about a dozen real Git processes once (two inits, a
 // clone, two commit-and-push rounds over `file://` and a mirror fetch); each
@@ -128,7 +129,9 @@ function configureRoot(directory: string, log: string): NodeJS.ProcessEnv {
   const globalConfig = join(directory, "gitconfig");
   writeFileSync(
     globalConfig,
-    `[user]\n\tname = T\n\temail = t@example.com\n[uploadpack]\n\tpackObjectsHook = ${hook}\n\tallowFilter = true\n`,
+    // This file replaces the preload's global config, so it turns background
+    // maintenance off itself: the template is copied right after a push (flake 9936).
+    `[user]\n\tname = T\n\temail = t@example.com\n[uploadpack]\n\tpackObjectsHook = ${hook}\n\tallowFilter = true\n${GIT_MAINTENANCE_OFF_CONFIG}`,
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,

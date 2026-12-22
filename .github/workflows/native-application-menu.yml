@@ -30,6 +30,8 @@ on:
       - e2e/agent-testing/application-menu-electron.spec.ts
       - e2e/agent-testing/design-electron-cleanup.ts
       - e2e/agent-testing/electron-cleanup.spec.ts
+      - e2e/agent-testing/electron-devtools.ts
+      - e2e/agent-testing/electron-startup-document.ts
       - e2e/agent-testing/log-controls-packaged-electron.spec.ts
       - e2e/agent-testing/native-menu-input.ts
       - e2e/agent-testing/packaged-electron-app.ts

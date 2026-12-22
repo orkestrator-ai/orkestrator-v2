@@ -40,6 +40,7 @@ export const WEB_SYNC_LOG_AREAS = defineLogAreas({
       "subscribe.failed": "Subscribing to a resource transport event failed.",
       "change.malformed": "A resource-changed payload had the wrong shape and was dropped.",
       "config.refresh-failed": "Refreshing the config store after a change failed.",
+      "model-catalog.refresh-failed": "Reading a changed model catalogue failed.",
       "pane-layout.refresh-failed": "Refreshing an environment's pane layout failed.",
       "setup-completion.observe-failed": "Subscribing to setup completion events failed.",
       "resync.project-failed": "The authoritative project read failed during a store resync.",

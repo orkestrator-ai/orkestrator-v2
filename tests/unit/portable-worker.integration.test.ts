@@ -1,59 +1,195 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { startCheck } from "./portable-worker/run-check";
 
 const root = path.resolve(import.meta.dir, "../..");
 
-// Exercise curl | sh with a controlling terminal. The fixture owns PATH, HOME
-// and every Docker response. The PTYs and shell processes put this in the slow tier.
-test.each(["setup", "updates", "failures", "interruptions"])(
+// Exercise curl | sh with a controlling terminal of its own making. The fixture
+// owns PATH, HOME and every Docker response. The PTYs and shell processes put
+// this in the slow tier.
+const limit = 60_000;
+// After its limit, check.sh gets this long to stop what it started. Helpers
+// that outlive it would slow every later test.
+const cleanup = 30_000;
+async function runCheck(part: string, shell: readonly string[], stop: AbortSignal) {
+  const child = startCheck(part, shell, stop);
+  const [stdout, stderr] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { exitCode: await child.exited, output: stdout + stderr };
+}
+async function checkWorker(part: string, ...shell: string[]) {
+  const { exitCode, output } = await runCheck(part, shell, AbortSignal.timeout(limit));
+  expect(exitCode, output).toBe(0);
+}
+
+test.each(["setup", "updates", "failures"])(
   "ork-worker works against a fake engine: %s",
-  (part) => {
-    const result = Bun.spawnSync(["sh", "tests/unit/portable-worker/check.sh", part], {
-      cwd: root,
-      env: { PATH: process.env.PATH ?? "" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
-  },
-  60_000,
+  (part) => checkWorker(part, "sh"),
+  limit + cleanup,
 );
+
+// These kill processes, which is where shells differ. sh is dash on Debian,
+// Ubuntu and in the worker image, and bash on macOS and Arch, so run both on
+// every host. CI has both: there a missing one fails instead of skipping.
+const interrupting = [
+  "interruptions-before",
+  "interruptions-after",
+  "helper",
+  "helper-releases",
+  "helper-interruptions-before-restart",
+  "helper-interruptions-before-host",
+  "helper-interruptions-after-restart",
+  "helper-interruptions-after-host",
+];
+for (const shell of [["dash"], ["bash", "--posix"]]) {
+  const missing = !Bun.which(shell[0]!) && !process.env.CI;
+  test.skipIf(missing).each(interrupting)(
+    `ork-worker works against a fake engine under ${shell[0]}: %s`,
+    (part) => checkWorker(part, ...shell),
+    limit + cleanup,
+  );
+
+  // The part "hang" has one helper that cannot be stopped before a real one,
+  // and then waits for a command that does not return.
+  test.skipIf(missing)(
+    `a check that hangs under ${shell[0]} stops its helpers at the limit and fails`,
+    async () => {
+      const stop = new AbortController();
+      const child = startCheck("hang", shell, stop.signal);
+      const stderr = new Response(child.stderr).text();
+      const { helper, fixture, rest } = await hanging(child.stdout);
+      // What AbortSignal.timeout does in every other check, without its wait.
+      const stopped = performance.now();
+      stop.abort();
+      const output = (await rest) + (await stderr);
+      expect(await child.exited, output).toBe(1);
+      expect(performance.now() - stopped).toBeLessThan(cleanup);
+      expect(output).toContain("FAILED: stopped by a signal");
+      expect(output).toContain("FAILED: '0' names no process group");
+      expect(await living(helper)).toEqual([]);
+      expect(existsSync(fixture)).toBe(false);
+    },
+    limit + cleanup,
+  );
+
+  test.skipIf(missing)(
+    `a check under ${shell[0]} stops with its helpers when the test process is killed`,
+    async () => {
+      const owner = Bun.spawn(
+        [process.execPath, "tests/unit/portable-worker/run-check.ts", "hang", ...shell],
+        { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+      );
+      try {
+        const { helper, fixture } = await hanging(owner.stdout);
+        expect(await living(helper)).not.toEqual([]);
+        owner.kill("SIGKILL");
+        await owner.exited;
+        // The fixture goes last, once every helper has been stopped.
+        const end = performance.now() + cleanup;
+        while (existsSync(fixture) && performance.now() < end) await Bun.sleep(50);
+        expect(existsSync(fixture)).toBe(false);
+        expect(await living(helper)).toEqual([]);
+      } finally {
+        owner.kill("SIGKILL");
+      }
+    },
+    limit + cleanup,
+  );
+}
+
+/** Waits until the part "hang" hangs, and reads what it says that it started. */
+async function hanging(stdout: ReadableStream<Uint8Array>) {
+  const reader = stdout.getReader();
+  const decoder = new TextDecoder();
+  const rest = async (read: string) => {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return read;
+      read += decoder.decode(value, { stream: true });
+    }
+  };
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    text += decoder.decode(value, { stream: true });
+    const [, helper, fixture] = /^hangs with helper (\d+) in (.+)\n/m.exec(text) ?? [];
+    if (helper && fixture) return { helper, fixture, rest: rest(text) };
+    if (done) throw new Error(`check.sh ended before it hung: ${text}`);
+  }
+}
+
+/** The live processes of a process group, without zombies. */
+async function living(group: string) {
+  const processes = await new Response(
+    Bun.spawn(["ps", "-A", "-o", "pgid=", "-o", "stat=", "-o", "args="]).stdout,
+  ).text();
+  return processes
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => new RegExp(`^${group}\\s+[^Z\\s]`).test(line));
+}
 
 // The repository has no shell lint task, so check these files here. ShellCheck
 // cannot follow into a quoted here-document, so the launcher is checked on its own.
+// CI's runner images have ShellCheck, so there a missing one fails instead of
+// skipping unnoticed.
 const shellcheck = Bun.which("shellcheck");
-test.skipIf(!shellcheck)(
-  "ShellCheck accepts the installer, launcher, fixture and tag helper",
-  () => {
+test.skipIf(!shellcheck && !process.env.CI)(
+  "ShellCheck accepts the installer, launcher, fixture and helper scripts",
+  async () => {
+    expect(shellcheck, "ShellCheck is not installed").not.toBeNull();
+    const installerFile = "apps/web-public/public/worker.sh";
     const files = [
-      "apps/web-public/public/worker.sh",
+      installerFile,
       "scripts/worker-release-tags.sh",
+      "docker/portable/worker-helper",
+      "docker/portable/helper-live.sh",
       "tests/unit/portable-worker/check.sh",
       "tests/unit/portable-worker/update-helpers.sh",
       "tests/unit/portable-worker/update-checks.sh",
       "tests/unit/portable-worker/failure-checks.sh",
       "tests/unit/portable-worker/interruption-checks.sh",
+      "tests/unit/portable-worker/helper-checks.sh",
+      "tests/unit/portable-worker/helper-release-checks.sh",
+      "tests/unit/portable-worker/helper-interruption-checks.sh",
       "tests/unit/portable-worker/docker",
+      "tests/unit/portable-worker/stop-group",
+      "tests/unit/portable-worker/in-container.sh",
     ];
-    const whole = Bun.spawnSync([shellcheck!, ...files], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(whole.exitCode, whole.stdout.toString() + whole.stderr.toString()).toBe(0);
+    // One process per file, side by side. Findings read "file:line:column: ...",
+    // and -x follows check.sh into the files that it sources.
+    const check = async (args: string[], input?: string) => {
+      const child = Bun.spawn([shellcheck!, "-f", "gcc", ...args], {
+        cwd: root,
+        stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      // A failure without a finding, such as an unreadable file, counts too.
+      return exitCode === 0 ? "" : stdout + stderr || `${args.join(" ")}: exit code ${exitCode}\n`;
+    };
 
-    const installer = readFileSync(path.join(root, files[0]!), "utf8");
+    const installer = readFileSync(path.join(root, installerFile), "utf8");
     const start = installer.indexOf("<<'WORKER'\n") + "<<'WORKER'\n".length;
     const end = installer.indexOf("\nWORKER\n");
     expect(start).toBeGreaterThan(20);
     expect(end).toBeGreaterThan(start);
-    const launcher = Bun.spawnSync([shellcheck!, "-s", "sh", "-"], {
-      cwd: root,
-      stdin: new TextEncoder().encode(installer.slice(start, end + 1)),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(launcher.exitCode, launcher.stdout.toString() + launcher.stderr.toString()).toBe(0);
+    const linesBefore = installer.slice(0, start).split("\n").length - 1;
+    const launcher = check(["-s", "sh", "-"], installer.slice(start, end + 1)).then((findings) =>
+      findings.replace(
+        /^-:(\d+):/gm,
+        (_, line: string) => `${installerFile}:${Number(line) + linesBefore}:`,
+      ),
+    );
+    const findings = await Promise.all([launcher, ...files.map((file) => check(["-x", file]))]);
+    expect(findings.join("")).toBe("");
   },
 );

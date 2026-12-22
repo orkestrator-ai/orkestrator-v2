@@ -9,6 +9,7 @@
  * version labels, policy ids, theme tokens and profile versions come from
  * this module, so a bump here makes every older receipt stale.
  */
+import { artifactThemeDefaults } from "@orkestrator/protocol/artifact-theme-defaults";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import { CHART_RENDERER_VERSION } from "@orkestrator/protocol/chart-scene";
 import { CHART_PALETTE } from "@orkestrator/protocol/chart-svg";
@@ -65,7 +66,7 @@ function baseVersions(kind: ArtifactKind): KindVersions {
         sanitizerVersion: ARTIFACT_VERSIONS.staticSanitizer,
         policyId: ARTIFACT_VERSIONS.staticPolicyId,
         policyVersion: ARTIFACT_VERSIONS.staticPolicyVersion,
-        themeTokens: (theme) => ({ colorScheme: theme }),
+        themeTokens: (theme) => ({ colorScheme: theme, tokens: artifactThemeDefaults(theme) }),
       };
     case "html-interactive":
       return {
@@ -74,7 +75,11 @@ function baseVersions(kind: ArtifactKind): KindVersions {
         sanitizerVersion: NOT_APPLICABLE,
         policyId: ARTIFACT_VERSIONS.interactivePolicyId,
         policyVersion: ARTIFACT_VERSIONS.interactivePolicyVersion,
-        themeTokens: (theme) => ({ colorScheme: theme, channel: ARTIFACT_VERSIONS.frameChannel }),
+        themeTokens: (theme) => ({
+          colorScheme: theme,
+          channel: ARTIFACT_VERSIONS.frameChannel,
+          tokens: artifactThemeDefaults(theme),
+        }),
       };
     case "mermaid":
       return {

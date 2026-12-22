@@ -14,6 +14,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { CLAUDE_PINNED_RUNTIME_ENV } from "@orkestrator/protocol/terminal-agent-launch";
 import * as shared from "./shared.js";
 import { claudeCliReasoningSelection } from "@orkestrator/protocol/claude-model-catalog";
+import { readClaudeDefaultModel } from "../claude-default-model.js";
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
 import * as hooks from "./hooks.js";
 import {
@@ -442,10 +443,17 @@ export class TmuxSession {
           (args, stdin, timeoutMs) => this.backend.exec(args, stdin, timeoutMs),
           claudeCommand,
         );
+        // "Default" names the model the picker describes (`claudeLaunchModel`).
+        // A resumed session given no model keeps the one it was running.
+        const selected = model?.trim();
+        const launchModel =
+          selected === "default" || (!selected && !this.resumed)
+            ? ((await readClaudeDefaultModel(context.storage, this.environmentId)) ?? model)
+            : model;
         const claudeCmd = this.claudeLaunchCommand(
           claudeCommand,
           helpText,
-          model,
+          launchModel,
           effort,
           launchFastMode,
           thinkingDisplay,

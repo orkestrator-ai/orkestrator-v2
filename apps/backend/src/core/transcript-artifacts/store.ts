@@ -8,6 +8,9 @@
  *   <dataDir>/transcript-artifacts/<environmentId>/assets/<sha256>
  *   <dataDir>/transcript-artifacts/<environmentId>/staging/<random>.tmp
  *
+ * A coordinator conversation has no environment; its runtime id takes the
+ * environment id's place, with `~` for `:` in the directory name.
+ *
  * Writes follow one order: bytes are staged with exclusive creation, verified,
  * fsynced and promoted (never overwriting different bytes), the directory is
  * fsynced, and only then does ONE synchronous transaction commit the rows that
@@ -25,11 +28,17 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { link, lstat, mkdir, open, readdir, readFile, rename, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  coordinatorConversationIdFromRuntimeId,
+  coordinatorIdFromRuntimeId,
+  coordinatorRuntimeId,
+} from "@orkestrator/protocol/coordinator";
 import { ArtifactFailure, artifactError } from "@orkestrator/protocol/transcript-artifacts";
 import { ARTIFACT_TOOL_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import {
   type StorageDatabase,
   type StoreRows,
+  clearDeletion,
   deletionMarker,
   markDeletion,
 } from "../storage/index.js";
@@ -68,8 +77,42 @@ export interface TranscriptArtifactStoreOptions {
   assetBytesPerEnvironment?: number;
 }
 
-export function isArtifactEnvironmentId(value: string): boolean {
+function isPlainId(value: string): boolean {
   return ENVIRONMENT_ID.test(value) && !value.includes("..");
+}
+
+/**
+ * An environment id, or a coordinator conversation's runtime id
+ * (`coordinator:<coordinatorId>:<conversationId>`), which stands where an
+ * environment id does for a session that has no environment.
+ */
+export function isArtifactEnvironmentId(value: string): boolean {
+  const coordinatorId = coordinatorIdFromRuntimeId(value);
+  if (coordinatorId === null) return isPlainId(value);
+  const conversationId = coordinatorConversationIdFromRuntimeId(value);
+  return (
+    conversationId !== null &&
+    isPlainId(coordinatorId) &&
+    isPlainId(conversationId) &&
+    value === coordinatorRuntimeId(coordinatorId, conversationId)
+  );
+}
+
+/**
+ * The directory of an id. A runtime id's `:` is not allowed in a Windows file
+ * name; `~` is allowed in none of the ids, so the two forms never collide.
+ */
+function directoryNameFor(environmentId: string): string {
+  return environmentId.replaceAll(":", "~");
+}
+
+/** Key of a whole coordinator's deletion marker; no environment id contains `:` like this. */
+function coordinatorFence(coordinatorId: string): string {
+  return `coordinator:${coordinatorId}`;
+}
+
+function environmentIdFromDirectory(name: string): string {
+  return name.replaceAll("~", ":");
 }
 
 const COLLECTION_FOR: Record<RecordKind, TranscriptArtifactCollection> = {
@@ -203,9 +246,35 @@ export class TranscriptArtifactStore {
   }
 
   isDeleted(environmentId: string): boolean {
-    return (
-      this.deleted.has(environmentId) ||
-      deletionMarker(this.database(), TRANSCRIPT_ARTIFACT_DELETION_SCOPE, environmentId) !== 0
+    return this.deleted.has(environmentId) || this.isFenced(this.database(), environmentId);
+  }
+
+  /** A deletion marker of its own, or of the coordinator it belongs to. */
+  private isFenced(database: StorageDatabase, environmentId: string): boolean {
+    const marked = (id: string) =>
+      deletionMarker(database, TRANSCRIPT_ARTIFACT_DELETION_SCOPE, id) !== 0;
+    if (marked(environmentId)) return true;
+    const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+    return coordinatorId !== null && marked(coordinatorFence(coordinatorId));
+  }
+
+  /**
+   * Marks every conversation of a coordinator deleted, known here or not. The
+   * marker outlives the coordinator's own records, so cleanup can finish a
+   * deletion that failed after they were gone.
+   */
+  fenceCoordinator(coordinatorId: string): void {
+    const database = this.database();
+    database.transaction(() =>
+      markDeletion(database, TRANSCRIPT_ARTIFACT_DELETION_SCOPE, coordinatorFence(coordinatorId)),
+    );
+  }
+
+  /** Lifts the marker of a coordinator whose removal failed and kept it. */
+  unfenceCoordinator(coordinatorId: string): void {
+    const database = this.database();
+    database.transaction(() =>
+      clearDeletion(database, TRANSCRIPT_ARTIFACT_DELETION_SCOPE, coordinatorFence(coordinatorId)),
     );
   }
 
@@ -233,10 +302,7 @@ export class TranscriptArtifactStore {
     this.requireEnvironment(environmentId);
     const database = this.database();
     return database.transaction(() => {
-      if (
-        this.deleted.has(environmentId) ||
-        deletionMarker(database, TRANSCRIPT_ARTIFACT_DELETION_SCOPE, environmentId) !== 0
-      ) {
+      if (this.deleted.has(environmentId) || this.isFenced(database, environmentId)) {
         throw new ArtifactFailure(artifactError("not_found", "Artifact not found"));
       }
       const result = work(this.records(environmentId));
@@ -251,7 +317,9 @@ export class TranscriptArtifactStore {
   async knownEnvironmentIds(): Promise<string[]> {
     const ids = new Set(this.environmentIds());
     for (const name of await readdir(this.root).catch(() => [] as string[])) {
-      if (isArtifactEnvironmentId(name)) ids.add(name);
+      if (name.includes(":")) continue;
+      const id = environmentIdFromDirectory(name);
+      if (isArtifactEnvironmentId(id)) ids.add(id);
     }
     return Array.from(ids).sort();
   }
@@ -268,7 +336,7 @@ export class TranscriptArtifactStore {
 
   environmentDirectory(environmentId: string): string {
     this.requireEnvironment(environmentId);
-    return join(this.root, environmentId);
+    return join(this.root, directoryNameFor(environmentId));
   }
 
   assetPath(environmentId: string, sha256: string): string {
@@ -516,7 +584,7 @@ export class TranscriptArtifactStore {
       database.deleteStoreInTransaction(transcriptArtifactStoreName(environmentId));
     });
     database.scrubDeletedContent();
-    await rm(join(this.root, environmentId), { recursive: true, force: true });
+    await rm(this.environmentDirectory(environmentId), { recursive: true, force: true });
   }
 
   close(): void {

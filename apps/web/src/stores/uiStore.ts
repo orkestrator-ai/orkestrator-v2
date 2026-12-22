@@ -83,6 +83,11 @@ export interface SelectProjectOptions {
   resetTab?: boolean;
 }
 
+export interface SelectEnvironmentOptions extends SelectProjectOptions {
+  /** A transcript link asked: show the environment and change nothing (`NodeSelection`). */
+  navigationOnly?: boolean;
+}
+
 /**
  * The tab a project opens on: the one it was last left on, or else
  * `landingTab` when the caller names one, or else the node's landing tab. A
@@ -154,6 +159,8 @@ export interface UIState {
   /** Explicit project navigation, including reselecting the same row. */
   projectSelectionRevision: number;
   selectedEnvironmentId: string | null;
+  /** The selection's `NodeSelection.navigationOnly`. */
+  navigationOnly: boolean;
   /** Most recently opened project IDs, newest first. */
   recentProjectIds: string[];
   projectBoardTab: ProjectBoardTab;
@@ -195,7 +202,7 @@ export interface UIState {
   selectProjectAndEnvironment: (
     projectId: string,
     environmentId: string,
-    options?: SelectProjectOptions,
+    options?: SelectEnvironmentOptions,
   ) => void;
   /** Toggle the collapsed state of a project */
   toggleProjectCollapse: (projectId: string) => void;
@@ -238,9 +245,10 @@ function bindWindowSelection(
   set: Parameters<StateCreator<UIState>>[0],
   get: () => UIState,
   api: Parameters<StateCreator<UIState>>[2],
-): Pick<UIState, "selectedProjectId" | "selectedEnvironmentId"> {
+): Pick<UIState, "selectedProjectId" | "selectedEnvironmentId" | "navigationOnly"> {
+  const nothing = { selectedProjectId: null, selectedEnvironmentId: null, navigationOnly: false };
   const windowScope = windowScopeOf(scope);
-  if (!windowScope) return { selectedProjectId: null, selectedEnvironmentId: null };
+  if (!windowScope) return nothing;
   const shownHere = (selection: NodeSelection | null): selection is NodeSelection =>
     selectionOnScope(scope, selection) !== null;
   let projecting = false;
@@ -251,7 +259,12 @@ function bindWindowSelection(
     const here = shownHere(selection);
     const projectId = here ? selection.projectId : null;
     const environmentId = here ? selection.environmentId : null;
-    if (state.selectedProjectId === projectId && state.selectedEnvironmentId === environmentId) {
+    const navigationOnly = here && selection.navigationOnly === true;
+    if (
+      state.selectedProjectId === projectId &&
+      state.selectedEnvironmentId === environmentId &&
+      state.navigationOnly === navigationOnly
+    ) {
       return;
     }
     projecting = true;
@@ -260,6 +273,7 @@ function bindWindowSelection(
         set((current) => ({
           selectedProjectId: projectId,
           selectedEnvironmentId: environmentId,
+          navigationOnly,
           // Arriving at another project returns to the tab it was left on.
           ...(projectId !== null && projectId !== current.selectedProjectId
             ? {
@@ -277,8 +291,7 @@ function bindWindowSelection(
         // The window moved to another node: this node's workspace shows
         // nothing behind it, as `selectProject(null)` left it before.
         set((current) => ({
-          selectedProjectId: null,
-          selectedEnvironmentId: null,
+          ...nothing,
           selectedEnvironmentIds: [],
           projectSelectionRevision: current.projectSelectionRevision + 1,
           projectBoardTab: projectLandingBoardTab(scope),
@@ -314,6 +327,7 @@ function bindWindowSelection(
       nodeId: scope.nodeId,
       projectId: state.selectedProjectId,
       environmentId: state.selectedEnvironmentId,
+      ...(state.navigationOnly ? { navigationOnly: true } : {}),
     });
   });
   scope.onDispose("ui-window-selection", () => {
@@ -323,8 +337,12 @@ function bindWindowSelection(
 
   const selection = windowScope.selection.get();
   return shownHere(selection)
-    ? { selectedProjectId: selection.projectId, selectedEnvironmentId: selection.environmentId }
-    : { selectedProjectId: null, selectedEnvironmentId: null };
+    ? {
+        selectedProjectId: selection.projectId,
+        selectedEnvironmentId: selection.environmentId,
+        navigationOnly: selection.navigationOnly === true,
+      }
+    : nothing;
 }
 
 /**
@@ -382,6 +400,7 @@ export const uiStore = defineScopedStore<UIState>("ui", (scope) => {
               ? rememberProjectBoardTab(state.projectBoardTabs, projectId, tab)
               : state.projectBoardTabs,
             selectedEnvironmentId: null,
+            navigationOnly: false,
             selectedEnvironmentIds: [],
             recentProjectIds:
               projectId && projectId !== ORKESTRATOR_WORKSPACE_ID
@@ -390,7 +409,11 @@ export const uiStore = defineScopedStore<UIState>("ui", (scope) => {
           };
         }),
 
-      selectEnvironment: (environmentId) => set({ selectedEnvironmentId: environmentId }),
+      selectEnvironment: (environmentId) =>
+        set((state) => ({
+          selectedEnvironmentId: environmentId,
+          navigationOnly: state.navigationOnly && environmentId === state.selectedEnvironmentId,
+        })),
 
       setProjectBoardTab: (tab) =>
         set((state) => ({
@@ -416,6 +439,7 @@ export const uiStore = defineScopedStore<UIState>("ui", (scope) => {
             selectedProjectId: projectId,
             projectSelectionRevision: state.projectSelectionRevision + 1,
             selectedEnvironmentId: environmentId,
+            navigationOnly: options?.navigationOnly === true,
             projectBoardTab: tab,
             projectBoardTabs: rememberProjectBoardTab(state.projectBoardTabs, projectId, tab),
             recentProjectIds: addRecentProject(state.recentProjectIds, projectId),

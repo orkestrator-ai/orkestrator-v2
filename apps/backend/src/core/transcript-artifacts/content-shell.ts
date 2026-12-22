@@ -85,6 +85,10 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
   const parentAllowed = (origin: string): boolean => {
     for (const entry of config.parentOrigins) {
       if (entry === origin) return true;
+      // The packaged desktop renderer: Chromium reports a file document's
+      // messages as "null" (or "file://"). `frame-ancestors` already refused
+      // every other opaque parent, and the caller checks the exact window.
+      if (entry === "file:" && (origin === "null" || origin === "file://")) return true;
       if (entry.endsWith(":*")) {
         const base = entry.slice(0, -2);
         if (origin === base) return true;
@@ -99,7 +103,9 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
   // parent is addressed with "*". Payloads are presentation data only.
   const targets = config.parentOrigins.some((entry) => entry.endsWith(":*"))
     ? ["*"]
-    : config.parentOrigins.filter((entry) => /^https?:\/\//.test(entry));
+    : config.parentOrigins
+        .map((entry) => (entry === "file:" ? "file://" : entry))
+        .filter((entry) => /^(https?|file):\/\//.test(entry));
   const toParent = (message: Record<string, unknown>) => {
     for (const target of targets) {
       try {
@@ -312,7 +318,12 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
       if (!readySeen) return;
       const message = themeMessage(event.data);
       // The frame's origin is opaque; it is addressed as the captured window.
-      if (message) target.postMessage(message, "*");
+      if (!message) return;
+      // A frame whose colour scheme differs from its embedder's is given an
+      // opaque canvas; matching it keeps the page transparent over the reply.
+      doc.documentElement.style.colorScheme = String(message.appearance);
+      frame.style.colorScheme = String(message.appearance);
+      target.postMessage(message, "*");
     }
   });
   frame.setAttribute("id", "artifact");

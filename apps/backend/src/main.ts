@@ -38,6 +38,7 @@ import { leaseActivatedToolchainSet } from "@orkestrator/toolchain/manager";
 import path from "node:path";
 import { readLauncherState, standaloneLayout } from "@orkestrator/protocol/node/standalone-service";
 import { createStandaloneUpdater } from "./host-standalone-updater.js";
+import { createUpdateHelperLink } from "./portable-worker/helper.js";
 import { loadAgentTestHostCursorApiKey } from "./core/agent-test-cursor-credential.js";
 import {
   installStandaloneBackendLogging,
@@ -452,11 +453,15 @@ await lifetime.start(
     // The standalone launcher observes the descriptor, not stdout. A publication
     // failure must leave the update pending so its eventual rollback can fail it.
     if (!standaloneLayoutForService || descriptor.published) {
+      const helper =
+        standaloneLayoutForService && portableWorker() ? createUpdateHelperLink() : undefined;
+      if (helper) backend.hostMaintenance.setReaders({ worker: helper.reading });
       backend.hostMaintenance.markReady();
       // Settle the previous process's job before the executor can observe it.
       // In particular, a stale requested job must never be dispatched again.
       if (standaloneLayoutForService) {
         createStandaloneUpdater({
+          helper,
           service: backend.hostMaintenance,
           layout: standaloneLayoutForService,
           dataDir: options.dataDir,

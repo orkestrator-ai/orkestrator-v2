@@ -12,7 +12,6 @@ import {
 } from "@/lib/chat/rich-identity";
 import { useTranscriptArtifactCapabilities } from "@/hooks/useTranscriptArtifactCapabilities";
 import {
-  isCurrentArtifactScopeGeneration,
   readWholeRepresentation,
   useArtifactPublication,
   type ArtifactReadScope,
@@ -22,11 +21,12 @@ import { writeText } from "@/lib/native/clipboard";
 import { RichBlockFrame, RichToolbarButton } from "./RichBlockFrame";
 import {
   ChartArtifactBody,
-  HtmlArtifactBody,
   MermaidArtifactBody,
   WorkflowArtifactBody,
   artifactVerificationLabels,
+  copyArtifactSource,
 } from "./ArtifactPartBodies";
+import { HtmlArtifactBody } from "./HtmlArtifactBody";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 /**
@@ -236,6 +236,31 @@ function PublishedArtifact({
   part: NativeArtifactPart;
 }) {
   const labels = artifactVerificationLabels(view);
+  if (artifactRef.kind === "html-static" || artifactRef.kind === "html-interactive") {
+    return (
+      <RichBlockFrame
+        kind="artifact"
+        bare
+        blockKey={occurrenceKey}
+        title={artifactRef.title}
+        ariaLabel={`Artifact: ${artifactRef.title}`}
+        className="group/artifact"
+      >
+        <div
+          data-artifact-part={artifactRef.kind}
+          data-artifact-publication={artifactRef.publicationId}
+        >
+          <span className="sr-only">{part.content}</span>
+          <HtmlArtifactBody
+            artifactRef={artifactRef}
+            view={view}
+            scope={scope}
+            occurrenceKey={occurrenceKey}
+          />
+        </div>
+      </RichBlockFrame>
+    );
+  }
   let body: ReactNode;
   switch (artifactRef.kind) {
     case "chart":
@@ -256,17 +281,6 @@ function PublishedArtifact({
       body = (
         <WorkflowArtifactBody
           artifactRef={artifactRef}
-          scope={scope}
-          occurrenceKey={occurrenceKey}
-        />
-      );
-      break;
-    case "html-static":
-    case "html-interactive":
-      body = (
-        <HtmlArtifactBody
-          artifactRef={artifactRef}
-          view={view}
           scope={scope}
           occurrenceKey={occurrenceKey}
         />
@@ -320,20 +334,7 @@ function CopySourceButton({
   return (
     <RichToolbarButton
       label="Copy source"
-      onClick={() => {
-        void readWholeRepresentation(nodeBackend, scope, artifactRef.publicationId, "source")
-          .then(async (response) => {
-            if (!isCurrentArtifactScopeGeneration(scope)) return;
-            if (response.encoding !== "utf8") throw new Error("not text");
-            await writeText(response.data);
-            toast.success("Copied source");
-          })
-          .catch(() =>
-            toast.error("Could not copy the source", {
-              description: "Use Download source instead.",
-            }),
-          );
-      }}
+      onClick={() => copyArtifactSource(nodeBackend, scope, artifactRef)}
     >
       <ClipboardCopy aria-hidden="true" />
     </RichToolbarButton>

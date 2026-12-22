@@ -21,6 +21,7 @@ import {
 import { existsSync, statSync } from "node:fs";
 import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { assertExecutionPolicyNotWidened } from "@orkestrator/protocol/execution-policy-narrowing";
 import { realpath, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
@@ -1616,20 +1617,25 @@ async function readResumableSessions(signal: AbortSignal): Promise<NativeAgentRe
   signal.throwIfAborted();
 
   const listed = await listNewestSessions(directory, signal);
-  const entries = listed.map((info) => ({
-    // The *path* is the resume handle: two sessions can share an id across
-    // session directories, and `SessionManager.open` takes a path.
-    sessionId: info.path,
-    ...(info.name?.trim() ? { title: info.name.trim() } : {}),
-    ...(isDate(info.created) ? { createdAt: info.created.toISOString() } : {}),
-    ...(isDate(info.modified) ? { updatedAt: info.modified.toISOString() } : {}),
-    status: "idle" as const,
-    ...(info.firstMessage?.trim() ? { detail: info.firstMessage.trim().slice(0, 200) } : {}),
-    ...(info.parentSessionPath ? { parentId: info.parentSessionPath } : {}),
-    ...(info.parentSessionPath
-      ? { branchLabel: info.name?.trim() || info.firstMessage.trim().slice(0, 80) || "Fork" }
-      : {}),
-  }));
+  const entries = listed.map((info) => {
+    // An `@` mention's reference is for the agent; a row shows the mention.
+    // Folded before the cuts below, which would leave a partial reference.
+    const firstMessage = foldMentionReferences(info.firstMessage ?? "").trim();
+    return {
+      // The *path* is the resume handle: two sessions can share an id across
+      // session directories, and `SessionManager.open` takes a path.
+      sessionId: info.path,
+      ...(info.name?.trim() ? { title: info.name.trim() } : {}),
+      ...(isDate(info.created) ? { createdAt: info.created.toISOString() } : {}),
+      ...(isDate(info.modified) ? { updatedAt: info.modified.toISOString() } : {}),
+      status: "idle" as const,
+      ...(firstMessage ? { detail: firstMessage.slice(0, 200) } : {}),
+      ...(info.parentSessionPath ? { parentId: info.parentSessionPath } : {}),
+      ...(info.parentSessionPath
+        ? { branchLabel: info.name?.trim() || firstMessage.slice(0, 80) || "Fork" }
+        : {}),
+    };
+  });
   rememberSessionList(directory, stamp, entries);
   return entries;
 }

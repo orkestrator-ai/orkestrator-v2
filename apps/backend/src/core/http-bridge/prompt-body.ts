@@ -49,6 +49,36 @@ export function supportsCoordinatorInstructions(agent: HttpBridgeAgent): boolean
 }
 
 /**
+ * The model to send a bridge. For Claude, "Default" and no selection become the
+ * model the catalogue lists for them (`claudeLaunchModel`). With `keepUnset` (a
+ * turn that runs as a named agent, a settings change that names no model) no
+ * selection stays none.
+ */
+export async function bridgeModel(
+  agent: HttpBridgeAgent,
+  selected: string | undefined,
+  claudeDefaultModel: (() => Promise<string | undefined>) | undefined,
+  keepUnset?: unknown,
+): Promise<string | undefined> {
+  const model = selected?.trim();
+  if (agent !== "claude" || (model && model !== "default")) return selected;
+  if (!model && keepUnset) return undefined;
+  return (await claudeDefaultModel?.()) ?? selected;
+}
+
+/** A turn's options naming the model it runs, the connection's when it picked none. */
+export async function withBridgeModel(
+  connection: BridgeConnection,
+  options: ProviderSendOptions,
+  claudeDefaultModel: (() => Promise<string | undefined>) | undefined,
+): Promise<ProviderSendOptions> {
+  const selected = options.model ?? connection.model;
+  const agent = connection.agent as HttpBridgeAgent;
+  const model = await bridgeModel(agent, selected, claudeDefaultModel, options.subAgent);
+  return { ...options, model };
+}
+
+/**
  * The JSON body of `POST /session/:id/prompt` for an HTTP bridge.
  *
  * Every bridge reads the shared fields; each agent adds the controls its

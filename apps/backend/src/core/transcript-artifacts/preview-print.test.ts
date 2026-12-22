@@ -11,6 +11,7 @@ import path from "node:path";
 
 import { chromium } from "playwright-core";
 
+import { artifactThemeDefaults } from "@orkestrator/protocol/artifact-theme-defaults";
 import { PDF_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import { DEFAULT_PREVIEW_PROFILE } from "@orkestrator/protocol/transcript-artifacts-validation";
 
@@ -111,9 +112,41 @@ async function chromiumPdf(html: string): Promise<Uint8Array> {
   }
 }
 
+/** Pixels of a PNG at fractions of its size, read by Chromium itself. */
+async function pixelsAt(png: Uint8Array, points: Array<[number, number]>): Promise<string[]> {
+  const browser = await chromium.launch({ executablePath: CHROMIUM!, headless: true });
+  try {
+    const page = await browser.newPage();
+    return await page.evaluate(
+      async ({ data, points: at }) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext("2d")!;
+        context.drawImage(image, 0, 0);
+        return at.map(([x, y]) => {
+          const pixel = context.getImageData(
+            Math.round(x * image.width),
+            Math.round(y * image.height),
+            1,
+            1,
+          ).data;
+          return `#${Array.from(pixel.slice(0, 3), (channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+        });
+      },
+      { data: Buffer.from(png).toString("base64"), points },
+    );
+  } finally {
+    await browser.close();
+  }
+}
+
 beforeAll(() => {
-  // Interactive printing runs authored JavaScript: process mode needs the
-  // explicit opt-in (container isolation is the production default).
+  // Interactive printing runs authored JavaScript: `strictRunner` stands for
+  // a host that requires the container worker for it.
   runner = new TranscriptPreviewRunner({
     isolation: "process",
     allowProcessInteractive: true,
@@ -134,6 +167,8 @@ describe("print profile", () => {
       printBackground: true,
       reducedMotion: "reduce",
       scale: 1,
+      // Paper is white, whatever appearance the preview used.
+      theme: "light",
       maxPages: PDF_POLICY.maxPages,
       maxBytes: PDF_POLICY.maxBytes,
     });
@@ -245,6 +280,56 @@ describe("html-print through the worker", () => {
       expect(result.effectiveHtmlSha256).toBeUndefined();
       expect(result.blockedRequests.dialog ?? 0).toBe(0);
       expect(Date.now() - started).toBeLessThan(30_000);
+    },
+    60_000,
+  );
+});
+
+describe("an interactive page's colours on paper", () => {
+  browserTest(
+    "a canvas drawn once at startup is printed in the light theme's ink",
+    async () => {
+      const identity = { artifactId: "art_printcanvas000001", revision: 1 };
+      const prepared = await new TranscriptInteractivePreparer({
+        frameAncestors: ["http://127.0.0.1:*"],
+      }).prepare({
+        ...identity,
+        html: `<!doctype html><html><body><canvas width="600" height="600" style="display:block"></canvas><script>
+          const context = document.querySelector("canvas").getContext("2d");
+          context.fillStyle = getComputedStyle(document.documentElement)
+            .getPropertyValue("--ork-foreground").trim();
+          context.fillRect(0, 0, 600, 600);
+        </script></body></html>`,
+        dependencyIds: [],
+        assets: [],
+      });
+      if (!prepared.ok) throw new Error(prepared.error.message);
+      const printed = expectOk(
+        await run({
+          kind: "html-print",
+          print: artifactPrintProfile("a4", DEFAULT_PREVIEW_PROFILE),
+          profile: DEFAULT_PREVIEW_PROFILE,
+          document: {
+            type: "interactive",
+            preparedDocument: prepared.prepared.document,
+            contentSecurityPolicy: prepared.prepared.contentSecurityPolicy,
+            readinessNonce: prepared.prepared.readinessNonce,
+            identity,
+          },
+        }),
+        "html-print",
+      );
+      const { thumbnail } = expectOk(
+        await run({ kind: "pdf-thumbnail", pdf: printed.pdf, maxDimension: 512 }),
+        "pdf-thumbnail",
+      );
+      // Inside the canvas, then the paper below it.
+      expect(
+        await pixelsAt(thumbnail!.png, [
+          [0.3, 0.2],
+          [0.5, 0.95],
+        ]),
+      ).toEqual([artifactThemeDefaults("light")["--ork-foreground"]!, "#ffffff"]);
     },
     60_000,
   );

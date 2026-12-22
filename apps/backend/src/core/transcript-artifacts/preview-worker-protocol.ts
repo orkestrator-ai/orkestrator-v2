@@ -17,6 +17,15 @@ import type { ArtifactPrintProfile } from "./print-profile.js";
 
 export const PREVIEW_WORKER_PROTOCOL = 1;
 
+/**
+ * How a worker themes, fits and measures an HTML page. A worker names it in
+ * every result and the backend accepts an HTML preview or PDF only from an
+ * equal one: a container image built before a change here would otherwise have
+ * its older picture recorded as this version's. Raise it with any change to
+ * what an HTML job looks like. Jobs that do not lay out a page are unaffected.
+ */
+export const PAGE_RENDERING_VERSION = "artifact-page-rendering:v2";
+
 export interface WorkerLimits {
   readinessMs: number;
   mermaidRenderMs: number;
@@ -25,9 +34,21 @@ export interface WorkerLimits {
   workerWallMs: number;
 }
 
+/**
+ * How the page is themed: the `--ork-*` values the application would send, and
+ * for a static page the base style its transcript frame adds. An interactive
+ * page has `initialStyle` before its first script, because the values
+ * otherwise arrive by message, after a script may have drawn with them.
+ */
+export interface WorkerTheme {
+  tokens: Record<string, string>;
+  baseStyle?: string;
+  initialStyle?: string;
+}
+
 export type WorkerJob =
   | { kind: "probe" }
-  | { kind: "html-static"; html: string; profile: ArtifactPreviewProfile }
+  | { kind: "html-static"; html: string; profile: ArtifactPreviewProfile; theme: WorkerTheme }
   | {
       kind: "html-interactive";
       preparedDocument: string;
@@ -35,6 +56,7 @@ export type WorkerJob =
       readinessNonce?: string;
       identity?: { artifactId: string; revision: number };
       profile: ArtifactPreviewProfile;
+      theme: WorkerTheme;
       probes: ArtifactProbeV1[];
     }
   | { kind: "mermaid"; source: string; theme: "light" | "dark" }
@@ -43,6 +65,7 @@ export type WorkerJob =
       kind: "html-print";
       print: ArtifactPrintProfile;
       profile: ArtifactPreviewProfile;
+      theme: WorkerTheme;
       document:
         | { type: "static"; html: string }
         | {
@@ -89,6 +112,8 @@ export interface WorkerResult {
   kind: WorkerJob["kind"];
   failure?: WorkerFailure;
   browserBuild: string;
+  /** `PAGE_RENDERING_VERSION` of the worker; absent from one that predates it. */
+  pageRendering?: string;
   diagnostics: ArtifactDiagnostic[];
   blockedRequests: Record<string, number>;
   captures: WorkerCapture[];

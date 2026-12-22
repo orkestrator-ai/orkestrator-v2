@@ -375,6 +375,78 @@ describe("agent accounts", () => {
     ).rejects.toThrow("No more accounts");
     expect(spawns).toBe(0);
   });
+  describe("the model list after a login change", () => {
+    /** The platforms downloaded again, and those only let off their failure cooldown. */
+    function observeCatalogue() {
+      const { catalogSeeds } = context.runtime.localServers;
+      const downloads: string[] = [];
+      const spies = [
+        spyOn(catalogSeeds, "seed").mockImplementation(async (agent, _project, attempt) => {
+          if (!(await attempt.cached())) downloads.push(agent);
+          return true;
+        }),
+        spyOn(catalogSeeds, "resetCooldown"),
+      ] as const;
+      return {
+        downloads,
+        cooldowns: spies[1],
+        reset: () => {
+          downloads.length = 0;
+          spies[1].mockClear();
+        },
+        /** The checks queued so far have run. */
+        settled: () => catalogSeeds.exclusive(async () => undefined),
+        restore: () => spies.forEach((spy) => spy.mockRestore()),
+      };
+    }
+
+    async function signIn(options: { accountId?: string; reauthenticate?: boolean } = {}) {
+      await startAgentAccountLogin(context, "claude", {
+        ...options,
+        spawnImpl: fakeClaudeLogin("claude-one"),
+        executable: "claude",
+      });
+      const progress = await settledLogin();
+      expect(progress.state).toBe("succeeded");
+      cancelAgentAccountLogin(context);
+      return progress.accountId!;
+    }
+
+    test("a switch and the active account's new sign-in refresh it; an inactive renewal does not", async () => {
+      const config = await context.storage.loadConfig();
+      await context.storage.updateGlobalConfig({
+        ...config.global,
+        enabledAgentPlatforms: ["claude", "codex"],
+      });
+      await context.storage.cacheAgentModelCatalog("claude", [{ id: "opus", name: "Opus" }]);
+      const catalogue = observeCatalogue();
+      try {
+        const accountId = await signIn();
+        catalogue.reset();
+
+        await signIn({ accountId, reauthenticate: true });
+        await catalogue.settled();
+        expect(catalogue.downloads).toEqual([]);
+        expect(catalogue.cooldowns).toHaveBeenCalledWith("claude");
+
+        await setActiveAgentAccount(context, "claude", accountId);
+        await catalogue.settled();
+        expect(catalogue.downloads).toEqual(["claude"]);
+
+        await signIn({ reauthenticate: true });
+        await catalogue.settled();
+        expect(catalogue.downloads).toEqual(["claude", "claude"]);
+
+        // Choosing the account already in use changes no login.
+        await setActiveAgentAccount(context, "claude", accountId);
+        await catalogue.settled();
+        expect(catalogue.downloads).toHaveLength(2);
+      } finally {
+        catalogue.restore();
+      }
+    });
+  });
+
   describe("signing the active account in again", () => {
     function failingClaudeLogin(): SpawnLike {
       return () => {

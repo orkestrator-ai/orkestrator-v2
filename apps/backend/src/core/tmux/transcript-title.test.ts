@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { formatProjectEnvironmentReference } from "@orkestrator/protocol/mention-references";
 import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import { titleFromTranscriptHead } from "./hooks.js";
 
@@ -47,6 +48,18 @@ describe("titleFromTranscriptHead", () => {
     const head = `${JSON.stringify({ type: "summary" })}\n${userLine(prompt)}\n`;
 
     expect(titleFromTranscriptHead(head, false)).toBe(request);
+  });
+
+  test("titles a session that opens with a mention by the mention alone", () => {
+    const reference = formatProjectEnvironmentReference({
+      name: "checkout-fix",
+      id: "0f7ab6de-2d55-4c1c-9d9e-6a5f1a3f2b11",
+      branch: "fix/checkout",
+    });
+
+    expect(titleFromTranscriptHead(userLine(`${reference} is stuck, look into it`), false)).toBe(
+      "@checkout-fix is stuck, look into it",
+    );
   });
 
   test("skips a first message that is only an annotation block", () => {

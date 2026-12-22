@@ -13,7 +13,7 @@ import type { NativeArtifactPart } from "./native-message-types";
  * artifact body or executes content.
  */
 
-/** Chart title, description, notes, axis labels, series/category/slice labels. */
+/** Chart title, description, notes, axis labels, series/group/category/slice labels. */
 export function chartSpecSearchText(spec: ChartSpecV1): string {
   const parts: string[] = [spec.title, spec.description, ...(spec.sourceNotes ?? [])];
   switch (spec.kind) {
@@ -21,6 +21,7 @@ export function chartSpecSearchText(spec: ChartSpecV1): string {
       parts.push(spec.xAxis.label, spec.yAxis.label, spec.yAxis.unit ?? "");
       parts.push(...spec.categories.map((category) => category.label));
       parts.push(...spec.series.map((series) => series.label));
+      parts.push(...new Set(spec.series.map((series) => series.group ?? "")));
       break;
     case "line":
     case "area":

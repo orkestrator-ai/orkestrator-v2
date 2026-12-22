@@ -46,6 +46,8 @@ import {
   TEST_LOG_RETENTION_MS,
   TEST_GROUP_KEYS,
   TEST_GROUP_TIMEOUT_MS_ENV,
+  TEST_CONTENTION_SPLIT_ENV,
+  TEST_GROUP_CONTENTION_ENV,
   TEST_GROUPS_ENV,
   TEST_MAX_OUTPUT_BYTES_ENV,
   TEST_NO_PROGRESS_TIMEOUT_MS_ENV,
@@ -665,12 +667,17 @@ describe("scripts/test-all.ts", () => {
     const workflow = Bun.YAML.parse(
       await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"),
     ) as {
-      jobs: { "test-shard": { strategy: { matrix: { include: { groups: string }[] } } } };
+      jobs: Record<
+        "test-shard" | "test-backend" | "test-workspace",
+        { strategy: { matrix: { include: { groups: string; contention?: string }[] } } }
+      >;
     };
     // Each shard runs its contention-tolerant groups and, separately, its
     // contention-sensitive ones (the slow tier plus the listed default files).
+    // The backend's two classes are a shard each.
     const expectedNames = [
-      ["backend", SENSITIVE("backend")],
+      ["backend"],
+      [SENSITIVE("backend")],
       [
         "workspace (web, desktop, web-public, cli, protocol, toolchain)",
         SENSITIVE("workspace (web, desktop, web-public, cli, protocol, toolchain)"),
@@ -685,7 +692,9 @@ describe("scripts/test-all.ts", () => {
         SENSITIVE(ROOT_NODE),
       ],
     ];
-    const shards = workflow.jobs["test-shard"].strategy.matrix.include;
+    const shards = (["test-backend", "test-workspace", "test-shard"] as const).flatMap(
+      (id) => workflow.jobs[id].strategy.matrix.include,
+    );
     expect(shards).toHaveLength(expectedNames.length);
 
     for (const [index, shard] of shards.entries()) {
@@ -694,13 +703,20 @@ describe("scripts/test-all.ts", () => {
       for (const failedGroup of [undefined, ...names]) {
         const { dependencies, invocations } = createDependencies({
           cores: 4,
-          environment: { [TEST_GROUPS_ENV]: shard.groups, [TEST_TIER_ENV]: "all" },
+          environment: {
+            [TEST_GROUPS_ENV]: shard.groups,
+            // The workflow passes an empty value for a shard that names none.
+            [TEST_GROUP_CONTENTION_ENV]: shard.contention ?? "",
+            [TEST_TIER_ENV]: "all",
+          },
           statusByName: failedGroup ? { [failedGroup]: 1 } : undefined,
         });
         expect(await runAllTests(dependencies)).toBe(failedGroup ? 1 : 0);
         expect(invocations.map((entry) => entry.name).sort()).toEqual([...names].sort());
         for (const invocation of invocations) {
           expect(invocation.env[TEST_TIER_ENV]).toBe("all");
+          // A test that starts another aggregate must not inherit the selection.
+          expect(invocation.env).not.toHaveProperty(TEST_GROUP_CONTENTION_ENV);
           if (invocation.name === "backend") {
             // Tolerant backend files keep the default tier's ceiling; the
             // sensitive ones the slow tier's qualified two workers.
@@ -708,7 +724,7 @@ describe("scripts/test-all.ts", () => {
             expect(invocation.args).toContain("--filter=@orkestrator/backend");
           } else if (invocation.name === SENSITIVE("backend")) {
             expect(invocation.env[BACKEND_WORKERS_ENV]).toBe("2");
-          } else if (invocation.name === names[0] && index === 1) {
+          } else if (invocation.name === names[0] && index === 2) {
             // Alone on its four-core runner: three workers, one package at a time (V-2).
             expect(invocation.env[WORKSPACE_WORKERS_ENV]).toBe("3");
             expect(invocation.args).toContain("--concurrency=1");
@@ -722,6 +738,31 @@ describe("scripts/test-all.ts", () => {
           }
         }
       }
+    }
+  });
+
+  test("an unusable contention selection is incomplete, not a pass", async () => {
+    for (const [environment, message] of [
+      [{ [TEST_GROUP_CONTENTION_ENV]: "sensitve" }, "must be one of tolerant, sensitive"],
+      // Unsplit groups hold both classes, so neither half can be selected.
+      [
+        { [TEST_GROUP_CONTENTION_ENV]: "tolerant", [TEST_CONTENTION_SPLIT_ENV]: "0" },
+        `needs ${TEST_CONTENTION_SPLIT_ENV} left on`,
+      ],
+      // The slow tier has no contention-tolerant group.
+      [
+        {
+          [TEST_GROUP_CONTENTION_ENV]: "tolerant",
+          [TEST_GROUPS_ENV]: "backend",
+          [TEST_TIER_ENV]: "slow",
+        },
+        "selects no slow-tier contention-tolerant test groups",
+      ],
+    ] as const) {
+      const { dependencies, invocations, logs } = createDependencies({ environment });
+      expect(await runAllTests(dependencies)).toBe(75);
+      expect(invocations).toHaveLength(0);
+      expect(logs.join("\n")).toContain(message);
     }
   });
 

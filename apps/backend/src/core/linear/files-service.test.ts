@@ -679,7 +679,12 @@ describe("download_linear_files", () => {
       return fetchFirstPage(input, init);
     }) as typeof fetch;
     for (const url of urls) fileAnswers.set(url, () => new Response("file"));
-    const host = service();
+    // The cap and the cursor do not depend on the workspace, and a real one
+    // costs several Git processes for each of the 51 files.
+    const host = service(
+      { run: async () => ({ stdout: "", stderr: "" }), writeContainer: async () => {} },
+      "container-1",
+    );
     const selected = await host.download(SCOPE, { urls: [urls[50]!] });
     expect(selected.files).toMatchObject([{ url: urls[50] }]);
     expect(cursors).toEqual([null, "next"]);

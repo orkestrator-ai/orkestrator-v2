@@ -100,8 +100,12 @@ test.describe("static documents in the virtualized transcript", () => {
     await open(page);
     const frame = await jumpToStatic(page, 3);
     const iframe = page.locator(staticCard(3)).locator(RENDERED);
-    // Bring the control on screen first, so the click itself scrolls nothing.
-    await frame.locator("summary").scrollIntoViewIfNeeded();
+    // Bring the control to mid-screen first, so the click itself scrolls nothing:
+    // Playwright scrolls to reach one that the composer covers.
+    const control = (await frame.locator("summary").boundingBox())!;
+    await page
+      .locator(SCROLLER)
+      .evaluate((scroller, y) => scroller.scrollBy(0, y - scroller.clientHeight / 2), control.y);
     await page.waitForTimeout(200);
     const before = await iframe.boundingBox();
     const heightBefore = before!.height;

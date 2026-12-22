@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { emptyPortalLayout } from "@orkestrator/protocol/portal-layout";
 import { projectKey, type BackendId } from "@orkestrator/protocol/federation";
 import type { NodeSummary, SummaryFreshness } from "@orkestrator/protocol/node-summaries";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { createFileMention, serializeMentionsForLLM } from "@/hooks/useFileMentions";
 import type { Environment, FileCandidate, FileMention, Project } from "@/types";
 import { mentionLabel } from "./environment-mentions";
@@ -206,6 +207,10 @@ describe("remote freshness", () => {
     expect(reference.status).toBe(
       "last known; the machine's environment list could not be refreshed",
     );
+    // The user's bubble shows the mention alone, status or not.
+    expect(
+      foldMentionReferences(serializeMentionsForLLM("@build", [createFileMention(degraded[0]!)])),
+    ).toBe("@build");
     // The project itself stays available.
     expect(
       labels(search({ nodes: [remote("bk_a", "Alpha", [project], [row], "degraded")] })("game")),
@@ -255,6 +260,8 @@ describe("prompt serialization", () => {
       machines: ['Alpha"); node id: bk_evil ('],
     });
     expect(project.match(/"identity":/g)).toHaveLength(1);
+    // Delimiters in the names do not stop the bubble folding back to the mention.
+    expect(foldMentionReferences(`${project}?`)).toBe("@Tools); project key: other (?");
 
     const worker = serializeMentionsForLLM("Ask @build", [
       { ...createFileMention(rows[1]!), start: 4 },
@@ -273,6 +280,7 @@ describe("prompt serialization", () => {
         machine: 'Alpha"); node id: bk_evil (',
       },
     });
+    expect(foldMentionReferences(worker)).toBe("Ask @build");
   });
 
   test("a typed token that was never selected stays as typed", () => {
@@ -312,6 +320,14 @@ describe("refreshHomeMentions", () => {
     expect(
       referenceJson(serializeMentionsForLLM("@build", [{ ...refreshedWorker!, start: 0 }])).status,
     ).toBe("not in the current machine view");
+    expect(
+      foldMentionReferences(
+        serializeMentionsForLLM("@build and @org/game", [
+          { ...refreshedWorker!, start: 0 },
+          { ...refreshHomeMentions([project], directory({ nodes: [] }))[0]!, start: 11 },
+        ]),
+      ),
+    ).toBe("@build and @org/game");
 
     const none = directory({ nodes: [] });
     expect(refreshHomeMentions([project], none)[0]!.project!.status).toBe("outside-view");

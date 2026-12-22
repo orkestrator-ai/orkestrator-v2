@@ -13,8 +13,9 @@
  *   provider's bridge and are passed to `agentSystemInstructions`.
  *
  * Read-only coordinator sessions do not receive the general block: its rules
- * ask the agent to write a file, publish a visual or start containers, which
- * a coordinator delegates to a worker.
+ * ask the agent to write a file or start containers, which a coordinator
+ * delegates to a worker. What a coordinator can show in its own conversation
+ * is in its fixed rules instead (`coordinator-context.ts`).
  *
  * The repository's own AGENTS.md is a third block. Every provider reads it,
  * coordinators included: natively where the provider loads it (OpenCode, Pi,
@@ -69,13 +70,17 @@ export const AGENT_SHARED_DOCKER_INSTRUCTION = [
  * a real session guessed a bar chart's fields and failed validation.
  */
 export const AGENT_CHART_SPEC_SHAPES =
-  "bar adds xAxis:{kind:'category',label}, yAxis:{label,unit?}, categories:[{id,label}], series:[{id,label,points:[{categoryId,value|null}]}] (one point per category); " +
-  "line/area/scatter add xAxis:{kind:'number'|'utc-time',label,unit?}, yAxis:{label,unit?}, series:[{id,label,points:[{x,y|null}]}]; " +
-  "donut adds valueLabel, unit?, slices:[{id,label,value}]";
+  "bar: xAxis:{kind:'category',label},yAxis:{label,unit?},categories:[{id,label}],series:[{id,label,group?,points:[{categoryId,value|null,low?,high?}]}] (a point per category),orientation?:'horizontal',layout?:'small-multiples',sort?:'descending'; " +
+  "donut: valueLabel,unit?,slices:[{id,label,value}]; " +
+  "others: xAxis:{kind:'number'|'utc-time',label,unit?},yAxis,series:[{id,label,points:[{x,y|null}]}]";
 
 /** A small valid `chart` fence body; a test parses it with the real validator. */
 export const AGENT_CHART_FENCE_EXAMPLE =
-  '{"schemaVersion":1,"kind":"bar","title":"Passing tests","description":"Passing tests per suite.","xAxis":{"kind":"category","label":"Suite"},"yAxis":{"label":"Tests"},"categories":[{"id":"unit","label":"Unit"},{"id":"browser","label":"Browser"}],"series":[{"id":"passed","label":"Passed","points":[{"categoryId":"unit","value":40},{"categoryId":"browser","value":8}]}]}';
+  '{"schemaVersion":1,"kind":"bar","layout":"small-multiples","title":"Scores","description":"","xAxis":{"kind":"category","label":"Test"},"yAxis":{"label":"%"},"categories":[{"id":"go","label":"Go"}],"series":[{"id":"a","label":"A2","group":"Acme","points":[{"categoryId":"go","value":72}]},{"id":"b","label":"B1","group":"Bolt","points":[{"categoryId":"go","value":66}]}]}';
+
+/** What makes a chart readable, for every provider and either way of drawing one. */
+export const AGENT_CHART_DESIGN_INSTRUCTION =
+  "Design a chart to be read at a glance: bars to compare, lines for change over time, a table when exact values matter, never two y-axes. Title it with what it measures and state the finding in your reply; order categories by value unless they have their own order; use few series and split more into small multiples.";
 
 /**
  * Which visual to use for what. Fences need no tools, so their rules are
@@ -87,6 +92,7 @@ export const AGENT_CHART_FENCE_EXAMPLE =
 export const AGENT_VISUAL_OUTPUT_INSTRUCTION = [
   "Orkestrator displays rich visuals directly in the conversation; choose one when it helps answer the question.",
   `Flows, architecture, sequences and relationships: a \`mermaid\` code fence. Standard bar, line, area, scatter and donut charts: a \`chart\` code fence holding one ChartSpecV1 JSON object with schemaVersion 1, kind, title and description; ${AGENT_CHART_SPEC_SHAPES}. For example: ${AGENT_CHART_FENCE_EXAMPLE}.`,
+  AGENT_CHART_DESIGN_INSTRUCTION,
   "When this session has the Orkestrator artifact tools, use them for a durable visual, a custom report or layout, or one that needs JavaScript; create_artifact describes each kind.",
   "Use ordinary images only for photographs, screenshots and requested image files.",
   "HTML, SVG and JavaScript code fences are shown as source and a file path alone publishes nothing: a visual is in the conversation only once publish_artifact succeeds. If verification is unavailable, say so and use a Mermaid or chart fence.",

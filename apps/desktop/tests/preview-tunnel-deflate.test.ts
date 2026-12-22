@@ -11,6 +11,7 @@ import {
   type PreviewAttachmentDescriptor,
 } from "@orkestrator/protocol/preview-access";
 import {
+  decodePreviewTunnelMuxData,
   encodePreviewTunnelMuxData,
   encodePreviewTunnelMuxFrame,
   PREVIEW_TUNNEL_MUX,
@@ -18,6 +19,7 @@ import {
   PREVIEW_TUNNEL_SUBPROTOCOL_V2,
 } from "@orkestrator/protocol/preview-tunnel-mux";
 import { previewErrorFromUnknown } from "@orkestrator/protocol/preview-services";
+import { PREVIEW_TUNNEL_DEFLATE_MIN_BYTES } from "@orkestrator/protocol/node/preview-tunnel-deflate";
 import {
   connectPreviewWebSocket,
   type PreviewWebSocket,
@@ -77,8 +79,11 @@ describe("tunnel per-frame deflate (network-bytes 3010)", () => {
   let serviceId: string;
   const sessions: PreviewTunnelSession[] = [];
   const raw: PreviewWebSocket[] = [];
+  /** Payload sizes of the data frames that reached a deflating client uncoded. */
+  let uncodedFrames: number[] = [];
 
   beforeEach(async () => {
+    uncodedFrames = [];
     fixture = await startPreviewFixture({ marker: "deflate-app" });
     harness = await createPreviewHarness({ env: { ORKESTRATOR_PREVIEW_TRANSPORT: "1" } });
     await harness.addLocalEnvironment("local");
@@ -124,6 +129,11 @@ describe("tunnel per-frame deflate (network-bytes 3010)", () => {
       { url, attachmentId: att.attachmentId, credential: att.tunnel!.credential },
       PREVIEW_TUNNEL_SUBPROTOCOL_V2,
     );
+    ws.on("message", (data, binary) => {
+      if (!binary || !deflate) return;
+      const frame = decodePreviewTunnelMuxData(data as Buffer, true);
+      if (frame && !frame.deflated) uncodedFrames.push(frame.data.length);
+    });
     const created = new PreviewTunnelSession(ws, {
       attachmentId: att.attachmentId,
       credential: att.tunnel!.credential,
@@ -159,7 +169,11 @@ describe("tunnel per-frame deflate (network-bytes 3010)", () => {
     expect(counter("tunnel.deflated_frames")).toBeGreaterThan(16);
     const source = counter("tunnel.deflate_source_bytes");
     const wire = counter("tunnel.deflate_wire_bytes");
-    expect(source).toBeGreaterThan(1024 * 1024 - 1);
+    // The upstream's bytes arrive in whatever reads the host's TCP makes of
+    // them, and a read too short to deflate goes as it is. So a slow host may
+    // send a few short frames uncoded, but every byte is one or the other.
+    for (const size of uncodedFrames) expect(size).toBeLessThan(PREVIEW_TUNNEL_DEFLATE_MIN_BYTES);
+    expect(source + uncodedFrames.reduce((sum, size) => sum + size, 0)).toBe(response.length);
     expect(wire * 4).toBeLessThan(source);
   });
 

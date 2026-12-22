@@ -21,6 +21,7 @@ let registry: ReturnType<typeof createCommandRegistry>;
 const keys = [
   "GIT_CONFIG_GLOBAL",
   "GIT_CONFIG_NOSYSTEM",
+  "ORKESTRATOR_PORTABLE_WORKER",
   "FAKE_HOST_LOGIN",
   "GIT_ASKPASS",
   "GIT_EXEC_PATH",
@@ -53,6 +54,8 @@ beforeEach(async () => {
   process.env.GIT_CONFIG_NOSYSTEM = "1";
   process.env.GIT_ASKPASS = "/usr/bin/false";
   delete process.env.FAKE_HOST_LOGIN;
+  // Its sign-in advice differs, and the host running the suite may be one.
+  delete process.env.ORKESTRATOR_PORTABLE_WORKER;
   storage = new StorageService(path.join(root, "data"));
   await storage.init();
   const remote = path.join(root, "remote.git");

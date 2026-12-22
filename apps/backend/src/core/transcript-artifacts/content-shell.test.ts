@@ -30,6 +30,7 @@ function runShell({
   const attributes: Record<string, string> = {};
   let removed = false;
   const frame = {
+    style: { colorScheme: "" },
     setAttribute: (name: string, value: string) => {
       steps.push(`attr:${name}`);
       attributes[name] = value;
@@ -51,6 +52,7 @@ function runShell({
   };
   fakeWindow.parent = topLevel ? fakeWindow : parentWindow;
   const fakeDocument = {
+    documentElement: { style: { colorScheme: "" } },
     createElement: (tag: string) => {
       steps.push(`create:${tag}`);
       return frame;
@@ -71,6 +73,7 @@ function runShell({
   return {
     steps,
     attributes,
+    colorSchemes: () => [fakeDocument.documentElement.style.colorScheme, frame.style.colorScheme],
     artifactWindow,
     parentWindow,
     removed: () => removed,
@@ -233,6 +236,7 @@ describe("browser viewer shell relay", () => {
     shell.fromParent(theme({ tokens: { "--x": "y".repeat(200) } }));
     shell.fromParent(theme({ reducedMotion: "yes" }));
     shell.fromParent(theme());
+    expect(shell.colorSchemes()).toEqual(["dark", "dark"]);
     expect(shell.toFrame()).toEqual([theme()]);
     expect(shell.artifactWindow.postMessage.mock.calls[0]![1]).toBe("*");
   });
@@ -244,6 +248,23 @@ describe("browser viewer shell relay", () => {
     shell.fromParent(theme(), { origin: "http://127.0.0.10:5173" });
     expect(shell.toFrame()).toHaveLength(1);
     expect(shell.parentWindow.postMessage.mock.calls[0]![1]).toBe("*");
+  });
+
+  test("a packaged desktop renderer is a file document: only it may use an opaque origin", () => {
+    const shell = runShell({ parentOrigins: [APP, "file:"] });
+    shell.fromFrame(ready);
+    // Chromium reports a file document's messages with the origin "null".
+    shell.fromParent(theme(), { origin: "null" });
+    expect(shell.toFrame()).toHaveLength(1);
+    expect(shell.parentWindow.postMessage.mock.calls.map((call) => call[1])).toEqual([
+      APP,
+      "file://",
+    ]);
+
+    const browserOnly = runShell();
+    browserOnly.fromFrame(ready);
+    browserOnly.fromParent(theme(), { origin: "null" });
+    expect(browserOnly.toFrame()).toEqual([]);
   });
 
   test("any load after the first disposes the frame and tells the parent once", () => {

@@ -31,6 +31,7 @@ import {
   MAX_CONCURRENT_STREAMING_COMPRESSIONS,
   type GatewayMetricsStore,
 } from "../src/gateway-support-core.js";
+import type { LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import { auxiliaryServers, requestUrl, startGateway, waitUntil } from "./gateway-test-harness.js";
 
 const LEAF = "bk_leaf" as BackendId;
@@ -852,19 +853,16 @@ describe("relayed invoke bodies (G-6)", () => {
 });
 
 /**
- * The record of a slow relay. The gateway writes it when its response
- * finishes, which can be after the client has read the whole reply. It writes
- * one a minute for each command, so a test that wants a record relays a command
- * no other test in this file does: on a loaded host any of them may be slow.
+ * The `relay.slow` line of one relayed read. The gateway writes it once its
+ * response has finished, which can follow the client's having the whole reply.
+ * It writes one line a minute per command, so each caller's `command` must be
+ * one no other test in this file relays.
  */
-async function slowRelay(
-  records: () => ReadonlyArray<{ event: string; fields?: Record<string, unknown> }>,
-  outcome: string,
-) {
-  const find = () =>
-    records().find((r) => r.event === "relay.slow" && r.fields?.outcome === outcome)?.fields;
-  await waitUntil(() => find() !== undefined, `no ${outcome} relay was recorded`);
-  return find();
+async function slowRelayFields(logs: LogCapture, command: string) {
+  const record = await logs.waitForRecord(
+    (r) => r.event === "relay.slow" && r.fields?.command === command,
+  );
+  return record.fields;
 }
 
 test("a slow relayed read joins the leaf timing without logging arguments or body", async () => {
@@ -907,7 +905,7 @@ test("a slow relayed read joins the leaf timing without logging arguments or bod
     );
     expect(reply.status).toBe(200);
     expect(JSON.parse(decoded(reply)).result.private).toBe("sensitive-result");
-    const relay = await slowRelay(() => logs.records(), "answered");
+    const relay = await slowRelayFields(logs, "get_pane_layout");
     const owner = logs.records().find((r) => r.event === "read.slow");
     expect(owner?.fields).toMatchObject({ openId, command: "get_pane_layout", providerMs: 40 });
     // The leaf coded it, and the relay sent those bytes on: no slot was asked for.
@@ -957,11 +955,11 @@ test("an identity relay and a failed leaf report what they observed, not default
       info.url,
       info.token,
       "identity",
-      JSON.stringify({ command: "get_environment", args: {} }),
+      JSON.stringify({ command: "get_config", args: {} }),
     );
     expect(piped.status).toBe(200);
-    const pipe = await slowRelay(() => logs.records(), "answered");
-    expect(pipe).toMatchObject({ command: "get_environment", mode: "pipe", coding: "identity" });
+    const pipe = await slowRelayFields(logs, "get_config");
+    expect(pipe).toMatchObject({ outcome: "answered", mode: "pipe", coding: "identity" });
     expect(pipe?.bufferMs).toBeUndefined();
     expect(pipe?.bufferedBytes).toBeUndefined();
     expect(pipe?.upstreamMs as number).toBeGreaterThanOrEqual(150);
@@ -974,7 +972,8 @@ test("an identity relay and a failed leaf report what they observed, not default
       JSON.stringify({ command: "get_environments", args: {} }),
     );
     expect(failed.status).toBe(502);
-    const failure = await slowRelay(() => logs.records(), "upstream-failed");
+    const failure = await slowRelayFields(logs, "get_environments");
+    expect(failure?.outcome).toBe("upstream-failed");
     expect(failure?.upstreamMs as number).toBeGreaterThanOrEqual(180);
     expect(failure?.writeMs as number).toBeLessThan(100);
     expect(failure?.coding).toBeUndefined();

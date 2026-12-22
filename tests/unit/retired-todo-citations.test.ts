@@ -11,6 +11,7 @@ function index(files: Record<string, string | null>): SourceIndex {
   return {
     files: Object.keys(files).sort(),
     read: (relative) => files[relative] ?? null,
+    exists: (relative) => typeof files[relative] === "string",
   };
 }
 

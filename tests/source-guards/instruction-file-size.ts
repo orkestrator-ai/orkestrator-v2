@@ -12,6 +12,8 @@
  *   recorded ceiling, which only goes down: the guard fails when the file
  *   outgrows it and when the file shrank and the ceiling did not follow.
  * - Any other instruction file may hold `DEFAULT_LIMIT_BYTES`.
+ * - An instruction file must be a regular file. The repository index does not
+ *   follow symbolic links, so a linked one could hold any number of bytes.
  *
  * After trimming a recorded file, lower its ceiling:
  *
@@ -35,13 +37,20 @@ const INSTRUCTION_FILE = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/;
 /** Recorded ceilings in bytes, by repository-relative path. */
 export type InstructionFileLimits = Readonly<Record<string, number>>;
 
-/** Every readable instruction file with its size in bytes, in listing order. */
-export function instructionFileSizes(index: SourceIndex): Map<string, number> {
-  const sizes = new Map<string, number>();
+/**
+ * Instruction files with their sizes in bytes, in listing order; `null` for one
+ * that is not a regular file (a symbolic link), whose size is not known.
+ */
+export type InstructionFileSizes = ReadonlyMap<string, number | null>;
+
+/** Every instruction file in the working tree. A tracked file that was deleted is left out. */
+export function instructionFileSizes(index: SourceIndex): InstructionFileSizes {
+  const sizes = new Map<string, number | null>();
   for (const file of index.files) {
     if (!INSTRUCTION_FILE.test(file)) continue;
     const source = index.read(file);
     if (source !== null) sizes.set(file, Buffer.byteLength(source, "utf8"));
+    else if (index.exists(file)) sizes.set(file, null);
   }
   return sizes;
 }
@@ -51,8 +60,10 @@ export function parseInstructionFileLimits(text: string): InstructionFileLimits 
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     throw new Error(`${LIMITS_FILE} must hold an object of byte limits by file`);
   for (const [file, limit] of Object.entries(parsed)) {
-    if (!Number.isSafeInteger(limit) || limit <= 0)
-      throw new Error(`${LIMITS_FILE}: the limit of ${file} must be a positive whole number`);
+    if (!Number.isSafeInteger(limit) || limit < 0)
+      throw new Error(
+        `${LIMITS_FILE}: the limit of ${file} must be a whole number of bytes, zero or more`,
+      );
     if (file === ROOT_INSTRUCTIONS)
       throw new Error(
         `${LIMITS_FILE}: the root ${ROOT_INSTRUCTIONS} has a fixed limit of ` +
@@ -64,11 +75,18 @@ export function parseInstructionFileLimits(text: string): InstructionFileLimits 
 
 /** One problem per file over its limit and per recorded ceiling that is out of date. */
 export function checkInstructionFileSizes(
-  sizes: ReadonlyMap<string, number>,
+  sizes: InstructionFileSizes,
   limits: InstructionFileLimits,
 ): string[] {
   const problems: string[] = [];
   for (const [file, size] of sizes) {
+    if (size === null) {
+      problems.push(
+        `${file} is not a regular file, so its size cannot be checked; replace the symbolic ` +
+          "link with a file (one line, `@<path>`, imports another instruction file)",
+      );
+      continue;
+    }
     const recorded = Object.hasOwn(limits, file) ? limits[file] : undefined;
     const limit = file === ROOT_INSTRUCTIONS ? ROOT_LIMIT_BYTES : (recorded ?? DEFAULT_LIMIT_BYTES);
     if (size > limit)
@@ -88,15 +106,18 @@ export function checkInstructionFileSizes(
   return problems;
 }
 
-/** `limits` with each ceiling lowered to its file's size, and missing files dropped. Never raises one. */
+/**
+ * `limits` with each ceiling lowered to its file's size, and missing files
+ * dropped. Never raises one, and keeps the ceiling of a file with no known size.
+ */
 export function loweredInstructionFileLimits(
-  sizes: ReadonlyMap<string, number>,
+  sizes: InstructionFileSizes,
   limits: InstructionFileLimits,
 ): Record<string, number> {
   const lowered: Record<string, number> = {};
   for (const file of Object.keys(limits).sort()) {
     const size = sizes.get(file);
-    if (size !== undefined) lowered[file] = Math.min(size, limits[file]!);
+    if (size !== undefined) lowered[file] = Math.min(size ?? Infinity, limits[file]!);
   }
   return lowered;
 }
@@ -114,13 +135,15 @@ if (import.meta.main) {
   const sizes = instructionFileSizes(RepositoryIndex.fromGit(root));
   const limits = parseInstructionFileLimits(readFileSync(limitsPath, "utf8"));
   const lowered = loweredInstructionFileLimits(sizes, limits);
-  writeFileSync(limitsPath, `${JSON.stringify(lowered, null, 2)}\n`);
+  const text = `${JSON.stringify(lowered, null, 2)}\n`;
+  // Read back as the guard will, so the command never writes limits it rejects.
+  const problems = checkInstructionFileSizes(sizes, parseInstructionFileLimits(text));
+  writeFileSync(limitsPath, text);
   for (const file of Object.keys(limits)) {
     if (lowered[file] === undefined) console.log(`${file}: removed (no such file)`);
     else if (lowered[file] !== limits[file])
       console.log(`${file}: ${limits[file]} -> ${lowered[file]} bytes`);
   }
-  const problems = checkInstructionFileSizes(sizes, lowered);
   for (const problem of problems) console.error(problem);
   process.exitCode = problems.length > 0 ? 1 : 0;
 }

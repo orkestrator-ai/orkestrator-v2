@@ -356,6 +356,11 @@ file, its size and its limit:
 | An area file listed in `tests/source-guards/instruction-file-limits.json` | Its recorded ceiling, which only goes down |
 | Any other instruction file | 32 KiB |
 
+An instruction file must be a regular file. The guard does not follow symbolic
+links, so it reports one instead of leaving it unchecked; to share another
+file's rules, write a file that imports it (`@AGENTS.md`), as each `CLAUDE.md`
+does.
+
 The root file was split into area files once and grew back to 142 KB in three
 months, mostly as second copies of area rules that then went out of date. So a
 rule goes where the root table points, in one copy, and the root holds only what

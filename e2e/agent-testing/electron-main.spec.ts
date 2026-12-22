@@ -2,7 +2,7 @@ import { closeElectronWithin } from "./design-electron-cleanup";
 import { expect, test } from "./electron-fixtures";
 import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
 import { _electron as electron } from "playwright";
-import type { ElectronApplication } from "playwright";
+import type { ElectronApplication, Page } from "playwright";
 import type { OrkestratorElectronApi } from "../../apps/desktop/electron/preload-api";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -318,6 +318,13 @@ async function testIndependentWindows(
     // host load that startup takes longer than expect's 5 s default. A start
     // that lost its modules to ERR_NETWORK_CHANGED is reloaded (flake 2340).
     await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
+    // A Local window is titled with this machine's own name, which its backend holds.
+    const machineName = await window.evaluate(async () => {
+      const api = (globalThis as typeof globalThis & { orkestrator: OrkestratorElectronApi })
+        .orkestrator;
+      return (await api.invoke<{ displayName: string }>("get_backend_profile")).displayName;
+    });
+    const localTitle = `${profile.electronTitle} — ${machineName}`;
     await expect
       .poll(() =>
         app.evaluate(
@@ -326,7 +333,7 @@ async function testIndependentWindows(
             null,
         ),
       )
-      .toBe(`${profile.electronTitle} — Local`);
+      .toBe(localTitle);
 
     const userData = await app.evaluate(({ app: electronApp }) => electronApp.getPath("userData"));
     expect(userData).toBe(profile.dataDir);
@@ -676,7 +683,7 @@ print("public.tiff")
             null,
         ),
       )
-      .toBe(`${profile.electronTitle} — Local`);
+      .toBe(localTitle);
     if (!remoteNamesOnly && !failure) {
       await test.step("Help › Release Notes opens the releases URL and logs a shell rejection", async () => {
         const stderr = app.process().stderr;
@@ -880,7 +887,7 @@ print("public.tiff")
           BrowserWindow.getAllWindows().map((candidate) => candidate.getTitle()),
         ),
       )
-      .toEqual([`${profile.electronTitle} — Local`, `${profile.electronTitle} — Local`]);
+      .toEqual([localTitle, localTitle]);
 
     const readWindowMenu = () =>
       app.evaluate(({ Menu }) => {
@@ -895,10 +902,7 @@ print("public.tiff")
     const windowMenu = await readWindowMenu();
     expect(windowMenu.present).toBe(true);
     // Two windows share one connection title, so the entries must be distinct.
-    expect(windowMenu.labels).toEqual([
-      `${profile.electronTitle} — Local (1)`,
-      `${profile.electronTitle} — Local (2)`,
-    ]);
+    expect(windowMenu.labels).toEqual([`${localTitle} (1)`, `${localTitle} (2)`]);
     expect(windowMenu.selected).toHaveLength(1);
 
     if (remoteNamesOnly) {
@@ -916,11 +920,26 @@ print("public.tiff")
           .orkestrator;
         await api.connections.use(id);
       }, remoteId);
+      // A freshly reloaded renderer's first evaluate can take longer than
+      // expect's 5 s default to answer on a loaded host (flakes 0515, 9863),
+      // so wait for the renderer to expose its bridge again; the deadline only
+      // guards a hang.
+      const reloadRenderer = async (page: Page) => {
+        await page.reload();
+        await page.waitForFunction(
+          () => Boolean((globalThis as { orkestrator?: unknown }).orkestrator),
+          undefined,
+          { timeout: 60_000 },
+        );
+      };
+      // The app reloads after a switch: a page keeps the gateway it loaded with,
+      // and Local's no longer authorizes this window.
+      await reloadRenderer(window);
       const readTitles = () =>
         app.evaluate(({ BrowserWindow }) =>
           BrowserWindow.getAllWindows().map((candidate) => candidate.getTitle()),
         );
-      const assertRemoteLabels = async (name: string) => {
+      const assertMachineLabels = async (name: string) => {
         await expect
           .poll(readTitles)
           .toEqual([`${profile.electronTitle} — ${name}`, `${profile.electronTitle} — ${name}`]);
@@ -945,21 +964,11 @@ print("public.tiff")
           });
           return updated.displayName;
         }, displayName);
-      await assertRemoteLabels(await renameMachine(null));
-      await assertRemoteLabels(await renameMachine("Studio"));
-      await assertRemoteLabels(await renameMachine("Workstation"));
+      await assertMachineLabels(await renameMachine(null));
+      await assertMachineLabels(await renameMachine("Studio"));
+      await assertMachineLabels(await renameMachine("Workstation"));
       // Reload the other renderer: its list must rehydrate the shared name.
-      await secondWindow.reload();
-      // A freshly reloaded renderer's first evaluate can take longer than
-      // expect's 5 s default to answer on a loaded host (flakes 0515, 9863),
-      // so the poll would never see a value. Wait for the renderer to expose
-      // its bridge again, then poll the shared list; the deadline only guards
-      // a hang.
-      await secondWindow.waitForFunction(
-        () => Boolean((globalThis as { orkestrator?: unknown }).orkestrator),
-        undefined,
-        { timeout: 60_000 },
-      );
+      await reloadRenderer(secondWindow);
       await expect
         .poll(
           () =>
@@ -980,7 +989,8 @@ print("public.tiff")
           await api.connections.use("local");
         });
       }
-      await expect.poll(async () => (await readWindowMenu()).labels).toEqual(windowMenu.labels);
+      // Local is the same machine, so its windows show the new name too.
+      await assertMachineLabels("Workstation");
 
       await app.close();
       launchedApp = null;
@@ -1058,12 +1068,8 @@ print("public.tiff")
       .toBe(1);
     // Closing the other window must remove its entry and drop the now-unneeded
     // numeric suffix, leaving the survivor as the sole selected radio.
-    await expect
-      .poll(async () => (await readWindowMenu()).labels)
-      .toEqual([`${profile.electronTitle} — Local`]);
-    await expect
-      .poll(async () => (await readWindowMenu()).selected)
-      .toEqual([`${profile.electronTitle} — Local`]);
+    await expect.poll(async () => (await readWindowMenu()).labels).toEqual([localTitle]);
+    await expect.poll(async () => (await readWindowMenu()).selected).toEqual([localTitle]);
     expect(backendChildPid(electronPid!)).toBe(backendPid);
     await secondWindow
       .evaluate(async () => {

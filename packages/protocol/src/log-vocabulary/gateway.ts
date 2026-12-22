@@ -18,6 +18,8 @@ export const GATEWAY_LOG_AREAS = defineLogAreas({
         "No browser listener was started (`reason=no-tailscale-address`); control remains if started, or loopback is attempted.",
       "loopback.listening": "The loopback client listener is up.",
       "loopback.unavailable": "The loopback client listener could not start.",
+      "portable-pairing.not-recorded":
+        "A portable worker could not note on its volume that its token was redeemed; the next ork-worker run offers a new code.",
       "auth-token.stored": "The gateway token's file was written. The path only, never the token.",
       "auth-token.persist-failed": "The gateway token could not be saved.",
       "auth-guess.throttled":

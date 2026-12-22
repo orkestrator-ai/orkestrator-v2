@@ -158,7 +158,7 @@ Copy these two values from startup output:
 - The token in the `gateway-auth.json` file shown by
   `[gateway] auth-token.stored file=`
 
-The [portable Docker worker](portable-worker.md) uses a per-boot token on private tmpfs and a one-time code for registration. Its token cannot be edited.
+The [portable Docker worker](portable-worker.md) keeps its token on its own volume, copies it to private tmpfs at each boot, and uses a one-time code for registration. The token cannot be edited, only replaced with `ork-worker reset`.
 
 Default token paths:
 

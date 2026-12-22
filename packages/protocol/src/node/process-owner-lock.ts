@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from "node:fs";
 import path from "node:path";
 
 /** Self-contained so the identical lock runs in the I/O worker and exit fallback. */
@@ -102,6 +102,27 @@ export function createProcessOwnerLock(directory: string, name: string): () => (
     directory,
     name,
   );
+}
+
+/**
+ * Removes the lock and its interrupted publications, whoever holds them. An
+ * owner is a PID, which means nothing in another PID namespace: there a dead
+ * holder can look alive for ever. Only for a caller that knows, from outside
+ * this file, that no other process can use `directory`.
+ */
+export function clearAbandonedProcessOwnerLock(directory: string, name: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of names) {
+    if (entry === `.${name}-lock` || entry.startsWith(`.${name}-stage-`)) {
+      rmSync(path.join(directory, entry), { recursive: true, force: true });
+    }
+  }
 }
 
 /**

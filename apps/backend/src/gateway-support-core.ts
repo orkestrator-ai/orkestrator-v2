@@ -200,6 +200,8 @@ export interface OrkestratorGatewayOptions {
    * temporary directory.
    */
   portableRuntimeDir?: string;
+  /** Where a portable worker notes on its volume that its token was redeemed. */
+  portableStateDir?: string;
   rendererRoot: string;
   rendererDevServerUrl?: string;
   bindAddress?: string;

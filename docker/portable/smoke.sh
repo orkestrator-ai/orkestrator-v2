@@ -162,8 +162,10 @@ const response=await fetch("http://127.0.0.1:38443/__orkestrator/hello",{headers
 if(!response.ok) throw new Error("Restart failed");
 process.stdout.write("Backend relaunch preserved gateway access and Tailscale process\n");
 BUN
-# Simulate a fresh tmpfs with a retained home. The old bearer stays in this
-# test process and is never passed to the launcher or printed.
+# The exchange above noted that a command node holds the saved token.
+test "$(worker-admin identity)" = 'signin=needed pairing=saved'
+# Simulate a fresh tmpfs with a retained home, then a reset. The bearers stay
+# in this test process and are never passed to the launcher or printed.
 kill -TERM "$launcher" "$ts"
 wait "$launcher" || true
 wait "$ts" || true
@@ -193,37 +195,102 @@ if (
 )
   throw new Error("Image replacement left a stale runtime record");
 process.stdout.write("Retained home records the running image's Bun and keeps its release\n");
-const child = Bun.spawn(["bun", "--no-env-file", data+"/backend/launcher.js", data], {
-  stdout:"ignore", stderr:"ignore",
-});
-try {
-  const instance = Bun.file(data + "/backend-instance.json");
-  for (let i=0; i<120 && !(await instance.exists()) && child.exitCode === null; i++) await Bun.sleep(500);
-  if (!(await instance.exists())) throw new Error("Fresh launch failed");
-  const hello = async value => (await fetch("http://127.0.0.1:38443/__orkestrator/hello",{
-    headers:{authorization:"Bearer "+value},redirect:"manual",
-  })).status;
-  if (await hello(token) !== 401 || await hello((await Bun.file(auth).json()).token) !== 200)
-    throw new Error("Boot credential rotation failed");
-  process.stdout.write("Fresh seed on the same home rejected the previous bearer\n");
-} finally {
-  child.kill("SIGTERM");
-  await child.exited;
+async function launch(check) {
+  const child = Bun.spawn(["bun", "--no-env-file", data+"/backend/launcher.js", data], {
+    stdout:"ignore", stderr:"ignore",
+  });
+  try {
+    const instance = Bun.file(data + "/backend-instance.json");
+    for (let i=0; i<120 && !(await instance.exists()) && child.exitCode === null; i++) await Bun.sleep(500);
+    if (!(await instance.exists())) throw new Error("Fresh launch failed");
+    await check(async value => (await fetch("http://127.0.0.1:38443/__orkestrator/hello",{
+      headers:{authorization:"Bearer "+value},redirect:"manual",
+    })).status);
+  } finally {
+    child.kill("SIGTERM");
+    await child.exited;
+  }
 }
+const current = async () => (await Bun.file(auth).json()).token;
+await launch(async hello => {
+  if (await current() !== token || await hello(token) !== 200) throw new Error("Saved token lost");
+});
+process.stdout.write("Fresh runtime directory on the same home kept the pairing token\n");
+await Bun.file(auth).delete();
+for (const step of [["worker-admin", "forget"], ["worker-seed"]])
+  if (Bun.spawnSync(step, { stdout:"ignore", stderr:"ignore" }).exitCode !== 0) throw new Error("Reset failed");
+if (realpathSync(data + "/backend/current") !== release) throw new Error("Reset touched the release");
+await launch(async hello => {
+  if (await hello(token) !== 401 || await hello(await current()) !== 200) throw new Error("Reset kept the token");
+});
+process.stdout.write("Reset rejected the previous bearer\n");
 BUN
 CONTAINER
 # The supervisor itself: everything after preflight. Only the parts that need
 # a nested engine (preflight, rootlesskit, docker) are replaced by shims; the
 # seed, Tailscale daemon and standalone launcher are the shipped ones.
+supervisor=$(cat <<'CONTAINER'
+umask 077
+shims=$(mktemp -d)
+printf '#!/bin/sh\nexit 0\n' > "$shims/preflight"
+# The engine runs until told to fail, then exits like a crashed dockerd.
+printf '#!/bin/sh\nwhile [ ! -e /tmp/stop-engine ]; do sleep .2; done\nexit 1\n' > "$shims/rootlesskit"
+cat > "$shims/docker" <<'SHIM'
+#!/bin/bash
+case $1 in
+  info) if [[ $* == *CgroupDriver* ]]; then echo systemd; else echo '["name=rootless"]'; fi ;;
+  import) cat > /dev/null; echo import >> /tmp/engine.log ;;
+  run) echo run >> /tmp/engine.log ;;
+  image) echo cleanup >> /tmp/engine.log ;;
+  *) exit 1 ;;
+esac
+SHIM
+chmod 755 "$shims"/*
+export PATH="$shims:$PATH"
+data=$HOME/worker
+supervise() {
+  rm -rf -- "$XDG_RUNTIME_DIR" /tmp/stop-engine /tmp/engine.log
+  start > /tmp/start.out 2>&1 &
+  supervisor=$!
+  for attempt in {1..120}; do
+    [[ -f "$data/backend-instance.json" ]] && break
+    kill -0 "$supervisor"
+    sleep .5
+  done
+  test -f "$data/backend-instance.json"
+  # The isolated probe ran and was cleaned up before any service started
+  # (the backend's own Docker calls follow it).
+  test "$(head -n 3 /tmp/engine.log | paste -sd,)" = import,run,cleanup
+}
+stop_supervisor() {
+  kill -TERM "$supervisor"
+  wait "$supervisor"
+  test ! -e "$data/backend-instance.json"
+}
+signed_out() { tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -e '.BackendState == "NeedsLogin"' >/dev/null; }
+CONTAINER
+)
+# A volume on an older release, which is this one under another version.
+older_release=$(cat <<'CONTAINER'
+bundled=$(jq -er .version /opt/seed/node_modules/orkestrator/package.json)
+root=$HOME/worker/backend
+old=$root/releases/0.0.1-alpha
+mkdir "$HOME/tmp"
+XDG_RUNTIME_DIR=$HOME/tmp worker-seed >/dev/null 2>&1
+mv "$root/releases/$bundled" "$old"
+grep -rlF --include='*.js' --include=package.json "$bundled" "$old/node_modules/orkestrator" | xargs sed -i "s/${bundled//./\\.}/0.0.1-alpha/g"
+ln -sfn "$old" "$root/current"
+test "$(worker-admin backend)" = backend=0.0.1-alpha
+CONTAINER
+)
 # Each start is followed by a real bun install, on a fresh home volume and on
 # one whose Bun cache belongs to root, as images up to 2.43.5-beta left it.
 # --rm also removes the fresh home, which is an anonymous volume.
 supervisor_checks() {
-docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
-  --mount "type=volume,${2:+src=$2,}dst=/home/bun" -i "$image" bash -seu -s "$1" <<'CONTAINER'
-umask 077
+{ printf '%s\n' "$supervisor"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+  --mount "type=volume,${2:+src=$2,}dst=/home/bun" -i "$image" bash -seu -s "$1"
 kind=$1
-tree() { (cd "$1" && find . -path ./worker -prune -o -printf '%P %l %i %U:%G %m %s %T@\n' | sort | sha256sum); }
+tree() { (cd "$1" && find . \( -path ./worker -o -path ./.ork-worker \) -prune -o -printf '%P %l %i %U:%G %m %s %T@\n' | sort | sha256sum); }
 # A local tarball goes through the cache and needs no network.
 install_package() (
   cd "$(mktemp -d)"
@@ -258,40 +325,9 @@ check_install() {
   test "$(tree "$(asides)")" = "$cache"
   test "$(user_files)" = "$kept"
 }
-shims=$(mktemp -d)
-printf '#!/bin/sh\nexit 0\n' > "$shims/preflight"
-# The engine runs until told to fail, then exits like a crashed dockerd.
-printf '#!/bin/sh\nwhile [ ! -e /tmp/stop-engine ]; do sleep .2; done\nexit 1\n' > "$shims/rootlesskit"
-cat > "$shims/docker" <<'SHIM'
-#!/bin/bash
-case $1 in
-  info) if [[ $* == *CgroupDriver* ]]; then echo systemd; else echo '["name=rootless"]'; fi ;;
-  import) cat > /dev/null; echo import >> /tmp/engine.log ;;
-  run) echo run >> /tmp/engine.log ;;
-  image) echo cleanup >> /tmp/engine.log ;;
-  *) exit 1 ;;
-esac
-SHIM
-chmod 755 "$shims"/*
-export PATH="$shims:$PATH"
-data=$HOME/worker
-supervise() {
-  rm -rf -- "$XDG_RUNTIME_DIR" /tmp/stop-engine /tmp/engine.log
-  start > /tmp/start.out 2>&1 &
-  supervisor=$!
-  for attempt in {1..120}; do
-    [[ -f "$data/backend-instance.json" ]] && break
-    kill -0 "$supervisor"
-    sleep .5
-  done
-  test -f "$data/backend-instance.json"
-  # The isolated probe ran and was cleaned up before any service started
-  # (the backend's own Docker calls follow it).
-  test "$(head -n 3 /tmp/engine.log | paste -sd,)" = import,run,cleanup
-  tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -e '.BackendState == "NeedsLogin"' >/dev/null
-}
 # A supervised service that dies ends the session and stops the others.
 supervise
+signed_out
 check_install
 created=$(stat -c %i "$HOME/.bun")
 touch /tmp/stop-engine
@@ -304,23 +340,23 @@ if tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status >/dev/null 2>&1; then ex
 echo 'Loss of a supervised service stopped the backend and Tailscale'
 # A stop request ends the session cleanly and stops every child.
 supervise
+signed_out
 check_install
 test "$(stat -c %i "$HOME/.bun")" = "$created"
 echo "bun install wrote to its cache after a start and a restart ($kind home)"
-kill -TERM "$supervisor"
-wait "$supervisor"
-test ! -e "$data/backend-instance.json"
+stop_supervisor
 if tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status >/dev/null 2>&1; then exit 1; fi
 echo 'A stop request ended the session and every supervised service'
 if [[ $kind == fresh ]]; then exit 0; fi
-seed() { HOME=$1 XDG_RUNTIME_DIR=$(mktemp -d) worker-seed 2>&1; }
+# Every case is a new worker, which says that it has no saved access yet.
+seed() { HOME=$1 XDG_RUNTIME_DIR=$(mktemp -d) worker-seed 2>&1 | { grep -v '^No saved ' || :; }; }
 # A start interrupted after the rename leaves no cache directory at all.
 rm -rf "$HOME/.bun"
 seed "$HOME" > /dev/null
 check_install
 # The other layouts share the release seeded above, so each start is quick.
 cd "$HOME/cases"
-for case in *; do ln -s "$HOME/worker" "$case/worker"; done
+for case in *; do ln -s "$HOME/worker" "$case/worker"; mkdir -m 700 "$case/.ork-worker"; done
 # Anything but a cache-only tree of root's stays put, and the log says why.
 left_alone() {
   local before output
@@ -359,6 +395,217 @@ moves root-cache .bun/install/cache
 echo 'Cache repair survived an interrupted start and left links and other files alone'
 CONTAINER
 }
+# Two containers after each other on one home, as an update leaves them. The
+# sign-in is made up and offline: tailscaled loads it but cannot connect.
+identity_checks() {
+{ printf '%s\n' "$supervisor"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+  --mount "type=volume,src=$1,dst=/home/bun" -i "$image" bash -seu -s "$2"
+state=$HOME/.ork-worker
+saved=$state/tailscale/tailscaled.state
+digest() { sha256sum < "$1"; }
+has_login() { tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -e '.HaveNodeKey and (.BackendState != "NeedsLogin")' >/dev/null; }
+private() {
+  test "$(stat -c '%U %a' "$state" "$state/tailscale" | sort -u)" = 'bun 700'
+  test -z "$(find "$state" -type f ! -perm 600)$(find "$state" ! -user bun)$(find "$state" -type l)"
+}
+if [[ $1 == first ]]; then
+  supervise
+  signed_out
+  private
+  grep -qx 'No saved Tailscale sign-in. Run ork-worker to sign in.' /tmp/start.out
+  grep -qx 'No saved pairing. Run ork-worker to pair.' /tmp/start.out
+  stop_supervisor
+  bun --no-env-file - <<'BUN'
+const { randomBytes, createHash } = require("node:crypto"), { readFileSync, writeFileSync } = require("node:fs");
+const state = process.env.HOME + "/.ork-worker/";
+const b64 = value => Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64");
+const key = () => "privkey:" + randomBytes(32).toString("hex");
+const user = { ID: 1, LoginName: "smoke@example.invalid", DisplayName: "smoke" };
+const profile = { ID: "abcd", Name: user.LoginName, Key: "profile-abcd", UserProfile: user, NodeID: "nSMOKE", LocalUserID: "",
+  NetworkProfile: { MagicDNSName: "example.ts.net", DomainName: "example.invalid" }, ControlURL: "https://controlplane.tailscale.com" };
+writeFileSync(state + "tailscale/tailscaled.state", JSON.stringify({
+  _machinekey: b64(key()), _profiles: b64({ abcd: profile }), "_current-profile": b64("profile-abcd"),
+  "profile-abcd": b64({ ControlURL: profile.ControlURL, WantRunning: true, LoggedOut: false, Hostname: "ork-worker", NetfilterMode: 2, Config: {
+    PrivateNodeKey: key(), OldPrivateNodeKey: "privkey:" + "0".repeat(64), UserProfile: user, NodeID: "nSMOKE",
+    NetworkLockKey: "nlpriv:" + randomBytes(64).toString("hex") } }),
+}), { mode: 0o600 });
+const { token } = JSON.parse(readFileSync(state + "gateway-auth.json", "utf8"));
+writeFileSync(state + "paired", createHash("sha256").update(token).digest("hex") + "\n", { mode: 0o600 });
+BUN
+  supervise
+  has_login
+  # A node key that survives is the same device to the tailnet.
+  tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -er .Self.PublicKey > "$HOME/node"
+  tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" set --ssh=true
+  digest "$state/gateway-auth.json" > "$HOME/token"
+  stop_supervisor
+  exit 0
+fi
+# A new container on the same home. The real daemon has rewritten the state
+# file since, and it must still read as a usable sign-in.
+supervise
+grep -qx signin=login "$XDG_RUNTIME_DIR/identity"
+has_login
+test "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -er .Self.PublicKey)" = "$(cat "$HOME/node")"
+test "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs | jq '.RunSSH')" = true
+test "$(digest "$state/gateway-auth.json")" = "$(cat "$HOME/token")"
+test "$(digest "$XDG_RUNTIME_DIR/gateway-auth.json")" = "$(cat "$HOME/token")"
+test "$(worker-admin identity)" = 'signin=offline pairing=saved'
+private
+if grep -q 'Run ork-worker to' /tmp/start.out; then exit 1; fi
+# No secret reaches the container log.
+if grep -qE 'orkworker_|privkey|nlpriv' /tmp/start.out; then exit 1; fi
+stop_supervisor
+echo 'A new container kept the Tailscale device, SSH choice and pairing token, all private'
+same_device() {
+  has_login
+  test "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -er .Self.PublicKey)" = "$(cat "$HOME/node")"
+  if grep -q 'could not be used' /tmp/start.out; then exit 1; fi
+}
+# A choice made while the worker is stopped holds from the daemon's start.
+for enabled in false true false; do
+  worker-admin ssh "$enabled"
+  supervise
+  same_device
+  test "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs | jq '.RunSSH')" = "$enabled"
+  stop_supervisor
+done
+private
+echo 'An SSH choice for a stopped worker was in force when Tailscale started'
+# Trouble on the host is no reason to drop a sign-in: status commands that
+# fail for 15 seconds, or a daemon that dies once.
+cat > "$shims/tailscale" <<'SHIM'
+#!/bin/bash
+if [[ -e /tmp/slow-until && $(date +%s) -lt $(cat /tmp/slow-until) ]]; then exit 1; fi
+exec /usr/local/bin/tailscale "$@"
+SHIM
+cat > "$shims/tailscaled" <<'SHIM'
+#!/bin/bash
+if [[ -e /tmp/die-once ]]; then rm /tmp/die-once; exit 1; fi
+if [[ -e /tmp/refuse && -s $HOME/.ork-worker/tailscale/tailscaled.state ]]; then exit 1; fi
+exec /usr/local/bin/tailscaled "$@"
+SHIM
+chmod 755 "$shims"/tailscale*
+echo $(($(date +%s) + 15)) > /tmp/slow-until
+supervise
+same_device
+stop_supervisor
+touch /tmp/die-once
+supervise
+test ! -e /tmp/die-once
+same_device
+stop_supervisor
+echo 'A slow or once failing Tailscale kept its saved sign-in'
+cp "$saved" "$HOME/good"
+damaged() {
+  cp "$HOME/good" "$saved"
+  chmod 600 "$saved"
+  eval "$1"
+  supervise
+  signed_out
+  grep -qx 'The saved Tailscale sign-in could not be used. Run ork-worker to sign in again.' /tmp/start.out
+  test "$(worker-admin identity)" = 'signin=needed pairing=saved'
+  private
+  stop_supervisor
+}
+damaged 'echo garbage > "$saved"'
+damaged 'chmod 644 "$saved"'
+damaged 'mv "$saved" "$HOME/moved"; ln -s "$HOME/moved" "$saved"'
+touch /tmp/refuse
+damaged :
+rm /tmp/refuse
+echo 'Damaged, exposed, linked or refused Tailscale state was discarded and the worker still started'
+echo '{"token":"orkworker_short"}' > "$state/gateway-auth.json"
+supervise
+grep -qx 'The saved pairing token could not be used. Run ork-worker to pair again.' /tmp/start.out
+test "$(digest "$state/gateway-auth.json")" != "$(cat "$HOME/token")"
+test "$(worker-admin identity)" = 'signin=needed pairing=needed'
+echo 'A damaged pairing token was replaced and the worker still started'
+stop_supervisor
+CONTAINER
+}
+# The backend half of a full update, with real releases and the real launcher.
+update_checks() {
+{ printf '%s\n' "$supervisor" "$older_release"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+  --mount type=volume,dst=/home/bun -i "$image" bash -seu
+command=/usr/local/share/ork-worker-command
+test "$(sed -n 2p "$command")" = '# Orkestrator portable worker launcher'
+test "$(tail -n 1 "$command")" = 'main "$@"'
+sh -n "$command"
+supervise
+worker-admin ready 60 0.0.1-alpha
+stop_supervisor
+test "$(worker-admin activate one)" = "backend=$bundled"
+supervise
+worker-admin ready 60 "$bundled"
+# The channel, read as ork-worker reads it, live and stopped.
+query=$(sed -n "/^channel_query='/,/^'/p" "$command" | sed '1d;$d')
+channel() { (cd /opt/seed; bun --no-env-file -e "$query"); }
+# The first boot saved the channel of the alpha it ran.
+test "$(channel)" = unstable
+bun --no-env-file - <<'BUN'
+const { token } = await Bun.file(process.env.XDG_RUNTIME_DIR + "/gateway-auth.json").json();
+const response = await fetch("http://127.0.0.1:38443/__orkestrator/invoke", { method: "POST",
+  headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+  body: JSON.stringify({ command: "set_host_update_channel", args: { channel: "stable" } }) });
+if (!response.ok) throw new Error("Could not set the channel");
+BUN
+test "$(channel)" = stable
+stop_supervisor
+test "$(channel)" = stable
+echo 'The bundled release activated over an older one, and the update channel is readable'
+test "$(worker-admin restore one)" = backend=0.0.1-alpha
+supervise
+worker-admin ready 60 0.0.1-alpha
+stop_supervisor
+# A release that cannot start: the launcher itself goes back, and says so.
+worker-admin activate two >/dev/null
+echo 'process.exit(1)' > "$root/releases/$bundled/node_modules/orkestrator/dist/main.js"
+rm -rf -- "$XDG_RUNTIME_DIR"
+rm -f /tmp/engine.log
+start > /tmp/start.out 2>&1 &
+supervisor=$!
+for attempt in {1..50}; do if [[ -f $XDG_RUNTIME_DIR/gateway-auth.json ]]; then break; fi; sleep .2; done
+if worker-admin ready 60 "$bundled"; then exit 1; fi
+stop_supervisor
+test "$(worker-admin restore two)" = backend=0.0.1-alpha
+supervise
+worker-admin ready 60 0.0.1-alpha
+stop_supervisor
+echo 'A release that does not start was reported, and the previous one restored'
+# The damaged copy is still on the volume. A retry takes the image's again.
+test "$(worker-admin activate three)" = "backend=$bundled"
+supervise
+worker-admin ready 60 "$bundled"
+stop_supervisor
+echo 'A retry replaced the damaged copy of the same release'
+CONTAINER
+}
+# A step killed while it holds the activation lock, then the next one in a new
+# container, where the process has the same PID as the dead holder.
+lock_checks() {
+  local step=(docker run --label "orkestrator.agent-session=$session_id" --network none --pull never
+    --mount "type=volume,src=$1,dst=/home/bun") killed started
+  "${step[@]}" --rm -i "$image" bash -seu <<<"$older_release"
+  killed=$("${step[@]}" -d "$image" worker-admin activate one)
+  docker exec "$killed" bash -c 'until [[ -d $HOME/worker/backend/.activation-lock ]]; do :; done' || :
+  docker kill "$killed" >/dev/null || :
+  docker rm -f "$killed" >/dev/null
+  "${step[@]}" --rm "$image" find /home/bun/worker/backend/.activation-lock -mindepth 1 | grep -q . ||
+    { echo 'The step was not killed inside the lock'; return 1; }
+  started=$SECONDS
+  test "$("${step[@]}" --rm "$image" worker-admin restore one)" = backend=0.0.1-alpha
+  test "$("${step[@]}" --rm "$image" worker-admin activate two)" = \
+    "backend=$("${step[@]}" --rm "$image" jq -er .version /opt/seed/node_modules/orkestrator/package.json)"
+  test "$("${step[@]}" --rm "$image" worker-admin restore two)" = backend=0.0.1-alpha
+  echo "Recovery took over the lock of a killed step in $((SECONDS - started)) s"
+}
+# Nothing to restore on a volume that no worker has booted on.
+empty_checks() {
+  docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+    --mount type=volume,dst=/home/bun "$image" worker-admin restore one
+  echo 'A restore on an empty volume succeeded'
+}
 affected=$(docker volume create --label "orkestrator.agent-session=$session_id")
 trap 'docker volume rm "$affected" >/dev/null' EXIT
 # A real root install recreates the affected cache whatever the image ships.
@@ -392,15 +639,26 @@ chown -R bun:bun no-cache/.bun {root-install,root-cache}/.bun/bin
 chown bun:bun {root-install,root-cache}/.bun root-cache/.bun/install
 chown -R 1234:1234 foreign/.bun
 CONTAINER
-# Both homes are independent, so check them side by side.
+kept=$(docker volume create --label "orkestrator.agent-session=$session_id")
+# The checks are independent, so run them side by side.
 logs=$(mktemp -d)
-trap 'rm -rf -- "$logs"; docker volume rm "$affected" >/dev/null' EXIT
+locked=$(docker volume create --label "orkestrator.agent-session=$session_id")
+trap 'rm -rf -- "$logs"; docker volume rm "$affected" "$kept" "$locked" >/dev/null' EXIT
 supervisor_checks fresh > "$logs/fresh" 2>&1 &
 fresh=$!
 supervisor_checks affected "$affected" > "$logs/affected" 2>&1 &
 other=$!
+{ identity_checks "$kept" first && identity_checks "$kept" second; } > "$logs/identity" 2>&1 &
+identity=$!
+update_checks > "$logs/update" 2>&1 &
+update=$!
+(set -e; lock_checks "$locked"; empty_checks) > "$logs/lock" 2>&1 &
+lock=$!
 status=0
 wait "$fresh" || { status=1; echo 'FAILED on a fresh home volume'; }
 wait "$other" || { status=1; echo 'FAILED on an affected home volume'; }
-cat "$logs/fresh" "$logs/affected"
+wait "$identity" || { status=1; echo 'FAILED on saved access'; }
+wait "$update" || { status=1; echo 'FAILED on activating a release'; }
+wait "$lock" || { status=1; echo 'FAILED on recovering from a killed step'; }
+cat "$logs/fresh" "$logs/affected" "$logs/identity" "$logs/update" "$logs/lock"
 exit "$status"

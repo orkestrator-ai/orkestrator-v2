@@ -363,6 +363,7 @@ describe("StorageService store writers", () => {
       "graphEffects",
       "graphRuns",
       "graphTemplates",
+      "homeStatusRounds",
       "kanban",
       "linear",
       "machineLoadHistory",

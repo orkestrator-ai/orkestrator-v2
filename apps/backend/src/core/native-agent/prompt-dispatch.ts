@@ -58,6 +58,7 @@ import {
   stripCoordinatorContext,
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
+  type CoordinatorConversation,
 } from "@orkestrator/protocol/coordinator";
 import {
   insertUserCommandContext,
@@ -223,7 +224,20 @@ interface CoordinatorTurnWrite {
     lastUserTurnStartedAt?: string;
     requestedMergeUrl?: string;
     homeMachineFilter?: readonly string[];
+    statusTurn?: CoordinatorConversation["statusTurn"];
   };
+}
+
+/** Whether the turn being admitted only answers a status question (`CoordinatorConversation`). */
+function nextStatusTurn(
+  conversation: CoordinatorConversation,
+  turn: { statusQuestion: boolean; replay: boolean },
+): CoordinatorConversation["statusTurn"] {
+  if (!turn.statusQuestion) return turn.replay ? conversation.statusTurn : undefined;
+  const previousTurnStartedAt = conversation.statusTurn
+    ? conversation.statusTurn.previousTurnStartedAt
+    : conversation.lastTurnStartedAt;
+  return previousTurnStartedAt ? { previousTurnStartedAt } : {};
 }
 
 /**
@@ -2235,6 +2249,7 @@ export class NativeAgentPromptDispatch {
                       lastTurnStartedAt: current.lastTurnStartedAt,
                       lastUserTurnStartedAt: current.lastUserTurnStartedAt,
                       requestedMergeUrl: current.requestedMergeUrl,
+                      statusTurn: current.statusTurn,
                       ...(writesHomeMachineFilter(current)
                         ? { homeMachineFilter: current.homeMachineFilter }
                         : {}),
@@ -2247,6 +2262,10 @@ export class NativeAgentPromptDispatch {
                         ? {
                             ...conversation,
                             requestedMergeUrl,
+                            statusTurn: nextStatusTurn(conversation, {
+                              statusQuestion: mailInject && input.statusQuestion === true,
+                              replay: recovery || Boolean(durable.pendingDispatch),
+                            }),
                             lastTurnOrigin: origin,
                             lastTurnStartedAt: startedAt,
                             ...(writesHomeMachineFilter(conversation)

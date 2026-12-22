@@ -98,6 +98,7 @@ import {
 } from "@orkestrator/protocol/contract/domains/node-mail";
 
 import { registerHomeUpdates } from "./registry-home-updates.js";
+import { registerHomeStatus } from "./registry-home-status.js";
 import { registerHomeDelegation } from "./registry-home-delegation.js";
 import type { CommandContext, CommandInvocation } from "./context.js";
 import type { RemoteAccessActor } from "../nodes/index.js";
@@ -182,6 +183,7 @@ function nodes(context: CommandContext): NodeService {
 export function registerNodeCommands(register: CommandRegistrar): void {
   registerHomeDelegation(register);
   registerHomeUpdates(register);
+  registerHomeStatus(register);
   register(getNodeStatusCommand, async (_args, context) => {
     return nodes(context).status();
   });

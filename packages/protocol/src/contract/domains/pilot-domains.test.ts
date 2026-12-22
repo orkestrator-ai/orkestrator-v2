@@ -82,6 +82,40 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "instructions",
     "homeReports",
   ],
+  // The waiting list and status questions, defined new; they had no strict handler.
+  list_waiting_on_user: ["projectIds", "after", "limit"],
+  get_home_status_targets: ["projectIds"],
+  ask_home_project_status: [
+    "coordinatorId",
+    "conversationId",
+    "mailboxIncarnationId",
+    "requestId",
+    "question",
+    "scope",
+    "keys",
+  ],
+  deliver_home_status_question: [
+    "controllerId",
+    "projectId",
+    "repositoryKey",
+    "questionId",
+    "question",
+  ],
+  answer_home_status_question: [
+    "coordinatorId",
+    "conversationId",
+    "mailboxIncarnationId",
+    "projectId",
+    "messageId",
+    "body",
+  ],
+  get_home_status_update: [
+    "coordinatorId",
+    "conversationId",
+    "mailboxIncarnationId",
+    "requestId",
+    "offset",
+  ],
   get_node_project_coordinator: ["projectId"],
   get_worker_request_state: ["environmentId", "tabId"],
   record_node_environment_origin: [
@@ -206,7 +240,7 @@ const ALL: readonly AnyCommandDef[] = [
 ];
 
 describe("pilot definitions", () => {
-  it("cover the 24 pilot commands, the 3 file batches, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands and home delegation, each in version 1 of its domain", () => {
+  it("cover the 24 pilot commands, the 3 file batches, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation and home status, each in version 1 of its domain", () => {
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(FORMER_KEYS).sort());
     for (const def of ALL) {
       expect(def.since).toBe(1);
@@ -237,6 +271,9 @@ describe("pilot definitions", () => {
       deliver_home_project_answer: ["delegationId", "messageId", "questionId"],
       delegate_home_project_work: ["requestId"],
       deliver_home_project_work: ["delegationId"],
+      ask_home_project_status: ["requestId", "scope", "keys"],
+      deliver_home_status_question: ["questionId"],
+      answer_home_status_question: ["messageId"],
       deliver_node_mail: ["steer", "requestId", "nodeParent", "attachments"],
       create_node_action_request: ["requestId"],
       begin_node_file_write: ["sha256"],
@@ -259,17 +296,23 @@ describe("pilot definitions", () => {
 
   it("decode tolerantly: an unknown key is dropped, never refused (§11.4)", () => {
     for (const def of ALL) {
-      const required = def.name.includes("_home_project_")
+      const required = /_home_|^list_waiting_on_user$/u.test(def.name)
         ? Object.fromEntries(
             FORMER_KEYS[def.name]!.map((key) => [
               key,
-              key === "offset"
+              key === "offset" || key === "limit"
                 ? 0
-                : key === "status"
-                  ? "progress"
-                  : key === "homeReports"
-                    ? true
-                    : "value",
+                : key === "projectIds" || key === "keys"
+                  ? ["value"]
+                  : key === "after"
+                    ? null
+                    : key === "scope"
+                      ? "named"
+                      : key === "status"
+                        ? "progress"
+                        : key === "homeReports"
+                          ? true
+                          : "value",
             ]),
           )
         : (REQUIRED_BATCH_ARGS[def.name] ?? {});

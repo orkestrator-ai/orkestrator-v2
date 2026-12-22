@@ -39,6 +39,20 @@ test("a batched mail prompt renders one compact tile per message, styled by kind
   );
 });
 
+test("a combined status update names the project coordinators and opens to every project", async ({
+  page,
+}) => {
+  await page.goto("/mail-tiles?variant=status-update");
+  await expect(tiles(page)).toHaveCount(1);
+  await expect(tiles(page).first()).toHaveAttribute("data-mail-tone", "info");
+  await header(page, /Project coordinators/).click();
+  for (const text of ["example/website (Laptop) replied:", "Did not answer in time (1):"])
+    await expect(tiles(page).getByText(text)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});
+
 test("Enter and Space toggle a tile from the keyboard", async ({ page }) => {
   await page.goto("/mail-tiles");
   const report = tiles(page).nth(0);

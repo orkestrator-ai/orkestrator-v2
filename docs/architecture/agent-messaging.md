@@ -119,7 +119,8 @@ leaves the outbox. A pending handoff, a muted inbox or a storage failure stays
 queued and is retried. A local report that arrives while its handoff is still
 being confirmed waits up to 30 seconds for it.
 
-The main home mailbox accepts only these `home-report` messages and stays
+The main home mailbox accepts only these `home-report` messages and
+[status updates](#status-questions-from-orkestrator), and stays
 out of the address directory. They carry the recorded project, machine and
 request, an explicit status and the coordinator's untrusted text. The subject
 ends with a short tag from the delegation ID, so two projects with the same
@@ -147,6 +148,26 @@ or answer without recording a bounce, so the same request succeeds once the
 user unmutes it. Neither pending reports nor answers transfer to a successor
 conversation. A missing original message or changed repository prevents a
 reply.
+
+### Status questions from Orkestrator
+
+A status question uses its own `system` source, `home-status-question`, so it
+can never be read as delegated work. Its carrier asks for one reply through
+`answer_status_question` and says that it gives no permission to act. It is
+always the only message in its turn: mail is neither batched with it nor
+steered into it, and a request to steer it waits for its own turn. That turn
+is what Control MCP restricts
+([coordinator.md](coordinator.md#status-questions)).
+
+The reply is not mail to Orkestrator. On the command node it is written to the
+round. From a leaf it travels in the durable outbox as a home report whose ID
+names a status question, and the collector writes it to the round. A reply
+that matches no question, comes from another machine, is for a project deleted
+since, or differs from the one already recorded is a `HomeReportRefusedError` and leaves the outbox.
+
+Orkestrator receives one `home-status-update` message per round. Besides
+`home-report`, it is the only source its mailbox accepts. The card names its
+sender as "Project coordinators" and warns that the text is untrusted.
 
 **Placements.**
 
@@ -518,7 +539,8 @@ message for the same mailbox into one prompt, in send order, so three
 worker replies do not become three coordinator turns. Over-budget siblings
 are put back (`held` / `batch-full`) for the next pass.
 
-**Carrier.** `renderAgentMailCarrier` wraps JSON in
+**Carrier.** `renderAgentMailCarrier` (`packages/protocol/src/agent-mail-carrier.ts`,
+which only the backend loads) wraps JSON in
 `<orkestrator-peer-message>`. The body is JSON-escaped so a hostile payload
 cannot close the tag. The wrapper states trust, tells the model to use
 `reply_message` / `ack_message`, and says paths refer to the sender’s
@@ -991,7 +1013,8 @@ capability row says so.
 
 | Topic | Path |
 | --- | --- |
-| Protocol, flags, carrier (rendering and reading it back) | `packages/protocol/src/agent-mail.ts` |
+| Protocol, flags, reading a carrier back | `packages/protocol/src/agent-mail.ts` |
+| Rendering a carrier | `packages/protocol/src/agent-mail-carrier.ts` |
 | Persist, send, inject policy | `apps/backend/src/core/storage/agent-mail.ts` |
 | Drain, batch, presence cache | `apps/backend/src/core/agent-mail-service.ts` |
 | Native inject / presence | `apps/backend/src/core/native-agent/service.ts` |

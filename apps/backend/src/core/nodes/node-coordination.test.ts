@@ -5,7 +5,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { access, utimes } from "node:fs/promises";
 
-import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
 import { registerNodeCommands } from "../commands/registry-nodes.js";

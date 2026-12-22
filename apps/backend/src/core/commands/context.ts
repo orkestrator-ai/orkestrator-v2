@@ -127,6 +127,8 @@ export type CommandContext = {
   nodePortal?: import("../nodes/index.js").NodePortal;
   /** Leaf mail, the outbox and user-approved action requests. */
   nodeCoordination?: import("../nodes/index.js").NodeCoordination;
+  /** Hands out Orkestrator's status questions and combines the replies (command node). */
+  homeStatus?: import("./home-status-sender.js").HomeStatusSender;
   /** Shared usage readings with the nodes this one controls; see `nodes/node-usage-sync.ts`. */
   usageSync?: { noteLocalChange(): void };
   /** Automatic account switching; see `agent-accounts/auto-switch.ts`. */

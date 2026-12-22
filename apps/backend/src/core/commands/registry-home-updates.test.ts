@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { HomeReportRefusedError } from "../nodes/index.js";

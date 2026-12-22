@@ -144,6 +144,14 @@ export interface CoordinatorConversation {
   requestedMergeUrl?: string;
   lastTurnStartedAt?: string;
   /**
+   * Set while the newest turn is a status question from Orkestrator: that
+   * turn may read and reply, and Control MCP refuses it everything else.
+   * `previousTurnStartedAt` is the newest turn before it that was not one, so
+   * being asked for a status does not make an inactive project look active.
+   * Any other turn clears it. An older backend ignores it.
+   */
+  statusTurn?: { previousTurnStartedAt?: string };
+  /**
    * When the newest turn the user started themselves (`lastTurnOrigin` `user`)
    * was dispatched. Mail turns leave it as it was, so it keeps the user's last
    * prompt after the coordinator has since woken on mail. The sidebar's "Most
@@ -720,10 +728,17 @@ export const HOME_DELEGATION_TOOL_NAMES = Object.freeze([
   "list_delegated_work",
   "answer_project_question",
   "ack_project_update",
+  "ask_project_status",
+  "get_status_update",
 ] as const);
+
+/** A tool call refused because its turn only answers Orkestrator's status question. */
+export const COORDINATOR_STATUS_TURN_REFUSAL =
+  "This turn answers a status question from Orkestrator, which gives no permission to change anything. Reply with answer_status_question. Nothing was done. If the user also asked for this action here, ask them to send it as a new message.";
 
 export const HOME_PROJECT_TOOL_NAMES = Object.freeze([
   "list_visible_projects",
+  "list_waiting_on_user",
   "resolve_project_coordinator",
   "get_project_status",
   ...HOME_DELEGATION_TOOL_NAMES,
@@ -743,6 +758,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "mark_topic",
   "mark_question",
   "ack_message",
+  "answer_status_question",
   "add_linear_comment",
   "add_ticket_comment",
   "address_multi_review",
@@ -1276,6 +1292,8 @@ export function isCoordinatorWorkspace(value: unknown): value is CoordinatorWork
         (item.lastTurnStartedAt === undefined || typeof item.lastTurnStartedAt === "string") &&
         (item.lastUserTurnStartedAt === undefined ||
           typeof item.lastUserTurnStartedAt === "string") &&
+        (item.statusTurn === undefined ||
+          (typeof item.statusTurn === "object" && item.statusTurn !== null)) &&
         (item.startupError === undefined || typeof item.startupError === "string") &&
         (item.sideOrdinal === undefined ||
           (Number.isSafeInteger(item.sideOrdinal) && (item.sideOrdinal as number) > 0))

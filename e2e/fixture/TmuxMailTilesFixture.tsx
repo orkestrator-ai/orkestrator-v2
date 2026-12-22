@@ -1,4 +1,5 @@
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { ClaudeTmuxChatTab } from "../../apps/web/src/components/claude/ClaudeTmuxChatTab";
 
 // The real tmux tab over a canned backend, with no tmux and no provider: its

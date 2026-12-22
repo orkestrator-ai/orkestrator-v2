@@ -1,6 +1,7 @@
 /** Pure repository ordering and selection shared by the sidebar and Orkestrator. */
 import type { PortalLayout } from "./portal-layout.js";
 import {
+  MAX_SUMMARY_PROJECTS,
   toNodeProjectSummary,
   type NodeSummariesResult,
   type NodeProjectSummary,
@@ -231,17 +232,13 @@ export function repositoryOpenTarget<M extends RepositoryMachine>(
   return group.find((member) => member.machine.backendId === commandNodeId) ?? group[0] ?? null;
 }
 
-/** Mention suggestions, discovery and delivery use the same visibility and main selection rules. */
-export function homeDirectory(
+function homeMachines(
   layout: PortalLayout,
   { selfId, nodes }: NodeSummariesResult,
   local: readonly Record<string, unknown>[],
   profile: { displayName: string },
-  filter: readonly string[],
-  /** Whether `local` rows carry coordinator activity (`get_projects` with it). */
-  activityKnown = false,
 ) {
-  const machines = orderMachines(
+  return orderMachines(
     [
       {
         backendId: selfId,
@@ -249,6 +246,7 @@ export function homeDirectory(
         name: profile.displayName,
         projects: local.flatMap((row, index) => toNodeProjectSummary(selfId, row, index) ?? []),
         loaded: true,
+        truncated: false,
       },
       ...nodes.map((node) => ({
         backendId: node.nodeId,
@@ -264,18 +262,32 @@ export function homeDirectory(
           node.available &&
           node.loadedAt !== null &&
           (node.freshness === "current" || node.freshness === "degraded"),
+        truncated: node.projects.length >= MAX_SUMMARY_PROJECTS,
       })),
     ],
     layout,
     selfId,
   );
-  const shown = shownMachineIds(machines, filter);
-  for (const machine of machines) if (!machine.loaded) shown.delete(machine.connectionId);
+}
+
+type HomeMachine = ReturnType<typeof homeMachines>[number];
+
+function homeProjects(
+  machines: readonly HomeMachine[],
+  shown: ReadonlySet<string>,
+  layout: PortalLayout,
+  selfId: NodeSummariesResult["selfId"],
+  activityKnown: boolean,
+) {
   const list = repositoryProjectList(machines, shown, layout, selfId);
   return buildRepositoryTree(list.shown).map((entry) => {
     const members = entry.kind === "folder" ? entry.projects : [entry.project];
-    const target = repositoryOpenTarget(members, selfId)!;
+    // A copy on a machine that cannot be reached is chosen only when no other is left.
+    const reachable = members.filter((member) => member.machine.loaded);
+    const target = repositoryOpenTarget(reachable.length ? reachable : members, selfId)!;
     return {
+      /** Whether the chosen coordinator's machine answered its latest read. */
+      reachable: reachable.length > 0,
       copies: members.map(({ machine, project }) => ({
         machine: machine.name,
         local: machine.backendId === selfId,
@@ -294,4 +306,53 @@ export function homeDirectory(
       },
     };
   });
+}
+
+/** Mention suggestions, discovery and delivery use the same visibility and main selection rules. */
+export function homeDirectory(
+  layout: PortalLayout,
+  summaries: NodeSummariesResult,
+  local: readonly Record<string, unknown>[],
+  profile: { displayName: string },
+  filter: readonly string[],
+  /** Whether `local` rows carry coordinator activity (`get_projects` with it). */
+  activityKnown = false,
+) {
+  const machines = homeMachines(layout, summaries, local, profile);
+  const shown = shownMachineIds(machines, filter);
+  for (const machine of machines) if (!machine.loaded) shown.delete(machine.connectionId);
+  return homeProjects(machines, shown, layout, summaries.selfId, activityKnown).map(
+    ({ copies, project }) => ({ copies, project }),
+  );
+}
+
+/**
+ * `homeDirectory` without leaving anything out: machines that are offline or
+ * whose latest read failed stay listed, with the projects last known on
+ * them. For answers that must say what they could not reach. Never a
+ * delivery target by itself: check `reachable` first.
+ */
+export function homeFleet(
+  layout: PortalLayout,
+  summaries: NodeSummariesResult,
+  local: readonly Record<string, unknown>[],
+  profile: { displayName: string },
+  filter: readonly string[],
+) {
+  const machines = homeMachines(layout, summaries, local, profile);
+  const shown = shownMachineIds(machines, filter);
+  return {
+    machines: machines
+      .filter((machine) => shown.has(machine.connectionId))
+      .map(({ backendId, name, loaded, truncated, projects }) => ({
+        nodeId: backendId,
+        machine: name,
+        local: backendId === summaries.selfId,
+        reachable: loaded,
+        /** It has more projects than its summary lists. */
+        truncated,
+        projects,
+      })),
+    projects: homeProjects(machines, shown, layout, summaries.selfId, false),
+  };
 }

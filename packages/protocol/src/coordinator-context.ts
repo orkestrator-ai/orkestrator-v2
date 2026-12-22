@@ -201,7 +201,7 @@ const SCOPE_LINE = `Scope: keep your own work to quick reads, searches and looku
 const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you called it and the call was refused; never assume a refusal.\n`;
 
 /** A coordinator gets no general visual block, so this names what it can show and how. */
-const VISUALS_LINE = `Visuals: show flows and structure as a \`mermaid\` fence, and a comparison or trend as a \`chart\` fence holding one JSON chart spec (the chart payload of create_artifact lists its fields). Make a custom or interactive visual yourself with create_artifact, then publish_artifact: they write only to this conversation, never the checkout.\n`;
+const VISUALS_LINE = `Visuals: show flows and structure as a \`mermaid\` fence, and a comparison or trend as a \`chart\` fence holding one JSON chart spec (the chart payload of create_artifact lists its fields). Make a custom or interactive visual with create_artifact, then publish_artifact: they write only to this conversation, never the checkout.\n`;
 
 /** Opens the rules when they travel in the provider's system channel. */
 export const COORDINATOR_RULES_HEADING =

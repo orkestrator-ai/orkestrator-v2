@@ -268,6 +268,8 @@ describe("buildCoordinatorContext", () => {
     // same files, and every merge of their branches conflicted.
     // The visuals rule adds 336 (2026-12-22): a coordinator gets no general
     // block, and drew no charts or diagrams without being told it could.
+    // The environment link rule took it to 9,912; shorter wording elsewhere
+    // paid for that, so the limit did not move.
     expect(buildCoordinatorContext(longest).length).toBeLessThan(9_800);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_000);

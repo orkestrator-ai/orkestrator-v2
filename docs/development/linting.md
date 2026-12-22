@@ -517,7 +517,7 @@ new.
     exceptions: `storage/service.ts`, `storage/stores.ts` and
     `storage/test-support.ts`.
 
-    The `commands/` boundary has nineteen exceptions for runtime cycles. Most
+    The `commands/` boundary has twenty-one exceptions for runtime cycles. Most
     domains import `commands/index.ts` for a leaf (`dockerExec`,
     `conciseError`, the `CommandContext` type, …), so `index.ts` re-exports
     only modules that reach none of its importers: it does not re-export the
@@ -525,8 +525,9 @@ new.
     directly), the seven registry files whose helpers other domains call
     (`registry-coordinator.ts`, `registry-coordinator-nodes.ts`,
     `registry-docker.ts`, `registry-mcp.ts`, `registry-projects.ts`,
-    `registry-self-improvement.ts`, `registry-user-commands.ts`), or the
-    eleven handler modules that reach the container, environment, server and
+    `registry-self-improvement.ts`, `registry-user-commands.ts`), the two
+    modules the composition root starts (`project-move-journal.ts`,
+    `home-status-sender.ts`), or the eleven handler modules that reach the container, environment, server and
     review layers (`agent-support.ts`, `containers.ts`, `environment.ts`,
     `environment-fork.ts`, `files.ts`, `local-server-lifecycle.ts`,
     `pr-monitor.ts`, `pr-monitor-batch.ts`, `projects.ts`, `review.ts`,

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:1727872849bd435cd67e4d9ff8bde315f5d910c495d18a0a559d56e6d4eec9e8",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "coordinatorId": {
+          "type": "string"
+        },
+        "mailboxIncarnationId": {
+          "type": "string"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": ["conversationId", "coordinatorId", "mailboxIncarnationId", "offset"],
+      "type": "object"
+    }
+  }
+}

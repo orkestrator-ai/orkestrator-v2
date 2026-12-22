@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:b387bb411ab93e548a62efdf65b618f82bb899d4982117291e2a79a5711895b4",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "questionId": {
+          "type": "string"
+        },
+        "repositoryKey": {
+          "type": "string"
+        }
+      },
+      "required": ["controllerId", "projectId", "question", "questionId", "repositoryKey"],
+      "type": "object"
+    }
+  }
+}

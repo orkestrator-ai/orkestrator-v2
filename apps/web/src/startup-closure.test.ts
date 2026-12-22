@@ -118,6 +118,8 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/events.ts",
   "../../../packages/protocol/src/web-annotations.ts",
   "../../../packages/protocol/src/mcp-management.ts",
+  // Only the backend writes a mail carrier; the renderer reads one back.
+  "../../../packages/protocol/src/agent-mail-carrier.ts",
   // The log vocabulary: renderer code logs through `lib/logger.ts`, which
   // registers its areas after first paint (plan item 2011).
   "../../../packages/protocol/src/logger.ts",
@@ -219,6 +221,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * ce24f806a, the graph measures 879 modules and 7,600,383 bytes, and merged
  * again with main at 716407c83 (with the machine tiles change), 878 modules
  * and 7,590,840 bytes, both under the unchanged budget.
+ * The Orkestrator project status branch measured 884 modules and 7,652,917
+ * bytes, over the byte budget. Moving the mail carrier's wording, which only
+ * the backend writes, into `agent-mail-carrier.ts` left 884 modules and
+ * 7,644,410 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

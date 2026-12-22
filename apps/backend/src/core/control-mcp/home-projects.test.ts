@@ -173,6 +173,98 @@ describe("Orkestrator's project directory", () => {
         403,
       );
   });
+  test("status questions go out under the main credential's identity, and an unconfirmed one is never reported as sent", async () => {
+    const { call } = setup();
+    const { overrides, invocations } = harness;
+    const identity = { coordinatorId: "home", conversationId: "main", mailboxIncarnationId: "box" };
+    const ask = { requestId: "s1", question: "Anything blocked?", scope: "named", keys: [key] };
+    overrides.set("ask_home_project_status", () => ({ requestId: "s1", asked: 1 }));
+    expect(await call("ask_project_status", ask)).toEqual({ requestId: "s1", asked: 1 });
+    expect(invocations.at(-1)).toEqual({
+      command: "ask_home_project_status",
+      args: { ...identity, ...ask },
+    });
+    overrides.set("ask_home_project_status", () => {
+      throw new Error("connection lost with secret detail");
+    });
+    const lost = await call("ask_project_status", ask);
+    expect(lost).toMatchObject({ requestId: "s1", status: "unconfirmed" });
+    expect(JSON.stringify(lost)).not.toContain("secret detail");
+    overrides.set("get_home_status_update", () => ({ requestId: "s1", replies: [] }));
+    expect(await call("get_status_update")).toEqual({ requestId: "s1", replies: [] });
+    expect(invocations.at(-1)).toEqual({
+      command: "get_home_status_update",
+      args: { ...identity, offset: 0 },
+    });
+    // Reading the directory alone gives neither.
+    const { url, token } = setup(["home-projects"]);
+    for (const name of ["ask_project_status", "get_status_update"])
+      expect((await rpc(url, token, "tools/call", { name, arguments: {} })).response.status).toBe(
+        403,
+      );
+  });
+  test("the waiting list reads every machine, links environments and keeps an offline one as unknown", async () => {
+    const { call, nodes } = setup();
+    const { overrides, invocations } = harness;
+    nodes[1]!.available = false;
+    const list = (projectIds: unknown, item: Record<string, unknown>) => ({
+      items: [{ id: "1", kind: "question", title: "Which region?", ...item }],
+      total: 1,
+      projects: (projectIds as string[]).map((projectId) => ({
+        projectId,
+        found: true,
+        repositoryHint: projectId === "other" ? null : key,
+        count: projectId === item.projectId ? 1 : 0,
+        unreadable: [],
+      })),
+    });
+    overrides.set("list_waiting_on_user", ({ projectIds }) =>
+      list(projectIds, { projectId: "self", since: "2026-12-01T09:05:00.000Z" }),
+    );
+    overrides.set("invoke_on_node", ({ args }) => ({
+      outcome: "ok",
+      result: list((args as { projectIds: string[] }).projectIds, {
+        projectId: "copy",
+        environmentId: "env-9",
+        environmentName: "Importer",
+        since: "2026-12-01T09:01:00.000Z",
+      }),
+    }));
+    overrides.set("list_home_project_work", () => ({
+      tasks: [
+        { requestId: "r1", project: "App", machine: "Command", status: "question" },
+        { requestId: "r2", project: "App", machine: "Command", status: "delivered" },
+      ],
+      nextOffset: null,
+    }));
+    const answer = await call("list_waiting_on_user");
+    expect(answer).toMatchObject({
+      total: 2,
+      items: [
+        {
+          project: "group/team/app",
+          machine: "bk_first",
+          environment: "Importer",
+          environmentLink: "orkestrator-environment://bk_first/env-9",
+        },
+        { project: "group/team/app", machine: "Command" },
+      ],
+      nextCursor: null,
+      delegatedQuestions: [{ requestId: "r1", project: "App", machine: "Command" }],
+    });
+    expect(answer!.unknown).toEqual(
+      expect.arrayContaining([expect.objectContaining({ machine: "bk_second" })]),
+    );
+    const routed = invocations.filter(({ command }) => command === "invoke_on_node");
+    expect(routed.map(({ args }) => [args.nodeId, args.command])).toEqual([
+      ["bk_first", "list_waiting_on_user"],
+    ]);
+    // Unreadable is null, never an empty list.
+    overrides.set("list_home_project_work", () => {
+      throw new Error("locked");
+    });
+    expect(await call("list_waiting_on_user")).toMatchObject({ delegatedQuestions: null });
+  });
   test("a former main cannot keep using the directory after conversion", async () => {
     const { url, token } = setup();
     harness.overrides.set("get_project_coordinator", () => ({

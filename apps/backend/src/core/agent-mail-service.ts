@@ -3,10 +3,11 @@ import {
   AGENT_MAIL_MAX_PENDING_INJECTS,
   agentMailboxId as agentMailboxIdOf,
   agentMailRouteWakes,
+  isHomeStatusQuestion,
   normalizeAgentMessagingSettings,
-  renderAgentMailCarrier,
   type AgentMessagingSettings,
 } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   isEnvironmentReadyForAgents,
@@ -866,7 +867,7 @@ export class AgentMailService {
       verificationAttempts,
       coalescingUntil,
       rideAlong,
-      steerRequested,
+      steerRequested: steerWanted,
       steerRequestId: verifySteerRequestId,
     } of pending) {
       // Still gathering other notices, or awareness only: it may ride along,
@@ -878,6 +879,10 @@ export class AgentMailService {
         continue;
       }
       const coordinatorId = coordinatorIdFromRuntimeId(mailbox.environmentId);
+      // A status question gets a turn of its own, which may not act: it never
+      // joins a running turn, and no other mail joins the turn that answers it.
+      const statusQuestion = isHomeStatusQuestion(message);
+      let steerRequested = steerWanted && !statusQuestion;
       if (coordinatorId) {
         const workspace =
           await this.storage.coordinators.getCoordinatorWorkspaceById(coordinatorId);
@@ -885,6 +890,7 @@ export class AgentMailService {
         // nobody else's mail, and this conversation's waits until it is retried.
         const conversationId = coordinatorConversationIdFromRuntimeId(mailbox.environmentId);
         const recipient = workspace?.conversations.find((item) => item.id === conversationId);
+        if (recipient?.statusTurn) steerRequested = false;
         if (
           !workspace ||
           workspace.lifecycleState !== "ready" ||
@@ -1125,8 +1131,9 @@ export class AgentMailService {
         continue;
       }
       for (const sibling of pending) {
-        if (batched.length >= MAX_MAIL_INJECT_BATCH) break;
+        if (statusQuestion || batched.length >= MAX_MAIL_INJECT_BATCH) break;
         if (sibling.mailbox.mailboxId !== mailbox.mailboxId) continue;
+        if (isHomeStatusQuestion(sibling.message)) continue;
         if (sibling.message.id === message.id || sibling.deferredUntil || sibling.verifyRequestId)
           continue;
         // Eligibility is per message, not merely per mailbox. A coordinator
@@ -1283,6 +1290,7 @@ export class AgentMailService {
                 prompt: carrier,
                 requestId,
                 allowProviderCommands: false,
+                ...(statusQuestion ? { statusQuestion } : {}),
               }),
         );
       } catch {

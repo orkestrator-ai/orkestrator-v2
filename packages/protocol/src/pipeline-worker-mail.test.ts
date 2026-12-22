@@ -13,11 +13,8 @@ import {
   pipelineWorkerTabId,
   pipelineWorkers,
 } from "./pipeline-worker-mail.js";
-import {
-  agentMailCapabilities,
-  renderAgentMailCarrier,
-  type AgentMailMessage,
-} from "./agent-mail.js";
+import { agentMailCapabilities, type AgentMailMessage } from "./agent-mail.js";
+import { renderAgentMailCarrier } from "./agent-mail-carrier.js";
 
 const ID = "pipeline-1";
 

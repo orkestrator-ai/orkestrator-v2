@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { NativeMessage } from "../../apps/web/src/components/chat/NativeMessage";
 import { VirtualizedMessageList } from "../../apps/web/src/components/chat/VirtualizedMessageList";
 import { getNativeMessageSearchText } from "../../apps/web/src/components/chat/native-message-search";

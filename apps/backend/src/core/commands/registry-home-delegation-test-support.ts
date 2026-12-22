@@ -8,7 +8,7 @@ import { toNodeProjectSummary } from "@orkestrator/protocol/node-summaries";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { LeafNodeMail, emptyNodeMailState, type NodeMailState } from "../nodes/node-mail.js";
 import { NodeMailCollector } from "../nodes/node-mail-collector.js";
-import { HomeReportRefusedError, receiveHomeReport } from "../nodes/index.js";
+import { receiveCollectedHomeReport } from "../nodes/index.js";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registrarFrom } from "./registry-contracts.js";
@@ -138,16 +138,8 @@ export async function setupHomeDelegation() {
     deliver: async () => {
       throw new Error("Unexpected ordinary project mail");
     },
-    // As `NodeCoordination` wires it: only a definitive refusal leaves the outbox.
-    deliverHomeReport: async (nodeId, report, body) => {
-      try {
-        await receiveHomeReport(command.storage, nodeId, report, body);
-        return "delivered";
-      } catch (error) {
-        if (error instanceof HomeReportRefusedError) return "refused";
-        throw error;
-      }
-    },
+    deliverHomeReport: (nodeId, report, body) =>
+      receiveCollectedHomeReport(command.storage, nodeId, report, body),
   });
   collectors.push(collector);
   const origin = {

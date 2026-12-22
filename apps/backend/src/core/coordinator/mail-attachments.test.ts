@@ -7,7 +7,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 
 import { MailWorld, type MailActor } from "../agent-mail-world-test-support.js";

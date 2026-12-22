@@ -20,19 +20,6 @@ export async function loadTabActionRecoveryObserver() {
   };
 }
 
-// Window-level observers that first paint does not wait for. Each reads its state
-// again when it mounts, and until then the alerts pane reads as still loading.
-export async function loadAlertObserver() {
-  return { default: (await import("@/components/layout/AlertObserver")).AlertObserver };
-}
-
-export async function loadContainerHostReachabilityNotice() {
-  return {
-    default: (await import("@/components/docker/ContainerHostReachabilityNotice"))
-      .ContainerHostReachabilityNotice,
-  };
-}
-
 let loaded: Promise<typeof import("@/lib/open-environment-seed")> | undefined;
 
 /** Let hydration register the seed read before a mounting terminal tries to take it. */

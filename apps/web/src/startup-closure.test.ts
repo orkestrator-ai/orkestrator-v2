@@ -232,7 +232,7 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * 890 modules and 7,692,791 bytes there, loads the alert observer and the
  * container reachability notice just after first paint (about 49 KB): each
  * reads its state when it mounts, and the alerts pane reads as loading until
- * then. That left 886 modules and 7,644,236 bytes, under the unchanged budget.
+ * then. That left 887 modules and 7,644,400 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

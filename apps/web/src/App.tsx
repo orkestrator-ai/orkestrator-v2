@@ -81,7 +81,7 @@ import { SshPromptDialog } from "@/components/federation/SshPromptDialog";
 import { FederationEffects } from "@/components/federation/FederationEffects";
 import { RemoteShellApprovalDialog } from "@/components/federation/RemoteShellApprovalDialog";
 import { NodeActionRequestsDialog } from "@/components/federation/NodeActionRequestsDialog";
-import { loadAlertObserver, loadContainerHostReachabilityNotice } from "@/lib/lazy-view-loaders";
+import { loadAlertObserver, loadContainerHostReachabilityNotice } from "@/lib/window-view-loaders";
 import { CoordinatorAccountSwitchNotices } from "@/components/federation/CoordinatorAccountSwitchNotices";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { CommandHandoverDialog } from "@/components/federation/CommandHandoverDialog";

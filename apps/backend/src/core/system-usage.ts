@@ -99,16 +99,23 @@ export const RAM_UNAVAILABLE_CACHE_MS = 30_000;
 export const DARWIN_GPU_SAMPLE_COUNT = 2;
 const DARWIN_GPU_SAMPLE_GAP_MS = 80;
 /**
- * CPU is averaged over the time since the last reading, up to this long. It
- * must stay above the renderer's idle cadence (`SYSTEM_USAGE_IDLE_POLL_MS`,
- * 30 s) with room for a late poll; otherwise every idle reading falls back to a
- * `CPU_FRESH_SAMPLE_MS` point sample and misses the work between polls.
+ * CPU is averaged over about this long, whoever read last. The command does not
+ * say which client asks, so averaging since the previous reading would let one
+ * client's poll cut another's window short and hide a burst from it. It must
+ * stay above the renderer's idle cadence (`SYSTEM_USAGE_IDLE_POLL_MS`, 30 s)
+ * with room for a late poll, so consecutive idle readings leave no gap.
+ */
+const CPU_WINDOW_MS = 35_000;
+/**
+ * How long a counter snapshot is kept to average from. It must stay above
+ * `CPU_WINDOW_MS`. A reading with no snapshot this recent falls back to a
+ * `CPU_FRESH_SAMPLE_MS` point sample.
  */
 const CPU_BASELINE_MAX_AGE_MS = 45_000;
 /**
- * A reading sooner than this after the last one reuses its figure, so a second
- * client polling just behind the first does not get a momentary sample. It must
- * stay below the fastest client cadence (3 s).
+ * A reading sooner than this after the last one reuses its figure, which also
+ * bounds the snapshots kept (`CPU_BASELINE_MAX_AGE_MS` over this). It must
+ * stay below the fastest client cadence (3 s), or that client's figure freezes.
  */
 const CPU_MIN_INTERVAL_MS = 2_000;
 /** The point sample taken when there is no recent reading to average from. */
@@ -520,8 +527,8 @@ export function createSystemUsageReader(
   const delay =
     dependencies.delay ??
     ((milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
-  let previousCpuTimes = cpuTimes(cpus());
-  let previousCpuSampledAt = now();
+  /** Counter snapshots to average from, oldest first; never empty. */
+  let cpuHistory = [{ times: cpuTimes(cpus()), sampledAt: now() }];
   let lastCpuUsage: number | null = null;
   let pendingCpu: Promise<number> | null = null;
   let cachedGpu: { value: number | null; expiresAt: number } | null = null;
@@ -533,24 +540,30 @@ export function createSystemUsageReader(
 
   const calculateCpu = async (): Promise<number> => {
     const sampleStartedAt = now();
-    const baselineAge = sampleStartedAt - previousCpuSampledAt;
-    if (lastCpuUsage === null || baselineAge > CPU_BASELINE_MAX_AGE_MS) {
+    const latestAge = sampleStartedAt - cpuHistory.at(-1)!.sampledAt;
+    if (lastCpuUsage === null || latestAge > CPU_BASELINE_MAX_AGE_MS) {
       const freshBaseline = cpuTimes(cpus());
       await delay(CPU_FRESH_SAMPLE_MS);
       const current = cpuTimes(cpus());
       const usage = cpuPercent(freshBaseline, current);
-      previousCpuTimes = current;
-      previousCpuSampledAt = now();
+      cpuHistory = [{ times: current, sampledAt: now() }];
       lastCpuUsage = usage;
       return usage;
     }
 
-    if (baselineAge < CPU_MIN_INTERVAL_MS) return lastCpuUsage;
+    if (latestAge < CPU_MIN_INTERVAL_MS) return lastCpuUsage;
 
+    // The latest snapshot is recent enough, so at least one is always kept.
+    cpuHistory = cpuHistory.filter(
+      ({ sampledAt }) => sampleStartedAt - sampledAt <= CPU_BASELINE_MAX_AGE_MS,
+    );
+    // The newest snapshot that spans the window, or the longest span there is.
+    const baseline =
+      cpuHistory.findLast(({ sampledAt }) => sampleStartedAt - sampledAt >= CPU_WINDOW_MS) ??
+      cpuHistory[0]!;
     const current = cpuTimes(cpus());
-    const usage = cpuPercent(previousCpuTimes, current);
-    previousCpuTimes = current;
-    previousCpuSampledAt = sampleStartedAt;
+    const usage = cpuPercent(baseline.times, current);
+    cpuHistory.push({ times: current, sampledAt: sampleStartedAt });
     lastCpuUsage = usage;
     return usage;
   };

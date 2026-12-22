@@ -19,6 +19,7 @@
  */
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
+import { OpenObject } from "../../model-schema.js";
 import { nativeSessionsDomain } from "./domain.js";
 import {
   AuthStatusSchema,
@@ -250,6 +251,24 @@ export const getNativeAgentSignInResendCommand = defineCommand({
     logicalSessionKey: optionalUnknown,
   }),
   result: Schema.Struct({ pending: Schema.Boolean }),
+  critical: [],
+});
+
+/**
+ * What a tab a usage limit stopped does at the reset: `schedule` continues the
+ * work then, `now` continues it once the reset has passed, and `cancel` drops a
+ * pending resume. `requestId` is the stopped turn, so a stale tab cannot act on
+ * a later one. The answer is the stop as it now stands, or null once it is no
+ * longer the conversation's last turn.
+ */
+export const setNativeAgentUsageLimitResumeCommand = defineCommand({
+  domain: nativeSessionsDomain,
+  name: "set_native_agent_usage_limit_resume",
+  since: 9,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({ ...sessionKey, requestId: Schema.String, action: Schema.String }),
+  result: Schema.Struct({ stop: Schema.NullOr(OpenObject) }),
   critical: [],
 });
 
@@ -757,6 +776,7 @@ export const NATIVE_AGENT_COMMANDS = [
   getNativeAgentSessionCommand,
   getNativeAgentProjectionCommand,
   getNativeAgentSignInResendCommand,
+  setNativeAgentUsageLimitResumeCommand,
   listNativeAgentSessionActivityCommand,
   getNativeAgentTranscriptUpdateCommand,
   getNativeAgentSessionStateUpdateCommand,

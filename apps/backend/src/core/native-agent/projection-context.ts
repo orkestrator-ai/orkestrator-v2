@@ -29,6 +29,10 @@ import type { NativeAgentWaitingSteer } from "@orkestrator/protocol/native-agent
 import type { PermissionRuleEnforcer } from "../permission-rules/index.js";
 import { sameEncoding } from "./projection-encoding.js";
 import { goalPublicView, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
+import {
+  currentUsageLimitStop,
+  type UsageLimitStopView,
+} from "@orkestrator/protocol/usage-limit-resume";
 import type { NativeAgentResumeIdentityObserver } from "./resume-identity.js";
 import type { NativeAgentSessionTitles } from "./session-titles.js";
 import type { UsageHistoryRecorder } from "../usage-history-recorder.js";
@@ -279,6 +283,19 @@ export function waitingSteersProjectionField(
 export function goalProjectionField(session: PersistedNativeAgentSession) {
   const goal = sessionGoal(session);
   return goal ? { goal: goalPublicView(goal) } : {};
+}
+
+/**
+ * What a view shows about the usage limit that stopped the last turn. Hidden while
+ * a send is unresolved, because that card already asks the user what to do.
+ */
+export function usageLimitStopProjectionField(session: PersistedNativeAgentSession): {
+  usageLimitStop?: UsageLimitStopView;
+} {
+  const stop = currentUsageLimitStop(session);
+  if (!stop || session.pendingDispatch || session.pendingSteer) return {};
+  const { providerSessionId: _providerSessionId, ...view } = stop;
+  return { usageLimitStop: view };
 }
 
 /** One provider snapshot joined by the reads of a session that overlap it. */

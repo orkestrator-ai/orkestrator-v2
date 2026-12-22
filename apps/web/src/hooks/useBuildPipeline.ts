@@ -15,10 +15,12 @@ import {
   useBuildPipelineStore,
   type BuildPipeline,
 } from "@/stores/buildPipelineStore";
+import { configStore } from "@/stores/configStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { useUIStore } from "@/stores/uiStore";
 import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
+import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import type { TicketOperationSnapshot } from "@orkestrator/protocol/contract/domains/pipelines";
 import {
@@ -439,13 +441,23 @@ export function useBuildPipeline() {
             ? null
             : ticketBuildIncompatibility(ownerScope, "the machine running the build"));
         if (refusal) throw new Error(refusal);
+        // Another machine has its own settings for the repository, so it is told
+        // the mode of the project this build was started for.
+        const { config } = scope.store(configStore).getState();
+        const reviewTestCoverage = target
+          ? resolveReviewTestCoverageMode(config.global, config.repositories[ticket.projectId])
+          : undefined;
         const launch = (input: Parameters<LaunchesApi["launchBuildPipeline"]>[0]) =>
           routed
             ? backendForScope(launcher).launchBuildPipeline({
                 ...input,
+                ...(reviewTestCoverage ? { reviewTestCoverage } : {}),
                 nodeId: target ? (target.machine ?? null) : scope.nodeId,
               })
-            : owner.launchBuildPipeline(input);
+            : owner.launchBuildPipeline({
+                ...input,
+                ...(reviewTestCoverage ? { reviewTestCoverage } : {}),
+              });
         const status = (requestId: string) =>
           owner.getTicketOperation({
             projectId: choices.projectId,

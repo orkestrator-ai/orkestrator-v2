@@ -1,8 +1,8 @@
 # Claude bridge
 
-`bridges/claude-bridge` drives the Claude Agent SDK and serves the shared HTTP
-session surface. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
-[`AGENTS.md`](../../AGENTS.md) also apply.
+Drives the Claude Agent SDK and serves the shared HTTP surface.
+[`bridges/AGENTS.md`](../AGENTS.md) and the root [`AGENTS.md`](../../AGENTS.md)
+also apply. Steering: [claude-steering.md](../../docs/architecture/claude-steering.md).
 
 ## One CLI per session
 
@@ -240,8 +240,8 @@ for the transcript detail, output and page routes. When touching it:
   before a boundary, handed to `getSessionMessages` through its `sessionStore`
   option with the row the compaction reached selected as the tip (its logical
   parent, or `lastRecorded` of what it kept). Widen the window when the
-  selected chain needs older rows to relink a preserved segment. `sessionStore` is an alpha option. Rerun the synthetic-rollout tests
-  against the real SDK in `earlier-history.test.ts` on every Claude bump.
+  selected chain needs older rows to relink a preserved segment. `sessionStore` is an alpha option. Rerun
+  `earlier-history.test.ts` (real SDK, synthetic rollouts) on every Claude bump.
 - **The logical parent is often not in the rollout.** The CLI names the newest
   message it holds in memory, and it never records a hook's outcome. The
   bridge hooks every tool call, so a compaction in the middle of a turn names a
@@ -251,7 +251,7 @@ for the transcript detail, output and page routes. When touching it:
   when a block needs it; the retained index holds only offsets and ids, so its
   size follows the number of boundaries, never the length of their lists.
   `claude-compacted-history.live.test.ts` pages back through compactions
-  written by the pinned CLI (loopback model, no credentials); rerun it on
+  written by the pinned CLI (loopback, no credentials); rerun it on
   every Claude bump.
 - **Both hydration sites record where the transcript starts.**
   `hydratePersistedSessionMessages` and `installPromptTranscript` call
@@ -266,7 +266,7 @@ for the transcript detail, output and page routes. When touching it:
   and parses only boundary lines. A block read parses only the lines between
   the boundary it ends at and the one two before it (wider for a rewound
   branch or a preserved segment), up to `EARLIER_WINDOW_MAX_BYTES` (128 MiB),
-  and yields while parsing. Parsed blocks are cached for all sessions together, up to
+  and yields while parsing. Parsed blocks are cached across all sessions, up to
   `EARLIER_BLOCK_CACHE_MAX_BLOCKS` (8) and `EARLIER_BLOCK_CACHE_MAX_BYTES`
   (64 MiB of encoded normalized rows, including restored subagent output).
   The archive indexes subagent sidecars for the epoch and opens transcripts
@@ -279,73 +279,6 @@ for the transcript detail, output and page routes. When touching it:
   unreadable block logs `transcript.earlier-read-failed` with a content-free
   reason: a fixed `UnreadableReason`, or an exception's code or name. A new
   way to give up goes through `unreadable()`.
-
-## Steering waits for the current step
-
-What the CLI does with a message written into a running turn is recorded from
-the real CLI in
-[`test-fixtures/claude-steer-priority.json`](test-fixtures/claude-steer-priority.json)
-by `src/services/claude-steer-priority.live-probe.ts` (credential-free,
-loopback model). `claude-steer-priority.live.test.ts` compares the two in the
-slow tier; record again and read the diff on a CLI bump. It shows:
-
-- **`priority: "now"` does not stop a running command.** The command runs to
-  its end, a later call of the same response is refused, the turn ends as
-  `aborted_tools`, and only then does the message start a turn of its own. It
-  costs the rest of the step and saves no time, so nothing here sends it.
-- **`priority: "next"` is read at the next step**, inside the command's tool
-  result and in the same turn. Every steer is sent this way.
-- **A command moved to the background keeps running**, and the message is read
-  at once. A later call of the same response then starts immediately, without
-  the first one's result.
-- **An interrupt kills the command at once**, and a message already queued
-  runs next. `cancelQueued` withdraws that message instead: it is never read.
-- **An interrupt also works with nothing queued.** A message written after it
-  is read next, in the main turn and in a continuation that background work
-  started. The interrupted result names no input.
-- **`cancelAsyncMessage(uuid)` withdraws one queued message** and leaves the
-  rest, task notifications included. The SDK has it at runtime but not in its
-  types.
-
-When touching steering (`claude-steer-delivery.ts`,
-`claude-steer-background.ts`, `steerClaudeSession`):
-
-- **`applied` means the CLI holds the steer, not that Claude read it.** The
-  transcript row (`steer:<requestId>`) is added when the CLI's
-  `command_lifecycle` frame says the message started. Until then the reading is
-  `waiting`; `GET /session/:id/steer/dispatch` reports it, and the backend acts
-  on it ([native-agent-service.md](../../docs/architecture/native-agent-service.md#steers-the-agent-has-not-read-yet)).
-- **`unread` needs proof.** Either the CLI said it withdrew the message, or its
-  process ended and the rollout does not hold it. Anything else is `unknown`,
-  because the backend sends an `unread` steer again. After a bridge restart the
-  rollout can only prove that a steer was read. A rollout with a line that does
-  not parse proves nothing unless the steer is in it: the record cut short may
-  be the steer.
-- **A steer settled before the request that sent it is answered is reported as
-  settled.** Unread answers `idle`, unaccounted for `unknown`, never `applied`.
-- **Move only a root Bash call that nothing waits on.** A call with a later
-  unstarted call in the same response stays in the foreground: the bridge
-  cannot tell whether that call needs the result, so it assumes so.
-- **Never await `backgroundTasks()` on the frame or hook path.** A refusal, or
-  background tasks being disabled, means the steer waits. It fails neither the
-  steer nor the turn.
-- **"Interrupt and send" is an interrupt, then a `next` message.** The steer is
-  reserved on the turn first (`reserveSteerInput`), so the interrupted result
-  does not end the turn. Steers that were already waiting are withdrawn one by
-  one before the interrupt, so the urgent message is read first; the backend
-  queues them again. Not `cancelQueued`: it would also drop a finished
-  background command's report.
-- **Check the run again after every await in a steer.** Another turn can have
-  replaced the one it was for. A steer that reserved, interrupted and pushed
-  nothing answers `idle`, and the new turn is never interrupted.
-- **Report an interrupt only when the CLI confirmed it** (`interrupted` on the
-  answer). The renderer says "Interrupted" on that alone.
-- **Never offer the CLI a uuid it has cancelled.** It drops the message without
-  a word. A withdrawn steer that is sent again gets a new uuid
-  (`steerInputUuid`); the request id stays the journal's key.
-- **No result names relayed text** (`isSynthetic`), so the turn stops waiting
-  for a relayed steer when it starts, not when a result names it. The backend
-  does not mark agent mail this way today.
 
 ## Session catalogue and transport
 

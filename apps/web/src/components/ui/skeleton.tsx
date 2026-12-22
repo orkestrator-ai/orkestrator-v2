@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
  * the content arrives. It is decorative: label the region that holds the
  * skeletons (`role="status"` with an `aria-label`), not each block.
  *
- * The loading rule is in AGENTS.md ("UI Components"): last known content
+ * The loading rule is in apps/web/AGENTS.md ("Loading states"): last known content
  * first; otherwise a skeleton like this; a spinner only for an action in
  * progress, and only after a delay (`useDelayedFlag`).
  */

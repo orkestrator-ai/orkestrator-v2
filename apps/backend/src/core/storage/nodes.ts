@@ -364,8 +364,20 @@ export class NodesRepository {
     );
   }
 
-  async getNodeRegistry(strict = false): Promise<NodeRegistry> {
-    return this.readNodeRegistry(strict);
+  async getNodeRegistry(): Promise<NodeRegistry> {
+    return this.readNodeRegistry();
+  }
+
+  /**
+   * The registry for a caller that would act on a node's absence. Throws when
+   * the stored registry is unreadable, unsupported or incomplete, and answers
+   * `null` when none was ever written: the first registration writes it, so a
+   * backend that never registered a node has none. Neither is evidence that a
+   * node was removed.
+   */
+  async getNodeRegistryStrict(): Promise<NodeRegistry | null> {
+    const stored = this.context.loadStoreStrict<unknown>(this.nodeRegistryFile());
+    return stored ? readStoredNodeRegistry(stored.value, true).registry : null;
   }
 
   /**
@@ -408,10 +420,9 @@ export class NodesRepository {
     });
   }
 
-  private async readNodeRegistry(strict = false): Promise<NodeRegistry> {
+  private async readNodeRegistry(): Promise<NodeRegistry> {
     const { registry, dropped } = readStoredNodeRegistry(
       await this.context.loadJson<unknown>(this.nodeRegistryFile(), () => null),
-      strict,
     );
     if (dropped > 0 && !this.reportedDroppedNodes) {
       this.reportedDroppedNodes = true;
@@ -449,6 +460,7 @@ export type NodesStorage = Pick<
   | "loadNodeOutcomes"
   | "saveNodeOutcomes"
   | "getNodeRegistry"
+  | "getNodeRegistryStrict"
   | "mutateNodeRegistry"
   | "getNodeAttachments"
   | "mutateNodeAttachments"

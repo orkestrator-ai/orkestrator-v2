@@ -38,6 +38,7 @@ import {
   type NativeAgentProjectionContext,
   goalProjectionField,
   waitingSteersProjectionField,
+  usageLimitStopProjectionField,
 } from "./projection-context.js";
 import { readSteerSupport, withSteerSupport } from "./steer-support.js";
 import { projectedAsyncQuestionResponses } from "./async-question-responses.js";
@@ -439,6 +440,7 @@ export class NativeAgentProgressiveSessionState {
           : {}),
       ...(contextUsage ? { contextUsage } : {}),
       ...goalProjectionField(resolved.session),
+      ...usageLimitStopProjectionField(resolved.session),
       ...this.context.parts.suborkProjectionField(resolved.session),
       ...(asyncQuestionResponses.length > 0 ? { asyncQuestionResponses } : {}),
       ...((stateSnapshot.policy ?? resolved.session.policy)

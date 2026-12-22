@@ -13,7 +13,7 @@
  * runner does not collect it as a suite.
  *
  * This assumes `bun test --parallel` (which implies `--isolate`), the mode
- * AGENTS.md mandates: each test file gets a fresh module registry, so this
+ * the testing guide mandates: each test file gets a fresh module registry, so this
  * module is evaluated once per file exactly as the duplicated preambles were.
  *
  * A non-isolated run (`bun test a.test.ts b.test.ts` without `--isolate` or

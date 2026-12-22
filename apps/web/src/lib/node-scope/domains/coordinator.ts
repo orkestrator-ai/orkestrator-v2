@@ -4,15 +4,16 @@
  * choice (version 1 with the envelope for a node that advertises the domain,
  * today's untyped call otherwise).
  */
-import {
-  coordinatorClient,
-  type CoordinatorApi,
-} from "@orkestrator/protocol/contract/domains/coordinator";
+import type { CoordinatorApi } from "@orkestrator/protocol/contract/domains/coordinator";
 import type { BackendClient } from "@/lib/backend/client";
-import { domainApi } from "./domain-api";
+import { lazyDomainApi } from "./lazy-domain-api";
 
 export type { CoordinatorApi } from "@orkestrator/protocol/contract/domains/coordinator";
 
+// The shell needs only this binding; the contract loads with the first call.
+const loadClient = async () =>
+  (await import("@orkestrator/protocol/contract/domains/coordinator")).coordinatorClient;
+
 export function coordinatorApi(client: BackendClient): CoordinatorApi {
-  return domainApi(client, coordinatorClient);
+  return lazyDomainApi(client, loadClient);
 }

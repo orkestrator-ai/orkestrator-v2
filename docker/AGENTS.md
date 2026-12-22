@@ -24,10 +24,22 @@ These rules apply to `docker/` and to container lifecycle code such as
 
 ## Image contents
 
-The image is built from `oven/bun:1.5.0-debian`, matching the Bun version
-managed in `mise.toml` for development and CI. Every agent CLI version below
+The image is built from `oven/bun:1.5.0-debian`, pinned by its multi-architecture
+index digest on both stages, matching the Bun version managed in `mise.toml`
+for development and CI. Refresh the digest deliberately (`docker buildx
+imagetools inspect oven/bun:<tag>`) for a Bun bump or a base security update;
+`mise run docker:check-base` reports when the tag has moved past the pin.
+`tests/unit/version-drift.test.ts` requires both `FROM` lines to agree. After
+any image change, `bash docker/tests/final-image-smoke.sh <image>` runs the
+built image (CI runs it on both architectures). Every agent CLI version below
 is pinned by an `ARG` in `docker/Dockerfile`, which is its container source of
 truth.
+
+The bridges are built in a separate `bridge-build` stage (manifests and
+patches first, then a `--frozen-lockfile` filtered install, then sources), and
+the delivered image receives only each bridge's runtime directory. Do not move
+bridge builds back into the final stage: the workspace install and build
+layers would ship in the image's history even when deleted later.
 
 Runtimes:
 - Bun, the base image's own binary, registered in mise's shared system tool
@@ -268,45 +280,105 @@ Branded Google Chrome (`channel: "chrome"`) is deliberately absent: Google
 publishes no linux/arm64 package, so installing it would break the image build
 on Apple Silicon.
 
+## Environment storage and lifecycle
+
+New runtimes of a capable image keep `/workspace` and the provider session
+paths in `PROVIDER_STATE_LAYOUT` on two owner-labelled volumes; credentials and
+configuration stay in the container layer, staged per environment from the
+entrypoint's allowlist. Every container mutation is a durable lifecycle
+operation (`containers/lifecycle-service.ts`). A preserving rebuild copies and
+verifies into a new storage set before one commit write; earlier runtimes and
+sets become recovery copies that only the user or environment deletion
+removes. Never add a code path that removes an environment's container or
+volumes outside those operations, and never prune by owner, age or state.
+The living reference is
+[`docs/architecture/container-lifecycle.md`](../docs/architecture/container-lifecycle.md).
+
 ## Network isolation
 
 Containers in `restricted` mode (the default) reach only an allowlist; anything
-else is rejected outright. `full` mode skips the firewall entirely. A
-restricted runtime from a current image is enforced from outside by its egress
-gateway (root `AGENTS.md` "Network Isolation"); the scripts below run in
-whichever container owns the network namespace.
+else is rejected outright. `full` mode skips the firewall entirely.
 
-- GitHub's own ranges are always resolved from `api.github.com/meta` at startup.
+- GitHub's own published ranges are always allowed: from the backend's hourly
+  seed (`git/github-ranges-cache.ts`) when it is under a day old, else a live
+  fetch of `api.github.com/meta`, else a seed or cached copy under a week old;
+  with none the firewall fails closed.
 - Everything else comes from the environment's `ALLOWED_DOMAINS`, which the
   backend builds from the per-environment or global `allowedDomains` plus the
   hosts the enabled agent platforms require (`requiredAgentNetworkDomains`
-  re-adds Codex's, Cursor's, OpenCode's, Grok's and Pi's hosts only when
-  those platforms are enabled). Codex requires `chatgpt.com` and
-  `auth.openai.com`; OpenCode requires `opencode.ai` for its own Zen and Go
-  providers. Pi's
-  list is necessarily partial: it fronts the user's own model providers, so a
+  re-adds Codex's (`chatgpt.com`, `auth.openai.com`, for ChatGPT sign-in),
+  Cursor's, OpenCode's (`opencode.ai`, its own Zen and Go providers), Grok's
+  and Pi's hosts only when those platforms are enabled). Pi's list is
+  necessarily partial: it fronts the user's own model providers, so a
   self-hosted endpoint or a regional mirror is a host only the user knows and
-  belongs in `allowedDomains` rather than being guessed at. A gateway
-  runtime created for a project that declares `aptPackages` setup would
-  install also gets `deb.debian.org` (label `orkestrator-debian-archive=1`,
-  [declared-system-packages.md](../docs/architecture/declared-system-packages.md)).
+  belongs in `allowedDomains` rather than being guessed at. A gateway runtime
+  created for a project that declares `aptPackages` setup would install also
+  gets `deb.debian.org`, recorded as its `orkestrator-debian-archive=1` label
+  ([declared-system-packages.md](../docs/architecture/declared-system-packages.md)).
 - A new install persists `DEFAULT_ALLOWED_DOMAINS`
-  (`packages/protocol/src/network-allowlist.ts`): GitHub, npm, Bun, the
-  Anthropic API, the VS Code marketplace, Context7, and
-  Playwright's CDN. It is the only default list. The renderer seeds its
-  unloaded config from the same constant, and the firewall's fallback for a
-  container with no `ALLOWED_DOMAINS`, `docker/default-allowed-domains`, is
-  generated from it plus every platform's required hosts
-  (`bun scripts/generate-default-allowed-domains.ts`).
+  (`packages/protocol/src/network-allowlist.ts`): GitHub, npm, Bun, mise, the
+  Anthropic API, the VS Code marketplace, Context7, and Playwright's CDN. It
+  omits `sentry.io`, `statsig.anthropic.com` and `statsig.com`: Claude Code,
+  Codex, OpenCode, Pi, Grok and the Cursor SDK (against a loopback Cursor
+  backend, #2298) completed fake-provider turns with those hosts refused
+  (`container-live-telemetry-hosts.test.ts`, to-do 6100). Allowing a service
+  that takes events for any project creates a channel out. It is the only
+  default list. The renderer seeds its unloaded config from the same constant,
+  and the firewall's fallback for a container with no `ALLOWED_DOMAINS`,
+  `docker/default-allowed-domains`, is generated from it plus every platform's
+  required hosts (`bun scripts/generate-default-allowed-domains.ts`).
   `tests/unit/version-drift.test.ts` fails when the committed file is stale or
   a copy of the list reappears elsewhere. A stored user list is never widened
   to match the defaults.
-- DNS and localhost are always allowed. There is no general SSH exception,
-  and under network policy 3 an allowed domain is reachable on TCP 443 only
-  unless its entry names a port (`host:port`, `host:port/udp`); GitHub's
-  ranges also allow TCP 22. Earlier policies open every port of an allowed
-  address. Host access and the rest of the policy are in the root
-  `AGENTS.md` "Network Isolation".
+- DNS (to Docker's resolvers and the upstreams its embedded resolver names)
+  and localhost are always allowed. There is no general outbound SSH
+  exception: SSH reaches GitHub's published ranges and, under policy 3, only
+  hosts whose entry names port 22 (under earlier policies, any allowed
+  address).
+- A container created from an image with `network-policy=3` allows address,
+  protocol and port tuples (`@orkestrator/protocol/network-allowlist`,
+  `firewall-domains.sh`): a bare domain is reachable on TCP 443 only,
+  an entry such as `db.example.com:5432` (TCP) or `example.com:443/udp`
+  opens exactly that port, and GitHub's ranges are open on TCP 443 and 22.
+  A container on an earlier policy receives each entry's domain without its
+  port and still accepts any traffic to an allowed address; it changes only
+  when rebuilt on a policy 3 image, after which a saved list that
+  relied on another port needs a `host:port` entry. The environment's network
+  status says which applies. `ORKESTRATOR_NETWORK_POLICY=2` keeps new
+  containers on policy 2.
+- The list is of addresses, not names: a domain on a shared CDN address also
+  opens the same ports to every other site served from that address. An empty
+  allowlist means nothing beyond GitHub (`ALLOWED_DOMAINS=none`); an
+  environment whose own list is empty uses the global list.
+- Host access depends on the container's network policy. A container created
+  from an image with `network-policy=2` or later runs on its own labelled Docker
+  network with IPv6 disabled; it may reach the host only on the backend's
+  agent-tools port (kept current by `update-firewall.sh --host-ports`) and
+  accepts inbound connections only on its published ports. Older containers
+  (policy 1, default bridge) still allow the whole gateway `/24`, which
+  includes sibling containers, until they are rebuilt.
+- Images with `network-refresh=1` keep the allowlist current in place:
+  resolved addresses expire six hours after their domain last returned them,
+  a root refresher re-resolves on the record TTL, and saving an environment's
+  domains applies them to the running container (`update-firewall.sh
+  --set-domains`), swapping the set atomically, revoking open connections to
+  removed addresses (under policy 3, to removed ports) and storing the list
+  for the next boot. Keep that state in
+  root-only `/run/orkestrator-firewall/`; node owns `/run/orkestrator`.
+- The firewall limits destinations. It does not stop data leaving through an
+  allowed service. Where it runs depends on the image. A restricted runtime
+  from an image with `egress-gateway=1` (and network policy 2 or later) joins
+  the namespace of its own egress gateway, a small companion container that
+  holds `NET_ADMIN`, the environment network, the published ports and the
+  firewall (`apps/backend/src/core/egress-gateway.ts`); the runtime gets no
+  added capability and loses `NET_RAW`, so nothing in it, a root terminal
+  included, can change the rules. Runtimes created without one, from an older
+  image or before the
+  `ORKESTRATOR_EGRESS=in-container` rollout cap was removed, keep the firewall
+  inside the runtime with `NET_ADMIN` until they are rebuilt, and a root
+  terminal (`orkroot`) can change it there. Full-mode containers get
+  neither `NET_ADMIN` nor a gateway. Do not describe a runtime with an
+  in-container firewall as unable to change it.
 - Name checks (`egress-filter=1`, `orkestrator-egress-filter.pl`): a gateway
   on network policy 3 also runs a Perl daemon (base-system `perl-base`, so
   nothing new to download or pin) that the firewall redirects to. New TCP
@@ -317,7 +389,9 @@ whichever container owns the network namespace.
   database). Every DNS query, to Docker's resolver or straight to any
   server, is redirected to it, and only allowlisted names (exact), GitHub's
   own names and `*.docker.internal` are forwarded; the rest get REFUSED with
-  EDE 18. Its sockets carry `SO_MARK` (`0x6f726b`), which the workload
+  EDE 18. So other tenants of a shared address and `<data>.attacker.tld`
+  lookups are refused. The network status reports it as `egressFilter`.
+  Its sockets carry `SO_MARK` (`0x6f726b`), which the workload
   cannot set (no `NET_ADMIN`, `NET_RAW` dropped), and only marked TCP and DNS
   pass the ACCEPT rules. Keep these when changing it:
   - It fails closed. With it dead, redirected connections are refused and
@@ -354,7 +428,8 @@ whichever container owns the network namespace.
   - It does not see a name hidden inside TLS (an encrypted ClientHello,
     domain fronting), checks only the first request of a kept-alive HTTP
     connection, and leaves UDP entries and other protocols to the address
-    rules. A connection to an allowed address completes its handshake with
+    rules; an allowed service still accepts whatever it is sent. A connection
+    to an allowed address completes its handshake with
     the daemon first, so a closed upstream port reads as a reset rather than
     a refusal. Never describe it as preventing exfiltration.
 - The one host port a restricted container may call is the backend's

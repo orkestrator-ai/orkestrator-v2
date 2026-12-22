@@ -156,6 +156,42 @@ test("launch persists the root and selection, announces both resources, and rehy
   expect(changes.some((change) => change.resource === "pane-layout")).toBe(true);
 });
 
+test("a command node's Multi Review starts in the mode it sends", async () => {
+  const { requestId: _requestId, ...fields } = input();
+  const controllerLaunch = async (reservedId: string, mode?: string) => {
+    const outcome = (await commands.get("launch_controller_multi_review")!(
+      {
+        input: { ...fields, requestId: reservedId },
+        reservedId,
+        ...(mode ? { reviewTestCoverage: mode } : {}),
+      },
+      context,
+    )) as MultiReviewActionResult;
+    expect(outcome).toMatchObject({ reused: false, workflow: { id: reservedId } });
+    const saved = (await storage.getMultiReviewWorkflow(reservedId))!;
+    await storage.saveMultiReviewWorkflow(
+      reservedId,
+      environmentId,
+      1,
+      { ...(saved.snapshot as MultiReviewWorkflow), phase: "cancelled" },
+      saved.revision,
+    );
+    return start.mock.calls.at(-1) as unknown[];
+  };
+
+  expect((await controllerLaunch("from-lenient", "lenient")).slice(1)).toEqual([
+    "from-lenient",
+    "lenient",
+  ]);
+  expect((await controllerLaunch("from-strict", "strict")).slice(1)).toEqual([
+    "from-strict",
+    "strict",
+  ]);
+  // No mode, or one this node does not know, leaves it to this node's settings.
+  expect((await controllerLaunch("without-mode")).slice(1)).toEqual(["without-mode"]);
+  expect((await controllerLaunch("from-newer", "future")).slice(1)).toEqual(["from-newer"]);
+});
+
 test("concurrent retries and a fresh registry use the same durable identity and reject changed payloads", async () => {
   const outcomes = await Promise.all(Array.from({ length: 5 }, () => launch()));
   commands = createCommandRegistry();

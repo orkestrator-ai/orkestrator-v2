@@ -326,6 +326,7 @@ import {
   closeEnvironmentCleanupStorage,
   ENVIRONMENT_LIFECYCLE_DRAIN_TIMEOUT_MS,
   EnvironmentLifecycleTaskTracker,
+  PendingUserRequestTracker,
   reconcileInterruptedEnvironmentLifecycleTasks,
 } from "./environments/index.js";
 import { recoverInterruptedEnvironmentMoves } from "./environments/move.js";
@@ -441,6 +442,7 @@ export class OrkestratorBackend {
   /** Working pipe branches in every sidebar, including other machines'. */
   private readonly buildPipelineActivity: BuildPipelineActivity;
   private readonly agentHumanPrompts: AgentHumanPromptMonitor;
+  private readonly pendingUserRequests: PendingUserRequestTracker;
   /** Command-node registry and leaf attachments. */
   readonly nodes: NodeService;
   readonly nodePortal: NodePortal;
@@ -1315,6 +1317,8 @@ export class OrkestratorBackend {
       bridgeBusy: (environmentId, platform) =>
         this.nativeAgents.hasObservedLiveWork(environmentId, platform),
       notify: async ({ quietProjectId, ...notice }) => {
+        // Work waiting for a reset may have somewhere to continue now.
+        this.nativeAgents.usageLimitResumes.accountMoved(notice.platform);
         await this.coordinators.noticeRouter.deliverAutoSwitch(notice, "this machine", {
           coalesceMs: COORDINATOR_STATUS_COALESCE_MS,
           ...(quietProjectId ? { quietProjectId } : {}),
@@ -2098,6 +2102,7 @@ export class OrkestratorBackend {
       transcriptArtifacts: this.transcriptArtifacts,
     });
     context.richInteractions = this.richInteractions;
+    this.pendingUserRequests = new PendingUserRequestTracker(storage, context);
     (
       this.agentTools as {
         setRichInteractionService?: (service: RichInteractionService | null) => void;
@@ -3427,6 +3432,8 @@ export class OrkestratorBackend {
     ]);
     // Agent shell commands waiting on the user (sign-in links, codes, ENTER).
     this.agentHumanPrompts.start();
+    // What is left with the user, on each record; a failed pass retries itself.
+    void this.pendingUserRequests.start();
     this.reserveOwnedPreviewPorts();
     // Node links reach other machines; they start after local recovery and
     // never block it.
@@ -3852,6 +3859,7 @@ export class OrkestratorBackend {
       remove?.();
     });
     stopStepNow("container-oom", () => this.runtime.containerOom.stop());
+    stopStepNow("pending-user-requests", () => this.pendingUserRequests.stop());
     stopStepNow("rich-interactions", () => this.richInteractions.stop());
     stopStepNow("container-logs", () => this.runtime.containerLogs.shutdown());
     stopStepNow("activity-jobs", () => {

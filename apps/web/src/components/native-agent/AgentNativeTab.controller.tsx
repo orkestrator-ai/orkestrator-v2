@@ -91,9 +91,11 @@ import {
 } from "@/lib/chat/artifact-publication-merge";
 import { BackgroundTaskChildrenContext } from "@/components/chat/NativeMessage.shared";
 import { providerFailureRetryRequestId } from "@orkestrator/protocol/provider-failures";
+import { parseUsageLimitStopView } from "@orkestrator/protocol/usage-limit-resume";
 import { actionableProviderFailureId } from "@/lib/provider-failure";
 import { ProviderFailureActionsContext } from "@/components/chat/provider-failure-actions";
 import { useProviderFailureRecovery } from "./useProviderFailureRecovery";
+import { UsageLimitResumeCard } from "./UsageLimitResumeCard";
 import {
   NativeChangeScopeContext,
   type NativeChangeScope,
@@ -167,6 +169,7 @@ import {
 } from "@/hooks/useAgentBackgroundTasks";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import { hideMachineOutputText } from "@orkestrator/protocol/structured-review-transcript";
+import { REVIEW_TEST_COVERAGE_LABELS } from "@orkestrator/protocol/review-test-coverage";
 import {
   presentPeerMailRows,
   createOptimisticNativeMessage,
@@ -427,6 +430,7 @@ export function SharedNativeAgentController({
   initialResume,
   ownsGlobalShortcuts,
   isReviewTab,
+  reviewTestCoverage,
   hideStructuredOutput,
   agentHandoffId,
   consumedAgentHandoffId,
@@ -4409,6 +4413,39 @@ export function SharedNativeAgentController({
       signInResendPending,
     ],
   );
+  const usageLimitStop = projection?.usageLimitStop;
+  // A new object on every state read; the card only changes when its content does.
+  const usageLimitStopKey = usageLimitStop ? JSON.stringify(usageLimitStop) : undefined;
+  const usageLimitCard = useMemo(() => {
+    const stop = usageLimitStopKey
+      ? parseUsageLimitStopView(JSON.parse(usageLimitStopKey))
+      : undefined;
+    // Once a turn runs, the stop is over; the next state read says so too.
+    if (!stop || isRunning || isProviderTurnActive) return null;
+    return (
+      <UsageLimitResumeCard
+        key={`usage-limit-${stop.requestId}`}
+        stop={stop}
+        onAction={(requestId, action) =>
+          backendForScope(composeScope).setNativeAgentUsageLimitResume({
+            environmentId: data.environmentId,
+            agent: platform,
+            logicalSessionKey: sessionKey,
+            requestId,
+            action,
+          })
+        }
+      />
+    );
+  }, [
+    composeScope,
+    data.environmentId,
+    isProviderTurnActive,
+    isRunning,
+    platform,
+    sessionKey,
+    usageLimitStopKey,
+  ]);
   // The list's footer and header: a new element here renders every visible row
   // again (see `StableVirtuoso` in VirtualizedMessageList).
   const transcriptCards = useMemo(
@@ -4441,8 +4478,10 @@ export function SharedNativeAgentController({
       )),
       ...(machineSignInCard && machineSignInInline ? [machineSignInCard] : []),
       ...(claudeSignInCard !== null && claudeSignInInline ? [claudeSignInCard] : []),
+      ...(usageLimitCard ? [usageLimitCard] : []),
     ],
     [
+      usageLimitCard,
       machineSignInCard,
       machineSignInInline,
       claudeSignInCard,
@@ -5459,7 +5498,18 @@ export function SharedNativeAgentController({
       transcriptCards={transcriptCards}
       pinnedAccessory={pinnedCards.length > 0 ? <>{pinnedCards}</> : null}
       statusAccessory={
-        sessionGoal ? <GoalPill goal={sessionGoal} onOpen={() => setGoalPanelOpen(true)} /> : null
+        sessionGoal || (isReviewTab && reviewTestCoverage) ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {sessionGoal ? (
+              <GoalPill goal={sessionGoal} onOpen={() => setGoalPanelOpen(true)} />
+            ) : null}
+            {isReviewTab && reviewTestCoverage ? (
+              <span className="text-xs text-muted-foreground">
+                Test coverage: {REVIEW_TEST_COVERAGE_LABELS[reviewTestCoverage]}
+              </span>
+            ) : null}
+          </div>
+        ) : null
       }
       topAccessory={
         suggestedPrompt ? (

@@ -23,6 +23,7 @@ import {
   type ProjectRef,
 } from "./federation.js";
 import type { NodeView } from "./command-nodes.js";
+import { isFinishedAttentionReason } from "./environment-attention.js";
 import type { NegotiatedDomains } from "./node-client.js";
 import type { GitHubPullRequestMergeability } from "./github-pull-requests.js";
 import { isPrMergeability } from "./pr-merge-readiness.js";
@@ -95,6 +96,20 @@ export interface NodeProjectSummary {
   iconHash?: string;
 }
 
+export const USER_REQUEST_KINDS = ["credential", "card", "shell", "setup-approval"] as const;
+
+export interface UserRequestSummary {
+  /** Stable for the life of the request. */
+  id: string;
+  kind: (typeof USER_REQUEST_KINDS)[number];
+  /** Absent when it belongs to the whole environment. */
+  tabId?: string;
+  since?: string;
+}
+
+/** The most `pendingUserRequests` an environment record holds. */
+export const MAX_USER_REQUESTS = 32;
+
 export interface NodeEnvironmentSummary {
   ref: EnvironmentRef;
   key: string;
@@ -125,6 +140,14 @@ export interface NodeEnvironmentSummary {
     activityAt?: string;
   }[];
   /**
+   * Finished work nobody has looked at: the tabs it is in and when each
+   * finished. Apart from `alertTabs`, whose readers treat every entry as
+   * something that waits on the user or failed.
+   */
+  finishedTabs?: { tabId: string; activityAt?: string }[];
+  /** Unread finished work that no tab owns. */
+  environmentFinished?: true;
+  /**
    * When an environment-wide agent failure (one no tab owns) was recorded, so
    * a later failure is a new alert rather than the dismissed one.
    */
@@ -134,6 +157,14 @@ export interface NodeEnvironmentSummary {
    * apart from `activity`, which reports working while any sibling works.
    */
   waitingTmuxTabs?: { tabId: string; since: string }[];
+  /** When `environmentFinished` was recorded, so later work is a new alert. */
+  environmentFinishedAt?: string;
+  /**
+   * What is left with the user apart from the unread badge, which clears when
+   * its tab is viewed: credential requests, interaction cards, shell prompts
+   * and setup commands that need approval. Identifiers and times only.
+   */
+  userRequests?: UserRequestSummary[];
   /** The error message stays on its owner. */
   lifecycleFailed?: true;
   environmentType?: string;
@@ -503,9 +534,11 @@ export function isNodeUnreadReason(value: unknown): value is NodeUnreadReason {
   return (NODE_UNREAD_REASONS as readonly unknown[]).includes(value);
 }
 
+type UnreadTab = { tabId: string; reason: NodeUnreadReason; activityAt?: string };
+
 /** As in the owner's unread-session list, at most 32 logical sessions. */
-function alertTabsFor(raw: Record<string, unknown>): NodeEnvironmentSummary["alertTabs"] {
-  if (raw.hasUnreadWork !== true) return;
+function unreadTabsFor(raw: Record<string, unknown>): UnreadTab[] {
+  if (raw.hasUnreadWork !== true) return [];
   const prefix = `env-${raw.id}:`;
   const entries = Array.isArray(raw.unreadSessionEntries)
     ? raw.unreadSessionEntries.slice(-32)
@@ -516,7 +549,7 @@ function alertTabsFor(raw: Record<string, unknown>): NodeEnvironmentSummary["ale
           activityAt: raw.lastActivityAt,
         }))
       : [];
-  const tabs: NonNullable<NodeEnvironmentSummary["alertTabs"]> = [];
+  const tabs: UnreadTab[] = [];
   for (const entry of entries) {
     const key: unknown = entry?.sessionKey;
     const reason: unknown = entry?.reason;
@@ -527,12 +560,11 @@ function alertTabsFor(raw: Record<string, unknown>): NodeEnvironmentSummary["ale
       key.length > 2048
     )
       continue;
-    if (reason !== "agent_failed" && reason !== "agent_question" && reason !== "agent_waiting")
-      continue;
+    if (!isNodeUnreadReason(reason)) continue;
     const activityAt = summaryTimestamp(entry.activityAt);
     tabs.push({ tabId: key.slice(prefix.length), reason, ...(activityAt ? { activityAt } : {}) });
   }
-  return tabs.length ? tabs : undefined;
+  return tabs;
 }
 
 /** At most 32, as the owner writes them; anything malformed is dropped. */
@@ -550,6 +582,29 @@ function waitingTmuxTabsFor(
   return tabs.length ? tabs : undefined;
 }
 
+/** Bounded as the owner writes them; anything malformed is dropped. */
+function userRequestsFor(raw: Record<string, unknown>): UserRequestSummary[] {
+  const requests: UserRequestSummary[] = [];
+  if (raw.setupApprovalRequired === true) {
+    const since = summaryTimestamp(raw.setupCompletedAt);
+    requests.push({ id: "setup", kind: "setup-approval", ...(since ? { since } : {}) });
+  }
+  if (!Array.isArray(raw.pendingUserRequests)) return requests;
+  for (const entry of raw.pendingUserRequests.slice(0, MAX_USER_REQUESTS)) {
+    const { id, kind, tabId } = (entry ?? {}) as Record<string, unknown>;
+    const since = summaryTimestamp(entry?.since);
+    if (typeof id !== "string" || !id || id.length > 256) continue;
+    if (kind !== "credential" && kind !== "card" && kind !== "shell") continue;
+    requests.push({
+      id,
+      kind,
+      ...(typeof tabId === "string" && tabId && tabId.length <= 2048 ? { tabId } : {}),
+      ...(since ? { since } : {}),
+    });
+  }
+  return requests;
+}
+
 export function toNodeEnvironmentSummary(
   nodeId: BackendId,
   raw: Record<string, unknown>,
@@ -561,7 +616,27 @@ export function toNodeEnvironmentSummary(
   const deletingStep = environmentDeletionStep(raw);
   const worktree = pathName(raw.worktreePath);
   const lastUserInteractionAt = summaryTimestamp(raw.lastUserInteractionAt);
-  const alertTabs = alertTabsFor(raw);
+  const unreadTabs = unreadTabsFor(raw);
+  const alertTabs = unreadTabs.flatMap(({ reason, ...tab }) =>
+    reason === "agent_failed" || reason === "agent_question" || reason === "agent_waiting"
+      ? [{ ...tab, reason }]
+      : [],
+  );
+  const finishedTabs = unreadTabs.flatMap(({ reason, ...tab }) =>
+    isFinishedAttentionReason(reason) ? [tab] : [],
+  );
+  // Before environment-wide and per-session work were told apart, the one
+  // reason covered both.
+  const environmentFinished =
+    raw.hasUnreadWork === true &&
+    isFinishedAttentionReason(
+      raw.unreadEnvironmentReason ?? (unreadTabs.length ? undefined : raw.unreadReason),
+    );
+  const environmentFinishedAt =
+    environmentFinished && isFinishedAttentionReason(raw.unreadEnvironmentReason)
+      ? summaryTimestamp(raw.unreadEnvironmentFinishedAt)
+      : undefined;
+  const userRequests = userRequestsFor(raw);
   const waitingTmuxTabs = waitingTmuxTabsFor(raw);
   const environmentFailureAt =
     raw.hasUnreadWork === true && raw.unreadEnvironmentReason === "agent_failed"
@@ -584,7 +659,11 @@ export function toNodeEnvironmentSummary(
       : {}),
     ...(lastUserInteractionAt ? { lastUserInteractionAt } : {}),
     hasUnreadWork: raw.hasUnreadWork === true,
-    ...(alertTabs ? { alertTabs } : {}),
+    ...(alertTabs.length ? { alertTabs } : {}),
+    ...(finishedTabs.length ? { finishedTabs } : {}),
+    ...(environmentFinished ? { environmentFinished: true as const } : {}),
+    ...(environmentFinishedAt ? { environmentFinishedAt } : {}),
+    ...(userRequests.length ? { userRequests } : {}),
     ...(waitingTmuxTabs ? { waitingTmuxTabs } : {}),
     ...(environmentFailureAt ? { environmentFailureAt } : {}),
     ...(typeof raw.lifecycleError === "string" && raw.lifecycleError

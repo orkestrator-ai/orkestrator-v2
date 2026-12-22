@@ -44,6 +44,7 @@ import type {
 } from "../../../native-agent.js";
 import type { NativeAgentGoal } from "../../../native-agent-goal.js";
 import type { TrustedUserPromptPresentation } from "../../../review-evidence-frames.js";
+import type { UsageLimitStopRecord } from "../../../usage-limit-resume.js";
 import { asModel, mutableArray, OpenObject, openRecord } from "../../model-schema.js";
 
 const optionalString = Schema.optional(Schema.String);
@@ -668,6 +669,8 @@ const nativeAgentSessionFields = {
   deliveredAgentHandoffIds: selfValidated<string[]>(),
   /** A prompt Claude refused before a sign-in, held to be sent again. */
   signInResend: selfValidated<PersistedNativeAgentSignInResend>(),
+  /** The usage limit that stopped the last turn, and any resume set for its reset. */
+  usageLimitStop: selfValidated<UsageLimitStopRecord>(),
   /** Last applied activity for a request; settled roots may still own background work. */
   activityTurn: Schema.optional(
     openRecord({
@@ -743,6 +746,7 @@ export const NativeAgentProjectionSchema = openRecord({
   recoverableDispatch: optionalObject,
   /** Steers the agent has not read yet (Claude), oldest first. */
   waitingSteers: Schema.optional(Schema.Array(OpenObject)),
+  usageLimitStop: optionalObject,
   suggestedPrompt: optionalString,
   revision: Schema.optional(Schema.Finite),
   generation: Schema.optional(Generation),

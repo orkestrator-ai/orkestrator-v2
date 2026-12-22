@@ -2,6 +2,11 @@ import {
   isAddressFindingsPreExistingFailurePolicy,
   type AddressFindingsPreExistingFailurePolicy,
 } from "./address-findings-pre-existing.js";
+import {
+  DEFAULT_REVIEW_TEST_COVERAGE_MODE,
+  isReviewTestCoverageMode,
+  type ReviewTestCoverageMode,
+} from "./review-test-coverage.js";
 import { isWorkspaceGitBaseline, type WorkspaceGitBaseline } from "./workspace-guard.js";
 import { isReviewValidationRun, type ReviewValidationRun } from "./review-validation.js";
 import { isPipelineLongCheckList, type PipelineLongCheck } from "./build-pipeline-long-checks.js";
@@ -1209,6 +1214,12 @@ export interface PipelineSession {
    */
   addressFindingsPreExistingFailures?: AddressFindingsPreExistingFailurePolicy;
   /**
+   * How strongly this review session was told to ask for tests
+   * (`review-test-coverage.ts`). Absent on other phases and on records written
+   * before it existed, which were `strict`.
+   */
+  reviewTestCoverage?: ReviewTestCoverageMode;
+  /**
    * The Build turn's decision on whether review and the stages after it run
    * (`build-pipeline-build-outcome.ts`). Absent when the agent reported none,
    * which continues as before, and on other phases.
@@ -1587,6 +1598,32 @@ export interface PipelinePromptAttempt {
   dispatchingAt?: string;
 }
 
+/** The mode one round's review started with. */
+export interface PipelineReviewTestCoverage {
+  iteration: number;
+  mode: ReviewTestCoverageMode;
+}
+
+function isPipelineReviewTestCoverage(value: unknown): value is PipelineReviewTestCoverage {
+  return (
+    isRecord(value) &&
+    typeof value.iteration === "number" &&
+    Number.isSafeInteger(value.iteration) &&
+    value.iteration >= 0 &&
+    isReviewTestCoverageMode(value.mode)
+  );
+}
+
+/** The mode of the current round's review; `strict` for one that recorded none. */
+export function pipelineReviewTestCoverage(
+  pipeline: Pick<BuildPipeline, "iteration" | "reviewTestCoverage">,
+): ReviewTestCoverageMode {
+  const recorded = pipeline.reviewTestCoverage;
+  return recorded?.iteration === pipeline.iteration
+    ? recorded.mode
+    : DEFAULT_REVIEW_TEST_COVERAGE_MODE;
+}
+
 export interface BuildPipeline {
   /** Durable coordinator launch receipt installed at initial admission only. */
   coordinatorLaunchId?: string;
@@ -1626,6 +1663,17 @@ export interface BuildPipeline {
    * older client does not know.
    */
   stoppedReviewerIds?: string[];
+  /**
+   * The test coverage mode the round's review started with. Its retries,
+   * resumes and consolidation read this rather than the settings; a later
+   * round or an explicit restart of the review takes the mode in force then.
+   */
+  reviewTestCoverage?: PipelineReviewTestCoverage;
+  /**
+   * The mode of the project a build was started for on another machine. Every
+   * review of this pipeline uses it instead of this machine's settings.
+   */
+  launchReviewTestCoverage?: ReviewTestCoverageMode;
   phase: BuildPhase;
   sessions: PipelineSession[];
   currentSessionIndex: number;
@@ -2190,6 +2238,8 @@ function isPipelineSession(value: unknown): value is PipelineSession {
     (value.addressFindingsPreExistingFailures === undefined ||
       (value.phase === "address-findings" &&
         isAddressFindingsPreExistingFailurePolicy(value.addressFindingsPreExistingFailures))) &&
+    (value.reviewTestCoverage === undefined ||
+      (value.phase === "review" && isReviewTestCoverageMode(value.reviewTestCoverage))) &&
     (value.buildOutcome === undefined ||
       (value.phase === "build" && isPipelineBuildOutcome(value.buildOutcome))) &&
     (value.error === undefined ||
@@ -2753,6 +2803,10 @@ export function isBuildPipeline(value: unknown): value is BuildPipeline {
       !isBuildPipelineEnvironmentOptions(value.environmentOptions)) ||
     (value.reviewFanout !== undefined && !isReviewFanoutState(value.reviewFanout)) ||
     (value.stoppedReviewerIds !== undefined && !isStoppedReviewerIds(value.stoppedReviewerIds)) ||
+    (value.reviewTestCoverage !== undefined &&
+      !isPipelineReviewTestCoverage(value.reviewTestCoverage)) ||
+    (value.launchReviewTestCoverage !== undefined &&
+      !isReviewTestCoverageMode(value.launchReviewTestCoverage)) ||
     (value.source !== undefined && !isPipelineSource(value.source)) ||
     !isOptionalNonBlankString(value.featurePlanId) ||
     !isOptionalNonBlankString(value.admissionKey) ||

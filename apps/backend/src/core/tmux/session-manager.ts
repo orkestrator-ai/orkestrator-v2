@@ -1198,7 +1198,7 @@ export class TmuxSession {
     // also reconciles this source if the write fails.
     const tmux = context.runtime.tmux;
     if (kind === "Stop") {
-      void tmux.noteTurnFinished(context, this.environmentId);
+      void tmux.noteTurnFinished(context, this.environmentId, this.tabId);
     } else if (kind === "StopFailure") {
       void tmux
         .noteTurnFailed(

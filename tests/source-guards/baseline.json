@@ -330,7 +330,7 @@
     "apps/web/src/lib/native/clipboard.ts": 4,
     "apps/web/src/lib/native/process.ts": 3,
     "apps/web/src/lib/native/shell.ts": 1,
-    "apps/web/src/lib/native/window.ts": 3,
+    "apps/web/src/lib/native/window.ts": 1,
     "apps/web/src/lib/pane-layout-authoritative.ts": 6,
     "apps/web/src/lib/pane-layout-persistence.ts": 1,
     "apps/web/src/lib/preview-external.ts": 1,

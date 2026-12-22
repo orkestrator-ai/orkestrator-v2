@@ -909,7 +909,7 @@ mock.module("@/lib/pane-layout-authoritative", () => ({
 }));
 
 // The hydrator has its own test file. Snapshot and restore per the Bun mock
-// rules in AGENTS.md so a non-isolated run does not leave it faked.
+// rules in the testing guide so a non-isolated run does not leave it faked.
 mock.module("@/stores/filesPanelChromeStore", () => ({
   ...realFilesPanelChromeSnapshot,
   // The mobile Alerts tool opens the real panel through `getState`.
@@ -1532,17 +1532,17 @@ describe("ActionBar grid presentation", () => {
     });
     try {
       const { scope } = renderInAppCommandScope(<ActionBar presentation="grid" />);
-      const alerts = screen.getByRole("button", { name: "Alerts, 1 unread" });
+      const alerts = screen.getByRole("button", { name: "Alerts, 1 needs you" });
       expect(alerts.textContent).toBe("Alerts1");
       fireEvent.click(alerts);
       expect(chrome.getState().isOpen).toBe(true);
       expect(scope.store(realStoresSnapshot.filesPanelStore).getState().activeTab).toBe("alerts");
       // Opening the list reads nothing.
-      expect(useAlertsStore.getState().unread).toBe(1);
+      expect(useAlertsStore.getState().counts["needs-you"]).toBe(1);
     } finally {
       act(() => {
         chrome.getState().closePanel();
-        useAlertsStore.setState({ rows: [], unread: 0, ready: false });
+        useAlertsStore.setState(useAlertsStore.getInitialState(), true);
       });
       useAlertsStore.persist.clearStorage();
     }

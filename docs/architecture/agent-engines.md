@@ -774,7 +774,7 @@ A steer waits for Claude's current step instead of cutting it short, and a
 foreground command that has run for about three seconds is moved to the
 background so the steer is read without waiting for it. "Interrupt and send"
 stops the step and goes ahead of steers still waiting. What the CLI does in each case is recorded; see
-[Steering waits for the current step](../../bridges/claude-bridge/AGENTS.md#steering-waits-for-the-current-step).
+[Steering waits for the current step](claude-steering.md#steering-waits-for-the-current-step).
 
 Background shell commands are bounded. Since Claude Code 2.1.285 an Agent SDK
 session stops a `run_in_background` command at its `timeout` (30 minutes by
@@ -1250,6 +1250,11 @@ database through `/api/integration` and `/api/credential`
 `auth.json` is kept only as the copy containers are handed.
 
 ### Maintaining the OpenCode integration
+
+OpenCode 2.x is the only OpenCode line; OpenCode 1.x and its
+`@opencode-ai/sdk` were retired on 2026-11-11. The backend talks to OpenCode
+2's own `/api/*` server through `OpenCode2Client`
+(`apps/backend/src/core/opencode2/client.ts`); do not add an OpenCode SDK.
 
 Agent version bumps follow
 [`docs/development/upgrade-agents.md`](../development/upgrade-agents.md). On an

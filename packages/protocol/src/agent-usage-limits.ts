@@ -133,5 +133,5 @@ export function exhaustedUsageWindows(
  */
 export function agentAccountSwitchEffect(platform: AgentAccountPlatform): string {
   const name = platform === "claude" ? "Claude" : "Codex";
-  return `Machine-wide: every ${name} session on that machine moves to the new account. Idle sessions pick it up on their next turn (the bridge is replaced and the conversation resumes from the shared transcript); a turn already running finishes on the old account and the session moves once it is idle. No restart is needed. Tabs that stopped on a usage limit need a new prompt (for example "continue") to run again.`;
+  return `Machine-wide: every ${name} session on that machine moves to the new account. Idle sessions pick it up on their next turn (the bridge is replaced and the conversation resumes from the shared transcript); a turn already running finishes on the old account and the session moves once it is idle. No restart is needed. Tabs that stopped on a usage limit need a new prompt (for example "continue") to run again, unless the user set them to resume when the limit resets.`;
 }

@@ -158,6 +158,7 @@ import {
 import { NativeAgentTurnRecovery } from "./turn-recovery.js";
 import { NativeAgentUsageLimitResend } from "./usage-limit-resend.js";
 import { NativeAgentWaitingSteers } from "./waiting-steers.js";
+import { NativeAgentUsageLimitResumes } from "./usage-limit-resume.js";
 import { NativeAgentCatalogCache } from "./catalog-cache.js";
 import { NativeAgentInteractionTracker } from "./interaction-tracker.js";
 import { NativeAgentLaunchActivityReconciler } from "./launch-activity-reconciler.js";
@@ -607,6 +608,8 @@ export class NativeAgentService {
    */
   private readonly turnRecovery: NativeAgentTurnRecovery;
   private readonly usageLimitResend: NativeAgentUsageLimitResend;
+  /** Tabs a usage limit stopped, continued when it resets. */
+  readonly usageLimitResumes: NativeAgentUsageLimitResumes;
 
   sessionInlineQuestion(
     environmentId: string,
@@ -746,6 +749,17 @@ export class NativeAgentService {
       // It continues a turn something else started, so it keeps that origin.
       dispatchPrompt: (input, prepare) =>
         this.dispatchPromptInternal(input, prepare, false, false, true),
+      noteStopped: (session, input) => this.usageLimitResumes.noteStopped(session, input),
+    });
+    this.usageLimitResumes = new NativeAgentUsageLimitResumes({
+      storage,
+      stops: () => this.options.usageLimitStops,
+      automatic: async () => (await this.storage.loadConfig()).global.usageLimitAutoResume === true,
+      now: () => this.now(),
+      requestOutcome: (input) =>
+        this.sessionRequestOutcome({ ...input, ignoreQueuedPrompts: true }),
+      observedActivity: (key) => this.launches.observedActivity(key),
+      dispatch: (input, prepare) => this.promptDispatch.dispatchPreparedIntent(input, prepare),
     });
     // Optional because narrow test doubles of the storage omit the store.
     this.permissionRules =
@@ -1754,6 +1768,9 @@ export class NativeAgentService {
       this.waitingSteers.start(),
     ]);
     if (this.stopped) return;
+    await this.usageLimitResumes.start();
+    // Shutdown may have run during that read, and it has already stopped the queues.
+    if (this.stopped) return;
     const launchReconcileIntervalMs = this.options.launchReconcileIntervalMs;
     const progressMs = Number.isFinite(launchReconcileIntervalMs)
       ? Math.max(20, launchReconcileIntervalMs as number)
@@ -2441,9 +2458,14 @@ export class NativeAgentService {
   }
 
   /** Discard a parked dispatch or steer without sending it. */
-  discardRecoverableDispatch(
+  async discardRecoverableDispatch(
     input: NativeAgentProjectionInput & { requestId: string },
   ): Promise<{ discarded: boolean }> {
+    // First, so the timer cannot send again what the user is giving up on.
+    await this.usageLimitResumes.dispatchDiscarded(
+      nativeAgentSessionStorageKey(input.environmentId, input.agent, input.logicalSessionKey),
+      input.requestId,
+    );
     return this.promptDispatch.discardRecoverableDispatch(input);
   }
 
@@ -2464,6 +2486,9 @@ export class NativeAgentService {
         nativeAgentSessionStorageKey(input.environmentId, input.agent, input.logicalSessionKey),
       ),
       this.sessionOperations.stopProjectionSession(input),
+      this.usageLimitResumes.userStop(
+        nativeAgentSessionStorageKey(input.environmentId, input.agent, input.logicalSessionKey),
+      ),
       // Stopping the caller stops what it asked for. Its own bound on a bridge
       // that does not answer keeps this from holding Stop up indefinitely.
       this.options.suborks?.stopForSession(
@@ -3180,6 +3205,7 @@ export class NativeAgentService {
     // Held checks are tracked work; shutdown waits for them below.
     this.promptDispatch.releasePassiveSteerChecks();
     this.goals.stop();
+    this.usageLimitResumes.stop();
     // Before settling projections: a title run in flight is what they wait on.
     await this.options.sessionTitles?.shutdown().catch(() => undefined);
     this.unsubscribeObservationWakeups?.();
@@ -3196,13 +3222,15 @@ export class NativeAgentService {
       this.launches.pendingLaunchTasks().length > 0 ||
       this.promptQueues.pendingDrains().length > 0 ||
       this.turnRecovery.pendingTasks().length > 0 ||
-      this.usageLimitResend.pendingTasks().length > 0
+      this.usageLimitResend.pendingTasks().length > 0 ||
+      this.usageLimitResumes.pendingTasks().length > 0
     ) {
       await Promise.allSettled([
         ...this.launches.pendingLaunchTasks(),
         ...this.promptQueues.pendingDrains(),
         ...this.turnRecovery.pendingTasks(),
         ...this.usageLimitResend.pendingTasks(),
+        ...this.usageLimitResumes.pendingTasks(),
       ]);
     }
     await this.providerRegistry.shutdown();

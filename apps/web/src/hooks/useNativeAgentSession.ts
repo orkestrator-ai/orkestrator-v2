@@ -1871,6 +1871,9 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(hasAuthoritativeState && current.retiredDispatch
           ? { retiredDispatch: current.retiredDispatch }
           : {}),
+        ...(hasAuthoritativeState && current.usageLimitStop
+          ? { usageLimitStop: current.usageLimitStop }
+          : {}),
         // Task cards and subork groups are cached presentation, like the
         // transcript itself. A failed state read or remount revokes action
         // authority, not knowledge of the children: removing these makes
@@ -2065,6 +2068,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(value.recoverableDispatch ? { recoverableDispatch: value.recoverableDispatch } : {}),
         ...(value.waitingSteers ? { waitingSteers: value.waitingSteers } : {}),
         ...(value.retiredDispatch ? { retiredDispatch: value.retiredDispatch } : {}),
+        ...(value.usageLimitStop ? { usageLimitStop: value.usageLimitStop } : {}),
         ...(value.backgroundTasks ? { backgroundTasks: value.backgroundTasks } : {}),
         ...(value.suggestedPrompt ? { suggestedPrompt: value.suggestedPrompt } : {}),
         ...(value.completionBlockedByBackgroundTasks === undefined

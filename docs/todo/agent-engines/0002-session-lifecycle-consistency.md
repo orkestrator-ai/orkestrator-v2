@@ -107,8 +107,8 @@ left is the live Cursor run (whose resumed transcript lost the first prompt on
 ## Current state
 
 - **Retention is decided.** Closing a tab retains the conversation on every
-  platform. This is policy in AGENTS.md ("Tab close and conversation
-  retention"), `bridges/AGENTS.md` and
+  platform. This is policy in `bridges/AGENTS.md` ("Tab close and conversation
+  retention") and
   [`agent-engines.md`](../../architecture/agent-engines.md#closing-a-tab-retains-the-conversation).
 - **Close path.**
   - Every managed bridge serves `POST /session/:id/close`. Backend teardown
@@ -417,7 +417,7 @@ the history it starts from.
     state file never gets its old run back as `activeRun`. A retried ID aimed at
     an old run therefore answers `idle` or `mismatch` and is never sent.
   - A steer the backend still has parked cannot have been evicted. Storage
-    refuses every other request ID for a session while one is parked (AGENTS.md,
+    refuses every other request ID for a session while one is parked (`bridges/AGENTS.md`,
     "A parked dispatch blocks its whole session"), so no new steer creates
     eviction pressure.
 

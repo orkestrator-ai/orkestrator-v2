@@ -28,6 +28,7 @@ import { reviewerBlockedReason, reviewerCouldNotStart } from "@orkestrator/proto
 import type { MultiReviewTabData } from "@/types/paneLayout";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
+import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { StructuredReviewReportView } from "./StructuredReviewReportView";
 import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { useMultiReviewStore } from "@/stores/multiReviewStore";
@@ -1486,6 +1487,7 @@ function MultiReviewOverviewTab({
       <StructuredReviewReportView
         report={workflow.consolidatedReport}
         heading="Consolidated Multi Review"
+        testCoverage={reviewTestCoverageMode(workflow.reviewTestCoverage)}
         collapsibleSections
         sectionExpansionKey={`multi-review/${workflow.id}/consolidated-report-section`}
       />
@@ -1880,6 +1882,7 @@ function MultiReviewOverviewTab({
               <StructuredReviewReportView
                 report={reviewer.report}
                 heading="Reviewer report"
+                testCoverage={reviewTestCoverageMode(workflow.reviewTestCoverage)}
                 collapsibleSections
                 showRawJson={false}
                 sectionExpansionKey={`multi-review/${workflow.id}/reviewer/${reviewer.id}/report-section`}

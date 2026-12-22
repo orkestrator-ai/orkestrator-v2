@@ -1,6 +1,6 @@
 /**
  * Which background events alert the user, and how. Despite the name this also
- * holds the one desktop-notification preference: it is the same "is this event
+ * holds the desktop-notification preferences: they are the same "is this event
  * worth interrupting me for" choice, stored and synced the same way.
  */
 export interface NotificationSoundSettings {
@@ -11,6 +11,10 @@ export interface NotificationSoundSettings {
   agentQuestion: boolean;
   /** A desktop notification for the same question/waiting events. */
   questionDesktopNotification: boolean;
+  /** A desktop notification when an agent fails. */
+  failureDesktopNotification: boolean;
+  /** A desktop notification when an agent finishes. */
+  finishedDesktopNotification: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_SOUND_SETTINGS: Readonly<NotificationSoundSettings> =
@@ -20,6 +24,8 @@ export const DEFAULT_NOTIFICATION_SOUND_SETTINGS: Readonly<NotificationSoundSett
     coordinatorReport: true,
     agentQuestion: true,
     questionDesktopNotification: true,
+    failureDesktopNotification: true,
+    finishedDesktopNotification: false,
   });
 
 const SETTING_KEYS = Object.keys(DEFAULT_NOTIFICATION_SOUND_SETTINGS) as Array<

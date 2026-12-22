@@ -575,7 +575,7 @@ reviewable handoff draft for an ordinary conversation; nothing is submitted,
 approved, committed or deployed automatically.
 
 Links survive tab closure, because closing a native tab retains its
-conversation (see [Tab close and conversation retention](../../AGENTS.md#tab-close-and-conversation-retention)).
+conversation (see [Tab close and conversation retention](../../bridges/AGENTS.md#tab-close-and-conversation-retention)).
 Code: `apps/backend/src/core/design/session-links.ts`,
 `apps/web/src/components/design/design-session-links.ts`.
 

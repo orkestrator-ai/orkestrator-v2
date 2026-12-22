@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import { watchCoordinatorPullRequest } from "@/lib/backend/coordinator";
 import { invoke } from "@/lib/native/backend";
 import {
   CoordinatorPullRequestWatchProvider,
@@ -35,6 +36,17 @@ function mail(overrides: Partial<PeerMailPresentation> = {}): PeerMailPresentati
     ...overrides,
   };
 }
+
+// The coordinator contract loads with the page's first call (`lazyDomainApi`).
+// Load it first, as opening the coordinator does in the app, so each report
+// below reaches `invoke` in the tick it is made.
+beforeAll(async () => {
+  await watchCoordinatorPullRequest(
+    "first-call",
+    { owner: "acme", repo: "app", number: 1 },
+    "opened",
+  ).catch(() => undefined);
+});
 
 describe("PullRequestUpdateNotice", () => {
   afterEach(() => {

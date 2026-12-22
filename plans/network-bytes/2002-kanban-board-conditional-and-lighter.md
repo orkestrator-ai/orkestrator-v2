@@ -49,7 +49,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 - Live events stay incremental hints over authoritative snapshots. A missed event stays detectable (a revision gap, a token mismatch or a reconcile frame) and falls back to a full read.
 - Older clients, older backends and older nodes keep working: a new field or answer form is negotiated or ignored when unknown. Follow [version-compatibility.md](../../docs/architecture/version-compatibility.md#domain-contracts) for any command or contract change.
-- The board keeps its last known cards while a read is in flight (loading-state rule in `AGENTS.md`).
+- The board keeps its last known cards while a read is in flight (loading-state rule in `apps/web/AGENTS.md`).
 
 ## Decisions
 
@@ -63,7 +63,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Validation
 
-`mise run format:check`, `mise run lint`, `mise run typecheck`, and the owning tests through `mise run test:files`. Scenario suites this area adds: `mise run test:browser` (browser-visible renderer flow). Review preparation runs `mise run test` once against the committed branch. Follow `AGENTS.md`, "Choosing validation for a change".
+`mise run format:check`, `mise run lint`, `mise run typecheck`, and the owning tests through `mise run test:files`. Scenario suites this area adds: `mise run test:browser` (browser-visible renderer flow). Review preparation runs `mise run test` once against the committed branch. Follow [Choosing validation for a change](../../docs/development/testing-guide.md#choosing-validation-for-a-change).
 
 ## Needs live evidence or user approval
 

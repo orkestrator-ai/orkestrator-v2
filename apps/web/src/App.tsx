@@ -1,6 +1,6 @@
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { detectShortcutPlatform, isZoomResetShortcut } from "@/lib/keyboard-shortcuts";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@/lib/native/events";
 import { exit, restart } from "@/lib/native/process";
 import { getCurrentWindow } from "@/lib/native/window";
@@ -20,7 +20,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { LazyArtifactLiveHost } from "@/components/chat/rich/LazyArtifactLiveHost";
 import { ErrorDetailsDialog } from "@/components/errors";
 import { LazyHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
-import { ContainerHostReachabilityNotice } from "@/components/docker/ContainerHostReachabilityNotice";
+import { LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
 import { Checkbox } from "@/components/ui/checkbox";
 import { BackendVersionReminder } from "@/components/BackendVersionReminder";
@@ -81,7 +81,7 @@ import { SshPromptDialog } from "@/components/federation/SshPromptDialog";
 import { FederationEffects } from "@/components/federation/FederationEffects";
 import { RemoteShellApprovalDialog } from "@/components/federation/RemoteShellApprovalDialog";
 import { NodeActionRequestsDialog } from "@/components/federation/NodeActionRequestsDialog";
-import { AlertObserver } from "@/components/layout/AlertObserver";
+import { loadAlertObserver, loadContainerHostReachabilityNotice } from "@/lib/window-view-loaders";
 import { CoordinatorAccountSwitchNotices } from "@/components/federation/CoordinatorAccountSwitchNotices";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { LazyCommandHandoverDialog } from "@/components/federation/LazyCommandHandoverDialog";
@@ -104,6 +104,8 @@ import {
 import { commandClient, getWindowScope } from "@/lib/node-scope/app-window-scope";
 
 const log = createLogger("web.app");
+const LazyAlertObserver = lazy(loadAlertObserver);
+const LazyContainerHostReachabilityNotice = lazy(loadContainerHostReachabilityNotice);
 
 export const DOCKER_AVAILABILITY_POLL_INTERVAL_MS = 60_000;
 export const DOCKER_STARTUP_CONFIRMATION_DELAY_MS = 1_500;
@@ -290,6 +292,7 @@ function ConnectedApp() {
   const zoomOut = useUIChromeStore((state) => state.zoomOut);
   const resetZoom = useUIChromeStore((state) => state.resetZoom);
   const setConfig = useConfigStore((state) => state.setConfig);
+  const setConfigError = useConfigStore((state) => state.setError);
   const [dockerAvailable, setDockerAvailable] = useState<boolean | null>(null);
   const [dockerUnavailableReason, setDockerUnavailableReason] =
     useState<DockerUnavailableReason | null>(null);
@@ -720,8 +723,10 @@ function ConnectedApp() {
       })
       .catch((error) => {
         log.error("config.load-failed", { error: formatLogError(error) });
+        // What waits for the settings can say so, and offer another try.
+        setConfigError("The settings could not be loaded");
       });
-  }, [setConfig]);
+  }, [setConfig, setConfigError]);
 
   // Handle retrying Docker check
   const handleRetryDockerCheck = async () => {
@@ -1055,7 +1060,9 @@ function ConnectedApp() {
           <LazyArtifactLiveHost />
           <ErrorDetailsDialog />
           <LazyHostPathPickerDialog />
-          <ContainerHostReachabilityNotice />
+          <LazyLoadBoundary>
+            <LazyContainerHostReachabilityNotice />
+          </LazyLoadBoundary>
           <BackendVersionReminder />
           <HostUpdateBanner />
 
@@ -1423,7 +1430,9 @@ function ConnectedApp() {
         <FederationEffects />
         <NodeActionRequestsDialog />
         <RemoteShellApprovalDialog />
-        <AlertObserver />
+        <LazyLoadBoundary>
+          <LazyAlertObserver />
+        </LazyLoadBoundary>
         <CoordinatorAccountSwitchNotices />
         <LazyProjectCopyDialog />
         <LazyCommandHandoverDialog />

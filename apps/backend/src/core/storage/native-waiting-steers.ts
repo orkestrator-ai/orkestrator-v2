@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  nextUsageLimitStopRevision,
+  withoutPendingResume,
+} from "@orkestrator/protocol/usage-limit-resume";
 import type {
   PersistedNativeAgentPendingSteer,
   PersistedNativeAgentSession,
@@ -94,9 +98,31 @@ export function withoutWaitingSteers(
 }
 
 /**
+ * The usage-limit stop once `requestId` turns out unread. A stop recorded under
+ * it belongs to the turn before it. The message goes back to the user's hands
+ * and takes the conversation on, so a resume that was set is withdrawn, as any
+ * other request withdraws it.
+ */
+function stopWithoutSteer(
+  stop: PersistedNativeAgentSession["usageLimitStop"],
+  requestId: string,
+  previous: string | undefined,
+): PersistedNativeAgentSession["usageLimitStop"] {
+  if (!stop || (stop.requestId !== requestId && stop.requestId !== previous)) return stop;
+  if (previous === undefined) return undefined;
+  if (stop.state !== "scheduled" && stop.requestId === previous) return stop;
+  return {
+    ...(stop.state === "scheduled" ? withoutPendingResume(stop) : stop),
+    requestId: previous,
+    revision: nextUsageLimitStopRevision(stop),
+  };
+}
+
+/**
  * Forget a delivery that did not happen. While the steer waited it was the
- * session's newest request, so the running turn's outcome or interrupt may
- * have been recorded under it: those belong to the request before it.
+ * session's newest request, so the running turn's outcome, interrupt or
+ * usage-limit stop may have been recorded under it: those belong to the request
+ * before it.
  */
 export function withoutSteerDelivery(
   session: PersistedNativeAgentSession,
@@ -128,6 +154,7 @@ export function withoutSteerDelivery(
       (id) => id,
       () => previous!,
     ),
+    usageLimitStop: stopWithoutSteer(session.usageLimitStop, requestId, previous),
     lastDispatchedTurn:
       last?.requestId === requestId
         ? previous === undefined

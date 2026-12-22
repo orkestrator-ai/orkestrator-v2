@@ -186,6 +186,11 @@ export interface Environment extends Omit<
    * clears it once every tab has the notice.
    */
   prMergeNoticePendingUrl?: string;
+  /**
+   * What recorded `unreadEnvironmentFailureAt`, when a build pipeline did. The
+   * coordinator's list names that build instead of listing its failure twice.
+   */
+  unreadEnvironmentFailureSource?: "build-pipeline";
   /** Backend-internal observations used to derive the aggregate state. */
   agentActivitySources?: Partial<Record<AgentActivitySource, AgentActivitySourceSnapshot>>;
   /**

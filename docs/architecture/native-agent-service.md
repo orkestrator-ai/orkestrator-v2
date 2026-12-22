@@ -22,6 +22,7 @@ collaborators that own it privately, and the service wires them together.
 | `NativeAgentGoalService` | `native-agent/goal-service.ts` | An index of sessions with a running goal, per-session advance tasks, running checks. All durable goal state is on the session record; see [goals.md](goals.md). |
 | `NativeAgentHandoffs` | `native-agent/handoffs.ts` | No state. "Continue in…": the full source-transcript read `create_agent_handoff` builds from, and the pending handoff a dispatch carries. |
 | `NativeAgentSignInResends` | `native-agent/sign-in-resend.ts` | A bounded in-memory copy of each session's last accepted plain Claude prompt. The durable hold is on the session record; see [agent-accounts.md](agent-accounts.md). |
+| `NativeAgentUsageLimitResumes` | `native-agent/usage-limit-resume.ts` | When to look again at each tab a usage limit stopped, and the one timer for it. What the user set is on the session record; see [agent-accounts.md](agent-accounts.md#resuming-at-the-reset). |
 | `NativeAgentSessionOperations` | `native-agent/session-operations.ts` | No state. The session controls that are not a dispatch: Stop and its abort ladder (taking the dispatcher's mutation intent and turn-interrupt fences), background-task stop, suggested prompts, the resume list, resume and closing the session it replaced, fork, session and MCP actions, sign-in, composer controls and interaction answers. |
 | `NativeAgentPromptDispatch` | `native-agent/prompt-dispatch.ts` | No state. Prompt dispatch: the intent path and its one bounded recovery retry, the at-most-once prompt path (`dispatchAdmittedPrompt`, which holds the storage lease across provider I/O), command planning, the parked-dispatch and parked-steer settles, retry and discard, prompt readiness, and steer (the persisted-steer dispatch it shares with the prompt queue). It is the one place the dispatch fence and lease order is written down; see [Dispatch fence order](#dispatch-fence-order). |
 | `NativeAgentWaitingSteers` | `native-agent/waiting-steers.ts` | One watch per session with an accepted, unread steer: its timer, read count and consecutive `unknown` answers. The steers themselves are on the session record; see [Steers the agent has not read yet](#steers-the-agent-has-not-read-yet). |
@@ -168,7 +169,8 @@ always reaches the current method, and a circular need (the reconciler
 dispatching the startup prompt, the dispatcher settling a parked dispatch, the
 projection scheduling that settle) is a callback rather than an abstract
 method. The service constructs, in order: catalogues, the observation broker,
-the provider registry, turn recovery, the projection, the prompt-queue
+the provider registry, turn recovery, the usage-limit resend and
+resumes, the projection, the prompt-queue
 dispatcher, the launch reconciler, the goal service, the interaction tracker,
 the session operations, the handoffs, the sign-in resends, then the prompt
 dispatch and mail injection. A callback that names a later collaborator only
@@ -321,7 +323,8 @@ has room.
 | `unknown`, three times in a row | Parked as `pendingSteer`, for Retry or Discard, with where it came from (a queue item, agent mail, a turn-bound steer). It is never sent again without that click. Retry asks the provider first; when nothing answers for it and its run is over, the text goes out as a new turn, or back to the queue it came from. |
 
 An unread steer's delivery is undone as well: the request that was the turn's
-own before it becomes the last dispatched one again. A steer typed as `/steer`
+own before it becomes the last dispatched one again, and takes over a usage-limit
+stop recorded under the steer, without its pending resume. A steer typed as `/steer`
 returns as a literal prompt, one that was bound to its turn included.
 
 The queue drain holds while a steer waits. Draining then could put a later

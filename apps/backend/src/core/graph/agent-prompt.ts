@@ -644,6 +644,9 @@ export function renderGraphAgentPrompt(input: GraphAgentPromptInput): string {
       ...(input.addressFindingsPreExisting
         ? { addressFindingsPreExisting: input.addressFindingsPreExisting }
         : {}),
+      ...(input.run.launch?.reviewTestCoverage
+        ? { reviewTestCoverage: input.run.launch.reviewTestCoverage }
+        : {}),
       ...(input.notes ? { notes: input.notes } : {}),
       ...(lens ? { lens } : {}),
       ...(branch ? { branch: { index: branch.index, count: branch.count } } : {}),

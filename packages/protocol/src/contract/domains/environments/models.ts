@@ -412,6 +412,22 @@ export const clientEnvironmentFields = {
   waitingTmuxTabs: Schema.optional(
     mutableArray(Schema.Struct({ tabId: Schema.String, since: Schema.String })),
   ),
+  /**
+   * Requests an agent or its commands left with the user, whatever the
+   * unread badge shows: credential requests, interaction cards and shell
+   * prompts. Backend-owned (`environments/pending-requests.ts`), content-free;
+   * at most 32, sorted by id. `tabId` is absent when no one tab owns it.
+   */
+  pendingUserRequests: Schema.optional(
+    mutableArray(
+      Schema.Struct({
+        id: Schema.String,
+        kind: Schema.Literals(["credential", "card", "shell"]),
+        tabId: optionalString,
+        since: Schema.String,
+      }),
+    ),
+  ),
   /** Last-write-wins timestamp for the aggregate activity snapshot. */
   agentActivityUpdatedAt: optionalString,
   createdFromCommit: optionalString,
@@ -516,6 +532,8 @@ export const clientEnvironmentFields = {
    * later failure is told apart from the same one. Cleared with the reason.
    */
   unreadEnvironmentFailureAt: optionalString,
+  /** As `unreadEnvironmentFailureAt`, for finished work that no tab owns. */
+  unreadEnvironmentFinishedAt: optionalString,
   /** Bounded per-session reasons and the activity each session view must cover. */
   unreadSessionEntries: Schema.optional(
     mutableArray(

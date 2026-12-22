@@ -436,6 +436,9 @@ test("alerts project only bounded tab references, including a failure behind ano
     { tabId: "agent:one", reason: "agent_failed", activityAt: "2026-12-17T10:00:00Z" },
     { tabId: "two", reason: "agent_question" },
   ]);
+  // Finished work travels apart, so an older reader never takes it for an alert.
+  expect(summary?.finishedTabs).toEqual([{ tabId: "three" }]);
+  expect(summary?.environmentFinished).toBeUndefined();
   expect(summary?.lifecycleFailed).toBe(true);
   expect(JSON.stringify(summary)).not.toContain("private error text");
   expect(
@@ -490,4 +493,43 @@ test("waiting tmux tabs and an environment-wide failure time are projected, boun
   });
   expect(cleared?.environmentFailureAt).toBeUndefined();
   expect(cleared?.waitingTmuxTabs).toBeUndefined();
+});
+
+test("requests left with the user and an environment-wide finish time are projected and validated", () => {
+  const since = "2026-12-17T10:00:00Z";
+  const raw = {
+    id: "e",
+    projectId: "p",
+    status: "running",
+    hasUnreadWork: true,
+    unreadReason: "terminal_finished",
+    unreadEnvironmentReason: "terminal_finished",
+    unreadEnvironmentFinishedAt: since,
+    pendingUserRequests: [
+      { id: "credential:1", kind: "credential", since, label: "never sent" },
+      { id: "card:1", kind: "unknown", since },
+      { id: "", kind: "card", since },
+      null,
+      ...Array.from({ length: 40 }, (_, index) => ({
+        id: `shell:${index}`,
+        kind: "shell",
+        tabId: "t",
+        since,
+      })),
+    ],
+  };
+  const summary = toNodeEnvironmentSummary("bk_test" as BackendId, raw);
+  expect(summary?.userRequests?.slice(0, 2)).toEqual([
+    { id: "credential:1", kind: "credential", since },
+    { id: "shell:0", kind: "shell", tabId: "t", since },
+  ]);
+  expect(summary?.userRequests?.length).toBeLessThanOrEqual(32);
+  expect(summary?.environmentFinishedAt).toBe(since);
+  const settled = toNodeEnvironmentSummary("bk_test" as BackendId, {
+    ...raw,
+    hasUnreadWork: false,
+    pendingUserRequests: undefined,
+  });
+  expect(settled?.environmentFinishedAt).toBeUndefined();
+  expect(settled?.userRequests).toBeUndefined();
 });

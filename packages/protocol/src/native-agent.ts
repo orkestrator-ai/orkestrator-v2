@@ -2911,6 +2911,8 @@ export interface NativeAgentSessionProjection<TMessage = unknown> {
   waitingSteers?: NativeAgentWaitingSteer[];
   /** The last parked dispatch the backend retired on its own; absent from older backends. */
   retiredDispatch?: NativeAgentRetiredDispatch;
+  /** The usage limit that stopped the last turn, and whether it resumes. Absent: none. */
+  usageLimitStop?: import("./usage-limit-resume.js").UsageLimitStopView;
   backgroundTasks?: NativeAgentBackgroundTaskSummary[];
   suggestedPrompt?: string;
   completionBlockedByBackgroundTasks?: boolean;
@@ -3023,6 +3025,8 @@ export interface NativeAgentSessionStateView {
   /** Steers waiting for the agent's current step, oldest first. Absent: none. */
   waitingSteers?: NativeAgentWaitingSteer[];
   retiredDispatch?: NativeAgentRetiredDispatch;
+  /** The usage limit that stopped the last turn, and whether it resumes. Absent: none. */
+  usageLimitStop?: import("./usage-limit-resume.js").UsageLimitStopView;
   backgroundTasks?: NativeAgentBackgroundTaskSummary[];
   suggestedPrompt?: string;
   completionBlockedByBackgroundTasks?: boolean;

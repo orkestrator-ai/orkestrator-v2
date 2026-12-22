@@ -30,7 +30,7 @@ and their real-provider, GitHub and answer-relay runs are on the
 (1021 (retired)).
 Engine internals live in [`agent-engines.md`](agent-engines.md). Control MCP
 operator detail lives in [`control-mcp.md`](control-mcp.md). Qualification
-invariants for agents live in `AGENTS.md` under **Coordinator qualification**.
+invariants for agents are under [Changing qualification](#changing-qualification).
 
 ## Ownership
 
@@ -254,6 +254,15 @@ them: every page of items repeats the first 100, and once the items end the
 same cursor pages through the rest.
 An agent seen waiting whose request cannot be read is still listed, with a
 generic title.
+
+Which failed turns count comes from the same definition the window's alerts
+pane uses (`@orkestrator/protocol/attention-list`; see
+[federation.md](federation.md#sidebar-presentation)). A
+failed or paused build stands for its own worker tabs' failed turns, so one
+stop is one item; a failure of any other agent there is still listed. The pane
+also lists setup approvals, credential requests, interaction cards and shell
+prompts. It leaves out coordinator approvals, coordinator conversations and
+failed or paused builds, and adds signed-out accounts and finished work.
 
 It cannot see a question an agent only wrote in its reply or marked with
 `mark_question`, a signed-out provider account, a failed review, or a question
@@ -586,7 +595,9 @@ Records that name a node the registry no longer holds are released the same
 way on the sweep, with reason `unregistered`: this covers nodes forgotten
 before release existed, a release a restart interrupted, and any later path
 that removes a node without the hook. The registry read is skipped, never
-guessed, when it fails. An older backend ignores `nodeRelease` and keeps those
+guessed, when it fails, and logged as `node-release.reconcile-failed`. A
+registry that was never written (the first registration writes it) releases
+nothing either; it is logged only when a record names a node. An older backend ignores `nodeRelease` and keeps those
 records as it did before; their delegations are already closed and woken.
 
 **A node that stays unreachable.** An unreachable node is no news: its
@@ -774,7 +785,8 @@ Every session that really stops on a usage limit produces a notice: a user-start
 native tab, a delegated worker, a pipeline, review or branch session, and a
 coordinator conversation, on any provider. It names the session, machine, repository,
 account, the reset time when known (else the provider's words for it) and whether the
-session will resend, is waiting, or stays stopped.
+session will resend, is waiting, or stays stopped. "Stays stopped" does not say whether
+its tab is set to [resume at the reset](agent-accounts.md#resuming-at-the-reset).
 
 "Really stops" means the turn ended failed with a usage limit: the bridge's
 structured `failureKind`, or else the error text (`usageLimitFailure`, see
@@ -2094,9 +2106,9 @@ the mutation whatever the agent attempts. It requires both:
   process authority, so a request body or a persisted record cannot widen a
   live conversation across a restart.
 
-`toolPolicy` cannot carry that translation: its strings are Codex's tool names,
-so the same list means "Write, Edit" on one bridge and nothing at all on
-another. Use `capabilityPolicy`, which names the operation rather than the tool.
+`toolPolicy` cannot carry that translation: its strings are Codex's tool names
+and it is also the user-editable override surface, so the same list means
+"Write, Edit" on one bridge and nothing at all on another. Use `capabilityPolicy`, which names the operation rather than the tool.
 
 Before moving a platform to `enforced`, run the live read-only suite for it
 (`mise run test:agent:coordinator --credential-source <platform>`) and keep the

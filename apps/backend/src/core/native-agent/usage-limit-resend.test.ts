@@ -57,6 +57,9 @@ function harness(
   const requestOutcome = mock(async () => state.outcome);
   const noteTurnEnded = mock(() => undefined);
   const noteUnresentStop = mock(async (_input: Record<string, unknown>) => undefined);
+  const noteStopped = mock(
+    (_session: PersistedNativeAgentSession, _input: Record<string, unknown>) => undefined,
+  );
   const resend = new NativeAgentUsageLimitResend({
     storage: {
       getEnvironment: async () => ({ id: "env-1" }),
@@ -73,6 +76,7 @@ function harness(
     isStopped: () => false,
     requestOutcome,
     observedActivity: () => options.observed,
+    noteStopped,
     dispatchPrompt:
       options.dispatch ??
       (async (input, prepare) => {
@@ -92,6 +96,7 @@ function harness(
     dispatches,
     handleLimitStop,
     noteUnresentStop,
+    noteStopped,
     requestOutcome,
     noteTurnEnded,
     advance: (ms: number) => {
@@ -391,6 +396,52 @@ describe("a native tab the weekly limit stopped", () => {
     const h = harness({ session: sessionWith({ origin: "build-pipeline" }) });
     h.resend.noteActivity(h.state.session, "idle", "working");
     expect(h.noteTurnEnded).toHaveBeenCalledWith("claude");
+  });
+});
+
+describe("a stop it leaves standing goes to the reset", () => {
+  const handedOver = (h: ReturnType<typeof harness>) =>
+    h.noteStopped.mock.calls.map(([, input]) => input);
+
+  test("a stop the switcher has no account for", async () => {
+    const h = harness({ verdict: "stop" });
+    h.resend.noteActivity(h.state.session, "idle", "working");
+    await h.settle();
+    expect(handedOver(h)).toMatchObject([{ requestId: "request-1" }]);
+  });
+
+  test("a stop with switching off", async () => {
+    const h = harness({ automatic: false, reports: true });
+    h.resend.noteActivity(h.state.session, "idle", "working");
+    await h.settle();
+    expect(handedOver(h)).toMatchObject([{ requestId: "request-1" }]);
+  });
+
+  test("a resend that could not be sent", async () => {
+    const h = harness({
+      dispatch: async () => {
+        throw new Error("bridge refused");
+      },
+    });
+    h.resend.noteActivity(h.state.session, "idle", "working");
+    await h.settle();
+    expect(handedOver(h)).toMatchObject([{ requestId: "request-1" }]);
+  });
+
+  test("not a stop another account took over", async () => {
+    const h = harness();
+    h.resend.noteActivity(h.state.session, "idle", "working");
+    await h.settle();
+    expect(h.dispatches).toHaveLength(1);
+    expect(h.noteStopped).not.toHaveBeenCalled();
+  });
+
+  test("a stop from before a restart, marked as one", async () => {
+    const h = harness();
+    h.resend.noteActivity(h.state.session, "idle", undefined);
+    await h.settle();
+    expect(handedOver(h)).toEqual([{ requestId: "request-1", restored: true }]);
+    expect(h.dispatches).toEqual([]);
   });
 });
 

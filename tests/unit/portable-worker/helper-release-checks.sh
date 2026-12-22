@@ -95,7 +95,7 @@ await grep -qF 'pull ' calls
 ask two no
 await reported one failed
 rm hangpull
-echo 60 >clock
+set_clock 60
 await reported two ready
 # A download that hangs is given up, and says so.
 with_helper 2.43.0-beta

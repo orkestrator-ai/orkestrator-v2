@@ -4,6 +4,7 @@
  * only decides *when* tracking starts, not how it is assembled.
  */
 
+import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
 import type { BackendEmit } from "../backend-emit.js";
 import type { StorageDatabase, StorageService } from "../storage/index.js";
 import { openBackendDatabase } from "../storage/stores.js";
@@ -25,6 +26,8 @@ export function createBackendChangeTracking(input: {
    */
   storage: Pick<StorageService, "getEnvironment" | "loadConfig" | "loadEnvironmentIdsForCleanup">;
   emit: BackendEmit;
+  /** Told while the ledger's own database is upgraded, which happens after storage init. */
+  onDatabaseUpgrade?: DatabaseUpgradeListener;
   /** Pass the scan owner so production cannot omit the explicit-refresh path. */
   diffStats: Pick<DiffStatsTracking, "refreshExplicitly"> & {
     service: Pick<DiffStatsTracking["service"], "refresh">;
@@ -41,7 +44,7 @@ export function createBackendChangeTracking(input: {
         // ledger file, replacing its rows. It must have run before the ledger
         // is first written, so open (and migrate) the main database first.
         openBackendDatabase(input.dataDir).close();
-        database = openChangeLedgerDatabase(input.dataDir);
+        database = openChangeLedgerDatabase(input.dataDir, { onUpgrade: input.onDatabaseUpgrade });
       }
       return database;
     },

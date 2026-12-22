@@ -18,11 +18,21 @@
  *     backend-served.json            the last backend that became ready here, written before
  *                                    it says so; tells the launcher that the databases may
  *                                    hold work even when it did not see the readiness
+ *     database-upgrade.json          the backend is upgrading a database: its pid and how many
+ *                                    steps are done; the launcher waits longer meanwhile
  *     restart-requested              the backend exited to be restarted
  *     .activation-lock/              held while an install or update activates
  *     launcher.js                    the launcher, copied from the release
  */
-import { lstatSync, existsSync, readFileSync, readlinkSync } from "node:fs";
+import {
+  lstatSync,
+  existsSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import {
   copyFile,
   mkdir,
@@ -36,6 +46,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { parseDatabaseUpgradeProgress, type DatabaseUpgradeProgress } from "../backend-startup.js";
 import { runCommand } from "./command-capture.js";
 import { clearAbandonedProcessOwnerLock, createProcessOwnerLock } from "./process-owner-lock.js";
 
@@ -76,6 +87,7 @@ export interface StandaloneLayout {
   stateFile: string;
   restartMarker: string;
   servedMarker: string;
+  upgradeMarker: string;
   launcher: string;
   logs: string;
 }
@@ -91,6 +103,7 @@ export function standaloneLayout(dataDir: string): StandaloneLayout {
     stateFile: path.join(root, "launcher-state.json"),
     restartMarker: path.join(root, "restart-requested"),
     servedMarker: path.join(root, "backend-served.json"),
+    upgradeMarker: path.join(root, "database-upgrade.json"),
     launcher: path.join(root, "launcher.js"),
     logs: path.join(root, "logs"),
   };
@@ -152,6 +165,8 @@ export interface LauncherState {
     at: string;
     installGeneration?: string;
     databases?: RollbackDatabase[];
+    /** Set when the release was stopped because its database upgrade took too long. */
+    reason?: "database-upgrade";
   } | null;
   /** Boots of one release that exited before readiness, in a row, across launcher restarts. */
   bootFailure: { version: string; exits: number; at: string; installGeneration?: string } | null;
@@ -351,6 +366,42 @@ export async function recordBackendServed(dataDir: string, version: string): Pro
   await syncPath(temporary);
   await rename(temporary, layout.servedMarker);
   await syncPath(layout.root);
+}
+
+/**
+ * Tells the service launcher that this process is upgrading a database, or with
+ * null that it has finished. A file, because the launcher does not read the
+ * backend's output, and synchronous, because a migration holds the event loop.
+ */
+export function recordDatabaseUpgrade(
+  layout: StandaloneLayout,
+  progress: DatabaseUpgradeProgress | null,
+): void {
+  if (!progress) {
+    rmSync(layout.upgradeMarker, { force: true });
+    return;
+  }
+  const { completed, total } = progress;
+  const temporary = `${layout.upgradeMarker}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify({ pid: process.pid, completed, total })}\n`, {
+    mode: 0o600,
+  });
+  renameSync(temporary, layout.upgradeMarker);
+}
+
+/** The database upgrade the service's backend is running, or null. */
+export function readDatabaseUpgrade(layout: StandaloneLayout): DatabaseUpgradeProgress | null {
+  const value = readJson(layout.upgradeMarker);
+  const progress = parseDatabaseUpgradeProgress(value);
+  const pid = (value as { pid?: unknown } | null)?.pid;
+  if (!progress || !Number.isSafeInteger(pid) || (pid as number) <= 0) return null;
+  try {
+    // Left behind by a backend that was killed.
+    process.kill(pid as number, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return null;
+  }
+  return progress;
 }
 
 /** The version a release link points at, or null. */

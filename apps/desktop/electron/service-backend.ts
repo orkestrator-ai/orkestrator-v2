@@ -11,9 +11,14 @@ import { isPreContract } from "@orkestrator/protocol/backend-profile";
 import {
   descriptorProcessRefusal,
   desktopUsesService,
+  readDatabaseUpgrade,
+  standaloneLayout,
 } from "@orkestrator/protocol/node/standalone-service";
+import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
 import { checkBackendRoute } from "./backend-hello.js";
 import type { BackendHttpClient } from "./backend-process.js";
+import { STARTUP_LIMITS, StartupDeadline, upgradeTimeoutError } from "./startup-deadline.js";
+import type { StartupLimits } from "./startup-deadline.js";
 
 const recovery =
   "Check orkestrator service status, start or update the service for this directory, then reopen Orkestrator. To return to desktop management, run orkestrator service uninstall.";
@@ -109,6 +114,51 @@ export async function serviceRoute(
     throw new Error(
       `The local service is unavailable, incompatible or could not be verified. ${recovery}`,
     );
+  }
+}
+
+/** How often a desktop waiting for the service's database upgrade looks again. */
+const UPGRADE_POLL_MS = 250;
+
+/**
+ * {@link serviceRoute}, but a service that is upgrading its database is waited
+ * for, and after the upgrade gets the normal limit to become ready. One that is
+ * unavailable for any other reason is refused at once.
+ */
+export async function awaitServiceRoute(
+  dataDir: string,
+  signal: AbortSignal,
+  options: { limits?: StartupLimits; onDatabaseUpgrade?: DatabaseUpgradeListener } = {},
+) {
+  const layout = standaloneLayout(dataDir);
+  if (!readDatabaseUpgrade(layout)) return serviceRoute(dataDir, signal);
+  const limits = options.limits ?? STARTUP_LIMITS;
+  let expired: "ready" | "upgrade" | null = null;
+  const deadline = new StartupDeadline(limits, (limit) => {
+    expired = limit;
+  });
+  let reported = "";
+  try {
+    for (;;) {
+      const progress = readDatabaseUpgrade(layout);
+      deadline.setUpgrading(progress !== null);
+      if (JSON.stringify(progress) !== reported) {
+        reported = JSON.stringify(progress);
+        options.onDatabaseUpgrade?.(progress);
+      }
+      if (!progress) {
+        try {
+          return await serviceRoute(dataDir, signal);
+        } catch (error) {
+          if (signal.aborted || expired) throw error;
+        }
+      } else if (expired) {
+        throw upgradeTimeoutError(limits, layout.logs);
+      }
+      await delay(UPGRADE_POLL_MS, undefined, { signal });
+    }
+  } finally {
+    deadline.cancel();
   }
 }
 

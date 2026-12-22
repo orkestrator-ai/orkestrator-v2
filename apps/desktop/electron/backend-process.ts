@@ -19,7 +19,7 @@ import {
   PUSH_STREAM_STATE_EVENT,
 } from "@orkestrator/protocol/push-events";
 import type { BackendHello } from "@orkestrator/protocol/backend-profile";
-import { listenToService, serviceRoute, type ServiceRetryPolicy } from "./service-backend.js";
+import { awaitServiceRoute, listenToService, type ServiceRetryPolicy } from "./service-backend.js";
 import { checkBackendRoute } from "./backend-hello.js";
 import { BackendExitWatch, type BackendExitDiagnosis } from "./backend-exit-diagnosis.js";
 import { fromCodedWire } from "@orkestrator/protocol/contract/errors";
@@ -31,7 +31,18 @@ import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { DESKTOP_SUPERVISED_ENV } from "@orkestrator/protocol/node/application-logging";
 import { forEachBoundedLine } from "@orkestrator/protocol/node/bounded-line-splitter";
 import { isLogPolicyChangedRecord } from "@orkestrator/protocol/node/log-policy";
-import { parseBackendStartupLine } from "@orkestrator/protocol/backend-startup";
+import {
+  parseBackendStartupLine,
+  parseBackendUpgradeLine,
+  type DatabaseUpgradeListener,
+} from "@orkestrator/protocol/backend-startup";
+import {
+  desktopLogDirectory,
+  STARTUP_LIMITS,
+  StartupDeadline,
+  upgradeTimeoutError,
+  type StartupLimits,
+} from "./startup-deadline.js";
 import type { LaunchTimeline } from "./launch-timeline.js";
 import type { GatewayTokenSettings, WebClientStatus } from "@orkestrator/protocol/web-client";
 import {
@@ -1588,6 +1599,9 @@ export class BackendHttpClient {
   }
 }
 
+/** How long a child may take to drain after SIGTERM. */
+const FORCE_STOP_MS = 20_000;
+
 export class BackendProcess {
   private child: ChildProcess | null = null;
   private childClosed: Promise<void> | null = null;
@@ -1650,6 +1664,10 @@ export class BackendProcess {
     onLogPolicyChanged?: BackendLogPolicyListener;
     /** Times the spawn, each startup phase line, the ready line and the connection. */
     launchTimeline?: Pick<LaunchTimeline, "mark" | "backendPhase">;
+    /** Told while the starting backend upgrades its database, and with null when it has ended. */
+    onDatabaseUpgrade?: DatabaseUpgradeListener;
+    /** Shorter limits for tests. */
+    startupLimits?: StartupLimits;
   }): Promise<BackendHttpClient> {
     if (this.client) return this.client;
     if (this.starting) return this.starting;
@@ -1666,7 +1684,10 @@ export class BackendProcess {
   ): Promise<BackendHttpClient> {
     if (options.mode === "service") {
       const signal = this.startAbort!.signal;
-      const route = await serviceRoute(options.dataDir, signal);
+      const route = await awaitServiceRoute(options.dataDir, signal, {
+        limits: options.startupLimits,
+        onDatabaseUpgrade: options.onDatabaseUpgrade,
+      });
       signal.throwIfAborted();
       const client = new BackendHttpClient(route.url, route.token, {
         local: true,
@@ -1852,23 +1873,32 @@ export class BackendProcess {
 
     try {
       const ready = await new Promise<ReadyMessage>((resolve, reject) => {
-        const timeout = setTimeout(
-          () => reject(new Error("Timed out waiting for the backend service")),
-          30_000,
-        );
+        const limits = options.startupLimits ?? STARTUP_LIMITS;
+        const deadline = new StartupDeadline(limits, (limit) => {
+          if (limit === "ready") {
+            reject(new Error("Timed out waiting for the backend service"));
+            return;
+          }
+          // A migration never lets the SIGTERM below be handled. Killing it is
+          // safe: its transaction is rolled back at the next open.
+          const force = setTimeout(() => child.kill("SIGKILL"), FORCE_STOP_MS);
+          force.unref();
+          child.once("close", () => clearTimeout(force));
+          reject(upgradeTimeoutError(limits, desktopLogDirectory(options.dataDir)));
+        });
         rejectStartup = (error) => {
-          clearTimeout(timeout);
+          deadline.cancel();
           reject(error);
         };
         if (!child.stdout) {
-          clearTimeout(timeout);
+          deadline.cancel();
           reject(new Error("Backend service stdout is unavailable"));
           return;
         }
         const finish = (message: ReadyMessage) => {
           if (!rejectStartup) return;
           exitWatch.ready(child.pid);
-          clearTimeout(timeout);
+          deadline.cancel();
           rejectStartup = null;
           resolve(message);
         };
@@ -1881,6 +1911,11 @@ export class BackendProcess {
           }
           const phase = options.launchTimeline ? parseBackendStartupLine(line) : null;
           if (phase) options.launchTimeline?.backendPhase(phase);
+          const upgrade = rejectStartup ? parseBackendUpgradeLine(line) : undefined;
+          if (upgrade !== undefined) {
+            deadline.setUpgrading(upgrade !== null);
+            options.onDatabaseUpgrade?.(upgrade);
+          }
           relayBackendLine("stdout", line, options.onLogPolicyChanged);
         });
       });
@@ -1939,7 +1974,7 @@ export class BackendProcess {
     const closed =
       this.childClosed ?? new Promise<void>((resolve) => child.once("close", () => resolve()));
     child.kill("SIGTERM");
-    const force = setTimeout(() => child.kill("SIGKILL"), 20_000);
+    const force = setTimeout(() => child.kill("SIGKILL"), FORCE_STOP_MS);
     force.unref();
     return closed.finally(() => clearTimeout(force));
   }

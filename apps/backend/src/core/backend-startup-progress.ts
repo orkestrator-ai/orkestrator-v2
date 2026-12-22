@@ -4,7 +4,9 @@
  */
 import {
   backendStartupLine,
+  backendUpgradeLine,
   type BackendStartupPhase,
+  type DatabaseUpgradeListener,
 } from "@orkestrator/protocol/backend-startup";
 
 export {
@@ -26,5 +28,21 @@ export function createBackendStartupProgress(
     if (reached.has(phase)) return;
     reached.add(phase);
     write(backendStartupLine(phase));
+  };
+}
+
+/**
+ * Reports a database upgrade on stdout, for the desktop, and to `record`, for
+ * the service launcher. A migration never returns to the event loop, so `write`
+ * has to hand the line over before it returns: Bun's `process.stdout.write`
+ * does, unless the reader has stopped draining.
+ */
+export function createDatabaseUpgradeReporter(
+  write: (text: string) => void,
+  record?: DatabaseUpgradeListener,
+): DatabaseUpgradeListener {
+  return (progress) => {
+    write(backendUpgradeLine(progress));
+    record?.(progress);
   };
 }

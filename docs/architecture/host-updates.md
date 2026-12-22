@@ -273,7 +273,8 @@ the service:
    human output on this terminal. `--output json` reports `ready`, `browserUrl`
    and `authFile`, never the token, and the backend still logs only the token
    file's path. A backend that is not ready in time does not fail the
-   install; the command points at the log instead.
+   install; the command points at the log instead, and says so when the backend
+   is still upgrading its database.
 
    A release that has clearly failed does fail it, without waiting out the
    timeout. That is when the launcher rolled it back, or when it exited before
@@ -299,6 +300,7 @@ Electron leaves host updates to the launcher in this mode.
 - the unit, and whether it is running
 - the current and previous releases
 - the last ready version
+- a database upgrade that is running, with its finished steps
 - the last rollback, with each database it restored or left for manual recovery
 
 `service uninstall [--purge]` removes the unit (and, with `--purge`, the
@@ -349,6 +351,15 @@ The launcher works like this:
    back at `previous` and records the rollback in `launcher-state.json`. A child
    still alive at its boot deadline is sent SIGTERM, then SIGKILL after a bounded
    grace period, before another boot.
+   The deadline is 120 s, not counting time the release spends upgrading its
+   databases. That has a limit of its own, 30 minutes for each boot: while
+   `<dataDir>/backend/database-upgrade.json` names the backend's process, the
+   launcher waits, logs each finished step, and neither stops the release nor
+   counts a failed boot. When the upgrade limit passes, the boot has failed like
+   any other. The log, `service status` and the failed update job then say that
+   the database upgrade did not finish, and name the service log. A service that
+   is stopped during an upgrade gets that boot back. The desktop's limits are in
+   [storage.md](storage.md#migrations).
    Each failed boot is recorded as `bootFailure`, which readiness clears.
    When `current` and `previous` both name `rollbackTarget`, the launcher
    restores its Bun path and version in `service.json` before starting it.
@@ -440,7 +451,8 @@ damaged, stop the service, compare the databases with the snapshots in
 
 **A launcher that is already running keeps its old behaviour.** An update
 copies the new `launcher.js` into place but does not replace the running
-process. A host gets this rollback only once it runs a release that includes it
+process. A host gets this rollback, and the longer limit for database upgrades,
+only once it runs a release that includes it
 **and** its service has been restarted since (`systemctl --user restart
 orkestrator-backend`, `launchctl kickstart -k
 gui/$(id -u)/ai.orkestrator.backend`, or a reboot; a second data directory's

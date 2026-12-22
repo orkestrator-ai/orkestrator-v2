@@ -1,3 +1,5 @@
+import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
+import { DatabaseUpgradeSteps } from "./upgrade-progress.js";
 import { Database } from "bun:sqlite";
 import {
   STORAGE_COLLECTION_MARKER,
@@ -259,6 +261,13 @@ export interface StorageDatabaseOptions {
    */
   beforeMigrate?: (database: StorageDatabase, from: number, to: number) => void;
   /**
+   * Told how far the upgrade of a database that already holds data is, from
+   * inside the migration. A new or current database reports nothing.
+   */
+  onUpgrade?: DatabaseUpgradeListener;
+  /** Whether the migrations of a new database import data from elsewhere, which is an upgrade too. */
+  importsData?: () => boolean;
+  /**
    * Observes reads, never content. `read`: stored content was decoded for a
    * caller (a whole store, one owner's rows or one row), whether its rows came
    * from the database or from this connection's revision-validated cache, or
@@ -427,11 +436,24 @@ export class StorageDatabase {
       const target = migrations.reduce((max, migration) => Math.max(max, migration.version), 0);
       const existing = this.schemaVersion();
       let step = "snapshot";
+      const beforeMigrate = existing > 0 && existing < target ? options.beforeMigrate : undefined;
+      const upgrade =
+        options.onUpgrade && existing < target && (existing > 0 || options.importsData?.())
+          ? new DatabaseUpgradeSteps(
+              migrations.filter((migration) => migration.version > existing).length +
+                (beforeMigrate ? 1 : 0),
+              options.onUpgrade,
+            )
+          : undefined;
       try {
-        if (existing > 0 && existing < target) options.beforeMigrate?.(this, existing, target);
+        if (beforeMigrate) {
+          beforeMigrate(this, existing, target);
+          upgrade?.stepCompleted();
+        }
         step = "migrate";
-        this.migrate(dataDir, migrations);
+        this.migrate(dataDir, migrations, () => upgrade?.stepCompleted());
       } catch (error) {
+        upgrade?.end();
         log.error("migration.failed", {
           fromVersion: existing,
           toVersion: target,
@@ -440,8 +462,13 @@ export class StorageDatabase {
         });
         throw error;
       }
-      this.ensureIndexes();
-      ensureRowByteTotals(this.db);
+      try {
+        // The first open after an upgrade builds these over every row.
+        this.ensureIndexes();
+        ensureRowByteTotals(this.db);
+      } finally {
+        upgrade?.end();
+      }
       this.instanceId = (
         this.db.query("SELECT value FROM storage_meta WHERE key = 'instance'").get() as {
           value: string;
@@ -509,7 +536,11 @@ export class StorageDatabase {
   /** Schema version before this open ran its migrations. */
   openedAtVersion = 0;
 
-  private migrate(dataDir: string, migrations: readonly StorageMigration[]): void {
+  private migrate(
+    dataDir: string,
+    migrations: readonly StorageMigration[],
+    onMigrated: () => void,
+  ): void {
     const supported = migrations.reduce((max, migration) => Math.max(max, migration.version), 0);
     const versions = migrations.map((migration) => migration.version);
     if (new Set(versions).size !== versions.length) {
@@ -527,6 +558,7 @@ export class StorageDatabase {
           if (migration.version <= current) continue;
           migration.up({ dataDir, db: this.db, database: this });
           this.db.exec(`PRAGMA user_version = ${migration.version}`);
+          onMigrated();
         }
       })
       .exclusive();

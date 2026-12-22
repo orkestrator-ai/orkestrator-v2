@@ -1,0 +1,91 @@
+/** The launcher's limits while a release upgrades its databases. See the fixture. */
+import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { DATABASE_UPGRADE_TIMEOUT_MS } from "@orkestrator/protocol/backend-startup";
+import {
+  boots,
+  cleanUp,
+  currentVersion,
+  inspect,
+  LAUNCHER,
+  launcherState,
+  MAIN,
+  recovery,
+  serviceLog,
+  settledOn,
+  start,
+  stop,
+  until,
+  updatedHost,
+  upgradeMarker,
+} from "./launcher-database-fixture.js";
+
+afterEach(cleanUp);
+
+const READY_LIMIT = { ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS: "3000" };
+const OLD = { main: 3, outcome: "ready" } as const;
+
+test("the launcher's upgrade limit is the one the desktop uses", () => {
+  const source = readFileSync(LAUNCHER, "utf8");
+  const [, minutes] = /UPGRADE_TIMEOUT_MS \?\? (\d+) \* 60_000/.exec(source) ?? [];
+  expect(Number(minutes) * 60_000).toBe(DATABASE_UPGRADE_TIMEOUT_MS);
+});
+
+test("waits for a database upgrade that takes longer than the readiness limit", async () => {
+  await updatedHost(OLD, { main: 5, outcome: "ready", slowMs: 5_000 });
+  start(undefined, READY_LIMIT);
+  await until(() => settledOn("2.0.0")() || settledOn("1.0.0")());
+  expect(currentVersion()).toBe("2.0.0");
+  expect(boots()).toEqual(["2.0.0"]);
+  expect(inspect(MAIN).version).toBe(5);
+  expect(launcherState()?.bootFailure).toBeNull();
+  expect(upgradeMarker()).toBeNull();
+  // The safety copy and migration 4 were done while migration 5 ran.
+  expect(serviceLog()).toContain("2.0.0 is upgrading its database: 2 of 3 steps complete");
+  expect(serviceLog()).not.toContain("missed its readiness deadline");
+}, 60_000);
+
+test("a release that stalls after its upgrade is still held to the readiness limit", async () => {
+  await updatedHost(OLD, { main: 5, outcome: "hang", slowMs: 1_500 });
+  start(undefined, READY_LIMIT);
+  await until(settledOn("1.0.0"));
+  expect(serviceLog()).toContain("2.0.0 missed its readiness deadline");
+  expect(launcherState()?.rollback).toMatchObject({ failedVersion: "2.0.0" });
+  expect(launcherState()?.rollback).not.toHaveProperty("reason");
+}, 60_000);
+
+test("stops an upgrade at its own limit, says so, and restores the database", async () => {
+  await updatedHost(OLD, { main: 5, outcome: "ready", slowMs: 30_000 });
+  start(undefined, { ...READY_LIMIT, ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS: "600" });
+  await until(settledOn("1.0.0"));
+  expect(boots()).toEqual(["2.0.0", "2.0.0", "1.0.0"]);
+  expect(serviceLog()).toMatch(
+    /the database upgrade of 2\.0\.0 did not finish within .*service\.log/,
+  );
+  expect(serviceLog()).not.toContain("missed its readiness deadline");
+  expect(launcherState()?.rollback).toMatchObject({
+    failedVersion: "2.0.0",
+    reason: "database-upgrade",
+  });
+  // Killed inside the transaction, so nothing of the upgrade was kept.
+  expect(inspect(MAIN).version).toBe(3);
+  expect(upgradeMarker()).toBeNull();
+}, 60_000);
+
+test("stopping the service during an upgrade does not count as a failed boot", async () => {
+  await updatedHost(OLD, { main: 5, outcome: "ready", slowMs: 1_500 });
+  // More often than the boots it has.
+  for (let round = 0; round < 3; round += 1) {
+    const launcher = start();
+    await until(() => upgradeMarker() !== null);
+    await stop(launcher);
+    expect(launcherState()?.bootAttempts["2.0.0"]).toBe(0);
+    // Nothing was migrated: this release dies of the SIGTERM the launcher passes on.
+    expect(inspect(MAIN).version).toBe(3);
+  }
+  start();
+  await until(settledOn("2.0.0"));
+  expect(launcherState()?.rollback).toBeNull();
+  expect(inspect(MAIN).version).toBe(5);
+  expect(recovery()).toBeNull();
+}, 60_000);

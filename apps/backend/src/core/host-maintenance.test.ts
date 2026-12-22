@@ -1,3 +1,4 @@
+import path from "node:path";
 import { eventSink } from "./backend-emit.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -275,7 +276,10 @@ describe("HostMaintenanceService", () => {
     expect(service.snapshot().updater).toMatchObject({ kind: "standalone", available: true });
   });
 
-  test("a launcher rollback fails the job with the reason", () => {
+  test.each([
+    [undefined, "2.22.0 did not start, so the host went back to 2.21.1"],
+    ["database-upgrade", "The database upgrade of 2.22.0 did not finish in time"],
+  ] as const)("a launcher rollback fails the job with the reason (%s)", (reason, message) => {
     const before = create({ updater: "standalone" }).service;
     const job = before.requestUpdate({ requestedVersion: null });
     before.report({
@@ -288,11 +292,17 @@ describe("HostMaintenanceService", () => {
     before.close();
     const after = create({
       updater: "standalone",
-      rollback: { failedVersion: "2.22.0", restoredVersion: "2.21.1", at: "2026-10-16T12:05:00Z" },
+      rollback: {
+        failedVersion: "2.22.0",
+        restoredVersion: "2.21.1",
+        at: "2026-10-16T12:05:00Z",
+        ...(reason ? { reason } : {}),
+      },
     }).service;
+    if (reason) expect(after.snapshot().job?.error).toContain(path.join("logs", "service.log"));
     expect(after.snapshot().job).toMatchObject({
       state: "failed",
-      error: "2.22.0 did not start, so the host went back to 2.21.1",
+      error: expect.stringContaining(message),
     });
   });
 

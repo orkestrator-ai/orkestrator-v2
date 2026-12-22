@@ -15,6 +15,9 @@
  *   puts back each database the failed release migrated, from the snapshot the
  *   backend took just before migrating, and keeps the failed one beside it
  *   (see "Database recovery" below).
+ * - A release that is upgrading a database (database-upgrade.json names its
+ *   process) is not held to the readiness limit but to a longer one of its own,
+ *   so a slow upgrade is neither stopped nor counted as a failed boot.
  * - Each boot that exits without reaching readiness is recorded, so
  *   `service install` can stop waiting and report it.
  * - When the backend exits after writing `restart-requested` (its self-update
@@ -52,6 +55,10 @@ import path from "node:path";
 
 const MAX_BOOT_ATTEMPTS = 2;
 const READY_TIMEOUT_MS = Number(process.env.ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS ?? 120_000);
+/** `DATABASE_UPGRADE_TIMEOUT_MS` in `packages/protocol/src/backend-startup.ts`. */
+const UPGRADE_TIMEOUT_MS = Number(
+  process.env.ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS ?? 30 * 60_000,
+);
 const READY_POLL_MS = shorterInterval("ORKESTRATOR_LAUNCHER_READY_POLL_MS", 500);
 const RETRY_DELAY_MS = Number(process.env.ORKESTRATOR_LAUNCHER_RETRY_DELAY_MS ?? 2_000);
 const CRASH_DELAY_MS = Number(process.env.ORKESTRATOR_LAUNCHER_CRASH_DELAY_MS ?? 5_000);
@@ -74,6 +81,8 @@ const layout = {
   restartMarker: path.join(root, "restart-requested"),
   recoveryFile: path.join(root, "database-recovery.json"),
   servedMarker: path.join(root, "backend-served.json"),
+  upgradeMarker: path.join(root, "database-upgrade.json"),
+  serviceLog: path.join(root, "logs", "service.log"),
   backups: path.join(dataDir, "backups"),
   instance: path.join(dataDir, "backend-instance.json"),
 };
@@ -697,7 +706,8 @@ function manualRecovery(databases) {
 
 /** Finishes a decided rollback: the databases first, then the release. */
 async function finishRollback(recovery, state) {
-  const { failedVersion, restoredVersion, at, installGeneration, target } = recovery.pending;
+  const { failedVersion, restoredVersion, at, installGeneration, target, reason } =
+    recovery.pending;
   const done = { ...recovery, pending: undefined, failures: undefined };
   const currentVersion = () => path.basename(linked(layout.current) ?? "");
   // An install may have chosen another release while this was interrupted. The
@@ -734,6 +744,7 @@ async function finishRollback(recovery, state) {
       restoredVersion,
       at,
       ...(databases.length > 0 ? { databases } : {}),
+      ...(reason ? { reason } : {}),
     };
     writeState(state);
   }
@@ -744,10 +755,13 @@ async function finishRollback(recovery, state) {
 }
 
 let child = null;
+/** The boot that is waited for: its version and the service it was started with. */
+let boot = null;
 let stopping = false;
 let failedRestores = 0;
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, () => {
+    if (!stopping && boot && runningUpgrade(child?.pid)) giveBackBoot();
     stopping = true;
     if (child && child.exitCode === null) child.kill(signal);
     else process.exit(0);
@@ -759,13 +773,54 @@ function publishedReadiness(pid, version) {
   return instance?.pid === pid && instance.appVersion === version;
 }
 
+/** The database upgrade the backend with this pid says it is running, or null. */
+function runningUpgrade(pid) {
+  const upgrade = readJson(layout.upgradeMarker);
+  return pid !== undefined && upgrade?.pid === pid ? upgrade : null;
+}
+
+/**
+ * The service is being stopped during an upgrade that still had time. The next
+ * start does the upgrade again, so this boot must not bring a rollback nearer.
+ * Done at the signal, because the service manager may kill the launcher before
+ * the migration lets the backend exit.
+ */
+function giveBackBoot() {
+  try {
+    const state = readState(boot.service);
+    if (!(state.bootAttempts[boot.version] > 0)) return;
+    state.bootAttempts[boot.version] -= 1;
+    writeState(state);
+    log(`stopped while ${boot.version} was upgrading its database; not counted as a failed boot`);
+  } catch (error) {
+    log(`could not record the interrupted database upgrade: ${errorText(error)}`);
+  }
+}
+
+/**
+ * `ready`, `exited`, or the limit that passed: `late` for readiness, `upgrade`
+ * for database upgrades. Time spent upgrading only counts towards the second.
+ */
 async function waitForReady(pid, version, exited) {
-  const deadline = Date.now() + READY_TIMEOUT_MS;
-  while (Date.now() < deadline && !exited()) {
-    if (publishedReadiness(pid, version)) return true;
+  const left = { late: READY_TIMEOUT_MS, upgrade: UPGRADE_TIMEOUT_MS };
+  let last = performance.now();
+  let reported = "";
+  while (!exited()) {
+    if (publishedReadiness(pid, version)) return "ready";
+    const upgrade = runningUpgrade(pid);
+    const limit = upgrade ? "upgrade" : "late";
+    const now = performance.now();
+    left[limit] -= now - last;
+    last = now;
+    if (left[limit] <= 0) return limit;
+    const progress = upgrade ? `${upgrade.completed} of ${upgrade.total}` : "";
+    if (progress && progress !== reported) {
+      log(`${version} is upgrading its database: ${progress} steps complete`);
+    }
+    reported = progress;
     await sleep(READY_POLL_MS);
   }
-  return false;
+  return "exited";
 }
 
 /**
@@ -845,6 +900,9 @@ while (!stopping) {
             restoredVersion: previousVersion,
             target: previousTarget,
             at: new Date().toISOString(),
+            ...(state.bootFailure?.version === version && state.bootFailure.reason
+              ? { reason: state.bootFailure.reason }
+              : {}),
           }),
         );
       } catch (error) {
@@ -881,6 +939,7 @@ while (!stopping) {
   if (toolchain.status !== 0) log(`toolchain install for ${version} failed; starting anyway`);
 
   rmSync(layout.restartMarker, { force: true });
+  rmSync(layout.upgradeMarker, { force: true });
   if (recovery?.mark) {
     recovery.mark = undefined;
     writeRecovery(recovery);
@@ -898,7 +957,10 @@ while (!stopping) {
       resolve({ code, signal });
     }),
   );
-  const ready = await waitForReady(child.pid, version, () => exited);
+  boot = { version, service };
+  const outcome = await waitForReady(child.pid, version, () => exited);
+  boot = null;
+  const ready = outcome === "ready";
   if (ready) {
     // From here the databases hold this release's work, and nothing may replace
     // them. Forget the baseline before recording readiness, so that stopping in
@@ -918,7 +980,11 @@ while (!stopping) {
   const { pid } = child;
   let publishedLate = false;
   if (!ready && !exited) {
-    log(`${version} missed its readiness deadline; stopping it`);
+    log(
+      outcome === "upgrade"
+        ? `the database upgrade of ${version} did not finish within ${UPGRADE_TIMEOUT_MS / 60_000} minutes; stopping it. The log is ${layout.serviceLog}`
+        : `${version} missed its readiness deadline; stopping it`,
+    );
     publishedLate = publishedReadiness(pid, version);
     child.kill("SIGTERM");
     const deadline = Date.now() + STOP_TIMEOUT_MS;
@@ -930,6 +996,8 @@ while (!stopping) {
   }
   const { code, signal } = await exit;
   child = null;
+  // Left behind when it was killed during an upgrade.
+  rmSync(layout.upgradeMarker, { force: true });
   if (recovery) {
     // Ready between two polls, or while it was being stopped, is ready enough
     // to have served someone.
@@ -965,6 +1033,7 @@ while (!stopping) {
       exits,
       ...(service.installGeneration ? { installGeneration: service.installGeneration } : {}),
       at: new Date().toISOString(),
+      ...(outcome === "upgrade" ? { reason: "database-upgrade" } : {}),
     };
     writeState(next);
   }

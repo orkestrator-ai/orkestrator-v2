@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { GatewayContext } from "../../../apps/backend/src/gateway-context.js";
 import { GatewayLifecycle } from "../../../apps/backend/src/gateway-lifecycle.js";
 import os from "node:os";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defaultDataDir } from "../../../apps/backend/src/data-dir.js";
@@ -168,6 +168,21 @@ test.each(["human", "json"])("deadline expiry reports not ready in %s output", a
       authFile: null,
     });
   else expect(result.out).toContain("not reported ready yet");
+});
+
+test("a database upgrade explains why the service is not ready", async () => {
+  const f = await fixture({ publish: false });
+  const layout = standalone.standaloneLayout(f.dataDir);
+  mkdirSync(layout.root, { recursive: true });
+  standalone.recordDatabaseUpgrade(layout, { completed: 1, total: 3 });
+  const result = await f.run(["--output", "human"]);
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("upgrading its database (1 of 3 steps complete)");
+  const io = captureIo(f.box.env, f.box.root);
+  expect(
+    await runClient(["service", "status", "--data-dir", f.dataDir], { io, version: "9.9.9" }),
+  ).toBe(0);
+  expect(io.out.join("")).toContain("running, 1 of 3 steps complete");
 });
 
 function installedArgs(dataDir: string): string[] {

@@ -54,12 +54,14 @@ export interface Release {
   outcome: Outcome;
   /** The outcome of every boot after this release's first, when it differs. */
   later?: Outcome;
+  /** How long its last main migration blocks the process, as a large upgrade does. */
+  slowMs?: number;
 }
 
 const ENTRY = `
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { recordBackendServed } from ${JSON.stringify(STANDALONE)};
+import { recordBackendServed, recordDatabaseUpgrade, standaloneLayout } from ${JSON.stringify(STANDALONE)};
 import { StorageDatabase } from ${JSON.stringify(path.join(STORAGE, "database.ts"))};
 import { snapshotBeforeMigration } from ${JSON.stringify(path.join(STORAGE, "backups.ts"))};
 const args = process.argv.slice(2);
@@ -76,13 +78,17 @@ function open(file, target, prefix) {
   for (let next = 2; next <= target; next += 1) {
     migrations.push({
       version: next,
-      up: ({ db }) => db.exec(next === 2 ? "CREATE TABLE work (note TEXT)" : "CREATE TABLE added_" + next + " (x)"),
+      up: ({ db }) => {
+        db.exec(next === 2 ? "CREATE TABLE work (note TEXT)" : "CREATE TABLE added_" + next + " (x)");
+        if (release.slowMs && file === "orkestrator.sqlite" && next === target) Bun.sleepSync(release.slowMs);
+      },
     });
   }
   const database = new StorageDatabase(dataDir, {
     file,
     migrations,
     beforeMigrate: (opened, from) => snapshotBeforeMigration(opened, dataDir, from, Date.now(), prefix),
+    onUpgrade: (progress) => recordDatabaseUpgrade(standaloneLayout(dataDir), progress),
   });
   database.db.query("INSERT INTO work VALUES (?)").run("written by " + version);
   return database;
@@ -207,6 +213,7 @@ export function readJson(file: string): Record<string, any> | null {
 }
 
 export const launcherState = () => readJson(path.join(root(), "launcher-state.json"));
+export const upgradeMarker = () => readJson(path.join(root(), "database-upgrade.json"));
 export const recovery = () => readJson(path.join(root(), "database-recovery.json"));
 /** Ready as the launcher sees it: it has cleared what it kept for a rollback. */
 export const settledOn = (version: string) => () =>

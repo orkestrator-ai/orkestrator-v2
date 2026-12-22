@@ -398,7 +398,7 @@ export class CapabilityChangeCommands {
       throw new CapabilityError("conflict", "That operation has no change to apply.");
     const replanned = await this.planChange(state, operation.change);
     if (replanned.planDigest !== approvedDigest) {
-      if (operation.kind === "update") this.cancelOperation({ operationId });
+      await this.withdrawStaleUpdate(operation);
       throw new CapabilityError(
         "approval-required",
         "Something changed since the preview (a package revision, a setup or a machine). Review the new preview.",
@@ -427,7 +427,7 @@ export class CapabilityChangeCommands {
           finalPlan.draft.packages[id]?.artifactDigest,
       )
     ) {
-      if (operation.kind === "update") this.cancelOperation({ operationId });
+      await this.withdrawStaleUpdate(operation);
       throw new CapabilityError(
         "approval-required",
         "The delivery plan changed. Review a fresh preview.",
@@ -561,6 +561,20 @@ export class CapabilityChangeCommands {
       });
     }
     return { operation: operationSnapshot(result.record), replayed: false };
+  }
+
+  /**
+   * Cancels an update preview whose plan went stale, so the next preview is a
+   * fresh one. The caller refuses the approval either way: an operation that
+   * moved on, or authority that left this backend meanwhile, changes nothing.
+   */
+  private async withdrawStaleUpdate(operation: CapabilityOperationRecord): Promise<void> {
+    if (operation.kind !== "update") return;
+    try {
+      await this.cancelOperation({ operationId: operation.id });
+    } catch (error) {
+      if (!(error instanceof CapabilityError)) throw error;
+    }
   }
 
   async cancelOperation(args: Record<string, unknown>) {

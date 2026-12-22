@@ -138,7 +138,7 @@ describe("handing command to another node", () => {
     await settle(60);
     expect(released).toEqual([{ nodeIds: ["bk_gram", "bk_mini"], reason: "handed-over" }]);
     // The machine left behind is still controlled here.
-    expect([...((await desktop.service.registeredNodeIds()) ?? [])]).toEqual(["bk_hp"]);
+    expect(await desktop.service.registeredNodeIds()).toEqual(new Set(["bk_hp"]));
   });
 
   test("command can be handed back, and only the chosen machines move", async () => {

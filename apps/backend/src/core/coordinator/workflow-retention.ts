@@ -17,7 +17,7 @@ import {
  * told when a refusal costs it a wake (`send_message`'s warning), and the
  * panel says when the store is near its limit or full (`workflowStore`).
  */
-export const MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS = 2_000;
+export const MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS = 3_000;
 
 /**
  * How many finished records one cleanup clears. A batch, so a store near the
@@ -72,7 +72,7 @@ export interface CoordinatorWorkflowCleanupInput {
  * - a review a live pull-request follow points at (`reviewAssociationId`);
  * - an environment's launch record (it carries `baseCommit`, and makes the
  *   coordinator the worker's creator for mail routing) while that environment
- *   exists, or for any remote environment, whose existence is unknown here;
+ *   exists, or for a remote environment until its node says it is gone;
  * - the newest delegation record per worker tab while the environment exists,
  *   which is what goal and tab actions read as the coordinator's ownership;
  * - the newest source-stating launch delegation per worker tab while the
@@ -83,7 +83,8 @@ export interface CoordinatorWorkflowCleanupInput {
  * - anything created inside the replay window, or with a recent/undated alias.
  * A record whose node was released (`nodeRelease`: forgotten or handed over)
  * counts as local work whose environment is gone, so it becomes clearable once
- * its replay window has passed.
+ * its replay window has passed. So does a record its node said it no longer has
+ * the work of (`remoteGoneAt`, `remote-gone.ts`).
  * Current resource state overrides historical notifications: active and unknown
  * resources stay protected; confirmed missing or expired terminal local work
  * can be reclaimed without notification delivery.
@@ -123,7 +124,9 @@ export function selectCoordinatorWorkflowsToClear(
     // A leaf's late provisioning is learned on the next authority lookup.
     // Retain that creation intent until the actual environment is known.
     // A released node's records are local history now: nothing there can be read or reach here.
-    const remote = Boolean(association.nodeId) && !association.nodeRelease;
+    // So are records whose node said the work is gone there.
+    const remote =
+      Boolean(association.nodeId) && !association.nodeRelease && !association.remoteGoneAt;
     if (
       remote &&
       association.createsEnvironment &&

@@ -36,6 +36,13 @@ export function findCoordinatorLeaf(
   return collectCoordinatorLeaves(node).find((leaf) => leaf.id === paneId) ?? null;
 }
 
+/** The group in the layout's top right corner. */
+export function topRightCoordinatorLeaf(node: CoordinatorPaneNode): CoordinatorPaneLeaf {
+  if (node.kind === "leaf") return node;
+  // Horizontal children sit side by side, vertical ones above each other.
+  return topRightCoordinatorLeaf(node.children[node.direction === "horizontal" ? 1 : 0]);
+}
+
 function depth(node: CoordinatorPaneNode): number {
   if (node.kind === "leaf") return 0;
   return 1 + Math.max(depth(node.children[0]), depth(node.children[1]));

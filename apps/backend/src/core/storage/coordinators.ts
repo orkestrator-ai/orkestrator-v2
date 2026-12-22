@@ -274,6 +274,8 @@ export class CoordinatorsRepository {
   ): "active" | "finished" | "missing" | "unknown" {
     // Nothing on a released node can be read from here any more.
     if (association.nodeRelease) return "missing";
+    // Its node answered that the work is gone there (`coordinator/remote-gone.ts`).
+    if (association.remoteGoneAt) return "missing";
     if (association.nodeId)
       return association.environmentCreationSettledAt ? "finished" : "unknown";
     if (association.kind === "feature-plan") return this.featurePlanResourceState(association);

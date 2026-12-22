@@ -94,6 +94,7 @@ export {
 export type {
   CoordinatorRemoteAccess,
   RemotePullRequestReading,
+  RemoteWork,
   RemoteWorkerState,
   RemoteWorkflowRecord,
 } from "./remote.js";

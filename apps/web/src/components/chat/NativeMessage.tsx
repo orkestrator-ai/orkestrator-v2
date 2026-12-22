@@ -202,8 +202,8 @@ export const NativeMessage = memo(function NativeMessage({
           return [
             [
               `Reference ${part.reference}`,
-              part.content,
-              ...(part.comment ? ["Your comment", part.comment] : []),
+              userPromptCopyText(part.content),
+              ...(part.comment ? ["Your comment", userPromptCopyText(part.comment)] : []),
             ].join("\n"),
           ];
         })

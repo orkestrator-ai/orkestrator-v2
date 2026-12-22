@@ -8,7 +8,11 @@ import { richMarkdownComponents } from "@/components/chat/rich/RichMarkdownBlock
 import { MediaScopeContext } from "@/components/chat/rich/MediaBlock";
 import { useStreamingDisplayText } from "@/lib/chat/rich-markdown/streaming-text";
 import { JsonPayloadPart } from "@/components/chat/JsonPayloadPart";
-import { userPromptCopyText, userPromptPresentation } from "@/lib/chat/user-prompt-display";
+import {
+  transcriptReferenceDisplayText,
+  userPromptCopyText,
+  userPromptPresentation,
+} from "@/lib/chat/user-prompt-display";
 import type { UserPromptPresentationKind } from "@orkestrator/protocol/review-evidence-frames";
 import { MessageCopyButton } from "@/components/chat/MessageCopyButton";
 import { parseJsonPayload } from "@/lib/chat/json-payload";
@@ -707,7 +711,10 @@ export function TranscriptReferencePart({
         data-agent-chat-search-content="true"
         className="max-h-56 overflow-y-auto border-l border-border px-3 py-2 text-sm text-foreground/90"
       >
-        <MessageMarkdown content={part.content} components={markdownComponents} />
+        <MessageMarkdown
+          content={transcriptReferenceDisplayText(part.content)}
+          components={markdownComponents}
+        />
       </blockquote>
       {part.comment ? (
         <div className="border-t border-border/60 px-3 py-2 text-sm">
@@ -715,7 +722,10 @@ export function TranscriptReferencePart({
             Your comment
           </div>
           <div data-agent-chat-search-content="true">
-            <MessageMarkdown content={part.comment} components={markdownComponents} />
+            <MessageMarkdown
+              content={transcriptReferenceDisplayText(part.comment)}
+              components={markdownComponents}
+            />
           </div>
         </div>
       ) : null}

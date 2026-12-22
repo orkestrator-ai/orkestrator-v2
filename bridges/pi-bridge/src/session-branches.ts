@@ -9,6 +9,7 @@
  * takes — each described by the prompt that starts it.
  */
 import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import {
   NATIVE_AGENT_BRANCH_LIST_LIMITS,
   type NativeAgentSessionBranchList,
@@ -32,7 +33,10 @@ function isConversationEntry(entry: SessionEntry): boolean {
 
 function promptText(entry: SessionEntry): string | undefined {
   if (entry.type !== "message" || entry.message.role !== "user") return undefined;
-  const text = readContentText((entry.message as { content?: unknown }).content)
+  // Folded before the cut, which would leave a partial reference behind.
+  const text = foldMentionReferences(
+    readContentText((entry.message as { content?: unknown }).content),
+  )
     .replace(/\s+/g, " ")
     .trim();
   return text.length > MAX_BRANCH_PROMPT_CHARS

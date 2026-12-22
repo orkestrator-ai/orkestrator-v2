@@ -15,6 +15,8 @@
  * cannot otherwise see is hidden by mistake.
  */
 
+import { markdownCodeRanges } from "./markdown-code-ranges.js";
+
 /** Why a directory mention's target may no longer be current. */
 export type MentionReferenceStatus = "unconfirmed" | "outside-view";
 
@@ -84,6 +86,12 @@ interface ReferenceMatch {
 }
 
 /**
+ * More JSON than a reference to hundreds of machines holds. It bounds the scan
+ * of an unclosed look-alike, which many could otherwise repeat over one line.
+ */
+const MAX_REFERENCE_JSON_LENGTH = 64 * 1024;
+
+/**
  * Index just past the JSON object starting at `start`, or -1. Scans strings
  * and escapes so a brace or parenthesis inside a name cannot end it early.
  */
@@ -91,7 +99,8 @@ function jsonObjectEnd(text: string, start: number): number {
   if (text[start] !== "{") return -1;
   let depth = 0;
   let inString = false;
-  for (let index = start; index < text.length; index += 1) {
+  const limit = Math.min(text.length, start + MAX_REFERENCE_JSON_LENGTH);
+  for (let index = start; index < limit; index += 1) {
     const char = text[index];
     if (inString) {
       if (char === "\\") index += 1;
@@ -171,19 +180,20 @@ function canonicalDirectoryReference(
       display: { name: display.name, machines: display.machines },
     };
   } else {
-    if (!hasExactKeys(identity, ["projectKey", "environmentId"], ["nodeId", "branch"])) return null;
+    // The send path never writes a directory environment without its machine.
+    if (!hasExactKeys(identity, ["projectKey", "environmentId", "nodeId"], ["branch"])) return null;
     if (!hasExactKeys(display, ["name", "project"], ["machine"])) return null;
     if (!isNonEmptyString(identity.projectKey) || !isNonEmptyString(identity.environmentId))
       return null;
-    for (const key of ["nodeId", "branch"] as const)
-      if (identity[key] !== undefined && !isNonEmptyString(identity[key])) return null;
+    if (!isNonEmptyString(identity.nodeId)) return null;
+    if (identity.branch !== undefined && !isNonEmptyString(identity.branch)) return null;
     if (!isNonEmptyString(display.project)) return null;
     if (display.machine !== undefined && !isNonEmptyString(display.machine)) return null;
     canonical = {
       identity: {
         projectKey: identity.projectKey,
         environmentId: identity.environmentId,
-        ...optionalField("nodeId", identity.nodeId),
+        nodeId: identity.nodeId,
         ...optionalField("branch", identity.branch),
       },
       display: {
@@ -218,18 +228,65 @@ function directoryReferenceMatches(text: string, kind: DirectoryReferenceKind): 
     if (canonical === null || canonical.json !== json) continue;
     const { name } = canonical;
     const token = `@${name}`;
-    if (!text.slice(0, at).endsWith(token)) continue;
+    if (!text.endsWith(token, at)) continue;
     matches.push({ start: at - token.length, tokenEnd: at, end: jsonEnd + 1, name });
   }
   return matches;
 }
 
+/** Ids are opaque words. Matches up to the closing parenthesis or the branch. */
+const PROJECT_ENVIRONMENT_IDS = /[^\s;()]+(?:; node id: [^\s;()]+)?(\)|; branch: )/y;
+
 /**
- * Ids are opaque words; a branch is a Git ref name, which never contains
- * whitespace. A branch with a `)` of its own folds only up to that `)`, so the
- * rest stays visible rather than taking a closing parenthesis of the user's.
+ * Index just past the reference's closing parenthesis, or -1. `start` is where
+ * the environment id begins.
+ *
+ * A branch is a Git ref name: never whitespace, but it may hold parentheses.
+ * Balanced ones belong to it, so the first unbalanced `)` closes the
+ * reference and one the user typed after it stays. A branch whose own
+ * parentheses do not balance cannot be told from the text around it, so it is
+ * left in full.
  */
-const PROJECT_ENVIRONMENT_DETAILS = /^[^\s;()]+(?:; node id: [^\s;()]+)?(?:; branch: [^\s)]+)?\)/;
+function projectEnvironmentEnd(text: string, start: number): number {
+  PROJECT_ENVIRONMENT_IDS.lastIndex = start;
+  const ids = PROJECT_ENVIRONMENT_IDS.exec(text);
+  if (!ids) return -1;
+  const idsEnd = start + ids[0].length;
+  if (ids[1] === ")") return idsEnd;
+  let depth = 0;
+  for (let index = idsEnd; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (/\s/.test(char)) return -1;
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      if (depth > 0) depth -= 1;
+      else if (index === idsEnd || /[\w/-]/.test(text[index + 1] ?? "")) return -1;
+      else return index + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Where the mention before an in-project reference starts, or -1. The
+ * reference states no name, so the mention is the unbroken run of characters
+ * before it: a stored environment name has no whitespace
+ * (`sanitizeEnvironmentName`), and prose between an `@` and the reference means
+ * the reference is not that mention's.
+ *
+ * The run's first `@` starts the mention, so a name with an `@` of its own is
+ * taken whole. One that follows a letter or digit looks like an address; it
+ * counts only when the rest is a plain stored name, which an address with a
+ * domain is not.
+ */
+function projectEnvironmentMentionStart(text: string, at: number): number {
+  let start = at;
+  while (start > 0 && !/\s/.test(text[start - 1]!)) start -= 1;
+  const atSign = text.indexOf("@", start);
+  if (atSign < 0 || atSign + 1 >= at) return -1;
+  const atBoundary = atSign === start || !/[A-Za-z0-9.%+-]/.test(text[atSign - 1]!);
+  return atBoundary || /^[\w-]+$/.test(text.slice(atSign + 1, at)) ? atSign : -1;
+}
 
 function projectEnvironmentMatches(text: string): ReferenceMatch[] {
   const matches: ReferenceMatch[] = [];
@@ -238,20 +295,14 @@ function projectEnvironmentMatches(text: string): ReferenceMatch[] {
     at >= 0;
     at = text.indexOf(PROJECT_ENVIRONMENT_PREFIX, at + 1)
   ) {
-    const detailsStart = at + PROJECT_ENVIRONMENT_PREFIX.length;
-    const details = PROJECT_ENVIRONMENT_DETAILS.exec(text.slice(detailsStart));
-    if (!details) continue;
-    // The reference names no environment, so its token is the `@` run before
-    // it on the same line. Only the reference is removed; the token stays.
-    const lineStart = text.lastIndexOf("\n", at - 1) + 1;
-    const atSign = text.lastIndexOf("@", at - 1);
-    if (atSign < lineStart || atSign + 1 >= at) continue;
-    matches.push({
-      start: atSign,
-      tokenEnd: at,
-      end: detailsStart + details[0].length,
-      name: null,
-    });
+    const end = projectEnvironmentEnd(text, at + PROJECT_ENVIRONMENT_PREFIX.length);
+    if (end < 0) continue;
+    // A reference directly after another belongs to a mention whose name is
+    // itself reference-shaped, so both start at the same `@`.
+    const previous = matches.at(-1);
+    const start = previous?.end === at ? previous.start : projectEnvironmentMentionStart(text, at);
+    if (start < 0) continue;
+    matches.push({ start, tokenEnd: at, end, name: null });
   }
   return matches;
 }
@@ -271,82 +322,6 @@ function nonOverlapping(matches: ReferenceMatch[]): ReferenceMatch[] {
     limit = match.start;
   }
   return chosen.reverse();
-}
-
-/** Ranges of Markdown code: fenced and indented blocks, and inline code spans. */
-function markdownCodeRanges(text: string): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
-  const lines = text.split("\n");
-  let offset = 0;
-  let fence: { char: string; length: number; start: number } | null = null;
-  let previousBlank = true;
-  let previousIndentedCode = false;
-  let proseStart = 0;
-  const closeProse = (end: number) => {
-    if (end > proseStart) ranges.push(...inlineCodeRanges(text, proseStart, end));
-  };
-  for (const line of lines) {
-    const lineEnd = offset + line.length;
-    const next = lineEnd + 1;
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
-        ranges.push([fence.start, lineEnd]);
-        fence = null;
-        proseStart = next;
-      }
-    } else {
-      const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      const blank = line.trim() === "";
-      const indented = /^(?: {4}|\t)/.test(line) && !blank;
-      if (open && !(open[1]![0] === "`" && line.slice(open[0].length).includes("`"))) {
-        closeProse(offset);
-        fence = { char: open[1]![0]!, length: open[1]!.length, start: offset };
-      } else if (indented && (previousBlank || previousIndentedCode)) {
-        // Counting a list continuation as code only leaves it unfolded.
-        closeProse(offset);
-        ranges.push([offset, lineEnd]);
-        proseStart = next;
-        previousIndentedCode = true;
-      } else {
-        previousIndentedCode = previousIndentedCode && blank;
-      }
-      previousBlank = blank;
-    }
-    offset = next;
-  }
-  if (fence) ranges.push([fence.start, text.length]);
-  else closeProse(text.length);
-  return ranges;
-}
-
-/** CommonMark code spans: a run of backticks closed by the next run of the same length. */
-function inlineCodeRanges(text: string, from: number, to: number): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
-  const runs: Array<{ start: number; length: number }> = [];
-  for (let index = from; index < to;) {
-    if (text[index] === "\\" && text[index + 1] === "`") {
-      index += 2;
-      continue;
-    }
-    if (text[index] !== "`") {
-      index += 1;
-      continue;
-    }
-    let end = index;
-    while (end < to && text[end] === "`") end += 1;
-    runs.push({ start: index, length: end - index });
-    index = end;
-  }
-  for (let open = 0; open < runs.length; open += 1) {
-    const opener = runs[open]!;
-    const close = runs.findIndex((run, index) => index > open && run.length === opener.length);
-    if (close < 0) continue;
-    const closer = runs[close]!;
-    ranges.push([opener.start, closer.start + closer.length]);
-    open = close;
-  }
-  return ranges;
 }
 
 /**
@@ -404,8 +379,12 @@ export function foldMentionReferences(
   }
   masked += text.slice(cursor);
   const code = markdownCodeRanges(masked);
-  const inCode = (match: ReferenceMatch) =>
-    code.some(([start, end]) => match.start < end && match.end > start);
+  // Both lists are in order, so one pass over the code serves every match.
+  let nextCode = 0;
+  const inCode = (match: ReferenceMatch) => {
+    while (nextCode < code.length && code[nextCode]![1] <= match.start) nextCode += 1;
+    return nextCode < code.length && code[nextCode]![0] < match.end;
+  };
 
   let result = "";
   cursor = 0;

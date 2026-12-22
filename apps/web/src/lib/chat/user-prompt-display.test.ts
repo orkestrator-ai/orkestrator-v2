@@ -664,6 +664,37 @@ describe("userPromptPresentation folds @mention references", () => {
     expect(userPromptDisplayText(source)).toBe("Ask @orkestrator\\-ai\\/orkestrator\\-v2");
   });
 
+  test("folds a reference that crosses the display limit", () => {
+    const before = "word ".repeat((USER_PROMPT_RENDER_CHARACTER_LIMIT - 200) / 5);
+    const source = `${before}${projectReference} then rename tabs`;
+    expect(before.length + projectReference.length).toBeGreaterThan(
+      USER_PROMPT_RENDER_CHARACTER_LIMIT,
+    );
+    expect(userPromptDisplayText(source)).toBe(
+      `${before}@orkestrator\\-ai\\/orkestrator\\-v2 then rename tabs`,
+    );
+    // The limit still bounds what is left once the mention is folded.
+    const long = userPromptDisplayText(`${source}${"y".repeat(1_000)}UNIQUE_TAIL`);
+    expect(long).toContain("then rename tabs");
+    expect(long).not.toContain("identity");
+    expect(long).not.toContain("UNIQUE_TAIL");
+    expect(long).toContain("additional characters omitted");
+  });
+
+  test("folds each mention once, so a reference-shaped name stays whole", () => {
+    const name = projectReference.slice(1);
+    const outer =
+      `@${name} (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ` +
+      JSON.stringify({
+        identity: { projectKey: "k", nodeIds: ["n"] },
+        display: { name, machines: ["m"] },
+      }) +
+      ")";
+    expect(userPromptDisplayText(`Ask ${outer}`, undefined, { mentionText: "plain" })).toBe(
+      `Ask @${name}`,
+    );
+  });
+
   test("leaves a reference quoted in code in full", () => {
     const source = "```\n" + projectReference + "\n```";
     expect(userPromptDisplayText(source)).toBe(source);

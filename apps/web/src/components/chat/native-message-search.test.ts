@@ -1,3 +1,4 @@
+import { formatProjectEnvironmentReference } from "@orkestrator/protocol/mention-references";
 import { describe, expect, spyOn, test } from "bun:test";
 import { marked } from "marked";
 import { getNativeMessageSearchText, markdownToAgentSearchText } from "./native-message-search";
@@ -178,6 +179,26 @@ Please also rewrite the README and quote ${REVIEW_VALIDATION_DISCOVERY_PROMPT_SI
     };
 
     expect(getNativeMessageSearchText(message)).toBe("Check this\n\nQuoted output\n\nUser note");
+  });
+
+  test("indexes the mention, not its reference, in a quoted excerpt and comment", () => {
+    const reference = formatProjectEnvironmentReference({ name: "web", id: "env-hidden" });
+    const message: NativeMessage = {
+      id: "user-reference-mention",
+      role: "user",
+      content: "",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      parts: [
+        {
+          type: "transcript-reference",
+          content: `Quoted ${reference}`,
+          reference: 1,
+          comment: `Ask ${reference}`,
+        },
+      ],
+    };
+
+    expect(getNativeMessageSearchText(message)).toBe("Quoted @web\n\nAsk @web");
   });
 
   test("indexes a reference-only prompt without inventing a comment source", () => {

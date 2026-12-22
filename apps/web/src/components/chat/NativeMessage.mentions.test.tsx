@@ -105,3 +105,40 @@ test("a reference the user quoted in a code block stays in full", () => {
   const { container } = renderInAppCommandScope(<NativeMessage message={userMessage(sent)} />);
   expect(bubbleText(container)).toContain("Orkestrator project reference");
 });
+
+test("a local name with a link and an @ of its own renders as literal text", () => {
+  const name = "[link](https://example.com)@dev";
+  const mention = createFileMention({
+    filename: name,
+    relativePath: "",
+    environment: { id: "env-1", name },
+  });
+  const typed = `Ask @${name} now`;
+  const sent = serializeMentionsForLLM(typed, [{ ...mention, start: 4 }]);
+  expect(sent).toContain("environment id: env-1");
+  const { container } = renderInAppCommandScope(<NativeMessage message={userMessage(sent)} />);
+  expect(bubbleText(container).replaceAll("\u2060", "")).toBe(typed);
+  expect(container.querySelector("[data-agent-chat-search-content] a") === null).toBe(true);
+});
+
+test("a quoted excerpt and its comment show and copy the mention only", async () => {
+  const { sent } = sentProjectMention("org/app", (token) => `Ask ${token} first`);
+  const { container } = renderInAppCommandScope(
+    <NativeMessage
+      message={{
+        id: "user-quote",
+        role: "user",
+        content: "",
+        createdAt: "2026-12-22T12:00:00Z",
+        parts: [{ type: "transcript-reference", content: sent, reference: 1, comment: sent }],
+      }}
+    />,
+  );
+  expect(bubbleText(container)).toBe("Ask @org/app first\nAsk @org/app first");
+  fireEvent.click(screen.getByRole("button", { name: "Copy text" }));
+  await waitFor(() =>
+    expect(mockWriteText).toHaveBeenCalledWith(
+      "Reference 1\nAsk @org/app first\nYour comment\nAsk @org/app first",
+    ),
+  );
+});

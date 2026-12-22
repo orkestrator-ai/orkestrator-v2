@@ -4,6 +4,7 @@ import {
   type AgentInteractionHold,
 } from "@orkestrator/protocol/agent-interactions";
 import { isPeerMailCarrierContent } from "@orkestrator/protocol/agent-mail";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { stripTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import {
@@ -1237,7 +1238,8 @@ export function titleFromTranscriptHead(head: string, truncated: boolean): strin
     // Mail can reach a tab before anyone types. It is not the user's words, and
     // its subject is the sender's choice, so it never names their session.
     if (isPeerMailCarrierContent(text, { requirePayloadFrame: true })) continue;
-    if (text) return truncateTitle(text, 80);
+    // Folded before the cut, which would leave a partial reference behind.
+    if (text) return truncateTitle(foldMentionReferences(text), 80);
   }
   return null;
 }

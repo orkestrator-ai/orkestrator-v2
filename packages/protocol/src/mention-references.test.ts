@@ -203,11 +203,94 @@ describe("foldMentionReferences", () => {
     expect(foldMentionReferences("plain *text*", { markdown: true })).toBe("plain *text*");
   });
 
-  test("a branch with a parenthesis of its own folds only up to it", () => {
-    expect(
-      foldMentionReferences(
-        formatProjectEnvironmentReference({ name: "w", id: "e1", branch: "fix(a)" }) + " ok",
-      ),
-    ).toBe("@w) ok");
+  test("a branch keeps its own balanced parentheses and not the user's", () => {
+    const local = (branch: string) =>
+      formatProjectEnvironmentReference({ name: "w", id: "e1", nodeId: "n1", branch });
+    expect(foldMentionReferences(`${local("fix(a)")} ok`)).toBe("@w ok");
+    expect(foldMentionReferences(`(see ${local("fix(a)-next")}) ok`)).toBe("(see @w) ok");
+    expect(foldMentionReferences(`(see ${local("main")}), ok`)).toBe("(see @w), ok");
+    // Unbalanced: where the branch ends is a guess, so nothing is hidden.
+    for (const branch of ["fix(a", "a)b", "a)-next"]) {
+      const text = `Ask ${local(branch)} now`;
+      expect(foldMentionReferences(text)).toBe(text);
+    }
+  });
+
+  test("an @ that starts no mention leaves a local look-alike in full", () => {
+    const suffix = "(Orkestrator environment in this project; environment id: e1)";
+    for (const text of [
+      `Email a@b.com for **details** ${suffix}`,
+      `Email a@b.com ${suffix}`,
+      `Ask @bob for **details** ${suffix}`,
+    ]) {
+      expect(foldMentionReferences(text)).toBe(text);
+      expect(foldMentionReferences(text, { markdown: true })).toBe(text);
+    }
+  });
+
+  test("a local mention folds next to punctuation and other mentions", () => {
+    const web = formatProjectEnvironmentReference({ name: "web", id: "e1" });
+    expect(foldMentionReferences(`Ask @bob about **this** and ${web}`, { markdown: true })).toBe(
+      "Ask @bob about **this** and @web",
+    );
+    // The composer completes an `@` typed directly after a word, too.
+    for (const before of ["(", '"', "**", "ask:", "请", "ask", "x)"])
+      expect(foldMentionReferences(`${before}${web}'s`)).toBe(`${before}@web's`);
+  });
+
+  test("a local name with an @ of its own is escaped whole", () => {
+    const reference = formatProjectEnvironmentReference({
+      name: "[link](https://example.com)@dev",
+      id: "e1",
+    });
+    expect(foldMentionReferences(`Ask ${reference}`)).toBe("Ask @[link](https://example.com)@dev");
+    expect(foldMentionReferences(`Ask ${reference}`, { markdown: true })).toBe(
+      "Ask @\\[link\\]\\(h\u2060ttps\\:\\/\\/example\\.com\\)\u2060\\@dev",
+    );
+  });
+
+  test("a directory environment without its machine stays in full", () => {
+    const text = environmentReference().replace('"nodeId":"bk_remote",', "");
+    expect(text).not.toContain("nodeId");
+    expect(foldMentionReferences(text)).toBe(text);
+    const empty = environmentReference().replace("bk_remote", "");
+    expect(foldMentionReferences(empty)).toBe(empty);
+  });
+
+  test("leaves a reference in a quoted or listed fence and folds the one after it", () => {
+    const reference = projectReference("org/app");
+    for (const [open, line, close] of [
+      ["> ~~~", "> ", "> ~~~"],
+      ["- ```", "  ", "  ```"],
+    ]) {
+      const code = `${open}\n${line}${reference}\n${close}\n\nAsk `;
+      expect(foldMentionReferences(code + reference)).toBe(`${code}@org/app`);
+    }
+  });
+
+  test("backticks in other paragraphs or list items do not hide a mention", () => {
+    const web = formatProjectEnvironmentReference({ name: "web", id: "e1" });
+    expect(foldMentionReferences(`Escape the \` key.\n\nAsk ${web}.\n\nThen \` again.`)).toBe(
+      "Escape the ` key.\n\nAsk @web.\n\nThen ` again.",
+    );
+    expect(foldMentionReferences(`- the \` key\n- ask ${web}\n- \` again`)).toBe(
+      "- the ` key\n- ask @web\n- ` again",
+    );
+  });
+
+  // Folding runs while a message renders. Work that grows with the square of
+  // these sizes takes minutes, so it fails on the test timeout; linear work
+  // takes milliseconds and needs no tighter, load-sensitive limit.
+  test("stays linear in a large prompt", () => {
+    const web = formatProjectEnvironmentReference({ name: "web", id: "e1", branch: "main" });
+    const spans = "`x` ".repeat(400_000);
+    expect(foldMentionReferences(`${spans}${web}`)).toBe(`${spans}@web`);
+    const paragraphs = "a\n\n".repeat(200_000);
+    expect(foldMentionReferences(`${paragraphs}${web} \``)).toBe(`${paragraphs}@web \``);
+    expect(foldMentionReferences(`\`x\` ${web} `.repeat(20_000))).toBe("`x` @web ".repeat(20_000));
+    const directory = `${environmentReference()} `;
+    expect(foldMentionReferences(directory.repeat(20_000))).toBe("@build ".repeat(20_000));
+    const lookAlikes = directory.replace("@build", "@other").repeat(20_000);
+    expect(foldMentionReferences(lookAlikes) === lookAlikes).toBe(true);
   });
 });

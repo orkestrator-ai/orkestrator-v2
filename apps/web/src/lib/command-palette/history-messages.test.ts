@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { formatDirectoryReference } from "@orkestrator/protocol/mention-references";
 import {
   createMessageHistoryProvider,
   messageSnippet,
@@ -110,6 +111,33 @@ describe("message History source", () => {
       "name",
       "AbortError",
     );
+  });
+
+  test("searches and quotes a sent mention as the user typed it", async () => {
+    const reference = formatDirectoryReference(
+      "org/app",
+      "project",
+      { projectKey: "github.com/org/app", nodeIds: ["bk_node_0"] },
+      { name: "org/app", machines: ["Studio"] },
+    );
+    const provider = createMessageHistoryProvider({
+      machine: () => null,
+      // The reference crosses the searched length; the mention does not.
+      sources: () => [
+        source("t1", [
+          message("m1", `Can you ask ${reference} to rename tabs?`, "user"),
+          message("m2", `${"a ".repeat(3_950)}${reference} crossing`, "user"),
+        ]),
+      ],
+    });
+    const search = async (query: string) =>
+      (await provider.search(query, new AbortController().signal)).rows;
+    expect((await search("rename")).map((row) => row.snippet)).toEqual([
+      "Can you ask @org/app to rename tabs?",
+    ]);
+    expect((await search("crossing")).map((row) => row.messageId)).toEqual(["m2"]);
+    expect(await search("identity")).toEqual([]);
+    expect(await search("bk_node_0")).toEqual([]);
   });
 
   test("an excerpt is one line around the match", () => {

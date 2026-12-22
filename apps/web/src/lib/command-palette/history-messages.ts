@@ -11,6 +11,7 @@
  * per message, yields to input between chunks and returns a short excerpt
  * for display only. Neither the query nor the excerpt is logged or stored.
  */
+import { userPromptCopyText } from "@/lib/chat/user-prompt-display";
 import { parseProjectSearchQuery } from "@/lib/project-search";
 import type { MessageHistoryResult } from "./history";
 import type { PaletteMachine } from "./model";
@@ -45,7 +46,7 @@ interface SearchableMessage {
   content: string;
 }
 
-/** A transcript row's own text, or null for anything that is not a user or agent message. */
+/** A transcript row's text as it reads, or null for anything that is not a user or agent message. */
 function searchableMessage(value: unknown): SearchableMessage | null {
   if (!value || typeof value !== "object") return null;
   const { id, role, content } = value as { id?: unknown; role?: unknown; content?: unknown };
@@ -53,7 +54,9 @@ function searchableMessage(value: unknown): SearchableMessage | null {
   if (role !== "user" && role !== "assistant") return null;
   // Synthesised rows (errors, notices) are not the conversation.
   if (id.startsWith("system-") || id.startsWith("error-")) return null;
-  return { id, role, content };
+  // A sent `@` mention carries a reference for the agent. Search and quote the
+  // mention the user sees, folded before the text is cut to its limit.
+  return { id, role, content: role === "user" ? userPromptCopyText(content) : content };
 }
 
 /** A one-line excerpt around the first token, with ellipses where it was cut. */

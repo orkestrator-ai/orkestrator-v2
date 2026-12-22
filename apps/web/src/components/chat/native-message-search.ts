@@ -10,7 +10,10 @@ import {
   parseJsonPayload,
   structuredReviewJsonPayload,
 } from "@/lib/chat/json-payload";
-import { userPromptPresentation } from "@/lib/chat/user-prompt-display";
+import {
+  transcriptReferenceDisplayText,
+  userPromptPresentation,
+} from "@/lib/chat/user-prompt-display";
 import { markdownSearchProjection } from "@/lib/chat/rich-markdown/markdown-search";
 import {
   offsetSegments,
@@ -178,9 +181,20 @@ function textPartSources(parts: readonly NativeMessagePart[]): SearchSource[] {
     }
     if (part.type === "transcript-reference") {
       // Quoted excerpts and comments render through plain `MessageMarkdown`.
-      const content = { source: part.content, rich: false, root: `${index}:text` };
+      const content = {
+        source: transcriptReferenceDisplayText(part.content),
+        rich: false,
+        root: `${index}:text`,
+      };
       return part.comment
-        ? [content, { source: part.comment, rich: false, root: `${index}:comment` }]
+        ? [
+            content,
+            {
+              source: transcriptReferenceDisplayText(part.comment),
+              rich: false,
+              root: `${index}:comment`,
+            },
+          ]
         : [content];
     }
     if (part.type === "artifact") {

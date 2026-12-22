@@ -8,6 +8,7 @@
  * of a chain that begins at a compaction is that compaction's boundary. Both are pinned here against the pinned SDK.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,6 +31,7 @@ import {
   EARLIER_WINDOW_MAX_BYTES,
   earlierHistoryCacheForTesting,
   earlierHistoryFor,
+  earlierIndexBytesForTesting,
   noteHydratedTranscriptStart,
   resetEarlierHistoryForTesting,
 } from "./earlier-history.js";
@@ -42,9 +44,11 @@ type Body = any;
 
 let root: string;
 let workspace: string;
+let logs: LogCapture;
 const saved: { configDir?: string; cwd?: string; home: string | null } = { home: null };
 
 beforeEach(async () => {
+  logs = captureLogs();
   root = await mkdtemp(join(tmpdir(), "claude-earlier-history-"));
   workspace = join(root, "workspace");
   saved.configDir = process.env.CLAUDE_CONFIG_DIR;
@@ -59,6 +63,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  logs.restore();
   if (saved.configDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
   else process.env.CLAUDE_CONFIG_DIR = saved.configDir;
   if (saved.cwd === undefined) delete process.env.CWD;
@@ -150,6 +155,41 @@ class Rollout {
     return { boundary, summary };
   }
 
+  /**
+   * A compaction in the middle of a turn, as the real CLI (2.1.354) writes it
+   * when hooks run around tool calls. The kept messages list the hooks'
+   * outcomes, which are never recorded, and the logical parent is the last of
+   * them. `kept` names the recorded messages carried over, oldest first.
+   */
+  compactMidTurn(kept: string[]): void {
+    const { boundary, summary } = this.compact();
+    const row = this.rows.find((entry) => entry.uuid === boundary)!;
+    const allUuids = kept.flatMap((uuid) => [uuid, randomUUID()]);
+    row.logicalParentUuid = allUuids.at(-1) ?? randomUUID();
+    Object.assign(row.compactMetadata as Record<string, unknown>, {
+      preservedSegment: { headUuid: kept[0], anchorUuid: summary, tailUuid: kept.at(-1) },
+      preservedMessages: { anchorUuid: summary, uuids: kept, allUuids },
+    });
+    // The turn goes on from the messages it kept.
+    this.parent = kept.at(-1) ?? summary;
+  }
+
+  /** A branch the user rewound from: written last, and not where the conversation went on. */
+  abandon(from: string | null): void {
+    const resume = this.parent;
+    this.user("abandoned question", from);
+    this.assistant([{ type: "text", text: "abandoned answer" }]);
+    this.parent = resume;
+  }
+
+  /** One tool call and its result; their ids. */
+  tool(id: string): string[] {
+    const call = this.assistant([
+      { type: "tool_use", id, name: "Bash", input: { command: `echo ${id}` } },
+    ]);
+    return [call, this.toolResult(id, `${id} output`)];
+  }
+
   async write(): Promise<string> {
     const project = join(root, "projects", workspace.replace(/[^a-zA-Z0-9]/g, "-"));
     await mkdir(project, { recursive: true });
@@ -225,6 +265,13 @@ async function walk(
   }
   return { messages, pages };
 }
+
+/** Why each unreadable block was, in order. */
+const unreadableReasons = () =>
+  logs
+    .records()
+    .filter((record) => record.event === "transcript.earlier-read-failed")
+    .map((record) => record.fields?.reason);
 
 const texts = (messages: Array<{ content: string }>) => messages.map((message) => message.content);
 
@@ -407,6 +454,158 @@ describe("earlier history of a compacted session", () => {
     expect(pages.at(-1).complete).toBe(true);
   });
 
+  test("mid-turn compactions whose logical parent was never recorded page back to the start", async () => {
+    const rollout = new Rollout();
+    rollout.user("first question");
+    rollout.tool("call-1");
+    rollout.compactMidTurn(rollout.tool("call-2"));
+    rollout.tool("call-3");
+    rollout.compactMidTurn(rollout.tool("call-4"));
+    rollout.tool("call-5");
+    rollout.assistant([{ type: "text", text: "first answer" }]);
+    const recorded = new Set(rollout.rows.map((row) => row.uuid));
+    const boundaries = rollout.rows.filter((row) => row.subtype === "compact_boundary");
+    expect(boundaries.map((row) => recorded.has(row.logicalParentUuid))).toEqual([false, false]);
+    await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+
+    const { messages, pages } = await walk(session, summaryOf(session).value.historyCursor);
+    expect(pages.at(-1).complete).toBe(true);
+    const all = [...messages, ...session.messages];
+    expect(all[0].content).toBe("first question");
+    expect(
+      all.flatMap((message) =>
+        message.parts.flatMap((part: Body) => (part.toolUseId ? [part.toolUseId] : [])),
+      ),
+    ).toEqual(["call-1", "call-2", "call-3", "call-4", "call-5"]);
+    expect(new Set(all.map((message) => message.id)).size).toBe(all.length);
+    expect(unreadableReasons()).toEqual([]);
+  });
+
+  test("an unrecorded logical parent falls back to the preserved segment's tail", async () => {
+    const rollout = new Rollout();
+    rollout.turn("first");
+    rollout.compactMidTurn(rollout.tool("call-1"));
+    rollout.turn("second");
+    const boundary = rollout.rows.find((row) => row.subtype === "compact_boundary")!;
+    // An older boundary names only the segment it kept.
+    delete (boundary.compactMetadata as Record<string, unknown>).preservedMessages;
+    await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+
+    const { messages, pages } = await walk(session, summaryOf(session).value.historyCursor);
+    expect(texts(messages)).toEqual(["first question", "first answer"]);
+    expect(pages.at(-1).complete).toBe(true);
+  });
+
+  test("an unrecorded logical parent selects the kept branch over a later sibling", async () => {
+    const rollout = new Rollout();
+    rollout.user("first question");
+    for (const [before, carried] of [
+      ["call-1", "call-2"],
+      ["call-3", "call-4"],
+    ] as const) {
+      const [, fork] = rollout.tool(before);
+      const kept = rollout.tool(carried);
+      // Newer than the kept result, so the SDK's own leaf selection picks it.
+      rollout.abandon(fork!);
+      rollout.compactMidTurn(kept);
+    }
+    rollout.assistant([{ type: "text", text: "first answer" }]);
+    await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+
+    const { messages, pages } = await walk(session, summaryOf(session).value.historyCursor);
+    expect(pages.at(-1).complete).toBe(true);
+    const all = [...messages, ...session.messages];
+    expect(texts(all).filter((text) => text.includes("abandoned"))).toEqual([]);
+    expect(
+      all.flatMap((message) =>
+        message.parts.flatMap((part: Body) => (part.toolUseId ? [part.toolUseId] : [])),
+      ),
+    ).toEqual(["call-1", "call-2", "call-3", "call-4"]);
+    expect(unreadableReasons()).toEqual([]);
+  });
+
+  test("an unrecorded logical parent widens the window to reach the messages kept", async () => {
+    const rollout = new Rollout();
+    rollout.turn("first");
+    const kept = rollout.tool("call-1");
+    // Compacted again and again before the turn recorded anything new. The
+    // newest block's first window begins after the first of these boundaries,
+    // past every message the last compaction kept.
+    for (let compaction = 0; compaction < 4; compaction += 1) rollout.compactMidTurn(kept);
+    rollout.turn("latest");
+    await rollout.write();
+    const boundaries = rollout.rows.flatMap((row, position) =>
+      row.subtype === "compact_boundary" ? [position] : [],
+    );
+    const lastKept = rollout.rows.findIndex((row) => row.uuid === kept.at(-1));
+    expect(lastKept).toBeLessThan(boundaries.at(-3)!);
+    const session = sessionFor(rollout);
+    await hydrate(session);
+
+    const { messages, pages } = await walk(session, summaryOf(session).value.historyCursor);
+    expect(texts(messages)).toEqual(["first question", "first answer"]);
+    expect(pages.at(-1).complete).toBe(true);
+    const all = [...messages, ...session.messages];
+    expect(
+      all.flatMap((message) =>
+        message.parts.flatMap((part: Body) => (part.toolUseId ? [part.toolUseId] : [])),
+      ),
+    ).toEqual(["call-1"]);
+    expect(new Set(all.map((message) => message.id)).size).toBe(all.length);
+    expect(unreadableReasons()).toEqual([]);
+  });
+
+  test("the retained index does not grow with the messages compactions kept", async () => {
+    const indexBytes = async (unrecorded: number) => {
+      const rollout = new Rollout();
+      rollout.turn("first");
+      for (let compaction = 0; compaction < 4; compaction += 1) {
+        rollout.compactMidTurn(rollout.tool(`call-${compaction}`));
+      }
+      rollout.turn("latest");
+      for (const row of rollout.rows) {
+        if (row.subtype !== "compact_boundary") continue;
+        const { preservedMessages } = row.compactMetadata as {
+          preservedMessages: { allUuids: string[] };
+        };
+        preservedMessages.allUuids.push(...Array.from({ length: unrecorded }, () => randomUUID()));
+      }
+      await rollout.write();
+      const session = sessionFor(rollout);
+      await hydrate(session);
+      const { messages, pages } = await walk(session, summaryOf(session).value.historyCursor);
+      expect(texts(messages).slice(0, 2)).toEqual(["first question", "first answer"]);
+      expect(pages.at(-1).complete).toBe(true);
+      return await earlierIndexBytesForTesting(session);
+    };
+    const short = await indexBytes(0);
+    expect(short).toBeGreaterThan(0);
+    // Four lists of 2,000 more ids are about 300 kB; only offsets may differ.
+    expect((await indexBytes(2_000)) - short).toBeLessThan(200);
+  });
+
+  test("a compaction that names nothing recorded stays unavailable and says why", async () => {
+    const rollout = new Rollout();
+    rollout.turn("first");
+    rollout.compactMidTurn([]);
+    rollout.turn("second");
+    await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+
+    const { messages, pages } = await walk(session, summaryOf(session).value.historyCursor);
+    expect(messages).toEqual([]);
+    expect(pages.at(-1).complete).toBe(false);
+    expect(unreadableReasons()).toEqual(["tip-not-recorded"]);
+    expect(logs.lines.join("\n")).not.toContain("question");
+  });
+
   test("a chain that began before an abandoned compaction is read whole", async () => {
     const rollout = new Rollout();
     rollout.turn("first");
@@ -483,6 +682,7 @@ describe("earlier history of a compacted session", () => {
     );
     expect(page).toMatchObject({ status: "page", messages: [], startIndex: 0, complete: false });
     expect(page.nextCursor).toBeUndefined();
+    expect(unreadableReasons()).toEqual(["rollout-not-found"]);
     await rollout.write();
     expect(
       await bridgeTranscriptPageRouteBodyWithEarlier(sourceOf(session), queryOf({ cursor })),
@@ -569,6 +769,11 @@ describe("earlier history of a compacted session", () => {
     expect((await earlier.read(1))?.hasEarlier).toBe(true);
     expect((await earlier.read(2))?.hasEarlier).toBe(false);
     expect(await earlier.read(3)).toBeUndefined();
+    expect(unreadableReasons()).toEqual([
+      "ordinal-not-reached",
+      "ordinal-out-of-range",
+      "ordinal-not-reached",
+    ]);
   });
 
   test("a rollout window wider than the parse cap stays unavailable", async () => {
@@ -592,6 +797,7 @@ describe("earlier history of a compacted session", () => {
       await handle.close();
     }
     expect(await sourceOf(session).earlier!.read(1)).toBeUndefined();
+    expect(unreadableReasons()).toEqual(["window-too-large"]);
     expect(earlierHistoryCacheForTesting()).toEqual({ blocks: 0, bytes: 0 });
   });
 

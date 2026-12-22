@@ -201,7 +201,7 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
       "transcript.background-hydrate-failed":
         "Hydrating a transcript in the background failed; the next read retries.",
       "transcript.earlier-read-failed":
-        "Reading history from before a compaction failed; the page ends there and a later read retries.",
+        "History from before a compaction could not be read, for the logged reason; the page ends there and a later read retries.",
       "transcript.hydrate-failed":
         "Hydrating a transcript before a prompt failed; the prompt runs and a later read retries.",
     },

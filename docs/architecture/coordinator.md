@@ -2053,6 +2053,9 @@ environment store and existing federation summaries
 (`useEnvironmentMentionSearch`, `lib/chat/environment-mentions.ts`). Native
 serialization uses `serializeMentionsForLLM`.
 
+In the other direction, a coordinator names environments to the user as links
+that open them ([environment-links.md](environment-links.md)).
+
 ## Attachments
 
 Pasted images and other prompt attachments are staged under application data, in
@@ -2520,6 +2523,10 @@ the workers still being waited on, filtered before the 200-row cap, so it answer
 "what am I waiting on?" without polling `list_environments` and `list_agents`.
 `coordinatorDelegationBucket` (`packages/protocol/src/coordinator.ts`) is the one
 definition of a delegation's bucket.
+
+Every coordinator result that identifies an environment or a tab carries a
+ready-made `environmentLink` to it
+([environment-links.md](environment-links.md#where-agents-get-the-address)).
 
 The poll guard (`apps/backend/src/core/control-mcp/poll-guard.ts`) covers
 `read_messages`, `get_message_status`, `list_environments`, `list_agents`,

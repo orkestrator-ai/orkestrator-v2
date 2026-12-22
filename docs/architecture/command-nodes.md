@@ -537,7 +537,8 @@ reload. Clicking an environment (or a project) of another node shows that
 node's workspace in the window's **central region**: the toolbar for the
 environment, its tabs and panes, and the files panel. Only that region gets
 its data from the other node; it runs this client's own code, served by the
-command node.
+command node. A link in an agent's reply opens an environment the same way
+([environment-links.md](environment-links.md)).
 
 That workspace renders in the window's own React tree, on the node's own
 **node scope**, on desktop, browser and iOS: the same workspace components

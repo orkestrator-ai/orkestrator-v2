@@ -31,6 +31,7 @@ import type { CoordinatorPollGuard } from "./poll-guard.js";
 import type { ControlMcpCaller } from "./caller.js";
 import { registerCoordinatorWorkflowTools } from "./coordinator-tools.js";
 import { isRecord, type JsonRecord } from "./tool-support.js";
+import { environmentLinkFinisher, rewriteToolResult } from "./environment-links.js";
 import { createHomeMcp } from "./home-tools.js";
 import { registerDirectTools } from "./direct-tools.js";
 import { registerGatewayTools } from "./gateway.js";
@@ -245,7 +246,7 @@ export type { CoordinatorPollGuard };
 function filteredToolServer(
   server: McpServer,
   listed: (tool: string) => boolean,
-  finishResult: (result: unknown) => unknown = (result) => result,
+  finishResult: (result: unknown, input: unknown) => unknown = (result) => result,
   beforeCall?: (tool: string, input: unknown) => Promise<void>,
 ): McpServer {
   return {
@@ -257,7 +258,7 @@ function filteredToolServer(
         ...rest.slice(0, -1),
         async (...args: unknown[]) => {
           await beforeCall?.(name, args[0]);
-          return finishResult(await handler(...args));
+          return finishResult(await handler(...args), args[0]);
         },
       );
     }) as McpServer["registerTool"],
@@ -286,22 +287,7 @@ export function withoutWakePromise(result: unknown): unknown {
     if (value.instruction === COORDINATOR_ASYNC_CONTRACT) delete rewritten.instruction;
     return rewritten;
   };
-  const rewriteBlock = (block: unknown): unknown => {
-    if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") return block;
-    try {
-      const parsed: unknown = JSON.parse(block.text);
-      return isRecord(parsed) ? { ...block, text: JSON.stringify(rewrite(parsed)) } : block;
-    } catch {
-      return block;
-    }
-  };
-  return {
-    ...result,
-    ...(Array.isArray(result.content) ? { content: result.content.map(rewriteBlock) } : {}),
-    ...(isRecord(result.structuredContent)
-      ? { structuredContent: rewrite(result.structuredContent) }
-      : {}),
-  };
+  return rewriteToolResult(result, rewrite);
 }
 
 export async function createControlMcp(
@@ -366,6 +352,11 @@ export async function createControlMcp(
         (operator ? ` ${OPERATOR_INSTRUCTIONS}` : ""),
     },
   );
+  const withEnvironmentLinks = coordinatorScope ? environmentLinkFinisher(invoke) : undefined;
+  const finishCoordinatorResult = withEnvironmentLinks
+    ? (result: unknown, input: unknown) =>
+        withEnvironmentLinks(messagingEnabled ? result : withoutWakePromise(result), input)
+    : undefined;
   const server = filteredToolServer(
     mcp,
     (tool) => {
@@ -379,7 +370,7 @@ export async function createControlMcp(
       if (!operator) return true;
       return operator.profile !== "voice" && operatorToolListed(operator, tool);
     },
-    coordinatorScope && !messagingEnabled ? withoutWakePromise : undefined,
+    finishCoordinatorResult,
     coordinatorScope
       ? async (tool, input) => {
           const target = COORDINATOR_ENVIRONMENT_ACTIONS.get(tool)?.(isRecord(input) ? input : {});

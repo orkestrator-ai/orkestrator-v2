@@ -408,8 +408,16 @@ describe("a named tab that may be gone", () => {
   });
 
   test.each([
-    ["its environment is still being set up", { setupPhase: "running" }, async () => null],
-    ["its launch is still pending", { pendingAgentLaunch: true }, async () => null],
+    [
+      "its environment is still being set up",
+      { setupPhase: "running" },
+      async (): Promise<unknown> => null,
+    ],
+    [
+      "its launch is still pending",
+      { pendingAgentLaunch: true },
+      async (): Promise<unknown> => null,
+    ],
     ["the layout could not be read", {}, async () => Promise.reject(new Error("offline"))],
     ["the layout is not readable", {}, async () => ({ ...layoutOf(), root: { kind: "new" } })],
   ])("is not called gone when %s", async (_name, record, read) => {

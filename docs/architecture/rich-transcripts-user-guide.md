@@ -9,6 +9,7 @@ the limits that apply.
 | --- | --- | --- |
 | Code | Highlighted source (24 lines, then **Expand**, up to 400 lines inline; longer code opens in the viewer) | Copy code, Copy as Markdown, Wrap lines, Expand, Open in viewer, Run in terminal (single-line shell commands only, after you click) |
 | File references in inline code | `src/app.ts:12`, `src/app.ts:12:4` or `src/a.ts#L10` become links that open the file at that line | Click; bare names, URLs and fenced code stay plain |
+| Environment links | An environment or tab an agent links in its reply, in text, a list or a table | Click or press Enter to open it, on any connected machine; a message says why when it is gone or its machine is offline |
 | Diagrams (Mermaid) | Rendered diagram with its source one click away | Source/Preview, Copy source, Expand, Fit, Reset zoom, pan and zoom, Download SVG / PNG |
 | Tables | Scrollable table; wide tables scroll inside the message | Wrap cells, Expand, Copy as Markdown, Copy as CSV, Download CSV, Download CSV (spreadsheet-safe) |
 | Callouts | Note, Tip, Important, Warning, Caution blocks with an icon and a text label | — |

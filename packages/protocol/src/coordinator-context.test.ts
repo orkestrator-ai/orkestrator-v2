@@ -6,6 +6,7 @@ import {
   COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_CONTEXT_OPEN_TAG,
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
+  COORDINATOR_ENVIRONMENT_LINK_RULE,
   COORDINATOR_MESSAGING_OFF_NOTE,
   COORDINATOR_PARALLEL_WORK_RULE,
   COORDINATOR_PR_RULE,
@@ -88,6 +89,7 @@ describe("buildCoordinatorContext", () => {
     for (const rule of [
       COORDINATOR_ROUTING_RULE,
       COORDINATOR_ENVIRONMENT_CHOICE_RULE,
+      COORDINATOR_ENVIRONMENT_LINK_RULE,
       COORDINATOR_PARALLEL_WORK_RULE,
       COORDINATOR_PR_RULE,
       COORDINATOR_AGENTS_MD_RULE,
@@ -146,6 +148,7 @@ describe("buildCoordinatorContext", () => {
       input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } }),
     );
     expect(on).toContain("you are Side 1");
+    expect(on).toContain(COORDINATOR_ENVIRONMENT_LINK_RULE);
     expect(on).toContain('send_message to toEnvironmentId "coordinator"');
     expect(on).not.toContain(COORDINATOR_ASYNC_CONTRACT);
     expect(on).not.toContain(COORDINATOR_AGENTS_MD_RULE);

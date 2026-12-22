@@ -18,6 +18,7 @@ import {
   COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_CONTEXT_OPEN_TAG,
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
+  COORDINATOR_ENVIRONMENT_LINK_RULE,
   COORDINATOR_LAUNCH_DEFAULTS_RULE,
   COORDINATOR_MAIL_ADDRESS,
   COORDINATOR_MESSAGING_OFF_NOTE,
@@ -153,7 +154,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
   if (delegation.kind === "side") {
     return (
       `${COORDINATOR_ACTION_GUIDANCE}\n` +
-      `Side agent: you are ${bounded(delegation.title, MAX_LABEL_LENGTH)}, a side agent of this project's coordinator. You can read the project and Orkestrator state, including a worker's changes with get_worker_changes, but you cannot launch environments or jobs. ` +
+      `Side agent: you are ${bounded(delegation.title, MAX_LABEL_LENGTH)}, a side agent of this project's coordinator. You can read the project and Orkestrator state, including a worker's changes with get_worker_changes, but you cannot launch environments or jobs. ${COORDINATOR_ENVIRONMENT_LINK_RULE} ` +
       (delegation.messagingEnabled
         ? `Exchange mail only with the main coordinator: send_message to toEnvironmentId "${COORDINATOR_MAIL_ADDRESS}". Workers and other agents cannot reach you.\n`
         : `Agent messaging is off, so you cannot exchange mail with anyone until the user turns it on in Settings.\n`)
@@ -173,6 +174,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     `${COORDINATOR_ENVIRONMENT_CHOICE_RULE}\n` +
     `${COORDINATOR_PARALLEL_WORK_RULE}\n` +
     `Actions: launch_multi_review runs the Multi Review button action; open_multi_review and open_multi_review_address_findings show saved work. ${COORDINATOR_REQUEST_ID_RULE} Inspect outcome, ui and recovery before reporting completion.\n` +
+    `${COORDINATOR_ENVIRONMENT_LINK_RULE}\n` +
     `Workers: verify reports with get_worker_changes (commits, files, diff). fork_worker starts from a worker's last commit.\n` +
     // Workers start where a normal environment would: the latest commit of the
     // configured base branch, not wherever this checkout happens to be.

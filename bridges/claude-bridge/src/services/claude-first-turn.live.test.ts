@@ -170,6 +170,33 @@ test("a parked spare calls no model, keeps a session id and refuses a resume", a
   }
 }, 180_000);
 
+test("a spare that calls the model is reported, and a closed CLI's late call is not", async () => {
+  const probe = Bun.spawn([process.execPath, PROBE, "1", "serial", "parked-call"], {
+    cwd: join(import.meta.dir, "..", ".."),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const deadline = setTimeout(() => probe.kill(), 50_000);
+  try {
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(probe.stdout).text(),
+      new Response(probe.stderr).text(),
+      probe.exited,
+    ]);
+    expect(exitCode, stderr).toBe(0);
+    const { parkedRequests } = JSON.parse(
+      stdout.slice(stdout.indexOf(RESULT_SENTINEL) + RESULT_SENTINEL.length),
+    );
+    // Two model requests reached the endpoint after the spare started.
+    expect(parkedRequests.filter((path: string) => path.endsWith("/messages"))).toEqual([
+      "POST /v1/messages",
+    ]);
+  } finally {
+    clearTimeout(deadline);
+    if (probe.exitCode === null) probe.kill();
+  }
+}, 60_000);
+
 /**
  * The probe in its `stall` fault mode: the endpoint holds every model request,
  * so the one cold run fails with its CLI still running. `stalled` settles once

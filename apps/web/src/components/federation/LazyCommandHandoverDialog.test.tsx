@@ -33,6 +33,10 @@ test("each request opens a fresh dialog, after a cancel and in place of an open 
 
   // The first request is made before the dialog's code has loaded.
   request(MACHINE_B);
+  // Await that load itself: on a busy host it can outlast the query's timeout.
+  await act(async () => {
+    await import("@/components/layout/shell-features");
+  });
   const machineA = await screen.findByRole("checkbox", { name: "Machine A" });
   fireEvent.click(machineA);
   expect(machineA.getAttribute("aria-checked")).toBe("false");

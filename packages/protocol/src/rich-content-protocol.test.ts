@@ -3,12 +3,15 @@ import { canonicalJson, parseStrictJson } from "./canonical-json";
 import { scanCssResources } from "./css-resource-scan";
 import {
   ARTIFACT_FRAME_CHANNEL,
+  ARTIFACT_NETWORK_BLOCK,
+  ARTIFACT_SHELL_ALIVE,
   ARTIFACT_SHELL_DISPOSED,
   ArtifactFrameRateLimiter,
   artifactFrameRuntimeScript,
   clampArtifactFrameHeight,
   normalizeArtifactLink,
   parseArtifactFrameMessage,
+  parseArtifactNetworkBlockMessage,
   parseArtifactShellMessage,
 } from "./artifact-frame-channel";
 import { FRAME_CHANNEL_POLICY, INTERACTIVE_HTML_POLICY } from "./rich-content-policy";
@@ -172,6 +175,30 @@ describe("artifact frame channel", () => {
     expect(script).toContain('"artifactId":"art_abcdefgh"');
   });
 
+  test("the network-block probe's answer: exact keys and a real boolean", () => {
+    const answer = (extra: Record<string, unknown> = {}) => ({
+      channel: ARTIFACT_FRAME_CHANNEL,
+      v: 1,
+      type: ARTIFACT_NETWORK_BLOCK,
+      enforced: true,
+      ...extra,
+    });
+    expect(parseArtifactNetworkBlockMessage(answer())?.enforced).toBe(true);
+    expect(parseArtifactNetworkBlockMessage(answer({ enforced: false }))?.enforced).toBe(false);
+    for (const bad of [
+      answer({ enforced: "true" }),
+      answer({ enforced: undefined }),
+      answer({ extra: 1 }),
+      answer({ v: 2 }),
+      answer({ channel: "other" }),
+      answer({ type: "ready" }),
+      null,
+      [answer()],
+      "network-block",
+    ])
+      expect(parseArtifactNetworkBlockMessage(bad)).toBeNull();
+  });
+
   test("the shell's dispose message: exact keys and a known reason, never a frame message", () => {
     const disposed = (extra: Record<string, unknown> = {}) =>
       message({ type: ARTIFACT_SHELL_DISPOSED, reason: "unexpected-load", ...extra });
@@ -193,6 +220,16 @@ describe("artifact frame channel", () => {
     expect(parseArtifactShellMessage(null).ok).toBe(false);
     expect(parseArtifactShellMessage([disposed()]).ok).toBe(false);
     expect(parseArtifactShellMessage("shell-disposed").ok).toBe(false);
+    const alive = message({ type: ARTIFACT_SHELL_ALIVE });
+    expect(parseArtifactShellMessage(alive)).toEqual({
+      ok: true,
+      message: { channel: ARTIFACT_FRAME_CHANNEL, v: 1, type: ARTIFACT_SHELL_ALIVE },
+    });
+    expect(parseArtifactShellMessage({ ...alive, reason: "unexpected-load" }).ok).toBe(false);
+    expect(parseArtifactFrameMessage(alive, identity)).toEqual({
+      ok: false,
+      reason: "unknown-type",
+    });
     // The frame channel never accepts it as a frame message.
     expect(parseArtifactFrameMessage(disposed(), identity)).toEqual({
       ok: false,

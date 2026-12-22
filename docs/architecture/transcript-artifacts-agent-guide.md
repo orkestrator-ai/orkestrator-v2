@@ -185,7 +185,8 @@ Facts that matter:
   to it, so its first state must already be useful. Rules for layout and theme
   variables are those of [static reports](#static-reports-html-static).
 - `html-static` strips every authored script, frame and event handler.
-- `html-interactive` runs offline in an isolated sandbox: no network, no
+- `html-interactive` runs offline in an isolated sandbox: network requests are
+  refused and a preview that makes one fails (WebRTC included), and it has no
   storage shared with Orkestrator, no access to tools, files or the
   conversation. Dependencies are limited to Orkestrator's pinned offline
   manifest (`d3@7.9.0`, `chart.js@4.5.1`), declared in `dependencyIds`. A

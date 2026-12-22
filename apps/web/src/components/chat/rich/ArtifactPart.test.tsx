@@ -21,6 +21,7 @@ import {
   type RichTranscriptScope,
 } from "@/lib/chat/rich-identity";
 import { resetTranscriptArtifactCapabilities } from "@/hooks/useTranscriptArtifactCapabilities";
+import { resetArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
 import { clearArtifactRequestCache } from "@/lib/chat/artifact-requests";
 import type { NativeArtifactPart } from "@/lib/chat/native-message-types";
 import { useRichContentViewStore } from "@/stores/richContentViewStore";
@@ -167,6 +168,7 @@ beforeEach(() => {
   useArtifactLiveHostStore.getState().resetForTests();
   resetInteractiveFrameSlots();
   contentOrigin = "https://content.example";
+  resetArtifactNetworkBlock({ [contentOrigin]: "enforced" });
   invokeMock.mockReset();
   handler = () => undefined;
   invokeMock.mockImplementation((command: string, args: Record<string, unknown>) => {
@@ -441,6 +443,25 @@ describe("ArtifactPart — published kinds", () => {
         if (command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession) return liveSession;
         return undefined;
       };
+    });
+
+    test("where the network is not blocked it waits for Run and says why first", async () => {
+      resetArtifactNetworkBlock({ [contentOrigin!]: "not-enforced" });
+      const { container } = render(wrap(<ArtifactPart part={partOf(ref)} />));
+      const frame = () => container.querySelector("iframe[data-artifact-live-frame]");
+      const note = /This page can use the network if you run it/;
+      await screen.findByText(note);
+      expect(frame() === null).toBe(true);
+      // Nothing runs, so the toolbar offers Run rather than Stop.
+      fireEvent.click(screen.getByRole("button", { name: "Run interactive" }));
+      await waitFor(() => expect(frame()).not.toBeNull());
+      expect(screen.queryByText(note) === null).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Stop interactive" }));
+      await waitFor(() => expect(frame() === null).toBe(true));
+      // The reader has read the note, so Run is enough the next time.
+      fireEvent.click(screen.getByRole("button", { name: "Run interactive" }));
+      await waitFor(() => expect(frame()).not.toBeNull());
+      expect(screen.queryByText(note) === null).toBe(true);
     });
 
     test("runs in its row without a click, and Stop returns to the saved preview", async () => {

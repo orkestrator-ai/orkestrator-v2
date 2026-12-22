@@ -1,5 +1,6 @@
 import {
   ARTIFACT_FRAME_CHANNEL,
+  ARTIFACT_SHELL_ALIVE,
   ARTIFACT_SHELL_DISPOSED,
   ArtifactFrameRateLimiter,
   parseArtifactFrameMessage,
@@ -8,6 +9,7 @@ import {
   type ArtifactFrameRejection,
   type ArtifactShellDisposeReason,
   type ArtifactThemeMessage,
+  artifactProcessHostname,
 } from "@orkestrator/protocol/artifact-frame-channel";
 import type { ArtifactLiveSessionResponse } from "@orkestrator/protocol/transcript-artifact-commands";
 
@@ -20,7 +22,8 @@ import type { ArtifactLiveSessionResponse } from "@orkestrator/protocol/transcri
  *  - only messages whose `source` is the captured window, and whose
  *    `origin` is the expected content origin when one is given, are read;
  *  - the shell's own `shell-disposed` (an unexpected load or a blocked
- *    navigation of the artifact frame) invalidates the channel;
+ *    navigation of the artifact frame) invalidates the channel, and its
+ *    `shell-alive` says only that the document is still running;
  *  - every message passes the strict protocol parser and a rate limiter;
  *  - `ready` must carry the session's readiness nonce, and only then does
  *    the channel accept identity-bearing messages and send a theme;
@@ -44,6 +47,8 @@ export type ArtifactFrameOutcome =
       value: Record<string, unknown>;
     }
   | { kind: "disposed"; reason: ArtifactShellDisposeReason }
+  /** The shell saw the document answer a liveness ping. */
+  | { kind: "alive" }
   | {
       kind: "rejected";
       reason:
@@ -95,11 +100,16 @@ export class ArtifactFrameSession {
       return this.reject("wrong-origin");
     if (this.invalidated) return this.reject("invalidated");
     const record = event.data as { type?: unknown } | null;
-    if (typeof record === "object" && record !== null && record.type === ARTIFACT_SHELL_DISPOSED) {
-      const disposed = parseArtifactShellMessage(event.data);
-      if (!disposed.ok) return this.reject("bad-shape");
+    if (
+      typeof record === "object" &&
+      record !== null &&
+      (record.type === ARTIFACT_SHELL_DISPOSED || record.type === ARTIFACT_SHELL_ALIVE)
+    ) {
+      const shell = parseArtifactShellMessage(event.data);
+      if (!shell.ok) return this.reject("bad-shape");
+      if (shell.message.type === ARTIFACT_SHELL_ALIVE) return { kind: "alive" };
       this.invalidate();
-      return { kind: "disposed", reason: disposed.message.reason };
+      return { kind: "disposed", reason: shell.message.reason };
     }
     const parsed = parseArtifactFrameMessage(event.data, this.identity);
     if (!parsed.ok) return this.reject(parsed.reason);
@@ -186,10 +196,16 @@ export class ArtifactFrameSession {
  * own origin (the shell iframe is sandboxed with `allow-scripts
  * allow-same-origin`, which is only safe cross-origin). Null fails closed:
  * the host shows the saved preview instead.
+ *
+ * `ownProcess` gives the page its own loopback host name, so that the browser
+ * runs it in a process no other page shares. Only for a browser known to
+ * resolve `*.localhost` and a backend known to answer on it: one whose network
+ * block the browser confirmed.
  */
 export function artifactShellLocation(
-  session: Pick<ArtifactLiveSessionResponse, "contentUrl" | "shellUrl">,
+  session: Pick<ArtifactLiveSessionResponse, "contentUrl" | "shellUrl" | "generation">,
   applicationOrigin: string,
+  ownProcess = false,
 ): { url: string; origin: string } | null {
   if (typeof session.shellUrl !== "string" || typeof session.contentUrl !== "string") return null;
   let shell: URL;
@@ -203,5 +219,7 @@ export function artifactShellLocation(
   if (shell.protocol !== "http:" && shell.protocol !== "https:") return null;
   if (shell.username || shell.password || shell.hash) return null;
   if (shell.origin !== content.origin || shell.origin === applicationOrigin) return null;
+  if (ownProcess && shell.protocol === "http:" && shell.hostname === "localhost")
+    shell.hostname = artifactProcessHostname(session.generation);
   return { url: shell.href, origin: shell.origin };
 }

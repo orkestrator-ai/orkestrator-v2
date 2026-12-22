@@ -2,6 +2,8 @@ import { describe, expect, mock, test } from "bun:test";
 
 import {
   ARTIFACT_FRAME_CHANNEL,
+  ARTIFACT_LIVENESS,
+  ARTIFACT_SHELL_ALIVE,
   parseArtifactFrameMessage,
   parseArtifactShellMessage,
 } from "@orkestrator/protocol/artifact-frame-channel";
@@ -21,7 +23,16 @@ function runShell({
   parentOrigins = [APP],
   topLevel = false,
 }: { parentOrigins?: string[]; topLevel?: boolean } = {}) {
-  const artifactWindow = { postMessage: mock((_message: unknown, _target: string) => undefined) };
+  const artifactWindow = {
+    postMessage: mock((_message: unknown, _target: string, _transfer?: unknown[]) => undefined),
+  };
+  /** The liveness clock and port, driven by the test. */
+  const timers = new Map<number, () => void>();
+  const pings = mock(() => undefined);
+  const channel = {
+    port1: { postMessage: pings, onmessage: null as null | (() => void) },
+    port2: { name: "document's port" },
+  };
   const parentWindow = { postMessage: mock((_message: unknown, _target: string) => undefined) };
   const listeners: Record<string, Listener[]> = {};
   const documentListeners: Record<string, Listener[]> = {};
@@ -67,7 +78,18 @@ function runShell({
     },
   };
   const script = artifactShellScript({ documentUrl: DOCUMENT_URL, parentOrigins, identity });
-  new Function("window", "document", script)(fakeWindow, fakeDocument);
+  new Function("window", "document", "MessageChannel", "setInterval", "clearInterval", script)(
+    fakeWindow,
+    fakeDocument,
+    function MessageChannel() {
+      return channel;
+    },
+    (tick: () => void) => {
+      timers.set(timers.size + 1, tick);
+      return timers.size;
+    },
+    (id: number) => timers.delete(id),
+  );
   const dispatch = (event: Record<string, unknown>) =>
     (listeners.message ?? []).forEach((listener) => listener(event));
   return {
@@ -77,6 +99,11 @@ function runShell({
     artifactWindow,
     parentWindow,
     removed: () => removed,
+    pings,
+    port2: channel.port2,
+    timers,
+    tick: () => timers.forEach((tick) => tick()),
+    answerPing: () => channel.port1.onmessage?.(),
     fromFrame(data: unknown, overrides: Record<string, unknown> = {}) {
       dispatch({ source: artifactWindow, origin: "null", data, ...overrides });
     },
@@ -291,6 +318,34 @@ describe("browser viewer shell relay", () => {
     expect(shell.removed()).toBe(true);
     expect(shell.toParent()).toEqual([
       { ...base, type: "shell-disposed", reason: "blocked-navigation" },
+    ]);
+  });
+
+  test("pings the loaded document over a private port and reports only its answers", () => {
+    const shell = runShell();
+    expect(shell.artifactWindow.postMessage).not.toHaveBeenCalled();
+    shell.load();
+    expect(shell.artifactWindow.postMessage.mock.calls).toEqual([
+      [{ ...base, type: ARTIFACT_LIVENESS }, "*", [shell.port2]],
+    ]);
+    expect(shell.pings).toHaveBeenCalledTimes(1);
+    shell.tick();
+    expect(shell.pings).toHaveBeenCalledTimes(2);
+    // Silence is not reported: the host judges it.
+    expect(shell.toParent()).toEqual([]);
+    shell.answerPing();
+    expect(shell.toParent()).toEqual([{ ...base, type: ARTIFACT_SHELL_ALIVE }]);
+    expect(parseArtifactShellMessage(shell.toParent()[0]).ok).toBe(true);
+    // A page claiming to be alive is not relayed.
+    shell.fromFrame({ ...base, type: ARTIFACT_SHELL_ALIVE });
+    expect(shell.toParent()).toHaveLength(1);
+    // Disposal ends the pings, and a late answer is not passed on.
+    shell.load();
+    expect(shell.timers.size).toBe(0);
+    shell.answerPing();
+    expect(shell.toParent().map((message) => (message as { type: string }).type)).toEqual([
+      ARTIFACT_SHELL_ALIVE,
+      "shell-disposed",
     ]);
   });
 

@@ -23,6 +23,7 @@ import { LazyArtifactLiveHost } from "./LazyArtifactLiveHost";
 import { ArtifactLiveHost, ArtifactLivePlaceholder } from "./ArtifactLiveHost";
 import { appCommandStore } from "@/test/app-command-store";
 
+import { resetArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
 import { latestArtifactResultCandidate } from "@/lib/chat/artifact-result-candidates";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
@@ -73,6 +74,7 @@ function calls(command: string): Array<Record<string, unknown>> {
 
 beforeEach(() => {
   sessionCounter = 0;
+  resetArtifactNetworkBlock({ [CONTENT_ORIGIN]: "enforced" });
   resetTranscriptArtifactCapabilities();
   useArtifactLiveHostStore.getState().resetForTests();
   invokeMock.mockReset();
@@ -138,6 +140,25 @@ async function startA() {
 }
 
 describe("ArtifactLiveHost (browser mode)", () => {
+  test("without the network block the page loads only when the reader runs it", async () => {
+    resetArtifactNetworkBlock({ [CONTENT_ORIGIN]: "not-enforced" });
+    render(<ArtifactLiveHost />);
+    act(() => {
+      useArtifactLiveHostStore.getState().request(owner(), { ...target("a"), placement: "panel" });
+    });
+    const run = await screen.findByRole("button", { name: "Run page" });
+    expect(screen.getByText(/This page can use the network if you run it/)).toBeTruthy();
+    expect(screen.getByText(/Not running/)).toBeTruthy();
+    expect(document.querySelector("iframe") === null).toBe(true);
+    fireEvent.click(run);
+    await waitFor(() =>
+      expect(document.querySelector("iframe")?.getAttribute("src")).toBe(
+        `${CONTENT_ORIGIN}/shell/a?cap=1`,
+      ),
+    );
+    expect(screen.queryByText(/can use the network/) === null).toBe(true);
+  });
+
   test("releases an artifact session that arrives after switching away before the first host mount", async () => {
     const opening = Promise.withResolvers<ReturnType<typeof liveSessionFor>>();
     invokeMock.mockImplementation(async (command: string) =>

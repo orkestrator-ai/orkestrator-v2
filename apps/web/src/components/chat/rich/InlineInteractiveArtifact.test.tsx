@@ -1,7 +1,12 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { StrictMode } from "react";
-import { ARTIFACT_FRAME_CHANNEL } from "@orkestrator/protocol/artifact-frame-channel";
+import { StrictMode, useState } from "react";
+import {
+  ARTIFACT_FRAME_CHANNEL,
+  ARTIFACT_LIVENESS_INTERVAL_MS,
+  ARTIFACT_LIVENESS_MISSES,
+  ARTIFACT_SHELL_ALIVE,
+} from "@orkestrator/protocol/artifact-frame-channel";
 import {
   FRAME_CHANNEL_POLICY,
   FRONTEND_RENDER_POLICY,
@@ -15,10 +20,12 @@ import {
   resetArtifactConversationRevocations,
   revokeArtifactConversation,
 } from "@/lib/chat/artifact-requests";
+import type { ArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
 import { RichRowVisibilityContext, type RichRowVisibility } from "@/lib/chat/rich-render-priority";
 import { HOST_DETACHING_EVENT } from "@/lib/stable-host";
 import {
   interactiveFrameSlotStats,
+  nextInteractiveFrameRequest,
   resetInteractiveFrameSlots,
 } from "@/stores/interactiveFrameSlots";
 import { useRichContentViewStore } from "@/stores/richContentViewStore";
@@ -97,7 +104,16 @@ function row(initial = true) {
 
 const onExpand = mock(() => {});
 
-function Row({ id, visibility = row().value }: { id: string; visibility?: RichRowVisibility }) {
+function Row({
+  id,
+  visibility = row().value,
+  networkBlock = "enforced",
+}: {
+  id: string;
+  visibility?: RichRowVisibility;
+  networkBlock?: ArtifactNetworkBlock;
+}) {
+  const [acceptedAt, setAcceptedAt] = useState(0);
   return (
     <RichRowVisibilityContext.Provider value={visibility}>
       <div data-testid={`row-${id}`}>
@@ -107,6 +123,10 @@ function Row({ id, visibility = row().value }: { id: string; visibility?: RichRo
           occurrenceKey={`occurrence-${id}`}
           preview={<p>Preview {id}</p>}
           captureHeight={300}
+          contentOrigin={CONTENT_ORIGIN}
+          networkBlock={networkBlock}
+          acceptedAt={acceptedAt}
+          onAccept={() => setAcceptedAt(nextInteractiveFrameRequest())}
           onExpand={onExpand}
         />
       </div>
@@ -216,6 +236,126 @@ describe("InlineInteractiveArtifact", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Full screen" }));
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(frame.parentElement!.style.height).toBe(`${FRAME_CHANNEL_POLICY.maxInlineHeight}px`);
+  });
+
+  test("without the network block, the page starts only when the reader runs it, and says why", async () => {
+    render(<Row id="a" networkBlock="not-enforced" />);
+    expect(state("a")).toBe("needs-click");
+    expect(screen.getByText("Preview a")).toBeTruthy();
+    expect(screen.getByText(/This page can use the network if you run it/)).toBeTruthy();
+    // A page that may run asks for its session in the effects of its first render.
+    await act(async () => undefined);
+    expect(sessions).toBe(0);
+    expect(interactiveFrameSlotStats().granted).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Run page" }));
+    const frame = await mountedFrame("a");
+    say("a", frame, READY);
+    expect(state("a")).toBe("running");
+    expect(screen.queryByText(/can use the network/) === null).toBe(true);
+  });
+
+  test("while the browser is being asked, nothing starts; once it enforces the block, the page does", async () => {
+    const view = render(<Row id="a" networkBlock="checking" />);
+    expect(state("a")).toBe("checking");
+    expect(screen.queryByRole("button", { name: "Run page" }) === null).toBe(true);
+    // A page that may run asks for its session in the effects of its first render.
+    await act(async () => undefined);
+    expect(sessions).toBe(0);
+    view.rerender(<Row id="a" networkBlock="enforced" />);
+    await mountedFrame("a");
+  });
+
+  test("a page served from an origin the block was not checked on does not load", async () => {
+    open = (publicationId) => ({
+      ...sessionFor(publicationId),
+      contentUrl: "http://127.0.0.1:7777/a",
+      shellUrl: "http://127.0.0.1:7777/s",
+    });
+    render(<Row id="a" />);
+    await waitFor(() => expect(state("a")).toBe("failed"));
+    expect(frameOf("a") === null).toBe(true);
+    expect(closed()).toEqual(["live-gen-1"]);
+  });
+
+  describe("a page that stops responding", () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => {
+      jest.useRealTimers();
+      Reflect.deleteProperty(document, "hidden");
+    });
+    const pass = (intervals: number) =>
+      act(() => {
+        jest.advanceTimersByTime(intervals * ARTIFACT_LIVENESS_INTERVAL_MS);
+      });
+    /** The shell's own message names no artifact. */
+    const alive = (frame: HTMLIFrameElement) =>
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: frame.contentWindow,
+            origin: CONTENT_ORIGIN,
+            data: { channel: ARTIFACT_FRAME_CHANNEL, v: 1, type: ARTIFACT_SHELL_ALIVE },
+          }),
+        );
+      });
+    async function started(id: string): Promise<HTMLIFrameElement> {
+      for (let turn = 0; turn < 20 && !frameOf(id); turn += 1) await act(async () => {});
+      const frame = await mountedFrame(id);
+      say(id, frame, READY);
+      return frame;
+    }
+
+    test("shows the saved preview with Retry, and so does every other page that went with it", async () => {
+      render(
+        <>
+          <Row id="a" />
+          <Row id="b" />
+          <Row id="c" />
+        </>,
+      );
+      const [a, b, c] = [await started("a"), await started("b"), await started("c")];
+      for (const frame of [a, b, c]) alive(frame);
+      // The browser ended the process of a and b; c ran elsewhere and still answers.
+      for (let interval = 0; interval <= ARTIFACT_LIVENESS_MISSES; interval += 1) {
+        expect(["a", "b", "c"].map(state)).toEqual(["running", "running", "running"]);
+        pass(1);
+        alive(c);
+      }
+      expect(["a", "b", "c"].map(state)).toEqual(["failed", "failed", "running"]);
+      expect(
+        screen.getAllByText(/The page stopped responding\. Showing the saved preview\./),
+      ).toHaveLength(2);
+      expect(screen.getByText("Preview a")).toBeTruthy();
+      expect(frameOf("a") === null).toBe(true);
+      expect(closed()).toHaveLength(2);
+      fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]!);
+      await started("a");
+      expect(state("a")).toBe("running");
+    });
+
+    test("an answer in time, a hidden window and a shell that never pings are not a stopped page", async () => {
+      render(
+        <>
+          <Row id="a" />
+          <Row id="b" />
+        </>,
+      );
+      const a = await started("a");
+      // b's shell comes from a backend that predates liveness.
+      await started("b");
+      alive(a);
+      for (let round = 0; round < 3; round += 1) {
+        pass(ARTIFACT_LIVENESS_MISSES);
+        alive(a);
+      }
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      pass(100);
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      pass(ARTIFACT_LIVENESS_MISSES);
+      expect(["a", "b"].map(state)).toEqual(["running", "running"]);
+      pass(1);
+      expect(["a", "b"].map(state)).toEqual(["failed", "running"]);
+    });
   });
 
   test("nothing starts before its row has been on screen", async () => {

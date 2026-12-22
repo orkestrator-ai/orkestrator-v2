@@ -20,6 +20,14 @@
  * documents are CSP-sandboxed to opaque origins), while the shell's own
  * `frame-ancestors` and the document's still require the application above.
  *
+ * Network block. Every document carries `Connection-Allowlist: ()`, which is
+ * what stops WebRTC where the browser enforces it; `/p` serves the probe that
+ * tells a viewer whether its browser does (content-network-block.ts). Each
+ * document is also served with the application's own liveness responder in
+ * front of the author's scripts (content-liveness.ts). On loopback a page also
+ * answers on a host name of its own, so that the browser can give it a process
+ * of its own (`artifactProcessHostname`).
+ *
  * Media. `/m/<capability>` serves one environment file (audio, video or a
  * raster image) resolved by an authenticated, confined backend command, with
  * single byte ranges; see media-stream-route.ts.
@@ -45,12 +53,18 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import {
+  ARTIFACT_NETWORK_PROBE_PATH,
+  artifactProcessHostname,
+} from "@orkestrator/protocol/artifact-frame-channel";
 import { INTERACTIVE_HTML_POLICY } from "@orkestrator/protocol/rich-content-policy";
 
 import { runWithTimeout } from "../abortable-timing.js";
 import { hostsShareSite } from "../host-site.js";
 import type { ArtifactContentServer } from "./contracts.js";
 import { sha256Hex } from "./dependency-manifest.js";
+import { LIVENESS_SCRIPT_HASH, withLivenessResponder } from "./content-liveness.js";
+import { NETWORK_BLOCK_HEADERS, networkBlockProbeResponse } from "./content-network-block.js";
 import { artifactShellResponse } from "./content-shell.js";
 import {
   buildInteractiveCsp,
@@ -71,6 +85,8 @@ const CAPABILITY_PATTERN = /^\/a\/([A-Za-z0-9_-]{43})$/;
 const SHELL_PATTERN = /^\/s\/([A-Za-z0-9_-]{43})$/;
 const LOAD_TIMEOUT_MS = 10_000;
 const AUTHORIZE_TIMEOUT_MS = 5_000;
+/** Shape of a page's own loopback name; see `artifactProcessHostname`. */
+const PAGE_HOST_PATTERN = /^p[a-z0-9]{1,32}\.localhost:\d+$/;
 const LOOPBACK_HOST_NAMES = ["localhost", "127.0.0.1"] as const;
 
 /** Exact origins (scheme://host[:port]) of the application's own pages; others are dropped. */
@@ -133,7 +149,8 @@ interface Capability {
   artifactId: string;
   revision: number;
   preparedSha256: string;
-  contentSecurityPolicy: string;
+  /** The document's policy, for the shell origin that frames it. */
+  contentSecurityPolicy: (shellOrigin: string) => string;
   /** Ancestors permitted to frame the shell (snapshotted at mint, like the document's). */
   shellFrameAncestors: readonly string[];
   /** `signal` aborts when the load's deadline fires; the read should stop then. */
@@ -330,10 +347,14 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
       throw new Error("Invalid revision");
     // Only policies this backend generated are served; ancestors come from
     // configuration plus the content origin itself (the browser viewer shell).
-    const contentSecurityPolicy = rebindFrameAncestors(input.contentSecurityPolicy, [
-      ...this.frameAncestors,
-      this.baseOrigin,
-    ]);
+    const ancestors = this.frameAncestors;
+    const contentSecurityPolicy = (shellOrigin: string) =>
+      rebindFrameAncestors(
+        input.contentSecurityPolicy,
+        [...ancestors, shellOrigin],
+        [LIVENESS_SCRIPT_HASH],
+      );
+    contentSecurityPolicy(this.baseOrigin); // Refuses a foreign policy now, not at first load.
     const ttl = Math.min(
       CONTENT_CAPABILITY_MAX_TTL_MS,
       Math.max(1_000, input.ttlMs ?? CONTENT_CAPABILITY_DEFAULT_TTL_MS),
@@ -513,13 +534,15 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
   ): Promise<void> {
     const entry = await this.admit(capability, response);
     if (!entry) return;
+    const origin = this.originFor(request, entry.generation);
+    if (origin === null) return this.error(response, 421, "Misdirected request");
     // Revoked while authorizing, or the origin changed (which clears the table).
     if (!this.capabilities.has(capability) || !this.baseOrigin) {
       this.error(response, 404, "Not found");
       return;
     }
     const shell = artifactShellResponse({
-      documentUrl: `${this.baseOrigin}/a/${capability}`,
+      documentUrl: `${origin}/a/${capability}`,
       frameAncestors: entry.shellFrameAncestors,
       identity: {
         artifactId: entry.artifactId,
@@ -538,9 +561,27 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
     else response.end(body);
   }
 
+  /**
+   * The origin a page is being served on: the content origin, or the page's own
+   * loopback name (`artifactProcessHostname`). Null for another page's name.
+   */
+  private originFor(request: IncomingMessage, generation: string): string | null {
+    const host = String(request.headers.host ?? "").toLowerCase();
+    if (this.allowedHosts.has(host)) return this.baseOrigin;
+    return host === `${artifactProcessHostname(generation)}:${this.port()}`
+      ? `http://${host}`
+      : null;
+  }
+
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const host = String(request.headers.host ?? "").toLowerCase();
-    if (!this.allowedHosts.has(host)) {
+    const target = request.url ?? "";
+    const pageHost =
+      this.baseOrigin === `http://localhost:${this.port()}` &&
+      PAGE_HOST_PATTERN.test(host) &&
+      (SHELL_PATTERN.test(target) || CAPABILITY_PATTERN.test(target));
+    // A page's own name is checked against its capability where it is served.
+    if (!this.allowedHosts.has(host) && !pageHost) {
       // DNS-rebinding and host confusion: only our own host name is served.
       this.error(response, 421, "Misdirected request");
       return;
@@ -549,7 +590,6 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
       this.error(response, 405, "Method not allowed", { allow: "GET, HEAD" });
       return;
     }
-    const target = request.url ?? "";
     const mediaMatch = MEDIA_CAPABILITY_PATTERN.exec(target);
     if (mediaMatch) {
       await this.serveMedia(request, response, mediaMatch[1]!);
@@ -560,6 +600,15 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
       await this.serveShell(request, response, shellMatch[1]!);
       return;
     }
+    if (target === ARTIFACT_NETWORK_PROBE_PATH) {
+      const probe = networkBlockProbeResponse({
+        contentOrigin: this.baseOrigin!,
+        frameAncestors: normalizeFrameAncestors(this.frameAncestors),
+      });
+      response.writeHead(200, { ...BASE_HEADERS, ...probe.headers });
+      response.end(request.method === "HEAD" ? undefined : probe.body);
+      return;
+    }
     const match = CAPABILITY_PATTERN.exec(target);
     if (!match) {
       this.error(response, 404, "Not found");
@@ -568,6 +617,8 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
     const capability = match[1]!;
     const entry = await this.admit(capability, response);
     if (!entry) return;
+    const origin = this.originFor(request, entry.generation);
+    if (origin === null) return this.error(response, 421, "Misdirected request");
     let bytes: Uint8Array;
     try {
       // The deadline aborts the load's signal, so a slow read stops too.
@@ -598,13 +649,14 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
       this.error(response, 500, "Integrity check failed");
       return;
     }
+    const body = withLivenessResponder(bytes);
     response.writeHead(200, {
       ...BASE_HEADERS,
+      ...NETWORK_BLOCK_HEADERS,
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": entry.contentSecurityPolicy,
-      "content-length": String(bytes.byteLength),
+      "content-security-policy": entry.contentSecurityPolicy(origin),
+      "content-length": String(body.byteLength),
     });
-    if (request.method === "HEAD") response.end();
-    else response.end(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+    response.end(request.method === "HEAD" ? undefined : body);
   }
 }

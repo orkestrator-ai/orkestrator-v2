@@ -21,6 +21,7 @@ import { buildInteractiveCsp, escapeInlineScript, inlineScriptHash } from "./int
 import { TranscriptInteractivePreparer } from "./interactive-prepare.js";
 import { isAlive, listProcesses } from "./preview-process-tree.js";
 import { TranscriptPreviewRunner } from "./preview-runner.js";
+import { ESCAPE_FRAMES, EscapeListeners, escapeScript } from "./webrtc-escape-test-support.js";
 
 const CHROMIUM = resolveDesignChromiumPath();
 if (!CHROMIUM)
@@ -177,6 +178,47 @@ describe("interactive preview in Chromium", () => {
       expect(result.captures.every((capture) => isPng(capture.png))).toBe(true);
     },
     60_000,
+  );
+
+  browserTest(
+    "a page that tries WebRTC, itself or from a frame it creates, is reported and reaches nothing",
+    async () => {
+      const listeners = new EscapeListeners();
+      await listeners.start();
+      try {
+        for (const frame of ESCAPE_FRAMES) {
+          const result = await runner.run(
+            await interactiveJob(
+              `<!doctype html><html><head></head><body><p data-artifact-test="ok">Page</p><script>${escapeScript(frame, listeners.ports, 0)}</script></body></html>`,
+              [{ op: "expect-text", target: "ok", equals: "Page" }],
+            ),
+            scope(),
+            new AbortController().signal,
+          );
+          // Nothing else about this page is wrong: the attempt alone fails it.
+          expect({ frame, blocked: result.blockedRequests }).toEqual({
+            frame,
+            blocked: { webrtc: 1 },
+          });
+          expect(result.ok).toBe(false);
+          if (result.ok) continue;
+          expect(result.error).toMatchObject({
+            code: "policy_denied",
+            message: "The document attempted prohibited network, navigation or dialog access",
+          });
+          expect(
+            result.diagnostics.find((entry) => entry.code === "prohibited_resource")?.message,
+          ).toContain("webrtc: 1");
+        }
+        // The same script reaches every listener where nothing blocks it
+        // (content-server.engines-chromium-4.test.ts).
+        for (const routes of Object.values(listeners.hits()))
+          expect(routes).toEqual({ stunUdp: 0, turnTcp: 0, turnTls: 0 });
+      } finally {
+        listeners.close();
+      }
+    },
+    90_000,
   );
 
   browserTest(

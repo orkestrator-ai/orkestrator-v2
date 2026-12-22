@@ -105,10 +105,11 @@ export async function loadMainWindowRenderer(
 }
 
 /**
- * Interactive artifacts run in frames of the renderer. Their Content Security
- * Policy refuses every connection it can name, but WebRTC opens sockets it
- * does not cover. The app itself uses none, so UDP that bypasses a proxy is off
- * for the whole window, as it is for the artifact host view
+ * Interactive artifacts run in frames of the renderer. Each page's own response
+ * carries the network block that covers WebRTC (`Connection-Allowlist`, see the
+ * backend's `content-network-block.ts`). This is a second layer that does not
+ * depend on it: the app itself uses no WebRTC, so UDP that bypasses a proxy is
+ * off for the whole window (a relay over TCP is not), as it is for the artifact host view
  * (`artifact-host-session.ts`). Browser tabs are separate views and keep theirs.
  */
 export function restrictRendererWebRtc(webContents: {

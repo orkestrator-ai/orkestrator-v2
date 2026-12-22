@@ -21,6 +21,9 @@
  * validated fields. Any load of the artifact frame after the first, or a
  * frame navigation its policy blocked, disposes the frame and sends the
  * parent one `shell-disposed` message so the host shows the saved preview.
+ * Once the document has loaded the shell pings the application's own responder
+ * in it (content-liveness.ts) over a private port and sends the parent
+ * `shell-alive` for each answer; the host decides when silence means stopped.
  *
  * The shell has the content origin (its policy sandboxes it with
  * `allow-scripts allow-same-origin`): a real origin lets the host check
@@ -33,6 +36,9 @@ import { createHash } from "node:crypto";
 
 import {
   ARTIFACT_FRAME_CHANNEL,
+  ARTIFACT_LIVENESS,
+  ARTIFACT_LIVENESS_INTERVAL_MS,
+  ARTIFACT_SHELL_ALIVE,
   ARTIFACT_SHELL_DISPOSED,
 } from "@orkestrator/protocol/artifact-frame-channel";
 import { FRAME_CHANNEL_POLICY } from "@orkestrator/protocol/rich-content-policy";
@@ -51,6 +57,9 @@ export interface ArtifactShellRelayConfig {
   identity: ArtifactShellIdentity;
   channel: string;
   disposedType: string;
+  livenessType: string;
+  aliveType: string;
+  livenessIntervalMs: number;
   maxMessageBytes: number;
   messagesPerSecond: number;
   burst: number;
@@ -286,9 +295,22 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
   const frame = doc.createElement("iframe");
   let disposed = false;
   let loads = 0;
+  let pings: ReturnType<typeof setInterval> | undefined;
+  /** Pings the document for as long as it is shown. Its silence is the host's to judge. */
+  const watch = (target: Window) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      if (!disposed) toParent({ channel: CHANNEL, v: 1, type: config.aliveType });
+    };
+    target.postMessage({ channel: CHANNEL, v: 1, type: config.livenessType }, "*", [port2]);
+    const ping = () => port1.postMessage(0);
+    ping();
+    pings = setInterval(ping, config.livenessIntervalMs);
+  };
   const dispose = (reason: string) => {
     if (disposed) return;
     disposed = true;
+    clearInterval(pings);
     frame.remove();
     toParent({ channel: CHANNEL, v: 1, type: config.disposedType, reason });
   };
@@ -296,6 +318,7 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
     loads += 1;
     // The document loads exactly once; anything else is a reload or navigation.
     if (loads > 1) dispose("unexpected-load");
+    else if (frame.contentWindow) watch(frame.contentWindow);
   });
   doc.addEventListener("securitypolicyviolation", (event: SecurityPolicyViolationEvent) => {
     const directive = event.effectiveDirective || event.violatedDirective;
@@ -362,6 +385,9 @@ export function artifactShellScript(input: {
     },
     channel: ARTIFACT_FRAME_CHANNEL,
     disposedType: ARTIFACT_SHELL_DISPOSED,
+    livenessType: ARTIFACT_LIVENESS,
+    aliveType: ARTIFACT_SHELL_ALIVE,
+    livenessIntervalMs: ARTIFACT_LIVENESS_INTERVAL_MS,
     maxMessageBytes: FRAME_CHANNEL_POLICY.maxMessageBytes,
     messagesPerSecond: FRAME_CHANNEL_POLICY.messagesPerSecond,
     burst: FRAME_CHANNEL_POLICY.burst,

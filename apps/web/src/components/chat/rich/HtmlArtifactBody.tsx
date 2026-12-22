@@ -29,9 +29,11 @@ import {
   printStaticCapture,
 } from "@/lib/chat/artifact-download";
 import { artifactBodySearchText } from "@/lib/chat/rich-search-text";
+import { useArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
 import { mediaStreamingAvailable } from "@/lib/chat/media-presentation";
 import { useTranscriptArtifactCapabilities } from "@/hooks/useTranscriptArtifactCapabilities";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { nextInteractiveFrameRequest } from "@/stores/interactiveFrameSlots";
 import { useRichViewField, type RichViewChoice } from "@/stores/richContentViewStore";
 import {
   LIVE_HOST_INVALIDATION_REASONS,
@@ -197,6 +199,17 @@ export function HtmlArtifactBody({
   const invalidate = useArtifactLiveHostStore((state) => state.invalidate);
   const clearEnded = useArtifactLiveHostStore((state) => state.clearEnded);
   const runningInline = runsInline && choice === "document" && !live;
+  const contentOrigin = runsInline ? (capabilities?.contentOrigin ?? null) : null;
+  const networkBlock = useArtifactNetworkBlock(contentOrigin);
+  /** When the reader ran this page knowing it can use the network; 0 while they have not. */
+  const [acceptedAt, setAcceptedAt] = useState(0);
+  /** They have seen the note, so pressing Run after Stop is choice enough. */
+  const [told, setTold] = useState(false);
+  const accept = () => {
+    setTold(true);
+    setAcceptedAt(nextInteractiveFrameRequest());
+  };
+  const awaitsReader = runningInline && networkBlock === "not-enforced" && acceptedAt === 0;
 
   // A scope change (session replaced) invalidates this occurrence's live channel.
   useEffect(() => {
@@ -225,10 +238,15 @@ export function HtmlArtifactBody({
     });
     if (outcome === "already-active") setPlacement(placement);
   };
-  const run = () => (runsInline ? setChoice("document") : openHost("inline"));
+  const run = () => {
+    if (awaitsReader || told) accept();
+    if (runsInline) setChoice("document");
+    else openHost("inline");
+  };
   const stop = () => {
     if (live) stopHost();
     if (runsInline) setChoice("preview");
+    setAcceptedAt(0);
   };
   const expand = () => {
     if (liveEnabled) openHost("fullscreen");
@@ -346,7 +364,7 @@ export function HtmlArtifactBody({
         onDiagnostics={setShowDiagnostics}
       >
         {liveEnabled ? (
-          live || runningInline ? (
+          live || (runningInline && !awaitsReader) ? (
             <RichToolbarButton label="Stop interactive" onClick={stop}>
               <Square aria-hidden="true" />
             </RichToolbarButton>
@@ -404,13 +422,17 @@ export function HtmlArtifactBody({
           onCloseExpanded={closeExpanded}
           onDocumentText={publishDocumentText}
         />
-      ) : runningInline ? (
+      ) : runningInline && contentOrigin !== null ? (
         <InlineInteractiveArtifact
           artifactRef={artifactRef}
           scope={scope}
           occurrenceKey={occurrenceKey}
           preview={preview}
           captureHeight={firstCapture?.height ?? null}
+          contentOrigin={contentOrigin}
+          networkBlock={networkBlock}
+          acceptedAt={acceptedAt}
+          onAccept={accept}
           onExpand={() => openHost("fullscreen")}
         />
       ) : (

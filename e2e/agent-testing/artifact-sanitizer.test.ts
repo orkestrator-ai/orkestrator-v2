@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { writeZipArchive } from "../../scripts/zip-archive";
+import { directoryZipEntries, zipArchive } from "../../scripts/zip-archive";
 import { MAX_SANITIZABLE_FILE_BYTES, sanitizeAgentTestingArtifacts } from "./artifact-sanitizer";
 
 const temporaryDirectories: string[] = [];
@@ -41,7 +41,7 @@ describe("agent-test artifact sanitizer", () => {
       ].join("\n"),
     );
     const archive = path.join(root, "trace.zip");
-    await writeZipArchive(archive, traceSource, ["trace.network"]);
+    await writeFile(archive, zipArchive(await directoryZipEntries(traceSource)));
 
     await sanitizeAgentTestingArtifacts(root, [secret]);
 
@@ -68,7 +68,7 @@ describe("agent-test artifact sanitizer", () => {
       "cookie: orkestrator_gateway_auth=leaked\n",
     );
     const archive = path.join(root, "trace.zip");
-    await writeZipArchive(archive, traceSource, ["trace.network"]);
+    await writeFile(archive, zipArchive(await directoryZipEntries(traceSource)));
 
     await sanitizeAgentTestingArtifacts(root, []);
 
@@ -140,7 +140,7 @@ test("a long failed-run trace larger than 16 MiB survives redaction", async () =
   const content = "x".repeat(17 * 1024 * 1024) + "\ncookie: orkestrator_gateway_auth=secret\n";
   await writeFile(path.join(source, "trace.network"), content);
   const archive = path.join(root, "trace.zip");
-  await writeZipArchive(archive, source, ["trace.network"], { compress: false });
+  await writeFile(archive, zipArchive(await directoryZipEntries(source), { store: true }));
   expect((await stat(archive)).size).toBeGreaterThan(16 * 1024 * 1024);
   await sanitizeAgentTestingArtifacts(root, []);
   const unpacked = spawnSync("unzip", ["-p", archive, "trace.network"], {

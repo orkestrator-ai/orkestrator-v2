@@ -57,6 +57,15 @@ const builds = await Promise.all([
     external: ["sharp", "playwright-core"],
     define: { ...buildCommitDefine(), __ORKESTRATOR_DISPATCH_HOLD__: "false" },
   }),
+  // `worker-admin` in the portable worker image (docker/portable/). It runs
+  // from the image's own release, whichever backend the volume has.
+  Bun.build({
+    entrypoints: [path.join(repositoryRoot, "apps/backend/src/portable-worker/main.ts")],
+    outdir: outputRoot,
+    naming: "portable-worker-admin.js",
+    target: "bun",
+    format: "esm",
+  }),
   ...[...BUNDLED_BRIDGES, ...ON_DEMAND_BRIDGES].map((bridge) =>
     Bun.build({
       entrypoints: [path.join(repositoryRoot, "bridges", bridge.name, "src/index.ts")],

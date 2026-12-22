@@ -340,6 +340,7 @@ describe("orkestrator CLI package", () => {
       "bin/orkestrator.js",
       "dist/client.js",
       "dist/main.js",
+      "dist/portable-worker-admin.js",
       "dist/portable-worker-v1",
       "package.json",
       "resources/acp-bridge/dist/index.js",

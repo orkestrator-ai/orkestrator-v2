@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import type { CapabilityOperationSnapshot } from "@orkestrator/protocol/capability-resources";
 
@@ -12,6 +12,7 @@ import {
 import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { capabilitiesApi } from "@/lib/backend/capabilities";
+import { useTileOrder } from "@/lib/portal/machine-order";
 
 import { SettingsPageLayout } from "../SettingsPageLayout";
 import { SkillsSettings } from "../SkillsSettings";
@@ -55,7 +56,13 @@ export function CapabilitiesSettings({ initialTab = "library" }: { initialTab?: 
   const setups = useCapabilityResource(() => capabilitiesApi.listCapabilitySetups(), []);
   const machines = useCapabilityResource(() => capabilitiesApi.listCapabilityMachines(), []);
   const setupList = setups.state.data?.setups ?? [];
-  const machineList = machines.state.data?.machines ?? [];
+  const tileOrder = useTileOrder();
+  // The backend answers in registry order; the views list machines where their tiles are.
+  const loadedMachines = machines.state.data?.machines;
+  const machineList = useMemo(
+    () => tileOrder(loadedMachines ?? [], (machine) => machine.nodeId),
+    [loadedMachines, tileOrder],
+  );
   const machineNames = Object.fromEntries(
     machineList.map((machine) => [machine.nodeId, machine.name]),
   );

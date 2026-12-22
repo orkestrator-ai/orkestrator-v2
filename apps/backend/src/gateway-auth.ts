@@ -7,6 +7,7 @@ import {
   portableDispatchRefusal,
   portableWorker,
 } from "./core/portable-worker.js";
+import { recordPairing } from "./portable-worker/identity.js";
 import type { Duplex } from "node:stream";
 import { CONTROLLER_HEADER } from "@orkestrator/protocol/command-nodes";
 import {
@@ -420,6 +421,12 @@ export class GatewayAuth {
         "x-orkestrator-worker": this.ctx.token,
       });
       response.end();
+      try {
+        // `ork-worker` then knows that the saved token needs no new code.
+        recordPairing(this.ctx.token, this.ctx.portableStateDir);
+      } catch (error) {
+        log.warn("portable-pairing.not-recorded", { error: formatLogError(error) });
+      }
       return;
     }
 

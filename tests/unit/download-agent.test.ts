@@ -27,7 +27,7 @@ import {
   promotePaths,
 } from "../../scripts/download-agent";
 import { hashBundleIntegrity } from "../../scripts/verify-toolchain-artifacts";
-import { writeZipArchive } from "../../scripts/zip-archive";
+import { zipArchive } from "../../scripts/zip-archive";
 
 const AGENT_NAMES = Object.keys(PINNED_TOOLCHAIN_VERSIONS);
 
@@ -58,10 +58,8 @@ function digestBytes(contents: Uint8Array) {
 }
 
 async function makeZip(root: string, entryPath: string, contents: string): Promise<string> {
-  const staging = path.join(root, "zip-src");
-  await Bun.write(path.join(staging, entryPath), contents);
   const archivePath = path.join(root, "fixture.zip");
-  await writeZipArchive(archivePath, staging, [entryPath]);
+  await Bun.write(archivePath, zipArchive([{ name: entryPath, data: Buffer.from(contents) }]));
   return archivePath;
 }
 

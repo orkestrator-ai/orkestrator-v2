@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# In-container steps of ork-worker. See apps/backend/src/portable-worker/main.ts.
+set -euo pipefail
+umask 077
+# The image's own release, never the one on the volume, and from a directory
+# whose bunfig.toml no project can write.
+cd /opt/seed
+exec bun --no-env-file node_modules/orkestrator/dist/portable-worker-admin.js "$@"

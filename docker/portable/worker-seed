@@ -63,6 +63,6 @@ service=$(mktemp "$root/.service.XXXXXX")
 jq --arg bun "$(command -v bun)" --arg ver "$(bun --version)" '.bun = $bun | .bunVersion = $ver' \
   "$root/service.json" > "$service"
 mv -f "$service" "$root/service.json"
-# This directory is private tmpfs. Never inherit a gateway token from Docker.
-set -C
-bun --no-env-file -e 'process.stdout.write(JSON.stringify({token:"orkworker_"+require("node:crypto").randomBytes(32).toString("base64url")}))' > "$run/gateway-auth.json"
+# Put the saved gateway token, or a new one, in this boot's private tmpfs and
+# check the saved Tailscale state. Never inherit a gateway token from Docker.
+worker-admin prepare > "$run/identity"

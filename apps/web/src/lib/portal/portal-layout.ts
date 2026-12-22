@@ -209,8 +209,12 @@ export function usePortalLayout(enabled = true): PortalLayout {
   return useStore(store, (state) => (enabled ? state.layout : store.getInitialState().layout));
 }
 
-export function usePortalMachineOrder(): PortalLayout["machineOrder"] {
-  useEffect(() => startPortalLayout(), []);
+/**
+ * The stored machine order. A caller with nothing to order yet passes
+ * `enabled: false`, which reads what is known without following the layout.
+ */
+export function usePortalMachineOrder(enabled = true): PortalLayout["machineOrder"] {
+  useEffect(() => (enabled ? startPortalLayout() : undefined), [enabled]);
   return useStore(
     store,
     useShallow((state) => state.layout.machineOrder),

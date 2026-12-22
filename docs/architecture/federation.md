@@ -970,9 +970,10 @@ button):
   a leaf (lucide `Leaf`), then **Manage machines…** (Settings > Machines).
   The targets are the device's saved connections, one per machine
   (`targetsFromConnections`), or in a browser tab the command node's machines
-  with a web address (`targetsFromNodes`). Each opening loads a new target
-  list. Active rows use the command node's colour, and saved addresses
-  without a node ID or profile can use the colour of a matching HTTPS registry
+  with a web address (`targetsFromNodes`). The machines the command node
+  controls are listed where their tiles are, then any other saved connection
+  (`useTileOrder`). Each opening loads a new target list. Active rows use the command node's colour, and saved addresses
+  without a node ID or profile (iOS) take the colour and the place of the machine with a matching HTTPS registry
   route. Choosing another machine hands command over (`requestCommandHandover`); one whose token is not saved here
   goes to Settings > Machines first.
 - With federation off the same slot is the switch-and-reload
@@ -1130,7 +1131,8 @@ button):
   heading opens its menu, which acts on the member the heading opens and
   names its machine: Open Coordinator (absent where the coordinator is
   gated), Open board, Open repo on GitHub, Repository settings, New
-  environment, New environment on each other machine with a copy, Copy to
+  environment, New environment on each other machine with a copy (in machine
+  order, like the tiles), Copy to
   Machine…, Expand/Collapse and Delete project on that machine. Settings,
   creation, copying and deletion are disabled while that machine is not
   writable, as on a project header.
@@ -1170,7 +1172,8 @@ button):
   The dropdown stays visible when the tabs scroll. On phones it appears in
   Tools while viewing a project. Matching uses loaded project records from
   warm and live scopes when available and node summaries otherwise.
-  It lists only those machines, in the sidebar's machine order, with the one
+  It lists only those machines, in the sidebar's machine order (as every
+  list `linearMachineTargets` feeds does), with the one
   shown selected and a machine that is not connected disabled. Picking one
   opens that machine's copy of the project on the same tab
   (`openMachineWorkspace` with `boardTab`), so Home on the command node

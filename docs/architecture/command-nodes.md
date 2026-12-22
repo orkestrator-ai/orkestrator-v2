@@ -686,13 +686,22 @@ node ([federation.md](federation.md#node-scopes-one-scope-per-node-in-the-window
   that repository. A node that is not connected is hidden from the list but
   keeps its entries, so its projects and environments return to their place.
   The machine order is set by dragging the machine tiles or rows in
-  Settings > Machines, and the machine
-  lists outside the sidebar follow it with the command node always first
-  (`inMachineOrder`): that list, the Settings machine strip, the agent accounts
-  table. The command-node switcher follows the device's saved connection
-  order (Local first on desktop). In a browser tab it shows the current
-  command node first, followed by machines with an enabled HTTPS route in
-  registry order. The machine tiles show each machine's CPU (`useMachineCpu`, one coordinated read per machine, routed
+  Settings > Machines, and every other list of machines follows it. Menus,
+  pickers and checklists list machines where their tiles are (`inTileOrder`;
+  `useTileOrder` and `inKnownTileOrder` in `lib/portal/machine-order.ts`),
+  whatever order their own source gave them: a repository heading's "New
+  environment on" items and home activity (`membersInMachineOrder`), the
+  machines `linearMachineTargets` offers (the New Environment machine picker,
+  the Build launcher, the Linear connect dialog, the project page's machine
+  dropdown), the copy-project and file-sync dialogs, the repository settings'
+  project folders, the Capabilities machine lists, the ticket-sync strip, the
+  setup-approval results and the handover checklist. The Settings lists keep
+  the command node first wherever its tile is (`inMachineOrder`): Settings >
+  Machines, the Settings machine strip, the agent accounts table. The
+  command-node switcher lists the machines the command node controls in tile
+  order, then any saved connection to another machine in the device's saved
+  order; in a browser tab its targets are the current command node and the
+  machines with an enabled HTTPS route. The machine tiles show each machine's CPU (`useMachineCpu`, one coordinated read per machine, routed
   through the command node in one `get_nodes_system_usage` request per cadence; network-bytes 2016). Ordered by machine, a node's environment order belongs to
   that node: a drag within its run is written to the owner
   as a move before or after an anchor in the current order (`arrange_environment`).

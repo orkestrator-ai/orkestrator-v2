@@ -24,6 +24,7 @@ import {
   negotiateEncoding,
   prepareCompressedBody,
   responseCompressionContexts,
+  staticEncodingQuality,
   writePreparedBodyHead,
   type GatewayMetricsStore,
 } from "./gateway-support-core.js";
@@ -41,9 +42,11 @@ import { stripTransformedRepresentationHeaders } from "./gateway-support-extra.j
  *   with a sync flush per write, inside the shared streaming compressor
  *   slots; a stream that gets no slot is identity.
  *
- * Every `content-encoding` written here is this node's own: the relay has
- * already dropped the leaf's, whose bytes `fetch` decoded. One encoder serves
- * one response, whose negotiated context the gateway recorded on arrival.
+ * Every `content-encoding` written here is this node's own, over bytes the
+ * relay holds decoded. A body the leaf already sent in a coding this client
+ * accepts never gets here: `passThrough` admits it and the relay sends it as
+ * it came. One encoder serves one response, whose negotiated context the
+ * gateway recorded on arrival.
  */
 export function createRelayClientEncoder(
   metrics: GatewayMetricsStore,
@@ -76,6 +79,41 @@ export function createRelayClientEncoder(
       } else {
         mergeVary(headers);
       }
+    },
+    get acceptsCoding() {
+      const negotiated = context();
+      return (
+        !!negotiated &&
+        negotiated.mode !== "off" &&
+        negotiateEncoding(negotiated.acceptEncoding) !== "identity"
+      );
+    },
+    passThrough(coding, headers, streaming) {
+      const negotiated = context();
+      if (
+        !negotiated ||
+        negotiated.mode === "off" ||
+        (streaming && negotiated.mode !== "on") ||
+        (coding !== "gzip" && coding !== "br") ||
+        negotiateEncoding(negotiated.acceptEncoding, [coding, "identity"]) !== coding
+      ) {
+        return false;
+      }
+      mergeVary(headers, true);
+      return true;
+    },
+    passThroughUndecodable(coding, headers) {
+      const negotiated = context();
+      if (
+        !negotiated ||
+        !coding
+          .split(",")
+          .every((name) => staticEncodingQuality(negotiated.acceptEncoding, name.trim()) > 0)
+      ) {
+        return false;
+      }
+      mergeVary(headers, true);
+      return true;
     },
     negotiateBody(contentType, headers) {
       const negotiated = context();

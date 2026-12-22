@@ -1,6 +1,6 @@
 /**
  * Minimal RFC 6455 WebSocket endpoint over a raw duplex stream, for the
- * preview tunnel only.
+ * preview tunnel and Electron main's terminal socket.
  *
  * Bun substitutes its own implementation for the `ws` package, and that
  * implementation reports `bufferedAmount === 0` and completes send callbacks
@@ -9,10 +9,14 @@
  * WebSocket directly over `node:net`/`node:tls` sockets, whose `write()` return
  * value and `drain` event are real under both Bun and Node/Electron.
  *
- * Scope is deliberately narrow: no extensions (per-message deflate is never
- * negotiated), unfragmented control frames, fragmented data messages are
- * reassembled under the payload bound, and every oversize or malformed frame
- * closes the connection.
+ * Scope is deliberately narrow: unfragmented control frames, fragmented data
+ * messages reassembled under the payload bound, and every oversize or malformed
+ * frame closes the connection. The one extension is `permessage-deflate`
+ * (RFC 7692), only when a client asks for it (`inflate`), only for what it
+ * receives, and only without context takeover, so each message is inflated
+ * alone, its inflated size under the same payload bound, and no window outlives
+ * it. The preview tunnel never asks: it codes its own frames
+ * (`preview-tunnel-deflate.ts`).
  */
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -20,6 +24,7 @@ import type { IncomingMessage } from "node:http";
 import { connect as netConnect } from "node:net";
 import type { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
+import { constants as zlibConstants, inflateRawSync } from "node:zlib";
 
 import { http1Request, headerValues } from "./preview-http1.js";
 
@@ -33,6 +38,40 @@ export const WS_OPCODE = {
   ping: 0x9,
   pong: 0xa,
 } as const;
+
+const DEFLATE_EXTENSION = "permessage-deflate";
+/** Neither side keeps a window between messages. The server's half is required. */
+const DEFLATE_OFFER = `${DEFLATE_EXTENSION}; server_no_context_takeover; client_no_context_takeover`;
+/** What a sender strips from the end of each deflated message (RFC 7692 §7.2.1). */
+const DEFLATE_TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
+
+/**
+ * The most a message of `maxPayload` bytes takes on the wire once deflated.
+ * Data that does not compress grows: by five bytes per stored block, or up to
+ * an eighth for an encoder that only writes fixed codes.
+ */
+function deflatedWireBytes(maxPayload: number): number {
+  return maxPayload + Math.ceil(maxPayload / 8) + 64;
+}
+
+/**
+ * Whether the server agreed to {@link DEFLATE_OFFER}: null when it chose no
+ * extension, and false for an answer this client never offered or could not
+ * decode. A smaller server window is fine; inflating uses the largest.
+ */
+function deflateAgreed(extensions: string): boolean | null {
+  if (extensions.trim() === "") return null;
+  const [name, ...parameters] = extensions.split(";").map((part) => part.trim().toLowerCase());
+  return (
+    name === DEFLATE_EXTENSION &&
+    parameters.includes("server_no_context_takeover") &&
+    parameters.every((parameter) =>
+      /^(?:(?:server|client)_no_context_takeover|server_max_window_bits=(?:[89]|1[0-5]))$/.test(
+        parameter,
+      ),
+    )
+  );
+}
 
 export function webSocketAccept(key: string): string {
   return createHash("sha1")
@@ -49,6 +88,8 @@ export interface PreviewWebSocketOptions {
   closeDrainTimeoutMs?: number;
   /** The negotiated subprotocol. */
   protocol?: string;
+  /** `permessage-deflate` was negotiated: received messages may be deflated. */
+  inflate?: boolean;
 }
 
 export interface PreviewWebSocketEvents {
@@ -69,6 +110,7 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
   private fragments: Buffer[] = [];
   private fragmentOpcode = 0;
   private fragmentBytes = 0;
+  private fragmentDeflated = false;
   private closing = false;
   private closed = false;
   private closeCode = 1006;
@@ -233,7 +275,15 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
       const masked = (second & 0x80) !== 0;
       let length = second & 0x7f;
       let offset = 2;
-      if (rsv) return this.fail(1002, "reserved bits");
+      // RSV1 marks a deflated message, on its first frame only.
+      const deflated =
+        rsv === 0x40 &&
+        this.options.inflate === true &&
+        (opcode === WS_OPCODE.text || opcode === WS_OPCODE.binary);
+      if (rsv && !deflated) return this.fail(1002, "reserved bits");
+      const maxBytes = this.maxWireBytes(
+        opcode === WS_OPCODE.continuation ? this.fragmentDeflated : deflated,
+      );
       if (masked !== (this.options.role === "server")) return this.fail(1002, "masking");
       if (length === 126) {
         if (this.buffer.length < 4) return;
@@ -242,13 +292,13 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
       } else if (length === 127) {
         if (this.buffer.length < 10) return;
         const big = this.buffer.readBigUInt64BE(2);
-        if (big > BigInt(this.options.maxPayload)) return this.fail(1009, "message too big");
+        if (big > BigInt(maxBytes)) return this.fail(1009, "message too big");
         length = Number(big);
         offset = 10;
       }
       const control = opcode >= 0x8;
       if (control && (!fin || length > 125)) return this.fail(1002, "control frame");
-      if (!control && length > this.options.maxPayload) return this.fail(1009, "message too big");
+      if (!control && length > maxBytes) return this.fail(1009, "message too big");
       const maskOffset = offset;
       if (masked) offset += 4;
       if (this.buffer.length < offset + length) return;
@@ -258,11 +308,34 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
           payload[index]! ^= this.buffer[maskOffset + (index % 4)]!;
       }
       this.buffer = this.buffer.subarray(offset + length);
-      this.onFrame(fin, opcode, payload);
+      this.onFrame(fin, opcode, payload, deflated);
     }
   }
 
-  private onFrame(fin: boolean, opcode: number, payload: Buffer): void {
+  /** The bound on a message's bytes as received; {@link deliver} bounds the inflated ones. */
+  private maxWireBytes(deflated: boolean): number {
+    const { maxPayload } = this.options;
+    return deflated ? deflatedWireBytes(maxPayload) : maxPayload;
+  }
+
+  /** Emits one whole message, inflated under the payload bound when it was deflated. */
+  private deliver(data: Buffer, isBinary: boolean, deflated: boolean): void {
+    if (!this.isOpen) return;
+    if (deflated) {
+      try {
+        data = inflateRawSync(Buffer.concat([data, DEFLATE_TAIL]), {
+          finishFlush: zlibConstants.Z_SYNC_FLUSH,
+          maxOutputLength: this.options.maxPayload,
+        });
+      } catch (error) {
+        const oversize = (error as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE";
+        return oversize ? this.fail(1009, "message too big") : this.fail(1007, "deflated message");
+      }
+    }
+    this.emit("message", data, isBinary);
+  }
+
+  private onFrame(fin: boolean, opcode: number, payload: Buffer, deflated: boolean): void {
     switch (opcode) {
       case WS_OPCODE.ping:
         if (this.isOpen) this.writeFrame(WS_OPCODE.pong, payload);
@@ -290,23 +363,25 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
       case WS_OPCODE.binary:
         if (this.fragments.length) return this.fail(1002, "interleaved message");
         if (fin) {
-          if (this.isOpen) this.emit("message", payload, opcode === WS_OPCODE.binary);
+          this.deliver(payload, opcode === WS_OPCODE.binary, deflated);
           return;
         }
         this.fragmentOpcode = opcode;
+        this.fragmentDeflated = deflated;
         this.fragments = [payload];
         this.fragmentBytes = payload.length;
         return;
       case WS_OPCODE.continuation: {
         if (!this.fragments.length) return this.fail(1002, "unexpected continuation");
         this.fragmentBytes += payload.length;
-        if (this.fragmentBytes > this.options.maxPayload) return this.fail(1009, "message too big");
+        if (this.fragmentBytes > this.maxWireBytes(this.fragmentDeflated))
+          return this.fail(1009, "message too big");
         this.fragments.push(payload);
         if (!fin) return;
         const data = Buffer.concat(this.fragments);
         this.fragments = [];
         this.fragmentBytes = 0;
-        if (this.isOpen) this.emit("message", data, this.fragmentOpcode === WS_OPCODE.binary);
+        this.deliver(data, this.fragmentOpcode === WS_OPCODE.binary, this.fragmentDeflated);
         return;
       }
       default:
@@ -364,6 +439,11 @@ export interface PreviewWebSocketClientOptions {
   connectTimeoutMs: number;
   handshakeTimeoutMs: number;
   headers?: Array<[string, string]>;
+  /**
+   * Offer `permessage-deflate` for what the server sends. A server that does
+   * not take it, or a proxy that drops it, leaves every message as it was.
+   */
+  inflate?: boolean;
   /** Extra CA (PEM) for `wss:` to a gateway with a private certificate. */
   ca?: string;
   signal?: AbortSignal;
@@ -435,6 +515,9 @@ export async function connectPreviewWebSocket(
       ["sec-websocket-key", key],
       ["sec-websocket-version", "13"],
       ["sec-websocket-protocol", offered.join(", ")],
+      ...(options.inflate
+        ? ([["sec-websocket-extensions", DEFLATE_OFFER]] as Array<[string, string]>)
+        : []),
       ...(options.headers ?? []),
     ],
     headersTimeoutMs: options.handshakeTimeoutMs,
@@ -460,9 +543,16 @@ export async function connectPreviewWebSocket(
     socket.destroy();
     throw new PreviewWebSocketHandshakeError(101, "Invalid handshake response");
   }
+  const inflate = options.inflate
+    ? deflateAgreed(headerValues(response.headers, "sec-websocket-extensions").join(", "))
+    : null;
+  if (inflate === false) {
+    socket.destroy();
+    throw new PreviewWebSocketHandshakeError(101, "Unsupported WebSocket extension");
+  }
   return new PreviewWebSocket(
     socket,
-    { role: "client", maxPayload: options.maxPayload, protocol },
+    { role: "client", maxPayload: options.maxPayload, protocol, inflate: inflate === true },
     response.upgradeHead,
   );
 }

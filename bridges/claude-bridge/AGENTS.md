@@ -238,10 +238,21 @@ for the transcript detail, output and page routes. When touching it:
 
 - **The SDK builds the chain, not the bridge.** A block is the rollout lines
   before a boundary, handed to `getSessionMessages` through its `sessionStore`
-  option with the compaction's logical parent selected as the tip. Widen the
-  window when the selected chain needs older rows to relink a preserved
-  segment. `sessionStore` is an alpha option. Rerun the synthetic-rollout tests
+  option with the row the compaction reached selected as the tip (its logical
+  parent, or `lastRecorded` of what it kept). Widen the window when the
+  selected chain needs older rows to relink a preserved segment. `sessionStore` is an alpha option. Rerun the synthetic-rollout tests
   against the real SDK in `earlier-history.test.ts` on every Claude bump.
+- **The logical parent is often not in the rollout.** The CLI names the newest
+  message it holds in memory, and it never records a hook's outcome. The
+  bridge hooks every tool call, so a compaction in the middle of a turn names a
+  parent no line has. The tip is then the last message in
+  `preservedMessages.allUuids` that is recorded. Never treat a boundary's ids
+  as present without checking. That list is read back from the boundary's line
+  when a block needs it; the retained index holds only offsets and ids, so its
+  size follows the number of boundaries, never the length of their lists.
+  `claude-compacted-history.live.test.ts` pages back through compactions
+  written by the pinned CLI (loopback model, no credentials); rerun it on
+  every Claude bump.
 - **Both hydration sites record where the transcript starts.**
   `hydratePersistedSessionMessages` and `installPromptTranscript` call
   `noteHydratedTranscriptStart` with the first record the SDK returned, right
@@ -264,8 +275,10 @@ for the transcript detail, output and page routes. When touching it:
   cut for block N+1 is the boundary block N began at, so an ordinal no read
   has reached answers as unreadable, never as a guess.
 - **A failed read leaves history incomplete.** The page answers
-  `complete: false` with no cursor, and the same request can retry. An I/O
-  exception logs `transcript.earlier-read-failed` with a content-free reason.
+  `complete: false` with no cursor, and the same request can retry. Every
+  unreadable block logs `transcript.earlier-read-failed` with a content-free
+  reason: a fixed `UnreadableReason`, or an exception's code or name. A new
+  way to give up goes through `unreadable()`.
 
 ## Session catalogue and transport
 

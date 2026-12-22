@@ -60,8 +60,12 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // chart or an interactive page in its own conversation instead of launching a
 // worker whose visual lands in the worker's. create_artifact is 3,003 of them;
 // get_artifact and cancel_artifact_operation are left out.
-const MAX_TOOLS = 103;
-const MAX_SCHEMA_BYTES = 113_325;
+// 2026-12-22: 104 tools and 113,708 bytes with answer_status_question
+// (docs/architecture/coordinator.md, "Status questions"), the one reply a
+// status question's turn may send. It stays separate from report_project_work
+// so that turn can be refused everything that reports or changes work.
+const MAX_TOOLS = 104;
+const MAX_SCHEMA_BYTES = 113_758;
 
 const harness = useControlMcpServerHarness();
 

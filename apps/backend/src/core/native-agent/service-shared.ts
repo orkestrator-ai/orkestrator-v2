@@ -276,6 +276,8 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
    */
   clientTimeZone?: string;
   machineFilter?: readonly string[];
+  /** Mail injection only: this turn answers a status question and may not act. */
+  statusQuestion?: true;
 }
 
 export type MailInjectDispatchOutcome =

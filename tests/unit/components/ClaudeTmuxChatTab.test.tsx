@@ -40,7 +40,8 @@ import * as realReactVirtuoso from "react-virtuoso";
 
 import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 
 import { mockReadImage } from "../../mocks/clipboard";
 

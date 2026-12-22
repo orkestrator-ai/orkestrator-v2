@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { readAgentMailCarriers, renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail";
+import { readAgentMailCarriers } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import {
   ORKESTRATOR_WORKSPACE_ID,
   coordinatorMainConversation,

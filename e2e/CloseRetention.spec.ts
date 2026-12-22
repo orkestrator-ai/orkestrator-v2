@@ -194,6 +194,17 @@ async function completeTurn(page: Page, platform: Platform, prompt: string) {
   await expect(page.getByText(`Answer to: ${prompt}`)).toBeVisible({ timeout: 30_000 });
 }
 
+/**
+ * An answer after a reload, once its live row has replaced the saved one. A
+ * saved row is inert while the session reconnects and carries a second,
+ * screen-reader copy of its text, which a bare visibility check trips over.
+ */
+async function expectReloadedAnswer(page: Page, prompt: string) {
+  const answer = page.getByText(`Answer to: ${prompt}`);
+  await expect(answer).toHaveCount(1, { timeout: 30_000 });
+  await expect(answer).toBeVisible();
+}
+
 /** Close the only tab with its own close button, as a user does. */
 async function closeTab(page: Page, platform: Platform) {
   await page.getByRole("button", { name: /^Close / }).click();
@@ -397,7 +408,7 @@ for (const platform of ["cursor", "pi", "opencode", "grok"] as const) {
     // The resumed tab survives a reload with its whole conversation, and the
     // reload dispatches nothing.
     await page.reload();
-    await expect(page.getByText(`Answer to: ${second}`)).toBeVisible({ timeout: 30_000 });
+    await expectReloadedAnswer(page, second);
     await expect(page.getByText(`Answer to: ${first}`)).toHaveCount(1);
     expect(await conversationsWith(request, platform, marker)).toEqual([[first, second]]);
     // Nothing deleted the conversation on the way.
@@ -852,7 +863,7 @@ test("a Cursor transcript shed from persistence comes back truncated after a bri
   // Only the newest message survived the shed: it is shown, the start of the
   // conversation is not, and the view says so instead of passing the rest off
   // as the whole conversation.
-  await expect(page.getByText(`Answer to: ${turns[2]}`)).toBeVisible({ timeout: 30_000 });
+  await expectReloadedAnswer(page, turns[2]);
   await expect(page.getByText(`Answer to: ${turns[0]}`)).toHaveCount(0);
   await expect(
     page.getByText("Earlier messages in this conversation are not available here."),

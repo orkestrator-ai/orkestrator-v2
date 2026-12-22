@@ -8,6 +8,7 @@
  * and a standalone machine or a command node has only its own. A notice reaches
  * exactly one coordinator.
  */
+import { normalizeAgentMailStateReport, type AgentMailStateReport } from "./agent-mail.js";
 import { isAgentAccountAutoSwitchedEvent } from "./agent-account-auto-switch.js";
 import type {
   AgentAccountAutoSwitchedEvent,
@@ -173,7 +174,16 @@ export function parseUsageLimitStop(value: unknown): UsageLimitStop | null {
 export type UpwardCoordinatorNotice =
   | { kind: "usage-limit-stop"; stop: UsageLimitStop }
   /** A status or pull request notice the leaf wrote; it stays an agent's untrusted text. */
-  | { kind: "repository"; createSession: boolean; statusBudgetKey?: string; coalesceMs?: number }
+  | {
+      kind: "repository";
+      createSession: boolean;
+      statusBudgetKey?: string;
+      coalesceMs?: number;
+      /** Awareness only: it joins the coordinator's next wake. An older command node wakes for it. */
+      rideAlong?: true;
+      /** What it reports on, so a newer report replaces a waiting one; see `AgentMailStateReport`. */
+      stateReport?: AgentMailStateReport;
+    }
   | {
       kind: "auto-switch";
       event: AgentAccountAutoSwitchedEvent;
@@ -189,6 +199,7 @@ export function parseUpwardCoordinatorNotice(value: unknown): UpwardCoordinatorN
     return stop ? { kind: "usage-limit-stop", stop } : null;
   }
   if (record.kind === "repository") {
+    const stateReport = normalizeAgentMailStateReport(record.stateReport);
     return {
       kind: "repository",
       createSession: record.createSession === true,
@@ -203,6 +214,8 @@ export function parseUpwardCoordinatorNotice(value: unknown): UpwardCoordinatorN
       record.coalesceMs <= 3_600_000
         ? { coalesceMs: record.coalesceMs }
         : {}),
+      ...(record.rideAlong === true ? { rideAlong: true as const } : {}),
+      ...(stateReport ? { stateReport } : {}),
     };
   }
   if (record.kind === "auto-switch" && isAgentAccountAutoSwitchedEvent(record.event)) {

@@ -19,8 +19,10 @@
  *    mention a boundary are parsed.
  * 2. The lines between the boundary a block ends at and the boundary two
  *    before it are parsed and handed to the SDK as a session store, so the
- *    SDK rebuilds the chain ending at the compaction's logical parent. The
- *    window widens for rewound branches and for preserved rows outside it.
+ *    SDK rebuilds the chain ending at the compaction's logical parent, or at
+ *    the last message it kept when that parent was never recorded
+ *    (`lastRecorded`). The window widens for rewound branches and for
+ *    preserved rows outside it.
  * 3. The SDK's rows go through the same normalizer as hydration, so an
  *    earlier row renders as it did before the compaction.
  *
@@ -75,7 +77,12 @@ const BOUNDARY_MARKER = Buffer.from('"compact_boundary"');
 /** The SDK's session ids, which are also the rollout's file name. */
 const SDK_SESSION_ID = /^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/;
 
-/** One main-chain compaction boundary's line in the rollout. */
+/**
+ * One main-chain compaction boundary's line in the rollout. The index holds
+ * every boundary for as long as the hydration lives, outside the block cache's
+ * budget, so it keeps nothing here whose size the line decides: the messages a
+ * compaction kept are read back from the line when a block needs them.
+ */
 interface RolloutBoundary {
   uuid: string;
   logicalParentUuid?: string | null;
@@ -124,6 +131,29 @@ const blockCache = new Map<string, CachedBlock>();
 let blockCacheBytes = 0;
 
 const END_OF_HISTORY: BridgeEarlierBlock = { messages: [], hasEarlier: false };
+
+/** Why a block could not be read. Fixed words: they are logged as they are. */
+type UnreadableReason =
+  | "ordinal-out-of-range"
+  | "ordinal-not-reached"
+  | "rollout-not-found"
+  | "start-not-in-rollout"
+  | "cut-not-indexed"
+  | "line-too-large"
+  | "window-too-large"
+  | "tip-not-recorded"
+  | "tip-not-selected"
+  | "chain-incomplete";
+
+/**
+ * Log why a block is unreadable, and answer that it is. Paging stops there
+ * and the reader is told that older messages are unavailable, so a silent
+ * return would leave nothing to diagnose it from.
+ */
+function unreadable(reason: UnreadableReason): undefined {
+  log.warn("transcript.earlier-read-failed", { reason });
+  return undefined;
+}
 
 /**
  * Record where a just-installed hydrated transcript begins.
@@ -197,6 +227,12 @@ export function resetEarlierHistoryForTesting(): void {
   blockCacheBytes = 0;
 }
 
+/** Exported for tests: the encoded size of the rollout index a session retains. */
+export async function earlierIndexBytesForTesting(session: SessionState): Promise<number> {
+  const index = await states.get(session)?.index;
+  return index ? Buffer.byteLength(JSON.stringify(index.boundaries)) : 0;
+}
+
 /** Exported for tests: how much the block cache holds. */
 export function earlierHistoryCacheForTesting(): { blocks: number; bytes: number } {
   return { blocks: blockCache.size, bytes: blockCacheBytes };
@@ -208,9 +244,9 @@ async function readBlock(
   ordinal: number,
 ): Promise<BridgeEarlierBlock | undefined> {
   if (!Number.isSafeInteger(ordinal) || ordinal < 1 || ordinal > BRIDGE_EARLIER_BLOCKS_MAX) {
-    return undefined;
+    return unreadable("ordinal-out-of-range");
   }
-  if (state.none) return ordinal === 1 ? END_OF_HISTORY : undefined;
+  if (state.none) return ordinal === 1 ? END_OF_HISTORY : unreadable("ordinal-not-reached");
   const block = await rawBlock(state, ordinal);
   if (!block) return state.none ? END_OF_HISTORY : undefined;
   if (!block.served) {
@@ -249,7 +285,7 @@ function cacheBlock(key: string, block: CachedBlock): void {
 async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlock | undefined> {
   // A read may only follow a cut already discovered for this hydration.
   const cut = state.cuts[ordinal];
-  if (!cut) return undefined;
+  if (!cut) return unreadable("ordinal-not-reached");
   const key = cacheKey(state, ordinal);
   const cached = blockCache.get(key);
   if (cached) {
@@ -267,7 +303,7 @@ async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlo
     return undefined;
   }
   const cutIndex = index.byUuid.get(cut);
-  if (cutIndex === undefined) return undefined;
+  if (cutIndex === undefined) return unreadable("cut-not-indexed");
   const cutBoundary = index.boundaries[cutIndex]!;
   // An explicit null declares a root. Older records without the field
   // still use the SDK's leaf selection for the physical prefix.
@@ -279,27 +315,36 @@ async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlo
 
   const sdk = await claudeSdk();
   const dir = currentWorkingDirectory();
+  const readEntries = (start: number, end: number) =>
+    readRolloutEntries(index.path, start, end).catch((error: unknown) => {
+      // Missing, replaced or shortened since the index was built.
+      state.index = undefined;
+      state.subagents = undefined;
+      throw error;
+    });
+  // Read at most once per block, and released with it.
+  let kept: string[] | undefined;
   for (let segments = 2; ; segments *= 2) {
     const first = cutIndex - segments;
     // The window starts just past a boundary's own line: that boundary's
     // preserved rows are before the window, and nothing in the window needs it.
     const windowStart = first >= 0 ? index.boundaries[first]!.end : 0;
-    if (cutBoundary.start - windowStart > EARLIER_WINDOW_MAX_BYTES) return undefined;
-    const entries = await readRolloutEntries(index.path, windowStart, cutBoundary.start).catch(
-      (error: unknown) => {
-        // Missing, replaced or shortened since the index was built.
-        state.index = undefined;
-        state.subagents = undefined;
-        throw error;
-      },
-    );
+    if (cutBoundary.start - windowStart > EARLIER_WINDOW_MAX_BYTES) {
+      return unreadable("window-too-large");
+    }
+    const entries = await readEntries(windowStart, cutBoundary.start);
     const byUuid = new Map<string, Record<string, unknown>>();
     for (const entry of entries) {
       if (typeof entry.uuid === "string") byUuid.set(entry.uuid, entry);
     }
-    const tip = cutBoundary.logicalParentUuid;
+    // Undefined only for an older record that names no logical parent.
+    let tip: string | null | undefined = cutBoundary.logicalParentUuid;
     if (tip && !byUuid.has(tip)) {
-      if (windowStart === 0) return undefined;
+      kept ??= keptMessages((await readEntries(cutBoundary.start, cutBoundary.end))[0]);
+      tip = lastRecorded(kept, byUuid);
+    }
+    if (tip === null) {
+      if (windowStart === 0) return unreadable("tip-not-recorded");
       continue;
     }
     if (tip) {
@@ -320,7 +365,7 @@ async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlo
       sessionStore: { load: async () => entries, append: async () => undefined },
     });
     const persisted = tip ? chain.filter((row) => row.uuid !== cutBoundary.uuid) : chain;
-    if (tip && persisted.length === chain.length) return undefined;
+    if (tip && persisted.length === chain.length) return unreadable("tip-not-selected");
     const head = persisted[0] as { type?: unknown; uuid?: unknown } | undefined;
     const nextIndex =
       head?.type === "system" && typeof head.uuid === "string"
@@ -332,7 +377,7 @@ async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlo
     const dependenciesPresent =
       !beginsAtBoundary || hasPreservedDependencies(byUuid, index.boundaries[nextIndex]!.uuid);
     if (!dependenciesPresent || (!beginsAtBoundary && windowStart > 0)) {
-      if (windowStart === 0) return undefined;
+      if (windowStart === 0) return unreadable("chain-incomplete");
       continue;
     }
 
@@ -378,6 +423,47 @@ async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlo
     cacheBlock(key, block);
     return block;
   }
+}
+
+/**
+ * The recorded row the conversation had reached when a compaction ran whose
+ * logical parent is not in the window: the last message it kept that is, or
+ * null when none is.
+ *
+ * The CLI names the newest message it held in memory, and not all of those
+ * reach the rollout: a hook's outcome never does, and the bridge registers
+ * hooks around every tool call. A compaction in the middle of a turn, right
+ * after a tool result, therefore usually names a parent that is nowhere in
+ * the file (`claude-compacted-history.live.test.ts`). The boundary also lists
+ * the messages it kept, oldest first and ending at that same parent, so the
+ * last recorded one is the newest row of the chain.
+ *
+ * This never settles for a kept row while the parent is recorded before the
+ * window: the parent comes after every kept row, and a chain is written in
+ * order, so a window holding the kept row would hold the parent too.
+ */
+function lastRecorded(
+  kept: readonly string[],
+  entries: ReadonlyMap<string, Record<string, unknown>>,
+): string | null {
+  return kept.filter((uuid) => entries.has(uuid)).at(-1) ?? null;
+}
+
+/**
+ * The messages a boundary record says its compaction kept, oldest first.
+ * `allUuids` holds every one in conversation order; `uuids` only the recorded
+ * ones, and not in that order, so without `allUuids` the segment's tail names
+ * the last of them.
+ */
+function keptMessages(record: Record<string, unknown> | undefined): string[] {
+  const metadata = record?.compactMetadata as
+    | { preservedMessages?: { allUuids?: unknown }; preservedSegment?: { tailUuid?: unknown } }
+    | null
+    | undefined;
+  const all = metadata?.preservedMessages?.allUuids;
+  const listed =
+    Array.isArray(all) && all.length > 0 ? all : [metadata?.preservedSegment?.tailUuid];
+  return listed.filter((uuid): uuid is string => typeof uuid === "string");
 }
 
 /** A widened window must contain the rows the SDK needs to relink a boundary. */
@@ -463,7 +549,7 @@ function parsedLine(line: Buffer): Record<string, unknown> | undefined {
  */
 async function buildRolloutIndex(state: EarlierState): Promise<RolloutIndex | undefined> {
   const path = await rolloutPath(state.sdkSessionId);
-  if (!path) return undefined;
+  if (!path) return unreadable("rollout-not-found");
   const root = state.cuts[1]!;
   const rootMarker = Buffer.from(root);
   const boundaries: RolloutBoundary[] = [];
@@ -508,7 +594,7 @@ async function buildRolloutIndex(state: EarlierState): Promise<RolloutIndex | un
         const newline = chunk.indexOf(NEWLINE, from);
         if (newline === -1 || newline >= bytesRead) break;
         const end = position + newline + 1;
-        if (end - lineStart > EARLIER_WINDOW_MAX_BYTES) return undefined;
+        if (end - lineStart > EARLIER_WINDOW_MAX_BYTES) return unreadable("line-too-large");
         const piece = chunk.subarray(from, newline);
         const line = pending.length > 0 ? Buffer.concat([...pending, piece]) : piece;
         pending = [];
@@ -516,7 +602,9 @@ async function buildRolloutIndex(state: EarlierState): Promise<RolloutIndex | un
         lineStart = end;
         from = newline + 1;
       }
-      if (position + bytesRead - lineStart > EARLIER_WINDOW_MAX_BYTES) return undefined;
+      if (position + bytesRead - lineStart > EARLIER_WINDOW_MAX_BYTES) {
+        return unreadable("line-too-large");
+      }
       if (from < bytesRead) pending.push(chunk.subarray(from, bytesRead));
       position += bytesRead;
     }
@@ -529,7 +617,8 @@ async function buildRolloutIndex(state: EarlierState): Promise<RolloutIndex | un
   if (rootIsBoundary !== true) {
     // Found and not a boundary, or not in the rollout at all: either way no
     // block ends at it.
-    if (rootIsBoundary === false) state.none = true;
+    if (rootIsBoundary === undefined) return unreadable("start-not-in-rollout");
+    state.none = true;
     return undefined;
   }
   return {

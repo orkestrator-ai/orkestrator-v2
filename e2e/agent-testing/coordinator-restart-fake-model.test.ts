@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { classifyUsageLimitError } from "@orkestrator/protocol/agent-usage-limits";
 import { buildPipelineStatus } from "../../apps/backend/src/core/coordinator/build-pipeline-status";
 import {

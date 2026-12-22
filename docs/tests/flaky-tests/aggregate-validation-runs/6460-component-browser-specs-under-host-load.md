@@ -434,3 +434,36 @@ On `package-audit-dc2b48eac4c4-r1` at `cd15221b1`, base `eecab82e1`, on an
   that expect the model label `opus`; they fail on the base too.
 - The branch updates packages. No assertion, deadline, retry or skip in these
   specs changed.
+
+## Recurrence (2026-12-22) during top-level status question review preparation
+
+On `orchestrator-status-185135234269-r1` at `1164d5b49`, merge base
+`342943630cdf80e24f81c208692818612b19fbcd`,
+`mise run flaky:recurrence -- 6460 --base 342943630cdf80e24f81c208692818612b19fbcd --registry-ref origin/main`
+reported this case open.
+
+- Review preparation's `cd '.' && mise run test:browser` on Linux ended with
+  2,339 passed, 179 skipped, one flaky and one failed (57.5 minutes). Desktop
+  `closing a Pi tab keeps the conversation; resume restores it and the next
+  prompt continues it` (`e2e/CloseRetention.spec.ts:327`) failed on both
+  attempts (34.9 s and 37.5 s) at line 400 with the same strict mode violation:
+  `getByText` for the restored answer matched two elements. Desktop `a Cursor
+  transcript shed from persistence comes back truncated after a bridge restart,
+  on the same conversation` (`:834`) failed at line 855 (26.3 s) and passed on
+  Playwright's retry (22.3 s).
+- Both unchanged cases then passed alone with one worker and no retries
+  (23.2 s together), on that branch with its review fixes:
+  `mise run test:logged -- --name retention-pi --show-output -- env -u NODE_ENV bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts -g "closing a Pi tab keeps|a Cursor transcript shed" --project=desktop-chromium --workers=1 --retries=0`.
+- The branch changes the top-level Orkestrator's waiting list and status
+  questions, no CloseRetention code. No assertion, deadline, retry or skip
+  changed.
+- **Cause of this symptom, and its fix.** Since #2905 (`d2afc5120`) a reload
+  shows the saved rows while the session reconnects. Each is inert and carries
+  a second, screen-reader copy of its text (`VirtualizedMessageList.tsx`), so
+  a visibility check made in that window matches two elements and throws at
+  once. `e2e/CloseRetention.spec.ts` now waits for the single live row and then
+  checks it is visible (`expectReloadedAnswer`). Reproduced first: the two
+  cases with `--workers=4 --repeat-each=5 --retries=0` failed 2 of 10 with the
+  recorded error, both the Pi case; after the fix `--repeat-each=15` passed 30
+  of 30. The Cursor case was not reproduced, but failed on the same check. The
+  other symptoms in this file are untouched, so the case stays open.

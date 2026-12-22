@@ -26,11 +26,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import {
-  AGENT_MAIL_VERSION,
-  renderAgentMailCarrier,
-  type AgentMailMessage,
-} from "@orkestrator/protocol/agent-mail";
+import { AGENT_MAIL_VERSION, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { COORDINATOR_PROTECTED_DATA_DIR_ENV } from "@orkestrator/protocol/coordinator";
 import { piCompletionChunk, piProviderConfig } from "../../../scripts/pi-fake-model-shared";
 

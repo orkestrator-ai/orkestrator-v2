@@ -26,7 +26,8 @@ import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:
 import { Profiler, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { MailTile } from "@/components/chat/MailTile";
 import { ArtifactPart } from "@/components/chat/rich/ArtifactPart";

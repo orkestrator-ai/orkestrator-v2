@@ -177,8 +177,8 @@ import {
 } from "@/lib/chat/client-only-messages";
 import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
 import { TranscriptRowIdentity } from "@/lib/chat/row-identity";
-import { withAccountSwitchRows } from "@/lib/chat/account-switch-rows";
-import { usePendingAccountSwitchRows } from "./usePendingAccountSwitchRows";
+import { withAwarenessRows } from "@/lib/chat/awareness-rows";
+import { usePendingAwarenessRows } from "./usePendingAwarenessRows";
 import { resolveCatalogModelLabel } from "@/lib/chat/model-label";
 import { isRemoteGatewayConnection } from "@/lib/gateway-url";
 import {
@@ -987,9 +987,9 @@ export function SharedNativeAgentController({
   // workflow-owned ID. Keep their backend structured result out of view too.
   const withholdStructuredOutput =
     hideStructuredOutput === true || tabId.startsWith("multi-review-review:");
-  // An account switch waits in the coordinator's mailbox for a turn other mail
-  // starts; its one-line row is drawn from there until that carrier arrives.
-  const accountSwitchRows = usePendingAccountSwitchRows(
+  // Awareness notices wait in the coordinator's mailbox for a turn other mail
+  // starts; each one's one-line row is drawn from there until that carrier arrives.
+  const awarenessRows = usePendingAwarenessRows(
     data.environmentId,
     tabId,
     Boolean(coordinatorProjectId),
@@ -997,14 +997,14 @@ export function SharedNativeAgentController({
   const earlierHistoryUnloaded = projection?.messageWindow?.canLoadEarlier === true;
   const presentedProviderMessages = useMemo(
     () =>
-      withAccountSwitchRows(
+      withAwarenessRows(
         withholdStructuredOutput
           ? hideMachineOutputText(normalizedMessages, { stripTrailingPayload: true })
           : normalizedMessages,
-        accountSwitchRows,
+        awarenessRows,
         { earlierHistoryUnloaded },
       ),
-    [accountSwitchRows, earlierHistoryUnloaded, normalizedMessages, withholdStructuredOutput],
+    [awarenessRows, earlierHistoryUnloaded, normalizedMessages, withholdStructuredOutput],
   );
   const handoff = useAgentHandoff(
     agentHandoffId,

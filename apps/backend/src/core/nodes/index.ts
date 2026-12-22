@@ -23,7 +23,19 @@ export {
   receiveHomeReport,
   validMailBody,
 } from "./home-reports.js";
+export {
+  HOME_STATUS_MAX_WAIT_MS,
+  HOME_STATUS_REPLY_MAX_BYTES,
+  HOME_STATUS_WAIT_MS,
+  clipBytes,
+  isHomeStatusQuestionId,
+  receiveCollectedHomeReport,
+  receiveHomeStatusReply,
+  settleHomeStatusRounds,
+  validStatusReply,
+} from "./home-status.js";
 export { bridgeRemoteCoordinatorEvents, NodeCoordinatorRemote } from "./node-coordinator-remote.js";
+export { readNodeFileBatch, checkNodeFileBatch, writeNodeFileBatch } from "./node-file-batch.js";
 export type { NodeFileTransfer } from "./node-file-transfer.js";
 export { parseNodeFileScope, seedFilesDir } from "./node-files.js";
 export {

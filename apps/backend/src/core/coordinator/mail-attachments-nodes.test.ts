@@ -308,12 +308,12 @@ describe("a command node's coordinator sending to a leaf", () => {
       attachments: [await world.paste(world.command, world.commandMain)],
     };
     const first = await world.sendDown(args);
-    expect(world.count("begin_node_file_write")).toBe(1);
+    expect(world.count("write_node_files")).toBe(1);
 
     const second = await world.sendDown(args);
 
     expect(second.messageId).toBe(first.messageId);
-    expect(world.count("begin_node_file_write")).toBe(1);
+    expect(world.count("write_node_files")).toBe(1);
     expect(await world.inbox(world.leaf, worker)).toHaveLength(1);
   });
 
@@ -413,7 +413,7 @@ describe("a command node's coordinator sending to a leaf", () => {
       toTabId: worker.tabId,
       attachments: [await world.paste(world.command, world.commandMain)],
     };
-    world.state.failing.add("commit_node_file_write");
+    world.state.failing.add("write_node_files");
 
     await expect(world.sendDown(args)).rejects.toThrow(/could not be copied to Build box/);
     expect(world.count("deliver_node_mail")).toBe(0);
@@ -440,7 +440,7 @@ describe("a command node's coordinator sending to a leaf", () => {
         attachments: [await world.paste(world.command, world.commandMain)],
       }),
     ).rejects.toThrow("boxed is not running");
-    expect(world.count("begin_node_file_write")).toBe(0);
+    expect(world.count("write_node_files")).toBe(0);
     expect(world.count("deliver_node_mail")).toBe(0);
     expect(await world.inbox(world.leaf, worker)).toEqual([]);
   });
@@ -474,7 +474,7 @@ describe("a command node's coordinator sending to a leaf", () => {
       ).rejects.toMatchObject({ code: "unsupported-version" });
     }
     expect(world.count("prepare_node_mail_attachments")).toBe(0);
-    expect(world.count("begin_node_file_write")).toBe(0);
+    expect(world.count("write_node_files")).toBe(0);
     expect(world.count("deliver_node_mail")).toBe(0);
     expect(await world.inbox(world.leaf, worker)).toEqual([]);
   });
@@ -561,7 +561,7 @@ describe("a leaf's coordinator sending to the command node", () => {
       requestId: "up-1",
       attachments: [await world.paste(world.leaf, world.leafMain)],
     });
-    world.state.failing.add("read_node_file");
+    world.state.failing.add("read_node_files");
 
     expect(await world.collect()).toBe(false);
     expect(await world.inbox(world.command, world.commandMain)).toEqual([]);

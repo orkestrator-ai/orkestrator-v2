@@ -196,6 +196,8 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "setup-approvals": { kind: "record", owner: ownerField("projectId") },
   // Pull requests a coordinator watches, one row per project (`coordinator/pr-watches.ts`).
   "coordinator-watched-pull-requests": { kind: "record", owner: ownerField("projectId") },
+  // Status questions Orkestrator asked, one row per round (`home-status-rounds.ts`).
+  "home-status-rounds": { kind: "record" },
   // This machine's load history, one row (`machine-load-history.ts`).
   "machine-load-history": { kind: "record" },
   // Agent Capabilities (`capabilities.ts`): the command node's setups,

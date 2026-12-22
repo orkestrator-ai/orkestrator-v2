@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   isPeerMailCarrierContent,
-  renderAgentMailCarrier,
   type AgentMailMessage,
   type MailActor,
 } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import {
   agentMailSenderLabel,
   createPeerMailNativeMessage,
@@ -277,6 +277,33 @@ describe("client-only optimistic messages", () => {
       body: "Which import format?",
       warning: expect.stringContaining("untrusted"),
       notice: { state: "question", tone: "attention" },
+    });
+  });
+
+  test.each([
+    ["home-status-update", "Project coordinators", "untrusted"],
+    ["home-status-question", "Orkestrator", "untrusted"],
+  ] as const)("%s mail names its sender after the provider echo", (source, sender, warning) => {
+    const content = renderAgentMailCarrier(
+      mailMessage({
+        from: { kind: "system", projectId: "project-1", source, resourceId: "round-1" },
+        subject: "Status update · 2 of 3 replied",
+        body: "> Two builds are running.",
+        notice: {
+          resource: { kind: "home-status", id: "round-1" },
+          state: "completed",
+          tone: "info",
+        },
+      }),
+    );
+    const [row] = createPeerMailNativeMessagesFromCarrier({
+      content,
+      createdAt: "2026-12-19T10:00:00Z",
+    });
+    expect(row?.peerMail).toMatchObject({
+      sender,
+      subject: "Status update · 2 of 3 replied",
+      warning: expect.stringContaining(warning),
     });
   });
 

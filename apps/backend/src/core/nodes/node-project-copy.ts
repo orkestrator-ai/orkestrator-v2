@@ -450,6 +450,7 @@ export class NodeProjectCopies {
           totalBytes: list.totalBytes,
         },
       });
+      const sizes = new Map(list.files.map((file) => [file.path, file.bytes]));
       for (const batch of batches(list.files)) {
         const receipt = await this.deps.transfer.transfer({
           from: {
@@ -465,11 +466,13 @@ export class NodeProjectCopies {
           skipExisting: true,
           actor: `project copy ${record.copyId}`,
           onFile: (file) => {
+            // A skipped file counts as listed: the one there may differ in size.
+            const bytes = file.skipped ? (sizes.get(file.path) ?? file.bytes) : file.bytes;
             record.progress.files += 1;
-            record.progress.bytes += file.bytes;
+            record.progress.bytes += bytes;
             if (file.skipped) {
               record.progress.existing = (record.progress.existing ?? 0) + 1;
-              record.progress.existingBytes = (record.progress.existingBytes ?? 0) + file.bytes;
+              record.progress.existingBytes = (record.progress.existingBytes ?? 0) + bytes;
             }
             this.publish(record);
           },

@@ -78,6 +78,7 @@ import {
   requireGitHubProject,
   schedulingEnabled,
 } from "./commands/index.js";
+import { HomeStatusSender } from "./commands/home-status-sender.js";
 import { createSelfImprovementService } from "./commands/registry-self-improvement.js";
 import { resolveUserCommandLaunch } from "./commands/registry-user-commands.js";
 import { resolveManagedBinary } from "./commands/agent-support.js";
@@ -225,6 +226,8 @@ const buildPipelineLog = createLogger("build.pipeline");
 const ACTIVITY_JOB_MS = 2_000;
 /** Elapsed maintenance deadline (coordinator repair, retention, tab cleanup). */
 const MAINTENANCE_JOB_MS = 60_000;
+/** Retries and deadlines of Orkestrator's status questions, both in tens of seconds. */
+const HOME_STATUS_JOB_MS = 10_000;
 /** Safety cadence for rename intent when none is pending. */
 const RENAME_SAFETY_MS = 30_000;
 /**
@@ -1160,6 +1163,7 @@ export class OrkestratorBackend {
       emit,
     });
     context.nodeCoordination = this.nodeCoordination;
+    context.homeStatus = new HomeStatusSender(context);
     context.remoteAccess = new RemoteAccess(this.nodes, storage);
     if (this.agentTools instanceof AgentToolsServer)
       this.agentTools.setRemoteAccess(context.remoteAccess);
@@ -3288,6 +3292,16 @@ export class OrkestratorBackend {
           ...jobLog("coordinator-repair"),
         }),
         {
+          name: "home-status",
+          kind: "coordinator-repair",
+          priority: "recovery",
+          // Resumes status questions a restart interrupted, retries machines
+          // that were away, and ends a wait nobody is left to end.
+          intervalMs: HOME_STATUS_JOB_MS,
+          run: async () => this.context.homeStatus?.advance(),
+          ...jobLog("home-status"),
+        },
+        {
           name: "mail-retention",
           kind: "mail-retention",
           priority: "maintenance",
@@ -3792,6 +3806,8 @@ export class OrkestratorBackend {
     const shellsStopped = beginShutdownStep(async () => {
       await this.context.remoteAccess?.dispose();
     });
+    // Questions not handed over yet stay recorded and resume on the next start.
+    stopStepNow("home-status", () => this.context.homeStatus?.stop());
     stopStepNow("node-coordination", () => this.nodeCoordination.dispose());
     stopStepNow("capabilities", () => this.context.capabilities?.dispose());
     stopStepNow("usage-sync", () => {

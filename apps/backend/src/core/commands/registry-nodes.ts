@@ -78,8 +78,11 @@ import {
   commitNodeFileWriteCommand,
   listNodeTransfersCommand,
   readNodeFileCommand,
+  readNodeFilesCommand,
   statNodeFileCommand,
+  checkNodeFilesCommand,
   transferNodeFilesCommand,
+  writeNodeFilesCommand,
 } from "@orkestrator/protocol/contract/domains/node-files";
 import {
   ackNodeOutboxCommand,
@@ -95,6 +98,7 @@ import {
 } from "@orkestrator/protocol/contract/domains/node-mail";
 
 import { registerHomeUpdates } from "./registry-home-updates.js";
+import { registerHomeStatus } from "./registry-home-status.js";
 import { registerHomeDelegation } from "./registry-home-delegation.js";
 import type { CommandContext, CommandInvocation } from "./context.js";
 import type { RemoteAccessActor } from "../nodes/index.js";
@@ -109,6 +113,9 @@ import {
   parseFileSyncTargets,
   parseNodeActionApproval,
   parseNodeFileScope,
+  readNodeFileBatch,
+  checkNodeFileBatch,
+  writeNodeFileBatch,
   runGrantedAccountSwitch,
   runTimerAccountSwitch,
   type NodeCoordination,
@@ -176,6 +183,7 @@ function nodes(context: CommandContext): NodeService {
 export function registerNodeCommands(register: CommandRegistrar): void {
   registerHomeDelegation(register);
   registerHomeUpdates(register);
+  registerHomeStatus(register);
   register(getNodeStatusCommand, async (_args, context) => {
     return nodes(context).status();
   });
@@ -613,6 +621,31 @@ export function registerNodeCommands(register: CommandRegistrar): void {
 
   register(abortNodeFileWriteCommand, async (args, context) => {
     return coordination(context).files.abortWrite(String(args.uploadId));
+  });
+
+  register(checkNodeFilesCommand, async (args, context) => {
+    return checkNodeFileBatch(
+      coordination(context).files,
+      parseNodeFileScope(args.scope),
+      args.paths,
+    );
+  });
+
+  register(readNodeFilesCommand, async (args, context) => {
+    return readNodeFileBatch(
+      coordination(context).files,
+      parseNodeFileScope(args.scope),
+      args.paths,
+    );
+  });
+
+  register(writeNodeFilesCommand, async (args, context) => {
+    return writeNodeFileBatch(coordination(context).files, {
+      scope: parseNodeFileScope(args.scope),
+      files: args.files,
+      overwrite: args.overwrite === true,
+      skipExisting: args.skipExisting === true,
+    });
   });
 
   register(readEnvironmentDetailsCommand, async (args, context) => {

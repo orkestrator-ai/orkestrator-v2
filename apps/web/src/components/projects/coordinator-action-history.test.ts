@@ -183,7 +183,7 @@ test("live blocking interaction has one stable card before and after resolution 
 });
 
 test("historical provider mail carriers become PR evidence before prose is stripped", async () => {
-  const { renderAgentMailCarrier } = await import("@orkestrator/protocol/agent-mail");
+  const { renderAgentMailCarrier } = await import("@orkestrator/protocol/agent-mail-carrier");
   const content = renderAgentMailCarrier({
     version: 1,
     id: "pr-mail",

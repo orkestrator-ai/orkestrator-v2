@@ -20,12 +20,11 @@ import {
   COORDINATOR_MAIL_ORIGIN_NOTE,
   isPeerMailCarrierContent,
   readAgentMailCarriers,
-  SELF_REMINDER_NOTE,
-  renderAgentMailCarrier,
   resolveTabDisplayName,
   splitAgentMailboxId,
   type AgentMailMessage,
 } from "./agent-mail.js";
+import { SELF_REMINDER_NOTE, renderAgentMailCarrier } from "./agent-mail-carrier.js";
 
 describe("agent mail protocol", () => {
   test("coordinator status wakes default to settled states and reject unknown modes", () => {

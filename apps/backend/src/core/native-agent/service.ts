@@ -615,6 +615,19 @@ export class NativeAgentService {
     )?.inlineQuestion;
   }
 
+  /** Every unanswered inline question of one session, oldest first. Never its text. */
+  sessionInlineQuestions(
+    environmentId: string,
+    agent: BuildPipelineAgent,
+    logicalSessionKey: string,
+  ): readonly { id: string; label: string; since: number }[] {
+    const observed = this.launches.observedActivity(
+      nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
+    );
+    const label = observed?.inlineQuestion?.label;
+    return label ? (observed.inlineQuestions ?? []).map((item) => ({ ...item, label })) : [];
+  }
+
   sessionPendingInteractions(
     input: NativeAgentProjectionInput,
   ): Promise<AgentInteractionRequest[] | null> {

@@ -32,6 +32,8 @@ import {
   deliverNodeMailCommand,
   deliverHomeProjectWorkCommand,
   deliverHomeProjectAnswerCommand,
+  deliverHomeStatusQuestionCommand,
+  getHomeStatusTargetsCommand,
   getNodeProjectCoordinatorCommand,
   listNodeActionRequestsCommand,
   prepareNodeMailAttachmentsCommand,
@@ -45,6 +47,9 @@ type Call<C extends AnyCommandDef> = (args: ArgsOf<C>) => Promise<ResultOf<C>>;
 export interface NodeMailApi {
   deliverHomeAnswer: Call<typeof deliverHomeProjectAnswerCommand>;
   deliverHomeWork: Call<typeof deliverHomeProjectWorkCommand>;
+  /** Hands a project's main coordinator a status question, never work. */
+  deliverHomeStatusQuestion: Call<typeof deliverHomeStatusQuestionCommand>;
+  homeStatusTargets: Call<typeof getHomeStatusTargetsCommand>;
   deliver: Call<typeof deliverNodeMailCommand>;
   projectCoordinator: Call<typeof getNodeProjectCoordinatorCommand>;
   collectOutbox: Call<typeof collectNodeOutboxCommand>;
@@ -62,6 +67,8 @@ function currentApi(call: CommandCall): NodeMailApi {
   return {
     deliverHomeAnswer: (args) => call(deliverHomeProjectAnswerCommand, args),
     deliverHomeWork: (args) => call(deliverHomeProjectWorkCommand, args),
+    deliverHomeStatusQuestion: (args) => call(deliverHomeStatusQuestionCommand, args),
+    homeStatusTargets: (args) => call(getHomeStatusTargetsCommand, args),
     deliver: (args) => call(deliverNodeMailCommand, args),
     projectCoordinator: (args) => call(getNodeProjectCoordinatorCommand, args),
     collectOutbox: (args) => call(collectNodeOutboxCommand, args),

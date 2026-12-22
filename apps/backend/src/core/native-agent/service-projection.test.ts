@@ -1,4 +1,4 @@
-import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { AgentHumanPromptMonitor } from "../agent-human-prompt-monitor.js";
 import { HumanPromptRegistry } from "../human-prompt-registry.js";
 import { humanPromptObservation } from "@orkestrator/protocol/human-prompts";

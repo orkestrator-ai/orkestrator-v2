@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import { compactMessages } from "../control-shared-actions.js";
 import { publicTranscriptMessage } from "./actions-transcript.js";

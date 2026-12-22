@@ -382,7 +382,7 @@ class NodePump {
           headers: {
             ...target.headers,
             accept: "text/event-stream",
-            // A LAN or tailnet leaf's gzip would only be decoded here (G-1).
+            // A LAN leaf's gzip would only be decoded here (G-1).
             ...(target.localNetwork ? { "accept-encoding": "identity" } : {}),
           },
           redirect: "manual",

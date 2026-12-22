@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1187,
-    "defined": 1187,
+    "commands": 1196,
+    "defined": 1196,
     "untyped": 0,
     "events": 49
   },
@@ -369,6 +369,15 @@
       "argsDigest": "sha256:0b0e67187306f09fe9342c490e126bc85f590380d8bf4d9289690c70c6f1e36f",
       "resultDigest": "sha256:8457e1fc99633f7b6b88ea26a2b0a09d5b0ded86c0caeecfdc85b12bc93ec9a6"
     },
+    "answer_home_status_question": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["messageId"],
+      "argsDigest": "sha256:55db5e4826c78d19993367f0f8e5ac6b936d0889421684438f709708f29e191d",
+      "resultDigest": "sha256:60b65bbbd1f1777a8a5f9c506b7479c14a296e54dd867dd28f803a37ad805578"
+    },
     "answer_node_ssh_prompt": {
       "domain": "nodes",
       "since": 1,
@@ -629,6 +638,15 @@
       "critical": [],
       "argsDigest": "sha256:9397dd4c7560923d7b2d93de605926c568dc9df2d047ac07f52acc9ee97e72f5",
       "resultDigest": "sha256:ab7378c8f733dc515ce6de697ac4daaab6b9a94477ded8a9f9e960e7dd1b547d"
+    },
+    "ask_home_project_status": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["keys", "requestId", "scope"],
+      "argsDigest": "sha256:f1f3d5799312b8280a3eff74acf579543e11a5b6cd8fc1c9230a0891124bb69a",
+      "resultDigest": "sha256:f195719903681a56fea5265af21096c19066251d8ffeae2faea21cb2dd28b6de"
     },
     "assert_coordinator_delegation_available": {
       "domain": "coordinator",
@@ -1160,6 +1178,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:992382de6a55aad694e1773d69bb202f57e80f318b40fef69845b9e07abd94c8"
+    },
+    "check_node_files": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:ae172d241eb8a268e7d10d30b20053d6952bd29d1adf84a06c4d6708abbe9e24",
+      "resultDigest": "sha256:ec1628c691a40dc89eb1e4658cd874c6fddbefe041b806c16e1a71244b2eeca5"
     },
     "claim_linear_writes": {
       "domain": "ticket-sync",
@@ -2254,6 +2281,15 @@
       "critical": ["delegationId"],
       "argsDigest": "sha256:04808ac89cbffd810dfc93850384b770e9a9535cd6a5b834b80f59873ee99808",
       "resultDigest": "sha256:9ec805ea8d21e665c8968afd12cf410bba26fe499e3643236b17b67674e863f3"
+    },
+    "deliver_home_status_question": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["questionId"],
+      "argsDigest": "sha256:b387bb411ab93e548a62efdf65b618f82bb899d4982117291e2a79a5711895b4",
+      "resultDigest": "sha256:86995620d23ff6f02595fcd3c35361d296c73c28974ac3085c7e2018d0874525"
     },
     "deliver_node_mail": {
       "domain": "node-mail",
@@ -4137,6 +4173,24 @@
       "critical": [],
       "argsDigest": "sha256:f493da9f72d3dc75f5e6e7fd7756c35e9778c09efc2ffeea75a01d5dc1042d8f",
       "resultDigest": "sha256:3defb64458c11094c39da897e3d9b41d85186825ea10eaac0070845e2be6e791"
+    },
+    "get_home_status_targets": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:915da4d309c89aca93db9c4642f4a8d1930f776b9e1a7430b65033b0e137d3d7",
+      "resultDigest": "sha256:1c7980f65ffe8c4fff425f79b0bf9ade5c0baff129310008f07502b45e7a743e"
+    },
+    "get_home_status_update": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:1727872849bd435cd67e4d9ff8bde315f5d910c495d18a0a559d56e6d4eec9e8",
+      "resultDigest": "sha256:5ad47eb5b91ac5f126ac27995c6612ca75e7f0a5f83ad5dddc2ffddb9f09567f"
     },
     "get_host_maintenance": {
       "domain": "system",
@@ -6487,6 +6541,15 @@
       "argsDigest": "sha256:d42681845bad95c99e2909ef80ddcbeee4208d0d8ca3ec0bba654162dbd468a6",
       "resultDigest": "sha256:62ed4948defd42d33b8afffd41ed1e191967eb647fcbe7ed442be42ee42f4b9f"
     },
+    "list_waiting_on_user": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:812955910473826da08d0a1cf7030d0b1486f13aa136b8a36b51f67b33f7a55f",
+      "resultDigest": "sha256:ca43c14f73dbab258810c4c402b5e125a6de9d3add2b36acc7fc2ddf494cb7e0"
+    },
     "load_session_buffer": {
       "domain": "native-sessions",
       "since": 1,
@@ -7331,6 +7394,15 @@
       "critical": [],
       "argsDigest": "sha256:7a830950de30938a5a0ec3b74acc6e055cee019ef30b4ee2f5abfa0aeb0cf350",
       "resultDigest": "sha256:30eff7dc27f9f59171474f6a00bf65f00c0b169a7adeb5b43588ff57943a0e79"
+    },
+    "read_node_files": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:ae172d241eb8a268e7d10d30b20053d6952bd29d1adf84a06c4d6708abbe9e24",
+      "resultDigest": "sha256:ce7d96da9d7eb982518cca311df15fd602ff7ecab69a0bd885f3921ed4cbe318"
     },
     "read_orkestrator_home": {
       "domain": "system",
@@ -10917,6 +10989,15 @@
       "critical": ["expected"],
       "argsDigest": "sha256:892f8b820b20dd885060a37f0e7b9efa3d490c423d30ebb8e704197a53d52e31",
       "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
+    },
+    "write_node_files": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:cc2c03db177c2d958ebb3de64b620ac69604b578c5be68bdc0a074fca9552c42",
+      "resultDigest": "sha256:13b878efc10627bacd43eb180f5041c6048ebad9a1b2ffcb1791e4252df8115f"
     },
     "write_user_command_input": {
       "domain": "terminals",

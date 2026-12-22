@@ -75,6 +75,7 @@ const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
     "get_node_summaries",
     "get_projects",
     "get_backend_profile",
+    "list_waiting_on_user",
     ...HOME_STATUS_READS,
   ],
   "home-delegation": [
@@ -82,10 +83,16 @@ const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
     "list_home_project_work",
     "answer_home_project_question",
     "ack_home_project_update",
+    "ask_home_project_status",
+    "get_home_status_update",
   ],
 };
-/** What the status tool asks a connected node for, through `invoke_on_node`. */
-const HOME_ROUTED_READS: ReadonlySet<string> = new Set(["get_projects", ...HOME_STATUS_READS]);
+/** What the status and waiting tools ask a connected node for, through `invoke_on_node`. */
+const HOME_ROUTED_READS: ReadonlySet<string> = new Set([
+  "get_projects",
+  "list_waiting_on_user",
+  ...HOME_STATUS_READS,
+]);
 
 function homeCommandGranted(
   capabilities: readonly string[],
@@ -669,6 +676,13 @@ export class ControlMcpServer {
         "answer_home_project_question",
         "list_home_project_work",
         "ack_home_project_update",
+        // Status questions and the fleet's waiting list likewise. A project
+        // coordinator only answers one (`answer_home_status_question`).
+        "ask_home_project_status",
+        "deliver_home_status_question",
+        "get_home_status_targets",
+        "get_home_status_update",
+        "list_waiting_on_user",
         "read_orkestrator_home",
         "update_config",
         // The project's settings are the user's, the origin check's above all.
@@ -755,7 +769,13 @@ export class ControlMcpServer {
     return {
       ok: true,
       invoke,
-      scope: coordinatorScope,
+      scope: {
+        ...coordinatorScope,
+        // A scheduled fire stands for the turn that set it, not the newest one.
+        ...(isRecord(conversation.statusTurn) && !coordinatorScope.turnOrigin
+          ? { statusTurn: true as const }
+          : {}),
+      },
       ...(typeof conversation.tabId === "string" && conversation.tabId
         ? { tabId: conversation.tabId }
         : {}),

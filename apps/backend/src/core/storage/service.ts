@@ -13,6 +13,12 @@ export type { SetupApprovalsStorage } from "./setup-approvals.js";
 export type { CapabilitiesStorage } from "./capabilities.js";
 export type { EnvironmentIsolationStorage } from "./environment-isolation.js";
 export type { MachineLoadHistoryStorage } from "./machine-load-history.js";
+export type {
+  HomeStatusRound,
+  HomeStatusRoundsStorage,
+  HomeStatusTarget,
+  HomeStatusTargetState,
+} from "./home-status-rounds.js";
 export type { WatchedPullRequestsStorage } from "./watched-pull-requests.js";
 export type { PromptQueueEditsStorage } from "./prompt-queue-edits.js";
 export type { KanbanStorage } from "./kanban.js";
@@ -63,6 +69,7 @@ import type { SetupApprovalsStorage } from "./setup-approvals.js";
 import type { CapabilitiesStorage } from "./capabilities.js";
 import type { EnvironmentIsolationStorage } from "./environment-isolation.js";
 import type { MachineLoadHistoryStorage } from "./machine-load-history.js";
+import type { HomeStatusRoundsStorage } from "./home-status-rounds.js";
 import type { WatchedPullRequestsStorage } from "./watched-pull-requests.js";
 import type { PromptQueueEditsStorage } from "./prompt-queue-edits.js";
 import type { KanbanStorage } from "./kanban.js";
@@ -157,6 +164,7 @@ import type {
   AgentMailMessageSummary,
   AgentMailNotice,
   AgentMailSendInput,
+  AgentMailStateReport,
   AgentMailSummarySnapshot,
   MailboxDescriptor,
 } from "@orkestrator/protocol/agent-mail";
@@ -214,6 +222,8 @@ export class StorageService {
   readonly watchedPullRequests: WatchedPullRequestsStorage;
   /** This machine's load history (`machine-load.ts`, #2287). */
   readonly machineLoadHistory: MachineLoadHistoryStorage;
+  /** Status questions Orkestrator asked and their replies (command node). */
+  readonly homeStatusRounds: HomeStatusRoundsStorage;
   /** Agent Capabilities: setups, packages, operations, receipts (`capabilities/`). */
   readonly capabilities: CapabilitiesStorage;
   /** In-place edits of queued prompts (`@orkestrator/protocol/prompt-queue-edit`). */
@@ -248,6 +258,7 @@ export class StorageService {
     this.environmentIsolation = this.repos.environmentIsolation;
     this.watchedPullRequests = this.repos.watchedPullRequests;
     this.machineLoadHistory = this.repos.machineLoadHistory;
+    this.homeStatusRounds = this.repos.homeStatusRounds;
     this.capabilities = this.repos.capabilities;
     this.promptQueueEdits = this.repos.promptQueueEdits;
   }
@@ -2250,6 +2261,8 @@ export class StorageService {
       keepWithoutWake?: string;
       /** Deliver it with the next batch another message starts; never a wake of its own. */
       rideAlong?: boolean;
+      /** The state this notice reports; it retires waiting riders with an older report of it. */
+      stateReport?: AgentMailStateReport;
       /** A notice a leaf sent up the coordinator hierarchy: no pair budget. */
       relayedNotice?: boolean;
       /**

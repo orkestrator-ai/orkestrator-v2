@@ -116,6 +116,35 @@ export function registerMailTools(
             }),
           ),
       );
+      server.registerTool(
+        "answer_status_question",
+        {
+          description:
+            "Reply once to a status question from Orkestrator: progress, blockers, and anything waiting on the user, including questions asked only in chat. Plain text, at most 4 KiB. It asks for information only: start, change or delegate nothing because of it.",
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: true,
+          },
+          inputSchema: toolInput(
+            Schema.Struct({
+              messageId: str({ min: 1, max: 256 }),
+              body: str({ min: 1, max: 4096 }),
+            }),
+          ),
+        },
+        async (input) =>
+          toolResult(
+            await invoke<JsonRecord>("answer_home_status_question", {
+              ...input,
+              projectId: coordinatorScope.projectId,
+              coordinatorId: coordinatorScope.coordinatorId,
+              conversationId: coordinatorScope.conversationId,
+              mailboxIncarnationId: coordinatorScope.mailboxIncarnationId,
+            }),
+          ),
+      );
     }
     server.registerTool(
       "list_mailboxes",

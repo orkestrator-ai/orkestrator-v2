@@ -63,6 +63,32 @@ export const TERMINAL_WEBSOCKET_MAX_SIZE_CLIENT_IDS = 8;
  */
 export const TERMINAL_WEBSOCKET_FLUSH_LOW_WATERMARK_BYTES = 256 * 1024;
 
+/**
+ * Messages from this size are deflated on a socket that negotiated it. A
+ * keystroke's echo and most control frames are smaller and go out as they are.
+ */
+export const TERMINAL_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES = 1024;
+/**
+ * Sockets that may negotiate compression at once. Without context takeover a
+ * socket holds no window between messages (at most about 20 KiB more than an
+ * uncompressed one, measured under Bun 1.4 and 1.5), so this only bounds what an
+ * unexpected runtime change could cost. Past it a new socket is uncompressed.
+ */
+export const TERMINAL_WEBSOCKET_MAX_COMPRESSED_SOCKETS = 32;
+
+/**
+ * Whether the client offers `permessage-deflate` on terms this server takes.
+ * An offer that demands a small server window is declined: under Bun that
+ * window stays allocated for the socket's whole life (about 150 KiB).
+ */
+function offersCompression(request: IncomingMessage): boolean {
+  const offers = String(request.headers["sec-websocket-extensions"] ?? "").toLowerCase();
+  return (
+    offers.split(",").some((offer) => offer.split(";")[0]!.trim() === "permessage-deflate") &&
+    !offers.includes("server_max_window_bits")
+  );
+}
+
 type QueuedFrame = { data: string | Uint8Array; bytes: number; outputBytes?: number };
 
 /** Header bytes charged to a buffered event when projecting queue growth. */
@@ -101,6 +127,8 @@ type OperationSequence = {
 
 type SocketState = {
   ws: WebSocket;
+  /** Gives back this socket's place among the compressed ones; idempotent. */
+  releaseCompression: () => void;
   authenticated: boolean;
   authTimer: ReturnType<typeof setTimeout> | null;
   credentialExpiryTimer: ReturnType<typeof setTimeout> | null;
@@ -143,7 +171,9 @@ export type TerminalWebSocketServerOptions = {
   maxSockets?: number;
   maxChannelsPerSocket?: number;
   maxChannels?: number;
+  maxCompressedSockets?: number;
   metrics?: {
+    recordTerminalWebSocketCompression(change: "opened" | "closed" | "declined"): void;
     recordTerminalWebSocketOpened(): void;
     recordTerminalWebSocketClosed(): void;
     recordTerminalWebSocketFramedBytes(receivedBytes: number, sentBytes: number): void;
@@ -225,13 +255,26 @@ function validSnapshot(value: unknown): value is TerminalSnapshot {
   );
 }
 
-export class TerminalWebSocketGateway {
-  private readonly server = new WebSocketServer({
+function webSocketServer(compressed: boolean): WebSocketServer {
+  return new WebSocketServer({
     noServer: true,
+    // Bounds the inflated size of a deflated message too.
     maxPayload: TERMINAL_WEBSOCKET_MAX_BINARY_BYTES,
     handleProtocols: (protocols) =>
       protocols.has(TERMINAL_WEBSOCKET_SUBPROTOCOL) ? TERMINAL_WEBSOCKET_SUBPROTOCOL : false,
+    perMessageDeflate: compressed && {
+      threshold: TERMINAL_WEBSOCKET_COMPRESSION_THRESHOLD_BYTES,
+      serverNoContextTakeover: true,
+      clientNoContextTakeover: true,
+    },
   });
+}
+
+export class TerminalWebSocketGateway {
+  private readonly server = webSocketServer(false);
+  /** Takes only upgrades that hold a compression slot; every other rule is the same. */
+  private readonly compressedServer = webSocketServer(true);
+  private compressedSockets = 0;
   private readonly sockets = new Set<SocketState>();
   private readonly upgradeSockets = new Set<Duplex>();
   private readonly sessionOperations = new Map<string, OperationSequence>();
@@ -245,6 +288,7 @@ export class TerminalWebSocketGateway {
   private readonly maxSockets: number;
   private readonly maxChannelsPerSocket: number;
   private readonly maxChannels: number;
+  private readonly maxCompressedSockets: number;
   private pendingHttpDrains = 0;
 
   constructor(private readonly options: TerminalWebSocketServerOptions) {
@@ -253,9 +297,35 @@ export class TerminalWebSocketGateway {
     this.maxChannelsPerSocket =
       options.maxChannelsPerSocket ?? TERMINAL_WEBSOCKET_MAX_CHANNELS_PER_SOCKET;
     this.maxChannels = options.maxChannels ?? TERMINAL_WEBSOCKET_MAX_CHANNELS;
+    this.maxCompressedSockets =
+      options.maxCompressedSockets ?? TERMINAL_WEBSOCKET_MAX_COMPRESSED_SOCKETS;
   }
 
-  handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
+  /** A compression slot for this upgrade, or null when it must stay uncompressed. */
+  private takeCompression(request: IncomingMessage): (() => void) | null {
+    if (!offersCompression(request)) return null;
+    if (this.compressedSockets >= this.maxCompressedSockets) {
+      this.options.metrics?.recordTerminalWebSocketCompression("declined");
+      return null;
+    }
+    this.compressedSockets += 1;
+    this.options.metrics?.recordTerminalWebSocketCompression("opened");
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.compressedSockets -= 1;
+      this.options.metrics?.recordTerminalWebSocketCompression("closed");
+    };
+  }
+
+  /** `compress` is the listener's setting; the client must also offer it. */
+  handleUpgrade(
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    options: { compress?: boolean } = {},
+  ): boolean {
     let url: URL;
     try {
       url = new URL(request.url ?? "/", "http://orkestrator.local");
@@ -288,14 +358,21 @@ export class TerminalWebSocketGateway {
       return true;
     }
     this.upgradeSockets.add(socket);
-    socket.once("close", () => this.upgradeSockets.delete(socket));
+    const compression = options.compress ? this.takeCompression(request) : null;
+    const releaseCompression = compression ?? (() => {});
+    socket.once("close", () => {
+      this.upgradeSockets.delete(socket);
+      releaseCompression();
+    });
     try {
-      this.server.handleUpgrade(request, socket, head, (ws) => {
+      const server = compression ? this.compressedServer : this.server;
+      server.handleUpgrade(request, socket, head, (ws) => {
         this.upgradeSockets.delete(socket);
-        this.accept(ws, request);
+        this.accept(ws, request, releaseCompression);
       });
     } catch {
       this.upgradeSockets.delete(socket);
+      releaseCompression();
       log.debug("upgrade-rejected");
       if (!socket.destroyed) this.rejectUpgrade(socket, 400, "Bad Request");
     }
@@ -344,6 +421,7 @@ export class TerminalWebSocketGateway {
     // remains attached. Reconnect recovery is snapshot-authoritative anyway.
     this.revokeConnections();
     this.server.close();
+    this.compressedServer.close();
   }
 
   /** Revoke every credential latched by an existing or in-flight upgrade. */
@@ -364,10 +442,11 @@ export class TerminalWebSocketGateway {
     this.upgradeSockets.clear();
   }
 
-  private accept(ws: WebSocket, request: IncomingMessage): void {
+  private accept(ws: WebSocket, request: IncomingMessage, releaseCompression: () => void): void {
     const authenticated = this.options.tokenMatches(request);
     const state: SocketState = {
       ws,
+      releaseCompression,
       authenticated,
       authTimer: null,
       credentialExpiryTimer: null,
@@ -420,7 +499,9 @@ export class TerminalWebSocketGateway {
     const bytes = rawDataBytes(data);
     // Client messages are masked. The protocol client sends each bounded
     // application message as one WebSocket frame, so this includes its exact
-    // frame header without relying on runtime-specific socket counters.
+    // frame header without relying on runtime-specific socket counters. Both
+    // directions count the message before compression, which the runtime
+    // applies out of sight; the wire carries less on a compressed socket.
     this.options.metrics?.recordTerminalWebSocketFramedBytes(
       webSocketFrameBytes(bytes.byteLength, true),
       0,
@@ -1272,6 +1353,7 @@ export class TerminalWebSocketGateway {
     // Each socket kept this way holds an operation, so the operation bounds bound it.
     if (state.pendingOperations === 0) this.releaseCredentialWatch(state);
     this.sockets.delete(state);
+    state.releaseCompression();
     // After the queue, like the credential watch: a resize still queued would
     // otherwise renew the lease this release shortens.
     if (state.pendingOperations === 0) this.releaseSizeOwnership(state);

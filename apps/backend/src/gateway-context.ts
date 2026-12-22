@@ -243,6 +243,7 @@ export class GatewayContext {
       maxSockets: options.terminalWebSocket?.maxSockets,
       maxChannelsPerSocket: options.terminalWebSocket?.maxChannelsPerSocket,
       maxChannels: options.terminalWebSocket?.maxChannels,
+      maxCompressedSockets: options.terminalWebSocket?.maxCompressedSockets,
     });
   }
 

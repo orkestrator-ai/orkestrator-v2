@@ -282,7 +282,7 @@ describe("real gateway metric aggregation", () => {
     expect(result.latencyMs.completion).toBeNull();
   });
 
-  for (const transport of ["body", "on", "websocket"] as const) {
+  for (const transport of ["body", "on", "websocket", "websocket-deflate"] as const) {
     test(`${transport} measures both producers at every healthy client`, async () => {
       const options = parseOptions([
         "--transports",
@@ -306,7 +306,7 @@ describe("real gateway metric aggregation", () => {
       expect(result.latencyMs.completion).not.toBeNull();
       expect(result.wire.healthyBytesPerClient).toBeGreaterThan(0);
       expect(result.gateway.sseSourceBytes).toBeGreaterThan(0);
-      if (transport === "websocket")
+      if (transport.startsWith("websocket"))
         expect(result.gateway.websocketOutputPayloadBytes).toBeGreaterThan(0);
     });
   }

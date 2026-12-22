@@ -101,7 +101,7 @@ export function AgentMailBanner({
   const failed = messages.find((message) => message.placement === "inject_failed");
   const failedCount = messages.filter((message) => message.placement === "inject_failed").length;
   const paused = messages.find(isAgentMailBudgetHeld);
-  // Awareness notices (an account switch) wait to ride along with the next
+  // Awareness notices (an account switch, a watched PR's checks) wait to ride along with the next
   // turn something else starts, and the transcript already lists them. They
   // are not mail the person is waiting on, so they never speak for the card or
   // take its Deliver now: on a coordinator holding a worker's report, they

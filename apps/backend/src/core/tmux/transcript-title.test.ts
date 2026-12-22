@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { formatProjectEnvironmentReference } from "@orkestrator/protocol/mention-references";
 import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import { titleFromTranscriptHead } from "./hooks.js";

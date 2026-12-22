@@ -4,7 +4,7 @@ import {
   COORDINATOR_ENVIRONMENT_ORIGIN_REFUSAL,
   COORDINATOR_OTHER_ENVIRONMENTS_SETTING_LABEL,
 } from "@orkestrator/protocol/coordinator";
-import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import {
   isMultiReviewWorkflow,
   MULTI_REVIEW_WORKFLOW_VERSION,

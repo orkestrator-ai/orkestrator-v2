@@ -117,10 +117,11 @@ home directory (`userCommandLocation`), independently of the agent's tools.
 
 When Control MCP is running, only the main home conversation's credential
 also carries the project directory (`home-projects`) and delegation
-(`home-delegation`). The directory adds three read-only tools, `list_visible_projects`,
-`resolve_project_coordinator` and `get_project_status`. Delegation adds
-`delegate_project_work`, `list_delegated_work`, `ack_project_update` and
-`answer_project_question` (below), served by the same home server. A side
+(`home-delegation`). The directory adds four read-only tools, `list_visible_projects`,
+`resolve_project_coordinator`, `get_project_status` and `list_waiting_on_user`. Delegation adds
+`delegate_project_work`, `list_delegated_work`, `ack_project_update`,
+`answer_project_question`, `ask_project_status` and `get_status_update`
+(below), served by the same home server. A side
 conversation's credential carries neither, and Control MCP refuses one that
 does with 401. Each directory read rebuilds the directory from
 the command node's projects, connected and loaded remote summaries and the
@@ -144,7 +145,12 @@ contact. The result names the node, project and main role, so it never pins
 a conversation that might later become a side agent. None of the read tools starts a
 coordinator or sends mail. A missing group returns `unavailable`.
 
-For a status question, `get_project_status` reads up to four exact keys and
+Orkestrator's rules (`orkestratorHomeRules`) say which to use. "Is anything
+waiting on me?" is a read: `list_waiting_on_user`, then `get_project_status`
+for detail. Project coordinators are messaged only when the user asks for an
+update from them, or for something only a coordinator can say.
+
+For progress on named projects, `get_project_status` reads up to four exact keys and
 three visible copies per key per page, grouped by project and machine.
 Each remote inventory is checked again once per call before reading that
 machine's project records. The tool reads environment snapshots with PR
@@ -207,6 +213,122 @@ user's answer. The recipient comes from the original handoff, even when the
 directory now selects a different machine, and must still be the conversation
 that asked: an answer for a replaced coordinator is `superseded` and sends
 nothing. See [Agent Mail](agent-messaging.md#delegated-work-in-orkestrator) for delivery and retention.
+
+#### What waits on the user
+
+`list_waiting_on_user` answers for every visible project in one read. It
+contacts no coordinator, starts nothing and uses no model. The command node
+asks itself and each connected machine for the internal `list_waiting_on_user`
+command (`commands/waiting-on-user.ts`) and merges the answers
+(`control-mcp/home-waiting.ts`), longest waiting first. Each item has a kind,
+a title of at most 200 characters, its project and machine, its environment or
+coordinator conversation, and when it started waiting (null when that was
+never recorded). It lists:
+
+- questions and approvals pending in an environment's agent tabs and in
+  project coordinator conversations, each unanswered inline question (with a
+  fixed title), interaction cards and credential requests;
+- terminal agents and shell commands that wait for input;
+- setup commands and coordinator requests that need approval;
+- environments that failed to set up, start, stop or be deleted, failed agent
+  turns, coordinators that failed to start, and builds that failed or that the
+  supervisor paused (the newest build of each environment, unless its pull
+  request is merged or closed).
+
+Titles come from the pending request's own summary, which leaves out secret
+questions, forms, links and plans. Errors and shell prompts get fixed titles,
+because the stored text can hold output, paths or a one-time code. No message
+body or transcript is included. The first page of an unfiltered read adds
+`delegatedQuestions`: questions about work this conversation delegated.
+
+A page holds 50 items. `total` counts all of them, and the cursor is a
+position rather than an offset, so an item resolved between two pages never
+hides another. A machine cuts its page before the command node checks its
+projects, so when some are refused (gone, or another repository now) and the
+page was full, it is asked again without them. Whatever could not be read is in `unknown` with its machine,
+project and a fixed reason, and `unknownTotal` counts it: an offline machine,
+one too old for the command, one that did not answer within 10 seconds, a
+project whose repository changed, or a single session whose state is unknown
+or whose pending request could not be read again. A page names at most 100 of
+them: every page of items repeats the first 100, and once the items end the
+same cursor pages through the rest.
+An agent seen waiting whose request cannot be read is still listed, with a
+generic title.
+
+It cannot see a question an agent only wrote in its reply or marked with
+`mark_question`, a signed-out provider account, a failed review, or a question
+in an Orkestrator conversation itself. Only a coordinator can report the
+first, which is what a status question is for.
+
+#### Status questions
+
+`ask_project_status` sends the user's question to project main coordinators.
+It is a separate request from delegated work, with its own commands, mail
+source (`home-status-question`) and rules. One call covers any number of
+projects:
+
+- `named` asks only the given keys;
+- `active` asks projects whose coordinator is working or waiting, or had a
+  turn in the last 7 days, plus any given keys. The rest are listed as not
+  asked with their last activity. A turn that only answered a status question
+  does not count as activity;
+- `every` also asks inactive projects. The rules allow it only when the user
+  says to include every project.
+
+Only a turn the user started that is still running in the main conversation
+can ask, checked before and after the directory is read. It must be the same
+turn with the same machine filter: a newer prompt that starts meanwhile
+refuses the call. A call from a mail
+turn, a side conversation or a finished turn is refused and sends nothing. One
+question reaches at most 200 coordinators.
+
+The question is recorded as a round (`home-status-rounds`) before anything is
+sent. The same request ID replays it, and so does the same question to the
+same selection while the round is open. An ID that joined an open round this
+way (at most 50 per round) is kept with it, so it still replays after the
+round closed. `HomeStatusSender`
+(`commands/home-status-sender.ts`) then hands the questions over, at most four
+at a time, starting coordinators that are not open. Each project's question
+has one ID, which is its delivery key, so an attempt whose answer was lost, or
+one cut short by a restart, is repeated without asking twice. An offline
+machine is tried three times and an unconfirmed delivery four times. A machine
+without `deliver_home_status_question` is reported as an unsupported version:
+nothing falls back to ordinary mail.
+
+What keeps a status question from starting work:
+
+- **Enforced.** Agent Mail delivers it alone in its own turn, never steered
+  into a running one and never batched with other mail. The turn is marked on
+  the conversation (`statusTurn`), and until another turn starts, Control MCP
+  refuses every tool that does not declare itself read-only, except
+  `answer_status_question` and `ack_message`. Coordinators are read-only
+  outside Control MCP. A scheduled fire keeps the standing of the turn that
+  created it.
+- **Instructed.** The question tells the coordinator not to act on it, and its
+  later turns are ordinary ones, so nothing but that instruction stops it from
+  acting then.
+
+The coordinator replies once with `answer_status_question` (at most 4 KiB):
+progress, blockers and anything waiting on the user, including questions asked
+only in chat. A second, different reply is refused. A leaf queues the reply in
+its durable outbox like a delegated-work update.
+
+The round ends when everyone asked has replied, or 10 minutes after the last
+one was asked, and at most 30 minutes after it was sent. A due job checks
+every 10 seconds. Agent Mail then delivers one combined update
+(`home-status-update`) that accounts for every project: who replied, did not
+answer in time, is offline, could not start, could not be asked, runs an older
+version or was not asked. Replies are quoted line by line as untrusted data
+and shortened evenly when they do not fit; when even that is not enough, the
+update says how many replies it left out. Its subject and text are fixed when
+the round closes. An update that cannot be mailed, because Orkestrator's inbox
+is muted or full, is kept and retried, and holds back no other question. When
+nobody could be asked, the tool's own answer is complete and no update
+follows. A reply that arrives after the deadline is kept and marked late, and does not start a turn.
+Deleting a project on the command node removes its reply from the round and
+from an update not sent yet, and refuses a later one. `get_status_update`
+reads any of the last 10 rounds at any time, with replies in full, and sends
+nothing.
 
 Home conversations have no project coordinator directives or general mail
 or project action tools. A side conversation
@@ -612,6 +734,12 @@ Nothing is started while agent messaging is off. A held coordinator stays held:
 notices take the normal mail path, so the unattended budget, Pause and mutes apply
 as they always did. Status and pull request notices keep their per-resource
 budgets.
+
+An **awareness notice** (`RepositoryNotice.rideAlong`: a watched pull request's
+change that does not end its watch) starts no coordinator and wakes nobody. It
+[rides along](agent-messaging.md) with the coordinator's next wake, spends no budget, and
+is dropped when no coordinator is open, on a command node too. The flag travels in
+the leaf's outbox item; a command node too old to know it wakes its coordinator as before.
 
 **Over the node link.** A leaf queues the notice in its durable outbox
 ([agent-messaging.md](agent-messaging.md#node-mail)), so it survives a link drop and
@@ -2775,7 +2903,7 @@ by the pure `buildCoordinatorContext`
 (`coordinator/context-reads.ts` and the existing helpers) and passes the answers
 in, so a test can check the block's content and size without a service. A test
 holds a main coordinator's whole block, before the research, node and checkout
-lines, under 9,600 characters: where it is sent inline it is paid on every
+lines, under 9,800 characters: where it is sent inline it is paid on every
 turn, so raising that limit is a decision about cost.
 
 Most of the block is fixed rules: role, scope, tools and delegation
@@ -4055,12 +4183,33 @@ Other read failures, including 403s, keep the watch and back off. A failed mail 
 **Message.** A workflow notice (resource `watched-pull-request`, id
 `owner/repo#number`, label the title, states `pr-updated`, `pr-checks-failed`,
 `pr-conflicts`, `pr-changes-requested`, `pr-merged`, `pr-closed`, `pr-gone`),
-subject `PR #12 updated: <title>`, and a body that says no action is expected
-unless it affects tracked work. It is budgeted per pull request
-(`statusBudgetKey`) and coalesced like other status notices. The transcript
-draws it as one quiet line (`PullRequestUpdateNotice`): `PR #12 updated ·
-<title> · <what changed>`, the number opening the pull request in the app,
-instead of a mail tile.
+subject `PR #12 updated (<what changed>): <title>`, and a body that gives the change,
+the current state while the pull request is open, and says no action is expected unless it
+affects tracked work.
+
+**What wakes the coordinator.** Only the end of a watch (`pr-merged`, `pr-closed`,
+`pr-gone`) wakes it, or starts one for a change seen after the first sweep; that
+notice is budgeted per pull request (`statusBudgetKey`) and coalesced like other
+status notices. Every other change is an awareness notice
+([Who hears a notice](#who-hears-a-notice)): it costs no turn, arrives with whatever
+wakes the coordinator next, and lapses after 24 hours if nothing does. Such changes
+used to wake it too, so one push to a pull request nobody asked it to follow could cost
+a turn when its checks started and another when they finished.
+
+**One waiting change per pull request.** Every notice carries a `stateReport` for its
+pull request ([agent-messaging.md](agent-messaging.md)), so a newer change retires the one
+still waiting, and the end of the watch retires it too. A wake therefore carries the latest
+state, never a backlog, and nothing about a merged pull request arrives after the merge.
+A watch started again after it ended is a later lifecycle and reports afresh. A command
+node scopes the key to the leaf that relayed it. The transcript still lists the replaced
+changes for the person, and the coordinator's action card for a merged or deleted pull
+request ignores any later update.
+
+The transcript draws each notice as one quiet line (`PullRequestUpdateNotice`):
+`PR #12 updated · <title> · <what changed>`, the number opening the pull request in the
+app, instead of a mail tile. A change still waiting for a wake is drawn from the mailbox
+at once (`usePendingAwarenessRows`), so the person sees it when it happens. One a leaf
+relayed has no structured facts, so it appears as a mail tile once delivered.
 
 ## Launch defaults
 

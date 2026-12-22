@@ -9,10 +9,10 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import {
-  renderAgentMailCarrier,
   AGENT_MAIL_MAX_BODY_BYTES,
   DEFAULT_AGENT_MESSAGING_SETTINGS,
 } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { COMMAND_NODE_COORDINATOR_MAIL_ADDRESS } from "@orkestrator/protocol/coordinator";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 

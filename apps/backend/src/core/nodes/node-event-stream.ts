@@ -29,7 +29,7 @@ export const NODE_EVENT_STREAM_IDLE_MS = 75_000;
 export interface NodeEventTransport {
   baseUrl: string;
   headers: Record<string, string>;
-  /** A LAN or tailnet route: the node's gzip would only be decoded here (see `RelayTarget`). */
+  /** A loopback or LAN route: the node's gzip would only be decoded here (see `RelayTarget`). */
   localNetwork?: boolean;
 }
 

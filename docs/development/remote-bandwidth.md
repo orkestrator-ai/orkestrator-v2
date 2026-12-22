@@ -26,9 +26,10 @@ cadences in [recurring-work.md](../architecture/recurring-work.md).
   WebSocket, and on a 512 kbit/s link the SSE burst reaches the client in
   0.35 s against 4.7 s. The WebSocket ties only on random output. It stays
   opt-in (`terminalTransport` or the `orkestrator-terminal-transport` key).
-- **No `permessage-deflate` for the terminal WebSocket** while it is opt-in.
-  If a later decision makes the WebSocket the remote terminal transport, see
-  [If the WebSocket becomes the terminal transport](#if-the-websocket-becomes-the-terminal-transport).
+- **`permessage-deflate` on the terminal WebSocket in mode `on`** (decided
+  2026-12-22, network-bytes 3001). Leaf workspaces use the socket by default,
+  so the earlier "not while it is opt-in" no longer held. See
+  [Terminal WebSocket compression](#terminal-websocket-compression).
 - **Hidden terminal tabs stay subscribed** (decided 2026-10-27, measured
   2026-11-11). A background tab of the open environment receives exactly what a
   visible one does (about 18 KiB per build burst under `on`, 248 KiB under
@@ -184,7 +185,8 @@ Findings:
   same burst. On random output `on` still saves about a quarter (152 against
   200 to 209 KiB). This is what decided the terminal transport.
 - A background terminal tab costs exactly as much as a visible one.
-- The WebSocket's mode-independence shows: it is uncompressed in both modes.
+- The WebSocket's mode-independence shows: when this was measured it was
+  uncompressed in both modes. Since 2026-12-22 it is compressed in `on`.
 - The slow link's queue held up to 19 KiB per client for an `on` build burst
   and about 250 KiB for the WebSocket and `body`.
 
@@ -432,32 +434,37 @@ Record the Tailscale version and the five results under
 label that route as measuring Serve, and the `on` default (decided on the
 2026-11-01 probe) has a new question to answer.
 
-## If the WebSocket becomes the terminal transport
+## Terminal WebSocket compression
 
-Only if a later decision makes the WebSocket the remote terminal transport
-does it need message compression, because its frames are uncompressed. Under
-Bun the backend's `ws` import resolves to Bun's built-in module, not the
-pinned `ws` package, so anything here must be measured under Bun. A loopback
-probe on Bun 1.4.4 (2026-11-05) through `handleUpgrade` with
-`perMessageDeflate: { threshold: 1024, serverNoContextTakeover: true,
-clientNoContextTakeover: true, serverMaxWindowBits: 10, concurrencyLimit: 2 }`
-negotiated the extension, left 64 B and 900 B messages uncompressed, cut
-16 KiB of coloured test output to 1,650 B and grew 64 KiB of random bytes by
-1 %, for roughly 30 ms of extra send CPU per MB. Whether Bun honours
-`concurrencyLimit` or bounds per-socket zlib memory was not shown. The work
-would then need:
+In mode `on` the terminal WebSocket deflates messages of 1 KiB or more, with
+no context takeover in either direction and zlib's default window
+([rules](../architecture/remote-gateway.md#compression-and-terminal-transport)).
+Under Bun the backend's `ws` import resolves to Bun's built-in module, not the
+pinned `ws` package, so anything here must be measured under Bun.
 
-1. `perMessageDeflate` on `TerminalWebSocketGateway` with a threshold of about
-   1 KiB, no context takeover in either direction and a small window.
-2. Compressor memory bounded by bytes and count across all sockets: a heap
-   measurement at the socket limit under Bun, or a process-wide ceiling with
-   an uncompressed fallback as SSE has.
-3. Compression off on the control listener and when the gateway mode is `off`.
-4. Frame sizes and CPU measured with `remote-bandwidth-baseline.ts` (its raw
-   client must offer the extension) and the live spec.
-5. Tests for negotiation, the threshold, a client that offers no extension,
-   backpressure and the 256 KiB flush watermark counted on uncompressed
-   bytes, and the gauges returning to zero after close, rotation and stop.
-6. A compatibility note in [remote-gateway.md](../architecture/remote-gateway.md):
-   a client or proxy that does not offer the extension keeps uncompressed
-   frames.
+`remote-bandwidth-baseline.ts`, 2026-12-22, Bun 1.5.0, loopback on one host
+(gateway and clients share the process, so CPU is both ends'):
+
+| Workload | Terminals × clients | Transport | KiB/min per client | p50 / p95 ms | CPU ms |
+| --- | --- | --- | --- | --- | --- |
+| build | 1 × 1 | SSE, `on` | 456 | 0.3 / 0.5 | 204 |
+| build | 1 × 1 | WebSocket, uncompressed | 4,241 | 0.2 / 0.3 | 155 |
+| build | 1 × 1 | WebSocket, deflate | 768 | 0.3 / 0.4 | 147 |
+| interactive | 1 × 1 | WebSocket, uncompressed | 19.6 | 0.1 / 0.2 | 14 |
+| interactive | 1 × 1 | WebSocket, deflate | 19.7 | 0.1 / 0.2 | 14 |
+| build | 4 × 3 | WebSocket, uncompressed | 14,898 | 0.2 / 0.5 | 157 |
+| build | 4 × 3 | WebSocket, deflate | 2,969 | 0.4 / 0.9 | 234 |
+| incompressible | 4 × 3 | WebSocket, uncompressed | 19,041 | 0.2 / 0.6 | 175 |
+| incompressible | 4 × 3 | WebSocket, deflate | 15,064 | 0.5 / 1.5 | 399 |
+
+- Build output shrinks 5.5 times, to 1.7 times the event stream's bytes. The
+  event stream keeps its lead because its compressor remembers earlier output.
+- Keystroke-sized output is below the threshold: same bytes, same latency.
+- **The window stays at its default.** Under Bun a smaller server window keeps
+  about 135 to 150 KiB per socket for the socket's life, and context takeover
+  280 to 300 KiB; this setting kept at most 20 KiB
+  ([3001](../../plans/network-bytes/3001-terminal-websocket-compression.md),
+  Bun 1.4; at most 13 KiB when this setting was measured again on 1.5.0). A client
+  that demands a small server window is therefore served
+  uncompressed.
+- Not measured: a link between two machines, and the live two-client spec.

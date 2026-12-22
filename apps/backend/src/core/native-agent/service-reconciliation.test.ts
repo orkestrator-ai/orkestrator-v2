@@ -955,6 +955,13 @@ describe("NativeAgentService", () => {
           interactionId: "async-question:q-0",
           count: SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds + 1,
         });
+        const open = service.sessionInlineQuestions("env-1", "codex", "tab");
+        expect(open).toHaveLength(SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds + 1);
+        expect(open[1]).toEqual({
+          id: "q-1",
+          label: "Question for you",
+          since: expect.any(Number),
+        });
         // Answering it ends its attention.
         await storage.dispatchNativeAgentPromptOnce(
           key,
@@ -966,6 +973,8 @@ describe("NativeAgentService", () => {
           interactionId: "async-question:q-1",
           count: SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds,
         });
+        // The next question keeps the time it was first seen open.
+        expect(service.sessionInlineQuestions("env-1", "codex", "tab")[0]).toEqual(open[1]!);
         // Below the cap the history is complete: a missing card was withdrawn.
         ids = ["q-5"];
         await service.reconcileAgentActivity();
@@ -973,6 +982,9 @@ describe("NativeAgentService", () => {
           interactionId: "async-question:q-5",
           count: 1,
         });
+        ids = [];
+        await service.reconcileAgentActivity();
+        expect(service.sessionInlineQuestions("env-1", "codex", "tab")).toEqual([]);
       },
     );
   });

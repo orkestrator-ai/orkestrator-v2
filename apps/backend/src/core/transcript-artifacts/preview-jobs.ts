@@ -123,7 +123,7 @@ async function launch(pkg: WorkerJobPackage, emit: Emit): Promise<LaunchedBrowse
   const pid = server.process()?.pid ?? null;
   const browser = await chromium.connect(server.wsEndpoint(), { timeout: 10_000 });
   const build = `chromium/${browser.version()}`;
-  emit({ t: "launched", browserPid: pid, browserBuild: build });
+  void emit({ t: "launched", browserPid: pid, browserBuild: build });
   return { server, browser, build };
 }
 
@@ -377,7 +377,7 @@ async function runInteractivePage(
     if (frame === page.mainFrame() && loaded) unexpectedNavigations++;
   });
 
-  emit({ t: "phase", phase: "navigating" });
+  void emit({ t: "phase", phase: "navigating" });
   const readinessDeadline = Date.now() + pkg.limits.readinessMs;
   try {
     await page.goto(PREVIEW_DOCUMENT_URL, { waitUntil: "load", timeout: pkg.limits.readinessMs });
@@ -400,7 +400,7 @@ async function runInteractivePage(
       "readiness",
     );
   }
-  emit({ t: "phase", phase: "ready" });
+  void emit({ t: "phase", phase: "ready" });
 
   // Presentation theme, exactly as a viewer host would send it.
   if (job.identity) {
@@ -444,7 +444,7 @@ async function runInteractivePage(
     }
   };
   await checkDom("after loading");
-  emit({ t: "phase", phase: "capturing" });
+  void emit({ t: "phase", phase: "capturing" });
   result.captures.push(await capture(page, job.profile, "initial", remaining()));
 
   let probesPassed = true;

@@ -719,7 +719,7 @@ export class SerialQueue {
         this.reportTaskFailure(key, error);
       }
       if (running) {
-        running
+        void running
           .catch((error: unknown) => this.reportTaskFailure(key, error))
           .then(() => {
             this.finish(key, queue, entry);

@@ -232,7 +232,7 @@ export class NativeAgentDisplayTailScheduler {
       if (!entry) continue;
       entry.ready = false;
       if (!entry.pending || entry.writing) continue;
-      this.start(key, entry);
+      void this.start(key, entry);
     }
   }
 

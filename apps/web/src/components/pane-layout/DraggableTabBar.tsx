@@ -269,7 +269,7 @@ export function DraggableTabBar({
 
   const handleClose = useCallback(
     (tabId: string) => {
-      closeRequestedTabs([tabId]);
+      void closeRequestedTabs([tabId]);
     },
     [closeRequestedTabs],
   );
@@ -283,7 +283,7 @@ export function DraggableTabBar({
         tabId,
         index: visibleTabs.findIndex((tab) => tab.id === tabId),
       };
-      closeRequestedTabs([tabId]);
+      void closeRequestedTabs([tabId]);
     },
     [closeRequestedTabs, visibleTabs],
   );
@@ -330,12 +330,12 @@ export function DraggableTabBar({
   }, [reselection]);
 
   const handleCloseAll = useCallback(() => {
-    closeRequestedTabs(visibleTabs.map((tab) => tab.id));
+    void closeRequestedTabs(visibleTabs.map((tab) => tab.id));
   }, [closeRequestedTabs, visibleTabs]);
 
   const handleCloseOthers = useCallback(
     (tabId: string) => {
-      closeRequestedTabs(visibleTabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id));
+      void closeRequestedTabs(visibleTabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id));
     },
     [closeRequestedTabs, visibleTabs],
   );
@@ -344,7 +344,7 @@ export function DraggableTabBar({
     (tabId: string) => {
       const index = visibleTabs.findIndex((tab) => tab.id === tabId);
       if (index < 0) return;
-      closeRequestedTabs(visibleTabs.slice(index + 1).map((tab) => tab.id));
+      void closeRequestedTabs(visibleTabs.slice(index + 1).map((tab) => tab.id));
     },
     [closeRequestedTabs, visibleTabs],
   );

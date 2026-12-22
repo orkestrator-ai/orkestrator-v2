@@ -1851,7 +1851,7 @@ export function KanbanTaskDialog({
                     variant="outline"
                     className="h-7 gap-1.5 px-2.5"
                     onClick={() => {
-                      navigateToBuild(task);
+                      void navigateToBuild(task);
                       handleOpenChange(false);
                     }}
                   >

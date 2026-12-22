@@ -398,7 +398,7 @@ export function ComposeBar({
     if (event.key === "Enter" && !event.shiftKey) {
       // Enter without shift - send
       event.preventDefault();
-      handleSend();
+      void handleSend();
     } else if (event.key === "Escape") {
       // Escape - close
       event.preventDefault();

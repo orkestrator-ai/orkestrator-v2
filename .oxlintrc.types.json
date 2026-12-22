@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "categories": { "correctness": "off" },
+  "options": { "typeAware": true },
+  "ignorePatterns": [
+    "bridges/codex-bridge/src/app-server/generated/**",
+    "test-fixtures/**",
+    "output/**",
+    "binaries/**",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/*.spec.ts",
+    "**/*test-support*",
+    "**/*test-harness*",
+    "**/testing/**",
+    "**/fixtures/**",
+    "**/tests/**",
+    "**/*test-mocks*",
+    "**/*.live-probe.ts",
+    "scripts/**",
+    "apps/*/scripts/**",
+    "e2e/**"
+  ],
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": ["error", { "checksVoidReturn": false }]
+  }
+}

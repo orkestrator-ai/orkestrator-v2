@@ -99,7 +99,7 @@ export async function coordinatorCreatedEnvironment(
     const batch = eligible
       .filter(
         (association) =>
-          refresh.get(association.id)?.pending ||
+          refresh.get(association.id)?.pending !== undefined ||
           refresh.get(association.id)?.createdEnvironmentId === environmentId ||
           now - (refresh.get(association.id)?.at ?? 0) >= REMOTE_RECEIPT_REFRESH_MS,
       )

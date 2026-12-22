@@ -800,7 +800,7 @@ export function FileViewerTab({
       }
     }
 
-    loadFile();
+    void loadFile();
     return () => {
       cancelled = true;
       imageController.abort();

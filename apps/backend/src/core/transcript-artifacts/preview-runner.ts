@@ -1202,7 +1202,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
       const delay = index < delays.length ? delays[index]! : (this.options.reaperPollMs ?? 60_000);
       const timer = setTimeout(() => {
         this.reaperTimers.delete(timer);
-        supervised
+        void supervised
           .reap()
           .catch(() => false)
           .then((gone) => {

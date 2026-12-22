@@ -1049,7 +1049,7 @@ export function TmuxComposeBar({
     const wasOpen = prevFileMentionMenuOpen.current;
     prevFileMentionMenuOpen.current = fileMentionMenuOpen;
     if (!wasOpen && fileMentionMenuOpen) {
-      refreshFileTree();
+      void refreshFileTree();
     }
   }, [fileMentionMenuOpen, refreshFileTree]);
 

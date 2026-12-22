@@ -998,7 +998,7 @@ export class TerminalHistory {
     session.manifest.historyGap = true;
     if (session.gapWriteScheduled) return;
     session.gapWriteScheduled = true;
-    this.scheduleIo(session, async () => {
+    void this.scheduleIo(session, async () => {
       try {
         session.manifest.updatedAt = Date.now();
         await atomicWrite(manifestPath(session), `${JSON.stringify(session.manifest)}\n`);
@@ -1051,7 +1051,7 @@ export class TerminalHistory {
   }
 
   private scheduleSessionRetention(session: Session): void {
-    this.scheduleIo(session, async () => {
+    void this.scheduleIo(session, async () => {
       await this.pruneSessionSegments(session);
       session.manifest.updatedAt = Date.now();
       await atomicWrite(manifestPath(session), `${JSON.stringify(session.manifest)}\n`);
@@ -1063,7 +1063,7 @@ export class TerminalHistory {
       return;
     }
     session.flushQueued = true;
-    this.scheduleIo(session, async () => {
+    void this.scheduleIo(session, async () => {
       // Takes what is pending when it runs, so a backlog becomes one larger
       // write instead of a queue of small ones that each rewrite the manifest.
       session.flushQueued = false;
@@ -1310,7 +1310,7 @@ export class TerminalHistory {
     // Only coalesce already serialized screens. An invalid later boundary
     // cannot supersede a usable predecessor, and slow disk I/O holds at most
     // one pending snapshot besides the write in progress.
-    this.scheduleIo(session, async () => {
+    void this.scheduleIo(session, async () => {
       const pending = session.pendingCheckpoint!;
       session.pendingCheckpoint = null;
       await atomicWrite(checkpointPath(session), pending);
@@ -1583,7 +1583,7 @@ export class TerminalHistory {
         (input.tabId === undefined || session.manifest.tabId === input.tabId)
       ) {
         targets.add(session.historyId);
-        this.dispose(session.sessionId);
+        void this.dispose(session.sessionId);
       }
     }
     for (const [sessionId, configuration] of Array.from(this.sessionConfigurations)) {

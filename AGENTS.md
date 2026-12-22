@@ -516,6 +516,9 @@ To format or check only the files you touched, pass them to `bun fmt` or
   warning is `no-unused-vars`, for its pre-existing backlog: clean up files you
   touch, never add new findings or silence it, and raise it to `error` only
   once the backlog is gone. Warnings do not fail the build, so read the output.
+- `mise run lint` also runs a type-aware pass (`.oxlintrc.types.json`):
+  `no-floating-promises` and `no-misused-promises` are errors in production
+  code. Write `void` only for a promise whose function handles its own errors.
 - Use a disable directive only when the rule is wrong about that site, with the
   reason above it. `oxlint-disable-next-line` sits above the **reported** line;
   `react-hooks/exhaustive-deps` needs a block `oxlint-disable`/`oxlint-enable`

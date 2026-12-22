@@ -495,7 +495,8 @@ run = "bun fmt --check ."
 
 [tasks.lint]
 description = "Lint the repository"
-run = "bunx oxlint ."
+# The second pass needs type information (.oxlintrc.types.json), so it is slower.
+run = ["bunx oxlint .", "bunx oxlint -c .oxlintrc.types.json ."]
 
 [tasks."lint:fix"]
 description = "Fix auto-fixable lint findings"

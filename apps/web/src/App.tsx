@@ -856,7 +856,7 @@ function ConnectedApp() {
       },
     );
     return () => {
-      unlisten.then((fn) => fn());
+      void unlisten.then((fn) => fn());
     };
   }, []);
 
@@ -877,7 +877,7 @@ function ConnectedApp() {
     });
 
     return () => {
-      unlisten.then((fn) => fn());
+      void unlisten.then((fn) => fn());
     };
   }, [zoomIn, zoomOut, resetZoom]);
 

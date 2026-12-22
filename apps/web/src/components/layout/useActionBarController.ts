@@ -666,7 +666,7 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
   const handleConfiguredReview = useCallback(
     (selection: ReviewLaunchSelection) => {
       const agent = getReviewAgent(selection.tabType);
-      handleReview(agent, {
+      void handleReview(agent, {
         agentLaunchMode: "native",
         initialAgentModel: selection.model,
         initialReasoningEffort: selection.reasoningEffort,
@@ -1222,13 +1222,13 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
           if (hasRunCommands && reportTabLimit()) break;
           if (canRunCommands) {
             e.preventDefault();
-            handleRun();
+            void handleRun();
           }
           break;
         case "o":
           if (canOpenEditor) {
             e.preventDefault();
-            handleOpenInEditor();
+            void handleOpenInEditor();
           }
           break;
         case "e":

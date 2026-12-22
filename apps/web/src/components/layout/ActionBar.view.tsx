@@ -651,7 +651,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
             event.preventDefault();
             return;
           }
-          handleCreatePR();
+          void handleCreatePR();
         }}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -1083,7 +1083,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                           event.preventDefault();
                           return;
                         }
-                        handleReview();
+                        void handleReview();
                       }}
                       onContextMenu={(event) => {
                         event.preventDefault();

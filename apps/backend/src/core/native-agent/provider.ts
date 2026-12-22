@@ -304,7 +304,7 @@ export function createNativeAgentProvider(
       // A late disposal of a retired generation never removes its successor.
       if (!observers.size && workflowBridges.get(bridgeKey) === shared)
         workflowBridges.delete(bridgeKey);
-      dispose?.();
+      return dispose?.();
     };
     if (dependencies.refreshConnection) {
       const refresh = async () => {

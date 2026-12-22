@@ -98,3 +98,20 @@ Local log: `/tmp/orkestrator-test-run.n8IyEi/batch2.log.gz`.
 - **Status:** stays `open`; the branch changed only a coarse-pointer CSS rule
   and the TranscriptPaging spec and fixture, and no MailTiles code or test
   changed.
+
+## Recurrence (2026-12-22)
+
+- **Base:** `9c4813aef52dfa92cbbc2152de970596e131e484`;
+  `mise run flaky:recurrence -- 10326 --base 9c4813aef52dfa92cbbc2152de970596e131e484`
+  reported the case open and asked for this entry.
+- **Command:** `mise run test:browser` in review preparation of
+  `coordinator-hooks-432128667320-r1` at `70867b4de`, Linux host: 10 failed,
+  179 skipped, 2285 passed in 32.2 min.
+- **Failure:** `[desktop-chromium] find reveals a match below the mail preview and restores the saved expansion choice`
+  (`e2e/MailTiles.spec.ts:92`): the predicate at line 126 stayed false for
+  30 s, on the first attempt and on the retry. The mobile case passed.
+- **Rerun:** at `10fb90a61` the complete owner alone, two workers, passed
+  12/12 (19.3 s):
+  `bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/MailTiles.spec.ts --workers=2`.
+- **Status:** stays `open`. The third record of this one case, desktop only
+  since 2026-12-21, so it is worth a case of its own if it is investigated.

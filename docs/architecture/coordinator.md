@@ -586,7 +586,9 @@ Records that name a node the registry no longer holds are released the same
 way on the sweep, with reason `unregistered`: this covers nodes forgotten
 before release existed, a release a restart interrupted, and any later path
 that removes a node without the hook. The registry read is skipped, never
-guessed, when it fails. An older backend ignores `nodeRelease` and keeps those
+guessed, when it fails, and logged as `node-release.reconcile-failed`. A
+registry that was never written (the first registration writes it) releases
+nothing either; it is logged only when a record names a node. An older backend ignores `nodeRelease` and keeps those
 records as it did before; their delegations are already closed and woken.
 
 **A node that stays unreachable.** An unreachable node is no news: its

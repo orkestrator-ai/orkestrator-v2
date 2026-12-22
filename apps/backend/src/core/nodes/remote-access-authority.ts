@@ -14,12 +14,18 @@ export interface ShellProof extends BridgeAuthorityRequest {
   publicKey?: string;
 }
 
-type Binding = { digest: string; fingerprint: string; verifier: BridgeAuthority };
+export type ShellBinding = { digest: string; fingerprint: string; verifier: BridgeAuthority };
+type Binding = ShellBinding;
+
+/** What the user compares by eye with the other machine's own settings. */
+export function shellKeyFingerprint(publicKey: string) {
+  return createHash("sha256").update(publicKey).digest("hex");
+}
 
 /**
  * The normal link proof derives from a gateway token. An attach with that
  * proof can offer a signer, never trust it. Trust comes from the target's
- * signed local policy change or a portable worker's single-use pairing code.
+ * signed local policy change, which names each reviewed key, or a portable worker's single-use pairing code.
  * The attachment keeps only the fingerprint. Detach removes the binding.
  */
 export class RemoteAccessAuthority {
@@ -35,8 +41,7 @@ export class RemoteAccessAuthority {
     if (!proof || !isBridgeAuthorityKey(proof.publicKey)) return;
     const verifier = bridgeAuthorityFromPublicKey(proof.publicKey);
     if (!verifier.enforced || !verifier.check(proof).ok) return;
-    const fingerprint = createHash("sha256").update(proof.publicKey).digest("hex");
-    return { digest: link.digest, fingerprint, verifier };
+    return { digest: link.digest, fingerprint: shellKeyFingerprint(proof.publicKey), verifier };
   }
 
   pairedFingerprint(offer: Binding | undefined, proof?: ShellProof) {
@@ -65,13 +70,24 @@ export class RemoteAccessAuthority {
     this.pinned.delete(id);
   }
 
-  /** Snapshot the exact attachments before waiting for the storage lease. */
-  selection(disabled: readonly string[], enabled?: readonly string[]) {
-    return new Map(
-      Array.from(this.candidates).filter(
-        ([id]) => !disabled.includes(id) && (!enabled || enabled.includes(id)),
-      ),
-    );
+  /** The key a controller last offered. An offer alone grants nothing. */
+  offered(id: string): string | undefined {
+    return this.candidates.get(id)?.fingerprint;
+  }
+
+  /**
+   * The offers matching what the user reviewed, or null when any has been
+   * replaced or withdrawn since. Taken before waiting for the storage lease,
+   * so a later attach cannot slip another key into the confirmation.
+   */
+  reviewed(controllers: readonly { id: string; fingerprint: string }[]) {
+    const selected = new Map<string, Binding>();
+    for (const { id, fingerprint } of controllers) {
+      const offer = this.candidates.get(id);
+      if (!offer || offer.fingerprint !== fingerprint) return null;
+      selected.set(id, offer);
+    }
+    return selected;
   }
 
   admits(link: DiagnosticsLink, proof?: ShellProof) {

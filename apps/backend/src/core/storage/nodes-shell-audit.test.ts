@@ -1,4 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { StorageService } from "./service.js";
+import { readStoredValue } from "./test-support.js";
 import { appendShellAudit, type ShellAudit } from "./nodes.js";
 
 const entry = (outcome: string, at: number, extra: Partial<ShellAudit> = {}): ShellAudit => ({
@@ -38,4 +43,43 @@ test("repeats of one attempt fold for a minute; anything different keeps its own
   appendShellAudit(events, entry("refused", 60_003, { ref: "one" }));
   appendShellAudit(events, entry("refused", 60_004, { ref: "two" }));
   expect(events).toHaveLength(6);
+});
+
+test("a policy and its audit event commit together or not at all", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ork-shell-policy-"));
+  const storage = new StorageService(dir);
+  await storage.init();
+  try {
+    const { nodes } = storage;
+    // Read from disk by another connection, not from this service's cache.
+    const stored = () => ({
+      policy: readStoredValue(dir, "remote-access.json") as { mode: string } | undefined,
+      events: (readStoredValue(dir, "remote-shell-audit.json") as { events: ShellAudit[] })?.events,
+    });
+    nodes.saveShellPolicy({ mode: "ask", disabled: [], revision: 0 }, entry("policy ask", 1));
+    const saved = stored();
+    expect(saved.policy).toEqual({ mode: "ask", disabled: [], revision: 1 } as never);
+    expect(saved.events.map((event) => event.outcome)).toEqual(["policy ask"]);
+    // Another writer was first.
+    expect(() =>
+      nodes.saveShellPolicy({ mode: "always", disabled: [], revision: 0 }, entry("policy x", 2)),
+    ).toThrow("Refresh and try again");
+    expect(stored()).toEqual(saved);
+    // The event cannot be written, after the policy was changed in the transaction.
+    const audit = spyOn(nodes, "auditShell").mockImplementation(() => {
+      throw new Error("disk full");
+    });
+    expect(() =>
+      nodes.saveShellPolicy({ mode: "always", disabled: [], revision: 1 }, entry("policy x", 3)),
+    ).toThrow("disk full");
+    audit.mockRestore();
+    expect(stored()).toEqual(saved);
+    // Neither attempt left a cached value behind.
+    expect(await nodes.shellPolicy()).toEqual(saved.policy as never);
+    nodes.saveShellPolicy({ mode: "off", disabled: [], revision: 1 }, entry("policy off", 4));
+    expect(stored().events.map((event) => event.outcome)).toEqual(["policy ask", "policy off"]);
+  } finally {
+    await storage.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

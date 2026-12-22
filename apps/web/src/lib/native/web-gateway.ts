@@ -4,7 +4,7 @@
  * transport (`createNodeTransport`, `node-transport.ts`) and the window shell
  * (`window-shell.ts`). Module load installs it, as before.
  */
-import { isRemoteAccessWrite } from "@orkestrator/protocol/command-nodes";
+import { isRemoteAccessDesktopCommand } from "@orkestrator/protocol/command-nodes";
 import { resolveGatewayApiUrl } from "@/lib/gateway-url";
 import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
 import { LOCAL_GATEWAY_MOVED_EVENT } from "@orkestrator/protocol/connections";
@@ -277,7 +277,7 @@ export function installLocalDesktopGateway(
       args?: Record<string, unknown>,
       options?: { envelope?: Record<string, unknown> },
     ) {
-      return isRemoteAccessWrite(command, args)
+      return isRemoteAccessDesktopCommand(command, args)
         ? host.api.invoke<T>(command, args, options)
         : gateway.invoke<T>(command, args, options);
     },

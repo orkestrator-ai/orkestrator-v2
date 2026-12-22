@@ -1,74 +1,18 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { RemoteShellMode } from "@orkestrator/protocol/contract/domains/nodes";
-import type { PtyExitEvent } from "../pty.js";
 import { AgentToolsServer } from "../agent-tools.js";
 import { waitForCondition } from "../native-agent/service-projection-test-support.js";
 import {
   auditOf,
   caller,
   clean,
-  pair,
+  outcomes,
   policy,
   request,
+  shells,
   stopPairs,
 } from "./remote-access-test-support.js";
-import type { destination, ShellProcess } from "./remote-shell-process.js";
 
 afterEach(stopPairs);
-
-/** A shell under the test's control: what it prints, when it exits, whether it stops. */
-function fakeShell() {
-  const ready = Promise.withResolvers<void>();
-  let data = (_text: string) => {};
-  let exit = (_event: PtyExitEvent) => {};
-  const written: string[] = [];
-  const shell = {
-    stops: 0,
-    stopResult: async (): Promise<boolean> => true,
-    written,
-    ready,
-    print: (text: string) => data(text),
-    exit: (exitCode: number) => exit({ exitCode }),
-  };
-  const process: ShellProcess = {
-    ready: ready.promise,
-    onData: (callback) => void (data = callback),
-    onExit: (callback) => void (exit = callback),
-    write: (text) => void written.push(text),
-    stop() {
-      shell.stops++;
-      return shell.stopResult();
-    },
-  };
-  return { shell, process };
-}
-async function shells(
-  modes: [RemoteShellMode, RemoteShellMode] = ["always", "always"],
-  hold = false,
-) {
-  const launched: ReturnType<typeof fakeShell>["shell"][] = [];
-  const launcher: typeof destination = async (_storage, environmentId) => ({
-    scope: "tester (uid 1) · host",
-    ...(environmentId ? { containerId: "c" } : {}),
-    launch() {
-      const { shell, process } = fakeShell();
-      if (!hold) shell.ready.resolve();
-      launched.push(shell);
-      return process;
-    },
-  });
-  const world = await pair(launcher);
-  await policy(world.source, modes[0]);
-  await policy(world.target, modes[1]);
-  const read = (id: unknown) => world.source.tool(caller, { action: "read", id: String(id) });
-  const open = async () => {
-    const reply = await world.source.tool(caller, request);
-    expect(reply.state).toBe("open");
-    return { id: String(reply.id), shell: launched.at(-1)! };
-  };
-  return { ...world, launched, read, open };
-}
-const outcomes = (store: Parameters<typeof auditOf>[0]) => auditOf(store).map((e) => e.outcome);
 
 test("a shell that exits keeps its last output readable, then reports its exit code once", async () => {
   const { open, read, source, target, local, remote } = await shells();
@@ -98,6 +42,7 @@ test("a shell that exits keeps its last output readable, then reports its exit c
     "requested",
     "opened",
     "exited",
+    "process stopped",
   ]);
   expect(outcomes(remote).slice(-3)).toEqual(["opened", "exited", "process stopped"]);
 });
@@ -170,7 +115,8 @@ test("an unconfirmed stop is reported, retried and shown until it is proven", as
   for (let i = 0; i < 4; i++) await target.sweep();
   await waitForCondition(() => shell.stops === 3);
   expect(outcomes(remote).filter((outcome) => outcome === "stop unconfirmed")).toHaveLength(1);
-  const terminate = () => target.manage({ nodeId: "bk_leaf", action: "terminate", id: row!.id });
+  const terminate = () =>
+    target.manage({ nodeId: "bk_leaf", action: "terminate", id: row!.id }, { desktop: true });
   await expect(terminate()).rejects.toThrow("not confirmed stopped");
   shell.stopResult = async () => {
     throw new Error("docker is away");
@@ -340,9 +286,170 @@ test("without a working audit store nothing opens, and what was open ends", asyn
   await source.tool(caller, { action: "close", id });
   await waitForCondition(() => shell.stops === 1 && second.shell.stops === 1);
   expect((await target.view()).sessions).toHaveLength(0);
-  audit.mockRestore();
   expect((await source.tool(caller, request)).error).toBeDefined();
   expect(launched).toHaveLength(2);
+  expect(await target.view()).toMatchObject({ auditFailed: true });
+  audit.mockRestore();
+  // The store works again, so nobody has to restart the machine.
+  expect((await source.tool(caller, request)).state).toBe("open");
+  expect(await target.view()).toMatchObject({ auditFailed: false });
+});
+
+test("an audit fault leaves the emergency controls working", async () => {
+  const { open, target, remote } = await shells();
+  const { shell } = await open();
+  shell.stopResult = async () => false;
+  const audit = spyOn(remote.nodes, "auditShell").mockImplementation(() => {
+    throw new Error("disk full");
+  });
+  const terminate = (id: string) =>
+    target.manage({ nodeId: "bk_leaf", action: "terminate", id }, { desktop: true });
+  const { id } = (await target.view()).sessions[0]!;
+  await expect(terminate(id)).rejects.toThrow("not confirmed stopped");
+  expect(await target.view()).toMatchObject({
+    auditFailed: true,
+    sessions: [{ id, state: "closing" }],
+  });
+  await policy(target, "off");
+  expect((await target.view()).mode).toBe("off");
+  shell.stopResult = async () => true;
+  expect(await terminate(id)).toEqual({ ok: true });
+  expect((await target.view()).sessions).toHaveLength(0);
+  await expect(policy(target, "ask")).rejects.toThrow("nothing changed");
+  audit.mockRestore();
+  await policy(target, "ask");
+  expect(await target.view()).toMatchObject({ mode: "ask", auditFailed: false });
+});
+
+test("a refused close is not proof that the process stopped", async () => {
+  const { open, source, local, commands } = await shells();
+  const { id } = await open();
+  const exchange = commands.get("remote_shell_exchange")!;
+  // What a target that restarted, or lost the session, answers.
+  commands.set("remote_shell_exchange", async () => ({ state: "refused" }));
+  expect(await source.tool(caller, { action: "close", id })).toMatchObject({
+    state: "closing",
+    error: expect.stringContaining("not confirmed stopped"),
+  });
+  expect(outcomes(local).slice(-2)).toEqual(["closed", "stop unconfirmed"]);
+  commands.set("remote_shell_exchange", exchange);
+});
+
+test("closing a session the target already ended reports what happened there", async () => {
+  const { open, source, target, local } = await shells();
+  const { id, shell } = await open();
+  await policy(target, "off");
+  await waitForCondition(() => shell.stops === 1);
+  await waitForCondition(async () => (await target.view()).sessions.length === 0);
+  expect(await source.tool(caller, { action: "close", id })).toEqual({ state: "closed" });
+  expect(outcomes(local).slice(-2)).toEqual(["closed", "process stopped"]);
+});
+
+test("an exit whose cleanup is unconfirmed is never reported as closed", async () => {
+  const { open, read, source, target, local } = await shells();
+  const first = await open();
+  first.shell.stopResult = async () => false;
+  first.shell.print("last words");
+  first.shell.exit(0);
+  expect(await read(first.id)).toEqual({
+    state: "closing",
+    output: "last words",
+    reason: "exited",
+    exitCode: 0,
+    error: expect.stringContaining("not confirmed stopped"),
+  });
+  expect(outcomes(local).slice(-2)).toEqual(["exited", "stop unconfirmed"]);
+  expect((await target.view()).sessions).toMatchObject([{ state: "closing" }]);
+  // Closing instead of reading it out learns the same.
+  const second = await open();
+  second.shell.stopResult = async () => false;
+  second.shell.exit(1);
+  await source.sweep();
+  expect((await source.tool(caller, { action: "close", id: second.id })).state).toBe("closing");
+  expect(outcomes(local).slice(-2)).toEqual(["exited", "stop unconfirmed"]);
+});
+
+test("a peer's exit text is replaced by a fixed reason, by a read or a heartbeat", async () => {
+  const { open, read, source, local, commands } = await shells();
+  const free = "typed-secret from the peer";
+  for (const learn of ["read", "heartbeat"]) {
+    const { id } = await open();
+    const exchange = commands.get("remote_shell_exchange")!;
+    commands.set("remote_shell_exchange", async (args) => ({
+      state: (args as { action: string }).action === "read" ? "closed" : "exited",
+      reason: free,
+      output: "",
+    }));
+    if (learn === "heartbeat") await source.sweep();
+    const reply = await read(id);
+    expect(reply).toMatchObject({ state: "closed", reason: "ended by the target" });
+    expect(JSON.stringify(reply).includes("secret")).toBe(false);
+    commands.set("remote_shell_exchange", exchange);
+  }
+  expect(outcomes(local)).toContain("ended by the target");
+  expect(JSON.stringify(auditOf(local)).includes("secret")).toBe(false);
+});
+
+test("revoking a credential stops a request whose body is still arriving", async () => {
+  const { source, local, launched } = await shells();
+  const server = new AgentToolsServer(local, "127.0.0.1");
+  server.setRemoteAccess(source);
+  await server.start(0);
+  clean.push(() => server.stop());
+  const connect = (conversation: string) =>
+    server.connection("env-1", "project-1", "host", "tab-1", undefined, conversation);
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "remote_shell", arguments: request },
+  });
+  for (const revoke of [
+    () => server.revokeTab("env-1", "tab-1"),
+    () => server.revokeEnvironment("env-1"),
+    () => void connect("next-session"),
+  ]) {
+    const { url, token } = connect("test-tab-1");
+    let finish = () => {};
+    const authenticated = Promise.withResolvers<void>();
+    const inner = server as unknown as {
+      authenticate(request: unknown): Promise<unknown>;
+    };
+    const authenticate = inner.authenticate.bind(server);
+    const watched = spyOn(inner, "authenticate").mockImplementation(async (incoming) => {
+      const scope = await authenticate(incoming);
+      setTimeout(() => authenticated.resolve(), 0);
+      return scope;
+    });
+    const reply = fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + token,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+      },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(body.slice(0, 20)));
+          finish = () => {
+            controller.enqueue(new TextEncoder().encode(body.slice(20)));
+            controller.close();
+          };
+        },
+      }),
+    });
+    await authenticated.promise;
+    watched.mockRestore();
+    revoke();
+    finish();
+    const response = await reply;
+    expect(response.status).toBe(401);
+    await response.body?.cancel();
+  }
+  // Revoked later still, inside the tool call itself.
+  const gone = { ...caller, live: () => false };
+  expect((await source.tool(gone, request)).error).toContain("current conversation");
+  expect(launched).toHaveLength(0);
 });
 
 test("a shell whose opening cannot be recorded is stopped and refused", async () => {

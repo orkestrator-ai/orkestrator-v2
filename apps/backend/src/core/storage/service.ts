@@ -46,7 +46,11 @@ import { StorageRepositories } from "./repositories.js";
 import type { AgentAccountsStorage } from "./agent-accounts.js";
 import type { AgentHandoffsStorage } from "./drafts.js";
 import type { PromptQueueReservation, PromptQueueRetryExpectation } from "./prompts.js";
-import type { NativeAgentDeliveries, NativeAgentDispatchOutcome } from "./native-deliveries.js";
+import type {
+  NativeAgentDeliveries,
+  NativeAgentDispatchOutcome,
+  NativeAgentTurnLimits,
+} from "./native-deliveries.js";
 import type { CoordinatorsStorage } from "./coordinators.js";
 import type { BugReportsStorage } from "./bug-reports.js";
 import type { GraphTemplatesStorage } from "./graph-templates.js";
@@ -1437,7 +1441,10 @@ export class StorageService {
   dispatchNativeAgentPromptOnce(
     key: string,
     requestId: string,
-    dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentDispatchOutcome>,
+    dispatch: (
+      session: PersistedNativeAgentSession,
+      sending: (turn?: NativeAgentTurnLimits) => void,
+    ) => Promise<NativeAgentDispatchOutcome>,
     pendingDispatch?: PersistedNativeAgentPendingDispatch,
     admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentControlUpdate | undefined>,
   ): Promise<{
@@ -1451,6 +1458,10 @@ export class StorageService {
       pendingDispatch,
       admit,
     );
+  }
+
+  nativeAgentSendingTurn(key: string): NativeAgentTurnLimits | undefined {
+    return this.repos.nativeAgentDeliveries.nativeAgentSendingTurn(key);
   }
 
   confirmNativeAgentDispatch(key: string, requestId: string): Promise<boolean> {

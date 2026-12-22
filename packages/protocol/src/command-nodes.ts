@@ -26,15 +26,18 @@ import { isBackendId, isRouteId, type BackendId, type RouteId } from "./federati
 /** Identifies the calling command node on every request it sends to a leaf. */
 export const CONTROLLER_HEADER = "x-orkestrator-controller";
 
-/** Only these writes take the trusted desktop IPC path, including leaf settings. */
-export function isRemoteAccessWrite(
+const REMOTE_ACCESS_COMMANDS: readonly unknown[] = ["get_remote_access", "manage_remote_access"];
+
+/**
+ * Remote access calls take the trusted desktop IPC path, including those for a
+ * leaf. Writes need its signature; a read carries it so the backend can say
+ * whether this window may write at all.
+ */
+export function isRemoteAccessDesktopCommand(
   command: string,
   args?: Readonly<Record<string, unknown>>,
 ): boolean {
-  return (
-    command === "manage_remote_access" ||
-    (command === "invoke_on_node" && args?.command === "manage_remote_access")
-  );
+  return REMOTE_ACCESS_COMMANDS.includes(command === "invoke_on_node" ? args?.command : command);
 }
 
 export const SHELL_KEY_HEADER = "x-orkestrator-shell-public-key";

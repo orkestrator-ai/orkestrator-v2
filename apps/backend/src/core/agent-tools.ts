@@ -741,6 +741,7 @@ async function createAgentToolServer(
   schedules?: ScheduledJobService | null,
   {
     remoteAccess = null,
+    live = () => true,
     instructions = true,
     graphTools = null,
     goalTools = null,
@@ -755,6 +756,8 @@ async function createAgentToolServer(
     toolListCache = null,
   }: {
     remoteAccess?: RemoteAccess | null;
+    /** False once this request's credential was revoked. */
+    live?: () => boolean;
     instructions?: boolean;
     graphTools?: GraphActivationToolHost | null;
     goalTools?: GoalToolHost | null;
@@ -1108,6 +1111,7 @@ async function createAgentToolServer(
       projectId: scope.projectId,
       tabId: scope.tabId,
       conversation: scope.conversation,
+      live,
     };
     server.registerTool(
       "remote_shell",
@@ -1274,6 +1278,7 @@ export class AgentToolsServer {
   }
   private readonly credentialsByEnvironment = new Map<string, StoredCredential>();
   private readonly scopesByDigest = new Map<string, AgentToolScope>();
+  private readonly revokedScopes = new WeakSet<AgentToolScope>();
   /** Doorbell credentials, each valid on exactly the route it was issued for. */
   private readonly stateSignalsByDigest = new Map<
     string,
@@ -1736,10 +1741,15 @@ export class AgentToolsServer {
   }
 
   private removeCredentialDigests(credential: StoredCredential): void {
+    for (const token of [credential.token, credential.readOnlyToken]) {
+      if (!token) continue;
+      const digest = credentialDigest(token);
+      const scope = this.scopesByDigest.get(digest);
+      // Requests that authenticated earlier hold this object while they are read.
+      if (scope) this.revokedScopes.add(scope);
+      this.scopesByDigest.delete(digest);
+    }
     if (credential.tabId) this.remoteAccess?.revoke(credential.environmentId, credential.tabId);
-    this.scopesByDigest.delete(credentialDigest(credential.token));
-    if (credential.readOnlyToken)
-      this.scopesByDigest.delete(credentialDigest(credential.readOnlyToken));
   }
 
   async stop(): Promise<void> {
@@ -1749,6 +1759,7 @@ export class AgentToolsServer {
       this.listeners = [];
       this.port = null;
       this.credentialsByEnvironment.clear();
+      for (const scope of this.scopesByDigest.values()) this.revokedScopes.add(scope);
       this.scopesByDigest.clear();
       this.stateSignalsByDigest.clear();
       this.unfollowNetworkChanges?.();
@@ -1942,13 +1953,15 @@ export class AgentToolsServer {
     }
 
     const scope = await this.authenticate(request);
-    if (!scope) {
+    const unauthorized = () =>
       jsonResponse(
         response,
         401,
         { error: "Invalid agent tools credential" },
         { "www-authenticate": 'Bearer realm="orkestrator-agent-tools"' },
       );
+    if (!scope) {
+      unauthorized();
       return;
     }
 
@@ -2005,6 +2018,12 @@ export class AgentToolsServer {
         }
         throw error;
       }
+      // A slow body can outlive its credential.
+      const live = () => !this.revokedScopes.has(scope);
+      if (!live()) {
+        unauthorized();
+        return;
+      }
 
       // The v2 handler selects the protocol era per request. Modern clients use
       // MCP 2026-07-28's per-request envelope, while OpenCode/Claude releases
@@ -2031,6 +2050,7 @@ export class AgentToolsServer {
                   remoteAccess: isLoopbackPeer(request.socket.remoteAddress)
                     ? this.remoteAccess
                     : null,
+                  live,
                   instructions: agentMcpAnnounces(body),
                   graphTools: this.graphActivationToolHost,
                   goalTools: this.goalToolHost,

@@ -14,6 +14,8 @@ export interface ShellCaller {
   tabId: string;
   /** The provider session the credential was issued to; unset means none, so no shell. */
   conversation?: string | null;
+  /** False once the credential was revoked, even while its request is still being read. */
+  live?: () => boolean;
 }
 export interface ShellToolInput {
   action: "list" | "request" | "read" | "write" | "interrupt" | "close";
@@ -32,6 +34,13 @@ function unrestricted(policy?: NativeAgentExecutionPolicy) {
     !policy.toolPolicy &&
     !policy.capabilityPolicy
   );
+}
+
+/** Plan mode, or an agent profile whose tools the backend cannot see. */
+function restricted(turn?: { mode?: string; executionAgent?: string; subAgent?: string }) {
+  // OpenCode's composer always names an agent. `build` is its unrestricted default.
+  const agent = turn?.executionAgent ?? turn?.subAgent;
+  return turn?.mode === "plan" || (agent !== undefined && agent !== "build");
 }
 
 // Only the credential supplies the tab. Check both the immutable session policy
@@ -73,8 +82,16 @@ export async function shellAgent(storage: StorageService, caller: ShellCaller) {
     s.owner.projectId !== projectId ||
     s.executionPolicy ||
     !unrestricted(s.policy) ||
-    s.controls?.mode === "plan" ||
     s.controls?.executionProfileId ||
+    // A prompt can override the tab's controls for its own turn, which may be
+    // running from the moment it is sent. The strictest of what was asked for,
+    // what is being sent and what was last accepted counts.
+    [
+      s.controls,
+      s.pendingDispatch,
+      storage.nativeAgentSendingTurn(s.key),
+      s.lastDispatchedTurn,
+    ].some((turn) => restricted(turn)) ||
     (s.controls?.approvalMode &&
       s.controls.approvalMode !== defaultNativeAgentApprovalMode(s.agent, s.policy))
   )

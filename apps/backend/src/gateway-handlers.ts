@@ -1,5 +1,5 @@
 import {
-  isRemoteAccessWrite,
+  isRemoteAccessDesktopCommand,
   SHELL_KEY_HEADER,
   REMOTE_ACCESS_DESKTOP_TARGET,
 } from "@orkestrator/protocol/command-nodes";
@@ -234,6 +234,7 @@ export class GatewayHandlers {
     const link =
       (command === "attach_controller" ||
         command === "get_node_diagnostics" ||
+        command === "get_remote_access" ||
         command === "manage_remote_access" ||
         command === "remote_shell_exchange") &&
       options.controllerId &&
@@ -266,7 +267,7 @@ export class GatewayHandlers {
         };
       } else if (
         options.desktopControl &&
-        isRemoteAccessWrite(command, safeArgs) &&
+        isRemoteAccessDesktopCommand(command, safeArgs) &&
         this.auth.authenticatedWithDurableBearer(request) &&
         this.ctx.desktopAuthority?.enforced &&
         this.ctx.desktopAuthority.check({

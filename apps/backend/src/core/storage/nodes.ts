@@ -17,7 +17,11 @@ import {
   type FleetUpdatePolicy,
 } from "@orkestrator/protocol/fleet-currency";
 
-import { readStoredNodeAttachments, readStoredNodeRegistry } from "../nodes/index.js";
+import {
+  readStoredNodeAttachments,
+  readStoredNodeRegistry,
+  ShellPolicyConflict,
+} from "../nodes/index.js";
 import type { StorageContext } from "./context.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
@@ -141,11 +145,17 @@ export class NodesRepository {
       return defaultPolicy();
     return value;
   }
-  saveShellPolicy(policy: ShellPolicy) {
+  /**
+   * Saves the policy and its audit event in one transaction, so neither can
+   * exist without the other. Without `entry` it saves the policy alone: only
+   * for a change that takes access away while the audit store is unwritable.
+   */
+  saveShellPolicy(policy: ShellPolicy, entry?: ShellAudit) {
     this.context.updateStore(this.shellPolicyFile(), defaultPolicy, (current) => {
-      if (current.revision !== policy.revision)
-        throw new Error("Remote access changed. Refresh and try again.");
+      if (current.revision !== policy.revision) throw new ShellPolicyConflict();
       Object.assign(current, policy, { revision: current.revision + 1 });
+      // Nested, so it commits or rolls back with the policy.
+      if (entry) this.auditShell(entry);
     });
   }
   auditShell(entry: ShellAudit) {

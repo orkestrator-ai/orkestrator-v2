@@ -1,5 +1,5 @@
 import {
-  isRemoteAccessWrite,
+  isRemoteAccessDesktopCommand,
   REMOTE_ACCESS_DESKTOP_ENV,
   REMOTE_ACCESS_DESKTOP_TARGET,
 } from "@orkestrator/protocol/command-nodes";
@@ -1065,7 +1065,7 @@ export class BackendHttpClient {
     try {
       const body = JSON.stringify(contract ? { command, args, ...contract } : { command, args });
       const signature =
-        this.remoteAccessSigner && isRemoteAccessWrite(command, args)
+        this.remoteAccessSigner && isRemoteAccessDesktopCommand(command, args)
           ? signBridgeRequest(this.remoteAccessSigner, {
               method: "POST",
               url: REMOTE_ACCESS_DESKTOP_TARGET,

@@ -712,6 +712,7 @@ export class NodeLink {
     const proof =
       command === "attach_controller" ||
       command === "get_node_diagnostics" ||
+      command === "get_remote_access" ||
       command === "manage_remote_access" ||
       command === "remote_shell_exchange"
         ? await this.linkProof()

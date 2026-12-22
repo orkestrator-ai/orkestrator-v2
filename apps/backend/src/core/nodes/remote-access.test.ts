@@ -23,7 +23,10 @@ test("both endpoints default off, either override vetoes always, stale settings 
   expect((await source.tool(caller, request)).error).toContain("disabled");
   await policy(source, "always");
   await expect(
-    source.manage({ nodeId: "bk_desk", action: "policy", mode: "off", disabled: [], revision: 0 }),
+    source.manage(
+      { nodeId: "bk_desk", action: "policy", mode: "off", disabled: [], revision: 0 },
+      { desktop: true },
+    ),
   ).rejects.toThrow();
   commands.delete("remote_shell_exchange");
   expect((await source.tool(caller, request)).error).toContain("Unsupported peer");
@@ -49,7 +52,9 @@ test("trusted approval cannot be reused, crossed between tabs, self-approved, or
   await source.sweep();
   await target.sweep();
   const id = await pending();
-  await expect(source.manage({ nodeId: "bk_wrong", action: "approve", id })).rejects.toThrow();
+  await expect(
+    source.manage({ nodeId: "bk_wrong", action: "approve", id }, { desktop: true }),
+  ).rejects.toThrow();
   expect(
     (
       await source.tool(

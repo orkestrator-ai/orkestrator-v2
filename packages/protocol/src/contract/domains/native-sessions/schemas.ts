@@ -600,6 +600,8 @@ const nativeAgentSessionFields = {
       requestId: Schema.String,
       mode: Schema.optional(ConversationModeSchema),
       preventPlanMode: optionalBoolean,
+      /** The agent profile that turn ran as, when the send named one. */
+      executionAgent: optionalString,
       // A steer has its own receipt but belongs to the current model turn.
       modelRequestId: optionalString,
     }),

@@ -74,4 +74,5 @@ export {
   withIconHashes,
 } from "./project-summary-icons.js";
 
-export { RemoteAccess } from "./remote-access.js";
+export { ShellPolicyConflict } from "./shell-policy-conflict.js";
+export { RemoteAccess, type RemoteAccessActor } from "./remote-access.js";

@@ -17,9 +17,21 @@ import { RemoteAccessAuthority, SHELL_TARGET } from "./remote-access-authority.j
 
 afterEach(stopPairs);
 type Gateway = Awaited<ReturnType<typeof pair>>["destinationGateway"];
-const change = (nodeId: string, mode = "ask", revision = 0) => ({
+type Key = { id: string; fingerprint: string };
+const change = (nodeId: string, mode = "ask", revision = 0, controllers?: Key[]) => ({
   command: "manage_remote_access",
-  args: { nodeId, action: "policy", mode, revision, disabled: [] },
+  args: {
+    nodeId,
+    action: "policy",
+    mode,
+    revision,
+    disabled: [],
+    ...(controllers ? { controllers } : {}),
+  },
+});
+const read = (nodeId: string) => ({
+  command: "invoke_on_node",
+  args: { nodeId, command: "get_remote_access", args: {} },
 });
 function sign(gateway: Gateway, body: object) {
   return {
@@ -91,7 +103,29 @@ test("even the durable gateway bearer cannot change either policy or consume a p
   // A newly attached controller cannot grant itself access on the leaf.
   expect((await invoke(desk, routed, sign(desk, routed))).error).toBeDefined();
   expect((await invoke(leaf, remote, sign(leaf, remote))).result).toEqual({ ok: true });
-  const enabled = { ...routed, args: { nodeId: "bk_leaf", ...change("bk_leaf", "always", 1) } };
+  // Turning access on trusts nobody by itself: the user names the key they compared.
+  const [machine] = (await target.view()).machines;
+  expect(machine).toMatchObject({ id: "bk_desk", key: { state: "new" } });
+  expect(machine!.key!.fingerprint).toBe((await source.view()).fingerprint!);
+  expect((await invoke(desk, routed, sign(desk, routed))).error).toBeDefined();
+  expect((await invoke(desk, read("bk_leaf"), sign(desk, read("bk_leaf")))).result).toMatchObject({
+    result: { changes: "unconfirmed", unblock: false },
+  });
+  const reviewed = [{ id: "bk_desk", fingerprint: machine!.key!.fingerprint }];
+  const confirm = change("bk_leaf", "ask", 1, reviewed);
+  expect((await invoke(leaf, confirm, sign(leaf, confirm))).result).toEqual({ ok: true });
+  // The same read says what each window may do, and never more than it may.
+  for (const [headers, changes] of [
+    [sign(desk, read("bk_leaf")), "allowed"],
+    [{}, "desktop"],
+  ] as const)
+    expect((await invoke(desk, read("bk_leaf"), headers)).result).toMatchObject({
+      result: { changes, unblock: false },
+    });
+  const own = { command: "get_remote_access", args: { pendingOnly: true } };
+  expect((await invoke(desk, own, sign(desk, own))).result).toMatchObject({ changes: "allowed" });
+  expect((await invoke(desk, own)).result).toMatchObject({ changes: "desktop" });
+  const enabled = { ...routed, args: { nodeId: "bk_leaf", ...change("bk_leaf", "always", 2) } };
   expect((await invoke(desk, enabled, sign(desk, enabled))).result).toMatchObject({
     outcome: "ok",
   });
@@ -117,7 +151,7 @@ test("even the durable gateway bearer cannot change either policy or consume a p
 }, 15000);
 
 test("a token holder cannot enroll a new controller, replace a pinned signer or self-approve on the leaf", async () => {
-  const { destinationGateway: leaf, link, target } = await pair();
+  const { destinationGateway: leaf, link, source, target } = await pair();
   const policy = change("bk_leaf");
   expect((await invoke(leaf, policy, sign(leaf, policy))).result).toEqual({ ok: true });
   const who = { sourceId: "bk_desk", targetId: "bk_leaf", agent: "agent-1" };
@@ -177,6 +211,17 @@ test("a token holder cannot enroll a new controller, replace a pinned signer or 
     ).toEqual({ state: "refused" });
   }
   expect((await target.view()).sessions).toHaveLength(0);
+  // The impostor's offer is shown as a changed key and replaces nothing.
+  const before = await target.view();
+  const offered = before.machines.find((entry) => entry.id === "bk_desk")!.key!;
+  expect(offered.state).toBe("changed");
+  // Between looking at a key and saving, another one is offered: nothing is
+  // saved, for that controller or any other in the change.
+  const stale = change("bk_leaf", "always", before.revision, [
+    { id: "bk_desk", fingerprint: (await source.view()).fingerprint! },
+  ]);
+  expect((await invoke(leaf, stale, sign(leaf, stale))).error).toContain("key changed");
+  expect((await target.view()).revision).toBe(before.revision);
   expect(await link.invoke(approval.command, approval.args)).toMatchObject({ state: "open" });
 });
 

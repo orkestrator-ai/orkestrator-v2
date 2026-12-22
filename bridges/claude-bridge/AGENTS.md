@@ -189,14 +189,11 @@ mode is never taken as given. Under an `ask` or `deny` policy
 
 ## One row per model response
 
-The live loop (`session-manager-prompt-stream.ts`) writes each root model
-response (one API message id) to a row of its own; a subagent's output joins
-the row holding the call that started it. Never fold a whole turn back into one
-row: a turn the CLI keeps alive for background work runs for hours, and a
-single multi-megabyte row fits no transcript window, so readers can only show a
-trimmed copy and lose it once a newer row pushes it out of the live tail. A
-tool result, denial or command change rebuilds the row holding that call
-(`refreshToolRows`), not only the newest one.
+In `session-manager-prompt-stream.ts` each root API message id gets one row.
+A turn can outgrow any transcript window. Keep subagent output on the row
+holding its call and rebuild that row for late results, denials and command
+changes (`refreshToolRows`). Detect [progress notes](../../docs/architecture/agent-engines.md#claude-progress-notes)
+by adjacent SDK block positions in live, replay and subagent transcripts.
 
 `session-manager-prompt-stream.test.ts` drives the stream (`PromptStream`)
 directly on a bare session; extend it with any new row rule. When touching it:
@@ -226,21 +223,6 @@ results; read as the fork's own, each became a second launch card that never
 settled. Only what follows the fork prompt is the fork's, and a call the
 transcript already holds is never added again. A new CLI record shape that
 copies history needs the same treatment.
-
-### Progress notes
-
-Since Opus 5.5, Sonnet 5.5 and Fable 5 the API returns text Claude writes
-between tool calls as a `thinking` block holding only a summary, once it is
-longer than a sentence or two. It is meant for the user: an answer to a
-question asked mid-turn arrived this way and stayed hidden in the collapsed
-tool group. Nothing marks such a block, so `isProgressNote` takes the second of
-two adjacent thinking blocks in one response, and `buildMessageParts` emits it
-as a `text` part with `summarized: true`. The live stream, a replayed rollout
-and a subagent's transcript must all apply it (`markProgressNotes` for the last
-two), or a reload disagrees with the live tab. A lone thinking block stays
-reasoning. The full wording never reaches the bridge, so
-`FINAL_MESSAGE_INSTRUCTION` also tells Claude, coordinators included, to give
-answers in the final message.
 
 ## History before a compaction
 

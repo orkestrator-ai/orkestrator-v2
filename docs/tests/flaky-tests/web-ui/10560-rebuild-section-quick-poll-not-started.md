@@ -1,0 +1,27 @@
+# Rebuild section: quick poll not yet started when the test reads it
+
+- **ID:** 10560
+- **Status:** open
+- **Date observed:** 2026-12-22
+- **Base:** `8ae5a2a96e7facd8d803bd20a21c228fb848dc1a`.
+- **Observed head:** `database-rollback-853b47ae3c68-r1` at `f525ec35e`. The
+  branch does not touch the section, its test or the coordinated poll.
+- **File:** `apps/web/src/components/environments/EnvironmentRebuildSection.events.test.tsx`
+- **Test:** `environment rebuild section lifecycle events > keeps the quick poll when the event subscription fails`
+- **Failure:** line 278 expected the started poll delays to contain 2000 and
+  received an empty list, after 28.64 ms.
+- **Original command:** `mise run test:full`, in the contention-tolerant
+  workspace group (6 worker slots) on Linux with 12 CPUs and a busy host.
+- **Suite counts:** 51,079 pass, 1 fail, 179 skip across 3,563 files.
+- **Isolated rerun:** the runner reran the owning file alone and it passed (540 ms).
+  The same test passed in the full run of `dd54e3c6d` earlier that day.
+
+## Hypothesis
+
+Unconfirmed. The test waits for the rebuild's text and then reads the recorded
+polls at once. The poll starts from an effect, and no poll of any delay had been
+recorded, so the read probably came before that effect ran. It is not known
+whether 10490, in the same file, has the same cause.
+
+**Next evidence:** whether waiting for the first recorded poll, instead of for
+the text, removes the failure under a reproduced load.

@@ -41,6 +41,11 @@ The group's counts were 146 pass, 3 fail, 11 skip across 6 files. The runner the
 ran the owning file alone and it passed in 259.2 s. So the timeout is not
 limited to the interruption parts.
 
+A second `mise run test:full` 35 minutes later (branch commit `f525ec35e`)
+timed out the same three cases (60,074, 60,146 and 60,159 ms) with the same group
+counts, and the owning file then passed alone in 137.3 s. The same cases failing
+twice suggests the group reproduces it on this host.
+
 ## Hypothesis
 
 Load, not a hang. The part runs ten scenarios at once, each killing and

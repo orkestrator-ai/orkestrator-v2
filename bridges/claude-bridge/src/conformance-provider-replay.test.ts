@@ -439,3 +439,43 @@ test("Claude records and replays prompt, SDK frames, and canUseTool", async () =
     original.at(-1)?.rows.filter((row) => row.role === "assistant"),
   );
 });
+
+test("a recorded thinking block stays reasoning and only an adjacent note becomes text", async () => {
+  const { normalizePersistedSessionMessages } =
+    await import("./services/session-manager-messages.js");
+  const fixture = readProviderReplayFixture(adapter.fixtureDir, "approval-denial-recorded.jsonl");
+  const records = fixture.steps.flatMap((step) =>
+    step.kind === "frame" && isRecord(step.frame) && step.frame.type === "assistant"
+      ? [step.frame as SdkSessionMessage]
+      : [],
+  );
+  const thinking = records.find((record) => {
+    const message = record.message;
+    return (
+      isRecord(message) && Array.isArray(message.content) && message.content[0]?.type === "thinking"
+    );
+  });
+  if (!thinking || !isRecord(thinking.message)) throw new Error("Missing recorded thinking block");
+
+  // The scrubbed capture contains a single thinking block followed by text.
+  // Keep the recorded envelope and insert a synthetic second block to exercise
+  // the same API message id across two SDK records.
+  const note = {
+    ...thinking,
+    uuid: "synthetic-note",
+    message: {
+      ...thinking.message,
+      content: [{ type: "thinking", thinking: "Checking the limit.", signature: "sig" }],
+    },
+  };
+  const { messages } = normalizePersistedSessionMessages(
+    records.flatMap((record) => (record === thinking ? [record, note] : [record])),
+  );
+  expect(messages.find((row) => row.id === thinking.uuid)?.parts).toMatchObject([
+    { type: "thinking" },
+  ]);
+  expect(messages.find((row) => row.id === note.uuid)?.parts).toMatchObject([
+    { type: "text", content: "Checking the limit.", summarized: true },
+  ]);
+  expect(messages.flatMap((row) => row.parts).filter((part) => part.summarized)).toHaveLength(1);
+});

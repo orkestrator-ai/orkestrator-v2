@@ -760,6 +760,7 @@ export function exceedsLineCount(text: string, limit: number): boolean {
  */
 export const TextPart = memo(function TextPart({
   content,
+  summarized = false,
   showCopy = true,
   truncateUserPrompt = false,
   promptPresentation,
@@ -770,6 +771,8 @@ export const TextPart = memo(function TextPart({
   containerId,
 }: {
   content: string;
+  /** The provider returned its own summary of this text, not the agent's words. */
+  summarized?: boolean;
   showCopy?: boolean;
   truncateUserPrompt?: boolean;
   promptPresentation?: UserPromptPresentationKind;
@@ -832,6 +835,15 @@ export const TextPart = memo(function TextPart({
     [displayContent, renderJsonPayload],
   );
 
+  const summaryNotice = summarized ? (
+    <p
+      className="mt-1 text-xs text-muted-foreground"
+      title="The agent wrote this between tool calls. The provider returned only a summary, so its full wording is not available."
+    >
+      Note shortened by the provider
+    </p>
+  ) : null;
+
   if (jsonPayload) {
     return (
       <div className="group py-1.5">
@@ -846,6 +858,7 @@ export const TextPart = memo(function TextPart({
         <div>
           <JsonPayloadPart payload={jsonPayload} expansionKey={expansionKey} />
         </div>
+        {summaryNotice}
         {showCopy ? (
           <MessageCopyButton
             content={copyContent}
@@ -899,6 +912,7 @@ export const TextPart = memo(function TextPart({
           {isExpanded ? "show less" : "show more"}
         </button>
       ) : null}
+      {summaryNotice}
       {showCopy ? (
         <MessageCopyButton
           content={copyContent}

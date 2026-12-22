@@ -858,6 +858,23 @@ The file is read from its start only by the poll loop's tail, once per session i
 each backend process; that pass keeps the task list current and records each task
 call's snapshot, so a page from anywhere can stamp its lines without a replay.
 
+### Claude progress notes
+
+A mid-turn answer can arrive as a provider summary in a `thinking` block.
+Without a dedicated marker, the bridge uses a heuristic. It treats the second
+of two adjacent thinking blocks in the same API response as a progress note.
+A lone block stays reasoning. The full wording is unavailable, so
+`FINAL_MESSAGE_INSTRUCTION` asks the agent, including a coordinator, to repeat
+important answers in its final message.
+
+The live stream checks the preceding block index. On reload, `markProgressNotes`
+uses the original offsets and block counts across records for each API message
+id, including in subagent transcripts. A redacted or otherwise unrendered block
+breaks adjacency. `buildMessageParts` emits a nonempty note as `text` with
+`summarized: true`. Keep that flag through pipeline conversion and display
+the disclosure for both prose and JSON. A summary and a separate reply can
+share an opening sentence, so streaming deduplication must keep both.
+
 ### Claude MCP tasks
 
 Since Claude Code 2.1.319 a call to an MCP tool that declares `taskSupport`

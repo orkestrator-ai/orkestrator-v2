@@ -289,6 +289,7 @@ function toNativePart(value: unknown): NativeMessagePart | null {
 
   switch (type) {
     case "text":
+      return { ...base, type, ...(raw.summarized === true ? { summarized: true } : {}) };
     case "thinking":
     case "file":
     case "tool-invocation":

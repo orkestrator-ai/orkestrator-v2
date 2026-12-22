@@ -23,6 +23,7 @@ import { normalizeBackendModelId } from "@orkestrator/protocol/model-id";
 import type { NormalizedMessage, NormalizedPart } from "../types/index.js";
 import {
   buildMessageParts,
+  markProgressNotes,
   parseMessageContent,
   ToolTracker,
   type OrderedPartEntry,
@@ -110,11 +111,13 @@ export function ownSubagentRecords<TRecord extends SubagentRecord>(
 function subagentParts(records: readonly SubagentRecord[], createdAt: string): NormalizedPart[] {
   const tracker = new ToolTracker();
   const ordered: OrderedPartEntry[] = [];
+  const lastBlocks = new Map<string, OrderedPartEntry | undefined>();
   for (const record of records) {
     if (record.type !== "user" && record.type !== "assistant") continue;
     // User records carry the tool results the tracker folds into each call;
     // their text is the parent's prompt to the subagent, already on the call.
     const parsed = parseMessageContent(record, tracker, undefined, undefined, undefined, createdAt);
+    markProgressNotes(lastBlocks, record, parsed);
     if (record.type === "assistant") ordered.push(...parsed.orderedParts);
   }
   return buildMessageParts(ordered, tracker).slice(-MAX_REHYDRATED_PARTS_PER_CALL);

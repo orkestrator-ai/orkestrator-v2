@@ -206,6 +206,58 @@ export interface OrderedPartEntry {
   parentTaskUseId?: string;
   /** Position of this part within its SDK message's content array */
   blockOffset?: number;
+  /** A `thinking` block that holds text written for the user (`isProgressNote`). */
+  progressNote?: boolean;
+}
+
+/**
+ * Whether a content block is a progress note: text Claude wrote for the user
+ * between tool calls, which the API returns under the type `thinking`.
+ *
+ * Since Opus 5.5, Sonnet 5.5 and Fable 5 the API returns such text as a
+ * summary in a `thinking` block of its own once it is longer than a sentence
+ * or two. No field marks it. The API does keep it apart from the reasoning at
+ * the same point and puts it last, directly before the tool call, so the
+ * second of two adjacent thinking blocks in one response is the note. A lone
+ * thinking block stays reasoning: nothing reliable tells the two apart.
+ */
+export function isProgressNote(
+  previous: OrderedPartEntry | undefined,
+  entry: OrderedPartEntry,
+): boolean {
+  return entry.type === "thinking" && previous?.type === "thinking";
+}
+
+/**
+ * Mark the progress notes in one parsed record. The CLI writes each content
+ * block of a response as a record of its own, so `lastBlocks` carries each
+ * response's newest block from one record to the next, by API message id.
+ */
+export function markProgressNotes(
+  lastBlocks: Map<string, OrderedPartEntry | undefined>,
+  record: { type: string; message?: unknown },
+  {
+    orderedParts,
+    contentBlockCount,
+  }: Pick<ReturnType<typeof parseMessageContent>, "orderedParts" | "contentBlockCount">,
+): void {
+  if (record.type !== "assistant") return;
+  const id = (record.message as { id?: unknown } | null | undefined)?.id;
+  let previous = typeof id === "string" ? lastBlocks.get(id) : undefined;
+  // A skipped SDK block (e.g. redacted thinking) can also be the first
+  // or last block of a multi-block record. Only contiguous offsets pair.
+  let expectedOffset = 0;
+  for (const entry of orderedParts) {
+    if (entry.blockOffset === expectedOffset && isProgressNote(previous, entry)) {
+      entry.progressNote = true;
+    }
+    expectedOffset = entry.blockOffset === undefined ? -1 : entry.blockOffset + 1;
+    previous = entry;
+  }
+  // A block with no part of its own still separates its neighbours.
+  if (typeof id === "string" && contentBlockCount > 0) {
+    lastBlocks.set(id, expectedOffset === contentBlockCount ? previous : undefined);
+  }
 }
 
 /**
@@ -1005,7 +1057,7 @@ export function parseMessageContent(
         blockOffset,
       });
     } else if (block.type === "thinking") {
-      const thinkingContent = block.thinking || "";
+      const thinkingContent = typeof block.thinking === "string" ? block.thinking : "";
       thinkingParts.push({
         type: "thinking",
         content: thinkingContent,
@@ -1243,7 +1295,18 @@ export function buildMessageParts(
   const result: NormalizedPart[] = [];
 
   for (const entry of orderedParts) {
-    if (entry.type === "thinking") {
+    if (entry.type === "thinking" && entry.progressNote && entry.value.trim()) {
+      // Written for the user, so it reads as the text it was before the API
+      // relabelled it, marked as the summary it now is.
+      result.push({
+        type: "text",
+        content: entry.value.trim(),
+        summarized: true,
+        createdAt: entry.timestamp,
+        sourcePartId: entry.messageUuid,
+        parentTaskUseId: entry.parentTaskUseId,
+      });
+    } else if (entry.type === "thinking") {
       result.push({
         type: "thinking",
         content: entry.value,
@@ -1677,6 +1740,7 @@ export function normalizePersistedSessionMessages(
     notices: NormalizedPart[];
     subagentNoticeSource?: string;
   }> = [];
+  const lastBlocks = new Map<string, OrderedPartEntry | undefined>();
   const informationalRowsByToolUse = new Map<string, number>();
   let lastSubagentNoticeSource: string | undefined;
 
@@ -1811,6 +1875,7 @@ export function normalizePersistedSessionMessages(
     if (result.content.trim() || result.orderedParts.length > 0 || notices.length > 0) {
       lastSubagentNoticeSource = emitSubagentNotice ? subagentNoticeSource : undefined;
     }
+    markProgressNotes(lastBlocks, raw, result);
     parsed.push({
       raw,
       content: result.content,
@@ -1858,7 +1923,10 @@ export function normalizePersistedSessionMessages(
     messages.push({
       id: entry.raw.uuid || generateMessageId(),
       role: entry.raw.type,
-      content: entry.content,
+      // The live row's content: every text part, a progress note included.
+      content: parts.some((part) => part.summarized)
+        ? parts.flatMap((part) => (part.type === "text" ? [part.content] : [])).join("")
+        : entry.content,
       parts,
       createdAt: entry.timestamp,
       ...(modelId ? { modelId } : {}),

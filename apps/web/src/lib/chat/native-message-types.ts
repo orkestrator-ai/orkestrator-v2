@@ -291,6 +291,11 @@ export interface NativeBasePart {
 export interface NativeTextPart extends NativeBasePart {
   type: "text";
   /**
+   * The provider returned only its own summary of what the agent wrote here
+   * (a Claude progress note), so `content` is not the agent's wording.
+   */
+  summarized?: boolean;
+  /**
    * The provider hid or blocked this reply. `content` then holds the shared
    * notice, never the moderated text; the renderer shows a notice row.
    */

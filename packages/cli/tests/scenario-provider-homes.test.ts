@@ -256,6 +256,21 @@ test("an explicit Codex API key avoids reading or copying the host OAuth login",
   expect(await readFile(source, "utf8")).toBe("host-oauth-must-not-be-read");
 });
 
+test("setup shells skip zsh first-run questions without reading the host startup file", async () => {
+  const { hostHome, root } = await fixture();
+  const hostRc = path.join(hostHome, ".zshrc");
+  await writeFile(hostRc, "exit 1");
+  const env = await prepareIsolatedBackendEnvironment({
+    root,
+    hostHome,
+    hostEnv: { ZDOTDIR: hostHome },
+  });
+  expect(env.ZDOTDIR).toBe(path.join(root, "zsh"));
+  expect(await readFile(path.join(env.ZDOTDIR!, ".zshrc"), "utf8")).toBe("");
+  expect(await readFile(hostRc, "utf8")).toBe("exit 1");
+  expect(await filesUnder(env.HOME!)).toEqual([]);
+});
+
 test("scenario backends skip the boot host-reachability probe unless a scenario asks for it", async () => {
   const { hostHome, root } = await fixture();
   // A host value does not turn it back on: only the scenario's own env can.

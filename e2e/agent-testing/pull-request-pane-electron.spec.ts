@@ -410,7 +410,6 @@ test("a pull request link opens the PR pane without moving native window focus",
     await expect(dialog).toHaveCount(0);
     await expect(closePanel).toBeVisible();
     await expect(window.getByText("feat: add usage history tab").first()).toBeVisible();
-    await window.screenshot({ path: path.join(previewDir, "pr-pane-electron-open.png") });
 
     const expectWindowUntouched = async () => {
       expect(await mainViewState(window)).toEqual(view);
@@ -423,7 +422,10 @@ test("a pull request link opens the PR pane without moving native window focus",
         external: [],
       });
     };
+    // State before pictures: a screenshot needs a frame from the display, and
+    // one that never comes (flake 10485) must not hide what the window did.
     await expectWindowUntouched();
+    await window.screenshot({ path: path.join(previewDir, "pr-pane-electron-open.png") });
 
     await closePanel.click();
     await expect(closePanel).toHaveCount(0);

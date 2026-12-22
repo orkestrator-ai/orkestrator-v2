@@ -84,7 +84,7 @@ import { NodeActionRequestsDialog } from "@/components/federation/NodeActionRequ
 import { AlertObserver } from "@/components/layout/AlertObserver";
 import { CoordinatorAccountSwitchNotices } from "@/components/federation/CoordinatorAccountSwitchNotices";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
-import { CommandHandoverDialog } from "@/components/federation/CommandHandoverDialog";
+import { LazyCommandHandoverDialog } from "@/components/federation/LazyCommandHandoverDialog";
 import { NodeSshPromptDialog } from "@/components/settings/machines/NodeSshPromptDialog";
 import { createLogger, formatLogError } from "@/lib/logger";
 import {
@@ -1426,7 +1426,7 @@ function ConnectedApp() {
         <AlertObserver />
         <CoordinatorAccountSwitchNotices />
         <LazyProjectCopyDialog />
-        <CommandHandoverDialog />
+        <LazyCommandHandoverDialog />
         {/* SSH prompts from this node's own tunnels to the nodes it commands. */}
         <NodeSshPromptDialog />
       </TooltipProvider>

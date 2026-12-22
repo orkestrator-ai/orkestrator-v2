@@ -2,8 +2,9 @@
  * The shell features that load on demand behind their triggers (plan item
  * 3003, LA-7): the files panel, the bug-report sheet, and the host folder,
  * project copy and GitHub sign-in dialogs, joined later by the Add project
- * dialog and the confirmation dialogs behind menu choices (delete project and
- * the coordinator's restart backend; `LazyConfirmationDialogs.tsx`).
+ * dialog, the confirmation dialogs behind menu choices (delete project and
+ * the coordinator's restart backend; `LazyConfirmationDialogs.tsx`) and the
+ * command handover dialog.
  * Each `Lazy*` wrapper imports this one module, so they are one dynamic chunk
  * rather than one each.
  *
@@ -20,6 +21,7 @@
  * groups instead; one boundary still keeps the features one lazy chunk.
  */
 export { BugReportSheetHost } from "@/components/bug-report/BugReportSheet";
+export { CommandHandoverDialog } from "@/components/federation/CommandHandoverDialog";
 export { ProjectCopyDialog } from "@/components/federation/ProjectCopyDialog";
 export { AddProjectDialog } from "@/components/projects/AddProjectDialog";
 export { FilesPanel } from "@/components/files-panel/FilesPanel";

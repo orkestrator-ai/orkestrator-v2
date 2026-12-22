@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { COMMAND_HANDOVER_PREVIEW_CHANGED } from "@orkestrator/protocol/command-nodes";
 import { Loader2, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -15,7 +15,6 @@ import {
 import { reloadAfterConnectionChange } from "@/lib/client-platform";
 import {
   loadHandoverPlan,
-  onCommandHandoverRequest,
   runHandover,
   type HandoverPlan,
   type HandoverTarget,
@@ -39,23 +38,19 @@ function finish(target: HandoverTarget): void {
  * Settings → Machines. When the new command node lacks machines the current
  * one has, the user chooses which go with it (all by default); otherwise it
  * happens at once. The window then follows the new command node.
+ * `LazyCommandHandoverDialog` mounts one per request.
  */
-export function CommandHandoverDialog() {
-  const [target, setTarget] = useState<HandoverTarget | null>(null);
+export function CommandHandoverDialog({
+  target,
+  onClose,
+}: {
+  target: HandoverTarget;
+  onClose: () => void;
+}) {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [includeSelf, setIncludeSelf] = useState(true);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(
-    () =>
-      onCommandHandoverRequest((next) => {
-        setTarget(next);
-        setPlan(null);
-        setBusy(true);
-      }),
-    [],
-  );
+  const [busy, setBusy] = useState(true);
 
   const execute = async (
     current: HandoverTarget,
@@ -87,16 +82,18 @@ export function CommandHandoverDialog() {
           }
         } catch (refreshError) {
           toast.error("Could not refresh the handover", { description: errorText(refreshError) });
-          setPlan(null);
-          setTarget(null);
+          onClose();
         }
       }
       setBusy(false);
     }
   };
 
+  // Neither restarts the plan read: only another target does.
+  const executeAtOnce = useEffectEvent(execute);
+  const closeAfterFailure = useEffectEvent(onClose);
+
   useEffect(() => {
-    if (!target) return;
     let active = true;
     void loadHandoverPlan(target)
       .then(async (loaded) => {
@@ -120,7 +117,7 @@ export function CommandHandoverDialog() {
           loaded.repairs.length === 0 &&
           loaded.targetInspectionComplete
         ) {
-          await execute(target, loaded, keys, true);
+          await executeAtOnce(target, loaded, keys, true);
           return;
         }
         setBusy(false);
@@ -128,8 +125,7 @@ export function CommandHandoverDialog() {
       .catch((error: unknown) => {
         if (!active) return;
         toast.error("Could not change the command node", { description: errorText(error) });
-        setTarget(null);
-        setBusy(false);
+        closeAfterFailure();
       });
     return () => {
       active = false;
@@ -139,11 +135,9 @@ export function CommandHandoverDialog() {
   const close = () => {
     if (busy && plan) return;
     // A plan still loading is dropped by the effect's cleanup.
-    setTarget(null);
-    setPlan(null);
+    onClose();
   };
 
-  if (!target) return null;
   if (!plan) {
     return (
       <Dialog open onOpenChange={(open) => (open ? undefined : close())}>

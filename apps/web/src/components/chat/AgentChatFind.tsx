@@ -11,9 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
-import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { FindBar } from "@/components/ui/find-bar";
 import {
   artifactSearchBodyRevision,
   subscribeArtifactSearchBodies,
@@ -442,65 +440,19 @@ export function AgentChatFindBar({
           background-color: rgb(251 146 60 / 0.78);
         }
       `}</style>
-      <div
-        role="search"
-        aria-label="Find in agent chat"
-        className="absolute top-2 right-2 z-30 flex h-10 w-[min(22rem,calc(100%-1rem))] items-center gap-1 rounded-lg border border-border bg-popover/95 p-1 shadow-xl backdrop-blur-sm has-[>input:focus-visible]:focus-hairline-frame"
-      >
-        <Search className="ml-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-        <Input
-          ref={inputRef}
-          value={query}
-          onChange={onQueryChange}
-          onKeyDown={onInputKeyDown}
-          placeholder="Find in chat"
-          aria-label="Find in chat"
-          autoComplete="off"
-          spellCheck={false}
-          className="h-8 min-w-0 flex-1 border-0 px-1.5 text-sm shadow-none focus-visible:outline-none"
-        />
-        <span
-          aria-live="polite"
-          className="min-w-[4.5rem] shrink-0 text-right text-[11px] tabular-nums text-muted-foreground"
-        >
-          {resultLabel}
-        </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={onPrevious}
-          disabled={matchCount === 0}
-          aria-label="Previous match"
-          title="Previous match (Shift+Enter)"
-          className="h-7 w-7"
-        >
-          <ChevronUp className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={onNext}
-          disabled={matchCount === 0}
-          aria-label="Next match"
-          title="Next match (Enter)"
-          className="h-7 w-7"
-        >
-          <ChevronDown className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={onClose}
-          aria-label="Close find"
-          title="Close (Escape)"
-          className="h-7 w-7"
-        >
-          <X className="h-3.5 w-3.5" />
-        </Button>
-      </div>
+      <FindBar
+        inputRef={inputRef}
+        label="Find in agent chat"
+        inputLabel="Find in chat"
+        query={query}
+        resultLabel={resultLabel}
+        canMove={matchCount > 0}
+        onQueryChange={onQueryChange}
+        onInputKeyDown={onInputKeyDown}
+        onPrevious={onPrevious}
+        onNext={onNext}
+        onClose={onClose}
+      />
     </>
   );
 }

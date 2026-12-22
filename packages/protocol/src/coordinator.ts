@@ -1021,7 +1021,7 @@ export const COORDINATOR_DELEGATION_HOLD_REASON = "delegation-running";
  * been given a reason to poll.
  */
 export const COORDINATOR_ASYNC_CONTRACT =
-  "Delegation is asynchronous. After launching or messaging a worker, or starting a workflow, finish this turn with a short summary of what you delegated and expect back. Do not wait, sleep, poll the mailbox, or repeatedly check message status: a new message wakes you in a new turn when the worker finishes. Workers send no progress updates, so silence means the work is still running.";
+  "Delegation is asynchronous. After launching or messaging a worker, or starting a workflow, finish this turn with a short summary of what you delegated and expect back. Do not wait, sleep, poll the mailbox, or repeatedly check message status: you are woken by mail in a new turn when the worker finishes. Workers send no progress updates, so silence means the work is still running.";
 
 /**
  * What a coordinator is told instead of `COORDINATOR_ASYNC_CONTRACT` while agent

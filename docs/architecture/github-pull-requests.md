@@ -52,8 +52,8 @@ with `isGitHubPullRequestRef` (owner/repo of `.` or `..` are refused). Argument 
 | `set_github_pull_request_reviewers` | REST `DELETE` then `POST /pulls/{n}/requested_reviewers`; `org/slug` entries are teams and must belong to the repository owner. Returns the re-fetched detail. |
 | `set_github_pull_request_labels` | REST `PUT /issues/{n}/labels`. |
 | `list_github_repository_assignable_users`, `list_github_repository_labels` | REST `/assignees` (cap 300) and `/labels` (cap 1000). |
-| `get_github_failed_check_log { owner, repo, jobId }` | REST `/actions/jobs/{id}`, its annotations and the end of its log. Answers an unreadable log with `unavailableReason`. |
-| `rerun_github_pull_request_failed_checks` | Re-reads the head commit's checks, checks each failed run's `head_sha`, then REST `POST /actions/runs/{id}/rerun-failed-jobs` per run. |
+| `get_github_failed_check_log { owner, repo, jobId, runId, headSha }` | REST `/actions/jobs/{id}`, then its annotations and the end of its log if the job is of that run and commit. Answers an unreadable log with `unavailableReason`. |
+| `rerun_github_pull_request_failed_checks` | Re-reads the head commit's checks, checks each failed run's `head_sha`, then REST `POST /actions/runs/{id}/rerun-failed-jobs` per run. Returns the runs GitHub accepted, the links of the failed attempts they replace, and the runs it refused. |
 | `fix_github_pull_request_checks { …, projectId? }` | Starts, or finds, the environment that fixes the head commit's failed checks. See [Failing checks](#failing-checks). |
 
 GraphQL is used only where REST has no equivalent: search with head/base refs
@@ -70,7 +70,10 @@ array of an HTTP 200 into a `GitHubApiError` with a REST-style code.
 - **Checks.** Check runs and legacy statuses are merged one per name (check
   runs win). The rollup is `failure` if any check failed, timed out, was
   cancelled or needs action; then `pending`, `success`, `neutral`, or `none`.
-  A token that cannot read checks yields an empty list, not an error.
+  A token that cannot read checks yields an empty list, not an error, and sets
+  `checksUnreadable` on the detail. A failing check run's summary carries its
+  output's title and summary on one line of at most 500 characters.
+  `githubActions` marks check runs of the GitHub Actions app (`app.slug`).
 - **Mergeability.** `mergeable_state` maps directly (`has_hooks` → `clean`,
   missing → `unknown`); closed, merged and draft PRs are `unavailable`.
 - **Files.** GitHub's bare-hunk `patch` is parsed with `parseUnifiedPatch`.
@@ -126,8 +129,9 @@ row menu in the list (right-click, or press and hold on a touch screen) and the
 failing marker at the top of the viewer, which shows on every tab. The marker's
 menu also lists the failed checks and offers **Re-run failed jobs**. A failed
 GitHub Actions check opens, in the Summary tab, to its failed steps,
-annotations and the end of its log. A check from any other CI system stays a
-link: it has no log and no re-run here.
+annotations and the end of its log. A check from any other CI system keeps its
+summary and link: it has no log and no re-run here. The reporting app decides
+which it is (`githubActions`), because any system can link to an Actions job.
 
 `checkFixBlockedReason` (`@orkestrator/protocol/github-pull-request-checks`)
 decides whether the action is available and words the reason. The menus and the
@@ -141,7 +145,13 @@ or no failed check.
 and the launch use it, and anything else that needs a failed log should too.
 
 - It keeps the failed steps' last lines, not the whole log, within
-  `FAILED_CHECK_LIMITS`.
+  `FAILED_CHECK_LIMITS`. `truncated` means lines of a failed step are missing;
+  steps that passed are always left out.
+- A check's link is set by whoever created it, so the job's own record must name
+  the linked run and the pull request's commit before its steps, annotations or
+  log are read. Otherwise the log is unavailable and only the link is kept.
+- A log longer than the 20 MiB download limit is unavailable: its end, where the
+  failure is, was not read.
 - It never throws for a log GitHub refused, expired or did not send in time. The
   result then has `unavailableReason` and still links to the job.
 - Log text and annotations are never logged by Orkestrator.
@@ -150,19 +160,30 @@ and the launch use it, and anything else that needs a failed log should too.
 
 Only the failed jobs of the head commit's own workflow runs are re-run. GitHub
 reports the old attempt for a while after it accepts the request, so the
-renderer's store shows those attempts as pending until GitHub reports a new
-attempt, for at most `RERUN_CHECKS_PENDING_MS`.
+renderer's store shows exactly the attempts the backend returned as pending
+until GitHub reports a new attempt, for at most `RERUN_CHECKS_PENDING_MS`. A new
+attempt that has already failed stays failed.
 
 ### Starting the fix environment
 
 `check-fix/launch.ts` owns the launch, so a closed tab does not lose it.
 
 - **One per commit.** Concurrent requests for a pull request share one launch.
+  A request for another project of the repository waits for it, then gets the
+  environment and the project that owns it.
   The environment's `controlRequestId` names the pull request and commit, and an
   environment that already has it is returned as `existing`; the renderer offers
   to open it. A new commit can have its own environment.
-- **The current commit.** The head is read again after the logs. If it moved,
-  everything is read again, a bounded number of times.
+- **A failed start.** When the environment's start or setup failed before its
+  agent had a session, asking again starts the same environment with a first
+  message built from the failures of now. Once an agent session exists the
+  prompt is never sent again.
+- **The current commit and attempts.** The pull request is read again after the
+  logs. If the commit moved or other attempts fail, everything is read again, a
+  bounded number of times. If nothing fails any more, no environment is created.
+- **Unreadable checks.** When the credential cannot read the checks and none is
+  known to fail, the launch and the re-run report the missing access instead of
+  "no failing checks".
 - **Settings.** The project's usual agent, model and environment type.
 - **Linking.** The environment stores the pull request's URL, so the PR monitor
   tracks its checks. It keeps its own branch name. Branch deletion is checked
@@ -172,7 +193,9 @@ attempt, for at most `RERUN_CHECKS_PENDING_MS`.
   request are named in the prompt and to the user, because they must pull the fix.
 
 The first message (`check-fix/prompt.ts`) names the pull request, the failed
-checks, jobs and steps, and gives the end of each log. Text from CI sits inside a
+checks, jobs and steps, and gives the end of each log. Logs share one size
+budget and all other text about the checks shares another
+(`CHECK_FIX_PROMPT_LIMITS`). Text from CI sits inside a
 boundary with a random id and is marked untrusted. The agent is told to
 find the cause, to say so when a failure is unrelated or intermittent instead of
 weakening the check, to bring in new commits before pushing, and to push to the

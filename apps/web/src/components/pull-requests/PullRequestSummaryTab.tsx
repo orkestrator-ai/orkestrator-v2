@@ -157,7 +157,10 @@ function ReviewersRow({
   pullRequest: GitHubPullRequestRef;
   detail: GitHubPullRequestDetail;
 }) {
-  const nodeBackend = useScopeApi(githubPullRequests.createGithubPullRequestsApi, githubPullRequests);
+  const nodeBackend = useScopeApi(
+    githubPullRequests.createGithubPullRequestsApi,
+    githubPullRequests,
+  );
   const setReviewers = usePullRequestsStore((state) => state.setReviewers);
   // Each toggle shows at once (ui-performance 2006, FB-10b); only the person
   // whose request is still in flight waits.
@@ -308,7 +311,10 @@ function LabelsRow({
   pullRequest: GitHubPullRequestRef;
   detail: GitHubPullRequestDetail;
 }) {
-  const nodeBackend = useScopeApi(githubPullRequests.createGithubPullRequestsApi, githubPullRequests);
+  const nodeBackend = useScopeApi(
+    githubPullRequests.createGithubPullRequestsApi,
+    githubPullRequests,
+  );
   const changeLabel = usePullRequestsStore((state) => state.changeLabel);
   const pendingPrefix = `labels:${gitHubPullRequestKey(pullRequest)}:`;
   const pendingLabels = usePullRequestsStore(
@@ -572,6 +578,7 @@ export function PullRequestSummaryTab({
                     `${check.name}:${check.context ?? ""}:${index}`
                   }
                   pullRequest={pullRequest}
+                  headSha={detail.headSha}
                   check={check}
                   reveal={
                     revealLog && gitHubActionsJobOf(pullRequest, check)?.jobId === revealLog.jobId

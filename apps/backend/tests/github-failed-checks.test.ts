@@ -15,8 +15,11 @@ import {
   json,
   routePullRequestDetail,
 } from "./github-pull-request-fixtures";
+import { GITHUB_REPOSITORY_LIMITS } from "../src/core/git/github-repository-access";
 
 const repository = { owner: "acme", repo: "repo" };
+/** What every job routed here belongs to unless a test says otherwise. */
+const RUN = { runId: 50, headSha: HEAD_SHA };
 const at = (line: string) => `2026-12-22T10:00:00.1234567Z ${line}`;
 
 function log(...lines: string[]): string {
@@ -29,6 +32,7 @@ function check(overrides: Partial<GitHubPullRequestCheck> = {}): GitHubPullReque
     context: "GitHub Actions",
     conclusion: "failure",
     detailsUrl: "https://github.com/acme/repo/actions/runs/50/job/11",
+    githubActions: true,
     ...overrides,
   };
 }
@@ -41,6 +45,8 @@ function routeJob(
 ) {
   fake.on("GET", `/repos/acme/repo/actions/jobs/${jobId}`, {
     id: jobId,
+    run_id: 50,
+    head_sha: HEAD_SHA,
     name: `unit (${jobId})`,
     workflow_name: "CI",
     status: "completed",
@@ -87,7 +93,23 @@ describe("the failed part of a log", () => {
     expect(part.text).toBe(
       "Run bun test\nbun test\nexpected 1, got 2\nError: Process completed with exit code 1.",
     );
-    expect(part.truncated).toBe(true);
+    // What passed was left out, but the failed step is complete.
+    expect(part.truncated).toBe(false);
+  });
+
+  test("is cut only when lines of a failed step are missing", () => {
+    const passed = ["##[group]Run setup", "ready"];
+    const failed = ["##[group]Run bun test", "boom", "##[error]exit 1"];
+    // The window starts inside a step: that matters only when it is the failed one.
+    expect(failedPartOfLog(log("rest of it", ...failed), 4_000, true).truncated).toBe(false);
+    expect(failedPartOfLog(log("boom", "##[error]exit 1"), 4_000, true).truncated).toBe(true);
+    expect(failedPartOfLog(log(...passed, ...failed)).truncated).toBe(false);
+    expect(failedPartOfLog(log(...failed.slice(0, 1), "x".repeat(99), "##[error]b"), 50)).toEqual({
+      text: "Error: b",
+      truncated: true,
+    });
+    const five = Array.from({ length: 5 }, () => failed).flat();
+    expect(failedPartOfLog(log(...five)).truncated).toBe(true);
   });
 
   test("keeps every step that failed, not only the last", () => {
@@ -124,7 +146,7 @@ describe("readFailedCheckLog", () => {
   test("reads the job, its failed steps, annotations and log", async () => {
     const fake = createFakeGitHub();
     routeJob(fake, 11, log("##[group]Run bun test", "boom", "##[error]exit 1"));
-    expect(await readFailedCheckLog(TOKEN, repository, 11, fake.options)).toEqual({
+    expect(await readFailedCheckLog(TOKEN, repository, 11, RUN, fake.options)).toEqual({
       jobId: 11,
       jobName: "unit (11)",
       workflowName: "CI",
@@ -132,7 +154,7 @@ describe("readFailedCheckLog", () => {
       failedSteps: ["Run tests"],
       annotations: [{ level: "failure", message: "expected 1", path: "a.test.ts", line: 4 }],
       log: "Run bun test\nboom\nError: exit 1",
-      truncated: true,
+      truncated: false,
     });
     // The download host never sees the credential.
     const download = fake.requests.find((request) => request.url.host === "logs.example");
@@ -142,7 +164,7 @@ describe("readFailedCheckLog", () => {
   test("says why a log is unavailable and still links to it", async () => {
     const fake = createFakeGitHub();
     routeJob(fake, 11, null);
-    const expired = await readFailedCheckLog(TOKEN, repository, 11, fake.options);
+    const expired = await readFailedCheckLog(TOKEN, repository, 11, RUN, fake.options);
     expect(expired).toMatchObject({
       jobName: "unit (11)",
       htmlUrl: "https://github.com/acme/repo/actions/runs/50/job/11",
@@ -152,8 +174,67 @@ describe("readFailedCheckLog", () => {
 
     routeJob(fake, 11, null, { status: "in_progress" });
     expect(
-      (await readFailedCheckLog(TOKEN, repository, 11, fake.options)).unavailableReason,
+      (await readFailedCheckLog(TOKEN, repository, 11, RUN, fake.options)).unavailableReason,
     ).toContain("still running");
+  });
+
+  test.each([
+    ["an earlier run", { run_id: 49 }],
+    ["another commit", { head_sha: "b".repeat(40) }],
+  ])("reads nothing of a job of %s", async (_label, overrides) => {
+    const fake = createFakeGitHub();
+    routeJob(fake, 11, log("##[error]another failure"), overrides);
+    const result = await readFailedCheckLog(TOKEN, repository, 11, RUN, fake.options);
+    expect(result).toMatchObject({ jobName: "", failedSteps: [], annotations: [] });
+    expect(result.log).toBeUndefined();
+    expect(result.unavailableReason).toContain("did not run for the pull request's commit");
+    expect(fake.requests.map((request) => request.url.pathname)).toEqual([
+      "/repos/acme/repo/actions/jobs/11",
+    ]);
+  });
+
+  test("a job GitHub will not show has no log, and says why", async () => {
+    const fake = createFakeGitHub();
+    routeJob(fake, 11, log("##[error]boom"));
+    fake.on("GET", "/repos/acme/repo/actions/jobs/11", () =>
+      json({ message: "Not Found" }, { status: 404 }),
+    );
+    const result = await readFailedCheckLog(TOKEN, repository, 11, RUN, fake.options);
+    expect(result.log).toBeUndefined();
+    expect(result.unavailableReason).toBeTruthy();
+    expect(fake.requestsTo("GET", "/repos/acme/repo/actions/jobs/11/logs")).toHaveLength(0);
+  });
+
+  test("a log longer than the download limit is unavailable, not its passing start", async () => {
+    const fake = createFakeGitHub();
+    routeJob(fake, 11, "");
+    const chunk = new TextEncoder().encode(
+      `${log("##[group]Run setup", "PASSED")}\n`.repeat(4_000),
+    );
+    let sent = 0;
+    fake.on(
+      "GET",
+      "/11",
+      () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (sent > GITHUB_REPOSITORY_LIMITS.logDownloadBytes) {
+                controller.enqueue(new TextEncoder().encode(log("##[error]the real failure")));
+                controller.close();
+                return;
+              }
+              sent += chunk.byteLength;
+              controller.enqueue(chunk);
+            },
+          }),
+        ),
+    );
+    const result = await readFailedCheckLog(TOKEN, repository, 11, RUN, fake.options);
+    expect(result.log).toBeUndefined();
+    expect(result.unavailableReason).toContain("longer than 20 MiB");
+    expect(result).toMatchObject({ jobName: "unit (11)", failedSteps: ["Run tests"] });
+    expect(JSON.stringify(result)).not.toContain("PASSED");
   });
 
   test("an unreachable GitHub is a reason, not a failure, and never echoes the token", async () => {
@@ -163,8 +244,8 @@ describe("readFailedCheckLog", () => {
       },
       { preconnect: fetch.preconnect },
     ) as typeof fetch;
-    const result = await readFailedCheckLog(TOKEN, repository, 11, { fetchImpl });
-    expect(result.unavailableReason).toBe("GitHub could not be reached for this log.");
+    const result = await readFailedCheckLog(TOKEN, repository, 11, RUN, { fetchImpl });
+    expect(result.unavailableReason).toContain("Unable to reach GitHub.");
     expect(result.htmlUrl).toBe("https://github.com/acme/repo/runs/11");
     expect(JSON.stringify(result)).not.toContain(TOKEN);
   });
@@ -177,6 +258,7 @@ describe("readFailedChecks", () => {
     const external = check({
       name: "deploy",
       context: "Vercel",
+      githubActions: undefined,
       detailsUrl: "https://vercel.example/d/1",
       summary: "Build failed",
     });
@@ -187,6 +269,7 @@ describe("readFailedChecks", () => {
     const reports = await readFailedChecks(
       TOKEN,
       repository,
+      HEAD_SHA,
       [check({ name: "ok", conclusion: "success" }), check(), external, noJob],
       fake.options,
     );
@@ -199,6 +282,25 @@ describe("readFailedChecks", () => {
     });
   });
 
+  test("a check linking to another run's job keeps its link and none of that job's output", async () => {
+    const fake = createFakeGitHub();
+    routeJob(fake, 11, log("##[error]an older failure"), { run_id: 40 });
+    const [report] = await readFailedChecks(TOKEN, repository, HEAD_SHA, [check()], fake.options);
+    expect(report?.log?.htmlUrl).toBe(check().detailsUrl);
+    expect(JSON.stringify(report)).not.toContain("an older failure");
+    expect(JSON.stringify(report)).not.toContain("expected 1");
+  });
+
+  test("another CI system's link to an Actions job is not read as its log", async () => {
+    const fake = createFakeGitHub();
+    routeJob(fake, 11, log("##[error]boom"));
+    const external = check({ context: "Some CI", githubActions: undefined });
+    expect(await readFailedChecks(TOKEN, repository, HEAD_SHA, [external], fake.options)).toEqual([
+      { check: external, actions: null, log: null },
+    ]);
+    expect(fake.requests).toEqual([]);
+  });
+
   test("one unreadable log keeps the others, and later logs past the limit keep their link", async () => {
     const fake = createFakeGitHub();
     const checks = Array.from({ length: FAILED_CHECK_LIMITS.logs + 1 }, (_, index) => {
@@ -206,7 +308,7 @@ describe("readFailedChecks", () => {
       routeJob(fake, jobId, index === 1 ? null : log("##[error]boom"));
       return check({ detailsUrl: `https://github.com/acme/repo/actions/runs/50/job/${jobId}` });
     });
-    const reports = await readFailedChecks(TOKEN, repository, checks, fake.options);
+    const reports = await readFailedChecks(TOKEN, repository, HEAD_SHA, checks, fake.options);
     expect(reports[0]?.log?.log).toBe("Error: boom");
     expect(reports[1]?.log?.log).toBeUndefined();
     expect(reports[2]?.log?.log).toBe("Error: boom");
@@ -216,7 +318,7 @@ describe("readFailedChecks", () => {
 });
 
 describe("rerunFailedChecks", () => {
-  function setup(runs: Record<number, string>, links: string[]) {
+  function setup(runs: Record<number, string>, links: string[], slug = "github-actions") {
     const fake = createFakeGitHub();
     routePullRequestDetail(fake);
     fake.on("GET", `/repos/acme/repo/commits/${HEAD_SHA}/check-runs`, {
@@ -226,7 +328,7 @@ describe("rerunFailedChecks", () => {
         status: "completed",
         conclusion: "failure",
         details_url,
-        app: { name: "GitHub Actions" },
+        app: { name: "GitHub Actions", slug },
       })),
     });
     for (const [id, head_sha] of Object.entries(runs)) {
@@ -253,6 +355,7 @@ describe("rerunFailedChecks", () => {
     ]);
     expect(await rerunFailedChecks(TOKEN, REF, fake.options)).toEqual({
       runIds: [50],
+      attempts: [link(50, 1), link(50, 2)],
       failures: [],
     });
     expect(posts(fake)).toEqual(["/repos/acme/repo/actions/runs/50/rerun-failed-jobs"]);
@@ -273,6 +376,7 @@ describe("rerunFailedChecks", () => {
     );
     const result = await rerunFailedChecks(TOKEN, REF, fake.options);
     expect(result.runIds).toEqual([50]);
+    expect(result.attempts).toEqual([link(50, 1)]);
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0]?.runId).toBe(51);
   });
@@ -283,4 +387,28 @@ describe("rerunFailedChecks", () => {
       "No GitHub Actions jobs are failing",
     );
   });
+
+  test("another CI system's link to this commit's run never re-runs it", async () => {
+    const fake = setup({ 50: HEAD_SHA }, [link(50, 1)], "some-ci");
+    fake.on("GET", `/repos/acme/repo/commits/${HEAD_SHA}/status`, {
+      statuses: [{ context: "other", state: "failure", target_url: link(50, 2) }],
+    });
+    await expect(rerunFailedChecks(TOKEN, REF, fake.options)).rejects.toThrow(
+      "No GitHub Actions jobs are failing",
+    );
+    expect(posts(fake)).toEqual([]);
+  });
+
+  test.each(["check-runs", "status"])(
+    "checks it may not read (%s) are an access problem, not an absence of failures",
+    async (part) => {
+      const fake = setup({}, []);
+      fake.on("GET", `/repos/acme/repo/commits/${HEAD_SHA}/${part}`, () =>
+        json({ message: "Resource not accessible" }, { status: 403 }),
+      );
+      await expect(rerunFailedChecks(TOKEN, REF, fake.options)).rejects.toThrow(
+        "can't read this repository's checks",
+      );
+    },
+  );
 });

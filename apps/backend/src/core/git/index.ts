@@ -114,6 +114,7 @@ export {
   readFailedCheckLog,
   readFailedChecks,
   rerunFailedChecks,
+  unreadableChecksError,
   type FailedCheckReport,
 } from "./github-failed-checks.js";
 export {

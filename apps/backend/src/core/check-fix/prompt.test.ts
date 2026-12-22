@@ -56,4 +56,42 @@ describe("buildCheckFixPrompt", () => {
     expect(prompt).toContain("END-0");
     expect(prompt).toContain("3 more failing checks are not listed");
   });
+
+  test("bounds step names, annotations and summaries as well as logs", () => {
+    const long = (label: string) => `${label} ${"x".repeat(5_000)}`;
+    const reports = Array.from({ length: CHECK_FIX_PROMPT_LIMITS.checks }, (_, index) => {
+      const base = report("line\n".repeat(10_000), `check-${index}`);
+      return {
+        ...base,
+        check: { ...base.check, summary: long("summary") },
+        log: {
+          ...base.log!,
+          failedSteps: Array.from({ length: 20 }, (_step, step) => long(`step-${step}`)),
+          annotations: Array.from({ length: 5 }, () => ({
+            level: "failure",
+            message: long("annotation"),
+            path: long("path"),
+            line: 4,
+          })),
+        },
+      };
+    });
+    const prompt = buildCheckFixPrompt({ detail, reports, otherEnvironments: [] });
+    const { logChars, detailChars } = CHECK_FIX_PROMPT_LIMITS;
+    // The rest is the instructions and each check's name, result and link.
+    expect(prompt.length).toBeLessThan(logChars + detailChars + 15_000);
+    expect(prompt).toContain("### 40. check-39");
+    expect(prompt).toContain("step-0");
+  });
+
+  test("a single check keeps its details whole", () => {
+    const base = report("boom");
+    const steps = Array.from({ length: 20 }, (_, step) => `step ${step} ${"x".repeat(150)}`);
+    const prompt = buildCheckFixPrompt({
+      detail,
+      reports: [{ ...base, log: { ...base.log!, failedSteps: steps } }],
+      otherEnvironments: [],
+    });
+    expect(prompt).toContain(`Failed steps: ${steps.join("; ")}`);
+  });
 });

@@ -47,7 +47,7 @@ function routeChecks(sha = HEAD_SHA, conclusion = "failure") {
         status: "completed",
         conclusion,
         details_url: "https://github.com/acme/repo/actions/runs/50/job/11",
-        app: { name: "GitHub Actions" },
+        app: { name: "GitHub Actions", slug: "github-actions" },
       },
     ],
   });
@@ -88,6 +88,8 @@ beforeEach(async () => {
   routeChecks();
   fake.on("GET", "/repos/acme/repo/actions/jobs/11", {
     id: 11,
+    run_id: 50,
+    head_sha: HEAD_SHA,
     name: "unit (linux)",
     workflow_name: "CI",
     status: "completed",
@@ -253,6 +255,198 @@ describe("fix_github_pull_request_checks", () => {
     routeChecks(NEW_SHA, "success");
     expect((await fix()).outcome).toBe("not-failing");
     expect(await environments()).toEqual([]);
+  });
+
+  /** Answers the check runs of successive reads of the pull request, repeating the last. */
+  function routeAttempts(...attempts: { name: string; job: number; conclusion: string }[][]) {
+    let reads = 0;
+    fake.on("GET", `/repos/acme/repo/commits/${HEAD_SHA}/check-runs`, () => {
+      const checks = attempts[Math.min(reads++, attempts.length - 1)]!;
+      return json({
+        check_runs: checks.map(({ name, job, conclusion }) => ({
+          id: job,
+          name,
+          status: "completed",
+          conclusion,
+          details_url: `https://github.com/acme/repo/actions/runs/50/job/${job}`,
+          app: { name: "GitHub Actions", slug: "github-actions" },
+        })),
+      });
+    });
+    fake.on("GET", `/repos/acme/repo/commits/${HEAD_SHA}/status`, { statuses: [] });
+  }
+
+  test("starts nothing when a re-run of the same commit passed while its logs were read", async () => {
+    routeAttempts(
+      [{ name: "unit", job: 11, conclusion: "failure" }],
+      [{ name: "unit", job: 12, conclusion: "success" }],
+    );
+    expect(await fix()).toMatchObject({ outcome: "not-failing", headSha: HEAD_SHA });
+    expect(await environments()).toEqual([]);
+    expect(started).toEqual([]);
+  });
+
+  test("asks for the checks that fail now when others failed on the same commit", async () => {
+    routeAttempts(
+      [{ name: "unit", job: 11, conclusion: "failure" }],
+      [
+        { name: "unit", job: 11, conclusion: "success" },
+        { name: "browser", job: 13, conclusion: "failure" },
+      ],
+    );
+    expect((await fix()).outcome).toBe("started");
+    const [environment, ...rest] = await environments();
+    expect(rest).toEqual([]);
+    expect(environment!.initialPrompt).toContain("browser");
+    expect(environment!.initialPrompt).not.toContain(LOG_TEXT);
+  });
+
+  test("gives up on checks that never settle, creating nothing", async () => {
+    let job = 100;
+    fake.on("GET", `/repos/acme/repo/commits/${HEAD_SHA}/check-runs`, () =>
+      json({
+        check_runs: [
+          {
+            id: job,
+            name: "unit",
+            status: "completed",
+            conclusion: "failure",
+            details_url: `https://github.com/acme/repo/actions/runs/50/job/${job++}`,
+            app: { name: "GitHub Actions", slug: "github-actions" },
+          },
+        ],
+      }),
+    );
+    await expect(fix()).rejects.toThrow("keep changing");
+    expect(await environments()).toEqual([]);
+  });
+
+  /** What a failed container start or repository setup leaves behind. */
+  const failStart = (id: string) =>
+    storage.updateEnvironment(id, { status: "error", pendingAgentLaunch: false });
+
+  test("starts an environment that failed before its agent again, with the failures of now", async () => {
+    const first = await fix();
+    await failStart(first.environment!.id);
+    routeAttempts([{ name: "browser", job: 13, conclusion: "failure" }]);
+    const second = await fix();
+    expect(second).toMatchObject({ outcome: "started", environment: first.environment });
+    const [environment, ...rest] = await environments();
+    expect(rest).toEqual([]);
+    expect(environment!.pendingAgentLaunch).toBe(true);
+    expect(environment!.initialPrompt).toContain("browser");
+    expect(environment!.initialPrompt).not.toContain(LOG_TEXT);
+    expect(started).toEqual([first.environment!.id, first.environment!.id]);
+  });
+
+  test("never sends the prompt again to an environment whose agent has run", async () => {
+    const first = await fix();
+    await failStart(first.environment!.id);
+    spyOn(storage, "listNativeAgentSessions").mockImplementation(
+      async () => [{ environmentId: first.environment!.id }] as never,
+    );
+    expect(await fix()).toMatchObject({ outcome: "existing", environment: first.environment });
+    expect(started).toHaveLength(1);
+    expect((await environments())[0]!.pendingAgentLaunch).toBe(false);
+  });
+
+  test.each(["check-runs", "status"])(
+    "checks it may not read (%s) are an access problem, not a pass",
+    async (part) => {
+      routeChecks(HEAD_SHA, "success");
+      fake.on("GET", `/repos/acme/repo/commits/${HEAD_SHA}/${part}`, () =>
+        json({ message: "Resource not accessible" }, { status: 403 }),
+      );
+      await expect(fix()).rejects.toThrow("can't read this repository's checks");
+      expect(await environments()).toEqual([]);
+    },
+  );
+
+  test("simultaneous requests for two projects share one environment and both hear whose it is", async () => {
+    const other = (
+      await storage.addProject({
+        ...createProject("https://github.com/acme/repo.git"),
+        gitUrl: "git@github.com:acme/repo.git",
+      })
+    ).id;
+    const [first, second, third] = await Promise.all([
+      fix({ projectId }),
+      fix({ projectId: other }),
+      fix({ projectId: other }),
+    ]);
+    expect(first).toMatchObject({ outcome: "started", projectId });
+    for (const waited of [second, third]) {
+      expect(waited).toMatchObject({
+        outcome: "existing",
+        projectId,
+        environment: first.environment,
+      });
+    }
+    expect(await environments()).toHaveLength(1);
+    expect(await storage.getEnvironmentsByProject(other)).toEqual([]);
+    expect(new Set(started)).toEqual(new Set([first.environment!.id]));
+  });
+
+  test("a waiting project still gets its own launch when the first one fails", async () => {
+    const other = (
+      await storage.addProject({
+        ...createProject("https://github.com/acme/repo.git"),
+        gitUrl: "git@github.com:acme/repo.git",
+      })
+    ).id;
+    let reads = 0;
+    fake.on("GET", "/repos/acme/repo/pulls/7", () =>
+      reads++ === 0 ? json({ message: "down" }, { status: 500 }) : json(apiPull({ head: head() })),
+    );
+    const [first, second] = await Promise.allSettled([
+      fix({ projectId }),
+      fix({ projectId: other }),
+    ]);
+    expect(first.status).toBe("rejected");
+    expect(second).toMatchObject({
+      status: "fulfilled",
+      value: { outcome: "started", projectId: other },
+    });
+  });
+
+  test("another commit's job output never reaches the first message", async () => {
+    fake.on("GET", "/repos/acme/repo/actions/jobs/11", {
+      id: 11,
+      run_id: 50,
+      head_sha: NEW_SHA,
+      name: "older job",
+      status: "completed",
+      steps: [{ name: "Older step", conclusion: "failure" }],
+    });
+    fake.on("GET", "/repos/acme/repo/check-runs/11/annotations", [
+      { annotation_level: "failure", message: "older annotation", path: "a.ts", start_line: 1 },
+    ]);
+    expect((await fix()).outcome).toBe("started");
+    const prompt = (await environments())[0]!.initialPrompt!;
+    for (const text of [LOG_TEXT, "older job", "Older step", "older annotation"]) {
+      expect(prompt).not.toContain(text);
+    }
+    expect(prompt).toContain("did not run for the pull request's commit");
+  });
+
+  test("another CI system's explanation reaches the agent", async () => {
+    fake.on("GET", `/repos/acme/repo/commits/${HEAD_SHA}/check-runs`, {
+      check_runs: [
+        {
+          id: 21,
+          name: "coverage",
+          status: "completed",
+          conclusion: "failure",
+          details_url: "https://coverage.example/1",
+          app: { name: "Coverage", slug: "coverage" },
+          output: { title: "Coverage fell", summary: "Patch covers 61% of its 80% target." },
+        },
+      ],
+    });
+    await fix();
+    const prompt = (await environments())[0]!.initialPrompt!;
+    expect(prompt).toContain("Coverage fell");
+    expect(prompt).toContain("Patch covers 61% of its 80% target.");
   });
 
   test("tells the user and the agent about other environments on the branch", async () => {

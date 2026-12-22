@@ -299,6 +299,7 @@ export const GitHubFailedCheckLogSchema = modelRecord<GitHubFailedCheckLog>()({
 
 export const GitHubFailedChecksRerunSchema = modelRecord<GitHubFailedChecksRerun>()({
   runIds: Schema.Array(Schema.Finite),
+  attempts: Schema.Array(Schema.String),
   failures: Schema.Array(openRecord({ runId: Schema.Finite, message: Schema.String })),
 }).annotate({ identifier: "GitHubFailedChecksRerun" });
 

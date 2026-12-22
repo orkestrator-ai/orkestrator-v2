@@ -30,9 +30,17 @@ describe("GitHub Actions job links", () => {
   });
 
   test("a link into another repository is not this pull request's job", () => {
-    const check = { detailsUrl: "https://github.com/acme/repo/actions/runs/12/job/34" };
+    const check = {
+      detailsUrl: "https://github.com/acme/repo/actions/runs/12/job/34",
+      githubActions: true,
+    } as const;
     expect(gitHubActionsJobOf({ owner: "ACME", repo: "Repo" }, check)?.jobId).toBe(34);
     expect(gitHubActionsJobOf({ owner: "acme", repo: "other" }, check)).toBeNull();
+  });
+
+  test("another CI system's link to a job is not its job", () => {
+    const check = { detailsUrl: "https://github.com/acme/repo/actions/runs/12/job/34" };
+    expect(gitHubActionsJobOf({ owner: "acme", repo: "repo" }, check)).toBeNull();
   });
 });
 

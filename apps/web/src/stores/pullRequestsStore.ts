@@ -33,7 +33,6 @@ import {
 } from "@orkestrator/protocol/github-pull-requests";
 
 import {
-  gitHubActionsJobOf,
   isFailingCheck,
   type GitHubCheckFixResult,
   type GitHubFailedChecksRerun,
@@ -1151,19 +1150,13 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
       rerunFailedChecks: (ref) =>
         runMutation(set, get, `rerun-checks:${gitHubPullRequestKey(ref)}`, async () => {
           const key = gitHubPullRequestKey(ref);
-          const before = get().details.get(key);
           const result = await api().rerunGitHubPullRequestFailedChecks(ref);
-          const attempts = new Set<string>();
-          for (const check of [
-            ...(before?.checks ?? []),
-            ...(get().details.get(key)?.checks ?? []),
-          ]) {
-            const job = isFailingCheck(check) ? gitHubActionsJobOf(ref, check) : null;
-            if (job && check.detailsUrl && result.runIds.includes(job.runId)) {
-              attempts.add(check.detailsUrl);
-            }
-          }
-          reruns.set(key, { attempts, until: Date.now() + RERUN_CHECKS_PENDING_MS });
+          // Only what the backend re-ran: a snapshot read meanwhile may already
+          // show a new attempt of the same run, and its failure is news.
+          reruns.set(key, {
+            attempts: new Set(result.attempts),
+            until: Date.now() + RERUN_CHECKS_PENDING_MS,
+          });
           set((state) => {
             const patched = patchDetail(state, key, (detail) => withReruns(key, detail));
             const checksState = patched.details?.get(key)?.checksState;

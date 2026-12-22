@@ -280,7 +280,12 @@ export function registerGitHubPullRequestCommands(
 
   register(getGitHubFailedCheckLogCommand, async (args, context) => {
     const repository = repositoryArgs(args);
-    return withGitHubToken(context, (token) => readFailedCheckLog(token, repository, args.jobId));
+    return withGitHubToken(context, (token) =>
+      readFailedCheckLog(token, repository, args.jobId, {
+        runId: args.runId,
+        headSha: args.headSha,
+      }),
+    );
   });
 
   register(rerunGitHubPullRequestFailedChecksCommand, async (args, context) => {

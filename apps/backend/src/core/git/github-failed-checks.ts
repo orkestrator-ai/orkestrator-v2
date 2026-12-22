@@ -36,7 +36,6 @@ import {
   type GitHubConditionalCache,
 } from "./github-pull-requests.js";
 import {
-  CUT_LOG_NOTICE,
   downloadJobLogTail,
   GITHUB_REPOSITORY_LIMITS,
   readJobAnnotations,
@@ -58,6 +57,7 @@ export const FAILED_CHECK_LIMITS = {
 } as const;
 
 const L = FAILED_CHECK_LIMITS;
+const CUT_LOG_REASON = `The log is longer than ${GITHUB_REPOSITORY_LIMITS.logDownloadBytes / (1024 * 1024)} MiB, so its end, where the failure is, was not read.`;
 
 type Repository = { owner: string; repo: string };
 type RequestOptions = { fetchImpl?: GitHubFetch };
@@ -108,10 +108,14 @@ function tailOf(lines: readonly string[], maxChars: number): { text: string; cli
  * The failed part of a job log: each step that reported an error, up to its
  * last error, leaving out the steps that passed and the clean-up after the
  * failure. A log without an error marker (a cancelled job) gives its end.
+ *
+ * `truncated` is about that part only: lines of a failed step are missing.
+ * `startMissing` says `raw` begins somewhere inside the log.
  */
 export function failedPartOfLog(
   raw: string,
   maxChars: number = L.logChars,
+  startMissing = false,
 ): { text: string; truncated: boolean } {
   const steps: string[][] = [[]];
   for (const rawLine of raw.split(/\r?\n/)) {
@@ -119,13 +123,16 @@ export function failedPartOfLog(
     if (line.startsWith(STEP_START)) steps.push([]);
     if (line !== "##[endgroup]") steps.at(-1)?.push(line);
   }
-  const failed = steps.flatMap((lines) => {
+  let startsInFailedStep = false;
+  const failed = steps.flatMap((lines, index) => {
     const last = lines.findLastIndex((line) => line.startsWith(ERROR_MARKER));
-    return last < 0 ? [] : [lines.slice(0, last + 1).map(readableLine)];
+    if (last < 0) return [];
+    if (index === 0) startsInFailedStep = true;
+    return [lines.slice(0, last + 1).map(readableLine)];
   });
   if (failed.length === 0) {
     const { text, clipped } = tailOf(steps.flat().map(readableLine), maxChars);
-    return { text, truncated: clipped };
+    return { text, truncated: clipped || startMissing };
   }
   const kept = failed.slice(-L.logSections);
   const separator = "\n…\n";
@@ -133,7 +140,10 @@ export function failedPartOfLog(
   const parts = kept.map((lines) => tailOf(lines, share));
   return {
     text: parts.map((part) => part.text).join(separator),
-    truncated: failed.length < steps.length || parts.some((part) => part.clipped),
+    truncated:
+      failed.length > kept.length ||
+      parts.some((part) => part.clipped) ||
+      (startMissing && startsInFailedStep),
   };
 }
 
@@ -159,22 +169,41 @@ function readFailure(error: unknown, token: string): string {
     : "GitHub could not be reached for this log.";
 }
 
+/** Where a check says its job ran. Whoever created the check chose its link. */
+export type ExpectedJob = { runId: number; headSha: string };
+
 /**
  * One failed GitHub Actions job: its failed steps, its annotations and the
  * failed part of its log. Never throws for a read GitHub refused or failed;
  * `unavailableReason` then says why there is no log.
+ *
+ * The job must be of the expected run and commit. Until GitHub confirms that,
+ * nothing it wrote is read, so another commit's output is never taken for this
+ * one's failure.
  */
 export async function readFailedCheckLog(
   token: string,
   repository: Repository,
   jobId: number,
+  expected: ExpectedJob,
   { fetchImpl = fetch }: RequestOptions = {},
 ): Promise<GitHubFailedCheckLog> {
   if (!Number.isSafeInteger(jobId) || jobId <= 0) {
     throw new GitHubApiError("jobId must be a positive integer.", { code: "validation" });
   }
   const access = { owner: repository.owner, name: repository.repo };
-  const readJob = async () => {
+  const unread = (unavailableReason: string): GitHubFailedCheckLog => ({
+    jobId,
+    jobName: "",
+    // GitHub redirects a check run's address to its job page.
+    htmlUrl: `https://github.com/${repository.owner}/${repository.repo}/runs/${jobId}`,
+    failedSteps: [],
+    annotations: [],
+    truncated: false,
+    unavailableReason,
+  });
+  let job: Record<string, unknown>;
+  try {
     const { data } = await githubRequest<unknown>(
       token,
       `${repoPath(repository)}/actions/jobs/${jobId}`,
@@ -182,45 +211,45 @@ export async function readFailedCheckLog(
       {},
       fetchImpl,
     );
-    return isRecord(data) ? data : {};
-  };
-  const [job, annotations, tail] = await Promise.all([
-    readJob().catch(() => null),
+    job = isRecord(data) ? data : {};
+  } catch (error) {
+    return unread(readFailure(error, token));
+  }
+  if (numberValue(job.run_id) !== expected.runId || job.head_sha !== expected.headSha) {
+    return unread("This check links to a job that did not run for the pull request's commit.");
+  }
+  const [annotations, tail] = await Promise.all([
     readJobAnnotations(token, access, jobId, fetchImpl).catch(() => null),
     downloadJobLogTail(token, access, jobId, L.logWindowChars, fetchImpl).catch(
       (error: unknown) => ({ status: "failed" as const, reason: readFailure(error, token) }),
     ),
   ]);
-  const jobUrl = job ? stringValue(job.html_url) : "";
+  const jobUrl = stringValue(job.html_url);
   const result: GitHubFailedCheckLog = {
     jobId,
-    jobName: job ? stringValue(job.name).slice(0, L.nameChars) : "",
-    ...(job && stringValue(job.workflow_name)
+    jobName: stringValue(job.name).slice(0, L.nameChars),
+    ...(stringValue(job.workflow_name)
       ? { workflowName: stringValue(job.workflow_name).slice(0, L.nameChars) }
       : {}),
-    // GitHub redirects a check run's address to its job page.
-    htmlUrl: jobUrl.startsWith("https://github.com/")
-      ? jobUrl
-      : `https://github.com/${repository.owner}/${repository.repo}/runs/${jobId}`,
-    failedSteps: job ? failedStepNames(job) : [],
+    htmlUrl: jobUrl.startsWith("https://github.com/") ? jobUrl : unread("").htmlUrl,
+    failedSteps: failedStepNames(job),
     annotations: annotations?.annotations ?? [],
     truncated: false,
   };
   switch (tail.status) {
     case "available": {
-      const part = failedPartOfLog(tail.text);
+      // The failure is at a log's end. What precedes the cut is mostly steps
+      // that passed, which would read as the failure.
+      if (tail.cut) return { ...result, unavailableReason: CUT_LOG_REASON };
+      const part = failedPartOfLog(tail.text, L.logChars, tail.clipped);
       if (!part.text.trim()) return { ...result, unavailableReason: "The job wrote no log." };
-      return {
-        ...result,
-        log: tail.cut ? `${CUT_LOG_NOTICE}\n${part.text}` : part.text,
-        truncated: part.truncated || tail.clipped || tail.cut,
-      };
+      return { ...result, log: part.text, truncated: part.truncated };
     }
     case "missing":
       return {
         ...result,
         unavailableReason:
-          job && stringValue(job.status) && job.status !== "completed"
+          stringValue(job.status) && job.status !== "completed"
             ? "The job is still running, so its log isn't ready."
             : "The log has expired or isn't available on GitHub.",
       };
@@ -249,12 +278,13 @@ function unreadLog(link: GitHubActionsJobLink, href: string, reason: string): Gi
 }
 
 /**
- * The failing checks among `checks`, in order, each with its job and log. One
- * unreadable log never fails the others.
+ * The failing checks among `checks` of the commit `headSha`, in order, each
+ * with its job and log. One unreadable log never fails the others.
  */
 export async function readFailedChecks(
   token: string,
   repository: Repository,
+  headSha: string,
   checks: readonly GitHubPullRequestCheck[],
   options: RequestOptions = {},
 ): Promise<FailedCheckReport[]> {
@@ -263,7 +293,7 @@ export async function readFailedChecks(
     actions: gitHubActionsJobOf(repository, check),
     log: null,
   }));
-  const wanted: { report: FailedCheckReport; jobId: number }[] = [];
+  const wanted: { report: FailedCheckReport; jobId: number; runId: number }[] = [];
   for (const report of reports) {
     const { actions, check } = report;
     if (!actions) continue;
@@ -273,17 +303,28 @@ export async function readFailedChecks(
     } else if (wanted.length >= L.logs) {
       report.log = unreadLog(actions, href, `Only the first ${L.logs} failed logs are read.`);
     } else {
-      wanted.push({ report, jobId: actions.jobId });
+      wanted.push({ report, jobId: actions.jobId, runId: actions.runId });
     }
   }
   let next = 0;
   const work = async () => {
     for (let item = wanted[next++]; item; item = wanted[next++]) {
-      item.report.log = await readFailedCheckLog(token, repository, item.jobId, options);
+      const { report, jobId, runId } = item;
+      const log = await readFailedCheckLog(token, repository, jobId, { runId, headSha }, options);
+      // The check's own link still helps when its job could not be confirmed.
+      report.log = log.jobName ? log : { ...log, htmlUrl: report.check.detailsUrl ?? log.htmlUrl };
     }
   };
   await Promise.all(Array.from({ length: L.concurrentLogs }, work));
   return reports;
+}
+
+/** Why "nothing is failing" cannot be claimed: GitHub did not show every check. */
+export function unreadableChecksError(): GitHubApiError {
+  return new GitHubApiError(
+    "The GitHub credential can't read this repository's checks. Give it read access to checks and commit statuses, then try again.",
+    { code: "permission" },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -301,18 +342,22 @@ export async function rerunFailedChecks(
 ): Promise<GitHubFailedChecksRerun> {
   const { fetchImpl = fetch } = options;
   const detail = await getGitHubPullRequest(token, ref, options);
-  const runIds = new Set<number>();
+  /** The failed attempts of each workflow run, by their link. */
+  const runs = new Map<number, string[]>();
   for (const check of detail.checks) {
     const link = isFailingCheck(check) ? gitHubActionsJobOf(ref, check) : null;
-    if (link) runIds.add(link.runId);
+    if (!link || !check.detailsUrl) continue;
+    const attempts = runs.get(link.runId) ?? [];
+    runs.set(link.runId, [...attempts, check.detailsUrl]);
   }
-  if (runIds.size === 0) {
+  if (runs.size === 0) {
+    if (detail.checksUnreadable) throw unreadableChecksError();
     throw new GitHubApiError("No GitHub Actions jobs are failing on the latest commit.", {
       code: "validation",
     });
   }
-  const result: GitHubFailedChecksRerun = { runIds: [], failures: [] };
-  for (const runId of runIds) {
+  const result: GitHubFailedChecksRerun = { runIds: [], attempts: [], failures: [] };
+  for (const [runId, attempts] of runs) {
     try {
       const { data: run } = await githubRequest<unknown>(
         token,
@@ -328,6 +373,7 @@ export async function rerunFailedChecks(
       }
       await rerunWorkflowRun(token, { owner: ref.owner, name: ref.repo }, runId, true, fetchImpl);
       result.runIds.push(runId);
+      result.attempts.push(...attempts);
     } catch (error) {
       result.failures.push({ runId, message: sanitizeGitHubError(error, token) });
     }

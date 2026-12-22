@@ -13,7 +13,12 @@ import { pullRequestsStore } from "@/stores/pullRequestsStore";
 import { uiStore } from "@/stores/uiStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import { mockToastError, mockToastInfo, mockToastSuccess } from "../../../../../tests/mocks/sonner";
+import {
+  mockToastError,
+  mockToastInfo,
+  mockToastSuccess,
+  mockToastWarning,
+} from "../../../../../tests/mocks/sonner";
 import { PullRequestList } from "./PullRequestList";
 import { PullRequestView } from "./PullRequestView";
 import {
@@ -36,6 +41,7 @@ const unit: GitHubPullRequestCheck = {
   context: "GitHub Actions",
   conclusion: "failure",
   detailsUrl: jobUrl(50, 11),
+  githubActions: true,
 };
 const deploy: GitHubPullRequestCheck = {
   name: "deploy",
@@ -87,7 +93,9 @@ beforeEach(() => {
   appCommandStore(environmentStore).setState({ environments: [] });
   appCommandStore(uiStore).setState({ selectedProjectId: null, selectedEnvironmentId: null });
   trackProject();
-  for (const toast of [mockToastError, mockToastInfo, mockToastSuccess]) toast.mockClear();
+  for (const toast of [mockToastError, mockToastInfo, mockToastSuccess, mockToastWarning]) {
+    toast.mockClear();
+  }
 });
 afterEach(() => {
   window.orkestrator = originalOrkestrator;
@@ -155,7 +163,7 @@ describe("the failing marker", () => {
     const log = await screen.findByLabelText("End of the log of unit");
     expect(log.textContent).toBe("expected 1, got 2");
     expect(callsFor("get_github_failed_check_log")).toEqual([
-      { owner: "acme", repo: "widget", jobId: 11 },
+      { owner: "acme", repo: "widget", jobId: 11, runId: 50, headSha: "abc1234def5678" },
     ]);
 
     fireEvent.click(item(await openMarker(), "deploy"));
@@ -204,6 +212,37 @@ describe("the failing marker", () => {
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-fix");
   });
 
+  test("says so when nothing fails by the time it is asked", async () => {
+    backend(() => failing(), {
+      fix_github_pull_request_checks: () => ({
+        ...started,
+        outcome: "not-failing",
+        environment: undefined,
+      }),
+    });
+    renderView();
+    fireEvent.click(item(await openMarker(), "Fix with agent"));
+    await waitFor(() =>
+      expect(mockToastInfo.mock.calls.at(-1)?.[0]).toBe("The latest commit has no failing checks"),
+    );
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBeNull();
+  });
+
+  test("reports why an environment could not start, and can be tried again", async () => {
+    backend(() => failing(), {
+      fix_github_pull_request_checks: () => {
+        throw new Error("The GitHub credential can't read this repository's checks.");
+      },
+    });
+    renderView();
+    fireEvent.click(item(await openMarker(), "Fix with agent"));
+    await waitFor(() => expect(mockToastError).toHaveBeenCalled());
+    const [title, options] = mockToastError.mock.calls.at(-1) as [string, { description: string }];
+    expect(title).toBe("Could not start an environment for these checks");
+    expect(options.description).toContain("can't read this repository's checks");
+    expect(isDisabled(item(await openMarker(), "Fix with agent"))).toBe(false);
+  });
+
   test("cannot start twice while a launch is running", async () => {
     const launch = deferred<GitHubCheckFixResult>();
     backend(() => failing(), { fix_github_pull_request_checks: () => launch.promise });
@@ -238,7 +277,11 @@ describe("the failing marker", () => {
   test("re-run shows the jobs as running although GitHub still reports the old attempt", async () => {
     let checks = [unit];
     backend(() => failing({ checks }), {
-      rerun_github_pull_request_failed_checks: () => ({ runIds: [50], failures: [] }),
+      rerun_github_pull_request_failed_checks: () => ({
+        runIds: [50],
+        attempts: [jobUrl(50, 11)],
+        failures: [],
+      }),
     });
     renderView();
     fireEvent.click(item(await openMarker(), "Re-run failed jobs"));
@@ -250,6 +293,39 @@ describe("the failing marker", () => {
     checks = [{ ...unit, detailsUrl: jobUrl(50, 12) }];
     await act(() => appCommandStore(pullRequestsStore).getState().loadDetail(prRef));
     expect(screen.getByTestId("checks-summary").textContent).toBe("1 failing");
+  });
+
+  test("warns when only some workflows were re-run, and keeps the others failed", async () => {
+    const lint: GitHubPullRequestCheck = { ...unit, name: "lint", detailsUrl: jobUrl(51, 12) };
+    let checks = [unit, lint];
+    backend(() => failing({ checks }), {
+      rerun_github_pull_request_failed_checks: () => ({
+        runIds: [50],
+        attempts: [jobUrl(50, 11)],
+        failures: [{ runId: 51, message: "This workflow is already running" }],
+      }),
+    });
+    renderView();
+    fireEvent.click(item(await openMarker(), "Re-run failed jobs"));
+    await waitFor(() => expect(mockToastWarning).toHaveBeenCalled());
+    expect(mockToastWarning.mock.calls.at(-1)).toEqual([
+      "Some failed jobs could not be re-run",
+      { description: "This workflow is already running" },
+    ]);
+    const menu = await openMarker();
+    expect(within(menu).getByText("lint")).toBeTruthy();
+    expect(within(menu).queryByText("unit") === null).toBe(true);
+
+    // Its new attempt passed: that ends the wait, which outlives this test's store reset.
+    checks = [{ ...unit, conclusion: "success", detailsUrl: jobUrl(50, 13) }, lint];
+    await act(() => appCommandStore(pullRequestsStore).getState().loadDetail(prRef));
+    expect(screen.getByTestId("checks-summary").textContent).toContain("1 failing");
+  });
+
+  test("offers no re-run for another CI system that links to an Actions job", async () => {
+    backend(() => failing({ checks: [{ ...unit, githubActions: undefined }] }));
+    renderView();
+    expect(isDisabled(item(await openMarker(), "Re-run failed jobs"))).toBe(true);
   });
 
   test("reports a refused re-run and leaves the checks failed", async () => {
@@ -280,6 +356,25 @@ describe("a failed check in the summary", () => {
     expect(panel.textContent).toContain("expected 1, got 2");
     fireEvent.click(within(panel).getByRole("button", { name: "Open the full log on GitHub" }));
     await waitFor(() => expect(openExternal).toHaveBeenCalledWith(jobUrl(50, 11)));
+  });
+
+  test("says a log is cut only when part of the failure is missing", async () => {
+    let truncated = false;
+    backend(() => failing(), {
+      get_github_failed_check_log: () => ({ ...jobLog, truncated }),
+    });
+    const notice = () => screen.queryByText("Only the end of the failed steps is shown.");
+    const view = renderView();
+    fireEvent.click(within(await checks()).getByRole("button", { name: /^Failed ?unit/ }));
+    expect(await screen.findByLabelText("End of the log of unit")).toBeTruthy();
+    expect(notice() === null).toBe(true);
+
+    truncated = true;
+    view.unmount();
+    renderView();
+    fireEvent.click(within(await checks()).getByRole("button", { name: /^Failed ?unit/ }));
+    expect(await screen.findByLabelText("End of the log of unit")).toBeTruthy();
+    expect(notice() === null).toBe(false);
   });
 
   test("another system's check shows its summary and link, but no log", async () => {

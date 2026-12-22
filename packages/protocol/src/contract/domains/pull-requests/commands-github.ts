@@ -481,7 +481,13 @@ export const getGitHubFailedCheckLogCommand = defineCommand({
   since: 4,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ ...repositoryRef, jobId: Schema.Finite }),
+  args: Schema.Struct({
+    ...repositoryRef,
+    jobId: Schema.Finite,
+    /** The run the check links to and the commit it is on: a job of neither is not read. */
+    runId: Schema.Finite,
+    headSha: Schema.NonEmptyString,
+  }),
   result: GitHubFailedCheckLogSchema,
   critical: [],
 });

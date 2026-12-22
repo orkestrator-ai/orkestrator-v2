@@ -58,12 +58,14 @@ export function parseGitHubActionsJobLink(href: string | undefined): GitHubActio
 
 /**
  * The GitHub Actions job behind a check of this repository. Checks of other CI
- * systems, and links into another repository, answer null: they stay links.
+ * systems, whatever they link to, and links into another repository answer
+ * null: they stay links.
  */
 export function gitHubActionsJobOf(
   repository: { owner: string; repo: string },
-  check: Pick<GitHubPullRequestCheck, "detailsUrl">,
+  check: Pick<GitHubPullRequestCheck, "detailsUrl" | "githubActions">,
 ): GitHubActionsJobLink | null {
+  if (!check.githubActions) return null;
   const link = parseGitHubActionsJobLink(check.detailsUrl);
   return link &&
     link.owner.toLowerCase() === repository.owner.toLowerCase() &&
@@ -128,7 +130,7 @@ export type GitHubFailedCheckLog = {
   annotations: GitHubCheckAnnotation[];
   /** Plain text ending at the failure; absent when it could not be read. */
   log?: string;
-  /** `log` leaves out earlier lines of the job. */
+  /** `log` leaves out earlier lines of the failed steps. Steps that passed don't count. */
   truncated: boolean;
   /** Why there is no `log`. */
   unavailableReason?: string;
@@ -137,6 +139,8 @@ export type GitHubFailedCheckLog = {
 export type GitHubFailedChecksRerun = {
   /** Workflow runs whose failed jobs GitHub accepted for another attempt. */
   runIds: number[];
+  /** The links of those runs' failed checks: the attempts the re-run replaces. */
+  attempts: string[];
   failures: { runId: number; message: string }[];
 };
 

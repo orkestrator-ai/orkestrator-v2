@@ -62,10 +62,28 @@ function detail(): GitHubPullRequestDetail {
     assignees: [],
     reviewers: [],
     checks: [
-      { name: "typecheck", context: "CI", conclusion: "success", detailsUrl: job(50, 10) },
+      {
+        name: "typecheck",
+        context: "CI",
+        conclusion: "success",
+        detailsUrl: job(50, 10),
+        githubActions: true,
+      },
       rerun
-        ? { name: "unit tests", context: "CI", conclusion: "pending", detailsUrl: job(50, 21) }
-        : { name: "unit tests", context: "CI", conclusion: "failure", detailsUrl: job(50, 11) },
+        ? {
+            name: "unit tests",
+            context: "CI",
+            conclusion: "pending",
+            detailsUrl: job(50, 21),
+            githubActions: true,
+          }
+        : {
+            name: "unit tests",
+            context: "CI",
+            conclusion: "failure",
+            detailsUrl: job(50, 11),
+            githubActions: true,
+          },
       {
         name: "preview deployment",
         context: "Vercel",
@@ -177,7 +195,7 @@ const answers: Record<string, () => unknown> = {
   get_github_failed_check_log: failedLog,
   rerun_github_pull_request_failed_checks: () => {
     rerun = true;
-    return { runIds: [50], failures: [] };
+    return { runIds: [50], attempts: [job(50, 11)], failures: [] };
   },
   fix_github_pull_request_checks: () => ({
     outcome: state === "existing" ? "existing" : "started",

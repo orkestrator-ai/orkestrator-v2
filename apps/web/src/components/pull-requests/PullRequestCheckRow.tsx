@@ -69,12 +69,16 @@ function LogText({ text, name }: { text: string; name: string }) {
 /** The failed steps, annotations and end of the log of one GitHub Actions job. */
 function FailedCheckLog({
   pullRequest,
+  headSha,
   jobId,
+  runId,
   name,
   fallbackUrl,
 }: {
   pullRequest: GitHubPullRequestRef;
+  headSha: string;
   jobId: number;
+  runId: number;
   name: string;
   fallbackUrl: string;
 }) {
@@ -87,7 +91,7 @@ function FailedCheckLog({
   useEffect(() => {
     let current = true;
     backend
-      .getGitHubFailedCheckLog({ owner, repo }, jobId)
+      .getGitHubFailedCheckLog({ owner, repo }, { jobId, runId, headSha })
       .then(
         (value) => {
           if (!current) return;
@@ -104,7 +108,7 @@ function FailedCheckLog({
     return () => {
       current = false;
     };
-  }, [backend, owner, repo, jobId, attempt]);
+  }, [backend, owner, repo, jobId, runId, headSha, attempt]);
   const retry = useCallback(() => {
     setReading(true);
     setAttempt((value) => value + 1);
@@ -173,16 +177,20 @@ function FailedCheckLog({
  */
 export function PullRequestCheckRow({
   pullRequest,
+  headSha,
   check,
   reveal,
 }: {
   pullRequest: GitHubPullRequestRef;
+  /** The commit the check is on. */
+  headSha: string;
   check: GitHubPullRequestCheck;
   /** A request to show this check's log; a new object asks again. */
   reveal?: object | null;
 }) {
   const failing = isFailingCheck(check);
-  const jobId = failing ? gitHubActionsJobOf(pullRequest, check)?.jobId : undefined;
+  const job = failing ? gitHubActionsJobOf(pullRequest, check) : null;
+  const jobId = job?.jobId;
   const [open, setOpen] = useState(Boolean(reveal));
   const [shownReveal, setShownReveal] = useState(reveal);
   if (reveal !== shownReveal) {
@@ -248,11 +256,13 @@ export function PullRequestCheckRow({
           </Button>
         )}
       </div>
-      {jobId && open && (
+      {job && jobId && open && (
         <div id={contentId}>
           <FailedCheckLog
             pullRequest={pullRequest}
+            headSha={headSha}
             jobId={jobId}
+            runId={job.runId}
             name={check.name}
             fallbackUrl={check.detailsUrl ?? ""}
           />

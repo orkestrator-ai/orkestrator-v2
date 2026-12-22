@@ -722,7 +722,7 @@ export async function downloadJobLogTail(
   return { status: "available", text: tail, clipped: read > tail.length, cut };
 }
 
-export const CUT_LOG_NOTICE = `(log longer than ${L.logDownloadBytes / (1024 * 1024)} MiB; this is the end of its first part)`;
+const CUT_LOG_NOTICE = `(log longer than ${L.logDownloadBytes / (1024 * 1024)} MiB; this is the end of its first part)`;
 
 /** {@link downloadJobLogTail} as one string, saying in brackets why there is no log. */
 export async function readJobLogTail(

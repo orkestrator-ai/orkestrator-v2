@@ -321,15 +321,17 @@ export function createGithubPullRequestsApi(client: BackendClient) {
     });
   }
 
-  /** The failed part of one GitHub Actions job's log. */
+  /** The failed part of one GitHub Actions job's log, if it ran for that commit. */
   async function getGitHubFailedCheckLog(
     repository: { owner: string; repo: string },
-    jobId: number,
+    job: { jobId: number; runId: number; headSha: string },
   ): Promise<GitHubFailedCheckLog> {
     return api().get_github_failed_check_log({
       owner: repository.owner,
       repo: repository.repo,
-      jobId,
+      jobId: job.jobId,
+      runId: job.runId,
+      headSha: job.headSha,
     });
   }
 

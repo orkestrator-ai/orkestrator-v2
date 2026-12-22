@@ -31,12 +31,17 @@ import type { CommandContext } from "../commands/index.js";
 import { gitRefExists, resolveRemoteWorktreeStartPoint } from "../commands/files.js";
 import { environmentIsDeleting } from "../commands/pr-monitor.js";
 import { defaultLaunchAgent, launchEnvironmentCreateInput } from "../control-shared-actions.js";
-import { getGitHubPullRequest, readFailedChecks, sanitizeGitHubError } from "../git/index.js";
+import {
+  getGitHubPullRequest,
+  readFailedChecks,
+  sanitizeGitHubError,
+  unreadableChecksError,
+} from "../git/index.js";
 import type { Environment, Project } from "../models.js";
 import { buildCheckFixPrompt } from "./prompt.js";
 
-/** Reads of a pull request whose branch keeps moving before giving up. */
-const MAX_HEAD_READS = 4;
+/** Reads of a pull request whose commit or checks keep changing before giving up. */
+const MAX_READS = 4;
 
 export type CheckFixHost = {
   /** The GitHub credential from Settings; throws when there is none. */
@@ -59,6 +64,32 @@ const named = ({ id, name }: { id: string; name: string }): GitHubCheckFixEnviro
 function isLinkedTo(environment: Environment, key: string): boolean {
   const linked = environment.prUrl ? parseGitHubPullRequestLink(environment.prUrl) : null;
   return linked !== null && gitHubPullRequestKey(linked) === key;
+}
+
+/** Which attempts failed. A re-run replaces an attempt's link, a pass removes it. */
+function failingAttempts(detail: GitHubPullRequestDetail): string {
+  return JSON.stringify(
+    detail.checks
+      .filter(isFailingCheck)
+      .map(({ name, context, conclusion, detailsUrl }) =>
+        JSON.stringify([name, context, conclusion, detailsUrl]),
+      )
+      .sort(),
+  );
+}
+
+/**
+ * Whether the environment's start or setup failed before its agent got the
+ * first message. Failing clears the launch, so starting the environment again
+ * would leave it without an agent. Any agent session means it was put to use.
+ */
+async function failedBeforeAgent(
+  environment: Environment,
+  { storage }: CommandContext,
+): Promise<boolean> {
+  if (environment.status !== "error" || environment.pendingAgentLaunch) return false;
+  const sessions = await storage.listNativeAgentSessions();
+  return !sessions.some((session) => session.environmentId === environment.id);
 }
 
 /** The commit the environment starts from must exist in the checkout its worktree is added to. */
@@ -94,7 +125,7 @@ export async function launchCheckFix(
 ): Promise<GitHubCheckFixResult> {
   const { storage } = context;
   const projects = projectsOfGitHubRepository(ref, await storage.loadProjects());
-  const project = projects.find((candidate) => candidate.id === projectId) ?? projects[0];
+  const requested = projects.find((candidate) => candidate.id === projectId) ?? projects[0];
   const token = await host.gitHubToken(context);
   const readPullRequest = () =>
     getGitHubPullRequest(token, ref).catch((error: unknown) => {
@@ -109,9 +140,9 @@ export async function launchCheckFix(
       state: detail.state,
       checksState: "failure",
       isCrossRepository: detail.isCrossRepository,
-      hasProject: project !== undefined,
+      hasProject: requested !== undefined,
     });
-    if (blocked || !project) throw new Error(blocked ?? "Project not found");
+    if (blocked || !requested) throw new Error(blocked ?? "Project not found");
     if (!isPullRequestBranchName(detail.headRef)) {
       throw new Error("The pull request's branch name can't be used here");
     }
@@ -134,35 +165,51 @@ export async function launchCheckFix(
           (environment.branch === headRef || isLinkedTo(environment, key)),
       )
       .map(named);
-    if (existing) {
+    const asExisting = (environment: Environment): GitHubCheckFixResult => ({
+      outcome: "existing",
+      headSha,
+      projectId: environment.projectId,
+      environment: named(environment),
+      otherEnvironments,
+    });
+    const retried = existing && (await failedBeforeAgent(existing, context)) ? existing : undefined;
+    if (existing && !retried) {
       // Created, but the backend stopped before its start was accepted.
-      if (existing.status === "stopped" && existing.pendingAgentLaunch) {
+      if (
+        existing.pendingAgentLaunch &&
+        (existing.status === "stopped" || existing.status === "error")
+      ) {
         await host.startEnvironment(existing.id, context);
       }
-      return {
-        outcome: "existing",
-        headSha,
-        projectId: existing.projectId,
-        environment: named(existing),
-        otherEnvironments,
-      };
+      return asExisting(existing);
     }
+    const project = projects.find((candidate) => candidate.id === retried?.projectId) ?? requested;
     if (!detail.checks.some(isFailingCheck)) {
+      if (detail.checksUnreadable) throw unreadableChecksError();
       return { outcome: "not-failing", headSha, projectId: project.id, otherEnvironments };
     }
 
-    const { agent, environmentType } = await launchSettings(context, project);
+    const settings = await launchSettings(context, project);
+    const { agent } = settings;
+    const environmentType = retried?.environmentType ?? settings.environmentType;
     const [reports, commitAvailable] = await Promise.all([
-      readFailedChecks(token, ref, detail.checks),
+      readFailedChecks(token, ref, headSha, detail.checks),
       project.localPath && environmentType === "local"
         ? fetchHeadCommit(context, project.localPath, detail)
         : true,
     ]);
 
     const latest = await readPullRequest();
-    if (latest.headSha !== headSha || latest.state !== "open") {
-      if (read >= MAX_HEAD_READS) {
-        throw new Error("The pull request keeps getting new commits. Try again in a moment.");
+    // The reports are only true of the attempts they were read from.
+    if (
+      latest.headSha !== headSha ||
+      latest.state !== "open" ||
+      failingAttempts(latest) !== failingAttempts(detail)
+    ) {
+      if (read >= MAX_READS) {
+        throw new Error(
+          "The pull request's commits or checks keep changing. Try again in a moment.",
+        );
       }
       detail = latest;
       continue;
@@ -173,10 +220,24 @@ export async function launchCheckFix(
       );
     }
 
+    const prompt = buildCheckFixPrompt({ detail: latest, reports, otherEnvironments });
+    if (retried) {
+      // One environment per commit: start the failed one again with today's failures.
+      const armed = await storage.updateEnvironment(
+        retried.id,
+        { initialPrompt: prompt, pendingAgentLaunch: true, initialConversationMode: "build" },
+        (current) => current.status === "error" && !current.pendingAgentLaunch,
+      );
+      // Someone started it by hand meanwhile.
+      if (!armed.pendingAgentLaunch) return asExisting(armed);
+      await host.startEnvironment(armed.id, context);
+      return { ...asExisting(armed), outcome: "started" };
+    }
+
     const input = launchEnvironmentCreateInput({
       projectId: project.id,
       name: `fix-checks-pr-${ref.number}`,
-      prompt: buildCheckFixPrompt({ detail: latest, reports, otherEnvironments }),
+      prompt,
       environmentType,
       agent,
       conversationMode: "build",
@@ -211,15 +272,29 @@ export async function launchCheckFix(
   }
 }
 
-/** {@link launchCheckFix}, with callers for the same pull request sharing one launch. */
+/**
+ * {@link launchCheckFix}, one at a time per pull request. A caller for the same
+ * project, or for no particular one, shares the running launch. A caller for
+ * another project waits and then asks for itself, so it hears which project has
+ * the environment instead of getting an answer to someone else's request.
+ */
 export function createCheckFixLauncher(host: CheckFixHost) {
-  const launches = new Map<string, Promise<GitHubCheckFixResult>>();
+  type Launch = { projectId: string | undefined; result: Promise<GitHubCheckFixResult> };
+  const launches = new Map<string, Launch>();
   return (request: CheckFixRequest, context: CommandContext): Promise<GitHubCheckFixResult> => {
     const key = gitHubPullRequestKey(request.ref);
     const running = launches.get(key);
-    if (running) return running;
-    const launch = launchCheckFix(request, context, host).finally(() => launches.delete(key));
+    if (running && (!request.projectId || request.projectId === running.projectId)) {
+      return running.result;
+    }
+    const start = () => launchCheckFix(request, context, host);
+    const launch: Launch = {
+      projectId: request.projectId,
+      result: (running ? running.result.then(start, start) : start()).finally(() => {
+        if (launches.get(key) === launch) launches.delete(key);
+      }),
+    };
     launches.set(key, launch);
-    return launch;
+    return launch.result;
   };
 }

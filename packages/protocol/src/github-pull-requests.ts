@@ -97,6 +97,8 @@ export type GitHubPullRequestCheck = {
   conclusion: GitHubPullRequestCheckConclusion;
   detailsUrl?: string;
   summary?: string;
+  /** GitHub Actions itself reported it. Any other check may link to a workflow run too. */
+  githubActions?: true;
 };
 
 export type GitHubPullRequestComment = {
@@ -162,6 +164,8 @@ export type GitHubPullRequestDetail = {
   reviewers: GitHubPullRequestReviewer[];
   checks: GitHubPullRequestCheck[];
   checksState: GitHubPullRequestChecksState;
+  /** GitHub refused to list some of the checks, so `checks` may miss failures. */
+  checksUnreadable?: true;
   /** Top-level conversation comments (issue comments), oldest first. */
   comments: GitHubPullRequestComment[];
   /** Older loaded subset; GitHub contains additional comments. */

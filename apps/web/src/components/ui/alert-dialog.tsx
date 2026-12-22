@@ -11,6 +11,7 @@ import {
   MODAL_WIDTH_CLASS_NAME,
   type ModalSize,
 } from "@/components/ui/modal-theme";
+import { AfterParentPortal } from "@/components/ui/after-parent-portal";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
 
@@ -25,7 +26,11 @@ function AlertDialogTrigger({
 }
 
 function AlertDialogPortal({ ...props }: React.ComponentProps<typeof AlertDialogPrimitive.Portal>) {
-  return <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" {...props} />;
+  return (
+    <AfterParentPortal>
+      <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" {...props} />
+    </AfterParentPortal>
+  );
 }
 
 function AlertDialogOverlay({

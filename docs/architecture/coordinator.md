@@ -1128,7 +1128,9 @@ checkout is represented by one **project home** environment per project
 is a local environment whose `worktreePath` is the canonical repository root.
 `ensure_project_home_environment` creates it on first use and re-reads the
 checkout's current branch on every call. It has no sidebar row: selecting a
-project with a checkout activates its home (`useProjectHomeActivation`). The
+project with a checkout activates its home (`useProjectHomeActivation`), except
+that a link in a transcript shows the home without starting it
+([environment-links.md](environment-links.md#what-a-click-does)). The
 toolbar then shows the ordinary environment controls, acting on the home, so
 Review, Multi Review, its Address Findings session and Create PR run directly on the main
 checkout. The project tabs sit on a row beneath: **Home** shows the home's own
@@ -2066,6 +2068,9 @@ the mention, and never inside Markdown code
 (`packages/protocol/src/markdown-code-ranges.ts`); anything else, including a
 branch with unbalanced parentheses, is shown in full.
 
+In the other direction, a coordinator names environments to the user as links
+that open them ([environment-links.md](environment-links.md)).
+
 ## Attachments
 
 Pasted images and other prompt attachments are staged under application data, in
@@ -2533,6 +2538,10 @@ the workers still being waited on, filtered before the 200-row cap, so it answer
 "what am I waiting on?" without polling `list_environments` and `list_agents`.
 `coordinatorDelegationBucket` (`packages/protocol/src/coordinator.ts`) is the one
 definition of a delegation's bucket.
+
+Every coordinator result that identifies an environment or a tab carries a
+ready-made `environmentLink` to it
+([environment-links.md](environment-links.md#where-agents-get-the-address)).
 
 The poll guard (`apps/backend/src/core/control-mcp/poll-guard.ts`) covers
 `read_messages`, `get_message_status`, `list_environments`, `list_agents`,

@@ -38,12 +38,12 @@ const jobReads = () =>
     .length;
 
 /** A provider whose stream is open and whose first reconcile has landed, like a backend with no tab open. */
-async function connected() {
+async function connected(stopSettleMs = 250) {
   server = new FakeOpenCode2Server();
   clock = Date.now();
   provider = new OpenCode2Provider(server.client(), {
     monitorRetryMs: 5,
-    stopSettleMs: 250,
+    stopSettleMs,
     now: () => clock,
   });
   const session = await provider.createSession("build", "p");
@@ -97,7 +97,10 @@ describe("background jobs from job events", () => {
   });
 
   test("a stop cancels sub-agent and media jobs and reads working until they settle", async () => {
-    const { server, provider, session } = await connected();
+    // This stop needs a second sweep, for the run its cancelled reports wake.
+    // The window is wall-clock time, and 250 ms has no room for that sweep once
+    // each of its requests takes 10 ms, as on a loaded host.
+    const { server, provider, session } = await connected(1_000);
     const child = server.addChildSession(session, { job: true });
     const video = server.addBackgroundJob(session, "video");
     await until(async () => (await provider.backgroundTasks(session)).length === 2);

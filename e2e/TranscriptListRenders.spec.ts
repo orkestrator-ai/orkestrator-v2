@@ -149,6 +149,11 @@ test("neither of two visible tabs gets a nested update", async ({ page }) => {
 
 test("rows hold still whatever else the list is showing", async ({ page }) => {
   test.setTimeout(120_000);
+  // The turn's elapsed figure re-renders itself each second, and React can label
+  // that commit nested when it lands among the writes, though the list is not in
+  // it. Time stands still (timers still run) so a count is only about the list.
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
   await openTranscript(page, "?earlier=1");
   await expect(page.getByRole("button", { name: "Load earlier messages" })).toBeVisible();
   await expectNoNestedUpdates(page);
@@ -161,6 +166,16 @@ test("rows hold still whatever else the list is showing", async ({ page }) => {
     }),
   );
   await expectNoNestedUpdates(page);
+
+  // One tick of the figure is one commit: had it rendered the tab, the list
+  // would have added a nested one.
+  await settle(page);
+  await page.evaluate(() => window.transcriptListFixture!.resetCommits());
+  await page.clock.setFixedTime(now + 5_000);
+  await expect(page.getByText("5s", { exact: true })).toBeVisible();
+  await page.waitForTimeout(200);
+  const [tick] = await page.evaluate(() => window.transcriptListFixture!.commits());
+  expect(tick!.update + tick!.nested).toBe(1);
 
   await page.evaluate(() => window.transcriptListFixture!.setTurn({ phase: "cancelling" }));
   await expectNoNestedUpdates(page);

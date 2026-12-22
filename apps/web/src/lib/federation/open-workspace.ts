@@ -26,6 +26,8 @@ export interface MachineWorkspaceSpec {
   /** The tab for a project with no last tab of its own (`WorkspaceRequest.landingTab`). */
   landingTab?: WorkspaceBoardTab;
   workTarget?: WorkspaceWorkTarget;
+  /** The environment was asked for by a transcript link (`openEnvironmentLink`). */
+  link?: WorkspaceRequest["link"];
   filesPanelTab?: WorkspaceRequest["filesPanelTab"];
   /**
    * Open the window's New Environment dialog aimed at this node's
@@ -72,6 +74,7 @@ export function openMachineWorkspace(spec: MachineWorkspaceSpec): void {
     if (spec.environmentId) {
       ui.selectProjectAndEnvironment(spec.projectId, spec.environmentId, {
         landingTab: spec.landingTab,
+        navigationOnly: spec.link !== undefined,
       });
       // A project home opens on its Home tab, as its own sidebar opens it.
       if (spec.boardTab) ui.setProjectBoardTab(spec.boardTab);
@@ -97,6 +100,7 @@ export function openMachineWorkspace(spec: MachineWorkspaceSpec): void {
           ...(spec.landingTab ? { landingTab: spec.landingTab } : {}),
           ...(spec.filesPanelTab ? { filesPanelTab: spec.filesPanelTab } : {}),
           ...(spec.workTarget ? { workTarget: spec.workTarget } : {}),
+          ...(spec.link ? { link: spec.link } : {}),
           ...(spec.dialog ? { dialog: spec.dialog } : {}),
         },
   );

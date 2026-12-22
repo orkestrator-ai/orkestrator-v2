@@ -374,6 +374,9 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   20 per second per part with an immediate final flush; provider events and
   backend buffering are untouched.
 - Omitted characters show a notice with Copy/Open full source.
+- `orkestrator-environment:` links open an environment in the window
+  ([environment-links.md](environment-links.md)); every other link keeps its
+  existing handling.
 
 ## Block components
 

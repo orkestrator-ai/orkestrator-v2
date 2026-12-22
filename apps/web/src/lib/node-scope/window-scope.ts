@@ -36,9 +36,15 @@ export interface NodeSelection {
   readonly environmentId: string | null;
   /** The environment is its project's home (the node knows it before summaries list it). */
   readonly projectHome?: boolean;
+  /**
+   * A transcript link chose it. Its text is untrusted, so showing it changes
+   * nothing: a stopped project home is shown as it is, not started
+   * (`useProjectHomeActivation`). Any other navigation ends it.
+   */
+  readonly navigationOnly?: boolean;
 }
 
-/** Whether two selections name the same node, project, environment and home flag. */
+/** Whether two selections name the same node, project, environment and flags. */
 export function sameNodeSelection(a: NodeSelection | null, b: NodeSelection | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -46,7 +52,8 @@ export function sameNodeSelection(a: NodeSelection | null, b: NodeSelection | nu
     a.nodeId === b.nodeId &&
     a.projectId === b.projectId &&
     a.environmentId === b.environmentId &&
-    Boolean(a.projectHome) === Boolean(b.projectHome)
+    Boolean(a.projectHome) === Boolean(b.projectHome) &&
+    Boolean(a.navigationOnly) === Boolean(b.navigationOnly)
   );
 }
 
@@ -212,7 +219,7 @@ export class WindowScope {
 
   /**
    * Sets the window's selection. A value equal to the current one (same
-   * node, project, environment and home flag) changes nothing and notifies
+   * node, project, environment and flags) changes nothing and notifies
    * nobody.
    */
   select(selection: NodeSelection | null): void {

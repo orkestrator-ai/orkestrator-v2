@@ -24,6 +24,11 @@ import type { PluggableList } from "unified";
 import { toast } from "sonner";
 import { useOptionalTerminalContext } from "@/contexts";
 import { openInBrowser } from "@/lib/backend";
+import { openEnvironmentLink } from "@/lib/open-environment-link";
+import {
+  hasEnvironmentLinkScheme,
+  parseEnvironmentLink,
+} from "@orkestrator/protocol/environment-links";
 import { openLinkExternally } from "@/lib/preview-link-external";
 import { parseLocalFileLinkTarget } from "@/lib/chat/file-url";
 import { PREVIEW_LINK_GESTURE } from "@/lib/preview-service-display";
@@ -169,7 +174,72 @@ function MarkdownListItem({ className, children, ...props }: HTMLAttributes<HTML
   );
 }
 
-export function MarkdownLink({
+const LINK_CLASS_NAME = "cursor-pointer text-blue-300 hover:underline";
+
+/** Whether a link's children show anything: text, or an image. */
+function hasLinkContent(children: ReactNode): boolean {
+  return Children.toArray(children).some((child) => {
+    if (typeof child === "string") return child.trim().length > 0;
+    if (!isValidElement<{ children?: ReactNode; alt?: string; src?: string }>(child)) return true;
+    const { alt, src } = child.props;
+    return Boolean(alt?.trim() || src) || hasLinkContent(child.props.children);
+  });
+}
+
+/**
+ * A reference to an environment (`@orkestrator/protocol/environment-links`).
+ * The anchor carries no `href`: a middle click, a drag or the browser's own
+ * link menu would otherwise take the address outside the app. An address that
+ * does not parse has nothing to open and is shown as plain text.
+ */
+function EnvironmentLink({
+  href,
+  children,
+  className,
+  onClick,
+  node: _node,
+  ...props
+}: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps & { href: string }) {
+  const target = parseEnvironmentLink(href);
+  if (!target) return <span className={className}>{children}</span>;
+  const label = target.tabId ? "Open this environment on the linked tab" : "Open this environment";
+  const named = hasLinkContent(children);
+  return (
+    <a
+      {...props}
+      // Not the author's own title: this one always says what the link does.
+      title={label}
+      role="link"
+      tabIndex={0}
+      data-environment-link="true"
+      className={cn(LINK_CLASS_NAME, className)}
+      onClick={(event) => {
+        onClick?.(event);
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        openEnvironmentLink(target);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || event.repeat) return;
+        event.preventDefault();
+        event.currentTarget.click();
+      }}
+    >
+      {named ? children : label}
+    </a>
+  );
+}
+
+export function MarkdownLink(props: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
+  const { href } = props;
+  return href && hasEnvironmentLinkScheme(href) ? (
+    <EnvironmentLink {...props} href={href} />
+  ) : (
+    <ExternalMarkdownLink {...props} />
+  );
+}
+
+function ExternalMarkdownLink({
   href,
   children,
   className,
@@ -269,7 +339,7 @@ export function MarkdownLink({
       {...(previewable ? { title: `${PREVIEW_LINK_GESTURE} opens a preview tab` } : {})}
       {...props}
       href={href}
-      className={cn("cursor-pointer text-blue-300 hover:underline", className)}
+      className={cn(LINK_CLASS_NAME, className)}
       onClick={handleClick}
     >
       {children}

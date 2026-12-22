@@ -234,6 +234,36 @@ export async function settleAssets(maxMs: number): Promise<void> {
   ]);
 }
 
+const WEBRTC_ATTEMPT_BINDING = "__orkPreviewWebRtcAttempt";
+/**
+ * Init script: tells the worker when a page tries to open a peer connection,
+ * so that the preview's result can say so. It only reports. What keeps the
+ * connection from leaving is the browser's own launch arguments
+ * (`NETWORK_DENIAL_ARGS`), not this wrapper.
+ */
+export function reportWebRtcAttempts(binding: string): void {
+  const scope = window as unknown as Record<string, unknown>;
+  const report = scope[binding] as (() => Promise<void>) | undefined;
+  // Taken before any authored script runs, so a page cannot call it.
+  delete scope[binding];
+  let reported = 0;
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) {
+    const original = scope[name];
+    if (typeof original !== "function") continue;
+    const wrapped: unknown = new Proxy(original, {
+      construct(target, args, newTarget) {
+        if (reported < 100) {
+          reported += 1;
+          report?.().catch(() => undefined);
+        }
+        return Reflect.construct(target, args, newTarget === wrapped ? target : newTarget);
+      },
+    });
+    Object.defineProperty(scope, name, { value: wrapped, configurable: true, writable: true });
+    (original.prototype as { constructor: unknown }).constructor = wrapped;
+  }
+}
+
 export async function isolatedContext(
   browser: Browser,
   profile: { theme: "light" | "dark"; viewport: { width: number; height: number } },
@@ -269,6 +299,9 @@ export async function isolatedContext(
     increment(blocked, request.resourceType());
     await route.abort("blockedbyclient").catch(() => undefined);
   });
+  // WebRTC passes no route: count the attempt where it starts, in every frame.
+  await context.exposeBinding(WEBRTC_ATTEMPT_BINDING, () => increment(blocked, "webrtc"));
+  await context.addInitScript(reportWebRtcAttempts, WEBRTC_ATTEMPT_BINDING);
   await context.routeWebSocket(/.*/, (socket) => {
     increment(blocked, "websocket");
     socket.close({ code: 1008, reason: "blocked" }).catch(() => undefined);

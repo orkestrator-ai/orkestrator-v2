@@ -228,8 +228,8 @@ export function parseArtifactFrameMessage(
 }
 
 /**
- * The one message the browser viewer shell (served on the content origin as
- * `/s/<capability>`) sends on its own behalf: it disposed the artifact frame
+ * What the browser viewer shell (served on the content origin as
+ * `/s/<capability>`) sends on its own behalf when it ends the view: it disposed the artifact frame
  * because of an unexpected load (any load after the first) or a navigation
  * its `frame-src` blocked. It is not part of the frame channel: the shell
  * relays only `ready`, `size` and `link-request` from the frame, so the frame
@@ -246,15 +246,96 @@ export interface ArtifactShellDisposedMessage {
   reason: ArtifactShellDisposeReason;
 }
 
+/**
+ * The shell's report that the document it frames answered a liveness ping: its
+ * process exists and its main thread is running.
+ */
+export const ARTIFACT_SHELL_ALIVE = "shell-alive";
+/**
+ * The shell's first message: it will ping the document from its `ready` on. A
+ * host judges silence only after this (or an answer), so a shell from a backend
+ * that predates liveness, which sends neither, is never taken for a stopped page.
+ */
+export const ARTIFACT_SHELL_WATCHING = "shell-watching";
+/** The shell's one message to the document: the port its liveness pings arrive on. */
+export const ARTIFACT_LIVENESS = "liveness";
+/** How often the shell pings the document. */
+export const ARTIFACT_LIVENESS_INTERVAL_MS = 2_000;
+/** Consecutive intervals without an answer after which a host treats the page as stopped. */
+export const ARTIFACT_LIVENESS_MISSES = 5;
+
+export interface ArtifactShellLivenessMessage {
+  channel: typeof ARTIFACT_FRAME_CHANNEL;
+  v: 1;
+  type: typeof ARTIFACT_SHELL_ALIVE | typeof ARTIFACT_SHELL_WATCHING;
+}
+
+/**
+ * The host name one running page may use instead of plain `localhost`.
+ *
+ * A browser puts every frame of one site in one process, and keeps using a
+ * process that hangs: with a shared host name one hung page would stop every
+ * other, and running it again would only join it. A name of its own gives each
+ * running page a process of its own. Browsers resolve `*.localhost` to this
+ * machine themselves; the content server answers a page only on its own name.
+ */
+export function artifactProcessHostname(generation: string): string {
+  return `p${generation
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 32)}.localhost`;
+}
+
+/**
+ * Path on a backend's content origin that answers one question for the browser
+ * that loads it: does this browser enforce the network block sent with every
+ * interactive document? See `ArtifactNetworkBlockMessage`.
+ */
+export const ARTIFACT_NETWORK_PROBE_PATH = "/p";
+export const ARTIFACT_NETWORK_BLOCK = "network-block";
+
+/** The probe's verdict. `enforced` is true only on a positive sign, never by default. */
+export interface ArtifactNetworkBlockMessage {
+  channel: typeof ARTIFACT_FRAME_CHANNEL;
+  v: 1;
+  type: typeof ARTIFACT_NETWORK_BLOCK;
+  enforced: boolean;
+}
+
+/** Validate the probe's verdict (exact keys). */
+export function parseArtifactNetworkBlockMessage(
+  data: unknown,
+): ArtifactNetworkBlockMessage | null {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+  const record = data as Record<string, unknown>;
+  return Object.keys(record).length === 4 &&
+    record.channel === ARTIFACT_FRAME_CHANNEL &&
+    record.v === ARTIFACT_FRAME_PROTOCOL_VERSION &&
+    record.type === ARTIFACT_NETWORK_BLOCK &&
+    typeof record.enforced === "boolean"
+    ? (record as unknown as ArtifactNetworkBlockMessage)
+    : null;
+}
+
 const SHELL_DISPOSED_KEYS = ["channel", "v", "type", "reason"] as const;
 
-/** Validate a shell-to-host message (exact keys, known reason). */
+/** Validate a shell-to-host message (exact keys, known type and reason). */
 export function parseArtifactShellMessage(
   data: unknown,
-): { ok: true; message: ArtifactShellDisposedMessage } | { ok: false } {
+):
+  | { ok: true; message: ArtifactShellDisposedMessage | ArtifactShellLivenessMessage }
+  | { ok: false } {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return { ok: false };
   const record = data as Record<string, unknown>;
   const keys = Object.keys(record);
+  if (
+    keys.length === 3 &&
+    record.channel === ARTIFACT_FRAME_CHANNEL &&
+    record.v === ARTIFACT_FRAME_PROTOCOL_VERSION &&
+    (record.type === ARTIFACT_SHELL_ALIVE || record.type === ARTIFACT_SHELL_WATCHING)
+  ) {
+    return { ok: true, message: record as unknown as ArtifactShellLivenessMessage };
+  }
   if (
     keys.length !== SHELL_DISPOSED_KEYS.length ||
     keys.some((key) => !(SHELL_DISPOSED_KEYS as readonly string[]).includes(key))

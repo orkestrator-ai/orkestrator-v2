@@ -315,7 +315,8 @@ Tailwind's CSS unoptimized and nothing minified.
   digest only after the build completes). The step keeps the 120 s budget the
   build had inside Playwright's `webServer`, through
   `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS` on its `test:logged` wrapper. Mobile
-  input, overview scroll and inspector preservation run separately with
+  input, overview scroll, graph keys, inspector preservation and interactive
+  artifacts run separately with
   `ORKESTRATOR_E2E_FIXTURE_SERVER=prebuilt`. Each starts a fresh preview of
   `ORKESTRATOR_E2E_FIXTURE_OUT_DIR` and checks the served entry page, including
   a job-specific marker and hashed asset URLs, against the build step's SHA-256

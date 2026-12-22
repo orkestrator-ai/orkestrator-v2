@@ -6,18 +6,30 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { ExternalLink, Maximize, PanelRight, Rows3, RotateCcw, Square, X } from "lucide-react";
+import {
+  ExternalLink,
+  Maximize,
+  PanelRight,
+  Play,
+  Rows3,
+  RotateCcw,
+  Square,
+  X,
+} from "lucide-react";
 import type {
   ArtifactHostBounds,
   ArtifactHostEvent,
 } from "@orkestrator/protocol/artifact-host-ipc";
 import { openInBrowser } from "@/lib/backend";
 import { getArtifactHostApi } from "@/lib/native/artifact-host";
+import { artifactShellLocation } from "@/lib/chat/artifact-frame-session";
+import { useSessionNetworkBlock } from "@/lib/chat/artifact-network-block";
 import {
   prefersReducedMotion,
   readStaticHtmlThemeTokens,
@@ -44,6 +56,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ArtifactLiveHostFrame } from "./ArtifactLiveHostFrame";
+import { PAGE_CAN_USE_NETWORK } from "./ArtifactNotes";
 
 /**
  * The window's single live interactive-artifact host, mounted once at the
@@ -54,7 +67,9 @@ import { ArtifactLiveHostFrame } from "./ArtifactLiveHostFrame";
  *
  * Desktop: the document runs in the main process's sandboxed
  * WebContentsView; this surface only positions it and relays presentation
- * events. Browser: an opaque-origin sandboxed iframe (ArtifactLiveHostFrame).
+ * events. Browser: an opaque-origin sandboxed iframe (ArtifactLiveHostFrame),
+ * loaded only once the browser was seen to enforce the network block for this
+ * session, or the reader has been told that it does not and runs the page.
  */
 
 export const LIVE_CHROME_HEIGHT = 32;
@@ -237,6 +252,7 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
   const stop = useArtifactLiveHostStore((state) => state.stop);
   const invalidate = useArtifactLiveHostStore((state) => state.invalidate);
   const reset = useArtifactLiveHostStore((state) => state.reset);
+  const runAccepted = useArtifactLiveHostStore((state) => state.runAccepted);
   const reportStore = useArtifactLiveHostStore((state) => state.report);
   const report = useCallback(
     (patch: Parameters<typeof reportStore>[1]) => reportStore(hostId, patch),
@@ -258,6 +274,21 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
   const blocked = useBlockingOverlay(api !== null, { host: frameArea });
   const frameActive = ACTIVE_FRAME_PHASES.has(phase);
   const shown = placement !== "inline" || inline.rect !== null;
+  // Browser mode only: the desktop host has a private session with its own network policy.
+  const shellOrigin = useMemo(
+    () =>
+      api || !session
+        ? null
+        : (artifactShellLocation(session, window.location.origin)?.origin ?? null),
+    [api, session],
+  );
+  const accepted = shellOrigin !== null && active.acceptedOrigin === shellOrigin;
+  const networkBlock = useSessionNetworkBlock(
+    accepted ? null : shellOrigin,
+    session?.generation ?? null,
+  );
+  const held = frameActive && shellOrigin !== null && networkBlock !== "enforced" && !accepted;
+  const awaitsReader = held && networkBlock === "not-enforced";
 
   useEffect(() => {
     if (placement !== "fullscreen") return;
@@ -452,7 +483,7 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
           className="shrink-0 text-muted-foreground"
           data-artifact-live-phase={phase}
         >
-          · {PHASE_TEXT[phase]}
+          · {awaitsReader ? "Not running" : PHASE_TEXT[phase]}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-0.5">
           {linkRequest ? (
@@ -519,18 +550,19 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
         className="relative min-h-0 flex-1"
         data-artifact-live-frame-area="true"
       >
-        {!api && session && frameActive ? (
+        {!api && session && frameActive && !held ? (
           <ArtifactLiveHostFrame
             session={session}
             title={target.title}
             appearance={appearance}
             report={report}
+            ownProcess={networkBlock === "enforced"}
           />
         ) : null}
-        {!frameActive || phase === "opening" ? (
+        {!frameActive || phase === "opening" || held ? (
           <div
             className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background/90 p-3 text-center"
-            data-artifact-live-fallback={phase}
+            data-artifact-live-fallback={awaitsReader ? "needs-click" : phase}
           >
             {target.previewDataUrl ? (
               <img
@@ -539,7 +571,16 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
                 className="max-h-[60%] max-w-full rounded border border-border opacity-70"
               />
             ) : null}
-            <p>{active.message ?? PHASE_TEXT[phase]}</p>
+            <p>{awaitsReader ? PAGE_CAN_USE_NETWORK : (active.message ?? PHASE_TEXT[phase])}</p>
+            {awaitsReader ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => shellOrigin !== null && runAccepted(shellOrigin)}
+              >
+                <Play aria-hidden="true" className="size-3" /> Run page
+              </Button>
+            ) : null}
             {!frameActive ? (
               <div className="flex gap-2">
                 <Button size="sm" variant="outline" onClick={reset}>

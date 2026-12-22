@@ -1,7 +1,7 @@
 # Streamed media in Chromium: the browser-launch hook exceeds five seconds
 
 - **ID:** 1108
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-10-25 (first, in [0825](../aggregate-validation-runs/0825-dependency-upgrades-0032-validation.md)); owner case added 2026-10-27
 - **Test:** `streamed media in Chromium > (unnamed)` — Bun's name for the suite's `beforeAll` hook, which launches headless Chromium with `chromium.launch`. The suite's one test, `an application page plays and seeks a ranged media capability on the content origin`, then does not run.
 - **Owning file:** `apps/backend/src/core/transcript-artifacts/media-stream.browser.test.ts`
@@ -23,3 +23,12 @@ On 2026-11-02, the shared-logger bridge migration saw this fail once in `mise ru
 - **Fix:** the `beforeAll` in `media-stream.browser.test.ts` now takes `60_000`, the budget its siblings use. The test is unchanged.
 - **Reproduced:** no.
 - **Verification:** `mise run test:logged -- --name n0507-engines -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/transcript-artifacts/content-server.engines.test.ts ./src/core/transcript-artifacts/media-stream.browser.test.ts --parallel=2` passed 14 tests with 0 failures. The 26 skips are the Firefox and WebKit engines, which are not installed on this host; Chromium ran.
+
+### Recurrence — 2026-12-22
+
+- **Observed on:** branch `network-access-block-204e4a932e76-r1`, base `27af89592`, macOS 27.2 arm64, Bun 1.5.0. `mise run flaky:recurrence -- 1108` reports that the base contains the fix, so this is a real recurrence. The branch does not change this test file.
+- **Command:** from `apps/backend`, `bun test <every src/core/transcript-artifacts/*.test.ts except the engine files> --parallel=3`, while `mise run lint` and `mise run format:check` ran beside it. Load average 27 to 42.
+- **Failure:** `(fail) streamed media in Chromium > (unnamed) [60001.04ms]`; 436 passed, 15 skipped, 1 failed. The hook used the whole 60 s budget.
+- **Reruns:** the owner alone passed 2 of 2 tests in 2.4 s. The same aggregate without lint and format beside it passed (436 passed, 15 skipped, 0 failed, 58.5 s).
+- **Hypothesis:** not established. A launch that takes 2.4 s alone and does not finish in 60 s looks like a launch that hung rather than a slow one, so a larger budget is unlikely to be the fix.
+- **Next step:** capture Chromium's launch log (`DEBUG=pw:browser`) in the aggregate to see where the launch stops.

@@ -30,6 +30,7 @@ import {
   servePackagedInteractiveArtifact,
   type PackagedInteractiveArtifact,
 } from "./packaged-interactive-artifact";
+import { measureApplicationNetwork, measurePackagedNetworkBlock } from "./packaged-network-block";
 import { packagedWorkerAssets, probePackagedWorkers } from "./packaged-renderer-workers";
 import { shippingPackage, verifyShippingPackage } from "../../scripts/packaged-security";
 
@@ -833,7 +834,6 @@ for (const transport of ["default", "legacy"] as const) {
           await expect(artifact.getByRole("button", { name: "Count 1" })).toBeVisible();
           await probe.evaluate((frame) => frame.remove());
         });
-
       // The retired switch stays absent even with a legacy preference.
       dismissStartupDialogsOnPage(page);
       await page.getByRole("button", { name: "Global settings", exact: true }).click();
@@ -852,6 +852,55 @@ for (const transport of ["default", "legacy"] as const) {
         await page.evaluate(readRelayedToHost),
         "main relayed a config change to a direct-transport window",
       ).toBe(0);
+
+      if (transport === "default")
+        await test.step("an interactive page cannot reach the network over WebRTC", async () => {
+          // Three frames attack one at a time, each beside another running page.
+          test.setTimeout(240_000);
+          // Playwright calls the page crashed when an artifact's own process ends,
+          // so this step is the last to use the window and goes through CDP.
+          const session = await page.context().newCDPSession(page);
+          const report = await measurePackagedNetworkBlock(session);
+          test.info().annotations.push({
+            type: "network-block",
+            description: JSON.stringify(report),
+          });
+          // The window's own WebRTC setting already refuses UDP, so STUN is
+          // expected to stay at zero even without the block.
+          expect(report.withoutBlock).toEqual({
+            document: { stunUdp: 0, turnTcp: expect.any(Number), turnTls: expect.any(Number) },
+            child: { stunUdp: 0, turnTcp: expect.any(Number), turnTls: expect.any(Number) },
+            nested: { stunUdp: 0, turnTcp: expect.any(Number), turnTls: expect.any(Number) },
+          });
+          for (const [frame, hits] of Object.entries(report.withoutBlock)) {
+            expect(hits.turnTcp, `${frame}: unblocked TURN over TCP`).toBeGreaterThan(0);
+            expect(hits.turnTls, `${frame}: unblocked TURN over TLS`).toBeGreaterThan(0);
+          }
+          const nothing = { stunUdp: 0, turnTcp: 0, turnTls: 0 };
+          expect(report.withBlock).toEqual({ document: nothing, child: nothing, nested: nothing });
+          // What the renderer asks before it starts a page without a click.
+          expect(report.probe).toBe(true);
+          // This Electron's Chromium ends the process of a page whose frame tries.
+          expect(report.attacker).toEqual({
+            document: "kept running",
+            child: "stopped",
+            nested: "stopped",
+          });
+          // Each page has a process of its own, so no other page stops with it.
+          expect(report.sibling).toEqual({
+            document: "kept running",
+            child: "kept running",
+            nested: "kept running",
+          });
+          // The page that was ended can be run again.
+          expect(report.runsAgain).toEqual({ document: true, child: true, nested: true });
+          // The window itself is untouched, and still reaches what it needs.
+          expect(await measureApplicationNetwork(session)).toEqual({
+            image: true,
+            request: true,
+            webSocket: true,
+          });
+        });
 
       expect(stderr).not.toContain("preload-failed");
     }, [

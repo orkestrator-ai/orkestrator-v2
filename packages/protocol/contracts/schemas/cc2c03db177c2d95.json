@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:cc2c03db177c2d958ebb3de64b620ac69604b578c5be68bdc0a074fca9552c42",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "files": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "contentBase64": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": ["contentBase64", "path", "sha256"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "scope": {},
+        "skipExisting": {
+          "type": "boolean"
+        }
+      },
+      "required": ["files"],
+      "type": "object"
+    }
+  }
+}

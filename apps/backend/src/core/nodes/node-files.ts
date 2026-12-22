@@ -241,7 +241,13 @@ export class NodeFiles {
             .some((part) => part.toLowerCase() === ".git")
         )
           throw new Error("Writing Git metadata is not allowed.");
-        if (!existing) await fs.mkdir(cursor);
+        // Another write may create the same directory first. Whatever is there
+        // now is checked below, exactly as one that existed all along.
+        if (!existing) {
+          await fs.mkdir(cursor).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "EEXIST") throw error;
+          });
+        }
         if (!isPathInsideRoot(await fs.realpath(cursor), root))
           throw new Error("The file path leaves its scope.");
       }

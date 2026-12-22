@@ -126,6 +126,66 @@ export const abortNodeFileWriteCommand = defineCommand({
 });
 
 /**
+ * Several small files whole, in one answer: the leading run of `paths` that
+ * fits the node's batch bounds, in order. The run ends early (and may be empty)
+ * at a file that is too large, unreadable or past the bounds; the caller reads
+ * that one with `stat_node_file` and `read_node_file`, which also report what
+ * is wrong with it. An older node answers `unknown-command`.
+ */
+export const readNodeFilesCommand = defineCommand({
+  domain: nodeFilesDomain,
+  name: "read_node_files",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({ scope: optionalUnknown, paths: Schema.Array(Schema.String) }),
+  result: Schema.Struct({
+    files: Schema.Array(Schema.Struct({ sha256: Schema.String, contentBase64: Schema.String })),
+  }),
+  critical: [],
+});
+
+/**
+ * Writes several small files, each verified against its own `sha256` and
+ * published atomically, in order. Stops at the first failure: files before it
+ * stay written, and the answer has one entry per file reached. An older node
+ * answers `unknown-command` and writes nothing.
+ *
+ * Nothing is critical: an ignored `overwrite` or `skipExisting` refuses to
+ * replace a file, and a node that knows the command verifies every hash.
+ */
+export const writeNodeFilesCommand = defineCommand({
+  domain: nodeFilesDomain,
+  name: "write_node_files",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    scope: optionalUnknown,
+    files: Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        sha256: Schema.String,
+        contentBase64: Schema.String,
+      }),
+    ),
+    overwrite: optionalBoolean,
+    /** Without `overwrite`: leave a file that is already there and go on. */
+    skipExisting: optionalBoolean,
+  }),
+  result: Schema.Struct({
+    files: Schema.Array(
+      Schema.Struct({
+        status: Schema.Literals(["written", "exists", "failed"]),
+        code: optionalString,
+        message: optionalString,
+      }),
+    ),
+  }),
+  critical: [],
+});
+
+/**
  * A transfer receipt. Only the fields every receipt has are described; the
  * endpoints, files and error pass through unchanged.
  */
@@ -175,6 +235,8 @@ export const NODE_FILES_COMMANDS = [
   appendNodeFileWriteCommand,
   commitNodeFileWriteCommand,
   abortNodeFileWriteCommand,
+  readNodeFilesCommand,
+  writeNodeFilesCommand,
   transferNodeFilesCommand,
   listNodeTransfersCommand,
 ] as const;

@@ -9,10 +9,16 @@ import { timingId } from "@orkestrator/protocol/open-timing";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import type { Duplex } from "node:stream";
-import { Readable } from "node:stream";
+import { pipeline, Readable } from "node:stream";
 import { isIP } from "node:net";
 import { promisify } from "node:util";
-import { gunzip } from "node:zlib";
+import {
+  createBrotliDecompress,
+  createGunzip,
+  createInflate,
+  createZstdDecompress,
+  gunzip,
+} from "node:zlib";
 import { portableDispatchRefusal } from "../portable-worker.js";
 
 import {
@@ -88,9 +94,10 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   "keep-alive",
   "transfer-encoding",
   "content-length",
-  // fetch has already decoded the leaf's gzip/br body, so the bytes relayed
-  // are identity; repeating the leaf's encoding makes the client fail to
-  // decode a plain body (Z_DATA_ERROR, seen as "malformed JSON").
+  // Set again only for a body passed through as the leaf coded it
+  // (`relayCodedBody`). Any other relayed body has been decoded, and repeating
+  // the leaf's encoding over it makes the client fail to decode a plain body
+  // (Z_DATA_ERROR, seen as "malformed JSON").
   "content-encoding",
   "access-control-allow-origin",
   "access-control-allow-credentials",
@@ -123,9 +130,9 @@ export interface RelayTarget {
   baseUrl: string;
   headers: Record<string, string>;
   /**
-   * The route to the node is a LAN or tailnet address (not an SSH tunnel and
-   * not the open internet). The relay then asks the node for identity bytes:
-   * compressing them there would only be undone here, since `fetch` decodes.
+   * The route to the node is this machine or its LAN ({@link isLocalNetworkHost};
+   * not an SSH tunnel, a tailnet or the open internet). The node is then asked
+   * for identity bytes: that hop is fast, and the node need not spend the CPU.
    */
   localNetwork?: boolean;
   /**
@@ -172,6 +179,14 @@ export interface RelayEventSink {
 export interface RelayClientEncoder {
   prepareRequest(path: string, headers: Record<string, string>): void;
   prepareResponse(status: number, headers: Record<string, string>): void;
+  /** Whether the client takes a coded body, so the leaf's may reach it undecoded. */
+  readonly acceptsCoding: boolean;
+  /**
+   * Whether the client accepts a body in exactly the leaf's `coding`. When it
+   * does, sets the headers that describe the untouched bytes. `streaming` is a
+   * body with no declared length, which a gateway may be set to never code.
+   */
+  passThrough(coding: string, headers: Record<string, string>, streaming: boolean): boolean;
   /** Marks negotiable responses with Vary and returns whether the client wants coding. */
   negotiateBody(contentType: string | null, headers: Record<string, string>): boolean;
   /** Reserves room for a held body. The returned release is idempotent. */
@@ -260,19 +275,22 @@ const IPV4_LOCAL_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0xac100000, 12], // 172.16.0.0/12
   [0xc0a80000, 16], // 192.168.0.0/16
   [0xa9fe0000, 16], // 169.254.0.0/16 link-local
-  [0x64400000, 10], // 100.64.0.0/10 (Tailscale's CGNAT range)
 ];
 
+/** Tailscale's IPv6 range, `fd7a:115c:a1e0::/48`, inside the unique local one. */
+const TAILSCALE_IPV6_PREFIX = "fd7a:115c:a1e0:";
+
 /**
- * A host on this machine, the LAN or a tailnet: loopback, private and
- * link-local addresses, Tailscale's CGNAT and ULA ranges, and the `.local`,
- * `.lan`, `.home.arpa` and `.ts.net` names. Anything else is treated as a
- * WAN hop, where the node's own compression is worth keeping.
+ * A host on this machine or its LAN: loopback, private, link-local and unique
+ * local addresses, and the `.local`, `.lan` and `.home.arpa` names. Anything
+ * else is treated as a WAN hop, where the node's own compression is worth
+ * keeping. That includes a tailnet (`100.64.0.0/10`, Tailscale's IPv6 range,
+ * `.ts.net`): it is how two machines that are not on one LAN reach each other.
  */
 export function isLocalNetworkHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if ([".local", ".lan", ".home.arpa", ".ts.net"].some((suffix) => host.endsWith(suffix))) {
+  if ([".local", ".lan", ".home.arpa"].some((suffix) => host.endsWith(suffix))) {
     return true;
   }
   const family = isIP(host);
@@ -292,8 +310,9 @@ export function isLocalNetworkHost(hostname: string): boolean {
       const lower = Number.parseInt(mapped[2]!, 16);
       return isLocalNetworkHost([upper >>> 8, upper & 255, lower >>> 8, lower & 255].join("."));
     }
+    if (host.startsWith(TAILSCALE_IPV6_PREFIX)) return false;
     const first = Number.parseInt(host.split(":")[0] || "0", 16);
-    // fc00::/7 unique local (Tailscale's fd7a:115c:a1e0::/48 is inside it), fe80::/10 link-local.
+    // fc00::/7 unique local, fe80::/10 link-local.
     return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
   }
   return false;
@@ -331,8 +350,8 @@ function forwardedHeaders(request: IncomingMessage, target: RelayTarget): Record
     if (value === undefined || DROPPED_REQUEST_HEADERS.has(name)) continue;
     headers[name] = Array.isArray(value) ? value.join(", ") : value;
   }
-  // On a LAN or tailnet hop the leaf's compression is pure cost: `fetch`
-  // decodes it here and the client hop is compressed again by this node.
+  // On this machine or its LAN the leaf need not spend CPU on compression;
+  // this node compresses the client hop.
   if (target.localNetwork) headers["accept-encoding"] = "identity";
   return { ...headers, ...target.headers };
 }
@@ -700,9 +719,14 @@ export async function relayHttp(
   if (decodedForLeaf) delete requestHeaders["content-encoding"];
   encoder?.prepareRequest(parsed.path, requestHeaders);
   if (abort.signal.aborted || response.destroyed) return true;
+  // The leaf saw the client's own `accept-encoding`, so what it codes can
+  // usually be sent on as it is. A client that takes no coding gets the body
+  // `fetch` decodes.
+  const keepCoding = !target.localNetwork && (encoder?.acceptsCoding ?? false);
   let upstream: Response;
   try {
     upstream = await fetchImpl(destination, {
+      ...(keepCoding ? { decompress: false } : {}),
       method: request.method ?? "GET",
       headers: requestHeaders,
       // A view over the bytes as read, never a copy of up to 48 MiB.
@@ -739,6 +763,19 @@ export async function relayHttp(
       `${RELAY_CODED_INVOKE_HEADER}, ${RELAY_INVOKE_BATCH_HEADER}`;
   }
   encoder?.prepareResponse(upstream.status, headers);
+  if (encoder && keepCoding && upstream.body) {
+    const coding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
+    if (coding !== "" && coding !== "identity") {
+      const decode = upstream.status === 206 ? undefined : CONTENT_DECODERS.get(coding);
+      // Part of a coded body, or a coding unknown here, can only go on labelled.
+      const streaming = upstream.headers.get("content-length") === null;
+      if (encoder.passThrough(coding, headers, streaming) || !decode) {
+        await relayCodedBody(response, upstream, coding, headers, abort);
+        return true;
+      }
+      upstream = decodedResponse(upstream, decode);
+    }
+  }
   if (encoder && upstream.body) {
     const handled = await relayEncoded(
       request,
@@ -766,10 +803,64 @@ export async function relayHttp(
   return true;
 }
 
+const CONTENT_DECODERS: ReadonlyMap<string, () => Duplex> = new Map([
+  ["gzip", () => createGunzip()],
+  ["x-gzip", () => createGunzip()],
+  ["deflate", () => createInflate()],
+  ["br", () => createBrotliDecompress()],
+  ["zstd", () => createZstdDecompress()],
+]);
+
 /**
- * The client hop of a relayed response, compressed for the client the way the
- * gateway compresses its own (G-1). `fetch` has already decoded whatever the
- * leaf sent and `content-encoding` was dropped, so every byte handled here is
+ * A response whose body is decoded here, as `fetch` would have done: a
+ * loopback application answered in a coding the client did not ask for.
+ */
+function decodedResponse(upstream: Response, decode: () => Duplex): Response {
+  const decoded = pipeline(
+    Readable.fromWeb(upstream.body as unknown as import("node:stream/web").ReadableStream),
+    decode(),
+    // The failure ends the decoded stream; its reader reports it.
+    () => undefined,
+  );
+  return new Response(Readable.toWeb(decoded) as unknown as ReadableStream<Uint8Array>, {
+    status: upstream.status,
+    headers: upstream.headers,
+  });
+}
+
+/**
+ * The leaf's coded body as it came: no decode, no second encode and nothing
+ * held. A coded event stream arrives sync-flushed per frame, so each chunk is
+ * written on as it is read.
+ */
+async function relayCodedBody(
+  response: ServerResponse,
+  upstream: Response,
+  coding: string,
+  headers: Record<string, string>,
+  abort: AbortController,
+): Promise<void> {
+  headers["content-encoding"] = coding;
+  // With no decoding, the leaf's length is the length of these bytes.
+  const length = upstream.headers.get("content-length");
+  if (length !== null) headers["content-length"] = length;
+  relayPiped(response, coding);
+  const sink = openIdentityEventStream(response, upstream.status, headers);
+  const reader = upstream.body!.getReader();
+  try {
+    if (await pump(reader, sink, abort.signal)) sink.end();
+  } catch {
+    // The head is out: only a dropped connection says the body is incomplete.
+    sink.destroy();
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+/**
+ * The client hop of a relayed response the leaf did not code, or coded in a
+ * way the client does not take, compressed for the client the way the gateway
+ * compresses its own (G-1). The body is decoded and `content-encoding` was dropped, so every byte handled here is
  * identity and every encoding written is this node's own. Returns false when
  * the response is left to the plain identity pipe.
  */
@@ -822,8 +913,7 @@ async function relayEncoded(
   // Some loopback origins send already-coded incremental bodies. An encoding
   // alone gives no evidence that the response is finite, so a body with no
   // length streams: gzip with a sync flush per chunk inside the streaming
-  // slots (network-bytes ticket 2019), identity when none is free. `fetch`
-  // has already decoded whatever coding the leaf used.
+  // slots (network-bytes ticket 2019), identity when none is free.
   if (declared === null) {
     if (!encoder.negotiateBody(contentType, headers)) return false;
     if (timing) timing.mode = "stream";

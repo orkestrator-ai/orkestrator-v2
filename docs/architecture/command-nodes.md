@@ -1220,6 +1220,36 @@ selected files across every node that has the project:
   by the file-transfer framework without passing through the model, and the
   user approves the update, which lists the nodes and files.
 
+### How files move between nodes
+
+`NodeFileTransfer` (`nodes/node-file-transfer.ts`) runs on the command node and
+moves every file through it, whichever two machines are the ends:
+
+- **Small files go in batches.** `read_node_files` and `write_node_files`
+  (`nodes/node-file-batch.ts`) carry up to 200 files and 4 MiB per call, so a
+  copy of many small files costs a few round trips, not five per file. Each
+  file still gets the single-file path's own scope, path, hash and publication
+  checks and its own result, so one failure does not hide which files landed.
+  The next batch is read while the last one is written.
+- **Large files go in 4 MiB chunks**, reading one chunk ahead of the write.
+- **A guarded write stays per file:** one that names the destination's expected
+  SHA-256 (file sync) is never batched.
+- **An older node** answers `unknown-command` to a batch command, before
+  anything ran there. The transfer then uses the per-file commands with that
+  node. Either end may be old.
+- **A lost answer to a batch write** is reported as `commit-outcome-unknown`
+  and never repeated: some of its files may be in place.
+
+One host with a simulated link, 2026-12-22 (100 source files, 1.7 MB; one
+32 MiB file). A run between two real machines has not been measured:
+
+| Leaf to leaf | 30 ms, 100 Mbit/s before / after | 80 ms, 50 Mbit/s before / after |
+| --- | --- | --- |
+| 100 small files | 18.2 s / 0.29 s | not measured (50 files: 22.3 s) / 0.54 s |
+| 100 small files from the command node | 11.4 s / 0.29 s | 26.3 s / 0.38 s |
+| 32 MiB, incompressible | 6.5 s / 4.8 s | 13.1 s / 7.8 s |
+| 32 MiB of source text | 3.1 s / 2.0 s | 6.0 s / 4.1 s |
+
 ### Syncing a file across machines
 
 The All Files browser offers **Sync across machines…** on a file's menu

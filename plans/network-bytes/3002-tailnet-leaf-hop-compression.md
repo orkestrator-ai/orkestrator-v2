@@ -3,13 +3,12 @@ id: 3002
 title: "Federation: stop treating a tailnet leaf as a LAN for compression"
 phase: 3
 plan: "F-1"
-status: blocked
+status: in-progress
 depends_on: []
-blocked_by: "user decision: compress the tailnet leaf hop, reopening the 2026-12-06 G-1 decision (identity for a LAN or tailnet leaf); baseline figures in Notes, 2026-12-12"
-owner: ""
-branch: ""
+owner: "claude"
+branch: "optimize-data-transfer-90363530e8b7-r1"
 pr: ""
-updated: 2026-12-12
+updated: 2026-12-22
 ---
 
 # 3002 · Federation: stop treating a tailnet leaf as a LAN for compression
@@ -36,17 +35,17 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] Read the 2026-12-05 efficiency review's G-1 and its fix (`git show 57152c1e1:docs/reports/2026-12-05-efficiency.md`), which chose identity to save CPU, and record the CPU figure it relied on.
-- [ ] Pass the leaf's coded bytes through to the client without decoding when the client accepts the same coding and the relay does not rewrite the body.
-- [ ] Where the relay must read the body, ask for a coding unless the route is loopback, private, link-local or `.local`/`.lan`.
-- [ ] Apply the same rule to the command node's own event subscriptions and the multiplexed stream.
-- [ ] Update the compression section of `remote-gateway.md`.
+- [x] Pass the leaf's coded bytes through to the client without decoding when the client accepts the same coding and the relay does not rewrite the body.
+- [x] Where the relay must read the body, ask for a coding unless the route is loopback, private, link-local or `.local`/`.lan`.
+- [x] Apply the same rule to the command node's own event subscriptions and the multiplexed stream.
+- [x] Update the compression section of `remote-gateway.md`.
 
 ## Tests
 
-- [ ] A relayed read from a `100.64.0.0/10` or `.ts.net` leaf is requested with a coding.
-- [ ] A pass-through answer reaches the client with the leaf's bytes and its `content-encoding`.
-- [ ] A client that did not ask for that coding gets a decoded or re-coded body.
-- [ ] A loopback or private-address leaf is still asked for identity.
+- [x] A relayed read from a `100.64.0.0/10` or `.ts.net` leaf is requested with a coding.
+- [x] A pass-through answer reaches the client with the leaf's bytes and its `content-encoding`.
+- [x] A client that did not ask for that coding gets a decoded or re-coded body.
+- [x] A loopback or private-address leaf is still asked for identity.
 
 ## Invariants to keep
 
@@ -65,7 +64,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] A relayed transcript read over a tailnet-addressed route transfers within 15 % of the coded size, with CPU per request before and after in Notes, and the doc updated.
+- [x] A relayed transcript read over a tailnet-addressed route transfers within 15 % of the coded size, with CPU per request before and after in Notes, and the doc updated.
 
 ## Validation
 
@@ -76,6 +75,25 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 - Two real machines on a tailnet are needed to confirm the gain on a real link; two `dev:test` profiles on one host prove only the negotiation.
 
 ## Notes
+
+**2026-12-22, decided and built.** The user approved the recommended option.
+It is uncommitted work on the branch above, so the status is `in-progress`
+until a pull request carries it.
+
+- *Rule.* `isLocalNetworkHost` no longer counts `100.64.0.0/10`, Tailscale's
+  IPv6 range or `.ts.net`. The relay, the command node's event subscriptions
+  and the multiplexed stream all read it.
+- *Pass-through.* The relay asks `fetch` not to decode, and sends the leaf's
+  bytes on when the client accepts the coding. Otherwise it decodes first.
+- *CPU per relayed read* (one host, Bun 1.5.0, a stub leaf with fixed bytes, a
+  102,407 B transcript body that brotli codes to 36,903 B, two runs of 300
+  reads each, client and stub included): 1.1 and 1.5 ms before (identity leaf,
+  relay codes), 0.31 and 0.53 ms after.
+- *Bytes and time over a simulated link, same body.* The leaf hop falls from
+  100 to 36 KiB, exactly the coded size. The median read falls from 53 to
+  41 ms at 30 ms round trip and 100 Mbit/s, and from 109 to 90 ms at 80 ms and
+  50 Mbit/s.
+- *Not run.* A tailnet between two machines.
 
 **2026-12-12: blocked until the user decides.** This ticket reopens the
 G-1 leaf-hop decision of 2026-12-06 (commit `f5f7606ab`, "identity for a LAN
@@ -152,6 +170,3 @@ removes about 90 % of a transcript read's bytes on the hop most likely to be
 slow, for no extra CPU in total. A tailnet between two machines on one LAN
 would pay about 3.6 ms per 390 KB read on the leaf rather than on the command
 node.
-
-Until the user decides, the remaining work, test and done-when boxes stay
-open.

@@ -75,7 +75,7 @@ describe("relayedInvokeCommand (G-6)", () => {
 });
 
 describe("isLocalNetworkHost (G-1 leaf hop)", () => {
-  test("LAN, loopback and tailnet hosts are local", () => {
+  test("LAN and loopback hosts are local", () => {
     for (const host of [
       "127.0.0.1",
       "localhost",
@@ -84,11 +84,11 @@ describe("isLocalNetworkHost (G-1 leaf hop)", () => {
       "172.31.255.1",
       "192.168.1.20",
       "169.254.3.4",
-      "100.101.102.103",
       "[::1]",
-      "fd7a:115c:a1e0::1",
+      "fd12:3456:789a::1",
+      "fd7a:115c:a1e1::1",
       "fe80::1",
-      "machine.tailnet-name.ts.net",
+      "gateway.lan",
       "beelink.local",
       "nas.home.arpa",
     ]) {
@@ -100,14 +100,21 @@ describe("isLocalNetworkHost (G-1 leaf hop)", () => {
     for (const [ip, local] of [
       ["192.168.1.20", true],
       ["127.0.0.1", true],
+      ["100.101.102.103", false],
       ["8.8.8.8", false],
     ] as const) {
       expect(isLocalNetworkHost(new URL(`https://[::ffff:${ip}]`).hostname)).toBe(local);
     }
   });
 
-  test("anything else is a WAN hop", () => {
+  test("anything else is a WAN hop, a tailnet included", () => {
     for (const host of [
+      "100.64.0.1",
+      "100.101.102.103",
+      "100.127.255.254",
+      "fd7a:115c:a1e0::1",
+      "[fd7a:115c:a1e0:ab12::1]",
+      "machine.tailnet-name.ts.net",
       "8.8.8.8",
       "172.32.0.1",
       "100.128.0.1",
@@ -193,7 +200,9 @@ function relayBody(
     { method: "GET", headers: {} } as IncomingMessage,
     target,
     relayUrl,
-    () => ({ baseUrl: "https://leaf.test", headers: {} }),
+    // A LAN leaf is asked for identity, so a coded answer is one `fetch` decoded:
+    // the bytes below are the decoded ones, under the leaf's coded headers.
+    () => ({ baseUrl: "https://leaf.test", headers: {}, localNetwork: true }),
     () => false,
     (async (_url: unknown, init: RequestInit) =>
       new Response(fetchBody(init.signal!), { headers })) as typeof fetch,

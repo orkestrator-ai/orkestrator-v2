@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:ae172d241eb8a268e7d10d30b20053d6952bd29d1adf84a06c4d6708abbe9e24",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {}
+      },
+      "required": ["paths"],
+      "type": "object"
+    }
+  }
+}

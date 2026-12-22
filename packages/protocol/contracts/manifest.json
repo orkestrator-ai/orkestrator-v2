@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1187,
-    "defined": 1187,
+    "commands": 1189,
+    "defined": 1189,
     "untyped": 0,
     "events": 49
   },
@@ -7332,6 +7332,15 @@
       "argsDigest": "sha256:7a830950de30938a5a0ec3b74acc6e055cee019ef30b4ee2f5abfa0aeb0cf350",
       "resultDigest": "sha256:30eff7dc27f9f59171474f6a00bf65f00c0b169a7adeb5b43588ff57943a0e79"
     },
+    "read_node_files": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:ae172d241eb8a268e7d10d30b20053d6952bd29d1adf84a06c4d6708abbe9e24",
+      "resultDigest": "sha256:ce7d96da9d7eb982518cca311df15fd602ff7ecab69a0bd885f3921ed4cbe318"
+    },
     "read_orkestrator_home": {
       "domain": "system",
       "since": 2,
@@ -10917,6 +10926,15 @@
       "critical": ["expected"],
       "argsDigest": "sha256:892f8b820b20dd885060a37f0e7b9efa3d490c423d30ebb8e704197a53d52e31",
       "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
+    },
+    "write_node_files": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:cc2c03db177c2d958ebb3de64b620ac69604b578c5be68bdc0a074fca9552c42",
+      "resultDigest": "sha256:13b878efc10627bacd43eb180f5041c6048ebad9a1b2ffcb1791e4252df8115f"
     },
     "write_user_command_input": {
       "domain": "terminals",

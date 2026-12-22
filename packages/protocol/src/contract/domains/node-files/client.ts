@@ -26,7 +26,9 @@ import {
   beginNodeFileWriteCommand,
   commitNodeFileWriteCommand,
   readNodeFileCommand,
+  readNodeFilesCommand,
   statNodeFileCommand,
+  writeNodeFilesCommand,
 } from "./commands.js";
 import { nodeFilesDomain } from "./domain.js";
 
@@ -39,6 +41,9 @@ export interface NodeFilesApi {
   appendWrite: Call<typeof appendNodeFileWriteCommand>;
   commitWrite: Call<typeof commitNodeFileWriteCommand>;
   abortWrite: Call<typeof abortNodeFileWriteCommand>;
+  /** Several small files in one call; an older node answers `unknown-command`. */
+  readBatch: Call<typeof readNodeFilesCommand>;
+  writeBatch: Call<typeof writeNodeFilesCommand>;
 }
 
 /** The API over any command call: the adapter, and a node's own local commands. */
@@ -50,6 +55,8 @@ export function nodeFilesApi(call: CommandCall): NodeFilesApi {
     appendWrite: (args) => call(appendNodeFileWriteCommand, args),
     commitWrite: (args) => call(commitNodeFileWriteCommand, args),
     abortWrite: (args) => call(abortNodeFileWriteCommand, args),
+    readBatch: (args) => call(readNodeFilesCommand, args),
+    writeBatch: (args) => call(writeNodeFilesCommand, args),
   };
 }
 

@@ -38,6 +38,7 @@ export interface CoreFieldsSnapshot {
   autoMergeRequireChecks: boolean;
   orkestratorHomeAccess: boolean;
   autoSteer: boolean;
+  usageLimitAutoResume: boolean;
   defaultProjectsDirectory: string;
   useHostClaudeCredentials: boolean;
   preferredEditor: PreferredEditor;
@@ -179,6 +180,7 @@ const ABSENT_WHEN: {
 } = {
   sshAgentSocketPath: (value) => value === "",
   autoSteer: (value) => value === false,
+  usageLimitAutoResume: (value) => value === false,
   defaultProjectsDirectory: (value) => value === "",
   claudeBackgroundCommandLimitHours: (value) =>
     value === DEFAULT_CLAUDE_BACKGROUND_COMMAND_LIMIT_HOURS,

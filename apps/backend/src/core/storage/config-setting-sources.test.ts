@@ -33,6 +33,7 @@ async function storedOnDisk(dataDir: string): Promise<Record<string, unknown>> {
 /** A valid value for every resettable key that differs from its default. */
 const NON_DEFAULT_VALUES: Record<ResettableGlobalSettingKey, unknown> = {
   autoSteer: true,
+  usageLimitAutoResume: true,
   preferredEditor: "cursor",
   defaultProjectsDirectory: "/tmp/ork-projects",
   sshAgentSocketPath: "/tmp/ork-agent.sock",

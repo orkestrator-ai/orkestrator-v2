@@ -56,6 +56,7 @@ import type {
   NativeAgentDeliveries,
   NativeAgentDispatchOutcome,
   NativeAgentTurnLimits,
+  NativeAgentAdmission,
 } from "./native-deliveries.js";
 import type { CoordinatorsStorage } from "./coordinators.js";
 import type { BugReportsStorage } from "./bug-reports.js";
@@ -1492,7 +1493,7 @@ export class StorageService {
       sending: (turn?: NativeAgentTurnLimits) => void,
     ) => Promise<NativeAgentDispatchOutcome>,
     pendingDispatch?: PersistedNativeAgentPendingDispatch,
-    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentControlUpdate | undefined>,
+    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentAdmission>,
   ): Promise<{
     session: PersistedNativeAgentSession;
     dispatched: boolean;
@@ -1524,6 +1525,12 @@ export class StorageService {
       requestId,
       signedInAt,
     );
+  }
+
+  updateNativeAgentUsageLimitStop(
+    ...args: Parameters<NativeAgentDeliveries["updateNativeAgentUsageLimitStop"]>
+  ) {
+    return this.repos.nativeAgentDeliveries.updateNativeAgentUsageLimitStop(...args);
   }
 
   takeNativeAgentSignInResend(key: string, requestId: string) {

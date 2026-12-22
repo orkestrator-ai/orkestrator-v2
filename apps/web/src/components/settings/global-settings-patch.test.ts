@@ -77,6 +77,19 @@ describe("globalConfigPatchFromCoreFields", () => {
     });
   });
 
+  test("resuming at a reset is off until it is turned on, and removed when turned back off", () => {
+    expect(baseline.usageLimitAutoResume).toBe(false);
+    const on = { ...baseline, usageLimitAutoResume: true };
+    expect(globalConfigPatchFromCoreFields(on, baseline)).toEqual({
+      patch: { usageLimitAutoResume: true },
+      unset: [],
+    });
+    expect(globalConfigPatchFromCoreFields(baseline, on)).toEqual({
+      patch: {},
+      unset: ["usageLimitAutoResume"],
+    });
+  });
+
   test("auto-steer is stored when turned on and removed when turned back off", () => {
     expect(baseline.autoSteer).toBe(false);
     const on = { ...baseline, autoSteer: true };

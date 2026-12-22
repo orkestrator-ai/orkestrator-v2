@@ -27,6 +27,13 @@ import type {
   PersistedNativeAgentSignInResend,
   PersistedPromptQueue,
 } from "../models.js";
+import {
+  currentUsageLimitStop,
+  nextUsageLimitStopRevision,
+  withoutPendingResume,
+  type UsageLimitStopRecord,
+} from "@orkestrator/protocol/usage-limit-resume";
+import { usageLimitResendRequestId } from "@orkestrator/protocol/agent-account-auto-switch";
 import type { StorageContext } from "./context.js";
 import type { StorageFiles } from "./files.js";
 import type { StorageRepositories } from "./repositories.js";
@@ -113,6 +120,32 @@ export type NativeAgentDispatchOutcome =
       /** Recorded under the session's persisted notice field; `null` clears it. */
       incompleteTurnNotice?: IncompleteTurnNotice | null;
     };
+
+/**
+ * What `admit` answers: control changes to record with the send, nothing, or
+ * `withheld` when its caller decided not to send this request after all.
+ */
+export type NativeAgentAdmission = NativeAgentControlUpdate | "withheld" | undefined;
+
+/**
+ * The session's usage-limit stop once `requestId` is about to be sent. Anything
+ * but the pending resume's own request takes the conversation on, so it cancels
+ * that resume in a write before the provider sees it.
+ */
+function stopBeforeDispatch(
+  session: PersistedNativeAgentSession,
+  requestId: string,
+): Pick<PersistedNativeAgentSession, "usageLimitStop"> | undefined {
+  const stop = currentUsageLimitStop(session);
+  return stop?.state === "scheduled" && requestId !== usageLimitResendRequestId(stop.requestId)
+    ? {
+        usageLimitStop: {
+          ...withoutPendingResume(stop),
+          revision: nextUsageLimitStopRevision(stop),
+        },
+      }
+    : undefined;
+}
 
 /** What one turn may do, where a prompt can override its session's controls. */
 export interface NativeAgentTurnLimits {
@@ -220,7 +253,7 @@ export class NativeAgentDeliveries {
     ) => Promise<NativeAgentDispatchOutcome>,
     pendingDispatch?: PersistedNativeAgentPendingDispatch,
     /** Runs after deduplication/conflict checks, under the delivery lease, before journaling. */
-    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentControlUpdate | undefined>,
+    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentAdmission>,
   ): Promise<{
     session: PersistedNativeAgentSession;
     dispatched: boolean;
@@ -281,16 +314,21 @@ export class NativeAgentDeliveries {
       if (pendingDispatch && pendingDispatch.requestId !== requestId) {
         throw new Error("Pending native agent dispatch request ID mismatch");
       }
-      const controlUpdate = await admit?.(session);
+      const admission = await admit?.(session);
+      const controlUpdate = admission === "withheld" ? undefined : admission;
       if (controlUpdate) {
         session = nativeAgentSessionWithControls(session, controlUpdate);
         await this.repos.nativeAgentSessions.saveNativeAgentSession(key, session);
         this.repos.nativeAgentSessions.announceNativeAgentRecord(session, "record-dispatch");
       }
 
+      // A request held back is not sent, so it leaves a pending resume alone.
+      const stopChange =
+        admission === "withheld" ? undefined : stopBeforeDispatch(session, requestId);
       if (pendingDispatch || session.pendingDispatch?.mailRefused) {
         session = {
           ...session,
+          ...stopChange,
           // Even a composer retry with the same ID invalidates prior refusal
           // evidence before provider I/O. Its outcome may now be ambiguous.
           pendingDispatch: {
@@ -302,6 +340,12 @@ export class NativeAgentDeliveries {
         // Persist before touching the provider. A crash or lost acknowledgement
         // can then replay this exact request through the same idempotency key.
         await this.repos.nativeAgentSessions.saveNativeAgentSession(key, session);
+      } else if (stopChange) {
+        // A queued prompt is journaled by its queue, not here. Its send can still be
+        // refused or its outcome lost, and the resume must not follow it either way.
+        session = { ...session, ...stopChange, updatedAt: nowIso() };
+        await this.repos.nativeAgentSessions.saveNativeAgentSession(key, session);
+        this.repos.nativeAgentSessions.announceNativeAgentRecord(session, "record-dispatch");
       }
 
       // Keep the cross-process lock until the provider has acknowledged this
@@ -380,6 +424,8 @@ export class NativeAgentDeliveries {
         // has moved on, so sending it later would answer a stale question.
         openCodeIncompleteTurnNotice: undefined,
         signInResend: undefined,
+        // The stop belonged to the turn before this one.
+        usageLimitStop: undefined,
         pendingDispatch: undefined,
         retiredDispatch: undefined,
         ...this.dispatchHistory(session, requestId),
@@ -507,6 +553,41 @@ export class NativeAgentDeliveries {
   }
 
   /**
+   * Change what the session records about the usage limit that stopped
+   * `requestId`, under the session's lease. `update` sees the current record, or
+   * nothing when there is none, and answers the next one, or null to leave it.
+   * Null when nothing was written: the update declined, or that turn is no
+   * longer the conversation's last word.
+   */
+  async updateNativeAgentUsageLimitStop(
+    key: string,
+    requestId: string,
+    update: (
+      stop: UsageLimitStopRecord | undefined,
+      session: PersistedNativeAgentSession,
+    ) => UsageLimitStopRecord | null,
+  ): Promise<UsageLimitStopRecord | null> {
+    return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
+      if (!session || session.dispatchedRequestIds?.at(-1) !== requestId) return null;
+      const current = currentUsageLimitStop(session);
+      const change = update(current, session);
+      if (!change) return null;
+      const next = { ...change, revision: nextUsageLimitStopRevision(current) };
+      const updated: PersistedNativeAgentSession = {
+        ...session,
+        usageLimitStop: next,
+        updatedAt: nowIso(),
+      };
+      // An interrupted turn, or a record for another turn, would never be read back.
+      if (!currentUsageLimitStop(updated)) return null;
+      await this.repos.nativeAgentSessions.saveNativeAgentSession(key, updated);
+      this.repos.nativeAgentSessions.announceNativeAgentRecord(updated, "record-dispatch");
+      return next;
+    });
+  }
+
+  /**
    * Record that a parked dispatch is known to have reached the provider.
    *
    * This is the settled end of the ambiguity the pending record exists to
@@ -541,6 +622,7 @@ export class NativeAgentDeliveries {
         },
         pendingDispatch: undefined,
         retiredDispatch: undefined,
+        usageLimitStop: undefined,
         ...(session.dispatchedRequestIds?.includes(requestId)
           ? {}
           : this.dispatchHistory(session, requestId)),
@@ -629,10 +711,22 @@ export class NativeAgentDeliveries {
       if (!session || session.pendingDispatch?.requestId !== requestId) {
         return false;
       }
+      const stop = currentUsageLimitStop(session);
       const updated: PersistedNativeAgentSession = {
         ...session,
         pendingDispatch: undefined,
         retiredDispatch: { requestId, retiredAt: nowIso() },
+        // The provider refuses this id for good and cannot say whether the turn
+        // ran, so the resume it carried is over too.
+        ...(stop && requestId === usageLimitResendRequestId(stop.requestId)
+          ? {
+              usageLimitStop: {
+                ...withoutPendingResume(stop),
+                state: "unavailable",
+                reason: "send-unknown",
+              },
+            }
+          : {}),
         updatedAt: nowIso(),
       };
       await this.repos.nativeAgentSessions.saveNativeAgentSession(key, updated);

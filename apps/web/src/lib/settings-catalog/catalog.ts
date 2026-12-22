@@ -289,6 +289,16 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     value: stored("autoSteer", false, onOff),
   },
   {
+    id: "general.usage-limit-resume",
+    section: "general",
+    label: "Resume work when a usage limit resets",
+    description:
+      "Continue a Claude or Codex tab by itself once the usage limit that stopped it resets.",
+    aliases: ["usage limit", "rate limit", "quota", "resume at reset", "automatic resume"],
+    appliesWhen: "immediately",
+    value: stored("usageLimitAutoResume", false, onOff),
+  },
+  {
     id: "general.preferred-editor",
     section: "general",
     label: "Preferred editor",

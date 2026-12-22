@@ -91,9 +91,11 @@ import {
 } from "@/lib/chat/artifact-publication-merge";
 import { BackgroundTaskChildrenContext } from "@/components/chat/NativeMessage.shared";
 import { providerFailureRetryRequestId } from "@orkestrator/protocol/provider-failures";
+import { parseUsageLimitStopView } from "@orkestrator/protocol/usage-limit-resume";
 import { actionableProviderFailureId } from "@/lib/provider-failure";
 import { ProviderFailureActionsContext } from "@/components/chat/provider-failure-actions";
 import { useProviderFailureRecovery } from "./useProviderFailureRecovery";
+import { UsageLimitResumeCard } from "./UsageLimitResumeCard";
 import {
   NativeChangeScopeContext,
   type NativeChangeScope,
@@ -4399,6 +4401,39 @@ export function SharedNativeAgentController({
       signInResendPending,
     ],
   );
+  const usageLimitStop = projection?.usageLimitStop;
+  // A new object on every state read; the card only changes when its content does.
+  const usageLimitStopKey = usageLimitStop ? JSON.stringify(usageLimitStop) : undefined;
+  const usageLimitCard = useMemo(() => {
+    const stop = usageLimitStopKey
+      ? parseUsageLimitStopView(JSON.parse(usageLimitStopKey))
+      : undefined;
+    // Once a turn runs, the stop is over; the next state read says so too.
+    if (!stop || isRunning || isProviderTurnActive) return null;
+    return (
+      <UsageLimitResumeCard
+        key={`usage-limit-${stop.requestId}`}
+        stop={stop}
+        onAction={(requestId, action) =>
+          backendForScope(composeScope).setNativeAgentUsageLimitResume({
+            environmentId: data.environmentId,
+            agent: platform,
+            logicalSessionKey: sessionKey,
+            requestId,
+            action,
+          })
+        }
+      />
+    );
+  }, [
+    composeScope,
+    data.environmentId,
+    isProviderTurnActive,
+    isRunning,
+    platform,
+    sessionKey,
+    usageLimitStopKey,
+  ]);
   // The list's footer and header: a new element here renders every visible row
   // again (see `StableVirtuoso` in VirtualizedMessageList).
   const transcriptCards = useMemo(
@@ -4431,8 +4466,10 @@ export function SharedNativeAgentController({
       )),
       ...(machineSignInCard && machineSignInInline ? [machineSignInCard] : []),
       ...(claudeSignInCard !== null && claudeSignInInline ? [claudeSignInCard] : []),
+      ...(usageLimitCard ? [usageLimitCard] : []),
     ],
     [
+      usageLimitCard,
       machineSignInCard,
       machineSignInInline,
       claudeSignInCard,

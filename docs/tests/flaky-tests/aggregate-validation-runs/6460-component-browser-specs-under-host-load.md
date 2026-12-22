@@ -412,3 +412,25 @@ reported this case open.
 - The branch changes the portable worker and its update settings, no
   CloseRetention or design canvas code. No assertion, deadline, retry or skip
   changed.
+
+## Recurrence (2026-12-22) during the December package batch
+
+On `package-audit-dc2b48eac4c4-r1` at `cd15221b1`, base `eecab82e1`, on an
+18-core arm64 Linux host at load 35 to 60. `mise run flaky:recurrence -- 6460
+--base eecab82e1` was run first.
+
+- `closing a OpenCode tab keeps the conversation; resume restores it and the
+  next prompt continues it` (`e2e/CloseRetention.spec.ts:327`, desktop) failed
+  in both full desktop runs. In the second, one `Close` button was still there
+  30 s after the reload (line 377). The case then passed alone on the branch
+  (28.6 s) and on the base (17.0 s).
+- `remote row arming expires and child-frame focus revokes it`
+  (`e2e/SidebarCrossMachineSelect.spec.ts:160`) and `root CSS zoom … keeps pins
+  in layout pixels` (`e2e/SidebarMotion.spec.ts:225`) failed in the first full
+  run and in a run of just those two files, on the branch and on the base
+  alike. Both passed in the second full desktop run (1,186 passed, 57 skipped,
+  5 failed in 9.2 minutes).
+- The other four failures of that run were the `e2e/PipelineFlow.spec.ts` cases
+  that expect the model label `opus`; they fail on the base too.
+- The branch updates packages. No assertion, deadline, retry or skip in these
+  specs changed.

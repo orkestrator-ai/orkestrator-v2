@@ -46,6 +46,14 @@ test("initialising summaries still find a copy from before the ledger, and unrea
   expect(b.started).toBe(0);
 });
 
+test("a build on another machine carries the test coverage mode it was launched with", async () => {
+  const { home, leaves, request } = await fleet(1);
+  const [leaf] = leaves as [(typeof leaves)[0]];
+  const chosen = await admit(home, { ...request(leaf, "x"), reviewTestCoverage: "lenient" });
+  expect(chosen.launchReviewTestCoverage).toBe("lenient");
+  expect((await admit(home, request(leaf, "y"))).launchReviewTestCoverage).toBeUndefined();
+});
+
 test("an offline machine fences only the tickets it was last seen holding", async () => {
   const fixture = await fleet(3);
   const { home, leaves, request } = fixture;

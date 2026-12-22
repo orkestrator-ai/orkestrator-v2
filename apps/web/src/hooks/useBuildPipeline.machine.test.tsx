@@ -11,6 +11,7 @@ import {
   mockToastError as toastErrorMock,
   mockToastSuccess as toastSuccessMock,
 } from "../../../../tests/mocks/sonner";
+import { configStore } from "@/stores/configStore";
 import { appCommandStore } from "@/test/app-command-store";
 
 const realBackendSnapshot = { ...realBackend };
@@ -115,6 +116,41 @@ describe("useBuildPipeline on another machine", () => {
     // Ids that mean something only on this machine are not sent.
     expect(args!.existingEnvironmentId).toBeUndefined();
     expect(args!.featurePlanId).toBeUndefined();
+  });
+
+  test("sends the test coverage mode of the project the build was started for", async () => {
+    const store = appCommandStore(configStore);
+    const original = store.getState().config;
+    store.setState({
+      config: {
+        ...original,
+        repositories: {
+          ...original.repositories,
+          [task.projectId]: {
+            defaultBranch: "main",
+            prBaseBranch: "main",
+            reviewTestCoverage: "lenient",
+          },
+        },
+      },
+    });
+    try {
+      const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+      await act(async () => {
+        await result.current.startBuild(task, "local", undefined, { machine: builder });
+      });
+      expect(ownLaunchMock.mock.calls.at(-1)![0]).toMatchObject({
+        projectId: "project-builder",
+        reviewTestCoverage: "lenient",
+      });
+      // This machine's own build reads its own settings when the review starts.
+      await act(async () => {
+        await result.current.startBuild(task, "local");
+      });
+      expect(ownLaunchMock.mock.calls.at(-1)![0]).not.toHaveProperty("reviewTestCoverage");
+    } finally {
+      store.setState({ config: original });
+    }
   });
 
   test("keeps the other machine's pipeline out of this tab's store and selection", async () => {

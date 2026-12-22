@@ -19,6 +19,7 @@
  */
 import { isAgentPlatform, type AgentPlatform } from "../agent-platforms.js";
 import type { ActionDefaults, AgentActionDefault } from "../action-defaults.js";
+import type { ReviewTestCoverageMode } from "../review-test-coverage.js";
 import {
   REVIEW_LENS_INSTRUCTION_MAX_BYTES,
   REVIEW_LENS_LABEL_MAX_CHARS,
@@ -145,6 +146,8 @@ export interface GraphLaunchRequest {
 export interface GraphLaunchOrigin {
   requestedBy: GraphRunLauncher;
   scheduleId?: string;
+  /** The test coverage mode its caller already recorded; else the project's settings decide. */
+  reviewTestCoverage?: ReviewTestCoverageMode;
 }
 
 export interface GraphLaunchResult {

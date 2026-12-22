@@ -24,6 +24,7 @@ import {
   pipelineReachedPullRequestStage,
   pendingPrPublication,
   stepKeyForSessionPhase,
+  pipelineReviewTestCoverage,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   pipelineStepInstructions,
@@ -162,8 +163,10 @@ export class BuildPipelineStagePrompts {
             reviewPackage: pipeline.reviewPackage,
             reviewInstruction: config.global.reviewInstruction,
             context: buildPipelineReviewPackageContext(pipeline, notes).context,
+            testCoverage: pipelineReviewTestCoverage(pipeline),
           }),
           pipeline.steps?.review?.lens,
+          pipelineReviewTestCoverage(pipeline),
         ),
         schema: STRUCTURED_REVIEW_REPORT_JSON_SCHEMA,
         images: pipeline.taskSnapshot.images,

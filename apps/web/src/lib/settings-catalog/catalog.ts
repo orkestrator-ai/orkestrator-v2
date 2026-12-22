@@ -35,6 +35,11 @@ import { resolveLogDetail } from "@orkestrator/protocol/log-policy";
 import { MULTI_REVIEW_DEFAULT_ENGINE } from "@orkestrator/protocol/multi-review";
 import { normalizeOpenCodeModelProviders } from "@orkestrator/protocol/native-agent";
 import { resolveReviewLensPresets } from "@orkestrator/protocol/review-lens";
+import {
+  DEFAULT_REVIEW_TEST_COVERAGE_MODE,
+  REVIEW_TEST_COVERAGE_LABELS,
+  reviewTestCoverageMode,
+} from "@orkestrator/protocol/review-test-coverage";
 import { resolveSessionTitleGenerationPolicy } from "@orkestrator/protocol/session-title-generation";
 import { resolveTerminalLinkDefaultTarget } from "@orkestrator/protocol/terminal-link-target";
 import { DEFAULT_REVIEW_INSTRUCTION } from "@/prompts";
@@ -635,6 +640,20 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
       "reviewLensPresets",
       (global) => resolveReviewLensPresets(global.reviewLensPresets),
       listOf("preset"),
+    ),
+  },
+  {
+    id: "review.test-coverage",
+    section: "review",
+    label: "Test coverage",
+    description: "How strongly reviews ask for tests: strict or lenient.",
+    aliases: ["strict", "lenient", "missing tests", "coverage gaps", "review tests"],
+    appliesWhen: "new-sessions",
+    value: binding(
+      "reviewTestCoverage",
+      (global) => reviewTestCoverageMode(global.reviewTestCoverage),
+      labelled(REVIEW_TEST_COVERAGE_LABELS),
+      DEFAULT_REVIEW_TEST_COVERAGE_MODE,
     ),
   },
   {

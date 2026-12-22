@@ -24,6 +24,7 @@ import { createDefaultAppConfig } from "@orkestrator/protocol/app-config-default
 import { isBuildIntent } from "@orkestrator/protocol/environment-interaction";
 import { normalizeAgentAccountAutoSwitchSettings } from "@orkestrator/protocol/agent-account-auto-switch";
 import { sanitizeReviewLensPresets } from "@orkestrator/protocol/review-lens";
+import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { normalizeDebugLogRetentionDays } from "@orkestrator/protocol/debug-logging";
 import { resolveLogDetail } from "@orkestrator/protocol/log-policy";
 import { MAX_SSH_AGENT_SOCKET_PATH_CHARS } from "@orkestrator/protocol/ssh-agent-socket";
@@ -376,6 +377,9 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   ) as unknown as AppConfig["global"];
 
   if (malformedAddressFindingsPolicy) delete nextGlobal.addressFindingsRepairsPreExisting;
+  const malformedTestCoverage =
+    global.reviewTestCoverage !== undefined && !isReviewTestCoverageMode(global.reviewTestCoverage);
+  if (malformedTestCoverage) delete nextGlobal.reviewTestCoverage;
   // A malformed home access preference fails closed to off, so the machine stays
   // protected and typed config reads keep decoding.
   const malformedHomeAccess =
@@ -384,6 +388,7 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
 
   if (
     !malformedAddressFindingsPolicy &&
+    !malformedTestCoverage &&
     !malformedHomeAccess &&
     repositories === reviewInstructionSanitized.repositories &&
     global.codexMaxConcurrentThreads === codexMaxConcurrentThreads &&

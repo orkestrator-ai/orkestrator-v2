@@ -16,6 +16,10 @@ import {
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import { MULTI_REVIEW_PLAN_TOOL_PROHIBITION } from "@orkestrator/protocol/multi-review";
 import { reviewLensSection, type ReviewLens } from "@orkestrator/protocol/review-lens";
+import {
+  LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE,
+  type ReviewTestCoverageMode,
+} from "@orkestrator/protocol/review-test-coverage";
 import { CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA } from "./consolidation-scope.js";
 import { consolidatedReviewExampleSection } from "./consolidation-example.js";
 import { disputedReviewChecks } from "./disputed-checks.js";
@@ -77,8 +81,12 @@ export function reviewerPanelTail(
   reviewerNumber: number,
   reviewerCount: number,
   lens?: ReviewLens,
+  testCoverage?: ReviewTestCoverageMode,
 ): string {
-  return [reviewerPanelSection(reviewerNumber, reviewerCount), reviewLensSection(lens)]
+  return [
+    reviewerPanelSection(reviewerNumber, reviewerCount),
+    reviewLensSection(lens, testCoverage),
+  ]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -92,6 +100,8 @@ export function createMultiReviewerPrompt(input: {
   worktreeChangedDuringReview?: boolean;
   /** This reviewer's focus, rendered after its panel position. */
   lens?: ReviewLens;
+  /** How strongly the review asks for tests; absent is `strict`. */
+  testCoverage?: ReviewTestCoverageMode;
 }): string {
   return [
     // Must precede the review body: Step 1 tells the reviewer to reconcile
@@ -108,6 +118,7 @@ export function createMultiReviewerPrompt(input: {
       preparationMode: "verify-clean",
       allowClarifyingQuestions: false,
       outputFormat: "structured",
+      testCoverage: input.testCoverage,
     }),
     // A reviewer runs for minutes in a tab the user can watch, so its progress
     // messages are the only evidence the review is alive. Codex and the ACP
@@ -115,7 +126,7 @@ export function createMultiReviewerPrompt(input: {
     // otherwise spend the whole review re-drafting the report there, which the
     // viewer withholds as machine output — leaving an apparently silent tab.
     "The provider enforces the structured review schema on your final message. Narrate your progress in ordinary prose as you go — what you are examining, what you have confirmed, and what you are validating — so someone watching this review can follow it. Do not edit source files or create commits. Validation commands may write generated artifacts and tool caches. Return all high-confidence issues, coverage gaps, strengths, limitations, and review commentary in the schema; do not omit a finding because another reviewer might discover it.",
-    reviewerPanelTail(input.reviewerNumber, input.reviewerCount, input.lens),
+    reviewerPanelTail(input.reviewerNumber, input.reviewerCount, input.lens, input.testCoverage),
   ].join("\n\n");
 }
 
@@ -171,6 +182,8 @@ export function createMultiReviewConsolidationPrompt(input: {
    */
   scopeFilledByBackend?: boolean;
   validationPlan?: ReviewValidationPlan;
+  /** The mode the reviewers ran with, so merging keeps to it; absent is `strict`. */
+  testCoverage?: ReviewTestCoverageMode;
   /** Receives content-free size statistics for the envelope actually sent. */
   onEvidenceStats?: (stats: ConsolidationEvidenceStats) => void;
 }): string {
@@ -196,7 +209,7 @@ ${MULTI_REVIEW_CONSOLIDATION_PROMPT_CONTINUATION}${JSON.stringify(input.targetBr
 
 - Semantically deduplicate equivalent issues and coverage gaps. From the reports, keep the clearest evidence, most precise location, strongest verification, and highest justified severity/confidence.
 - Every source issue and coverage gap has a backend-issued reviewSourceIds value. For every consolidated finding, copy the IDs of every source finding that substantiates it into reviewSourceIds. Preserve all supporting IDs when deduplicating. Set reviewModels to null; the backend derives authoritative model labels from the cited IDs.
-- Preserve distinct findings even when they touch the same file or symptom.
+- Preserve distinct findings even when they touch the same file or symptom.${input.testCoverage === "lenient" ? `\n- ${LENIENT_TEST_COVERAGE_CONSOLIDATION_RULE}` : ""}
 - Reconcile disagreements using the supplied evidence; do not decide by majority vote. A finding raised by only one reviewer is not a disagreement: carry it forward as reported rather than re-verifying it.${scopeReconciliationRule(input.worktree, input.reviewPackage, input.worktreeChangedDuringReview)}
 - Combine useful strengths, limitations, test results, scope details, change explanation, and reviewer commentary without inventing evidence.
 - The output must stand alone. Do not mention reviewer numbers or assume the reader can see the source reports.
@@ -260,12 +273,14 @@ export function createPackagedMultiReviewerPrompt(input: {
   reviewerCount: number;
   /** This reviewer's focus, rendered after its panel position. */
   lens?: ReviewLens;
+  /** How strongly the review asks for tests; absent is `strict`. */
+  testCoverage?: ReviewTestCoverageMode;
 }): string {
   // Invariant contract and shared package evidence first; the only
   // per-reviewer text is the trailing panel position and lens.
   return [
     createDiscoveryPrompt(input),
     "Narrate progress in ordinary prose as you examine the evidence; the final message alone must contain the structured report. Record evidence you could not reach as a limitation.",
-    reviewerPanelTail(input.reviewerNumber, input.reviewerCount, input.lens),
+    reviewerPanelTail(input.reviewerNumber, input.reviewerCount, input.lens, input.testCoverage),
   ].join("\n\n");
 }

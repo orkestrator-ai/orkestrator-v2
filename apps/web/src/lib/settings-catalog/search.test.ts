@@ -25,6 +25,13 @@ describe("settings search", () => {
     expect(proxy.matchedAlias).toBe("proxy");
   });
 
+  test.each(["test coverage", "strict", "lenient"])(
+    "%p finds the review test coverage setting",
+    (query) => {
+      expect(ids(query)).toContain("review.test-coverage");
+    },
+  );
+
   test("every word has to match, and a phrase in the label ranks first", () => {
     expect(ids("review notifications")).toContain("sounds.desktop-notifications");
     expect(ids("terminal font size")[0]).toBe("terminal.font-size");

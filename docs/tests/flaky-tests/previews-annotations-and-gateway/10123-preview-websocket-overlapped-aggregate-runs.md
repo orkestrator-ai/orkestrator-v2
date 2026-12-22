@@ -107,3 +107,24 @@ for (const name of ["write", "end", "destroy"] as const) {
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The owner passed 120/120. `mise run test:logged -- --name ws --show-output -- bun scripts/test-under-contention.ts --core 8 --burners 2 -- bun test ./packages/protocol/src/node/preview-websocket.test.ts --parallel=1 --rerun-each=10` No failing assertion to compare with the unidentified aggregate failure. Keep the failing test name and socket event order on the next overlapping run.
+
+## Recurrence (2026-12-22)
+
+The first occurrence with a retained test name. Whether the original failure
+was the same test is unknown.
+
+- **Test:** `preview websocket permessage-deflate (client, receive only) > RSV1 is refused where it was not negotiated or does not belong`
+- **Branch:** `test-coverage-mode-bf573f27876c-r1` (ork-1145), base
+  `27af89592` (`main`). The branch does not touch the preview websocket code
+  or its test.
+- **Commands and results,** both from `packages/protocol` on a loaded Linux
+  host (load average about 70), without the package's setup preload:
+  - `mise exec -- bun test src --parallel=4 --only-failures`: timed out
+    after 5000 ms (5013.30 ms). This run had `NODE_ENV=production` and three
+    other failures; 6820 pass, 22 skip, 4 fail.
+  - `NODE_ENV=test mise exec -- bun test src/node/transcript-budget.test.ts src/node/preview-websocket.test.ts src/contract src/controller-settings.test.ts src/multi-review src/build-pipeline src/graphs src/review --parallel=2 --only-failures`:
+    timed out again (5021.90 ms) and was the only failure; 2171 pass, 1 fail.
+- **Isolated rerun:** `NODE_ENV=test mise exec -- bun test --preload ../../tests/setup-node.ts src/node/preview-websocket.test.ts`
+  passed, 20 pass, 0 fail, 15.14 s.
+- **Not retained:** which of the test's four `refusal(...)` calls was waiting,
+  and the socket event order. The cause is unknown.

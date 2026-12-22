@@ -51,6 +51,7 @@ export const RESETTABLE_GLOBAL_SETTING_KEYS = [
   "terminalLinkDefaultTarget",
   "reviewInstruction",
   "reviewLensPresets",
+  "reviewTestCoverage",
   "addressFindingsRepairsPreExisting",
   "coordinatorWebResearch",
   "coordinatorResearchMcpServers",

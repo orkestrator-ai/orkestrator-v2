@@ -3,6 +3,7 @@ import { isReviewValidationRun, type ReviewValidationRun } from "./review-valida
 import type { AgentPlatform } from "./agent-platforms.js";
 import { isStructuredReviewReport, type StructuredReviewReport } from "./structured-review.js";
 import { getReviewInstructionValidationError } from "./review-prompt.js";
+import { isReviewTestCoverageMode, type ReviewTestCoverageMode } from "./review-test-coverage.js";
 import {
   MULTI_REVIEW_CUSTOM_FIX_INSTRUCTIONS_PREFIX,
   MULTI_REVIEW_CUSTOM_ADDRESS_FINDINGS_PROMPT_CONTINUATION,
@@ -478,6 +479,12 @@ export interface MultiReviewWorkflow {
   projectId: string;
   targetBranch: string;
   reviewInstruction?: string;
+  /**
+   * How strongly this review asks for tests, taken when it started
+   * (`review-test-coverage.ts`). Written only for `lenient`, so a strict
+   * record stays readable by a node that predates the field.
+   */
+  reviewTestCoverage?: ReviewTestCoverageMode;
   reviewers: MultiReviewReviewer[];
   /** Model used for immutable-package preparation. */
   reviewModel?: MultiReviewModelSelection;
@@ -1083,6 +1090,7 @@ export function isMultiReviewWorkflow(value: unknown): value is MultiReviewWorkf
       "projectId",
       "targetBranch",
       "reviewInstruction",
+      "reviewTestCoverage",
       "autoAddressFindings",
       "autoPr",
       "autoPrLaunch",
@@ -1137,6 +1145,8 @@ export function isMultiReviewWorkflow(value: unknown): value is MultiReviewWorkf
     !nonBlank(value.environmentId) ||
     !nonBlank(value.projectId) ||
     !isSafeReviewTargetBranch(value.targetBranch) ||
+    (value.reviewTestCoverage !== undefined &&
+      !isReviewTestCoverageMode(value.reviewTestCoverage)) ||
     getReviewInstructionValidationError(value.reviewInstruction) !== null ||
     (value.autoAddressFindings !== undefined && typeof value.autoAddressFindings !== "boolean") ||
     (value.autoPr !== undefined && typeof value.autoPr !== "boolean") ||

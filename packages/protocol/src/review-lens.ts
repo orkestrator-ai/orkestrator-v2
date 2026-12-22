@@ -16,6 +16,8 @@
  * Shared with the browser: no Node or Bun imports.
  */
 
+import type { ReviewTestCoverageMode } from "./review-test-coverage.js";
+
 export interface ReviewLens {
   /** Short name shown in launchers and to the consolidator; at most 64 characters. */
   label: string;
@@ -279,15 +281,39 @@ function neutralizeFrameMarkers(text: string): string {
     .replaceAll(REVIEW_LENS_FRAME_OPEN, "\\u003creviewer-focus\\u003e");
 }
 
+/**
+ * The shipped "Tests and coverage" focus in a lenient review. It still sends
+ * the reviewer to the tests, without asking for every missing case.
+ */
+export const LENIENT_TESTS_AND_COVERAGE_INSTRUCTION =
+  "Look hardest at the tests. For each changed behaviour, ask which realistic mistake would get past the type checker, the linter and the existing tests, and report a missing test only when you can name that mistake and say why they would miss it. Do not report an edge case, error path or boundary value only because no test covers it. Check that assertions test outcomes rather than mocks or implementation details. Flag tests that can pass vacuously, added tests that repeat an existing one, tests that depend on wall-clock time, sleeps, ordering, shared state or the network, and skipped or deleted tests. Run the relevant suites where you can.";
+
+/**
+ * The instruction a reviewer is given for its lens. Only the shipped "Tests
+ * and coverage" text follows the review's test coverage mode; it is matched by
+ * its text, so a focus the user wrote or edited is always left as it is.
+ */
+function lensInstruction(instruction: string, testCoverage?: ReviewTestCoverageMode): string {
+  return testCoverage === "lenient" &&
+    SHIPPED_REVIEW_LENS_PRESETS.some(
+      (preset) => preset.id === "tests-and-coverage" && preset.instruction === instruction,
+    )
+    ? LENIENT_TESTS_AND_COVERAGE_INSTRUCTION
+    : instruction;
+}
+
 /** The framed section for a reviewer prompt, or "" when the reviewer has no lens. */
-export function reviewLensSection(lens: ReviewLens | undefined): string {
+export function reviewLensSection(
+  lens: ReviewLens | undefined,
+  testCoverage?: ReviewTestCoverageMode,
+): string {
   const normalized = normalizeReviewLens(lens);
   if (!normalized) return "";
   return `${REVIEW_LENS_PREAMBLE}
 ${REVIEW_LENS_FRAME_OPEN}
 Focus: ${neutralizeFrameMarkers(normalized.label)}
 
-${neutralizeFrameMarkers(normalized.instruction)}
+${neutralizeFrameMarkers(lensInstruction(normalized.instruction, testCoverage))}
 ${REVIEW_LENS_FRAME_CLOSE}`;
 }
 
@@ -295,7 +321,11 @@ ${REVIEW_LENS_FRAME_CLOSE}`;
  * Appends the lens section to a reviewer prompt that ends with its panel
  * position. A reviewer without a lens gets its prompt back byte for byte.
  */
-export function withReviewLens(prompt: string, lens: ReviewLens | undefined): string {
-  const section = reviewLensSection(lens);
+export function withReviewLens(
+  prompt: string,
+  lens: ReviewLens | undefined,
+  testCoverage?: ReviewTestCoverageMode,
+): string {
+  const section = reviewLensSection(lens, testCoverage);
   return section ? `${prompt}\n\n${section}` : prompt;
 }

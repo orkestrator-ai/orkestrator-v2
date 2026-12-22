@@ -106,6 +106,26 @@ describe("StorageService config migration", () => {
       await fs.rm(dataDir, { recursive: true, force: true });
     }
   });
+  test("refuses an unknown test coverage mode and reads a hand-edited one as unset", async () => {
+    const dataDir = await fs.mkdtemp(path.join(tmpdir(), "ork-review-coverage-config-"));
+    try {
+      const storage = new StorageService(dataDir);
+      await storage.init();
+      const bad = { reviewTestCoverage: "none" as unknown as "strict" };
+      await expect(storage.patchGlobalConfig(bad)).rejects.toThrow("strict or lenient");
+      await storage.patchGlobalConfig({ reviewTestCoverage: "lenient" });
+      const file = path.join(dataDir, "config.json");
+      const edited = JSON.parse(await fs.readFile(file, "utf8"));
+      expect(edited.global.reviewTestCoverage).toBe("lenient");
+      edited.global.reviewTestCoverage = "none";
+      await fs.writeFile(file, JSON.stringify(edited));
+      const reopened = new StorageService(dataDir);
+      await reopened.init();
+      expect((await reopened.loadConfig()).global.reviewTestCoverage).toBeUndefined();
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
   test("round-trips review lens presets, refuses over-bound lists and restores the shipped five", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "ork-review-lens-config-"));
     try {

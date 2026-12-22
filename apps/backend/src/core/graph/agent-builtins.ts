@@ -63,6 +63,7 @@ import {
   wrapSystemInstructions,
 } from "@orkestrator/protocol/review-evidence-frames";
 import { withReviewLens, type ReviewLens } from "@orkestrator/protocol/review-lens";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import type { ReviewAddressFindingsResult } from "@orkestrator/protocol/review-results";
 import {
   isReviewPackageReference,
@@ -156,6 +157,8 @@ export interface GraphBuiltInPromptContext {
    * (`address-findings-pre-existing.ts`); absent is `excuse`, today's text.
    */
   addressFindingsPreExisting?: AddressFindingsPreExistingFailurePolicy;
+  /** How strongly the run's reviews ask for tests; absent is `strict`. */
+  reviewTestCoverage?: ReviewTestCoverageMode;
   /** Project notes, when the project has any. */
   notes?: string;
   /** The node's lens (replicated over lenses). */
@@ -255,7 +258,7 @@ export function graphBuiltInPromptText(context: GraphBuiltInPromptContext): stri
           (context.reviewInstruction?.trim() ? context.reviewInstruction : instruction),
       );
     case "consolidation":
-      return consolidationText(inputs, target, context.validationPlan);
+      return consolidationText(inputs, target, context.validationPlan, context.reviewTestCoverage);
     case "address-findings":
       inputs.optional("code");
       return addressFindingsText(
@@ -345,6 +348,7 @@ function discoveryReviewText(
   const discovery = createDiscoveryPrompt({
     reviewPackage,
     reviewInstruction: instruction,
+    testCoverage: context.reviewTestCoverage,
     // The ticket context the Build Pipeline attaches to its reviewers.
     ...(task
       ? { context: buildPipelineReviewPackageContext({ taskSnapshot: task }, notes).context }
@@ -353,7 +357,7 @@ function discoveryReviewText(
   const lens: ReviewLens | undefined = context.lens
     ? { label: context.lens.label, instruction: context.lens.instruction }
     : undefined;
-  if (!context.branch) return withReviewLens(discovery, lens);
+  if (!context.branch) return withReviewLens(discovery, lens, context.reviewTestCoverage);
   const { index, count } = context.branch;
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {
     throw new GraphBuiltInPromptError(
@@ -364,13 +368,16 @@ function discoveryReviewText(
   // then the panel position and lens. createPackagedMultiReviewerPrompt is the
   // same text plus a sentence saying the final message alone must hold the
   // structured report, which the node's port tool replaces, so it is left out.
-  return [discovery, reviewerPanelTail(index, count, lens)].join("\n\n");
+  return [discovery, reviewerPanelTail(index, count, lens, context.reviewTestCoverage)].join(
+    "\n\n",
+  );
 }
 
 function consolidationText(
   inputs: BuiltInInputs,
   target: string,
   validationPlan?: ReviewValidationPlan,
+  testCoverage?: ReviewTestCoverageMode,
 ): string {
   const reports = inputs.list("reports").map((entry) => ({
     reviewerId: entry.artifactId,
@@ -394,6 +401,7 @@ function consolidationText(
       reports,
       targetBranch: target,
       validationPlan,
+      testCoverage,
       ...(reviewPackage ? { reviewPackage } : {}),
     });
   } catch (error) {

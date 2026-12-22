@@ -1262,6 +1262,54 @@ crash leave a send on the wire to land later, and must deduplicate it. Without a
 ever attempted for fails the seed, and the fake provider starts half of all
 continuations late, so the status read still shows the restart they continue.
 
+## Test coverage mode
+
+`reviewTestCoverage` sets how strongly a review asks for tests: `strict` (the
+default) or `lenient`. The modes, their UI text and the lenient wording live in
+[`review-test-coverage.ts`](../../packages/protocol/src/review-test-coverage.ts)
+(`@orkestrator/protocol/review-test-coverage`).
+
+- **Setting.** The app setting (config.json `global.reviewTestCoverage`,
+  Settings → Review) applies unless the project has its own
+  (`repositories[id].reviewTestCoverage`, project settings → Review). An absent
+  project value is Use app default. `resolveReviewTestCoverageMode` is the one
+  place that combines them. The app setting is handed to leaves like the other
+  inherited preferences; a project's own value belongs to its machine and is
+  copied when the project is copied to another machine.
+- **Strict** renders every prompt exactly as before the setting existed.
+  `test-coverage-prompts.test.ts` pins digests of those prompts. When you change
+  the shared review contract on purpose, update the digests there.
+- **Lenient** replaces points 3 and 4 of the coverage steps
+  (`buildReviewAnalysisSections`): a missing test is reported only with a
+  realistic mistake it would catch and why the type checker, linter and existing
+  tests would miss it. Added tests that cannot fail or repeat another are
+  reported too. A sixth point applies the same standard to `testing` issues and
+  says that bugs and security problems keep theirs. The consolidation prompt
+  gets the same rule, so merging does not bring gaps back.
+- **Focus.** In lenient, the shipped "Tests and coverage" focus is replaced by
+  `LENIENT_TESTS_AND_COVERAGE_INSTRUCTION` when the prompt is rendered. It is
+  matched by its exact text, so an edited preset, a custom focus and the review
+  instruction always reach the reviewer as the user wrote them.
+- **Taken once.** A review keeps the mode it started with. Multi Review records
+  it on the workflow and the graph runtime on `run.launch`; both write it only
+  for `lenient`, because older readers refuse unknown fields there. A graph run
+  keeps one mode for all its reviews. A Build Pipeline records
+  `reviewTestCoverage: { iteration, mode }` when a round's review starts, and
+  the mode on each review session. Retries, resumes and a restarted
+  consolidation keep it. A later round, **Review again** and a restarted review
+  stage take the setting in force then.
+- **Other machines.** Work started for a project on another machine carries that
+  project's mode: `reviewTestCoverage` on `launch_ticket_build`,
+  `execute_ticket_build`, `start_controller_build_pipeline` and
+  `launch_controller_multi_review`. A pipeline keeps it for all its rounds
+  (`launchReviewTestCoverage`). The argument is not critical, so a node that
+  predates it drops it and reviews in strict mode.
+- **Report.** Multi Review and Build Pipeline reports show "Test coverage:
+  Strict" or "Lenient" from the record; a record without a mode is strict. The
+  single Review writes its own Markdown report: lenient asks for a "Test coverage
+  mode: Lenient" line in Review Scope, and strict has no line because its prompt
+  must not change.
+
 ## Reviewer lenses
 
 A reviewer in a panel can have a focus, a lens: `lens?: { label, instruction }`

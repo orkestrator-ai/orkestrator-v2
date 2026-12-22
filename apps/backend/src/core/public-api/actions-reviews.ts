@@ -18,6 +18,10 @@ import {
   REVIEW_TAB_TITLE,
 } from "@orkestrator/protocol/git-workflow-prompts";
 import { createPRPrompt, createResolveConflictsPrompt } from "@orkestrator/protocol/pr-prompt";
+import {
+  resolveReviewTestCoverageMode,
+  type ReviewTestCoverageMode,
+} from "@orkestrator/protocol/review-test-coverage";
 import { conciseError } from "../commands/index.js";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import type { Environment } from "../models.js";
@@ -304,6 +308,10 @@ async function buttonSelection(
     ...(typeof fastMode === "boolean" ? { fastMode } : {}),
     repository: config.repositories?.[environment.projectId],
     reviewInstruction: config.global.reviewInstruction,
+    testCoverage: resolveReviewTestCoverageMode(
+      config.global,
+      config.repositories?.[environment.projectId],
+    ),
   };
 }
 
@@ -325,6 +333,7 @@ function buttonPrompt(
   action: ButtonAction,
   targetBranch: string,
   reviewInstruction: unknown,
+  testCoverage: ReviewTestCoverageMode,
 ): string {
   switch (action) {
     case "pr.create":
@@ -334,7 +343,7 @@ function buttonPrompt(
     case "pr.push":
       return createPushChangesPrompt();
     case "review.start":
-      return createReviewPrompt(targetBranch, reviewInstruction);
+      return createReviewPrompt(targetBranch, reviewInstruction, testCoverage);
   }
 }
 
@@ -403,7 +412,7 @@ function buttonHandler(action: ButtonAction): MutationActionHandler<ButtonInput>
     async prepare(input, context) {
       const environment = await requireEnvironment(context, input.environmentId);
       assertWorkflowEligible(action, environment);
-      const { repository, reviewInstruction, ...selection } = await buttonSelection(
+      const { repository, reviewInstruction, testCoverage, ...selection } = await buttonSelection(
         context,
         environment,
         button.defaultKey,
@@ -421,7 +430,7 @@ function buttonHandler(action: ButtonAction): MutationActionHandler<ButtonInput>
         ...selection,
         mode: "build",
         title: button.title,
-        prompt: buttonPrompt(action, targetBranch ?? "", reviewInstruction),
+        prompt: buttonPrompt(action, targetBranch ?? "", reviewInstruction, testCoverage),
       };
       const extras: SessionStartExtras =
         action === "pr.create"

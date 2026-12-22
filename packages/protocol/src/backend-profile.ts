@@ -2,8 +2,8 @@
  * A backend's canonical machine profile and its client-facing hello.
  *
  * The profile (display name + colour token) lives on the backend so every
- * client with access converges on the same appearance. A client nickname is
- * only a local alias "on this device". The colour is a semantic palette
+ * client with access converges on the same appearance; no client keeps a name of its own
+ * for a machine. The colour is a semantic palette
  * token, never CSS: clients map tokens to theme colours themselves, and an
  * older client treats a token it does not know as a labelled neutral
  * fallback without rewriting the stored value.

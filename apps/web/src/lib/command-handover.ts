@@ -3,7 +3,7 @@ import type {
   CommandHandoverRepair,
   CommandHandoverResult,
 } from "@orkestrator/protocol/command-nodes";
-import type { ConnectionList, ConnectionSummary } from "@orkestrator/protocol/connections";
+import { connectionDisplayName, type ConnectionList } from "@orkestrator/protocol/connections";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { portalNodesApi } from "@/lib/node-scope/domains/nodes";
 import { inKnownTileOrder } from "@/lib/portal/machine-order";
@@ -99,17 +99,13 @@ export function deviceOnlyMachines(
     known.add(id);
     machines.push({
       key: `device:${connection.id}`,
-      name: machineName(connection),
+      name: connectionDisplayName(connection),
       ...(connection.profile?.colorToken ? { colorToken: connection.profile.colorToken } : {}),
       from: "device",
       connectionId: connection.id,
     });
   }
   return machines;
-}
-
-function machineName(connection: ConnectionSummary): string {
-  return connection.nickname?.trim() || connection.profile?.displayName || connection.name;
 }
 
 export async function loadHandoverPlan(target: HandoverTarget): Promise<HandoverPlan> {

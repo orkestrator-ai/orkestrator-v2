@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, ChevronDown, Loader2, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 import type { NodeListResult } from "@orkestrator/protocol/command-nodes";
-import type { ConnectionList } from "@orkestrator/protocol/connections";
+import { connectionDisplayName, type ConnectionList } from "@orkestrator/protocol/connections";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { Button } from "@/components/ui/button";
 import {
@@ -61,7 +61,7 @@ export function targetsFromConnections(list: ConnectionList): SwitchTarget[] {
   }
   return [...byMachine.values()].map((connection) => ({
     id: connection.id,
-    name: connection.nickname?.trim() || connection.profile?.displayName || connection.name,
+    name: connectionDisplayName(connection),
     address: connection.kind === "local" ? "This device" : connection.address,
     current: connection.active,
     requiresToken: connection.requiresToken,

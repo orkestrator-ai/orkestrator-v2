@@ -2732,7 +2732,7 @@ test("windows on different backends never share previews, and switches release o
   // The token is the disposable backend's own.
   const remoteId = await second.evaluate(
     async (input) =>
-      (await (globalThis as any).orkestrator.connections.connect({ ...input, nickname: "Remote" }))
+      (await (globalThis as any).orkestrator.connections.connect({ ...input }))
         .activeConnectionId as string,
     { address: remote.address, token: remote.token },
   );
@@ -2911,8 +2911,7 @@ test("windows on different backends never share previews, and switches release o
 
   // Reconnect for the independent window-close path.
   await second.evaluate(
-    (input) =>
-      (globalThis as any).orkestrator.connections.connect({ ...input, nickname: "Remote again" }),
+    (input) => (globalThis as any).orkestrator.connections.connect({ ...input }),
     { address: remote.address, token: remote.token },
   );
   await attachService("r", "multi-r-close", true, second);
@@ -2994,7 +2993,6 @@ test("a remote terminal link opens the native localhost forward in a separate br
       (input) =>
         (globalThis as any).orkestrator.connections.connect({
           ...input,
-          nickname: "External preview",
         }),
       { address: remote.address, token: remote.token },
     );

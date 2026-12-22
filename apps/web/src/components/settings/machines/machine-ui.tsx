@@ -145,10 +145,7 @@ export function MachineSection({
 }
 
 /** Saves a server through the iOS app's own editor; see `nativeTokenEntry`. */
-export type NativeTokenEntry = (input: {
-  address?: string;
-  nickname?: string;
-}) => Promise<ConnectionList>;
+export type NativeTokenEntry = (input: { address?: string }) => Promise<ConnectionList>;
 
 /**
  * The iOS app's own server editor, for a form whose token belongs to another

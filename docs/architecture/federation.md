@@ -202,8 +202,10 @@ handshake before a route is used:
   shows them today). On a profile conflict the Machines page shows the
   current values and does not retry.
 - Names are normalized: control and bidi characters removed, whitespace
-  collapsed, at most 64 characters. A device nickname is a separate local
-  alias, shown as "(on this device)", and takes precedence for display.
+  collapsed, at most 64 characters. A machine has this one name: no
+  client keeps a name of its own for it. Nicknames saved by earlier versions
+  (`localAlias`) are dropped when the catalogue is read, and one an iOS app
+  still reports is ignored (`connectionDisplayName`).
 - Without a profile, a verified ID falls back to `defaultMachineColor`. An
   unverified machine shows the `provisionalColor` persisted with its device
   catalogue entry (derived from the entry ID when it was saved), labelled as
@@ -224,7 +226,7 @@ backend. It stays readable and writable while Local is stopped or crashed.
 - Writes are serialized. Each save writes a unique temporary file (`wx`,
   0600), fsyncs it and renames it over the primary. The directory is 0700. The
   catalogue is limited to 1 MiB.
-- Each `SavedBackend` has: `id`, `verifiedInstallationId?`, `localAlias?`,
+- Each `SavedBackend` has: `id`, `verifiedInstallationId?`,
   `fallbackName`, `routeOrder`, `routes`, `autoConnect`, `lastConnectedAt?`,
   `profileCache?` and `provisionalColor?`. Each route has `id`, `enabled`,
   `encryptedToken` (an OS `safeStorage` blob in base64, or `""` when the token

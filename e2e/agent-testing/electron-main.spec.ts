@@ -230,7 +230,7 @@ type DesktopRecoveryScenario =
   "close" | "restart" | "remote" | "planned" | "renderer" | "headless-dialog";
 
 async function testIndependentWindows(
-  nicknamesOnly = false,
+  remoteNamesOnly = false,
   failure?: DesktopRecoveryScenario,
 ): Promise<void> {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "orkestrator-electron-smoke-"));
@@ -380,7 +380,7 @@ async function testIndependentWindows(
         expect(image).toMatchObject({ width: 3, height: 2 });
         expect(image?.dataUrl).toMatch(/^data:image\/png;base64,/);
       });
-    if (!failure && !nicknamesOnly) {
+    if (!failure && !remoteNamesOnly) {
       const csv = 'Name,Value\r\n"Old  Town, UK",1\r\n';
       const html =
         '<table style="white-space: pre-wrap"><tr><td>Old  Town, UK</td><td>1</td></tr></table>';
@@ -677,7 +677,7 @@ print("public.tiff")
         ),
       )
       .toBe(`${profile.electronTitle} — Local`);
-    if (!nicknamesOnly && !failure) {
+    if (!remoteNamesOnly && !failure) {
       await test.step("Help › Release Notes opens the releases URL and logs a shell rejection", async () => {
         const stderr = app.process().stderr;
         let output = "";
@@ -901,7 +901,7 @@ print("public.tiff")
     ]);
     expect(windowMenu.selected).toHaveLength(1);
 
-    if (nicknamesOnly) {
+    if (remoteNamesOnly) {
       // Treat this disposable backend as a remote through the production IPC path.
       // The token stays inside the renderer and is never returned or logged.
       const remoteAddress = `http://127.0.0.1:${gatewayPort}`;
@@ -909,8 +909,7 @@ print("public.tiff")
         const api = (globalThis as typeof globalThis & { orkestrator: OrkestratorElectronApi })
           .orkestrator;
         const { token } = await api.webClient.getTokenSettings();
-        return (await api.connections.connect({ address, token, nickname: "Desk" }))
-          .activeConnectionId;
+        return (await api.connections.connect({ address, token })).activeConnectionId;
       }, remoteAddress);
       await secondWindow.evaluate(async (id) => {
         const api = (globalThis as typeof globalThis & { orkestrator: OrkestratorElectronApi })
@@ -921,35 +920,35 @@ print("public.tiff")
         app.evaluate(({ BrowserWindow }) =>
           BrowserWindow.getAllWindows().map((candidate) => candidate.getTitle()),
         );
-      const assertRemoteLabels = async (nickname: string) => {
+      const assertRemoteLabels = async (name: string) => {
         await expect
           .poll(readTitles)
-          .toEqual([
-            `${profile.electronTitle} — ${nickname}`,
-            `${profile.electronTitle} — ${nickname}`,
-          ]);
+          .toEqual([`${profile.electronTitle} — ${name}`, `${profile.electronTitle} — ${name}`]);
         await expect
           .poll(async () => (await readWindowMenu()).labels)
           .toEqual([
-            `${profile.electronTitle} — ${nickname} (1)`,
-            `${profile.electronTitle} — ${nickname} (2)`,
+            `${profile.electronTitle} — ${name} (1)`,
+            `${profile.electronTitle} — ${name} (2)`,
           ]);
       };
-      await assertRemoteLabels("Desk");
-      await window.evaluate(async (id) => {
-        const api = (globalThis as typeof globalThis & { orkestrator: OrkestratorElectronApi })
-          .orkestrator;
-        await api.connections.rename(id, "Studio");
-      }, remoteId);
-      await assertRemoteLabels("Studio");
-      await window.evaluate(async (address) => {
-        const api = (globalThis as typeof globalThis & { orkestrator: OrkestratorElectronApi })
-          .orkestrator;
-        const { token } = await api.webClient.getTokenSettings();
-        await api.connections.connect({ address, token, nickname: "Workstation" });
-      }, remoteAddress);
-      await assertRemoteLabels("Workstation");
-      // Reload the other renderer: its list must rehydrate the shared nickname.
+      // The machine's own name, stored on its backend, is the only name it has.
+      const renameMachine = (displayName: string | null) =>
+        window.evaluate(async (next) => {
+          const api = (globalThis as typeof globalThis & { orkestrator: OrkestratorElectronApi })
+            .orkestrator;
+          type Profile = { revision: number; displayName: string };
+          const current = await api.invoke<Profile>("get_backend_profile");
+          if (next === null) return current.displayName;
+          const updated = await api.invoke<Profile>("update_backend_profile", {
+            expectedRevision: current.revision,
+            displayName: next,
+          });
+          return updated.displayName;
+        }, displayName);
+      await assertRemoteLabels(await renameMachine(null));
+      await assertRemoteLabels(await renameMachine("Studio"));
+      await assertRemoteLabels(await renameMachine("Workstation"));
+      // Reload the other renderer: its list must rehydrate the shared name.
       await secondWindow.reload();
       // A freshly reloaded renderer's first evaluate can take longer than
       // expect's 5 s default to answer on a loaded host (flakes 0515, 9863),
@@ -1103,7 +1102,7 @@ test("real Electron main process shares one backend across independent windows",
   await testIndependentWindows();
 });
 
-test("remote nicknames refresh all native titles and Window menu entries", async () => {
+test("a renamed remote machine refreshes all native titles and Window menu entries", async () => {
   await testIndependentWindows(true);
 });
 

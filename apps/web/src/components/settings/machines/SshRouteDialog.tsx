@@ -60,7 +60,6 @@ export function SshRouteDialog({
   const [identityFile, setIdentityFile] = useState("");
   const [gatewayPort, setGatewayPort] = useState(DEFAULT_REMOTE_CLIENT_GATEWAY_PORT);
   const [token, setToken] = useState("");
-  const [nickname, setNickname] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [review, setReview] = useState<HostKeyReview | null>(null);
@@ -76,7 +75,6 @@ export function SshRouteDialog({
         token,
         ...(sshPort.trim() ? { sshPort: Number(sshPort) } : {}),
         ...(identityFile.trim() ? { identityFile: identityFile.trim() } : {}),
-        ...(nickname.trim() ? { nickname: nickname.trim() } : {}),
         ...(machine ? { connectionId: machine.id } : {}),
       });
       publishConnections(list);
@@ -229,18 +227,6 @@ export function SshRouteDialog({
                   required
                 />
               </div>
-              {!machine ? (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="ssh-nickname">Nickname on this device (optional)</Label>
-                  <Input
-                    id="ssh-nickname"
-                    value={nickname}
-                    onChange={(event) => setNickname(event.target.value)}
-                    maxLength={64}
-                    disabled={busy}
-                  />
-                </div>
-              ) : null}
               <p className="text-[11px] leading-relaxed text-zinc-500">
                 Your SSH configuration is trusted local configuration: it can run programs (for
                 example ProxyCommand). Use an alias without LocalForward, RemoteForward or

@@ -239,7 +239,6 @@ describe("device catalogue persistence", () => {
           {
             id: "old-1",
             name: "a.example",
-            nickname: "Studio",
             address: "https://a.example",
             encryptedToken: encrypted(token),
             lastConnectedAt: "2026-10-01T00:00:00.000Z",
@@ -255,7 +254,7 @@ describe("device catalogue persistence", () => {
       await connections.initialize();
       expect(connections.getList().connections[1]).toMatchObject({
         id: "old-1",
-        name: "Studio",
+        name: "a.example",
         identity: "provisional",
       });
       const snapshot = JSON.parse(
@@ -610,13 +609,12 @@ describe("SSH routes", () => {
         destination: "build-machine",
         remoteGatewayPort: 34121,
         token,
-        nickname: "Build",
         select: true,
       },
       "window",
     );
     const machine = list.connections.find((entry) => entry.kind === "remote");
-    expect(machine).toMatchObject({ name: "Build", identity: "verified", address: null });
+    expect(machine).toMatchObject({ name: "Machine bk_s", identity: "verified", address: null });
     expect(machine?.routes?.[0]).toMatchObject({ kind: "ssh", label: "ssh build-machine" });
     expect(connections.getGatewayBaseUrl("window")).toBe("http://127.0.0.1:45004");
     const epoch = connections.epochOf(machine!.id);
@@ -803,7 +801,7 @@ describe("late catalogue migration", () => {
           .getList()
           .connections.map((entry) => entry.name)
           .sort(),
-      ).toEqual(["Local", "new.example", "old.example"]);
+      ).toEqual(["Local", "Machine bk_new", "old.example"]);
       second.dispose();
       const third = manager(store, { legacyCatalogue: legacyStore });
       await third.initialize();
@@ -1208,7 +1206,6 @@ describe("handover connection-manager integration", () => {
   test("machine imports resolve tokens across routes and remove device-local SSH key paths", async () => {
     const backend = savedBackend("remote", ["https://first.test"], {
       verifiedInstallationId: "bk_remote" as BackendId,
-      localAlias: "Remote alias",
       routes: [
         {
           id: "empty" as never,
@@ -1235,7 +1232,7 @@ describe("handover connection-manager integration", () => {
     try {
       expect(await connections.machineImportEntry("remote")).toMatchObject({
         importedFrom: "device:remote",
-        fallbackName: "Remote alias",
+        fallbackName: "first.test",
         verifiedNodeId: "bk_remote",
         enabled: true,
         token,

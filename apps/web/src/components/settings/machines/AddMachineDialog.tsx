@@ -2,11 +2,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { Fingerprint, Globe, Loader2, ShieldAlert, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { normalizeMachineDisplayName } from "@orkestrator/protocol/backend-profile";
-import {
-  expandTailscaleMachineName,
-  normalizeConnectionNickname,
-  type ConnectionList,
-} from "@orkestrator/protocol/connections";
+import { expandTailscaleMachineName, type ConnectionList } from "@orkestrator/protocol/connections";
 import type { NodeRoute, NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -143,18 +139,16 @@ export function AddMachineDialog({
           remoteGatewayPort: Number(remotePort),
         };
 
-  const addToDevice = async (displayName: string | undefined): Promise<ConnectionList> => {
+  const addToDevice = async (): Promise<ConnectionList> => {
     if (!api) throw new Error("This client cannot save machines itself.");
-    const nickname = normalizeConnectionNickname(displayName);
     if (kind === "https" && nativeSave) {
-      return nativeSave({ address: httpsOrigin(), ...(nickname ? { nickname } : {}) });
+      return nativeSave({ address: httpsOrigin() });
     }
     if (kind === "https") {
       return api.connect({
         address: httpsOrigin(),
         token: token.trim(),
         select: false,
-        ...(nickname ? { nickname } : {}),
       });
     }
     if (!api.connectSsh) throw new Error("This client cannot use SSH routes.");
@@ -163,7 +157,6 @@ export function AddMachineDialog({
       remoteGatewayPort: Number(remotePort),
       token: token.trim(),
       select: false,
-      ...(nickname ? { nickname } : {}),
     });
   };
 
@@ -192,7 +185,7 @@ export function AddMachineDialog({
     if (blocked) return;
     let displayName: string | undefined;
     try {
-      displayName = normalizeMachineDisplayName(name);
+      if (!deviceOnly) displayName = normalizeMachineDisplayName(name);
     } catch (failure) {
       setError(errorText(failure));
       return;
@@ -201,7 +194,7 @@ export function AddMachineDialog({
     setError(null);
     try {
       if (deviceOnly) {
-        publishConnections(await addToDevice(displayName));
+        publishConnections(await addToDevice());
         toast.success("Added machine on this device", {
           description: kind === "https" ? httpsOrigin() : destination.trim(),
         });
@@ -218,7 +211,7 @@ export function AddMachineDialog({
         );
         if (canSaveOnDevice && saveOnDevice) {
           try {
-            publishConnections(await addToDevice(displayName));
+            publishConnections(await addToDevice());
           } catch (failure) {
             toast.warning("It was not saved on this device", {
               description: `${errorText(failure)} It is still available through the command node.`,
@@ -425,18 +418,21 @@ export function AddMachineDialog({
             </div>
           )}
 
-          <div className="space-y-2">
-            <Label htmlFor="add-machine-name">
-              Name <span className="font-normal text-zinc-500">(optional)</span>
-            </Label>
-            <Input
-              id="add-machine-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Shown until the machine reports its own name"
-              disabled={saving}
-            />
-          </div>
+          {/* The command node shows it; a device-only machine goes by its own name. */}
+          {deviceOnly ? null : (
+            <div className="space-y-2">
+              <Label htmlFor="add-machine-name">
+                Name <span className="font-normal text-zinc-500">(optional)</span>
+              </Label>
+              <Input
+                id="add-machine-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Shown until the machine reports its own name"
+                disabled={saving}
+              />
+            </div>
+          )}
 
           {canSaveOnDevice ? (
             <label className="flex items-start gap-3 text-sm">

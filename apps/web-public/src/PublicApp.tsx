@@ -14,7 +14,6 @@ import {
   loadSavedConnection,
   normalizeBackendAddress,
   probeBrowserConnection,
-  renameBrowserConnection,
   saveConnection,
   selectBrowserConnection,
   updateSavedToken,
@@ -34,11 +33,9 @@ const browserConnections: NonNullable<Window["orkestrator"]>["connections"] = {
     saveConnection({
       address: normalizedAddress,
       token: input.token.trim(),
-      nickname: input.nickname,
     });
     return listBrowserConnections();
   },
-  rename: async (connectionId, nickname) => renameBrowserConnection(connectionId, nickname),
   use: async (connectionId) => selectBrowserConnection(connectionId),
   updateToken: updateBrowserConnectionToken,
   forget: async (connectionId) => forgetBrowserConnection(connectionId),

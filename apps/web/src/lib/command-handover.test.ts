@@ -43,7 +43,7 @@ describe("device-only handover machines", () => {
           connection("known", "bk_known"),
           connection("candidate", "bk_candidate"),
           connection("new", "bk_new", {
-            nickname: " Saved name ",
+            nickname: "Saved name",
             profile: { revision: 1, displayName: "Profile", colorToken: "rose", cached: false },
           }),
         ],
@@ -54,7 +54,7 @@ describe("device-only handover machines", () => {
     expect(machines).toEqual([
       {
         key: "device:new",
-        name: "Saved name",
+        name: "Profile",
         colorToken: "rose",
         from: "device",
         connectionId: "new",

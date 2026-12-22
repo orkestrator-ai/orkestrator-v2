@@ -55,10 +55,16 @@ const IDENTITY_TEXT = {
   conflict: "Conflict: another saved machine claims the same installation",
 } as const;
 
+/** Each column is a query container, so its sections adapt to the column's width. */
+const COLUMN_CLASS = "@container min-w-0 space-y-6";
+
 /**
  * Everything about one machine: its shared name and colour, its state and
  * a ping, how the command node reaches it (addresses and token), this
  * device's own connection to it, and forgetting it.
+ *
+ * Two columns where the dialog has room (the machine itself, then how it is
+ * reached), one after the other on a phone.
  */
 export function MachineSettingsDialog({
   focusGitHub,
@@ -95,18 +101,26 @@ export function MachineSettingsDialog({
       control.scrollIntoView?.({ block: "center" });
     }
   }
+  // An ordinary node has the shortest first column (no GitHub or command node
+  // section), so its accounts go there; the two columns then end about level.
+  const accountsFirst = machine.role === "node" && !node?.portableWorker;
+  const agentAccounts =
+    machine.role === "self" ? (
+      <MachineAgentAccountsSection selfOnly onManage={() => onOpenChange(false)} />
+    ) : node ? (
+      <MachineAgentAccountsSection nodeId={node.nodeId} onManage={() => onOpenChange(false)} />
+    ) : null;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        size="2xl"
         onOpenAutoFocus={focusGitHubTrust}
         className={cn(
-          "flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:p-0",
+          "flex flex-col gap-0 overflow-hidden p-0 [--modal-max-width:80rem] sm:max-h-[calc(100dvh-2rem)] sm:p-0",
           Z_FULLSCREEN_DIALOG,
         )}
         overlayClassName={Z_FULLSCREEN_DIALOG}
       >
-        <DialogHeader className="m-0 shrink-0 border-b border-zinc-800 px-6 pt-6 pb-4 sm:m-0">
+        <DialogHeader className="m-0 shrink-0 border-b border-zinc-800 px-4 pt-6 pb-4 text-left sm:m-0 sm:px-6">
           <DialogTitle className="flex items-center gap-2.5">
             <MachineStatusDot
               colorToken={machine.colorToken}
@@ -121,52 +135,62 @@ export function MachineSettingsDialog({
           </DialogDescription>
         </DialogHeader>
         <div
-          className="min-h-0 flex-1 space-y-7 overflow-y-auto px-6 py-5"
+          className="@container min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
           data-testid="machine-settings"
         >
-          <ProfileSection machine={machine} onChanged={onChanged} />
-          <StatusSection machine={machine} snapshot={snapshot} api={api} onChanged={onChanged} />
-          {node?.portableWorker && (
-            <WorkerGitHubSection
-              key={JSON.stringify([node.nodeId, node.workerGitHub])}
-              node={node}
-              onSaved={onChanged}
-            />
-          )}
-          {node && machine.connected && machine.role === "node" ? (
-            <MachineDiagnostics key={`diagnostics-${node.nodeId}`} nodeId={node.nodeId} />
-          ) : null}
-          {node ? <NodeRoutesSection key={node.nodeId} node={node} onSaved={onChanged} /> : null}
-          {api && connection ? (
-            <DeviceConnectionSection
-              api={api}
-              connection={connection}
-              current={connection.active}
-            />
-          ) : api && !connection && node && origin?.kind === "https" ? (
-            <SaveOnDeviceForm api={api} origin={origin.origin} name={machine.name} />
-          ) : null}
-          {machine.role === "self" ? (
-            <MachineAgentAccountsSection selfOnly onManage={() => onOpenChange(false)} />
-          ) : node ? (
-            <MachineAgentAccountsSection
-              nodeId={node.nodeId}
-              onManage={() => onOpenChange(false)}
-            />
-          ) : null}
-          {machine.role === "self" && status ? (
-            <CommandNodeSection status={status} onChanged={onChanged} />
-          ) : null}
-          {node ? (
-            <ForgetNodeSection
-              name={machine.name}
-              nodeId={node.nodeId}
-              onForgotten={() => {
-                onOpenChange(false);
-                onChanged();
-              }}
-            />
-          ) : null}
+          <div className="grid grid-cols-1 gap-y-6 @4xl:grid-cols-2">
+            <div className={cn(COLUMN_CLASS, "@4xl:pr-6")} data-testid="machine-settings-column">
+              <ProfileSection machine={machine} onChanged={onChanged} />
+              <StatusSection
+                machine={machine}
+                snapshot={snapshot}
+                api={api}
+                onChanged={onChanged}
+              />
+              {node?.portableWorker && (
+                <WorkerGitHubSection
+                  key={JSON.stringify([node.nodeId, node.workerGitHub])}
+                  node={node}
+                  onSaved={onChanged}
+                />
+              )}
+              {machine.role === "self" && status ? (
+                <CommandNodeSection status={status} onChanged={onChanged} />
+              ) : null}
+              {accountsFirst ? agentAccounts : null}
+              {node && machine.connected && machine.role === "node" ? (
+                <MachineDiagnostics key={`diagnostics-${node.nodeId}`} nodeId={node.nodeId} />
+              ) : null}
+            </div>
+            <div
+              className={cn(COLUMN_CLASS, "@4xl:border-l @4xl:border-zinc-800 @4xl:pl-6")}
+              data-testid="machine-settings-column"
+            >
+              {accountsFirst ? null : agentAccounts}
+              {node ? (
+                <NodeRoutesSection key={node.nodeId} node={node} onSaved={onChanged} />
+              ) : null}
+              {api && connection ? (
+                <DeviceConnectionSection
+                  api={api}
+                  connection={connection}
+                  current={connection.active}
+                />
+              ) : api && !connection && node && origin?.kind === "https" ? (
+                <SaveOnDeviceForm api={api} origin={origin.origin} name={machine.name} />
+              ) : null}
+              {node ? (
+                <ForgetNodeSection
+                  name={machine.name}
+                  nodeId={node.nodeId}
+                  onForgotten={() => {
+                    onOpenChange(false);
+                    onChanged();
+                  }}
+                />
+              ) : null}
+            </div>
+          </div>
         </div>
       </DialogContent>
     </Dialog>
@@ -282,7 +306,7 @@ function ProfileSection({ machine, onChanged }: { machine: MachineEntry; onChang
           Rename
         </Button>
       </form>
-      <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
         <span className="text-sm font-medium text-zinc-200">Dot color</span>
         <div
           className="flex flex-wrap items-center gap-1.5"
@@ -378,32 +402,47 @@ function StatusSection({
     }
   };
 
-  const rows: Array<[string, string]> = [["State", machine.statusText]];
-  if (node?.connection.lastError && !machine.connected) {
-    rows.push(["Last error", node.connection.lastError.message]);
+  // Short facts sit two to a line in a wide column; `long` ones keep a line each.
+  const rows: Array<{ label: string; value: string; long?: boolean }> = [
+    { label: "State", value: machine.statusText },
+  ];
+  if (node?.connection.remoteMode) {
+    rows.push({ label: "Mode", value: MODE_TEXT[node.connection.remoteMode] });
   }
-  rows.push(["Connected via", [machine.via, machine.address].filter(Boolean).join(" · ")]);
-  if (machine.role === "node") rows.push(["Path", "Through the machine you are connected to"]);
+  if (snapshot) rows.push({ label: "Orkestrator", value: snapshot.version });
   const lastConnected = formatMachineTime(machine.lastConnectedAt);
-  rows.push([
-    "Last connected",
-    machine.role === "self" && machine.connected ? "Now" : (lastConnected ?? "Never"),
-  ]);
-  if (snapshot) rows.push(["Orkestrator", snapshot.version]);
-  if (node?.connection.remoteMode) rows.push(["Mode", MODE_TEXT[node.connection.remoteMode]]);
-  if (node && node.attachment.status !== "attached") {
-    rows.push([
-      "Attachment",
-      node.attachment.status === "refused"
-        ? `Refused (${node.attachment.reason ?? "unknown"})`
-        : "Pending",
-    ]);
-  }
-  if (connection?.identity) rows.push(["Identity", IDENTITY_TEXT[connection.identity]]);
+  rows.push({
+    label: "Last connected",
+    value: machine.role === "self" && machine.connected ? "Now" : (lastConnected ?? "Never"),
+  });
   const lastHello = formatMachineTime(connection?.lastHelloAt);
-  if (lastHello) rows.push(["Last handshake", lastHello]);
+  if (lastHello) rows.push({ label: "Last handshake", value: lastHello });
   if (connection?.latencyMs !== undefined) {
-    rows.push(["Handshake round trip", `${connection.latencyMs} ms`]);
+    rows.push({ label: "Round trip", value: `${connection.latencyMs} ms` });
+  }
+  if (node?.connection.lastError && !machine.connected) {
+    rows.push({ label: "Last error", value: node.connection.lastError.message, long: true });
+  }
+  rows.push({
+    label: "Connected via",
+    value: [machine.via, machine.address].filter(Boolean).join(" · "),
+    long: true,
+  });
+  if (machine.role === "node") {
+    rows.push({ label: "Path", value: "Through the machine you are connected to", long: true });
+  }
+  if (node && node.attachment.status !== "attached") {
+    rows.push({
+      label: "Attachment",
+      value:
+        node.attachment.status === "refused"
+          ? `Refused (${node.attachment.reason ?? "unknown"})`
+          : "Pending",
+      long: true,
+    });
+  }
+  if (connection?.identity) {
+    rows.push({ label: "Identity", value: IDENTITY_TEXT[connection.identity], long: true });
   }
 
   return (
@@ -428,19 +467,30 @@ function StatusSection({
         </Button>
       }
     >
-      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
-        {rows.map(([label, value]) => (
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm @xl:grid-cols-[auto_1fr_auto_1fr]">
+        {rows.map(({ label, value, long }) => (
           <div key={label} className="contents">
-            <dt className="text-zinc-500">{label}</dt>
-            <dd className="min-w-0 truncate text-zinc-200">{value}</dd>
+            <dt className={cn("text-zinc-500", long && "col-start-1")}>{label}</dt>
+            <dd
+              className={cn(
+                "min-w-0 text-zinc-200",
+                long ? "[overflow-wrap:anywhere] @xl:col-span-3" : "truncate",
+              )}
+              title={value}
+            >
+              {value}
+            </dd>
           </div>
         ))}
         {ping ? (
           <div className="contents">
-            <dt className="text-zinc-500">Ping</dt>
+            <dt className="col-start-1 text-zinc-500">Ping</dt>
             <dd
               data-testid="machine-ping"
-              className={"error" in ping ? "text-failure" : "font-mono text-zinc-200"}
+              className={cn(
+                "min-w-0 [overflow-wrap:anywhere] @xl:col-span-3",
+                "error" in ping ? "text-failure" : "font-mono text-zinc-200",
+              )}
             >
               {"error" in ping ? `No answer: ${ping.error}` : `${ping.ms} ms`}
             </dd>

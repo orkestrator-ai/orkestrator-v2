@@ -17,7 +17,7 @@ async function expectNoHorizontalOverflow(dialog: Locator) {
   ).toBe(false);
 }
 
-for (const width of [390, 639, 640, 1024]) {
+for (const width of [390, 639, 640, 1024, 1735]) {
   test(`every machine keeps its actions on screen at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/machines-settings");
@@ -41,12 +41,12 @@ for (const width of [390, 639, 640, 1024]) {
 
   for (const { trigger, title, cap, machineName } of [
     { trigger: /^Add machine$/, title: "Add machine", cap: 512 },
-    { trigger: /^Settings for Desk/, title: /^Desk with/, cap: 672 },
+    { trigger: /^Settings for Desk/, title: /^Desk with/, cap: 1280 },
     { trigger: /^Updates for Desk/, title: /^Updates for Desk/, cap: 672 },
     {
       trigger: new RegExp(`^Settings for ${unbreakableName}$`),
       title: unbreakableName,
-      cap: 672,
+      cap: 1280,
       machineName: unbreakableName,
     },
     {
@@ -113,10 +113,13 @@ for (const width of [390, 1024]) {
             ? body.getByRole("button", { name: `Remove ${unbreakableName}`, exact: true })
             : body.getByRole("button", { name: "Pull the release image", exact: true });
         await expect(lastControl).toBeAttached();
+        // The settings use the whole height less the dialog's own gutter.
+        const maxHeight =
+          kind === "updates" ? height * 0.88 : width < 640 ? height - 16 : height - 32;
         // Wait for the opening animation before comparing header positions.
         await expect
           .poll(async () => (await dialog.boundingBox())?.height)
-          .toBeCloseTo(height * 0.88, 0);
+          .toBeCloseTo(maxHeight, 0);
         const box = (await dialog.boundingBox())!;
         expect(box.y).toBeGreaterThanOrEqual(0);
         expect(box.y + box.height).toBeLessThanOrEqual(height);
@@ -145,6 +148,53 @@ for (const width of [390, 1024]) {
     }
   }
 }
+
+const columnBoxes = (dialog: Locator) =>
+  dialog
+    .getByTestId("machine-settings-column")
+    .evaluateAll((elements) =>
+      elements.map((element) => element.getBoundingClientRect().toJSON() as DOMRect),
+    );
+
+for (const [machine, viewport] of [
+  ["worker", { width: 1735, height: 1197 }],
+  ["node", { width: 1440, height: 900 }],
+] as const) {
+  test(`a ${machine}'s settings fit two columns without scrolling at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await page.goto(`/machines-settings?machine=${machine}&machineName=ork-worker`);
+    await page.getByRole("button", { name: /^Settings for ork-worker/ }).click();
+    const dialog = page.getByRole("dialog", { name: "ork-worker" });
+    await expect(
+      dialog.getByRole("combobox", { name: "Claude Code account on ork-worker" }),
+    ).toBeVisible();
+    const [first, second] = await columnBoxes(dialog);
+    expect(second!.left).toBeGreaterThanOrEqual(first!.right);
+    expect(second!.top).toBeCloseTo(first!.top, 0);
+    const body = dialog.getByTestId("machine-settings");
+    expect(await body.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+    await expectNoHorizontalOverflow(dialog);
+  });
+}
+
+test("a phone stacks the settings in one column, with Remove last", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/machines-settings?machine=worker&machineName=ork-worker");
+  await page.getByRole("button", { name: /^Settings for ork-worker/ }).click();
+  const dialog = page.getByRole("dialog", { name: "ork-worker" });
+  await expect(
+    dialog.getByRole("combobox", { name: "Claude Code account on ork-worker" }),
+  ).toBeVisible();
+  const [first, second] = await columnBoxes(dialog);
+  expect(second!.left).toBeCloseTo(first!.left, 0);
+  expect(second!.top).toBeGreaterThanOrEqual(first!.bottom);
+  await expectNoHorizontalOverflow(dialog);
+  const remove = dialog.getByRole("button", { name: "Remove ork-worker", exact: true });
+  await remove.scrollIntoViewIfNeeded();
+  await expect(remove).toBeInViewport({ ratio: 1 });
+});
 
 for (const inputMethod of ["typing", "paste"] as const) {
   test(`adding a machine accepts the Unicode name boundary through ${inputMethod}`, async ({
@@ -202,7 +252,8 @@ for (const inputMethod of ["typing", "paste"] as const) {
     const saved = await page.evaluate(() =>
       JSON.parse(localStorage.getItem("machines-fixture-connect")!),
     );
-    expect(saved).toMatchObject({ nickname: name, select: false });
+    expect(saved).toMatchObject({ select: false });
+    expect(saved).not.toHaveProperty("nickname");
   });
 }
 

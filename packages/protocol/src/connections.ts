@@ -69,9 +69,12 @@ export interface ConnectionProfileSummary {
 
 export interface ConnectionSummary {
   id: string;
-  /** Display name: the user's nickname when set, otherwise the server hostname. */
+  /** The machine's own name when known, otherwise the server hostname. Show `connectionDisplayName`. */
   name: string;
-  /** User-assigned nickname. Absent when the connection uses its hostname. */
+  /**
+   * A per-device name an iOS app may still hold for the server, in which case
+   * `name` repeats it. Never shown: every client uses the machine's own name.
+   */
   nickname?: string;
   address: string | null;
   kind: ConnectionKind;
@@ -119,7 +122,6 @@ export interface ConnectSshRouteInput {
   identityFile?: string;
   remoteGatewayPort: number;
   token: string;
-  nickname?: string;
   /** Attach the route to this existing machine instead of onboarding a new one. */
   connectionId?: string;
   /** Bind the requesting window to the new machine; defaults to false. */
@@ -129,8 +131,6 @@ export interface ConnectSshRouteInput {
 export interface ConnectToRemoteInput {
   address: string;
   token: string;
-  /** Optional nickname. Omitted or blank keeps an existing nickname for a known address. */
-  nickname?: string;
   /**
    * Bind the requesting window to this machine (the single-machine switch).
    * `false` only adds the machine; multi-machine views observe it in place.
@@ -143,31 +143,23 @@ export interface ConnectToRemoteInput {
   connectionId?: string;
 }
 
-export const MAX_CONNECTION_NICKNAME_LENGTH = 64;
-
 /**
- * Normalize a user-entered connection nickname. Whitespace is collapsed and
- * control characters are removed; a blank value means "use the hostname" and
- * returns `undefined`.
+ * The one name a machine has: the name stored on the machine itself, or the
+ * server's hostname until it is known.
  */
-export function normalizeConnectionNickname(value: string | null | undefined): string | undefined {
-  if (value === null || value === undefined) return undefined;
-  if (typeof value !== "string") throw new Error("Expected the nickname to be a string.");
-  // oxlint-disable-next-line no-control-regex -- strips control characters from user input
-  const nickname = value
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!nickname) return undefined;
-  if (Array.from(nickname).length > MAX_CONNECTION_NICKNAME_LENGTH) {
-    throw new Error(`Use a nickname of ${MAX_CONNECTION_NICKNAME_LENGTH} characters or fewer.`);
+export function connectionDisplayName(
+  connection: Pick<ConnectionSummary, "name" | "nickname" | "address" | "profile">,
+): string {
+  const name = connection.profile?.displayName.trim();
+  if (name) return name;
+  if (connection.nickname && connection.address) {
+    try {
+      return new URL(connection.address).hostname;
+    } catch {
+      // Not a URL: keep the name the client reported.
+    }
   }
-  return nickname;
-}
-
-/** The name shown for a saved connection: its nickname, falling back to the stored hostname. */
-export function connectionDisplayName(connection: { name: string; nickname?: string }): string {
-  return connection.nickname || connection.name;
+  return connection.name;
 }
 
 /**
@@ -206,8 +198,6 @@ export interface StoredDesktopConnection {
   id: string;
   /** Server hostname derived from the address. */
   name: string;
-  /** User-assigned display nickname. */
-  nickname?: string;
   address: string;
   encryptedToken: string;
   lastConnectedAt: string;
@@ -245,7 +235,6 @@ export function parseStoredDesktopConnections(value: unknown): StoredDesktopConn
     return {
       id: asString(connection.id, `connections[${index}].id`),
       name: asString(connection.name, `connections[${index}].name`),
-      ...optionalNickname(connection.nickname, `connections[${index}].nickname`),
       address: asString(connection.address, `connections[${index}].address`),
       encryptedToken: asString(connection.encryptedToken, `connections[${index}].encryptedToken`),
       lastConnectedAt: asString(

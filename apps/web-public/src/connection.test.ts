@@ -8,7 +8,6 @@ import {
   loadSavedConnection,
   normalizeBackendAddress,
   probeBrowserConnection,
-  renameBrowserConnection,
   saveConnection,
   selectBrowserConnection,
   updateSavedToken,
@@ -113,27 +112,19 @@ describe("saved public connection", () => {
     expect(listBrowserConnections().connections).toEqual([]);
   });
 
-  test("renames a saved server, keeps the nickname on reconnect, and restores the hostname", () => {
+  test("a nickname saved by an earlier version is dropped for the hostname", () => {
     saveConnection({ address: "https://one.example", token });
-    const id = listBrowserConnections().connections[0]?.id ?? "missing";
-
-    expect(renameBrowserConnection(id, "  Home   lab ").connections[0]).toMatchObject({
-      name: "Home lab",
-      nickname: "Home lab",
-      address: "https://one.example",
-    });
-    saveConnection({ address: "https://one.example", token });
-    expect(listBrowserConnections().connections[0]?.name).toBe("Home lab");
-    saveConnection({ address: "https://one.example", token, nickname: "Desk" });
-    expect(listBrowserConnections().connections[0]?.name).toBe("Desk");
-
-    const cleared = renameBrowserConnection(id, null).connections[0];
-    expect(cleared?.name).toBe("one.example");
-    expect(cleared).not.toHaveProperty("nickname");
-    expect(() => renameBrowserConnection("remote:https://missing.example", "x")).toThrow(
-      "no longer exists",
+    const key = Object.keys(localStorage).find((entry) =>
+      localStorage.getItem(entry)?.includes('"name":"one.example"'),
+    )!;
+    const stored = JSON.parse(localStorage.getItem(key)!) as object[];
+    localStorage.setItem(
+      key,
+      JSON.stringify(stored.map((entry) => ({ ...entry, nickname: "Home lab" }))),
     );
-    expect(() => renameBrowserConnection(id, "x".repeat(65))).toThrow("64 characters");
+    const [connection] = listBrowserConnections().connections;
+    expect(connection?.name).toBe("one.example");
+    expect(connection).not.toHaveProperty("nickname");
   });
 
   test("verifies and replaces the token for a saved server without selecting it", async () => {

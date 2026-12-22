@@ -68,6 +68,7 @@ import {
   type GraphLaunchResult,
   type GraphLaunchRoleOption,
 } from "@orkestrator/protocol/graphs/launch";
+import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   graphTemplateRefKey,
   type GraphTemplateCompileResponse,
@@ -470,6 +471,7 @@ export class GraphRunLaunchService {
         ...(create ? { create } : {}),
         ...(ticketId ? { ticket: { taskId: ticketId } } : {}),
         ...(origin.scheduleId ? { scheduleId: origin.scheduleId } : {}),
+        ...(await this.reviewTestCoverage(request.projectId, origin)),
       },
     });
     if (ticketId && environment) {
@@ -822,6 +824,19 @@ export class GraphRunLaunchService {
       } as Pick<Environment, "environmentType" | "networkAccessMode" | "agentSettings">,
       "build-pipeline",
     );
+  }
+
+  /** The mode the run's reviews keep: the caller's recorded one, else the project's. */
+  private async reviewTestCoverage(
+    projectId: string,
+    origin: GraphLaunchOrigin,
+  ): Promise<{ reviewTestCoverage?: "lenient" }> {
+    let mode = origin.reviewTestCoverage;
+    if (!mode) {
+      const config = await this.deps.storage.loadConfig();
+      mode = resolveReviewTestCoverageMode(config.global, config.repositories?.[projectId]);
+    }
+    return mode === "lenient" ? { reviewTestCoverage: mode } : {};
   }
 
   private async enabledProviders(): Promise<AgentPlatform[]> {

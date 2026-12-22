@@ -80,7 +80,14 @@ describe("coordinator controller commands", () => {
     const job = value(JOB_KEYS);
     const decodedJob = decodeCommandArgs(launchControlJobCommand, job);
     expect(decodedJob._tag === "Success" && decodedJob.success).toEqual(job);
-    const native = value([...JOB_KEYS, "autoMergePrUrl", "completionAction", "tabReuse", "tabId"]);
+    const native = value([
+      ...JOB_KEYS,
+      "autoMergePrUrl",
+      "completionAction",
+      "reviewTestCoverage",
+      "tabReuse",
+      "tabId",
+    ]);
     const decodedNative = decodeCommandArgs(launchNativeAgentJobCommand, native);
     expect(decodedNative._tag === "Success" && decodedNative.success).toEqual(native);
     const mail = value([

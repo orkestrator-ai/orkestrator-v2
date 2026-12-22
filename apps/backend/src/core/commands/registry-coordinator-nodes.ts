@@ -61,6 +61,7 @@ import {
   type MultiReviewActionResult,
 } from "@orkestrator/protocol/multi-review";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
+import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { isBackendId } from "@orkestrator/protocol/federation";
 import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
@@ -150,6 +151,12 @@ async function noteUnavailable(
   if (isBackendId(attempt.nodeId) && context.nodes?.link(attempt.nodeId)?.connected) {
     await context.coordinators?.nodeConnected(attempt.nodeId);
   }
+}
+
+/** This node's mode for a project's reviews, sent with work another node runs for it. */
+async function projectReviewTestCoverage(context: CommandContext, projectId: string) {
+  const config = await context.storage.loadConfig();
+  return resolveReviewTestCoverageMode(config.global, config.repositories[projectId]);
 }
 
 export async function coordinatorNodeTarget(
@@ -1076,6 +1083,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
         if (!receipt.claimed) {
           throw new Error("Build pipeline creation is already in progress; retry this requestId");
         }
+        const reviewTestCoverage = await projectReviewTestCoverage(context, caller.projectId);
         // An uncertain start is recovered by association id without resending it.
         // The node checks the ticket is one of its own and snapshots it.
         const workflow = await coordinateLaunch(
@@ -1092,6 +1100,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
                 "start_controller_build_pipeline",
                 {
                   coordinatorLaunchId: receipt.association.id,
+                  reviewTestCoverage,
                   input: {
                     ...input,
                     projectId: target.projectId,
@@ -1283,7 +1292,11 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
           }
           const result = await target.call<MultiReviewActionResult>(
             "launch_controller_multi_review",
-            { input, reservedId: receipt.association.resourceId },
+            {
+              input,
+              reservedId: receipt.association.resourceId,
+              reviewTestCoverage: await projectReviewTestCoverage(context, caller.projectId),
+            },
             `review:${caller.coordinatorId}:${input.requestId}`,
           );
           if (!record(result) || !isMultiReviewWorkflow(result.workflow)) {

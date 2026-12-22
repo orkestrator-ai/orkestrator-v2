@@ -1,3 +1,4 @@
+import { LENIENT_TEST_COVERAGE_STEPS } from "@orkestrator/protocol/review-test-coverage";
 import { AmbiguousPromptDispatchError } from "../agent-provider-contract.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
 import { afterEach, expect, test } from "bun:test";
@@ -150,6 +151,21 @@ test("workspace and public requests share server defaults and explicit review ov
       });
   }
 });
+test("a single review asks for tests in the project's mode, or the app's", async () => {
+  const { harness, stub } = await setup();
+  const { projectId } = (await harness.storage.getEnvironment("env-1"))!;
+  const review = async (requestId: string) => {
+    const started = await harness.call("review.start", { environmentId: "env-1" }, { requestId });
+    expect(started.ok).toBe(true);
+    return stub.sends.at(-1)!.prompt.includes(LENIENT_TEST_COVERAGE_STEPS);
+  };
+  expect(await review("default")).toBe(false);
+  await harness.storage.patchGlobalConfig({ reviewTestCoverage: "lenient" });
+  expect(await review("app")).toBe(true);
+  await harness.storage.patchRepositoryConfig(projectId, { reviewTestCoverage: "strict" });
+  expect(await review("project")).toBe(false);
+});
+
 test("rejects another installation, arbitrary actions and ineligible Resolve or Push", async () => {
   const { harness, stub } = await setup();
   const api = client(harness);

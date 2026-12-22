@@ -40,6 +40,10 @@ import {
   type TaskSnapshot,
 } from "@orkestrator/protocol/build-pipeline";
 import {
+  reviewTestCoverageMode,
+  type ReviewTestCoverageMode,
+} from "@orkestrator/protocol/review-test-coverage";
+import {
   normalizeTicketContent,
   sectionsFromTicketText,
   TICKET_SECTION_LIMITS,
@@ -538,6 +542,8 @@ export class BuildPipelineLifecycle {
     completedBuild?: CompletedBuildAttempt,
     ticketOperationId?: string,
     reservedId?: string,
+    /** The mode of the project another machine started this build for. */
+    launchReviewTestCoverage?: ReviewTestCoverageMode,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) throw new Error("Invalid build pipeline start request");
     const unqualified = unqualifiedPipelineAgent(input);
@@ -558,6 +564,7 @@ export class BuildPipelineLifecycle {
         completedBuild,
         ticketOperationId,
         reservedId,
+        launchReviewTestCoverage,
       );
     } finally {
       release?.();
@@ -570,6 +577,7 @@ export class BuildPipelineLifecycle {
     completedBuild?: CompletedBuildAttempt,
     ticketOperationId?: string,
     reservedId?: string,
+    launchReviewTestCoverage?: ReviewTestCoverageMode,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) {
       throw new Error("Invalid build pipeline start request");
@@ -608,6 +616,7 @@ export class BuildPipelineLifecycle {
       ...(steps ? { steps } : {}),
       ...(reviewers ? { reviewers } : {}),
       ...(reviewPreparation ? { reviewPreparation } : {}),
+      ...(launchReviewTestCoverage ? { launchReviewTestCoverage } : {}),
       ...(input.environmentOptions ? { environmentOptions: input.environmentOptions } : {}),
       phase: existingEnvironment ? "starting-environment" : "creating-environment",
       sessions: [],
@@ -916,6 +925,8 @@ export class BuildPipelineLifecycle {
         return;
       }
       candidate.reviewRetryRequested = true;
+      // Asking for the review again starts a new one, in the mode in force then.
+      delete candidate.reviewTestCoverage;
       delete candidate.delivery;
       pruneKeyInformationAfterRewind(candidate, candidate.iteration, {
         kind: "session",
@@ -1401,6 +1412,11 @@ export class BuildPipelineLifecycle {
       };
 
       if (keptPanel) {
+        // The reports it keeps were written in this mode, so the pass ends in it.
+        candidate.reviewTestCoverage = {
+          iteration: candidate.iteration,
+          mode: reviewTestCoverageMode(named?.reviewTestCoverage),
+        };
         await this.stageSupervisor.reviewFanout().reopenPanel(candidate, keptPanel, rerun);
       } else if (target.kind === "validation") {
         const plan = candidate.validationRun!.plan;
@@ -1463,6 +1479,8 @@ export class BuildPipelineLifecycle {
         if (restart.kind !== "validation") delete candidate.validationRun;
       }
       if (selectedOrder <= 2 && !keptPanel) {
+        // The restarted review is a new one: it takes the mode in force when it starts.
+        delete candidate.reviewTestCoverage;
         discardSessionReviewReports(candidate);
         delete candidate.reviewFanout;
         delete candidate.structuredReview;

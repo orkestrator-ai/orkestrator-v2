@@ -172,19 +172,21 @@ describe("a watched pull request", () => {
       gitUrl: "https://github.com/acme/app.git",
     });
     let now = Date.parse("2030-01-01T10:00:00.000Z");
-    const state = { checksState: "pending", fail: false };
+    const reads: number[] = [];
+    const state = { checksState: "pending", fail: false, merged: new Set<number>() };
     const watches = new CoordinatorPullRequestWatches({
       storage: target.storage,
       noticeRouter: router,
       coalesceMs: 0,
       now: () => now,
       token: async () => "token",
-      readStatus: async () => {
+      readStatus: async (_token, ref) => {
         if (state.fail) throw new Error("temporary read failure");
+        reads.push(ref.number);
         return {
           title: "Add the watch",
           htmlUrl: "https://github.com/acme/app/pull/7",
-          state: "open",
+          state: state.merged.has(ref.number) ? "merged" : "open",
           isDraft: false,
           checksState: state.checksState,
           mergeability: "blocked",
@@ -197,6 +199,8 @@ describe("a watched pull request", () => {
     return {
       watches,
       state,
+      /** The pull requests read successfully, in order. */
+      reads: () => reads,
       advance: () => {
         now += 60 * 60_000;
       },
@@ -214,15 +218,67 @@ describe("a watched pull request", () => {
     await watches.sweep();
     expect(queued).toHaveLength(1);
     expect(queued[0]?.requestId).toContain("pr-watch:");
+    // Awareness: the command node may neither wake nor start a coordinator for it.
+    expect(queued[0]?.coordinatorNotice).toMatchObject({ createSession: false, rideAlong: true });
+
+    advance();
+    state.merged.add(7);
+    await watches.sweep();
+    expect(queued).toHaveLength(2);
+    expect(queued[1]?.coordinatorNotice).toMatchObject({ createSession: true });
+    expect(queued[1]?.coordinatorNotice).not.toHaveProperty("rideAlong");
   });
 
-  test("a change seen by a later sweep is a new event and starts a coordinator", async () => {
+  test("a change to its checks starts no coordinator", async () => {
     const target = await world();
     const { watches, state, advance } = await watching(target, target.coordinator.noticeRouter);
     await watches.sweep();
     await target.closeMain();
     advance();
-    state.checksState = "success";
+    state.checksState = "failure";
+    await watches.sweep();
+    expect(await openMains(target)).toBe(0);
+  });
+
+  test("a change to its checks waits for the coordinator's next wake; a merge is one", async () => {
+    const target = await world();
+    const { watches, state, advance } = await watching(target, target.coordinator.noticeRouter);
+    await watches.sweep();
+    const main = await target.main();
+    // More changes than one resource may wake a coordinator for in a row.
+    for (let change = 0; change < 20; change++) {
+      advance();
+      state.checksState = change % 2 ? "success" : "failure";
+      await watches.sweep();
+    }
+    await target.deliver();
+    expect(target.wakes(main)).toBe(0);
+    const waiting = await target.storage.getAgentMailMailbox(main.environmentId, main.tabId);
+    expect(waiting.messages).toHaveLength(20);
+    expect(waiting.messages.every((message) => message.rideAlong === true)).toBe(true);
+
+    advance();
+    state.merged.add(7);
+    await watches.sweep();
+    await target.deliver();
+    // The changes before it spent none of the budget that would hold it.
+    expect(target.wakes(main)).toBe(1);
+    const after = await target.storage.getAgentMailMailbox(main.environmentId, main.tabId);
+    const merged = after.messages.find((message) => message.notice?.state === "pr-merged");
+    expect(merged?.placement).toBe("injected");
+    expect(
+      after.messages.filter((message) => message.rideAlong && message.placement === "injected")
+        .length,
+    ).toBeGreaterThan(0);
+  });
+
+  test("a merge seen by a later sweep is a new event and starts a coordinator", async () => {
+    const target = await world();
+    const { watches, state, advance } = await watching(target, target.coordinator.noticeRouter);
+    await watches.sweep();
+    await target.closeMain();
+    advance();
+    state.merged.add(7);
     await watches.sweep();
     expect(await openMains(target)).toBe(1);
   });
@@ -238,13 +294,10 @@ describe("a watched pull request", () => {
     await after.watches.sweep();
     before.advance();
     after.advance();
-    after.state.checksState = "success";
+    after.state.merged.add(7);
     await after.watches.sweep();
     expect(await openMains(target)).toBe(0);
-    after.advance();
-    after.state.checksState = "failure";
-    await after.watches.sweep();
-    expect(await openMains(target)).toBe(1);
+    expect(after.reads()).toContain(7);
   });
   test("failed and capped startup reads keep a separate baseline for every watch", async () => {
     const target = await world();
@@ -265,12 +318,13 @@ describe("a watched pull request", () => {
     await after.watches.sweep();
     after.advance();
     after.state.fail = false;
-    after.state.checksState = "success";
+    for (let number = 7; number <= 14; number++) after.state.merged.add(number);
     await after.watches.sweep();
     await after.watches.sweep();
+    expect(new Set(after.reads()).size).toBe(16);
     expect(await openMains(target)).toBe(0);
     after.advance();
-    after.state.checksState = "failure";
+    after.state.merged.add(15);
     await after.watches.sweep();
     expect(await openMains(target)).toBe(1);
   });

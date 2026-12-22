@@ -173,7 +173,14 @@ export function parseUsageLimitStop(value: unknown): UsageLimitStop | null {
 export type UpwardCoordinatorNotice =
   | { kind: "usage-limit-stop"; stop: UsageLimitStop }
   /** A status or pull request notice the leaf wrote; it stays an agent's untrusted text. */
-  | { kind: "repository"; createSession: boolean; statusBudgetKey?: string; coalesceMs?: number }
+  | {
+      kind: "repository";
+      createSession: boolean;
+      statusBudgetKey?: string;
+      coalesceMs?: number;
+      /** Awareness only: it joins the coordinator's next wake. An older command node wakes for it. */
+      rideAlong?: true;
+    }
   | {
       kind: "auto-switch";
       event: AgentAccountAutoSwitchedEvent;
@@ -203,6 +210,7 @@ export function parseUpwardCoordinatorNotice(value: unknown): UpwardCoordinatorN
       record.coalesceMs <= 3_600_000
         ? { coalesceMs: record.coalesceMs }
         : {}),
+      ...(record.rideAlong === true ? { rideAlong: true as const } : {}),
     };
   }
   if (record.kind === "auto-switch" && isAgentAccountAutoSwitchedEvent(record.event)) {

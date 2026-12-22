@@ -84,6 +84,12 @@ export interface RepositoryNotice {
   notice?: AgentMailNotice;
   statusBudgetKey?: string;
   coalesceMs?: number;
+  /**
+   * Awareness that must not cost a turn: it joins the coordinator's next wake
+   * (`sendAgentMail`'s `rideAlong`) and never starts a coordinator, whatever
+   * `createSession` says.
+   */
+  rideAlong?: boolean;
 }
 
 function shortHash(value: string): string {
@@ -178,9 +184,10 @@ export class CoordinatorNoticeRouter {
           body: notice.body,
           coordinatorNotice: {
             kind: "repository",
-            createSession: notice.createSession,
+            createSession: notice.createSession && !notice.rideAlong,
             statusBudgetKey: notice.statusBudgetKey,
             coalesceMs: notice.coalesceMs,
+            ...(notice.rideAlong ? { rideAlong: true as const } : {}),
           },
           noticeProjectId: notice.projectId,
         }))
@@ -192,7 +199,11 @@ export class CoordinatorNoticeRouter {
   }
 
   private async deliverHere(notice: RepositoryNotice): Promise<boolean> {
-    const target = await this.mainFor(notice.projectId, notice.createSession, notice.coordinatorId);
+    const target = await this.mainFor(
+      notice.projectId,
+      notice.createSession && !notice.rideAlong,
+      notice.coordinatorId,
+    );
     if (!target) return false;
     try {
       await this.storage.sendAgentMail(
@@ -213,6 +224,7 @@ export class CoordinatorNoticeRouter {
           ...(notice.notice ? { notice: notice.notice } : {}),
           ...(notice.statusBudgetKey ? { statusBudgetKey: notice.statusBudgetKey } : {}),
           ...(notice.coalesceMs !== undefined ? { coalesceMs: notice.coalesceMs } : {}),
+          ...(notice.rideAlong ? { rideAlong: true } : {}),
         },
       );
       return true;
@@ -377,9 +389,17 @@ export class CoordinatorNoticeRouter {
       (await this.storage.loadConfig()).global.agentMessaging,
     );
     const quiet = settings.coordinatorStatusWakes === "off";
-    const target = await this.mainFor(projectId, notice.createSession && !quiet);
-    // Older state with nobody to read it: it stays on the leaf until someone can.
-    if (!target) return "deferred";
+    const target = await this.mainFor(
+      projectId,
+      notice.createSession && !quiet && !notice.rideAlong,
+    );
+    if (!target) {
+      // Awareness with nobody open to hear it is dropped, as it is on one machine:
+      // kept on the leaf, every change would pile up for a coordinator opened later.
+      if (notice.rideAlong) return "delivered";
+      // Older state with nobody to read it: it stays on the leaf until someone can.
+      return "deferred";
+    }
     try {
       await this.storage.sendAgentMail(
         {
@@ -407,6 +427,7 @@ export class CoordinatorNoticeRouter {
             ? { statusBudgetKey: `node:${node.nodeId}:resource:${notice.statusBudgetKey}` }
             : {}),
           ...(notice.coalesceMs !== undefined ? { coalesceMs: notice.coalesceMs } : {}),
+          ...(notice.rideAlong ? { rideAlong: true } : {}),
         },
       );
     } catch (error) {
@@ -445,12 +466,13 @@ export class CoordinatorNoticeRouter {
       resourceId: item.fromEnvironmentId,
       statusBudgetKey: notice.statusBudgetKey,
       coalesceMs: notice.coalesceMs,
+      rideAlong: notice.rideAlong,
       requestId: () => `notice-back:${shortHash(item.requestId)}`,
       upwardRequestId: item.requestId,
       subject: item.subject ?? "Coordinator notice",
       body: item.body,
     });
     // Older state with no coordinator open: nothing here will ever read it.
-    if (!delivered) log.warn("notice.take-back-unread", { projectId });
+    if (!delivered && !notice.rideAlong) log.warn("notice.take-back-unread", { projectId });
   }
 }

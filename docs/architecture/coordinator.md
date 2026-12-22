@@ -613,6 +613,12 @@ notices take the normal mail path, so the unattended budget, Pause and mutes app
 as they always did. Status and pull request notices keep their per-resource
 budgets.
 
+An **awareness notice** (`RepositoryNotice.rideAlong`: a watched pull request's
+change that does not end its watch) starts no coordinator and wakes nobody. It
+[rides along](agent-messaging.md) with the coordinator's next wake, spends no budget, and
+is dropped when no coordinator is open, on a command node too. The flag travels in
+the leaf's outbox item; a command node too old to know it wakes its coordinator as before.
+
 **Over the node link.** A leaf queues the notice in its durable outbox
 ([agent-messaging.md](agent-messaging.md#node-mail)), so it survives a link drop and
 a restart of the leaf and arrives once on reconnect. A retry whose words changed (an
@@ -4019,12 +4025,23 @@ Other read failures, including 403s, keep the watch and back off. A failed mail 
 **Message.** A workflow notice (resource `watched-pull-request`, id
 `owner/repo#number`, label the title, states `pr-updated`, `pr-checks-failed`,
 `pr-conflicts`, `pr-changes-requested`, `pr-merged`, `pr-closed`, `pr-gone`),
-subject `PR #12 updated: <title>`, and a body that says no action is expected
-unless it affects tracked work. It is budgeted per pull request
-(`statusBudgetKey`) and coalesced like other status notices. The transcript
-draws it as one quiet line (`PullRequestUpdateNotice`): `PR #12 updated ·
-<title> · <what changed>`, the number opening the pull request in the app,
-instead of a mail tile.
+subject `PR #12 updated (<what changed>): <title>`, and a body that says no action
+is expected unless it affects tracked work.
+
+**What wakes the coordinator.** Only the end of a watch (`pr-merged`, `pr-closed`,
+`pr-gone`) wakes it, or starts one for a change seen after the first sweep; that
+notice is budgeted per pull request (`statusBudgetKey`) and coalesced like other
+status notices. Every other change is an awareness notice
+([Who hears a notice](#who-hears-a-notice)): it costs no turn, arrives with whatever
+wakes the coordinator next, and lapses after 24 hours if nothing does. Such changes
+used to wake it too, so one push to a pull request nobody asked it to follow could cost
+a turn when its checks started and another when they finished.
+
+The transcript draws each notice as one quiet line (`PullRequestUpdateNotice`):
+`PR #12 updated · <title> · <what changed>`, the number opening the pull request in the
+app, instead of a mail tile. A change still waiting for a wake is drawn from the mailbox
+at once (`usePendingAwarenessRows`), so the person sees it when it happens. One a leaf
+relayed has no structured facts, so it appears as a mail tile once delivered.
 
 ## Launch defaults
 

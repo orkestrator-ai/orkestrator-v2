@@ -39,11 +39,14 @@ export function watchedPullRequestRef(
 
 /**
  * What changed, from the notice body's first line (`… in owner/repo: checks
- * passing, approved.`), falling back to the notice state.
+ * passing, approved.`). A row drawn from the mailbox has only the subject
+ * (`PR #12 updated (checks passing): …`). Falls back to the notice state.
  */
 export function watchedPullRequestSummary(mail: Pick<PeerMailPresentation, "body" | "notice">) {
   const firstLine = mail.body.split("\n", 1)[0] ?? "";
-  const match = / in [A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+: (.+?)\.?$/.exec(firstLine);
+  const match =
+    /^PR #\d+ updated \(([^)]+)\)/.exec(firstLine) ??
+    / in [A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+: (.+?)\.?$/.exec(firstLine);
   return match?.[1] ?? (mail.notice ? STATE_LABELS[mail.notice.state] : undefined);
 }
 

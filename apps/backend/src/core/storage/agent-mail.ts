@@ -616,8 +616,9 @@ export class AgentMailRepository {
       keepWithoutWake?: string;
       /**
        * Deliver this notice with the next batch some other message starts, and
-       * never as a wake of its own, so awareness costs no turn. Honoured only
-       * for a system sender; it lapses after `RIDE_ALONG_MAX_AGE_MS`.
+       * never as a wake of its own, so awareness costs no turn. It is not
+       * budgeted either. Honoured only for a system sender and a leaf's
+       * `relayedNotice`; it lapses after `RIDE_ALONG_MAX_AGE_MS`.
        */
       rideAlong?: boolean;
       /**
@@ -636,7 +637,13 @@ export class AgentMailRepository {
       sender.kind === "coordinator" || sender.kind === "node"
         ? normalizeAgentMailAttachments(input.attachments)
         : [];
+    const rideAlong =
+      options.rideAlong === true &&
+      (sender.kind === "system" || (sender.kind === "node" && options.relayedNotice === true));
+    // A rider starts no turn, so it must not spend the wake budget that a later
+    // notice about the same resource (a merge) needs.
     const statusBudgetKey =
+      !rideAlong &&
       (sender.kind === "system" || (sender.kind === "node" && options.relayedNotice)) &&
       options.statusBudgetKey
         ? options.statusBudgetKey
@@ -965,7 +972,6 @@ export class AgentMailRepository {
         !heldForLoopBudget &&
         overHourlyLimit &&
         canInject;
-      const rideAlong = options.rideAlong === true && sender.kind === "system";
       const message: AgentMailMessage = {
         version: 1,
         id,

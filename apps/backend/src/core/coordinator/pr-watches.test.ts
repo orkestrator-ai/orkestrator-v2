@@ -47,6 +47,7 @@ interface SentMail {
   body: string;
   notice?: AgentMailNotice;
   statusBudgetKey?: string;
+  rideAlong?: boolean;
 }
 
 interface Harness {
@@ -133,8 +134,8 @@ async function withHarness(
       loadConfig: () => storage.loadConfig(),
       sendAgentMail: async (
         _sender: unknown,
-        input: Omit<SentMail, "notice" | "statusBudgetKey">,
-        options: { notice?: AgentMailNotice; statusBudgetKey?: string },
+        input: Omit<SentMail, "notice" | "statusBudgetKey" | "rideAlong">,
+        options: { notice?: AgentMailNotice; statusBudgetKey?: string; rideAlong?: boolean },
       ) => {
         if (deliveryError) throw deliveryError;
         if (realMail) {
@@ -146,7 +147,12 @@ async function withHarness(
           if (deliveredIds.has(message.id)) return message as never;
           deliveredIds.add(message.id);
         }
-        sent.push({ ...input, notice: options.notice, statusBudgetKey: options.statusBudgetKey });
+        sent.push({
+          ...input,
+          notice: options.notice,
+          statusBudgetKey: options.statusBudgetKey,
+          rideAlong: options.rideAlong === true,
+        });
         return {} as never;
       },
       coordinators: {
@@ -335,7 +341,8 @@ describe("watching a pull request", () => {
       const mail = sent[0]!;
       expect(mail.toEnvironmentId).toBe("coordinator:coord-1:conv-main");
       expect(mail.toTabId).toBe("tab-main");
-      expect(mail.subject).toBe("PR #7 updated: Add the watch");
+      expect(mail.subject).toBe("PR #7 updated (checks failing): Add the watch");
+      expect(mail.rideAlong).toBe(true);
       expect(mail.body).toContain("checks failing");
       expect(mail.body).toContain("no action is expected");
       expect(mail.notice).toEqual({
@@ -375,6 +382,7 @@ describe("watching a pull request", () => {
       await watches.sweep();
       expect(sent.map((mail) => mail.notice?.state)).toEqual(["pr-merged"]);
       expect(sent[0]!.notice?.tone).toBe("success");
+      expect(sent[0]!.rideAlong).toBe(false);
       expect(storage.watchedPullRequests.listWatchedPullRequests(PROJECT_ID)).toEqual([]);
 
       // Rendered again: settled, so not re-watched and not read again.
@@ -449,7 +457,8 @@ describe("watching a pull request", () => {
       await watches.sweep();
       expect(sent).toHaveLength(1);
       expect(sent[0]!.notice).toMatchObject({ state: "pr-gone", tone: "info" });
-      expect(sent[0]!.subject).toBe("PR #9 updated: Add the watch");
+      expect(sent[0]!.subject).toBe("PR #9 updated (deleted from GitHub): Add the watch");
+      expect(sent[0]!.rideAlong).toBe(false);
       expect(sent[0]!.body).toContain("Acme/App: deleted from GitHub.");
       expect(sent[0]!.body).toContain("no action is expected");
       expect(storage.watchedPullRequests.listWatchedPullRequests(PROJECT_ID)).toEqual([]);

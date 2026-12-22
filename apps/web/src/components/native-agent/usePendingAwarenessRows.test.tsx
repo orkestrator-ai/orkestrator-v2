@@ -5,13 +5,13 @@ import type {
   AgentMailMessageSummary,
 } from "@orkestrator/protocol/agent-mail";
 import { NativeMessage } from "@/components/chat/NativeMessage";
-import { withAccountSwitchRows } from "@/lib/chat/account-switch-rows";
+import { withAwarenessRows } from "@/lib/chat/awareness-rows";
 import type { NativeMessage as NativeMessageRow } from "@/lib/chat/native-message-types";
 import { invoke } from "@/lib/native/backend";
 import { agentMailStore } from "@/stores/agentMailStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import { usePendingAccountSwitchRows } from "./usePendingAccountSwitchRows";
+import { usePendingAwarenessRows } from "./usePendingAwarenessRows";
 
 const invokeMock = invoke as ReturnType<typeof mock>;
 
@@ -89,10 +89,10 @@ function Transcript({
   transcript: NativeMessageRow[];
   enabled?: boolean;
 }) {
-  const rows = usePendingAccountSwitchRows("coordinator", "main", enabled);
+  const rows = usePendingAwarenessRows("coordinator", "main", enabled);
   return (
     <>
-      {withAccountSwitchRows(transcript, rows).map((message) => (
+      {withAwarenessRows(transcript, rows).map((message) => (
         <NativeMessage key={message.id} message={message} />
       ))}
     </>

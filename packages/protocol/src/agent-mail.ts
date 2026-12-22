@@ -396,7 +396,7 @@ export interface AgentMailMessage {
   /** A person asked for this one message to be delivered despite the policy. */
   userReleasedAt?: string;
   /**
-   * Awareness only (`sendAgentMail`'s `rideAlong`, system senders only): it is
+   * Awareness only (`sendAgentMail`'s `rideAlong`; the backend's own notices only): it is
    * delivered inside a batch some other message starts and never starts a turn
    * of its own. Kept on the message, not the queue entry, so every placement
    * and retry keeps it; a person's Deliver now (`userReleasedAt`) overrides it.

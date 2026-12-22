@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentMailMessageSummary } from "@orkestrator/protocol/agent-mail";
-import { accountSwitchRowsFromMailbox, withAccountSwitchRows } from "./account-switch-rows";
+import { awarenessRowsFromMailbox, withAwarenessRows } from "./awareness-rows";
 import type { NativeMessage } from "./native-message-types";
 
 function switchMail(
@@ -46,7 +46,7 @@ function row(id: string, createdAt: string): NativeMessage {
 
 describe("account-switch rows from the mailbox", () => {
   test("draws every switch the transcript cannot show yet, as one-line notice rows", () => {
-    const rows = accountSwitchRowsFromMailbox([
+    const rows = awarenessRowsFromMailbox([
       switchMail("waiting", "2026-11-14T10:00:00.000Z"),
       switchMail("filed", "2026-11-14T09:00:00.000Z", "stored"),
       switchMail("lapsed", "2026-11-13T09:00:00.000Z", "expired"),
@@ -71,29 +71,55 @@ describe("account-switch rows from the mailbox", () => {
       ...switchMail("forged", "2026-11-14T10:00:00.000Z"),
       from: { kind: "user" as const },
     };
-    expect(accountSwitchRowsFromMailbox([forged])).toEqual([]);
+    expect(awarenessRowsFromMailbox([forged])).toEqual([]);
+  });
+});
+
+describe("watched pull request rows from the mailbox", () => {
+  const change = (id: string, rideAlong: boolean): AgentMailMessageSummary => {
+    const { rideAlong: _rides, ...mail } = switchMail(id, "2026-12-22T10:00:00.000Z");
+    return {
+      ...mail,
+      ...(rideAlong ? { rideAlong: true as const } : {}),
+      from: {
+        kind: "system",
+        projectId: "project",
+        source: "workflow",
+        resourceId: "acme/app#12",
+      },
+      subject: "PR #12 updated (checks failing): Add the watch",
+      notice: {
+        resource: { kind: "watched-pull-request", id: "acme/app#12", label: "Add the watch" },
+        state: "pr-checks-failed",
+        tone: "failure",
+      },
+    };
+  };
+
+  test("draws a change that waits for a turn, and leaves one that wakes to its carrier", () => {
+    const rows = awarenessRowsFromMailbox([change("checks", true), change("merge", false)]);
+    expect(rows.map((entry) => entry.id)).toEqual(["peer-mail-checks"]);
+    expect(rows[0]!.peerMail?.body).toBe("PR #12 updated (checks failing): Add the watch");
   });
 });
 
 describe("placing them in the transcript", () => {
-  const [pending] = accountSwitchRowsFromMailbox([
-    switchMail("switch", "2026-11-14T10:00:00.000Z"),
-  ]);
+  const [pending] = awarenessRowsFromMailbox([switchMail("switch", "2026-11-14T10:00:00.000Z")]);
 
   test("goes in by time", () => {
-    const merged = withAccountSwitchRows(
+    const merged = withAwarenessRows(
       [row("before", "2026-11-14T09:00:00.000Z"), row("after", "2026-11-14T11:00:00.000Z")],
       [pending!],
     );
     expect(merged.map((entry) => entry.id)).toEqual(["before", "peer-mail-switch", "after"]);
-    expect(withAccountSwitchRows([], [pending!]).map((entry) => entry.id)).toEqual([
+    expect(withAwarenessRows([], [pending!]).map((entry) => entry.id)).toEqual([
       "peer-mail-switch",
     ]);
   });
 
   test("is not drawn twice once its carrier is in the transcript", () => {
     const delivered = { ...pending!, createdAt: "2026-11-14T12:00:00.000Z" };
-    const merged = withAccountSwitchRows(
+    const merged = withAwarenessRows(
       [row("before", "2026-11-14T09:00:00.000Z"), delivered],
       [pending!],
     );
@@ -102,10 +128,10 @@ describe("placing them in the transcript", () => {
 
   test("stays out of a window whose earlier history is not loaded", () => {
     const transcript = [row("later", "2026-11-14T11:00:00.000Z")];
-    expect(withAccountSwitchRows(transcript, [pending!], { earlierHistoryUnloaded: true })).toBe(
+    expect(withAwarenessRows(transcript, [pending!], { earlierHistoryUnloaded: true })).toBe(
       transcript,
     );
-    expect(withAccountSwitchRows(transcript, [pending!]).map((entry) => entry.id)).toEqual([
+    expect(withAwarenessRows(transcript, [pending!]).map((entry) => entry.id)).toEqual([
       "peer-mail-switch",
       "later",
     ]);

@@ -294,6 +294,13 @@ interface Window {
        * Help menu offers Open Developer Tools while it is on.
        */
       setRendererDebugLogging?(enabled: boolean): Promise<boolean>;
+      /**
+       * Electron only: the environments that need the user (`environmentKey`)
+       * and the one this window shows while focused, for the app icon's count.
+       */
+      reportAttention?(report: { environments: string[]; viewing: string | null }): Promise<void>;
+      /** Electron only: whether this window, of all open ones, shows a notification. */
+      claimNotification?(attentionId: string, environment: string | null): Promise<boolean>;
     };
     /** Electron only: the sandboxed live host for interactive transcript artifacts. */
     artifactHost?: import("@orkestrator/protocol/artifact-host-ipc").ArtifactHostApi;

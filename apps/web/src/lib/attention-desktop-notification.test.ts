@@ -8,8 +8,12 @@ import {
   __testing,
   desktopNotificationPermission,
   requestDesktopNotificationPermission,
-  showQuestionDesktopNotification,
-} from "./question-desktop-notification";
+  showAttentionDesktopNotification,
+} from "./attention-desktop-notification";
+import type { BackendId } from "@orkestrator/protocol/federation";
+import { portalStore } from "@/lib/portal/portal-store";
+import { useAlertsStore } from "@/stores/alertsStore";
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
 
 interface Shown {
@@ -73,11 +77,101 @@ afterEach(() => {
   else delete (window as unknown as { Notification?: unknown }).Notification;
   appCommandStore(environmentStore).setState({ environments: [] });
   appCommandStore(projectStore).setState({ projects: [] });
+  useAlertsStore.setState(useAlertsStore.getInitialState(), true);
+  useAlertsStore.persist.clearStorage();
+  portalStore.store.setState({ selfId: null });
+  useRemoteWorkspaceStore.getState().showLocal();
+});
+
+describe("failure and finished desktop notifications", () => {
+  const panes = () => appCommandStore(paneLayoutStore);
+  const layout = () =>
+    panes()
+      .getState()
+      .finishHydration("env-1", {
+        root: {
+          kind: "leaf",
+          id: "pane",
+          activeTabId: "other",
+          tabs: [
+            { type: "agent-native", id: "other" },
+            { type: "agent-native", id: "failed-tab" },
+          ],
+        },
+        activePaneId: "pane",
+        containerId: null,
+      });
+  const failure = { ...question, reason: "agent_failed" as const };
+
+  test("name only the project and environment, apart from an unanswered question", () => {
+    showAttentionDesktopNotification(question);
+    showAttentionDesktopNotification(failure);
+    showAttentionDesktopNotification({ ...question, reason: "agent_finished" });
+    expect(shown.slice(1).map(({ title, options }) => [title, options.body, options.tag])).toEqual([
+      ["Agent failed", "webapp · fix-login", "orkestrator-failure:env-1"],
+      ["Agent finished", "webapp · fix-login", "orkestrator-finished:env-1"],
+    ]);
+  });
+
+  test("clicking opens the failed agent's tab", () => {
+    layout();
+    showAttentionDesktopNotification({ ...failure, tabId: "failed-tab" });
+    shown[0]!.listeners.get("click")!();
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-1");
+    expect(panes().getState().findPaneWithTab("failed-tab", "env-1")?.activeTabId).toBe(
+      "failed-tab",
+    );
+  });
+
+  test("an event that names no tab opens the one the alerts list has", () => {
+    layout();
+    useAlertsStore.getState().reconcile(
+      () => false,
+      [
+        {
+          nodeId: null,
+          title: "Agent turn failed",
+          subtitle: "webapp · fix-login",
+          target: {
+            kind: "error",
+            projectId: "project-1",
+            environmentId: "env-1",
+            tabId: "failed-tab",
+            cause: "turn",
+          },
+        },
+      ],
+    );
+    showAttentionDesktopNotification(failure);
+    shown[0]!.listeners.get("click")!();
+    expect(panes().getState().findPaneWithTab("failed-tab", "env-1")?.activeTabId).toBe(
+      "failed-tab",
+    );
+  });
+
+  test("another machine's failure opens there, at its tab", () => {
+    showAttentionDesktopNotification({
+      ...failure,
+      tabId: "failed-tab",
+      remote: { nodeId: "bk_leaf" as BackendId, label: "Mini · webapp · fix-login", home: false },
+    });
+    expect(shown[0]).toMatchObject({
+      options: {
+        body: "Mini · webapp · fix-login",
+        tag: "orkestrator-failure:bk_leaf:env-1",
+      },
+    });
+    portalStore.store.setState({ selfId: "bk_self" as BackendId });
+    shown[0]!.listeners.get("click")!();
+    expect(
+      useRemoteWorkspaceStore.getState().requests["bk_leaf"]?.request.workTarget,
+    ).toMatchObject({ type: "worker-tab", environmentId: "env-1", tabId: "failed-tab" });
+  });
 });
 
 describe("question desktop notifications", () => {
   test("names the project and environment, nothing the agent wrote", () => {
-    expect(showQuestionDesktopNotification(question)).toBe(true);
+    expect(showAttentionDesktopNotification(question)).toBe(true);
     expect(shown).toHaveLength(1);
     expect(shown[0]).toMatchObject({
       title: "Agent asked a question",
@@ -90,7 +184,7 @@ describe("question desktop notifications", () => {
   });
 
   test("falls back to generic copy for an environment this client does not know", () => {
-    showQuestionDesktopNotification({
+    showAttentionDesktopNotification({
       ...question,
       environmentId: "unknown",
       projectId: "elsewhere",
@@ -102,13 +196,13 @@ describe("question desktop notifications", () => {
 
   test("shows nothing without permission or support, and survives a refusing constructor", () => {
     FakeNotification.permission = "denied";
-    expect(showQuestionDesktopNotification(question)).toBe(false);
+    expect(showAttentionDesktopNotification(question)).toBe(false);
     FakeNotification.permission = "granted";
     throwOnConstruct = true;
-    expect(showQuestionDesktopNotification(question)).toBe(false);
+    expect(showAttentionDesktopNotification(question)).toBe(false);
     delete (window as unknown as { Notification?: unknown }).Notification;
     expect(desktopNotificationPermission()).toBe("unsupported");
-    expect(showQuestionDesktopNotification(question)).toBe(false);
+    expect(showAttentionDesktopNotification(question)).toBe(false);
     expect(shown).toHaveLength(0);
   });
 
@@ -116,7 +210,7 @@ describe("question desktop notifications", () => {
     useRemoteWorkspaceStore.setState({
       active: { nodeId: "leaf", projectId: "remote", environmentId: "remote-env" },
     });
-    showQuestionDesktopNotification(question);
+    showAttentionDesktopNotification(question);
     expect(__testing.openNotifications()).toBe(1);
     shown[0]!.listeners.get("click")!();
     expect(useRemoteWorkspaceStore.getState().active).toBeNull();
@@ -138,14 +232,14 @@ describe("question desktop notifications", () => {
       ],
     });
     appCommandStore(uiStore).setState({ projectBoardTab: "coordinator" });
-    showQuestionDesktopNotification(question);
+    showAttentionDesktopNotification(question);
     shown[0]!.listeners.get("click")!();
     expect(appCommandStore(uiStore).getState().projectBoardTab).toBe("home");
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-1");
   });
 
   test("keeps a bounded number of notifications reachable", () => {
-    for (let index = 0; index < 40; index += 1) showQuestionDesktopNotification(question);
+    for (let index = 0; index < 40; index += 1) showAttentionDesktopNotification(question);
     expect(__testing.openNotifications()).toBe(32);
     expect(shown.filter((notification) => notification.closed)).toHaveLength(8);
     shown[39]!.listeners.get("close")!();

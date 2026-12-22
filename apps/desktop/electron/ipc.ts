@@ -60,6 +60,7 @@ import {
   showOnPageInput,
   startCaptureInput,
 } from "./browser-preview-capture-validation.js";
+import type { AttentionBadge } from "./attention-badge.js";
 import { registerArtifactHostIpc, type ArtifactHostController } from "./artifact-host-ipc.js";
 import { parseNodeId } from "./node-ipc.js";
 import { incompatibilityIpcMessage } from "@orkestrator/protocol/contract/errors";
@@ -325,6 +326,8 @@ export type MainIpcDependencies = {
    * Decides only whether Help offers Open Developer Tools.
    */
   setRendererDebugLogging?: (event: IpcEventLike, enabled: boolean) => void;
+  /** The app icon's count and which window notifies, over every window. */
+  attentionBadge?: Pick<AttentionBadge, "report" | "claim">;
   trustedRendererUrl: string;
 };
 
@@ -412,6 +415,7 @@ export function registerMainIpc({
   browserPreviewRouting,
   getArtifactHosts,
   setRendererDebugLogging,
+  attentionBadge,
   trustedRendererUrl,
   nodes,
 }: MainIpcDependencies): void {
@@ -746,6 +750,14 @@ export function registerMainIpc({
     setRendererDebugLogging(event, enabled);
     return true;
   });
+  handle("orkestrator:window:report-attention", (event, report: unknown) => {
+    attentionBadge?.report(event, report);
+  });
+  handle(
+    "orkestrator:window:claim-notification",
+    (_event, attentionId: unknown, environment: unknown) =>
+      attentionBadge?.claim(attentionId, environment) ?? true,
+  );
 
   const previews = (event: IpcEventLike): BrowserPreviewController => {
     const resolved = getBrowserPreviews?.(event) ?? browserPreviews;

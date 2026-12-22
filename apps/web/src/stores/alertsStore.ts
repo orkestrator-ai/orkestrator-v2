@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { isAgentPlatform, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { countAttention, type AttentionCounts } from "@/lib/attention-list";
 import { windowStorageKey } from "@/lib/desktop-storage-key";
 import { createUuid } from "@/lib/uuid";
 
@@ -20,7 +21,7 @@ export interface AlertSource {
   target:
     | { kind: "account"; platform: AgentPlatform; accountId: string }
     | {
-        kind: "error" | "question";
+        kind: "error" | "question" | "finished";
         projectId: string;
         environmentId: string;
         tabId?: string;
@@ -29,6 +30,8 @@ export interface AlertSource {
         interactionId?: string;
         /** The owner's time for this failure; a new time is a new alert. */
         failureAt?: string;
+        /** The owner's time for this finished work; a new time is new work. */
+        finishedAt?: string;
         cause?: AlertErrorCause;
         /**
          * A wait seen before the owner's registry named its tab. Its tab is a
@@ -52,11 +55,44 @@ export interface WindowAlert extends AlertSource {
   retiredUnread?: true;
 }
 
+/** One kind of source behind the list: environments, or account sign-ins. */
+export interface AttentionRead {
+  /** Some of it has not answered yet, so an empty list proves nothing. */
+  loading: boolean;
+  /** What could not be read, by name: its alerts are not known. */
+  failed: string[];
+}
+
+/** A machine whose alerts are the last ones it reported. */
+export interface UnavailableMachine {
+  nodeId: BackendId;
+  name: string;
+  /** Switched off by the user, so its absence is no news. */
+  disabled: boolean;
+}
+
+/** What the observer has read, so an empty list is never mistaken for "nothing waits". */
+export interface AttentionReads {
+  environments: AttentionRead;
+  accounts: AttentionRead;
+  unavailable: UnavailableMachine[];
+}
+
+export const UNREAD_ATTENTION: AttentionReads = {
+  environments: { loading: true, failed: [] },
+  accounts: { loading: true, failed: [] },
+  unavailable: [],
+};
+
 interface AlertState {
   rows: WindowAlert[];
-  unread: number;
-  ready: boolean;
-  setReady: () => void;
+  /** What each filter counts; `needs-you` is the title-bar count. */
+  counts: AttentionCounts;
+  reads: AttentionReads;
+  setReads: (reads: AttentionReads) => void;
+  /** Bumped to read again whatever failed. */
+  retryRevision: number;
+  retryReads: () => void;
   reconcile: (owns: (row: WindowAlert) => boolean, sources: AlertSource[]) => void;
   markRead: (id: string) => void;
   remove: (id: string) => void;
@@ -77,6 +113,7 @@ function slot(source: AlertSource) {
 function identity(source: AlertSource): string | undefined {
   const t = source.target;
   if (t.kind === "account") return undefined;
+  if (t.kind === "finished") return t.finishedAt;
   return t.kind === "question" ? t.interactionId : t.failureAt;
 }
 
@@ -88,7 +125,7 @@ function sameOccurrence(previous: AlertSource, next: AlertSource) {
   // the existing alert when it arrives, retaining any click or dismissal.
   return a.kind === "question"
     ? !a.interactionId || !b.interactionId || a.interactionId === b.interactionId
-    : a.failureAt === b.failureAt;
+    : a.failureAt === b.failureAt && a.finishedAt === b.finishedAt;
 }
 
 /** Same slot and the same owner-supplied identity: the very same occurrence. */
@@ -125,10 +162,10 @@ function validRow(row: WindowAlert): boolean {
   const t = row.target;
   if (t?.kind === "account") return isAgentPlatform(t.platform) && typeof t.accountId === "string";
   return (
-    (t?.kind === "question" || t?.kind === "error") &&
+    (t?.kind === "question" || t?.kind === "error" || t?.kind === "finished") &&
     typeof t.environmentId === "string" &&
     typeof t.projectId === "string" &&
-    [t.tabId, t.interactionId, t.failureAt].every(
+    [t.tabId, t.interactionId, t.failureAt, t.finishedAt].every(
       (value) => value === undefined || typeof value === "string",
     ) &&
     (t.cause === undefined || ["environment", "deletion", "turn"].includes(t.cause)) &&
@@ -144,6 +181,7 @@ function validRows(rows: unknown): WindowAlert[] | undefined {
 // keep the same read/removal decision until the owner confirms resolution.
 // A resolved dismissal of an identified occurrence is kept as a bounded
 // tombstone, so the same occurrence reported again stays dismissed.
+// Finished work leaves no history: once viewed it is no longer listed.
 const HISTORY_LIMIT = 500;
 const TOMBSTONE_LIMIT = 200;
 function snapshot(rows: WindowAlert[]) {
@@ -153,10 +191,10 @@ function snapshot(rows: WindowAlert[]) {
     .sort((a, b) => b.at - a.at)
     .filter((row) => {
       if (row.active) return true;
-      if (!row.removed) return ++history <= HISTORY_LIMIT;
+      if (!row.removed) return row.target.kind !== "finished" && ++history <= HISTORY_LIMIT;
       return identity(row) !== undefined && ++tombstones <= TOMBSTONE_LIMIT;
     });
-  return { rows: kept, unread: kept.filter((row) => !row.read && !row.removed).length };
+  return { rows: kept, counts: countAttention(kept) };
 }
 
 function retire(row: WindowAlert): WindowAlert {
@@ -191,10 +229,12 @@ export const useAlertsStore = create<AlertState>()(
   persist(
     (set, get) => ({
       ...snapshot([]),
-      ready: false,
-      setReady: () => {
-        if (!get().ready) set({ ready: true });
+      reads: UNREAD_ATTENTION,
+      setReads(reads) {
+        if (JSON.stringify(reads) !== JSON.stringify(get().reads)) set({ reads });
       },
+      retryRevision: 0,
+      retryReads: () => set({ retryRevision: get().retryRevision + 1 }),
       reconcile(owns, sources) {
         const next = new Map(sources.map((source) => [slot(source), source]));
         let changed = false;

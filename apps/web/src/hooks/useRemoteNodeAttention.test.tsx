@@ -24,7 +24,7 @@ mock.module("@/lib/notification-sounds", () => ({
 
 const { useNotificationSoundService } = await import("./useNotificationSoundService");
 const { useRemoteNodeAttention } = await import("./useRemoteNodeAttention");
-const { __testing: desktopNotifications } = await import("@/lib/question-desktop-notification");
+const { __testing: desktopNotifications } = await import("@/lib/attention-desktop-notification");
 
 interface ShownNotification {
   title: string;
@@ -131,6 +131,8 @@ beforeEach(() => {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       },
     });
   shown.length = 0;
@@ -283,6 +285,8 @@ describe("through the notification sound service", () => {
           coordinatorReport: true,
           agentQuestion: false,
           questionDesktopNotification: false,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     await mounted();
@@ -303,6 +307,8 @@ describe("through the notification sound service", () => {
           coordinatorReport: true,
           agentQuestion: false,
           questionDesktopNotification: true,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     await mounted();

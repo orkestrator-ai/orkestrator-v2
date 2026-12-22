@@ -14,6 +14,7 @@ import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { uiStore } from "@/stores/uiStore";
 import type { Environment } from "@/types";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
+import { environmentKey } from "@orkestrator/protocol/federation";
 import { appCommandStore } from "@/test/app-command-store";
 
 /** Outside a node scope provider, components act for the app's command node. */
@@ -30,7 +31,7 @@ mock.module("@/lib/notification-sounds", () => ({
 }));
 
 const { useNotificationSoundService } = await import("./useNotificationSoundService");
-const { __testing: desktopNotifications } = await import("@/lib/question-desktop-notification");
+const { __testing: desktopNotifications } = await import("@/lib/attention-desktop-notification");
 
 interface ShownNotification {
   title: string;
@@ -86,6 +87,8 @@ beforeEach(() => {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       },
     });
 });
@@ -376,6 +379,98 @@ describe("from the backend's attention events", () => {
       ]);
     });
 
+    describe("an agent that failed or finished", () => {
+      const stopped = (id: string, attentionId: string, reason: string, tabId?: string) => ({
+        ...attention(id, attentionId),
+        reason,
+        ...(tabId ? { tabId } : {}),
+      });
+      const settings = (changes: Record<string, boolean>) =>
+        appCommandStore(configStore)
+          .getState()
+          .updateGlobalConfig({
+            notificationSounds: {
+              agentStopped: true,
+              prMerged: true,
+              coordinatorReport: true,
+              agentQuestion: true,
+              questionDesktopNotification: true,
+              failureDesktopNotification: true,
+              finishedDesktopNotification: false,
+              ...changes,
+            },
+          });
+
+      test("a failure notifies by default and a finish only once turned on", async () => {
+        appCommandStore(environmentStore).setState({ environments: [environment("worker", true)] });
+        await mounted();
+        deliver(stopped("worker", "done-1", "agent_finished"));
+        deliver(stopped("worker", "failed-1", "agent_failed"));
+        await waitFor(() => expect(shownNotifications).toHaveLength(1));
+        expect(shownNotifications[0]).toMatchObject({
+          title: "Agent failed",
+          options: { body: "worker", tag: "orkestrator-failure:worker", silent: true },
+        });
+        // One event delivered again is one notification.
+        deliver(stopped("worker", "failed-1", "agent_failed"));
+        settings({ failureDesktopNotification: false, finishedDesktopNotification: true });
+        deliver(stopped("worker", "failed-2", "agent_failed"));
+        deliver(stopped("worker", "done-2", "terminal_finished"));
+        await waitFor(() => expect(shownNotifications).toHaveLength(2));
+        expect(shownNotifications[1]).toMatchObject({
+          title: "Agent finished",
+          options: { tag: "orkestrator-finished:worker" },
+        });
+      });
+
+      test("stays quiet for the environment being looked at, and speaks once the window is behind", async () => {
+        appCommandStore(uiStore).setState({ selectedEnvironmentId: "worker" });
+        focus(true);
+        await mounted();
+        deliver(stopped("worker", "failed-1", "agent_failed"));
+        await act(async () => {});
+        expect(shownNotifications).toHaveLength(0);
+        focus(false);
+        deliver(stopped("worker", "failed-2", "agent_failed"));
+        await waitFor(() => expect(shownNotifications).toHaveLength(1));
+        // The stop cue keeps its own rule: none for the environment on screen.
+        expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
+        expect(shownNotifications[0]!.options.silent).toBe(false);
+      });
+
+      test("another window of the desktop app that claimed the event shows it instead", async () => {
+        const original = window.orkestrator;
+        const claims: unknown[][] = [];
+        let claimed = false;
+        window.orkestrator = {
+          ...original,
+          window: {
+            ...original?.window,
+            claimNotification: async (...args: unknown[]) => {
+              claims.push(args);
+              return claimed;
+            },
+          },
+        } as typeof window.orkestrator;
+        try {
+          await mounted();
+          deliver(stopped("worker", "failed-1", "agent_failed"));
+          await waitFor(() => expect(claims).toHaveLength(1));
+          await act(async () => {});
+          expect(shownNotifications).toHaveLength(0);
+          expect(claims[0]).toEqual([
+            "failed-1",
+            environmentKey({ backendId: commandNodeId(), environmentId: "worker" }),
+          ]);
+          claimed = true;
+          deliver(stopped("worker", "failed-2", "agent_failed"));
+          await waitFor(() => expect(shownNotifications).toHaveLength(1));
+        } finally {
+          window.orkestrator = original;
+        }
+      });
+    });
+
     test("follows each setting on its own", async () => {
       appCommandStore(configStore)
         .getState()
@@ -386,6 +481,8 @@ describe("from the backend's attention events", () => {
             coordinatorReport: true,
             agentQuestion: false,
             questionDesktopNotification: true,
+            failureDesktopNotification: true,
+            finishedDesktopNotification: false,
           },
         });
       await mounted();
@@ -404,6 +501,8 @@ describe("from the backend's attention events", () => {
             coordinatorReport: true,
             agentQuestion: true,
             questionDesktopNotification: false,
+            failureDesktopNotification: true,
+            finishedDesktopNotification: false,
           },
         });
       deliver(question("worker", "q2"));
@@ -467,6 +566,8 @@ describe("useNotificationSoundService", () => {
           coordinatorReport: false,
           agentQuestion: false,
           questionDesktopNotification: true,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     renderHookInAppCommandScope(() => useNotificationSoundService());
@@ -498,6 +599,8 @@ test.each([false, true])(
           prMerged: false,
           agentQuestion: false,
           questionDesktopNotification: false,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     renderHookInAppCommandScope(() => useNotificationSoundService());

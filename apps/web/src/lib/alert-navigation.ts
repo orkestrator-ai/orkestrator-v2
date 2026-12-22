@@ -1,0 +1,138 @@
+/**
+ * Opens what an alert is about, on whichever machine it is. Shared by every
+ * surface that walks the attention list (`./attention-list`).
+ */
+import type { BackendId } from "@orkestrator/protocol/federation";
+import { toast } from "sonner";
+import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
+import { openMachineWorkspace } from "@/lib/federation/open-workspace";
+import type { WorkspaceWorkTarget } from "@/lib/federation/workspace-request";
+import { appCommandScope } from "@/lib/node-scope-slots";
+import { portalStore } from "@/lib/portal/portal-store";
+import { requestGlobalSettings } from "@/lib/settings-navigation";
+import { useAlertsStore, type WindowAlert } from "@/stores/alertsStore";
+import { uiStore } from "@/stores/uiStore";
+
+/** How long a click on a wait waits for the owner to name its tab. */
+export const PENDING_TAB_MS = 15_000;
+
+let pendingTab: (() => void) | null = null;
+
+/** Drop a click still waiting for its tab (another click, or tests' `afterEach`). */
+export function cancelPendingAlertNavigation(): void {
+  pendingTab?.();
+}
+
+function tabKnown(row: WindowAlert) {
+  return row.target.kind !== "question" || (!!row.target.tabId && !row.target.provisional);
+}
+
+/**
+ * A wait clicked before the owner's registry named its tab opens the
+ * environment at once, then its tab as soon as the alert learns it. Leaving
+ * the environment, another click, the alert resolving or a timeout cancel it.
+ */
+function awaitTab(row: WindowAlert) {
+  cancelPendingAlertNavigation();
+  const environmentId = row.target.kind === "account" ? null : row.target.environmentId;
+  const stop = () => {
+    clearTimeout(timer);
+    unsubscribe();
+    unwatchSelection();
+    if (pendingTab === stop) pendingTab = null;
+  };
+  const timer = setTimeout(stop, PENDING_TAB_MS);
+  const unsubscribe = useAlertsStore.subscribe((state) => {
+    const current = state.rows.find((candidate) => candidate.id === row.id);
+    if (!current?.active || current.removed) return stop();
+    if (!tabKnown(current)) return;
+    stop();
+    openAlert(current);
+  });
+  // Selection is this window's own; another machine's workspace has none here.
+  const ui = row.nodeId ? null : appCommandScope().store(uiStore);
+  let selected = ui ? ui.getState().selectedEnvironmentId : null;
+  const unwatchSelection = !ui
+    ? () => undefined
+    : ui.subscribe((state) => {
+        if (state.selectedEnvironmentId === selected) return;
+        selected = state.selectedEnvironmentId;
+        if (selected !== environmentId) stop();
+      });
+  pendingTab = stop;
+}
+
+/** Opens what the alert is about; false when its machine cannot be reached. */
+function openAlert(row: WindowAlert): boolean {
+  const { nodeId, target } = row;
+  // A cached leaf row must never be mistaken for a local id during reconnect.
+  if (
+    nodeId &&
+    (!portalStore.getState().selfId ||
+      !portalStore.getState().nodes.some((node) => node.nodeId === nodeId && node.available))
+  ) {
+    toast.error(`${row.machine} is unavailable`);
+    return false;
+  }
+  if (target.kind === "account") {
+    requestGlobalSettings(target.platform, nodeId);
+    return true;
+  }
+  openAttentionWork({
+    nodeId,
+    projectId: target.projectId,
+    environmentId: target.environmentId,
+    // A guessed tab is not opened: the owner's answer may name another one.
+    tabId: tabKnown(row) ? target.tabId : undefined,
+    interactionId: target.interactionId,
+    home: target.home,
+    finished: target.kind === "finished",
+    title: row.title,
+  });
+  return true;
+}
+
+/** Opens an environment at the tab that needs the user, on whichever machine it is. */
+export function openAttentionWork(work: {
+  /** null is this window's own node. */
+  nodeId: BackendId | null;
+  projectId: string;
+  environmentId: string;
+  tabId?: string;
+  interactionId?: string;
+  home?: boolean;
+  /** With no tab named, finished work is found in the owner's own layout. */
+  finished: boolean;
+  title: string;
+}): void {
+  const { nodeId, projectId, environmentId, tabId } = work;
+  const workTarget: WorkspaceWorkTarget =
+    work.finished && !tabId
+      ? { type: "unread-result", projectId, environmentId }
+      : {
+          type: "worker-tab",
+          projectId,
+          environmentId,
+          tabId,
+          interactionId: work.interactionId,
+        };
+  openMachineWorkspace({
+    connectionId: nodeId ?? "",
+    projectId,
+    environmentId,
+    title: work.title,
+    boardTab: work.home ? "home" : undefined,
+    workTarget,
+  });
+  if (!nodeId && (tabId || workTarget.type === "unread-result"))
+    openCoordinatorWorkTarget(workTarget);
+}
+
+/** A click on an alert: opens it, and marks it read once it could be opened. */
+export function activateAlert(row: WindowAlert): void {
+  cancelPendingAlertNavigation();
+  if (!openAlert(row)) return;
+  // Read only once the user has reached what the alert is about.
+  useAlertsStore.getState().markRead(row.id);
+  if (row.active && !tabKnown(row)) awaitTab(row);
+}

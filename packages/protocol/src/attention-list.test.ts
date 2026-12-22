@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import { environmentAttentionItems } from "./attention-list.js";
+import type { BackendId } from "./federation.js";
+import { toNodeEnvironmentSummary } from "./node-summaries.js";
+
+const at = "2026-12-22T10:00:00Z";
+function items(changes: Record<string, unknown>) {
+  const summary = toNodeEnvironmentSummary("bk_test" as BackendId, {
+    id: "e",
+    projectId: "p",
+    status: "running",
+    ...changes,
+  });
+  return environmentAttentionItems(summary!);
+}
+const unread = (...entries: [tab: string, reason: string][]) => ({
+  hasUnreadWork: true,
+  unreadReason: entries[0]?.[1],
+  unreadSessionEntries: entries.map(([tab, reason]) => ({
+    sessionKey: `env-e:${tab}`,
+    reason,
+    activityAt: at,
+  })),
+});
+
+test("an environment with nothing to say has no items", () => {
+  expect(items({})).toEqual({
+    problem: null,
+    failedTurns: [],
+    failedTurnsSettled: false,
+    waiting: false,
+    finished: [],
+  });
+});
+
+test("each tab is a failure or finished work, never both, and a question is a wait", () => {
+  expect(
+    items({
+      ...unread(["a", "agent_failed"], ["b", "agent_finished"], ["c", "agent_question"]),
+      agentActivityState: "waiting",
+    }),
+  ).toEqual({
+    problem: null,
+    failedTurns: [{ tabId: "a", at }],
+    failedTurnsSettled: false,
+    waiting: true,
+    finished: [{ tabId: "b", at }],
+  });
+});
+
+test("work no tab owns is still listed, a failure by the time its owner recorded", () => {
+  expect(
+    items({
+      hasUnreadWork: true,
+      unreadReason: "agent_failed",
+      unreadEnvironmentReason: "agent_failed",
+      unreadEnvironmentFailureAt: at,
+    }).failedTurns,
+  ).toEqual([{ at }]);
+  expect(items({ hasUnreadWork: true, unreadReason: "terminal_finished" }).finished).toEqual([{}]);
+  // The environment's own reason covers its tabs, not a further finish.
+  expect(items(unread(["a", "agent_finished"])).finished).toEqual([{ tabId: "a", at }]);
+});
+
+test("a stop settles a failed turn and ends a wait, and the environment's own error stands", () => {
+  const stopped = items({
+    ...unread(["a", "agent_failed"]),
+    agentActivityState: "waiting",
+    status: "error",
+  });
+  expect(stopped).toMatchObject({
+    problem: "environment",
+    failedTurnsSettled: true,
+    waiting: false,
+  });
+});
+
+test("an environment being deleted asks for nothing until the deletion fails", () => {
+  const facts = {
+    status: "running" as const,
+    activity: "waiting" as const,
+    deleting: true,
+    deleteFailure: null,
+    alertTabs: [{ tabId: "a", reason: "agent_failed" as const }],
+    finishedTabs: [{ tabId: "b" }],
+  };
+  expect(environmentAttentionItems(facts)).toMatchObject({
+    problem: null,
+    failedTurns: [],
+    waiting: false,
+    finished: [],
+  });
+  expect(environmentAttentionItems({ ...facts, deleteFailure: "failed" })).toMatchObject({
+    problem: "deletion",
+    failedTurns: [],
+    finished: [],
+  });
+});

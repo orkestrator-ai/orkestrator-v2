@@ -1,5 +1,6 @@
 import type { AgentInteractionKind } from "@orkestrator/protocol/agent-interactions";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { environmentAttentionItems } from "@orkestrator/protocol/attention-list";
 import { summarizePendingInteractions } from "@orkestrator/protocol/agent-registry";
 import { isCancelledBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
@@ -32,6 +33,9 @@ import type { CommandContext } from "./context.js";
  * agent and hydrates no transcript. A read that fails is never dropped: an
  * agent known to be waiting is listed with a generic title, and anything else
  * is named under its project's `unreadable`.
+ *
+ * What counts as a failure is decided by `attention-list`, which the window's
+ * alerts and the app icon's badge read too.
  *
  * It cannot see a question an agent only wrote in its reply: nothing marks
  * one, so only a coordinator can say. `docs/architecture/coordinator.md`
@@ -119,6 +123,9 @@ interface Session {
   started: boolean;
   where: Partial<Item>;
 }
+
+/** A failure no tab owns: one per environment. */
+const failedTurnId = (environmentId: string) => `failed:${environmentId}`;
 
 class Collector {
   readonly items: Item[] = [];
@@ -292,16 +299,16 @@ class Collector {
       "" as BackendId,
       environment as unknown as Record<string, unknown>,
     );
-    for (const tab of summary?.alertTabs ?? [])
-      if (tab.reason === "agent_failed")
-        this.add({
-          ...base,
-          id: `failed:${environmentId}:${tab.tabId}`,
-          tabId: tab.tabId,
-          kind: "error",
-          title: "An agent's turn failed",
-          since: time(tab.activityAt),
-        });
+    const attention = summary && environmentAttentionItems(summary);
+    for (const { tabId, at } of attention?.failedTurnsSettled ? [] : (attention?.failedTurns ?? []))
+      this.add({
+        ...base,
+        id: tabId ? `failed:${environmentId}:${tabId}` : failedTurnId(environmentId),
+        ...(tabId ? { tabId } : {}),
+        kind: "error",
+        title: "An agent's turn failed",
+        since: time(at),
+      });
     this.raised(projectId, environmentId, where);
     if (environment.status !== "running") return;
     for (const tab of summary?.waitingTmuxTabs ?? [])
@@ -398,6 +405,9 @@ class Collector {
         continue;
       const paused = snapshot.phase === "paused" && snapshot.pauseCause === "supervisor";
       if (!paused && snapshot.phase !== "failed") continue;
+      // The build's end also marks its environment; the build says what failed.
+      const marker = this.items.findIndex((item) => item.id === failedTurnId(environment.id));
+      if (marker >= 0) this.items.splice(marker, 1);
       this.add({
         id: `pipeline:${record.id}`,
         projectId,

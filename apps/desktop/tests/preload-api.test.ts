@@ -509,6 +509,15 @@ describe("preload API factory", () => {
       channel: "orkestrator:window:set-renderer-debug",
       args: [true],
     });
+    const report = { environments: ["env-key"], viewing: null };
+    await expect(api.window.reportAttention(report)).resolves.toEqual<IpcEcho>({
+      channel: "orkestrator:window:report-attention",
+      args: [report],
+    });
+    await expect(api.window.claimNotification("attention-1", null)).resolves.toEqual<IpcEcho>({
+      channel: "orkestrator:window:claim-notification",
+      args: ["attention-1", null],
+    });
     const bounds = { x: 10, y: 20, width: 640, height: 480 };
     const previewService = {
       backendInstanceId: "backend-1",

@@ -23,6 +23,7 @@ import {
   type ProjectRef,
 } from "./federation.js";
 import type { NodeView } from "./command-nodes.js";
+import { isFinishedAttentionReason } from "./environment-attention.js";
 import type { NegotiatedDomains } from "./node-client.js";
 import type { GitHubPullRequestMergeability } from "./github-pull-requests.js";
 import { isPrMergeability } from "./pr-merge-readiness.js";
@@ -124,6 +125,14 @@ export interface NodeEnvironmentSummary {
     reason: "agent_failed" | "agent_question" | "agent_waiting";
     activityAt?: string;
   }[];
+  /**
+   * Finished work nobody has looked at: the tabs it is in and when each
+   * finished. Apart from `alertTabs`, whose readers treat every entry as
+   * something that waits on the user or failed.
+   */
+  finishedTabs?: { tabId: string; activityAt?: string }[];
+  /** Unread finished work that no tab owns. */
+  environmentFinished?: true;
   /**
    * When an environment-wide agent failure (one no tab owns) was recorded, so
    * a later failure is a new alert rather than the dismissed one.
@@ -503,9 +512,11 @@ export function isNodeUnreadReason(value: unknown): value is NodeUnreadReason {
   return (NODE_UNREAD_REASONS as readonly unknown[]).includes(value);
 }
 
+type UnreadTab = { tabId: string; reason: NodeUnreadReason; activityAt?: string };
+
 /** As in the owner's unread-session list, at most 32 logical sessions. */
-function alertTabsFor(raw: Record<string, unknown>): NodeEnvironmentSummary["alertTabs"] {
-  if (raw.hasUnreadWork !== true) return;
+function unreadTabsFor(raw: Record<string, unknown>): UnreadTab[] {
+  if (raw.hasUnreadWork !== true) return [];
   const prefix = `env-${raw.id}:`;
   const entries = Array.isArray(raw.unreadSessionEntries)
     ? raw.unreadSessionEntries.slice(-32)
@@ -516,7 +527,7 @@ function alertTabsFor(raw: Record<string, unknown>): NodeEnvironmentSummary["ale
           activityAt: raw.lastActivityAt,
         }))
       : [];
-  const tabs: NonNullable<NodeEnvironmentSummary["alertTabs"]> = [];
+  const tabs: UnreadTab[] = [];
   for (const entry of entries) {
     const key: unknown = entry?.sessionKey;
     const reason: unknown = entry?.reason;
@@ -527,12 +538,11 @@ function alertTabsFor(raw: Record<string, unknown>): NodeEnvironmentSummary["ale
       key.length > 2048
     )
       continue;
-    if (reason !== "agent_failed" && reason !== "agent_question" && reason !== "agent_waiting")
-      continue;
+    if (!isNodeUnreadReason(reason)) continue;
     const activityAt = summaryTimestamp(entry.activityAt);
     tabs.push({ tabId: key.slice(prefix.length), reason, ...(activityAt ? { activityAt } : {}) });
   }
-  return tabs.length ? tabs : undefined;
+  return tabs;
 }
 
 /** At most 32, as the owner writes them; anything malformed is dropped. */
@@ -561,7 +571,22 @@ export function toNodeEnvironmentSummary(
   const deletingStep = environmentDeletionStep(raw);
   const worktree = pathName(raw.worktreePath);
   const lastUserInteractionAt = summaryTimestamp(raw.lastUserInteractionAt);
-  const alertTabs = alertTabsFor(raw);
+  const unreadTabs = unreadTabsFor(raw);
+  const alertTabs = unreadTabs.flatMap(({ reason, ...tab }) =>
+    reason === "agent_failed" || reason === "agent_question" || reason === "agent_waiting"
+      ? [{ ...tab, reason }]
+      : [],
+  );
+  const finishedTabs = unreadTabs.flatMap(({ reason, ...tab }) =>
+    isFinishedAttentionReason(reason) ? [tab] : [],
+  );
+  // Before environment-wide and per-session work were told apart, the one
+  // reason covered both.
+  const environmentFinished =
+    raw.hasUnreadWork === true &&
+    isFinishedAttentionReason(
+      raw.unreadEnvironmentReason ?? (unreadTabs.length ? undefined : raw.unreadReason),
+    );
   const waitingTmuxTabs = waitingTmuxTabsFor(raw);
   const environmentFailureAt =
     raw.hasUnreadWork === true && raw.unreadEnvironmentReason === "agent_failed"
@@ -584,7 +609,9 @@ export function toNodeEnvironmentSummary(
       : {}),
     ...(lastUserInteractionAt ? { lastUserInteractionAt } : {}),
     hasUnreadWork: raw.hasUnreadWork === true,
-    ...(alertTabs ? { alertTabs } : {}),
+    ...(alertTabs.length ? { alertTabs } : {}),
+    ...(finishedTabs.length ? { finishedTabs } : {}),
+    ...(environmentFinished ? { environmentFinished: true as const } : {}),
     ...(waitingTmuxTabs ? { waitingTmuxTabs } : {}),
     ...(environmentFailureAt ? { environmentFailureAt } : {}),
     ...(typeof raw.lifecycleError === "string" && raw.lifecycleError

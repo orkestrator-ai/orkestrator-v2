@@ -2383,7 +2383,8 @@ export class ProjectsRepository {
       if (agentActivityStructureFingerprint(environment) !== structureBefore) {
         this.context.changes.announce("environment", environmentId, environment.projectId);
       }
-      if (
+      if (failedEnd) this.notifyAttention(environment, { reason: "agent_failed" });
+      else if (
         environment.hasUnreadWork === true &&
         raisesAttention(unreadBefore, reasonBefore, environment.unreadReason)
       ) {
@@ -2594,8 +2595,10 @@ export class ProjectsRepository {
       attributeUnreadWork(environment, reason, sessionKey);
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
-      if (raisesAttention(unreadBefore, reasonBefore, environment.unreadReason)) {
-        this.notifyAttention(environment);
+      // Every failure is its own event, even under a badge that is already lit.
+      if (reason === "agent_failed") this.notifyAttention(environment, { reason, sessionKey });
+      else if (raisesAttention(unreadBefore, reasonBefore, environment.unreadReason)) {
+        this.notifyAttention(environment, { sessionKey });
       }
       return environment;
     });
@@ -2660,7 +2663,7 @@ export class ProjectsRepository {
         options?.credentialRequest ||
         raisesAttention(unreadBefore, reasonBefore, environment.unreadReason)
       )
-        this.notifyAttention(environment, options);
+        this.notifyAttention(environment, { ...options, sessionKey });
       return { environment, recorded: true };
     });
   }
@@ -2668,19 +2671,29 @@ export class ProjectsRepository {
   /**
    * Raises the attention event for an environment whose unread badge this
    * backend just lit (an edge, never a re-light of a badge already shown, except
-   * the escalation {@link raisesAttention} describes), or for a newly recorded
-   * credential request. A client marking the environment unread emits nothing.
+   * the escalation {@link raisesAttention} describes), for each recorded agent
+   * failure, or for a newly recorded credential request. A client marking the
+   * environment unread emits nothing. `reason` names an event the badge itself
+   * may not show, such as a failure under an unread question.
    */
-  private notifyAttention(environment: Environment, options?: { credentialRequest: true }): void {
-    const reason = options?.credentialRequest ? "agent_question" : environment.unreadReason;
+  private notifyAttention(
+    environment: Environment,
+    options: { credentialRequest?: true; reason?: "agent_failed"; sessionKey?: string } = {},
+  ): void {
+    const { credentialRequest, sessionKey } = options;
+    const reason =
+      options.reason ?? (credentialRequest ? "agent_question" : environment.unreadReason);
     if (!isEnvironmentAttentionReason(reason)) return;
+    const prefix = `env-${environment.id}:`;
+    const tabId = sessionKey?.startsWith(prefix) ? sessionKey.slice(prefix.length) : "";
     this.context.changes.notifyEnvironmentAttention({
       attentionId: shared.randomUUID(),
       environmentId: environment.id,
       projectId: environment.projectId,
       reason,
       occurredAt: environment.lastActivityAt ?? shared.nowIso(),
-      ...options,
+      ...(credentialRequest ? { credentialRequest } : {}),
+      ...(tabId && tabId.length <= MAX_UNREAD_SESSION_KEY_LENGTH ? { tabId } : {}),
     });
   }
 

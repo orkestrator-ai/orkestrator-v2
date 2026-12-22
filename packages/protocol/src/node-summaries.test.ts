@@ -436,6 +436,9 @@ test("alerts project only bounded tab references, including a failure behind ano
     { tabId: "agent:one", reason: "agent_failed", activityAt: "2026-12-17T10:00:00Z" },
     { tabId: "two", reason: "agent_question" },
   ]);
+  // Finished work travels apart, so an older reader never takes it for an alert.
+  expect(summary?.finishedTabs).toEqual([{ tabId: "three" }]);
+  expect(summary?.environmentFinished).toBeUndefined();
   expect(summary?.lifecycleFailed).toBe(true);
   expect(JSON.stringify(summary)).not.toContain("private error text");
   expect(

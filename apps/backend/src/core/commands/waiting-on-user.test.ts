@@ -310,6 +310,47 @@ describe("what waits on the user on one machine", () => {
     expect(JSON.stringify(answer)).not.toContain("ghp_secret");
   });
 
+  test("a failed turn is listed as the alerts pane lists it", async () => {
+    const failed = (id: string, extra: Record<string, unknown> = {}) =>
+      environment(id, {
+        hasUnreadWork: true,
+        unreadReason: "agent_failed",
+        unreadEnvironmentReason: "agent_failed",
+        unreadEnvironmentFailureAt: at(2),
+        ...extra,
+      });
+    const { read } = world({
+      environments: [
+        failed("tabless"),
+        failed("tabbed", {
+          unreadEnvironmentReason: undefined,
+          unreadSessionEntries: [
+            { sessionKey: "env-tabbed:one", reason: "agent_failed", activityAt: at(3) },
+          ],
+        }),
+        // Stopped since: only the unread marker is left.
+        failed("stopped", { status: "stopped" }),
+        failed("built"),
+      ],
+      pipelines: [
+        {
+          record: {
+            id: "p1",
+            environmentId: "built",
+            updatedAt: at(4),
+            snapshot: { phase: "failed", taskTitle: "Ship it" },
+          },
+        },
+      ],
+    });
+    const answer = await read();
+    expect(answer.items.map(({ id, tabId, since }) => [id, tabId, since])).toEqual([
+      ["failed:tabless", undefined, at(2)],
+      ["failed:tabbed:one", "one", at(3)],
+      ["pipeline:p1", undefined, at(4)],
+    ]);
+  });
+
   test("a build is listed once, only while its newest run needs the user", async () => {
     const run = (id: string, environmentId: string, snapshot: Record<string, unknown>) => ({
       record: { id, environmentId, updatedAt: at(1), snapshot: { taskTitle: id, ...snapshot } },

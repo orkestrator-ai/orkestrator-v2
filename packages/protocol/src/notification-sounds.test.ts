@@ -21,6 +21,8 @@ describe("notification sound settings", () => {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
     expect(normalizeNotificationSoundSettings({ coordinatorReport: false }).coordinatorReport).toBe(
       false,
@@ -34,6 +36,8 @@ describe("notification sound settings", () => {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
   });
 
@@ -43,11 +47,15 @@ describe("notification sound settings", () => {
       coordinatorReport: false,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
     expect(
       normalizeNotificationSoundSettings({
         agentQuestion: false,
         questionDesktopNotification: false,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       }),
     ).toMatchObject({ agentQuestion: false, questionDesktopNotification: false });
     expect(normalizeNotificationSoundSettings({ agentQuestion: "no" }).agentQuestion).toBe(true);

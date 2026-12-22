@@ -1,10 +1,13 @@
+/** The desktop app's host API; absent in a browser tab. */
+const desktopApi = () => window.orkestrator;
+
 export function getCurrentWindow() {
   return {
     startDragging(): Promise<void> {
-      return window.orkestrator?.window.startDragging() ?? Promise.resolve();
+      return desktopApi()?.window.startDragging() ?? Promise.resolve();
     },
     setZoomFactor(factor: number): Promise<boolean> {
-      return window.orkestrator?.window.setZoomFactor?.(factor) ?? Promise.resolve(false);
+      return desktopApi()?.window.setZoomFactor?.(factor) ?? Promise.resolve(false);
     },
   };
 }
@@ -15,6 +18,12 @@ export function getCurrentWindow() {
  * as a browser tab.
  */
 export function windowCapture(): (() => Promise<string>) | null {
-  const capturer = window.orkestrator?.bugReport;
+  const capturer = desktopApi()?.bugReport;
   return capturer ? () => capturer.captureWindow() : null;
+}
+
+/** The desktop app's attention calls; both are absent in a browser tab and in an older shell. */
+export function windowAttention() {
+  const host = desktopApi()?.window;
+  return { report: host?.reportAttention, claimNotification: host?.claimNotification };
 }

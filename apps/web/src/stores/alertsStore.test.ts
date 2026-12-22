@@ -9,7 +9,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 
 const alerts = useAlertsStore.getState;
 afterEach(() => {
-  useAlertsStore.setState({ rows: [], unread: 0, ready: false });
+  useAlertsStore.setState(useAlertsStore.getInitialState(), true);
   useAlertsStore.persist.clearStorage();
 });
 
@@ -42,13 +42,15 @@ test("an answer resolves a question and a different request on the same tab star
   expect(alerts().rows[0]?.id).toBe(first.id);
   alerts().markRead(first.id);
   sync(question("a"));
-  expect(alerts().unread).toBe(0);
+  // Opened but not answered: it is read, and still needs the user.
+  expect(alerts().rows[0]?.read).toBe(true);
+  expect(alerts().counts["needs-you"]).toBe(1);
   expect(alerts().rows[0]?.target).toMatchObject({ interactionId: "first" });
   sync(question("a", "second"));
   expect(alerts().rows).toHaveLength(2);
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   sync();
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
   expect(alerts().rows.every((row) => row.read && !row.active)).toBe(true);
 });
 
@@ -56,20 +58,20 @@ test("read and removed decisions survive rehydration without hiding a new occurr
   const leaf = { ...question("a", "q"), nodeId: "bk_leaf" as BackendId, machine: "Leaf" };
   const local = question("a", "q");
   sync(local, leaf);
-  expect(alerts().unread).toBe(2);
+  expect(alerts().counts["needs-you"]).toBe(2);
   alerts().remove(alerts().rows.find((row) => row.nodeId === null)!.id);
   alerts().markRead(alerts().rows.find((row) => row.nodeId !== null)!.id);
   const key = useAlertsStore.persist.getOptions().name!;
   const saved = localStorage.getItem(key)!;
-  useAlertsStore.setState({ rows: [], unread: 0 });
+  useAlertsStore.setState(useAlertsStore.getInitialState(), true);
   localStorage.setItem(key, saved);
   await useAlertsStore.persist.rehydrate();
   sync(local, leaf);
   expect(alerts().rows.filter((row) => !row.removed)).toHaveLength(1);
   expect(alerts().rows.find((row) => !row.removed)).toMatchObject({ machine: "Leaf", read: true });
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(1);
   sync(question("a", "new"), leaf);
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(2);
   // The resolved dismissal stays only as a hidden tombstone.
   expect(alerts().rows.filter((row) => !row.removed)).toHaveLength(2);
 });
@@ -78,7 +80,7 @@ test("a dismissal while locating the tab also dismisses the identified request",
   sync(question());
   alerts().remove(alerts().rows[0]!.id);
   sync(question("a", "first"), question("b", "second"));
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   expect(
     alerts()
       .rows.filter((row) => !row.removed)
@@ -110,9 +112,9 @@ test("a failure whose clear is rolled back keeps its decision, and a later failu
   sync();
   sync(failure("t1", "a"));
   expect(alerts().rows.filter((row) => !row.removed)).toHaveLength(0);
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
   sync(failure("t2", "a"));
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   expect(alerts().rows.filter((row) => !row.removed)).toHaveLength(1);
 });
 
@@ -122,10 +124,10 @@ test("an unread failure retired by a clear that did not commit returns unread, a
     alerts().rows.find((row) => row.target.kind !== "account" && row.target.tabId === "b")!.id,
   );
   sync();
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
   sync(failure("t1", "a"), failure("t1", "b"));
   expect(alerts().rows).toHaveLength(2);
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   const byTab = (tab: string) =>
     alerts().rows.find((row) => row.target.kind !== "account" && row.target.tabId === tab)!;
   expect(byTab("a")).toMatchObject({ active: true, read: false });
@@ -136,7 +138,7 @@ test("distinct failures no tab owns are distinct alerts, apart from the environm
   sync(failure("t1"));
   alerts().remove(alerts().rows[0]!.id);
   sync(failure("t2"));
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   const environment: AlertSource = {
     ...failure(),
     title: "Environment error",
@@ -144,7 +146,7 @@ test("distinct failures no tab owns are distinct alerts, apart from the environm
   };
   // The turn failure settles; the environment error is a new alert, not its slot.
   sync(environment);
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   expect(alerts().rows.find((row) => row.active)).toMatchObject({ title: "Environment error" });
 });
 
@@ -180,7 +182,7 @@ test("another window's dismissal survives this window's later write", () => {
       version: 0,
     };
     window.dispatchEvent(new StorageEvent("storage", { key, newValue: JSON.stringify(other) }));
-    expect(alerts().unread).toBe(0);
+    expect(alerts().counts["needs-you"]).toBe(0);
     expect(alerts().rows[0]).toMatchObject({ removed: true });
     // An unrelated alert here persists the whole list, the removal included.
     sync(question("a", "q"), question("b", "r"));
@@ -199,4 +201,37 @@ test("another window's dismissal survives this window's later write", () => {
   } finally {
     stop();
   }
+});
+
+const finished = (tabId?: string, finishedAt?: string): AlertSource => ({
+  nodeId: null,
+  title: "Agent finished",
+  subtitle: "app · main",
+  target: { kind: "finished", projectId: "p", environmentId: "e", tabId, finishedAt },
+});
+
+test("finished work never needs the user, and leaves no history once viewed", () => {
+  sync(finished("a", "1"), finished("b", "1"));
+  expect(alerts().counts).toMatchObject({ "needs-you": 0, finished: 2 });
+  sync(finished("b", "1"));
+  expect(alerts().rows).toHaveLength(1);
+  // A later finish on the same tab is new work, even after the first was opened.
+  alerts().markRead(alerts().rows[0]!.id);
+  expect(alerts().counts.finished).toBe(0);
+  sync(finished("b", "2"));
+  expect(alerts().counts.finished).toBe(1);
+  expect(alerts().rows).toHaveLength(1);
+});
+
+test("dismissed finished work stays dismissed until something else finishes", async () => {
+  sync(finished("a", "1"), finished());
+  for (const { id } of alerts().rows) alerts().remove(id);
+  sync(finished("a", "1"), finished());
+  expect(alerts().counts.finished).toBe(0);
+  // A clear that did not commit reports the same finish again.
+  sync();
+  sync(finished("a", "1"));
+  expect(alerts().counts.finished).toBe(0);
+  sync(finished("a", "2"));
+  expect(alerts().counts.finished).toBe(1);
 });

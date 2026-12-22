@@ -816,6 +816,18 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       setRendererDebugLogging(enabled: boolean): Promise<boolean> {
         return ipcRenderer.invoke("orkestrator:window:set-renderer-debug", enabled);
       },
+      /** What needs the user as this window sees it; the app icon counts every window's once. */
+      reportAttention(report: { environments: string[]; viewing: string | null }): Promise<void> {
+        return ipcRenderer.invoke("orkestrator:window:report-attention", report);
+      },
+      /** Whether this window is the one to show an attention event's notification. */
+      claimNotification(attentionId: string, environment: string | null): Promise<boolean> {
+        return ipcRenderer.invoke(
+          "orkestrator:window:claim-notification",
+          attentionId,
+          environment,
+        );
+      },
     },
 
     browserPreview: {

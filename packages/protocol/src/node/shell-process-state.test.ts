@@ -20,6 +20,23 @@ function psColumn(column: "stat" | "comm", pid: number): string {
     .trim();
 }
 
+/** Polls until `done`. The limit is a hang watchdog, not a bound under test. */
+async function settled(what: string, done: () => boolean): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (!done()) {
+    if (Date.now() >= deadline) throw new Error(`${what} within 20 s`);
+    await Bun.sleep(10);
+  }
+}
+
+/**
+ * Waits for the file `$1`. Once the fixture has failed nothing creates it, so
+ * the wait also ends when the fixture's directory `$2` is gone or, if the test
+ * process was killed before removing that, after 6,000 polls (over a minute).
+ */
+const WAIT_FOR_RELEASE =
+  'polls=0; until [ -e "$1" ]; do [ -d "$2" ] && [ "$polls" -lt 6000 ] || exit 1; polls=$((polls + 1)); sleep 0.01; done';
+
 /**
  * Leaves `script`'s shell dead and unreaped: its parent execs into a `sleep` that
  * never waits. The PID comes through a file, so no pipe reader is involved. With
@@ -33,7 +50,10 @@ function psColumn(column: "stat" | "comm", pid: number): string {
 async function withZombie(
   script: string,
   use: (zombiePid: number, parentPid: number) => void,
-  { ownGroup = false } = {},
+  {
+    ownGroup = false,
+    beforeRelease,
+  }: { ownGroup?: boolean; beforeRelease?: (waitingPid: number) => void } = {},
 ): Promise<void> {
   const directory = await mkdtemp(path.join(os.tmpdir(), "orkestrator-process-state-"));
   const pidFile = path.join(directory, "pid");
@@ -42,28 +62,21 @@ async function withZombie(
     "sh",
     [
       "-c",
-      `${ownGroup ? "set -m; " : ""}sh -c 'until [ -e "$1" ]; do sleep 0.01; done; ${script}' sh "$2" & echo $! > "$1"; exec sleep 60`,
+      `${ownGroup ? "set -m; " : ""}sh -c '${WAIT_FOR_RELEASE}; ${script}' sh "$2" "$3" & echo $! > "$1"; exec sleep 60`,
       "sh",
       pidFile,
       releaseFile,
+      directory,
     ],
     { detached: true, stdio: "ignore" },
   );
   try {
-    // A hang watchdog, not a bound under test: each step is a few milliseconds
-    // of work that a loaded host may take seconds to schedule.
-    const deadline = Date.now() + 20_000;
-    const settled = async (what: string, done: () => boolean) => {
-      while (!done()) {
-        if (Date.now() >= deadline) throw new Error(`${what} within 20 s`);
-        await Bun.sleep(10);
-      }
-    };
     await settled("the parent did not become a sleep", () =>
       psColumn("comm", parent.pid!).endsWith("sleep"),
     );
     // Written before the exec, so it is complete by now.
     const zombiePid = Number(await readFile(pidFile, "utf8"));
+    beforeRelease?.(zombiePid);
     await writeFile(releaseFile, "");
     // Checking a group whose shell is still running would test something else.
     await settled(`no zombie appeared (pid ${zombiePid})`, () =>
@@ -75,6 +88,31 @@ async function withZombie(
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+describe("withZombie", () => {
+  for (const ownGroup of [false, true]) {
+    posixOnly(
+      `leaves no waiting child when it fails before the release (ownGroup=${ownGroup})`,
+      async () => {
+        let waitingPid = 0;
+        await expect(
+          withZombie("exit 0", () => {}, {
+            ownGroup,
+            beforeRelease: (pid) => {
+              waitingPid = pid;
+              expect(psColumn("stat", pid)).toMatch(/^[^Z]/);
+              throw new Error("setup failed");
+            },
+          }),
+        ).rejects.toThrow("setup failed");
+        // Its parent is dead, so whether it is reaped is up to the host's init.
+        await settled(`the waiting child ${waitingPid} did not exit`, () =>
+          /^(?:Z|$)/.test(psColumn("stat", waitingPid)),
+        );
+      },
+    );
+  }
+});
 
 describe("decodeWaitStatus", () => {
   test("separates an exit code from a fatal signal", () => {

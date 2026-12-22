@@ -691,15 +691,18 @@ describe("DesignCanvasTab", () => {
         <DesignCanvasTab canvasId={canvasId} environmentId="env-1" isActive ownsGlobalShortcuts />,
       );
       const titleA = await screen.findByRole("button", { name: "Move frame A" });
-      fireEvent.load(screen.getByTitle("B"));
+      // Happy DOM loads the frame itself; a load fired here as well would leave
+      // a second bridge holding frame B's content (flake 10411).
       const layer = await findLayer("target", frameB);
       fireEvent.click(titleA);
       await waitFor(() => expect(titleA.getAttribute("aria-pressed")).toBe("true"));
-      const bridge = Array.from(bridges).find(
+      // A closed bridge keeps its content id, so clear every one that holds
+      // frame B's: the canvas asks whichever it registered last.
+      const renderedB = Array.from(bridges).filter(
         (candidate) => candidate.renderedContentId === backend.frames.get(frameB)!.contentId,
       );
-      expect(bridge !== undefined).toBe(true);
-      bridge!.renderedContentId = null;
+      expect(renderedB.length).toBeGreaterThan(0);
+      for (const bridge of renderedB) bridge.renderedContentId = null;
       fireEvent.click(layer);
       await waitFor(() => expect(titleA.getAttribute("aria-pressed")).toBe("false"));
       expect(ask.mock.calls.some(([operation]) => operation.op === "inspectElement")).toBe(false);

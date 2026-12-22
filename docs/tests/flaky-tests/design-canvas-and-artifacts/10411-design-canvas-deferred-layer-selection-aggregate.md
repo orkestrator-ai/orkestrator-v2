@@ -58,3 +58,9 @@
   passed 50 of 50 at ten delays from 0 to 40 ms.
 - **Stress:** `bun --cwd=apps/web test src/components/design/DesignCanvasTab.test.tsx --isolate --parallel=1 --only-failures --rerun-each=8`
   passed 336 of 336, beside seven other owners' stress runs.
+- **Same race in a neighbour:** `a Layers element on an unready frame clears an
+  older board selection` also fired a second `load`, and cleared only the first
+  of the two connections. It was found in review, not observed failing. With each
+  automatic load delayed at random, the old test failed 7 of 40 runs (up to
+  200 ms) and 9 of 40 (up to 40 ms); it passed 80 of 80 once it stopped firing
+  that load and cleared every connection holding the frame.

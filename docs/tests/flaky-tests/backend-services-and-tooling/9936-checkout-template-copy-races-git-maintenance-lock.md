@@ -211,9 +211,11 @@ could remove the lock between the directory listing and the copy.
   each of those commands also starts detached maintenance.
 - **Fix:** `tests/isolate-git-config.ts` sets `maintenance.auto=false` and
   `gc.auto=0` in the global config every suite uses, so templates no longer
-  need their own setting. `tests/unit/workspace-setup-git-mirror.test.ts`, which
-  replaces that config, sets the same keys. `tests/unit/test-host-isolation.test.ts`
-  checks them.
+  need their own setting. The two Git mirror fixtures that replace that config
+  (`tests/unit/workspace-setup-git-mirror.test.ts` and
+  `apps/backend/tests/project-git-mirror-fixtures.ts`) add the same keys from
+  `tests/git-maintenance-config.ts`. `tests/unit/test-host-isolation.test.ts`
+  checks the shared config.
 - **Reproduced:** yes, with a shim — Git 2.47.3 on this host never showed the
   lock by itself (0 of 600 copies, 0 of 120 pushes). With a `GIT_EXEC_PATH` shim
   that made maintenance hold its lock for about 400 ms, the owner failed 1 of 6
@@ -223,3 +225,7 @@ could remove the lock between the directory listing and the copy.
   the fix and neither did after it.
 - **Stress:** `bun test --cwd apps/backend --preload ../../tests/setup-node.ts --isolate --parallel=1 --only-failures ./tests/commands-registry-projects.test.ts --rerun-each=10`
   passed 30 of 30, beside seven other owners' stress runs.
+- **Backend mirror fixture:** found in review, not observed failing. A Git trace
+  of the four `project-git-mirror-*.integration.test.ts` files showed 420
+  `git maintenance run --auto` lines before its config had the keys and none
+  after. All 72 tests passed both times.

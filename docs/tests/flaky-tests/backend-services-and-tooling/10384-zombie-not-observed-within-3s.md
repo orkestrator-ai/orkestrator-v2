@@ -23,7 +23,9 @@
   and no zombie could ever appear. Waiting longer would not have helped.
 - **Fix:** the child waits for a release file, which the test writes once
   `ps` shows that the parent is `sleep`. The three-second limit is now a 20 s
-  bound that only catches a hang.
+  bound that only catches a hang. If the fixture fails before the release, the
+  child exits when the fixture's directory is removed, or after 6,000 polls when
+  the test process was killed first; two `withZombie` cases check the former.
 - **Reproduced:** yes, on Linux through the shared helper — with `bash` as the
   parent and a 0.3 s delay before its `exec`, both `groupHasLiveMember` cases
   failed with `no zombie appeared within 3 s` at about 3,009 ms before the fix

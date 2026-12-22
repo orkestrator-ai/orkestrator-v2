@@ -1,6 +1,7 @@
 import { afterAll } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { GIT_MAINTENANCE_OFF_CONFIG } from "./git-maintenance-config";
 import { createOwnedTempDir, tempDirsSweptByRunner } from "./temp-sweep";
 import { GIT_CONFIG_DIRECTORY_PREFIX, sweepStaleGitConfigDirectories } from "./test-temp-sweeps";
 
@@ -18,12 +19,10 @@ process.env.GIT_CONFIG_GLOBAL = join(gitConfigDirectory, "config");
 // Fixture repositories must never start a git fsmonitor daemon: nothing stops
 // one when the temporary repository is deleted, so each would outlive the run.
 // A test that needs fsmonitor sets it in its own repository's config.
-// Nor background maintenance: a commit or a push starts it detached, and its
-// `objects/maintenance.lock` comes and goes while a fixture is being copied or
-// removed, which fails the copy with ENOENT (flake 9936).
+// Nor background maintenance.
 writeFileSync(
   process.env.GIT_CONFIG_GLOBAL,
-  "[core]\n\tfsmonitor = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+  `[core]\n\tfsmonitor = false\n${GIT_MAINTENANCE_OFF_CONFIG}`,
 );
 
 // Configuration carried in the environment outranks that file. A portable

@@ -28,6 +28,7 @@ import {
   buildPipelineReviewPackageContext,
   buildPrompt,
   buildTaskPrompt,
+  keyInformationInstruction,
   REFERENCE_UPDATE_RULE,
   reworkPrompt,
   MAX_INLINE_VALIDATION_DIAGNOSTIC_CHARACTERS,
@@ -44,6 +45,7 @@ import {
   resolveConflictsLocallyPrompt,
   resolveConflictsPrompt,
   reviewPrompt,
+  STOPPED_EARLY_RERUN_RULE,
   structuredReportRepairPrompt,
   verificationPrompt,
   verificationCriteriaSection,
@@ -1372,6 +1374,50 @@ describe("build pipeline prompts", () => {
       ),
     ).toHaveLength(2);
     expect(prompt).toContain("Fix every recorded failure that relates to this branch's changes");
+  });
+
+  test("a recorded command that stopped early is not rerun in full, in the pipeline or Multi Review", () => {
+    const report = { issues: [], testCoverageGaps: [] } as unknown as StructuredReviewReport;
+    const checks = [{ command: "mise run test:review", status: "failed" }];
+    const prompts = [
+      addressFindingsReportPrompt(
+        report,
+        addressFindingsValidationInstruction(fileReviewPackage, "release"),
+      ),
+      addressFindingsReportPrompt(
+        report,
+        multiReviewAddressFindingsValidationInstruction(
+          fileReviewPackage,
+          "release",
+          false,
+          checks,
+        ),
+      ),
+      // A reused or custom session has no prompt tail, so its instruction carries the rule.
+      multiReviewAddressFindingsValidationInstruction(fileReviewPackage, "release", true, checks),
+    ];
+    for (const prompt of prompts) {
+      expect(prompt.split(STOPPED_EARLY_RERUN_RULE)).toHaveLength(2);
+      // The exception follows the rule it narrows.
+      expect(prompt).toContain(
+        `rerun that exact command, even when it is the full test suite, typecheck, lint, or build. ${STOPPED_EARLY_RERUN_RULE}`,
+      );
+    }
+    // The verified commands stay the only rerun candidates, bar the rule's single checks.
+    for (const prompt of prompts.slice(1)) {
+      expect(prompt).toContain(
+        "except that for one that stopped early you run the single checks the rerun rule allows",
+      );
+    }
+    // Unrun checks are reported, but as a note: a limitation would make the result incomplete.
+    expect(STOPPED_EARLY_RERUN_RULE).toContain("one `notes` entry beginning `Not run:`");
+    expect(STOPPED_EARLY_RERUN_RULE).toContain(
+      "Never report them, or the whole command, as passed",
+    );
+    expect(STOPPED_EARLY_RERUN_RULE).toContain("They are not a limitation");
+    expect(keyInformationInstruction("address-findings")).toContain(
+      "put checks you left unrun because a recorded command stopped early in `notDone`",
+    );
   });
 
   test("Multi Review's address instruction is empty without a review package", () => {

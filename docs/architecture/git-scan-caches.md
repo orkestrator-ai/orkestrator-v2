@@ -666,6 +666,9 @@ they need no retry.
 `tests/isolate-git-config.ts` writes `core.fsmonitor=false` into the isolated
 global config every Node test process uses, so no fixture repository starts a
 daemon. A test that needs one sets it in its own repository and stops it.
+The same config turns automatic maintenance off (`maintenance.auto`,
+`gc.auto`), and the module drops `GIT_CONFIG_COUNT` entries inherited from the
+shell, which would outrank it.
 `git/fsmonitor.test.ts` guards the preload, `enableGitScanCaches`, the
 migration's scoping, the daemon stop and the fallback wiring. Its real-daemon
 cases run wherever `git version --build-options` reports

@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -13,50 +13,106 @@ import {
 const posixOnly = process.platform === "win32" ? test.skip : test;
 const darwinOnly = process.platform === "darwin" ? test : test.skip;
 
+/** One `ps` column of `pid`, or "" when there is no such process. */
+function psColumn(column: "stat" | "comm", pid: number): string {
+  return Bun.spawnSync(["ps", "-o", `${column}=`, "-p", String(pid)])
+    .stdout.toString()
+    .trim();
+}
+
+/** Polls until `done`. The limit is a hang watchdog, not a bound under test. */
+async function settled(what: string, done: () => boolean): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (!done()) {
+    if (Date.now() >= deadline) throw new Error(`${what} within 20 s`);
+    await Bun.sleep(10);
+  }
+}
+
+/**
+ * Waits for the file `$1`. Once the fixture has failed nothing creates it, so
+ * the wait also ends when the fixture's directory `$2` is gone or, if the test
+ * process was killed before removing that, after 6,000 polls (over a minute).
+ */
+const WAIT_FOR_RELEASE =
+  'polls=0; until [ -e "$1" ]; do [ -d "$2" ] && [ "$polls" -lt 6000 ] || exit 1; polls=$((polls + 1)); sleep 0.01; done';
+
 /**
  * Leaves `script`'s shell dead and unreaped: its parent execs into a `sleep` that
  * never waits. The PID comes through a file, so no pipe reader is involved. With
  * `ownGroup` only the zombie is left in the zombie's group.
+ *
+ * A shell reaps its children (bash, macOS's `sh`, as soon as they exit) and
+ * `sleep` does not, so the script runs only once the parent is seen to be the
+ * `sleep`. A fixed delay there let a loaded host reap it first, and then no
+ * zombie ever appeared (flake 10384).
  */
 async function withZombie(
   script: string,
   use: (zombiePid: number, parentPid: number) => void,
-  { ownGroup = false } = {},
+  {
+    ownGroup = false,
+    beforeRelease,
+  }: { ownGroup?: boolean; beforeRelease?: (waitingPid: number) => void } = {},
 ): Promise<void> {
   const directory = await mkdtemp(path.join(os.tmpdir(), "orkestrator-process-state-"));
   const pidFile = path.join(directory, "pid");
+  const releaseFile = path.join(directory, "release");
   const parent = spawn(
     "sh",
     [
       "-c",
-      // The delay lets the parent exec first: a shell reaps its children, `sleep` does not.
-      `${ownGroup ? "set -m; " : ""}sh -c 'sleep 0.1; ${script}' & echo $! > "$1"; exec sleep 30`,
+      `${ownGroup ? "set -m; " : ""}sh -c '${WAIT_FOR_RELEASE}; ${script}' sh "$2" "$3" & echo $! > "$1"; exec sleep 60`,
       "sh",
       pidFile,
+      releaseFile,
+      directory,
     ],
     { detached: true, stdio: "ignore" },
   );
   try {
-    const deadline = Date.now() + 3_000;
-    let zombiePid = 0;
-    let zombie = false;
-    while (Date.now() < deadline) {
-      zombiePid = Number(await readFile(pidFile, "utf8").catch(() => "0"));
-      const stat = zombiePid
-        ? Bun.spawnSync(["ps", "-o", "stat=", "-p", String(zombiePid)]).stdout.toString()
-        : "";
-      zombie = stat.trim().startsWith("Z");
-      if (zombie) break;
-      await Bun.sleep(10);
-    }
+    await settled("the parent did not become a sleep", () =>
+      psColumn("comm", parent.pid!).endsWith("sleep"),
+    );
+    // Written before the exec, so it is complete by now.
+    const zombiePid = Number(await readFile(pidFile, "utf8"));
+    beforeRelease?.(zombiePid);
+    await writeFile(releaseFile, "");
     // Checking a group whose shell is still running would test something else.
-    if (!zombie) throw new Error(`no zombie appeared within 3 s (pid ${zombiePid})`);
+    await settled(`no zombie appeared (pid ${zombiePid})`, () =>
+      psColumn("stat", zombiePid).startsWith("Z"),
+    );
     use(zombiePid, parent.pid!);
   } finally {
     parent.kill("SIGKILL");
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+describe("withZombie", () => {
+  for (const ownGroup of [false, true]) {
+    posixOnly(
+      `leaves no waiting child when it fails before the release (ownGroup=${ownGroup})`,
+      async () => {
+        let waitingPid = 0;
+        await expect(
+          withZombie("exit 0", () => {}, {
+            ownGroup,
+            beforeRelease: (pid) => {
+              waitingPid = pid;
+              expect(psColumn("stat", pid)).toMatch(/^[^Z]/);
+              throw new Error("setup failed");
+            },
+          }),
+        ).rejects.toThrow("setup failed");
+        // Its parent is dead, so whether it is reaped is up to the host's init.
+        await settled(`the waiting child ${waitingPid} did not exit`, () =>
+          /^(?:Z|$)/.test(psColumn("stat", waitingPid)),
+        );
+      },
+    );
+  }
+});
 
 describe("decodeWaitStatus", () => {
   test("separates an exit code from a fatal signal", () => {

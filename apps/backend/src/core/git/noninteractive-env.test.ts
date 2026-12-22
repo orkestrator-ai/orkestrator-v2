@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { nonInteractiveGitEnv, runRemoteGit } from "./noninteractive-env.js";
@@ -184,6 +184,15 @@ describe("SSH resolver edge cases", () => {
 });
 
 describe("runRemoteGit credential failure mapping", () => {
+  // Its advice differs, and the host running the suite may be one.
+  const portableWorker = process.env.ORKESTRATOR_PORTABLE_WORKER;
+  beforeEach(() => {
+    delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+  });
+  afterEach(() => {
+    if (portableWorker !== undefined) process.env.ORKESTRATOR_PORTABLE_WORKER = portableWorker;
+  });
+
   async function context(mode: "signed-in" | "signed-out" | "pat"): Promise<GitHubTransferContext> {
     const gitHubCli = new GitHubCliSelection();
     if (mode === "signed-in") {

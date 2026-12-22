@@ -20,8 +20,8 @@
 #     unless a newer version in the same channel (every release for
 #     `release`, beta and stable for `beta`, stable only for `latest`) is
 #     already published. `ork-worker update` reads the tag of its machine's
-#     update channel: Unstable, Beta and Stable in that order. A newer Git
-#     tag whose worker never reached the registry does not hold promotion
+#     update channel: Unstable, Beta and Stable in that order (Beta compares
+#     all three). A newer Git tag whose worker never reached the registry does not hold promotion
 #     back. Run it only while holding the channel's promotion lock.
 set -euo pipefail
 

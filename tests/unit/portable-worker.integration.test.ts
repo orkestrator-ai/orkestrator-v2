@@ -6,7 +6,7 @@ const root = path.resolve(import.meta.dir, "../..");
 
 // Exercise curl | sh with a controlling terminal. The fixture owns PATH, HOME
 // and every Docker response. The PTYs and shell processes put this in the slow tier.
-test.each(["setup", "updates"])(
+test.each(["setup", "updates", "failures", "interruptions"])(
   "ork-worker works against a fake engine: %s",
   (part) => {
     const result = Bun.spawnSync(["sh", "tests/unit/portable-worker/check.sh", part], {
@@ -30,7 +30,10 @@ test.skipIf(!shellcheck)(
       "apps/web-public/public/worker.sh",
       "scripts/worker-release-tags.sh",
       "tests/unit/portable-worker/check.sh",
+      "tests/unit/portable-worker/update-helpers.sh",
       "tests/unit/portable-worker/update-checks.sh",
+      "tests/unit/portable-worker/failure-checks.sh",
+      "tests/unit/portable-worker/interruption-checks.sh",
       "tests/unit/portable-worker/docker",
     ];
     const whole = Bun.spawnSync([shellcheck!, ...files], {

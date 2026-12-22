@@ -9,12 +9,18 @@
  *   forget                        `ork-worker reset`, with no worker running
  *   backend                       backend=<version>
  *   activate <id>                 with no worker running; backend=<version>
- *   restore <id>                  with no worker running; backend=<version>
+ *   restore <id>                  with no worker running; backend=<version>,
+ *                                 or nothing on a volume without a release
+ *   ssh <true|false>              with no worker running; the next boot's choice
  *   ready <seconds> [version]     exit 0 once that backend serves
  *   start-environments <id>...    failed=<count>
  */
+import { existsSync } from "node:fs";
 import path from "node:path";
-import { standaloneLayout } from "@orkestrator/protocol/node/standalone-service";
+import {
+  clearAbandonedActivationLock,
+  standaloneLayout,
+} from "@orkestrator/protocol/node/standalone-service";
 import { PORTABLE_RUNTIME } from "../core/portable-worker.js";
 import { startEnvironments } from "./environments.js";
 import {
@@ -23,6 +29,7 @@ import {
   pairingSaved,
   PORTABLE_STATE,
   prepareIdentity,
+  saveSshChoice,
   signInStatus,
   type SignInStatus,
 } from "./identity.js";
@@ -49,6 +56,17 @@ function printBackend(version: string | null): number {
   if (!version) return 1;
   print(`backend=${version}`);
   return 0;
+}
+
+/**
+ * A step killed inside the activation lock leaves it on the volume with a PID
+ * of its own container, which can be this process's PID too. `ork-worker` runs
+ * these steps in a container of their own, with every other user of the volume
+ * gone, so such a lock is always abandoned. Only `start` creates the runtime
+ * directory: where it exists, a backend may be the live holder.
+ */
+function dropAbandonedLock(): void {
+  if (!existsSync(runtime)) clearAbandonedActivationLock(layout);
 }
 
 /** Null when the daemon does not answer. The answer itself goes nowhere. */
@@ -102,9 +120,18 @@ async function run(command: string | undefined, args: string[]): Promise<number>
     case "backend":
       return printBackend(activeRelease(layout));
     case "activate":
-      return /^[a-zA-Z0-9]+$/.test(id) ? printBackend(await activateBundled(layout, SEED, id)) : 2;
+      if (!/^[a-zA-Z0-9]+$/.test(id)) return 2;
+      dropAbandonedLock();
+      return printBackend(await activateBundled(layout, SEED, id));
     case "restore":
-      return /^[a-zA-Z0-9]+$/.test(id) ? printBackend(await restoreActivation(layout, id)) : 2;
+      if (!/^[a-zA-Z0-9]+$/.test(id)) return 2;
+      dropAbandonedLock();
+      // A volume that no boot seeded yet has nothing to restore. That is done.
+      printBackend(await restoreActivation(layout, id));
+      return 0;
+    case "ssh":
+      if (id !== "true" && id !== "false") return 2;
+      return saveSshChoice(id === "true") ? 0 : 1;
     case "ready": {
       const version = args[1] ?? activeRelease(layout);
       if (!version || !/^\d{1,5}$/.test(id)) return 2;

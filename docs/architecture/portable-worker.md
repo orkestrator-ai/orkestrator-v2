@@ -115,22 +115,28 @@ which is the channel in its **Updates** settings:
 | Channel | Installs | Image tags tried |
 | --- | --- | --- |
 | Stable | stable releases | `latest` |
-| Beta | beta and stable releases | `beta`, then `release` and `latest` while no `beta` tag exists |
+| Beta | beta and stable releases | `beta`, `release` and `latest`; the newest accepted release among them |
 | Unstable | every release | `release` |
 
 The tag only finds a candidate. The version inside the pulled image decides
-whether the channel accepts it. If the channel cannot be read, the update
-checks Stable releases only and says so.
+whether the channel accepts it. Beta compares all three tags because `beta` can
+be missing or behind after a failed promotion. If the channel cannot be read, or
+was never saved, the update checks Stable releases only and says so. It never
+derives a channel from the installed release.
 
 The update runs in this order:
 
 1. Pull the image, check its version, and probe it under the saved sandbox and
    limits. Up to here the running worker is untouched.
 2. Note which container environments run, then stop the old container and set
-   it aside.
+   it aside. If the private engine cannot list them, the update ends here with
+   the worker still running. `ork-worker stop` followed by the update goes on
+   without starting them again.
 3. In a one-off container without a network, activate the image's bundled
    backend release on the volume. This uses the same release directories,
-   links and lock as the [standalone updater](host-updates.md).
+   links and lock as the [standalone updater](host-updates.md). The release
+   directory is always copied from the image again, so a retry never reuses a
+   damaged copy. Then write the saved SSH choice into the sign-in on the volume.
 4. Start the new container, and wait for it to boot and for the backend to
    answer as the expected release. A new release may first download its agent
    tools, so this can take several minutes (30 at most).
@@ -140,14 +146,24 @@ The update runs in this order:
    stopped stay stopped. Agents and terminals that ran are not resumed.
 
 If step 3 or 4 fails, the previous container and backend release come back with
-the same sign-in and pairing, and the command exits with an error. An update
-of the backend alone works the same way without replacing the container.
+the same sign-in and pairing, and the command exits with an error. It says
+`Restored` only once the previous backend answers. If that does not come up
+either, or Docker cannot remove the failed replacement, the error says so and
+the next `ork-worker` run continues from the saved record. Nothing is restored
+while a replacement may still run on the volume. An update of the backend alone
+works the same way without replacing the container.
+
+If only the last part fails or is interrupted, so that the new worker runs but
+the command is still the old one, every later `ork-worker` run except `doctor`
+and `ssh` tries to install it again.
 
 An interrupted update leaves a record in `~/.config/ork-worker/`. The next
 `ork-worker` run of any kind except `doctor` and `ssh` reads it first. It
 finishes the update if the new worker is already running and ready, and
 otherwise restores the previous container and backend. The two containers never
-run on the volume together, and neither does the one-off container.
+run on the volume together, and neither does the one-off container. Because of
+that, such a step may take over an activation lock that a killed one left
+behind: its holder's PID belongs to a container that is gone.
 
 **The first update from a release without saved access needs one last sign-in
 and pairing.** Those releases kept both in memory only, and the update says so
@@ -176,7 +192,9 @@ At each start the worker checks both. A file that is damaged, a link, owned by
 someone else or readable by others is not used. It is removed, the worker
 still starts, and `ork-worker` asks for a new sign-in or pairing, whichever is
 affected. If the volume cannot hold the files safely, they last until the next
-restart only.
+restart only. A sign-in is also removed when Tailscale itself twice exits on it
+or answers without its key. If Tailscale only gives no answer, for example on a
+busy host, the sign-in stays and the start goes on.
 
 ### Reset access
 
@@ -424,15 +442,18 @@ No port is published on the Docker host.
 2. On the Docker host, run `ork-worker ssh on`. If the launcher predates
    this option, refresh it with the installer first. The command updates
    the running worker without a restart or a new pairing code. For a stopped
-   worker the setting takes effect when it next starts.
+   worker the setting is written to its volume and takes effect when it next
+   starts.
 3. From an allowed device, run `ssh bun@ork-worker`, substituting the actual
    Tailscale name if different. To inspect the nested containers in a new
    shell, run `/opt/engine/docker -H unix:///dev/shm/ork-worker/docker.sock ps`.
 4. Run `ork-worker ssh off` on the Docker host to disable SSH. Revoke the
    corresponding tailnet grants when access is no longer needed.
 
-The launcher reapplies the saved choice at each start and sign-in, including
-after an update. `ork-worker ssh` and `ork-worker doctor` report the saved
+The launcher writes the saved choice to the volume before it starts a worker,
+also when an update rolls back, so Tailscale never comes up with an earlier one.
+If that fails, the worker is not started. It confirms the choice again on the
+running daemon and at sign-in. `ork-worker ssh` and `ork-worker doctor` report the saved
 preference. On a running worker, `ork-worker ssh` also checks the daemon's
 current setting. Only a JSON boolean from a query that succeeded counts: any
 other answer, or a query that failed or timed out, is reported as `unknown`,
@@ -724,9 +745,11 @@ To exercise the installer, terminal prompts, relaunch, diagnostics, the
 `ork-worker ssh` switch and status query, `worker-login` argument handling,
 full updates and reset against a fake Docker client and fake Tailscale, run
 `mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`
-(append `setup` or `updates` for one half). It also kills `ork-worker` around
-every Docker call of an update, a limits change and a reset, and checks that
-the next run recovers to one worker.
+(append `setup`, `updates`, `failures` or `interruptions` for one part). It also kills `ork-worker` around
+every Docker call of an update (also in relaxed mode), a limits change and a
+reset, and checks that the next run recovers to one worker with the command and
+seccomp policy of its image, and that no start had another SSH setting than the
+saved one.
 
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.
@@ -745,10 +768,13 @@ cache. After a start and a restart on each, a real `bun install` of a local
 package must write to the cache as `bun`. Homes with other layouts (links,
 other files or owners) must stay unchanged, with the reason in the log. Two
 more containers in turn check that a made-up offline Tailscale login, the SSH
-choice and the token survive a new container, and that damaged, linked or
-exposed files are discarded. Another activates the bundled release over an
-older one, restores it, and lets the real launcher reject a release that does
-not start. A successful nested environment, a live tailnet and an update between
+choice and the token survive a new container, that an SSH choice made while
+stopped is in force at the next start, that a slow or once failing Tailscale
+keeps its sign-in, and that damaged, linked or exposed files are discarded.
+Another activates the bundled release over an older one, restores it, lets the
+real launcher reject a release that does not start, and retries that release
+after its files were damaged. One more kills a step that holds the activation
+lock and recovers in new containers. A successful nested environment, a live tailnet and an update between
 two published releases still require a suitable test host. So does Tailscale SSH beyond the
 offline preference switch: an authorized `bun` session over the tailnet, the
 rejection of a user the policy does not allow, and new connections failing
@@ -757,7 +783,11 @@ after `ork-worker ssh off`.
 ### Live checks still needed
 
 Not yet run on a real tailnet or between two published releases. Use a
-disposable worker, and repeat the first two on an arm64 host.
+disposable worker, and repeat the first two on an arm64 host. Replacing the
+container and starting its environments again was checked once with a real
+nested engine (amd64, relaxed mode, two restricted environments): the one that
+ran came back behind its egress gateway with its files, and the stopped one
+stayed stopped.
 
 1. On a worker from a release without saved access, run `ork-worker update` in
    a terminal. It says that one last sign-in and pairing is needed, and the

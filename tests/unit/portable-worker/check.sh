@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run from the repository root. No real client, daemon, network or shell rc.
-# With `setup` or `updates`, run only that half. The default is both.
+# With `setup`, `updates`, `failures` or `interruptions`, run only that part.
+# The default is all of them.
 set -eu
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
@@ -11,7 +12,7 @@ export login="$PWD/docker/portable/worker-login"
 bin=$fixture/bin
 mkdir "$bin" "$HOME"
 cp tests/unit/portable-worker/docker "$bin/"
-updates=$PWD/tests/unit/portable-worker/update-checks.sh
+checks=$PWD/tests/unit/portable-worker
 cat >"$bin/curl" <<'CURL'
 #!/bin/sh
 if [ ! -f attempted ]; then touch attempted; exit 1; fi
@@ -53,11 +54,13 @@ printf '#!/bin/sh\necho worker-pair >>ts-calls\n' >"$bin/worker-pair"
 chmod +x "$bin"/*
 # Keep even the missing-Docker test isolated from system binaries in PATH.
 # jq runs the launcher's real in-worker SSH status filter.
-for tool in awk bash cat chmod cmp grep hostname jq ln mkdir mktemp mv readlink rm rmdir sed seq sh sort tail touch tr uname; do
+for tool in awk bash cat chmod cmp cp grep hostname jq ln mkdir mktemp mv readlink rm rmdir sed seq sh sort tail touch tr uname; do
   tool_path=$(command -v "$tool") || { echo "FAILED: the fixture needs $tool on PATH"; exit 1; }
   ln -s "$tool_path" "$bin/$tool"
 done
 host_path=$PATH
+# Runs the launcher's own store query, by path, never from the fixture PATH.
+bun=$(command -v bun) || { echo 'FAILED: the fixture needs bun on PATH'; exit 1; }
 export PATH="$bin"
 cd "$HOME"
 command=$HOME/.local/bin/ork-worker
@@ -69,6 +72,7 @@ first=$repo@sha256:$(cat sha)
 abort() { echo "FAILED: $*"; cat output calls; exit 1; }
 has() { grep -qF -- "$2" "$1" || abort "missing $2 in $1"; }
 lacks() { if grep -qF -- "$2" "$1"; then abort "unexpected $2 in $1"; fi; }
+no_exec() { if grep -q '^exec ' calls; then abort 'unexpected docker exec'; fi; }
 safe() {
   lacks output secret-canary
   lacks output orkworker_
@@ -100,7 +104,8 @@ fresh() {
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
     unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh \
     prefs prefsfail upfail t.* r.* none.* mints backend journal token signin paired inner channel nochannel \
-    killat shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command
+    killat shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command \
+    cmd.* exposed wrongprofile sshvolumefail readyexit commandfail rmfail listfail neverready sshfail command.before settings.before
   : >calls
   : >ts-calls
 }
@@ -160,10 +165,22 @@ worker_login() {
 
 # Full updates, recovery, saved identity and reset, with the same helpers.
 if [ "$part" != setup ]; then
-  # shellcheck source=tests/unit/portable-worker/update-checks.sh
-  . "$updates"
+  # shellcheck source=tests/unit/portable-worker/update-helpers.sh
+  . "$checks/update-helpers.sh"
 fi
-if [ "$part" = updates ]; then exit 0; fi
+if [ "$part" = updates ] || [ "$part" = all ]; then
+  # shellcheck source=tests/unit/portable-worker/update-checks.sh
+  . "$checks/update-checks.sh"
+fi
+if [ "$part" = failures ] || [ "$part" = all ]; then
+  # shellcheck source=tests/unit/portable-worker/failure-checks.sh
+  . "$checks/failure-checks.sh"
+fi
+if [ "$part" = interruptions ] || [ "$part" = all ]; then
+  # shellcheck source=tests/unit/portable-worker/interruption-checks.sh
+  . "$checks/interruption-checks.sh"
+fi
+case $part in updates|failures|interruptions) exit 0 ;; esac
 
 fresh
 mv "$bin/docker" "$bin/disabled"
@@ -196,7 +213,7 @@ has output 'Run ork-worker to set up this host first.'
 [ ! -e "$config/settings" ] || abort 'ssh before setup saved settings'
 lacks calls 'pull '
 lacks calls 'run '
-lacks calls 'exec '
+no_exec
 lacks calls 'volume create'
 echo 'ok - ssh before setup refuses without creating anything'
 
@@ -285,7 +302,7 @@ for busy in paused restarting; do
   failure
   has output 'Wait for the worker to be running or stopped before changing SSH.'
   has "$config/settings" 'unlimited unlimited unlimited false'
-  lacks calls 'exec '
+  no_exec
   lacks calls 'unpause '
   lacks calls 'start '
 done
@@ -293,13 +310,13 @@ field 2 exited
 : >calls
 "$command" ssh on >output 2>&1
 has output 'Takes effect when the worker next starts.'
-lacks calls 'exec '
+no_exec
 lacks calls 'start '
 field 2 running
 field 5 foreign
 if "$command" ssh on >output 2>&1; then abort 'ssh on an unowned worker'; fi
 failure
-lacks calls 'exec '
+no_exec
 field 5 "$(cat v.ork-worker-home)"
 "$command" ssh off >output 2>&1
 echo 'ok - opt-in SSH settings, relaunch, live status, failed live change, busy worker and ownership'
@@ -359,7 +376,7 @@ if "$command" >output 2>&1; then abort 'exited worker reported as started'; fi
 failure
 has output 'The worker stopped during startup.'
 lacks output 'Worker started.'
-lacks calls 'exec '
+no_exec
 rm bootfail
 "$command" >output 2>&1
 has output 'Worker started.'
@@ -585,7 +602,7 @@ id=$(cid)
 mv c.ork-worker c.ork-worker-previous
 echo "fedc99 running 2026-12-18T12:00:00Z $repo@sha256:$(cat sha) $(cat v.ork-worker-home)" >c.ork-worker
 "$command" >output 2>&1
-has output 'Restored the previous worker after an interrupted update.'
+has output 'Put the previous worker back after an interrupted update.'
 has calls 'rm -f fedc99'
 has calls "rename $id ork-worker"
 has calls "start $id"

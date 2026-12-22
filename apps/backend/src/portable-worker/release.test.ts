@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -98,6 +99,24 @@ describe("activating the release a worker image bundles", () => {
     expect(existsSync(layout.previous)).toBe(false);
   });
 
+  test("a retry replaces a damaged copy of the same release", async () => {
+    const { layout, seed } = worker("2.43.0-beta", "2.43.1-beta");
+    await activateBundled(layout, seed, "one");
+    await restoreActivation(layout, "one");
+    const main = path.join(
+      releaseDirectory(layout, "2.43.1-beta"),
+      "node_modules/orkestrator/bin/orkestrator.js",
+    );
+    // The manifest stays intact, so the version alone would not tell.
+    writeFileSync(main, "process.exit(1)");
+    writeFileSync(`${main}.left-over`, "");
+    expect(await activateBundled(layout, seed, "two")).toBe("2.43.1-beta");
+    expect(readFileSync(main, "utf8")).toBe("");
+    expect(existsSync(`${main}.left-over`)).toBe(false);
+    expect(readdirSync(layout.releases).sort()).toEqual(["2.43.0-beta", "2.43.1-beta"]);
+    expect(await restoreActivation(layout, "two")).toBe("2.43.0-beta");
+  });
+
   test("a same or newer installed release is left alone", async () => {
     for (const installed of ["2.43.1-beta", "2.43.1", "2.43.2-alpha", "2.44.0"]) {
       const { layout, seed, launcher } = worker(installed, "2.43.1-beta");
@@ -143,7 +162,61 @@ describe("activating the release a worker image bundles", () => {
     rmSync(layout.current);
     expect(await activateBundled(layout, seed, "one")).toBe("2.43.1-beta");
     expect(existsSync(layout.current)).toBe(false);
+    expect(await restoreActivation(layout, "one")).toBeNull();
+    expect(existsSync(layout.current)).toBe(false);
   });
+});
+
+describe("the worker-admin steps of an update", () => {
+  /** The shipped entry point, in a "container" of its own on `root`'s volume. */
+  async function admin(root: string, runtime: string, ...args: string[]) {
+    const started = performance.now();
+    const child = Bun.spawn(
+      [process.execPath, "--no-env-file", path.join(import.meta.dir, "main.ts"), ...args],
+      {
+        env: { PATH: process.env.PATH, HOME: root, XDG_RUNTIME_DIR: path.join(root, runtime) },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "ignore",
+      },
+    );
+    const output = await new Response(child.stdout).text();
+    return { status: await child.exited, output, ms: performance.now() - started };
+  }
+
+  test("restore succeeds on a volume that no boot has seeded", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "ork-worker-empty-"));
+    directories.push(root);
+    expect(await admin(root, "none", "restore", "one")).toMatchObject({ status: 0, output: "" });
+  });
+
+  test("a lock left by a killed step does not stop the restore, a worker's own does", async () => {
+    const { root, layout, seed } = worker("2.43.0-beta", "2.43.1-beta");
+    await activateBundled(layout, seed, "one");
+    // In the next container the dead holder's PID belongs to a live process.
+    const lock = path.join(layout.root, ".activation-lock");
+    const holder = path.join(lock, `${process.pid}-${crypto.randomUUID()}`);
+    const publication = path.join(layout.root, `.activation-stage-${process.pid}-x`);
+    for (const directory of [holder, publication]) mkdirSync(directory, { recursive: true });
+    // Where `start` ran, the holder can be the live backend's updater.
+    mkdirSync(path.join(root, "run"));
+    const waiting = admin(root, "run", "restore", "one");
+    expect(await Promise.race([waiting, Bun.sleep(1_500).then(() => "waiting")])).toBe("waiting");
+    expect(existsSync(holder)).toBe(true);
+    expect(activeRelease(layout)).toBe("2.43.1-beta");
+    rmSync(lock, { recursive: true });
+    expect(await waiting).toMatchObject({ status: 0, output: "backend=2.43.0-beta\n" });
+
+    await activateBundled(layout, seed, "two");
+    mkdirSync(holder, { recursive: true });
+    const restored = await admin(root, "none", "restore", "two");
+    expect(restored).toMatchObject({ status: 0, output: "backend=2.43.0-beta\n" });
+    // Reclaimed, not outwaited: the lock is given up only after 30 seconds.
+    expect(restored.ms).toBeLessThan(20_000);
+    expect(existsSync(lock)).toBe(false);
+    expect(existsSync(publication)).toBe(false);
+    expect(activeRelease(layout)).toBe("2.43.0-beta");
+  }, 60_000);
 });
 
 describe("waiting for a worker's backend", () => {

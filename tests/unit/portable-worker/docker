@@ -4,7 +4,11 @@
 # Files named after a failure (offline, bootfail, ...) inject that failure.
 # r.<digest> holds the "version [full]" an image bundles, t.<tag> the digest a
 # tag names (sha otherwise), none.<tag> marks a missing one. The volume's own
-# state is backend (release), journal, token, signin, paired and running.
+# state is backend (release), journal, token, signin, paired and live-ssh (the
+# daemon's saved SSH preference). cmd.<digest> holds the command of one image.
+# A start that breaks a rule leaves a file: shared (two containers on the
+# volume), exposed (SSH other than the saved choice) or wrongprofile (a seccomp
+# policy of another image).
 set -eu
 cd "$HOME"
 # Kill ork-worker, like a lost session or a power cut, before or after a call.
@@ -62,6 +66,10 @@ boot() {
     echo "${bundled% full}" >backend
   fi
   if full "$2"; then
+    if [ -f signin ]; then
+      read -r _ _ _ _ _ _ wanted <.config/ork-worker/settings
+      [ "$(cat live-ssh 2>/dev/null || echo false)" = "$wanted" ] || echo "$*" >>exposed
+    fi
     if [ ! -f token ]; then
       echo x >>mints
       echo "orkworker_secret-canary$(grep -c x mints)" >token
@@ -75,12 +83,21 @@ boot() {
 in_worker() {
   image=$1
   shift
-  full "$image" || exit 127
+  guarded=no
+  while [ "$1" != worker-admin ]; do
+    # The launcher's own test for an image that has these steps.
+    case $1 in *'-s /usr/local/share/ork-worker-command'*'exec worker-admin "$@"') guarded=yes ;; esac
+    shift
+  done
+  shift
+  if ! full "$image"; then [ "$guarded" = yes ] || exit 127; exit 0; fi
   case $1 in
     backend) echo "backend=$(cat backend)" ;;
     activate)
       if [ -f activatefail ]; then exit 1; fi
       bundled=$(release "$image")
+      # Like the real step, it leaves an empty volume to the first boot.
+      if [ ! -f backend ]; then echo "backend=${bundled% full}"; exit 0; fi
       if [ ! -f keepnewer ]; then
         echo "$2 $(cat backend)" >journal
         echo "${bundled% full}" >backend
@@ -91,8 +108,17 @@ in_worker() {
         read -r update from <journal
         if [ "$update" = "$2" ]; then echo "$from" >backend; rm journal; fi
       fi
-      echo "backend=$(cat backend)" ;;
+      # Like the real step, a volume that no boot seeded has no release to name.
+      if [ -f backend ]; then echo "backend=$(cat backend)"; fi ;;
+    ssh)
+      [ ! -f sshvolumefail ] || exit 1
+      echo "$2" >live-ssh ;;
     ready)
+      if [ -f neverready ]; then exit 1; fi
+      if [ -f readyexit ]; then
+        read -r code broken <readyexit
+        if [ "$broken" = "$(cat backend)" ]; then exit "$code"; fi
+      fi
       if [ -f backendfail ] && [ "$(cat backendfail)" = "$(cat backend)" ]; then exit 1; fi
       [ "$(cat backend)" = "${3:-$(cat backend)}" ] ;;
     identity)
@@ -200,8 +226,6 @@ case "$1" in
             [ ! -f nochannel ] || { echo 'unreadable secret-canary' >&2; exit 1; }
             cat channel 2>/dev/null || echo unstable ;;
           *' worker-admin '*)
-            while [ "$1" != worker-admin ]; do shift; done
-            shift
             in_worker "$image" "$@" ;;
           *) exit 1 ;;
         esac ;;
@@ -211,9 +235,11 @@ case "$1" in
         if full "$image"; then echo full-updates; fi ;;
       *'cat /usr/local/share/ork-worker-command')
         full "$image" || exit 1
+        if [ -f commandfail ]; then exit 1; fi
+        if [ -f "cmd.${image##*:}" ]; then cat "cmd.${image##*:}"; exit 0; fi
         if [ -f cutcommand ]; then sed -n 1,40p released-command; else cat released-command; fi ;;
       *'cat /usr/local/share/worker-seccomp.json')
-        if [ ! -f noprofile ]; then echo '{"defaultAction":"SCMP_ACT_ERRNO"}'; fi ;;
+        if [ ! -f noprofile ]; then echo "{\"defaultAction\":\"SCMP_ACT_ERRNO\",\"image\":\"${image##*:}\"}"; fi ;;
       *'start --check')
         for arg in "$@"; do
           case $arg in type=volume,src=*) scratch=${arg#type=volume,src=}; scratch=${scratch%%,*} ;; esac
@@ -242,6 +268,7 @@ case "$1" in
             dev.orkestrator.portable-worker=*) owner=${arg#*=} ;;
             dev.orkestrator.worker-limits=*) limits=${arg#*=} ;;
             *@sha256:*) image=$arg ;;
+            seccomp=*) grep -qF "${image##*:}" "${arg#seccomp=}" || echo "$arg" >>wrongprofile ;;
           esac
         done
         if [ -f nextid ]; then cid=fedc$(cat nextid); else cid=abcdef; echo 0 >nextid; fi
@@ -269,7 +296,7 @@ case "$1" in
     if [ "$2" = -f ]; then force=yes; shift; fi
     file=$(by_id "$2") || exit 1
     read -r _ status _ <"$file"
-    if [ "$status" = running ] && [ "$force" = no ]; then exit 1; fi
+    if [ "$status" = running ] && { [ "$force" = no ] || [ -f rmfail ]; }; then exit 1; fi
     rm "$file" ;;
   logs)
     target=$(eval "echo \${$#}")
@@ -292,11 +319,12 @@ case "$1" in
       *bun:sqlite*)
         [ ! -f nochannel ] || { echo 'unreadable secret-canary' >&2; exit 1; }
         cat channel 2>/dev/null || echo unstable ;;
-      *' docker ps '*) if [ -f inner ]; then cat inner; fi ;;
+      *' docker ps '*)
+        [ ! -f listfail ] || { echo 'engine secret-canary' >&2; exit 1; }
+        if [ -f inner ]; then cat inner; fi ;;
       *' worker-admin '*)
         file=$(by_id "$2") || exit 1
         read -r _ _ _ image _ <"$file"
-        shift 3
         in_worker "$image" "$@" ;;
       *' logout'*) rm -f signin ;;
       *'ts.sock"'*'sleep 1'*) : ;;

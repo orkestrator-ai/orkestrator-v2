@@ -5,7 +5,9 @@
  * apply. A journal lets the host undo the activation when the new container
  * fails for another reason, or when the update was interrupted.
  *
- * `activate` and `restore` run in a one-off container while no worker runs.
+ * `activate` and `restore` run in a one-off container while no worker runs:
+ * `ork-worker` first stops or removes the worker and any earlier step, and
+ * the step's fixed container name admits one at a time.
  */
 import { cp, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
@@ -97,17 +99,17 @@ export async function activateBundled(
     const from = activeRelease(layout);
     if (!from) return bundled;
     if (!isNewerVersion(bundled, from)) return from;
+    // Always from the verified image. A directory that an earlier attempt left
+    // under this name can have an intact manifest and damaged files.
     const target = releaseDirectory(layout, bundled);
-    if (readReleaseManifest(target)?.version !== bundled) {
-      await mkdir(layout.releases, { recursive: true });
-      const staging = await mkdtemp(path.join(layout.releases, `.staging-${bundled}-`));
-      try {
-        await cp(seed, staging, { recursive: true, verbatimSymlinks: true });
-        await rm(target, { recursive: true, force: true });
-        await rename(staging, target);
-      } finally {
-        await rm(staging, { recursive: true, force: true });
-      }
+    await mkdir(layout.releases, { recursive: true });
+    const staging = await mkdtemp(path.join(layout.releases, `.staging-${bundled}-`));
+    try {
+      await cp(seed, staging, { recursive: true, verbatimSymlinks: true });
+      await rm(target, { recursive: true, force: true });
+      await rename(staging, target);
+    } finally {
+      await rm(staging, { recursive: true, force: true });
     }
     writePrivateJson(journalFile(layout), {
       id,

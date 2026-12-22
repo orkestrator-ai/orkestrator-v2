@@ -31,7 +31,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { runCommand } from "./command-capture.js";
-import { createProcessOwnerLock } from "./process-owner-lock.js";
+import { clearAbandonedProcessOwnerLock, createProcessOwnerLock } from "./process-owner-lock.js";
 
 export * from "./instance-process.js";
 
@@ -626,6 +626,14 @@ export async function withdrawRestart(layout: StandaloneLayout): Promise<void> {
 }
 
 const ACTIVATION_LOCK_WAIT_MS = 30_000;
+
+/**
+ * Drops an activation lock whose holder died in another container. The caller
+ * must be the only process that can use this data directory.
+ */
+export function clearAbandonedActivationLock(layout: StandaloneLayout): void {
+  clearAbandonedProcessOwnerLock(layout.root, "activation");
+}
 
 /**
  * Runs `activate` while holding the data directory's activation lock, which

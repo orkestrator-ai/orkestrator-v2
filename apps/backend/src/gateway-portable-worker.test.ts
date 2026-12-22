@@ -16,6 +16,7 @@ import { loadPortableGatewayToken } from "./gateway-support-extra.js";
 import { WORKER_GITHUB_PATH, PAIR_PATH } from "./core/portable-worker.js";
 import { workerGitHubApplyOptions } from "./core/nodes/worker-github.js";
 import type { NodeLink } from "./core/nodes/node-link.js";
+import { startEnvironments } from "./portable-worker/environments.js";
 import { pairingSaved, prepareIdentity } from "./portable-worker/identity.js";
 
 // A portable worker's gateway: its boot credential comes only from private
@@ -177,6 +178,15 @@ describe("a portable worker's gateway", () => {
     expect((await redeem(CODE)).status).toBe(204);
     expect(pairingSaved({ state, runtime: saved })).toBe(true);
     expect(await Bun.file(path.join(state, "paired")).text()).not.toContain(TOKEN);
+  });
+
+  test("an update's restart step reaches the backend with this boot's token only", async () => {
+    const { info, invoked } = await startWorkerGateway();
+    const gateway = `${info.browserUrl}__orkestrator/`;
+    expect(await startEnvironments(["env-a"], { gateway, token: `${TOKEN}x` })).toEqual(["env-a"]);
+    expect(invoked).toEqual([]);
+    expect(await startEnvironments(["env-a"], { gateway, token: TOKEN })).toEqual([]);
+    expect(invoked).toEqual(["sync_environment_status", "start_environment"]);
   });
 
   test("only a trusted link provisions the worker's pipeline shell and optional container login", async () => {

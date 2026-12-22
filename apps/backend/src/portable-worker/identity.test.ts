@@ -21,6 +21,7 @@ import {
   prepareIdentity,
   recordPairing,
   savedSignIn,
+  saveSshChoice,
   signInStatus,
   tailscaleDirectory,
   tailscaleStateFile,
@@ -238,6 +239,55 @@ describe("a worker's saved identity", () => {
     expect(boot().token).not.toBe(first.token);
   });
 
+  const savedPreferences = (state: string) => {
+    const file = JSON.parse(readFileSync(tailscaleStateFile(state), "utf8"));
+    return Buffer.from(file["profile-0a1b"], "base64").toString();
+  };
+
+  test("the SSH choice reaches the saved sign-in without a daemon, and changes nothing else", () => {
+    const { state, boot, established } = volume();
+    const first = established();
+    // A 64-bit ID, and a name that looks like the preference.
+    const preferences = (ssh: string) =>
+      `{"Hostname":"\\"RunSSH\\":true",${ssh}"Config":{"PrivateNodeKey":"${KEY}","UserProfile":{"ID":9223372036854775807}}}`;
+    const save = (ssh: string) =>
+      writeFileSync(
+        tailscaleStateFile(state),
+        login({ "profile-0a1b": encode(preferences(ssh)), "profile-gone": null }),
+        { mode: 0o600 },
+      );
+    save('"RunSSH": true,');
+    expect(saveSshChoice(false, state)).toBe(true);
+    expect(savedPreferences(state)).toBe(preferences('"RunSSH":false,'));
+    expect(mode(tailscaleStateFile(state))).toBe(0o600);
+    expect(boot()).toMatchObject({ token: first.token, signIn: "login", messages: [] });
+    expect(saveSshChoice(true, state)).toBe(true);
+    expect(savedPreferences(state)).toBe(preferences('"RunSSH":true,'));
+    save("");
+    expect(saveSshChoice(false, state)).toBe(true);
+    expect(savedPreferences(state)).toStartWith('{"RunSSH":false,');
+    expect(readdirSync(tailscaleDirectory(state))).toEqual(["tailscaled.state"]);
+  });
+
+  test("an SSH choice needs no sign-in, and fails when it cannot be saved", () => {
+    const { state, boot, established } = volume();
+    expect(saveSshChoice(false, state)).toBe(true);
+    boot();
+    expect(saveSshChoice(false, state)).toBe(true);
+    expect(readdirSync(tailscaleDirectory(state))).toEqual([]);
+    established();
+    // The next boot discards this one, whatever it says about SSH.
+    writeFileSync(tailscaleStateFile(state), "garbage", { mode: 0o600 });
+    expect(saveSshChoice(false, state)).toBe(true);
+    expect(readFileSync(tailscaleStateFile(state), "utf8")).toBe("garbage");
+    if (process.getuid?.() === 0) return;
+    writeFileSync(tailscaleStateFile(state), login(), { mode: 0o600 });
+    chmodSync(tailscaleDirectory(state), 0o500);
+    expect(saveSshChoice(false, state)).toBe(false);
+    chmodSync(tailscaleDirectory(state), 0o700);
+    expect(JSON.parse(savedPreferences(state)).RunSSH).toBe(true);
+  });
+
   test("recording a pairing without a private directory writes nothing", () => {
     const { root, state } = volume();
     recordPairing("orkworker_" + "x".repeat(43), state);
@@ -249,6 +299,10 @@ describe("Tailscale's own state", () => {
   test("tells a sign-in, a fresh daemon and damage apart", () => {
     expect(savedSignIn(login())).toBe("login");
     expect(savedSignIn(login({ "_some-later-key": encode("x") }))).toBe("login");
+    // A cleared key. tailscaled 1.104.7 reads null like an absent key.
+    expect(savedSignIn(login({ "profile-9c9c": null }))).toBe("login");
+    expect(savedSignIn(login({ "_current-profile": null }))).toBe("none");
+    expect(savedSignIn(login({ "profile-0a1b": null }))).toBe("none");
     for (const none of ["", "{}", JSON.stringify({ _machinekey: encode(KEY) })])
       expect(savedSignIn(none)).toBe("none");
     // Signed out: the profile stays, with an empty node key.
@@ -261,6 +315,7 @@ describe("Tailscale's own state", () => {
       login({ _machinekey: encode("privkey:zz") }),
       login({ _machinekey: "not base64!" }),
       login({ _machinekey: 7 }),
+      login({ "profile-9c9c": 7 }),
       login({ _profiles: encode("{") }),
       login({ "profile-0a1b": encode("{") }),
       login({ "profile-0a1b": undefined }),

@@ -1,69 +1,6 @@
 # shellcheck shell=sh
-# Sourced by check.sh, which owns the fixture and the helpers.
+# Sourced by check.sh, which owns the fixture, after update-helpers.sh.
 # shellcheck disable=SC2154 # command, config, repo and host_path are its own.
-
-# publish TAG NUMBER RELEASE: a tag, the digest it names and what that holds.
-publish() {
-  printf '%064d\n' "$2" >"t.$1"
-  echo "$3" >"r.$(printf '%064d' "$2")"
-}
-image() { printf 'sha256:%064d' "$1"; }
-# A worker on image 1 that is signed in and paired, with two environments.
-installed() {
-  fresh
-  printf '%064d\n' 1 >sha
-  echo "$1 full" >"r.$(printf '%064d' 1)"
-  sh "$installer" >output 2>&1 || abort 'setup'
-  signed_in
-  sed '2a\
-# next release' "$command" >released-command
-  : >calls
-  : >ts-calls
-}
-# The same worker on an image from before full updates.
-legacy() {
-  installed "$1"
-  echo "$1" >"r.$(printf '%064d' 1)"
-  rm -f token signin paired
-}
-signed_in() {
-  echo saved >signin
-  touch paired
-  printf '%s\n' env-a env-b >inner
-  cat token >token.before
-}
-# Run ork-worker with fixed words as arguments under a terminal.
-attended() {
-  answer=$1
-  expected=$2
-  shift 2
-  export test_path="$PATH"
-  # shellcheck disable=SC2016
-  printf '%s\n' '#!/bin/sh' 'PATH=$test_path SHELL=/bin/zsh' 'export PATH SHELL' \
-    "\"\$HOME/.local/bin/ork-worker\" $*" 'echo "$?" >status' >run
-  in_pty "$answer" run
-  [ "$(cat status)" = "$expected" ] || abort "ork-worker $* exited $(cat status)"
-  safe
-}
-# container image, backend and command, as three separate facts.
-on_release() {
-  has c.ork-worker "running"
-  has c.ork-worker "$repo@$(image "$1")"
-  has "$config/settings" "$(image "$1")"
-  [ "$(cat backend)" = "$2" ] || abort "backend is $(cat backend), not $2"
-}
-kept_access() {
-  cmp -s token token.before || abort 'the gateway token changed'
-  if [ ! -f signin ] || [ ! -f paired ]; then abort 'the sign-in or pairing was lost'; fi
-}
-environments_run() { [ "$(sort inner | tr '\n' ' ')" = 'env-a env-b ' ] || abort 'environments not running'; }
-settled() {
-  for leftover in c.ork-worker-previous c.ork-worker-task "$config/update" "$config/environments" \
-    "$config/reset" "$config/lock"; do
-    if [ -e "$leftover" ] || [ -L "$leftover" ]; then abort "$leftover left behind"; fi
-  done
-  [ ! -e shared ] || abort 'two containers shared the volume'
-}
 
 installed 2.43.0-beta
 echo beta >channel
@@ -84,7 +21,7 @@ has ts-calls 'set --ssh=true'
 lacks output 'https://login.tailscale.com/'
 lacks output orkpair_
 lacks calls worker-pair
-lacks calls 'worker:release'
+has output 'Skipping 2.44.0-alpha.1, which this update channel does not accept.'
 lacks calls 'volume rm ork-worker-home'
 # The backend changes only between the old and the new container.
 [ "$(grep -nE '^(stop|run .*worker-admin activate|run .*--name ork-worker )' calls | awk '{ print $1 }' |
@@ -180,6 +117,24 @@ echo beta >channel
 publish beta 2 '2.43.1 full'
 "$command" update >output 2>&1
 on_release 2 2.43.1
+# A beta tag that a failed promotion left behind does not hold Beta back, and
+# neither does the order of the tags.
+for newest in beta release latest; do
+  installed 2.42.0-beta
+  echo beta >channel
+  publish beta 2 '2.43.0-beta full'
+  publish release 3 '2.43.1-beta full'
+  publish latest 4 '2.42.9 full'
+  case $newest in
+    beta) publish beta 5 '2.43.2-beta full' ;;
+    release) publish release 5 '2.43.2-beta full' ;;
+    latest) publish latest 5 '2.43.2 full' ;;
+  esac
+  "$command" update >output 2>&1
+  on_release 5 "$(sed 's/ full//' "r.$(printf '%064d' 5)")"
+  has output "Newest worker release for this channel: $(cat backend) "
+  settled
+done
 # Without a beta tag, an alpha in the general tag is skipped.
 installed 2.42.0-beta
 echo beta >channel
@@ -209,6 +164,34 @@ has output 'Checking Stable releases only.'
 safe
 echo 'ok - an unreadable channel falls back to Stable and says so'
 
+# The launcher's real query against a real store. The installed release is an
+# alpha, and must not stand in for a choice that was never saved.
+query=$(sed -n "/^channel_query='/,/^'/p" "$command" | sed '1d;$d')
+mkdir -p worker/backend/releases/2.44.0-alpha.1
+ln -s releases/2.44.0-alpha.1 worker/backend/current
+while IFS='|' read -r document answer <&3; do
+  rm -f worker/orkestrator.sqlite
+  # shellcheck disable=SC2016
+  DOCUMENT=$document "$bun" --no-env-file -e '
+    const { Database } = require("bun:sqlite");
+    const db = new Database(process.env.HOME + "/worker/orkestrator.sqlite");
+    db.run("CREATE TABLE stores (name TEXT PRIMARY KEY, document TEXT)");
+    if (process.env.DOCUMENT) db.run("INSERT INTO stores VALUES (?, ?)", ["host-maintenance", process.env.DOCUMENT]);
+  '
+  value=$("$bun" --no-env-file -e "$query" 2>/dev/null) || value=unreadable
+  [ "$value" = "$answer" ] || abort "channel $value, not $answer, from $document"
+done 3<<'CASES'
+{"updateChannel":"beta"}|beta
+{"updateChannel":"stable"}|stable
+{"updateChannel":"unstable"}|unstable
+{"updateChannel":null}|unreadable
+{"updateChannel":"nightly"}|unreadable
+{}|unreadable
+|unreadable
+CASES
+rm -r worker
+echo 'ok - a channel that was never saved reads as unknown, not as the installed prerelease'
+
 installed 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 echo 2.43.9-beta >backend
@@ -218,40 +201,6 @@ on_release 2 2.43.9-beta
 has output 'The backend keeps 2.43.9-beta.'
 settled
 echo 'ok - a newer backend keeps its release under a newer container'
-
-for fault in bootfail createfail activatefail backendfail; do
-  installed 2.43.0-beta
-  publish release 2 '2.43.1-beta full'
-  id=$(cid)
-  echo 2.43.1-beta >"$fault"
-  if "$command" update >output 2>&1; then abort "update with $fault"; fi
-  failure
-  has output 'Restored the previous worker.'
-  [ "$(cid)" = "$id" ] || abort 'previous container not restored'
-  on_release 1 2.43.0-beta
-  kept_access
-  environments_run
-  settled
-  if cmp -s "$command" released-command; then abort 'command updated by a failed update'; fi
-  rm "$fault"
-  "$command" update >output 2>&1 || abort "update after $fault"
-  on_release 2 2.43.1-beta
-done
-echo 2.43.0-beta >backend
-id=$(cid)
-for fault in activatefail backendfail; do
-  echo 2.43.1-beta >"$fault"
-  if "$command" update >output 2>&1; then abort "backend update with $fault"; fi
-  failure
-  has output 'The backend did not start on 2.43.1-beta. Restored 2.43.0-beta.'
-  [ "$(cid)" = "$id" ] || abort 'container replaced by a backend update'
-  on_release 2 2.43.0-beta
-  kept_access
-  environments_run
-  settled
-  rm "$fault"
-done
-echo 'ok - a failed update restores container, backend, access and environments, and exits with an error'
 
 installed 2.43.0-beta
 publish release 2 '2.43.1-beta full'
@@ -329,78 +278,3 @@ if cmp -s token token.before; then abort 'an unfinished reset was forgotten'; fi
   abort 'the worker started before the reset finished'
 settled
 echo 'ok - reset needs consent, removes only the saved access and finishes after a failure'
-
-# Kill ork-worker around every single Docker call, then run it once more.
-interrupted() {
-  scenario=$1 when=$2
-  HOME=$HOME-$scenario-$when
-  export HOME
-  cd "$HOME" || exit 1
-  command=$HOME/.local/bin/ork-worker
-  config=$HOME/.config/ork-worker
-  PATH=$host_path cp -R "$HOME" "$HOME.start"
-  at=0
-  forward=0 back=0
-  while :; do
-    at=$((at + 1))
-    PATH=$host_path find "$HOME" -mindepth 1 -delete
-    PATH=$host_path cp -R "$HOME.start/." "$HOME"
-    echo "$at $when" >killat
-    case $scenario in
-      reset) set -- reset --yes ;;
-      limits) set -- limits 2 4g 4096 ;;
-      *) set -- update ;;
-    esac
-    status=0
-    { "$command" "$@" >output 2>&1 || status=$?; } 2>/dev/null
-    if [ -f killat ]; then break; fi
-    [ "$status" -gt 128 ] || abort "$scenario was not killed $when call $at"
-    "$command" >output 2>&1 || abort "no recovery of $scenario $when call $at"
-    [ ! -e c.ork-worker-previous ] || abort "two workers, $scenario $when call $at"
-    has c.ork-worker running
-    settled
-    environments_run
-    safe
-    case $scenario in
-      reset)
-        if cmp -s token token.before; then
-          kept_access
-          back=1
-        else
-          if [ -f signin ] || [ -f paired ]; then abort "half a reset $when call $at"; fi
-          forward=1
-        fi ;;
-      *)
-        kept_access
-        if grep -qF "$(image 2)" "$config/settings"; then new=2; else new=1; fi
-        case $scenario:$new:$(cat backend) in
-          full:2:2.43.1-beta|backend:1:2.43.0-beta) forward=1 ;;
-          full:1:2.43.0-beta|backend:1:2.42.0-beta) back=1 ;;
-          limits:1:2.43.0-beta) if grep -q ' 2 4g 4096 ' "$config/settings"; then forward=1; else back=1; fi ;;
-          *) abort "mixed releases, $scenario $when call $at" ;;
-        esac
-        on_release "$new" "$(cat backend)" ;;
-    esac
-  done
-  [ "$status" = 0 ] || abort "uninterrupted $scenario"
-  [ "$forward$back" = 11 ] || abort "$scenario never both finished and rolled back"
-}
-start=$HOME
-for scenario in full backend limits reset; do
-  installed 2.43.0-beta
-  publish release 1 '2.43.0-beta full'
-  if [ "$scenario" = full ]; then publish release 2 '2.43.1-beta full'; fi
-  if [ "$scenario" = backend ]; then echo 2.42.0-beta >backend; fi
-  for when in before after; do PATH=$host_path cp -R "$start" "$start-$scenario-$when"; done
-done
-running=
-for scenario in full backend limits reset; do
-  for when in before after; do
-    (interrupted "$scenario" "$when") >"$fixture/$scenario-$when" 2>&1 &
-    running="$running $!:$scenario-$when"
-  done
-done
-for run in $running; do
-  wait "${run%%:*}" || { cat "$fixture/${run#*:}"; exit 1; }
-done
-echo 'ok - an update, limits change or reset killed around any Docker call recovers to one worker'

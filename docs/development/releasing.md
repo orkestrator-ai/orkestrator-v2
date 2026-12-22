@@ -382,8 +382,9 @@ pins the digest returned by Docker on setup and explicit update.
   also move `beta`, and only stable releases update `latest`, in
   separate jobs that each hold one repository-wide lock
   (`scripts/worker-release-tags.sh promote beta` and `promote latest`).
-  `ork-worker update` follows `release`, `beta` or `latest` for the Unstable,
-  Beta or Stable [update channel](../architecture/portable-worker.md#full-update). Each job leaves its tag
+  `ork-worker update` follows `release` or `latest` for the Unstable or Stable
+  [update channel](../architecture/portable-worker.md#full-update), and the newest
+  accepted release of all three tags for Beta. Each job leaves its tag
   alone when a newer version in its channel already has a published worker,
   so a slow or rerun older release never moves it backwards. A newer Git tag
   whose worker build failed does not count, and a registry error fails the

@@ -168,6 +168,22 @@ function parseRecord(text: string | undefined): Record<string, unknown> | null {
 }
 
 /**
+ * The decoded entries of tailscaled's state file, null when it is damaged. A
+ * null entry is a cleared key, which tailscaled reads like an absent one.
+ */
+function decodeState(file: Record<string, unknown>): Map<string, string> | null {
+  const values = new Map<string, string>();
+  for (const [key, value] of Object.entries(file)) {
+    if (value === null) continue;
+    if (typeof value !== "string") return null;
+    const decoded = Buffer.from(value, "base64");
+    if (decoded.toString("base64") !== value) return null;
+    values.set(key, decoded.toString("utf8"));
+  }
+  return values;
+}
+
+/**
  * Reads what tailscaled's plain state file holds. A damaged one is not left to
  * tailscaled, which exits on some of it and never leaves `NoState` on the
  * rest. Only demonstrable damage counts: a field this does not know is fine.
@@ -177,19 +193,14 @@ export function savedSignIn(contents: string): "login" | "none" | "damaged" {
   if (contents.trim() === "") return "none";
   const file = parseRecord(contents);
   if (!file) return "damaged";
-  const values = new Map<string, string>();
-  for (const [key, value] of Object.entries(file)) {
-    if (typeof value !== "string") return "damaged";
-    const decoded = Buffer.from(value, "base64");
-    if (decoded.toString("base64") !== value) return "damaged";
-    values.set(key, decoded.toString("utf8"));
-  }
+  const values = decodeState(file);
+  if (!values) return "damaged";
   const machineKey = values.get("_machinekey");
   if (machineKey && !/^privkey:[0-9a-f]{64}$/.test(machineKey)) return "damaged";
   const profiles = values.get("_profiles");
   if (profiles && !parseRecord(profiles)) return "damaged";
   const current = values.get("_current-profile");
-  if (!current) return "none";
+  if (!current || file[current] === null) return "none";
   const profile = parseRecord(values.get(current));
   if (!profile) return "damaged";
   const key = isRecord(profile.Config) ? profile.Config.PrivateNodeKey : undefined;
@@ -212,6 +223,40 @@ function inspectSignIn(state: string): "login" | "none" | "unusable" {
     return saved === "damaged" ? "unusable" : saved;
   } catch {
     return "unusable";
+  }
+}
+
+/**
+ * Sets Tailscale SSH in the saved sign-in while no worker runs, because
+ * tailscaled follows its saved preferences from its first moment. True once no
+ * boot can bring up another choice: a sign-in that `prepareIdentity` would
+ * discard, or none at all, has no choice to change.
+ */
+export function saveSshChoice(enabled: boolean, state = PORTABLE_STATE): boolean {
+  const file = tailscaleStateFile(state);
+  for (const directory of [state, tailscaleDirectory(state)])
+    if (inspect(directory, "directory") !== "private") return true;
+  if (inspectSignIn(state) === "unusable" || inspect(file, "file") === "missing") return true;
+  try {
+    const entries = parseRecord(readFileSync(file, "utf8"));
+    const values = entries && decodeState(entries);
+    const current = values?.get("_current-profile");
+    const profile = current && values?.get(current);
+    if (!entries || !current || !profile) return true;
+    if (parseRecord(profile)?.RunSSH === enabled) return true;
+    // Edit the text: its IDs are 64-bit numbers, which JSON.parse would round.
+    // Inside a JSON string these quotes would be escaped, so only a key matches.
+    const key = /(?<!\\)"RunSSH"\s*:\s*(?:true|false)/g;
+    let edited = profile.replace(key, `"RunSSH":${enabled}`);
+    if (edited === profile) edited = profile.replace("{", `{"RunSSH":${enabled},`);
+    if (parseRecord(edited)?.RunSSH !== enabled) return false;
+    savePrivate(
+      file,
+      JSON.stringify({ ...entries, [current]: Buffer.from(edited).toString("base64") }),
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 

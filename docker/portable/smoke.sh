@@ -270,6 +270,19 @@ stop_supervisor() {
 signed_out() { tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -e '.BackendState == "NeedsLogin"' >/dev/null; }
 CONTAINER
 )
+# A volume on an older release, which is this one under another version.
+older_release=$(cat <<'CONTAINER'
+bundled=$(jq -er .version /opt/seed/node_modules/orkestrator/package.json)
+root=$HOME/worker/backend
+old=$root/releases/0.0.1-alpha
+mkdir "$HOME/tmp"
+XDG_RUNTIME_DIR=$HOME/tmp worker-seed >/dev/null 2>&1
+mv "$root/releases/$bundled" "$old"
+grep -rlF --include='*.js' --include=package.json "$bundled" "$old/node_modules/orkestrator" | xargs sed -i "s/${bundled//./\\.}/0.0.1-alpha/g"
+ln -sfn "$old" "$root/current"
+test "$(worker-admin backend)" = backend=0.0.1-alpha
+CONTAINER
+)
 # Each start is followed by a real bun install, on a fresh home volume and on
 # one whose Bun cache belongs to root, as images up to 2.43.5-beta left it.
 # --rm also removes the fresh home, which is an anonymous volume.
@@ -428,8 +441,10 @@ BUN
   stop_supervisor
   exit 0
 fi
-# A new container on the same home.
+# A new container on the same home. The real daemon has rewritten the state
+# file since, and it must still read as a usable sign-in.
 supervise
+grep -qx signin=login "$XDG_RUNTIME_DIR/identity"
 has_login
 test "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -er .Self.PublicKey)" = "$(cat "$HOME/node")"
 test "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs | jq '.RunSSH')" = true
@@ -442,6 +457,45 @@ if grep -q 'Run ork-worker to' /tmp/start.out; then exit 1; fi
 if grep -qE 'orkworker_|privkey|nlpriv' /tmp/start.out; then exit 1; fi
 stop_supervisor
 echo 'A new container kept the Tailscale device, SSH choice and pairing token, all private'
+same_device() {
+  has_login
+  test "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -er .Self.PublicKey)" = "$(cat "$HOME/node")"
+  if grep -q 'could not be used' /tmp/start.out; then exit 1; fi
+}
+# A choice made while the worker is stopped holds from the daemon's start.
+for enabled in false true false; do
+  worker-admin ssh "$enabled"
+  supervise
+  same_device
+  test "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs | jq '.RunSSH')" = "$enabled"
+  stop_supervisor
+done
+private
+echo 'An SSH choice for a stopped worker was in force when Tailscale started'
+# Trouble on the host is no reason to drop a sign-in: status commands that
+# fail for 15 seconds, or a daemon that dies once.
+cat > "$shims/tailscale" <<'SHIM'
+#!/bin/bash
+if [[ -e /tmp/slow-until && $(date +%s) -lt $(cat /tmp/slow-until) ]]; then exit 1; fi
+exec /usr/local/bin/tailscale "$@"
+SHIM
+cat > "$shims/tailscaled" <<'SHIM'
+#!/bin/bash
+if [[ -e /tmp/die-once ]]; then rm /tmp/die-once; exit 1; fi
+if [[ -e /tmp/refuse && -s $HOME/.ork-worker/tailscale/tailscaled.state ]]; then exit 1; fi
+exec /usr/local/bin/tailscaled "$@"
+SHIM
+chmod 755 "$shims"/tailscale*
+echo $(($(date +%s) + 15)) > /tmp/slow-until
+supervise
+same_device
+stop_supervisor
+touch /tmp/die-once
+supervise
+test ! -e /tmp/die-once
+same_device
+stop_supervisor
+echo 'A slow or once failing Tailscale kept its saved sign-in'
 cp "$saved" "$HOME/good"
 damaged() {
   cp "$HOME/good" "$saved"
@@ -457,7 +511,10 @@ damaged() {
 damaged 'echo garbage > "$saved"'
 damaged 'chmod 644 "$saved"'
 damaged 'mv "$saved" "$HOME/moved"; ln -s "$HOME/moved" "$saved"'
-echo 'Damaged, exposed or linked Tailscale state was discarded and the worker still started'
+touch /tmp/refuse
+damaged :
+rm /tmp/refuse
+echo 'Damaged, exposed, linked or refused Tailscale state was discarded and the worker still started'
 echo '{"token":"orkworker_short"}' > "$state/gateway-auth.json"
 supervise
 grep -qx 'The saved pairing token could not be used. Run ork-worker to pair again.' /tmp/start.out
@@ -468,23 +525,13 @@ stop_supervisor
 CONTAINER
 }
 # The backend half of a full update, with real releases and the real launcher.
-# The older release is this one under another version.
 update_checks() {
-{ printf '%s\n' "$supervisor"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+{ printf '%s\n' "$supervisor" "$older_release"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
   --mount type=volume,dst=/home/bun -i "$image" bash -seu
-bundled=$(jq -er .version /opt/seed/node_modules/orkestrator/package.json)
 command=/usr/local/share/ork-worker-command
 test "$(sed -n 2p "$command")" = '# Orkestrator portable worker launcher'
 test "$(tail -n 1 "$command")" = 'main "$@"'
 sh -n "$command"
-root=$data/backend
-old=$root/releases/0.0.1-alpha
-mkdir "$HOME/tmp"
-XDG_RUNTIME_DIR=$HOME/tmp worker-seed >/dev/null 2>&1
-mv "$root/releases/$bundled" "$old"
-grep -rlF --include='*.js' --include=package.json "$bundled" "$old/node_modules/orkestrator" | xargs sed -i "s/${bundled//./\\.}/0.0.1-alpha/g"
-ln -sfn "$old" "$root/current"
-test "$(worker-admin backend)" = backend=0.0.1-alpha
 supervise
 worker-admin ready 60 0.0.1-alpha
 stop_supervisor
@@ -526,7 +573,38 @@ supervise
 worker-admin ready 60 0.0.1-alpha
 stop_supervisor
 echo 'A release that does not start was reported, and the previous one restored'
+# The damaged copy is still on the volume. A retry takes the image's again.
+test "$(worker-admin activate three)" = "backend=$bundled"
+supervise
+worker-admin ready 60 "$bundled"
+stop_supervisor
+echo 'A retry replaced the damaged copy of the same release'
 CONTAINER
+}
+# A step killed while it holds the activation lock, then the next one in a new
+# container, where the process has the same PID as the dead holder.
+lock_checks() {
+  local step=(docker run --label "orkestrator.agent-session=$session_id" --network none --pull never
+    --mount "type=volume,src=$1,dst=/home/bun") killed started
+  "${step[@]}" --rm -i "$image" bash -seu <<<"$older_release"
+  killed=$("${step[@]}" -d "$image" worker-admin activate one)
+  docker exec "$killed" bash -c 'until [[ -d $HOME/worker/backend/.activation-lock ]]; do :; done' || :
+  docker kill "$killed" >/dev/null || :
+  docker rm -f "$killed" >/dev/null
+  "${step[@]}" --rm "$image" find /home/bun/worker/backend/.activation-lock -mindepth 1 | grep -q . ||
+    { echo 'The step was not killed inside the lock'; return 1; }
+  started=$SECONDS
+  test "$("${step[@]}" --rm "$image" worker-admin restore one)" = backend=0.0.1-alpha
+  test "$("${step[@]}" --rm "$image" worker-admin activate two)" = \
+    "backend=$("${step[@]}" --rm "$image" jq -er .version /opt/seed/node_modules/orkestrator/package.json)"
+  test "$("${step[@]}" --rm "$image" worker-admin restore two)" = backend=0.0.1-alpha
+  echo "Recovery took over the lock of a killed step in $((SECONDS - started)) s"
+}
+# Nothing to restore on a volume that no worker has booted on.
+empty_checks() {
+  docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+    --mount type=volume,dst=/home/bun "$image" worker-admin restore one
+  echo 'A restore on an empty volume succeeded'
 }
 affected=$(docker volume create --label "orkestrator.agent-session=$session_id")
 trap 'docker volume rm "$affected" >/dev/null' EXIT
@@ -564,7 +642,8 @@ CONTAINER
 kept=$(docker volume create --label "orkestrator.agent-session=$session_id")
 # The checks are independent, so run them side by side.
 logs=$(mktemp -d)
-trap 'rm -rf -- "$logs"; docker volume rm "$affected" "$kept" >/dev/null' EXIT
+locked=$(docker volume create --label "orkestrator.agent-session=$session_id")
+trap 'rm -rf -- "$logs"; docker volume rm "$affected" "$kept" "$locked" >/dev/null' EXIT
 supervisor_checks fresh > "$logs/fresh" 2>&1 &
 fresh=$!
 supervisor_checks affected "$affected" > "$logs/affected" 2>&1 &
@@ -573,10 +652,13 @@ other=$!
 identity=$!
 update_checks > "$logs/update" 2>&1 &
 update=$!
+(set -e; lock_checks "$locked"; empty_checks) > "$logs/lock" 2>&1 &
+lock=$!
 status=0
 wait "$fresh" || { status=1; echo 'FAILED on a fresh home volume'; }
 wait "$other" || { status=1; echo 'FAILED on an affected home volume'; }
 wait "$identity" || { status=1; echo 'FAILED on saved access'; }
 wait "$update" || { status=1; echo 'FAILED on activating a release'; }
-cat "$logs/fresh" "$logs/affected" "$logs/identity" "$logs/update"
+wait "$lock" || { status=1; echo 'FAILED on recovering from a killed step'; }
+cat "$logs/fresh" "$logs/affected" "$logs/identity" "$logs/update" "$logs/lock"
 exit "$status"

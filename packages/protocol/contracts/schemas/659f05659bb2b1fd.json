@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:dfb947416a033467fd2efaa5073c6909a504ff428c26475533432aa0732ffdde",
+  "digest": "sha256:659f05659bb2b1fdf3ecbd021bd371101bfe27f2dd152daade93cc111f13cf8b",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -10,6 +10,22 @@
         "action": {
           "enum": ["policy", "approve", "deny", "terminate"],
           "type": "string"
+        },
+        "controllers": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "fingerprint": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": ["fingerprint", "id"],
+            "type": "object"
+          },
+          "type": "array"
         },
         "disabled": {
           "items": {

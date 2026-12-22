@@ -35,8 +35,10 @@ export function ShellQueue({ owner }: { owner: string }) {
       row={row}
       stale={error}
       failed={failure?.id === row.id}
+      reason={failure?.reason}
+      decidable={view?.changes === "allowed"}
       saving={saving}
-      onExpire={dismiss}
+      onDismiss={dismiss}
       onApprove={() => void change({ action: "approve", id: row.id })}
       onDeny={() => {
         dismiss();
@@ -50,15 +52,19 @@ function ShellRequest(props: {
   row: RemoteShellView;
   stale: boolean;
   failed: boolean;
+  reason?: string;
+  /** False in a window whose decision the backend refuses, such as a browser. */
+  decidable: boolean;
   saving: boolean;
-  onExpire: () => void;
+  /** Close it here and decide nothing. */
+  onDismiss: () => void;
   onApprove: () => void;
   onDeny: () => void;
 }) {
-  const { row, stale, failed, saving, onApprove, onDeny } = props;
+  const { row, stale, failed, reason, decidable, saving, onDismiss, onApprove, onDeny } = props;
   // Counted from when it appeared: this window's clock can differ from the
   // command node's, whose own reads drop an expired request sooner.
-  const expire = useEffectEvent(props.onExpire);
+  const expire = useEffectEvent(onDismiss);
   const lifetime = row.expiresAt - row.startedAt;
   useEffect(() => {
     const timer = setTimeout(() => expire(), lifetime);
@@ -68,15 +74,20 @@ function ShellRequest(props: {
     <AlertDialog
       open
       onOpenChange={(open) => {
-        if (!open && !saving) onDeny();
+        if (open || saving) return;
+        if (decidable) onDeny();
+        else onDismiss();
       }}
     >
       <AlertDialogContent overlayClassName={Z_FULLSCREEN_DIALOG} className={Z_FULLSCREEN_DIALOG}>
         <AlertDialogHeader>
-          <AlertDialogTitle>Allow one remote shell?</AlertDialogTitle>
+          <AlertDialogTitle>
+            {decidable ? "Allow one remote shell?" : "A remote shell waits for approval"}
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            The agent can run commands and change files as the destination account for up to 30
-            minutes.
+            {decidable
+              ? "The agent can run commands and change files as the destination account for up to 30 minutes."
+              : "This window cannot answer. Approve or deny it in the Orkestrator desktop app."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <dl className="grid min-w-0 gap-3 text-sm">
@@ -101,18 +112,21 @@ function ShellRequest(props: {
         <p className="text-xs text-muted-foreground">
           Expires at {new Date(row.expiresAt).toLocaleTimeString()}. No answer denies access.
         </p>
-        {(stale || failed) && (
-          <p role="alert" className="text-sm text-amber-400">
+        {decidable && (stale || failed) && (
+          <p role="alert" className="text-sm text-amber-400 [overflow-wrap:anywhere]">
             {stale
               ? "Connection lost. Approve is off until the request is confirmed. Deny closes this now."
               : "The approval could not be confirmed. The request is still open."}
+            {!stale && reason && <span className="mt-1 block text-xs">{reason}</span>}
           </p>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={saving}>Deny</AlertDialogCancel>
-          <Button disabled={saving || stale} onClick={onApprove}>
-            Approve
-          </Button>
+          <AlertDialogCancel disabled={saving}>{decidable ? "Deny" : "Close"}</AlertDialogCancel>
+          {decidable && (
+            <Button disabled={saving || stale} onClick={onApprove}>
+              Approve
+            </Button>
+          )}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

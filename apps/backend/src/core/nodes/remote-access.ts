@@ -438,7 +438,7 @@ export class RemoteAccess {
       disabled: p.disabled,
       machines,
       sessions,
-      ...(this.nodes.mode() === "command" ? { fingerprint: this.nodes.shellFingerprint() } : {}),
+      ...(this.nodes.mode() !== "leaf" ? { fingerprint: this.nodes.shellFingerprint() } : {}),
       changes: actor.desktop
         ? "allowed"
         : actor.controllerId

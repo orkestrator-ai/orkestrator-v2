@@ -6,6 +6,16 @@ import type {
 } from "@orkestrator/protocol/contract/domains/nodes";
 import { remoteAccessApi } from "./portal-store";
 
+type Change = Omit<RemoteAccessChange, "nodeId">;
+/** What the user asked for, and why the backend refused it when it said so. */
+export type RemoteAccessFailure = Pick<Change, "action" | "id"> & { reason?: string };
+
+/** The backend's own words. A `TypeError` is a lost connection, not an answer. */
+function refusal(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error instanceof TypeError) return undefined;
+  return error.message.slice(0, 300) || undefined;
+}
+
 // A missed notification, remount or second window always recovers the current
 // queue. Never retry a decision or save after an unknown outcome.
 export function useRemoteAccess(machine?: BackendId, pendingOnly = false) {
@@ -14,7 +24,7 @@ export function useRemoteAccess(machine?: BackendId, pendingOnly = false) {
   const [saving, setSaving] = useState(false);
   const [revision, setRevision] = useState(0);
   /** The change that could not be confirmed, until the user acts again. */
-  const [failure, setFailure] = useState<Omit<RemoteAccessChange, "nodeId"> | null>(null);
+  const [failure, setFailure] = useState<RemoteAccessFailure | null>(null);
   const reread = useCallback(() => setRevision((n) => n + 1), []);
   const refresh = useCallback(() => {
     setFailure(null);
@@ -45,15 +55,15 @@ export function useRemoteAccess(machine?: BackendId, pendingOnly = false) {
       clearTimeout(timer);
     };
   }, [machine, pendingOnly, saving, revision]);
-  const change = async (update: Omit<RemoteAccessChange, "nodeId">) => {
+  const change = async (update: Change) => {
     if (!view || saving) return;
     setSaving(true);
     setFailure(null);
     try {
       await remoteAccessApi(machine).manage_remote_access({ ...update, nodeId: view.nodeId });
       if (pendingOnly) setView(undefined);
-    } catch {
-      setFailure(update);
+    } catch (error) {
+      setFailure({ action: update.action, id: update.id, reason: refusal(error) });
     } finally {
       setSaving(false);
       reread();

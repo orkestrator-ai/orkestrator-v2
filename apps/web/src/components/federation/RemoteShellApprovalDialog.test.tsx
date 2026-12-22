@@ -11,6 +11,7 @@ const LIFETIME_MS = 90_000;
 let sessions: ReturnType<typeof request>[];
 let decisions: Record<string, unknown>[];
 /** What the backend does next: answers, or fails reads, decisions or both. */
+let changes: string;
 let failing: { reads?: boolean; decisions?: boolean };
 
 const request = (id: string) => ({
@@ -32,10 +33,14 @@ beforeEach(() => {
   sessions = [request("one")];
   decisions = [];
   failing = {};
+  changes = "allowed";
   api.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     if (command === "get_remote_access") {
       if (failing.reads) throw new Error("offline");
-      return { nodeId: "bk_desk", mode: "ask", disabled: [], revision: 0, machines: [], sessions };
+      return {
+        ...{ nodeId: "bk_desk", mode: "ask", disabled: [], revision: 0, machines: [], sessions },
+        ...{ changes, unblock: false, auditFailed: false },
+      };
     }
     if (command !== "manage_remote_access") return undefined;
     decisions.push(args);
@@ -146,4 +151,23 @@ test("the next queued request does not inherit the last one's failed approval", 
   await click("Deny");
   expect(decisions.at(-1)).toEqual({ nodeId: "bk_desk", action: "deny", id: "two" });
   expect(closed()).toBe(true);
+});
+
+test("a window that may not decide explains where to, and closing it answers nothing", async () => {
+  changes = "desktop";
+  await open();
+  expect(dialog()?.textContent).toContain("in the Orkestrator desktop app");
+  for (const name of ["Approve", "Deny"])
+    expect(screen.queryByRole("button", { name }) === null).toBe(true);
+  await click("Close");
+  expect(closed()).toBe(true);
+  // The request stays open for the desktop, and stays away here.
+  await pass(POLL_MS);
+  expect(closed()).toBe(true);
+  sessions = [request("two")];
+  await pass(POLL_MS);
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await pass();
+  expect(closed()).toBe(true);
+  expect(decisions).toEqual([]);
 });

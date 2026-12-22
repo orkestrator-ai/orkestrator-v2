@@ -72,7 +72,8 @@ export async function fixture(commands: ReviewValidationPlan["commands"] = []) {
   fixtures.push(entry);
   return { ...entry, git };
 }
-export async function control(
+/** One control process's answer, unchecked: only a test of a malformed plan wants this. */
+export async function uncheckedControl(
   root: string,
   run: ReviewValidationRun,
   action: ReviewValidationControlAction = "start",
@@ -108,9 +109,13 @@ export async function control(
     child.exited,
   ]);
   if (code !== 0) throw new Error(stderr);
-  const result: unknown = JSON.parse(stdout);
+  return JSON.parse(stdout) as ReviewValidationRun;
+}
+
+export async function control(...args: Parameters<typeof uncheckedControl>) {
+  const result = await uncheckedControl(...args);
   expect(isReviewValidationRun(result)).toBe(true);
-  return result as ReviewValidationRun;
+  return result;
 }
 
 async function observeWorkerState(root: string, expected: ReviewValidationRun) {

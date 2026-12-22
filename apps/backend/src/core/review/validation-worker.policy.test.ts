@@ -675,12 +675,14 @@ test("a bridge validation plan keeps every package's serial worker default", asy
 
 describe("repository-declared on-demand suites", () => {
   /** A branch off `origin/main` that changed only `src/feature.ts`. */
-  async function onDemandFixture() {
-    const context = await fixture([
+  async function onDemandFixture(
+    commands = [
       command("full", "printf full"),
       command("docker", "printf docker"),
       command("browser", "printf browser"),
-    ]);
+    ],
+  ) {
+    const context = await fixture(commands);
     context.git("update-ref", "refs/remotes/origin/main", "HEAD");
     await writeFile(
       path.join(context.root, ".orkestrator-test-scheduler.json"),
@@ -737,6 +739,25 @@ describe("repository-declared on-demand suites", () => {
     expect(docker!.limitation).toStartWith("On demand, not run:");
     expect(browser).toMatchObject({ status: "passed", limitation: null });
     expect(await output(root, browser!)).toBe("browser");
+  }, 20000);
+
+  test("a skipped suite skips its changed-scope dependant without failing the run", async () => {
+    // Changed-scope commands are visited first, so "changed" is seen before the
+    // on-demand suite it waits on is skipped in the same scheduling pass.
+    const { root, run: validation } = await onDemandFixture([
+      command("docker", "printf docker"),
+      command("changed", "touch .orkestrator/changed-ran", {
+        scope: "changed",
+        dependsOn: ["docker"],
+      }),
+    ]);
+    const final = await run(root, validation, "origin/main");
+    expect(final.error).toBeUndefined();
+    expect(final.status).toBe("completed");
+    expect(final.results.map((result) => result.status)).toEqual(["skipped", "skipped"]);
+    expect(final.results[0]!.limitation).toStartWith("On demand, not run:");
+    expect(final.results[1]!.limitation).toBe("A prerequisite did not pass");
+    expect(existsSync(path.join(root, ".orkestrator", "changed-ran"))).toBe(false);
   }, 20000);
 
   test("a scheduled substitute cannot certify the requested rerun", async () => {

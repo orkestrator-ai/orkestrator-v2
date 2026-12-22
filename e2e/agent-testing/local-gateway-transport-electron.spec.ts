@@ -30,6 +30,7 @@ import {
   webRoot,
 } from "./local-gateway-transport-stack";
 import { electronSpecEnvironment } from "./electron-spec-environment";
+import { waitForRendererDocument } from "./electron-startup-document";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { watchElectronStartup } from "./electron-startup-recovery";
 import { expandProjectUntilVisible } from "./sidebar-project";
@@ -850,7 +851,7 @@ async function runScenario(temporaryRoot: string): Promise<Counts> {
       recordElectronDiagnostics(app);
       dismissStartupDialogs(app);
       const fileWindow = await app.firstWindow();
-      await expect.poll(() => fileWindow.url(), { timeout: 60_000 }).toMatch(/^file:/);
+      await waitForRendererDocument(fileWindow, { protocol: "file:", timeoutMs: 60_000 });
       await expect
         .poll(
           () =>

@@ -415,6 +415,11 @@
     {
       "version": "2.43.6-beta",
       "channel": "beta",
+      "publishedAt": "2026-12-22T16:18:58Z"
+    },
+    {
+      "version": "2.43.7-beta",
+      "channel": "beta",
       "publishedAt": null
     }
   ]

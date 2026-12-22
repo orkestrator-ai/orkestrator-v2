@@ -98,8 +98,9 @@ export function registryOrder<M extends MachineView>(
 }
 
 /**
- * `items` as the machine lists outside the sidebar show them: the command node
- * always first, then the stored machine order. Anything the stored order does
+ * `items` as the Settings machine lists show them: the command node always
+ * first, then the stored machine order. Every other list of machines uses
+ * `inTileOrder`. Anything the stored order does
  * not name yet goes after whatever precedes it in `items`.
  */
 export function inMachineOrder<T>(
@@ -113,6 +114,32 @@ export function inMachineOrder<T>(
     const id = idOf(item);
     return id === commandNodeId ? -1 : (position.get(id) ?? Number.MAX_SAFE_INTEGER);
   };
+  return [...items].sort((left, right) => rank(left) - rank(right));
+}
+
+/**
+ * `items` in the order the machine tiles show their machines, for every menu
+ * and picker that lists machines: the stored machine order, the command node
+ * wherever the user put it. A machine the stored order does not name yet goes
+ * where its tile does, after whatever precedes it in the registry
+ * (`registryIds`, which the command node leads). Items of one machine keep
+ * their order, and items of a machine the registry does not know go last.
+ */
+export function inTileOrder<T>(
+  items: readonly T[],
+  idOf: (item: T) => string | null | undefined,
+  stored: readonly string[],
+  commandNodeId: string | null,
+  registryIds: readonly string[],
+): T[] {
+  const registry = registryIds.filter((id) => id !== commandNodeId);
+  const position = new Map(
+    mergeOrder(stored, commandNodeId ? [commandNodeId, ...registry] : registry).map((id, index) => [
+      id,
+      index,
+    ]),
+  );
+  const rank = (item: T) => position.get(idOf(item) ?? "") ?? Number.MAX_SAFE_INTEGER;
   return [...items].sort((left, right) => rank(left) - rank(right));
 }
 

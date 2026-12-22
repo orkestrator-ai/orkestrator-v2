@@ -140,6 +140,29 @@ function machineRank(machines: readonly MachineView[]): Map<string, number> {
 }
 
 /**
+ * A repository's projects by machine, where the machine tiles show them, for
+ * what its heading lists per machine: its rows, its menu, its home activity.
+ * `members` are in list order, which a heading drag keeps and which follows
+ * no machine order; `machines` are in machine order. One machine's projects
+ * keep their list order.
+ */
+export function membersInMachineOrder(
+  members: readonly MergedProject[],
+  machines: readonly MachineView[],
+): MergedProject[] {
+  const rank = machineRank(machines);
+  return members
+    .map((member, index) => ({ member, index }))
+    .sort(
+      (left, right) =>
+        (rank.get(left.member.machine.connectionId) ?? Number.MAX_SAFE_INTEGER) -
+          (rank.get(right.member.machine.connectionId) ?? Number.MAX_SAFE_INTEGER) ||
+        left.index - right.index,
+    )
+    .map(({ member }) => member);
+}
+
+/**
  * A repository's environments by machine: machine order first, then the
  * repository's projects on that machine in list order, then each project's
  * own environment order.
@@ -149,16 +172,7 @@ export function environmentsByMachine(
   machines: readonly MachineView[],
   environmentsOf: EnvironmentsOf,
 ): ListedEnvironment[] {
-  const rank = machineRank(machines);
-  const ordered = members
-    .map((member, index) => ({ member, index }))
-    .sort(
-      (left, right) =>
-        (rank.get(left.member.machine.connectionId) ?? Number.MAX_SAFE_INTEGER) -
-          (rank.get(right.member.machine.connectionId) ?? Number.MAX_SAFE_INTEGER) ||
-        left.index - right.index,
-    );
-  return ordered.flatMap(({ member }) =>
+  return membersInMachineOrder(members, machines).flatMap((member) =>
     environmentsOf(member.machine, member.project).map((environment) => ({
       id: environment.key,
       machine: member.machine,

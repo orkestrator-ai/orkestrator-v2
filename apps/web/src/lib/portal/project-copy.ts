@@ -13,12 +13,16 @@ import {
 import type { UnlistenFn } from "@/lib/native/events";
 import { NO_ARGS, portalNodesApi } from "@/lib/node-scope/domains/nodes";
 import { commandScopeListen } from "./command-scope";
+import { inKnownTileOrder } from "./machine-order";
 
-export function getProjectCopyOptions(
+/** The command node answers in its registry order; the machines are offered where their tiles are. */
+export async function getProjectCopyOptions(
   nodeId: string,
   projectId: string,
 ): Promise<ProjectCopyOptions> {
-  return portalNodesApi().get_project_copy_options({ nodeId, projectId });
+  const options = await portalNodesApi().get_project_copy_options({ nodeId, projectId });
+  if (!Array.isArray(options?.targets)) return options;
+  return { ...options, targets: inKnownTileOrder(options.targets, (target) => target.nodeId) };
 }
 
 export function copyProjectToNode(input: {

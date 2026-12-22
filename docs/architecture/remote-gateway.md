@@ -283,9 +283,26 @@ bodies fill one reserved buffer. Coded bodies grow their reservation in place
 and charge both copies before joining decoded chunks. If the budget cannot
 cover the join, the chunks stream as identity. The relay keeps its reservation
 until the downstream write callbacks retire the buffered bytes. Each write
-has 30 seconds to complete before the relay closes the response. A leaf's
-coded answer is decoded by `fetch`, so any `content-encoding` sent is the
-command node's own. A compressible response without a declared length streams immediately,
+has 30 seconds to complete before the relay closes the response.
+
+A leaf's coded answer passes through as it is: the relay does not decode it,
+and sends the leaf's bytes with the leaf's `content-encoding` and
+`content-length`. It does so only for a coding the client accepts. Any other
+known coding (gzip, deflate, br, zstd) is decoded first and the body then
+follows the rules below, so a client never receives a coding it did not ask
+for. Part of a coded body (a `206`) and a coding the relay does not know cannot
+be decoded: they pass through to a client that names every coding used, and
+any other client gets a 502. A coded stream passes through only in mode `on`,
+and holds none of the command node's streaming slots.
+
+A passed-through body with a declared length has the limits of a held one: the
+relay drops the connection when the leaf sends nothing for 30 seconds or a
+write to the client takes that long. The head is already sent, so the client
+sees a short body rather than a 502. Event streams and bodies without a length
+have no such limit.
+
+For a body the leaf sent uncoded, a compressible response without a declared
+length streams immediately,
 gzip-coded per chunk in a free streaming slot (`unsized-body`) and identity
 otherwise. An event stream is gzip,
 sync-flushed per write, inside the streaming slots. A leaf marks its event
@@ -293,9 +310,13 @@ streams `no-transform`. The relay chooses the coding for the leaf gateway's
 native `/__orkestrator/events` stream and keeps the directive for downstream
 proxies. It honors `no-transform` on loopback application streams and other
 responses. When the leaf route is
-on a LAN, loopback or tailnet address (`isLocalNetworkHost`), the relay asks
-the leaf for `identity`, so the leaf does not compress bytes the command node
-would decode at once.
+on a loopback, private, link-local, `.local`, `.lan` or `.home.arpa` address
+(`isLocalNetworkHost`), the relay asks the leaf for `identity`: the bytes cost
+nothing on that hop, and the command node codes them for the client. A tailnet
+address (`100.64.0.0/10`, Tailscale's IPv6 range, `.ts.net`) is not local,
+because it is what two machines use when they are not on one LAN (decided
+2026-12-22, network-bytes 3002; it had counted as local since 2026-12-06). The
+command node's own event subscriptions follow the same rule.
 
 The relay combines the command gateway's CORS variation, the leaf's `Vary`
 and `Accept-Encoding` when coding varies. A wildcard takes precedence. A
@@ -420,7 +441,20 @@ Leaf workspace clients always use it: the browser's node client for input and
 output, and Electron main for a desktop window's input and the output of the
 terminals that window shows ([below](#leaf-terminals-from-the-desktop)).
 The socket has process-wide socket and channel limits and a per-socket channel
-limit, uses no message compression, and is not touched by `--compression`.
+limit. In compression mode `on` it also negotiates `permessage-deflate` with a
+client that offers it: messages of 1 KiB or more are deflated, each on its own
+(no context takeover in either direction), and a keystroke's echo goes out as
+it is. At most `TERMINAL_WEBSOCKET_MAX_COMPRESSED_SOCKETS` (32) sockets hold
+the extension; past that a new socket opens uncompressed and counts in
+`terminalWebSocket.compressionDeclined` on the metrics route, where
+`compressedOpen` is the gauge. Modes `off` and `body` and the control listener
+never negotiate it. Browsers offer it themselves; Electron main's client
+offers it through `connectPreviewWebSocket({ inflate: true })` and inflates
+under the same payload bound. It allows a deflated message an eighth more bytes
+on the wire, because data that does not compress grows slightly. A client or proxy that drops the offer, or an
+older peer on either side, keeps uncompressed frames, and a relayed socket
+carries the leaf's agreement through untouched. The framed-byte metrics count
+messages before compression.
 Output ACKs are cumulative and coalesced for 1 s; they are advisory, and flow
 control reads the socket's buffer instead.
 

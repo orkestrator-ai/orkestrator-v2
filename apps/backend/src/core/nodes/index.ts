@@ -24,6 +24,7 @@ export {
   validMailBody,
 } from "./home-reports.js";
 export { bridgeRemoteCoordinatorEvents, NodeCoordinatorRemote } from "./node-coordinator-remote.js";
+export { readNodeFileBatch, checkNodeFileBatch, writeNodeFileBatch } from "./node-file-batch.js";
 export type { NodeFileTransfer } from "./node-file-transfer.js";
 export { parseNodeFileScope, seedFilesDir } from "./node-files.js";
 export {

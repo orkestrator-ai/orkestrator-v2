@@ -194,6 +194,9 @@ export type GatewayMetricsSnapshot = {
     peakQueuedBytes: number;
     framedReceivedBytes: number;
     framedSentBytes: number;
+    compressedOpen: number;
+    compressedOpened: number;
+    compressionDeclined: number;
   };
   recentRouteSamples: Array<{
     route: string;

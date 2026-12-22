@@ -12,12 +12,15 @@ import {
   type ServerResponse,
 } from "node:http";
 import {
+  brotliCompressSync,
   brotliDecompressSync,
   constants,
   createGunzip,
   createGzip,
+  deflateSync,
   gunzipSync,
   gzipSync,
+  zstdCompressSync,
 } from "node:zlib";
 
 import type { BackendId } from "@orkestrator/protocol/federation";
@@ -222,7 +225,114 @@ describe("relayed buffered responses (G-1)", () => {
     }
   });
 
-  test("a body the leaf compressed is decoded once and compressed again for the client", async () => {
+  test("a body the leaf compressed reaches a client that takes the coding byte for byte", async () => {
+    let coding: "gzip" | "br" = "gzip";
+    let coded = Buffer.alloc(0);
+    const leaf = await fakeLeaf((_request, response) => {
+      // Levels the command node never uses, so equal bytes prove no second encode.
+      coded =
+        coding === "gzip"
+          ? gzipSync(LARGE, { level: 1 })
+          : brotliCompressSync(LARGE, { params: { [constants.BROTLI_PARAM_QUALITY]: 1 } });
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-encoding": coding,
+        "content-length": coded.byteLength,
+        vary: "Origin",
+      });
+      response.end(coded);
+    });
+    const { gateway, info } = await commandFor(leaf.baseUrl);
+    for (coding of ["gzip", "br"] as const) {
+      const relayed = await relayedInvoke(info.url, info.token, "gzip, br");
+      expect(relayed.status).toBe(200);
+      expect(relayed.headers["content-encoding"]).toBe(coding);
+      expect(relayed.headers["content-length"]).toBe(String(coded.byteLength));
+      expect(relayed.headers.vary).toBe("Origin, Accept-Encoding");
+      expect(relayed.rawBody.equals(coded)).toBe(true);
+      expect(decoded(relayed)).toBe(LARGE);
+    }
+    const { metrics } = (gateway as unknown as { context: { metrics: GatewayMetricsStore } })
+      .context;
+    expect(metrics.snapshot().compression.streamingActive).toBe(0);
+  });
+
+  test("a client that does not take the leaf's coding never receives it", async () => {
+    let coding = "gzip";
+    let compress: (source: string) => Buffer = gzipSync;
+    const leaf = await fakeLeaf((_request, response) => {
+      const coded = compress(LARGE);
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-encoding": coding,
+        "content-length": coded.byteLength,
+      });
+      response.end(coded);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    for (const [leafCoding, encode] of [
+      ["gzip", gzipSync],
+      ["br", brotliCompressSync],
+      ["deflate", deflateSync],
+      ["zstd", zstdCompressSync],
+    ] as const) {
+      coding = leafCoding;
+      compress = encode;
+      for (const accept of ["identity", null]) {
+        const plain = await relayedInvoke(info.url, info.token, accept);
+        expect(plain.headers["content-encoding"]).toBeUndefined();
+        expect(plain.body).toBe(LARGE);
+      }
+      // It takes one coding, not this one: decoded here and coded as asked.
+      const other = leafCoding === "gzip" ? "br" : "gzip";
+      const recoded = await relayedInvoke(info.url, info.token, `${other}, ${leafCoding};q=0`);
+      expect(recoded.headers["content-encoding"]).toBe(other);
+      expect(decoded(recoded)).toBe(LARGE);
+    }
+  });
+
+  test("a coded body the relay cannot decode reaches only a client that takes the coding", async () => {
+    const coded = brotliCompressSync(LARGE);
+    let answer: { status: number; coding: string; body: Buffer };
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(answer.status, {
+        "content-type": "application/json",
+        "content-encoding": answer.coding,
+        "content-length": answer.body.byteLength,
+        ...(answer.status === 206
+          ? { "content-range": `bytes 0-${answer.body.byteLength - 1}/${coded.byteLength}` }
+          : {}),
+      });
+      response.end(answer.body);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const cases = [
+      // Part of a coded body has no decoding of its own.
+      [{ status: 206, coding: "br", body: coded.subarray(0, 40) }, "gzip, br"],
+      [{ status: 206, coding: "zstd", body: Buffer.from("part") }, "gzip, zstd"],
+      // Codings this relay does not know, one of them two layers.
+      [{ status: 200, coding: "x-custom", body: Buffer.from("opaque") }, "gzip, x-custom"],
+      [{ status: 200, coding: "gzip, br", body: Buffer.from("stacked") }, "gzip, br"],
+    ] as const;
+    for (const [next, accepting] of cases) {
+      answer = next;
+      const refused = await relayedInvoke(info.url, info.token, "gzip");
+      expect(refused.status).toBe(502);
+      expect(refused.headers["content-encoding"]).toBeUndefined();
+      expect(refused.headers["content-range"]).toBeUndefined();
+      expect(refused.json()).toEqual({
+        error: "The node answered in an encoding this client cannot read.",
+      });
+      const accepted = await relayedInvoke(info.url, info.token, accepting);
+      expect(accepted.status).toBe(next.status);
+      expect(accepted.headers["content-encoding"]).toBe(next.coding);
+      expect(accepted.headers.vary).toContain("Accept-Encoding");
+      expect(accepted.rawBody.equals(next.body)).toBe(true);
+    }
+  });
+
+  test("a corrupt coded body is never relayed as if it were whole", async () => {
+    let truncate = false;
     const leaf = await fakeLeaf((_request, response) => {
       const coded = gzipSync(LARGE);
       response.writeHead(200, {
@@ -230,15 +340,19 @@ describe("relayed buffered responses (G-1)", () => {
         "content-encoding": "gzip",
         "content-length": coded.byteLength,
       });
-      response.end(coded);
+      if (truncate) {
+        response.write(coded.subarray(0, coded.byteLength / 2));
+        setTimeout(() => response.socket?.destroy(), 20);
+      } else response.end(Buffer.alloc(coded.byteLength, 1));
     });
     const { info } = await commandFor(leaf.baseUrl);
-    const relayed = await relayedInvoke(info.url, info.token, "gzip");
-    expect(relayed.headers["content-encoding"]).toBe("gzip");
-    expect(decoded(relayed)).toBe(LARGE);
-    const plain = await relayedInvoke(info.url, info.token, "identity");
-    expect(plain.headers["content-encoding"]).toBeUndefined();
-    expect(plain.body).toBe(LARGE);
+    // Decoding it here fails, before anything was sent.
+    const corrupt = await relayedInvoke(info.url, info.token, "br");
+    expect(corrupt.status).toBe(502);
+    expect(corrupt.headers["content-encoding"]).toBeUndefined();
+    // Passed through, the head is already out: the connection drops short.
+    truncate = true;
+    await expect(relayedInvoke(info.url, info.token, "gzip")).rejects.toThrow();
   });
 
   test("a small answer, an uncompressible one and a no-transform one go out as they came", async () => {
@@ -306,7 +420,7 @@ describe("relayed buffered responses (G-1)", () => {
     });
   });
 
-  test("a LAN or tailnet leaf is asked for identity; another leaf gets the client's accept-encoding", async () => {
+  test("a leaf on this machine or its LAN is asked for identity; another leaf gets the client's accept-encoding", async () => {
     const leaf = await fakeLeaf((_request, response) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end('{"result":null}');
@@ -424,7 +538,7 @@ describe("relayed streams (G-1)", () => {
     expect(response.body).toBe("data: one\n\n");
   });
 
-  test("an unknown-length pre-encoded loopback body is re-coded and delivers bytes before EOF", async () => {
+  test("an unknown-length pre-encoded loopback body passes through and delivers bytes before EOF", async () => {
     const leaf = await fakeLeaf((_request, response) => {
       response.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" });
       const gzip = createGzip({ flush: constants.Z_SYNC_FLUSH });
@@ -432,7 +546,9 @@ describe("relayed streams (G-1)", () => {
       response.once("close", () => gzip.destroy());
       gzip.write("first preview chunk");
     });
-    const { info } = await commandFor(leaf.baseUrl);
+    const { gateway, info } = await commandFor(leaf.baseUrl);
+    const { metrics } = (gateway as unknown as { context: { metrics: GatewayMetricsStore } })
+      .context;
     const stream = openRawStream(
       new URL(
         `/__orkestrator/nodes/${LEAF}/__orkestrator/proxy/loopback/1234/`,
@@ -446,10 +562,10 @@ describe("relayed streams (G-1)", () => {
         () => stream.text().includes("first preview chunk"),
         "initial stream bytes never arrived",
       );
-      // `fetch` decoded the leaf's gzip; the gzip here is the command node's
-      // own, sync-flushed per chunk (network-bytes ticket 2019).
       expect(stream.encoding()).toBe("gzip");
       expect(stream.status()).toBe(200);
+      // The gzip is the leaf's own: no compressor slot is used here.
+      expect(metrics.snapshot().compression.streamingActive).toBe(0);
     } finally {
       stream.close();
     }
@@ -504,6 +620,38 @@ describe("relayed streams (G-1)", () => {
     } finally {
       stream.close();
     }
+  });
+
+  test("a coded event stream passes through frame by frame without a compressor slot", async () => {
+    let gzip: ReturnType<typeof createGzip> | null = null;
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { ...LEAF_EVENT_STREAM_HEAD, "content-encoding": "gzip" });
+      gzip = createGzip({ flush: constants.Z_SYNC_FLUSH });
+      gzip.pipe(response);
+      gzip.write('data: {"event":"one"}\n\n');
+    });
+    const { gateway, info } = await commandFor(leaf.baseUrl);
+    const { metrics } = (gateway as unknown as { context: { metrics: GatewayMetricsStore } })
+      .context;
+    const url = new URL(`/__orkestrator/nodes/${LEAF}/__orkestrator/events`, info.url).toString();
+    const stream = openRawStream(url, info.token, "gzip");
+    await waitUntil(() => stream.text().includes('"one"'), "the first frame");
+    expect(stream.encoding()).toBe("gzip");
+    expect(stream.cacheControl()).toBe("no-store, no-transform");
+    expect(metrics.snapshot().compression.streamingActive).toBe(0);
+    gzip!.write('data: {"event":"two"}\n\n');
+    await waitUntil(() => stream.text().includes('"two"'), "the next frame alone");
+    stream.close();
+    gzip!.destroy();
+
+    // A client without gzip still gets each frame, decoded here.
+    const plain = openRawStream(url, info.token, "br");
+    await waitUntil(() => plain.text().includes('"one"'), "the first decoded frame");
+    expect(plain.encoding()).toBeUndefined();
+    gzip!.write('data: {"event":"two"}\n\n');
+    await waitUntil(() => plain.text().includes('"two"'), "the next decoded frame alone");
+    plain.close();
+    gzip!.destroy();
   });
 
   test("streaming slots fall back to identity and recover on disconnect and clean EOF", async () => {
@@ -757,13 +905,12 @@ test("a slow relayed read joins the leaf timing without logging arguments or bod
     );
     expect(reply.status).toBe(200);
     expect(JSON.parse(decoded(reply)).result.private).toBe("sensitive-result");
+    const relay = await slowRelayFields(logs, "get_pane_layout");
     const owner = logs.records().find((r) => r.event === "read.slow");
     expect(owner?.fields).toMatchObject({ openId, command: "get_pane_layout", providerMs: 40 });
-    expect(await slowRelayFields(logs, "get_pane_layout")).toMatchObject({
-      openId,
-      coding: "gzip",
-      noSlot: false,
-    });
+    // The leaf coded it, and the relay sent those bytes on: no slot was asked for.
+    expect(relay).toMatchObject({ openId, mode: "pipe", coding: "gzip" });
+    expect(relay?.noSlot).toBeUndefined();
     expect(logs.lines.join("")).not.toContain("sensitive-");
   } finally {
     logs.restore();

@@ -75,7 +75,7 @@ describe("relayedInvokeCommand (G-6)", () => {
 });
 
 describe("isLocalNetworkHost (G-1 leaf hop)", () => {
-  test("LAN, loopback and tailnet hosts are local", () => {
+  test("LAN and loopback hosts are local", () => {
     for (const host of [
       "127.0.0.1",
       "localhost",
@@ -84,11 +84,11 @@ describe("isLocalNetworkHost (G-1 leaf hop)", () => {
       "172.31.255.1",
       "192.168.1.20",
       "169.254.3.4",
-      "100.101.102.103",
       "[::1]",
-      "fd7a:115c:a1e0::1",
+      "fd12:3456:789a::1",
+      "fd7a:115c:a1e1::1",
       "fe80::1",
-      "machine.tailnet-name.ts.net",
+      "gateway.lan",
       "beelink.local",
       "nas.home.arpa",
     ]) {
@@ -100,14 +100,21 @@ describe("isLocalNetworkHost (G-1 leaf hop)", () => {
     for (const [ip, local] of [
       ["192.168.1.20", true],
       ["127.0.0.1", true],
+      ["100.101.102.103", false],
       ["8.8.8.8", false],
     ] as const) {
       expect(isLocalNetworkHost(new URL(`https://[::ffff:${ip}]`).hostname)).toBe(local);
     }
   });
 
-  test("anything else is a WAN hop", () => {
+  test("anything else is a WAN hop, a tailnet included", () => {
     for (const host of [
+      "100.64.0.1",
+      "100.101.102.103",
+      "100.127.255.254",
+      "fd7a:115c:a1e0::1",
+      "[fd7a:115c:a1e0:ab12::1]",
+      "machine.tailnet-name.ts.net",
       "8.8.8.8",
       "172.32.0.1",
       "100.128.0.1",
@@ -185,6 +192,7 @@ function relayBody(
   budget: DynamicCompressionBufferBudget,
   fetchBody: (signal: AbortSignal) => ReadableStream<Uint8Array>,
   headers: Record<string, string> = CODED_HEADERS,
+  localNetwork = true,
 ) {
   const target = response as unknown as ServerResponse;
   responseCompressionContexts.set(target, { mode: "on", acceptEncoding: "gzip" });
@@ -193,7 +201,10 @@ function relayBody(
     { method: "GET", headers: {} } as IncomingMessage,
     target,
     relayUrl,
-    () => ({ baseUrl: "https://leaf.test", headers: {} }),
+    // A LAN leaf is asked for identity, so a coded answer is one `fetch` decoded:
+    // the bytes below are the decoded ones, under the leaf's coded headers. Any
+    // other leaf's are its own, passed through undecoded.
+    () => ({ baseUrl: "https://leaf.test", headers: {}, localNetwork }),
     () => false,
     (async (_url: unknown, init: RequestInit) =>
       new Response(fetchBody(init.signal!), { headers })) as typeof fetch,
@@ -458,6 +469,128 @@ describe("relay buffer ownership", () => {
       expect(response.status).toBe(502);
       expect(response.headers["content-encoding"]).toBeUndefined();
       expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+    } finally {
+      clock.restore();
+    }
+  });
+});
+
+describe("a coded body passed through from a remote leaf", () => {
+  /** A leaf that sends 8 KiB, says it is being read again, and then stalls. */
+  function stallingLeaf() {
+    const stalled = Promise.withResolvers<void>();
+    const aborted = mock(() => {});
+    let first = true;
+    const body = (signal: AbortSignal) =>
+      new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            const abort = () => {
+              aborted();
+              controller.error(signal.reason);
+            };
+            signal.addEventListener("abort", abort, { once: true });
+          },
+          pull(controller) {
+            if (!first) return stalled.resolve();
+            first = false;
+            controller.enqueue(new Uint8Array(8 * KiB));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    return { body, stalled: stalled.promise, aborted };
+  }
+  const DECLARED = { ...CODED_HEADERS, "content-length": String(64 * KiB) };
+
+  test("drops the connection when the leaf stalls for 30 seconds", async () => {
+    const clock = installControlledTimeout(30_000);
+    const response = new PausedResponse(false);
+    const leaf = stallingLeaf();
+    try {
+      const budget = new DynamicCompressionBufferBudget();
+      const reserve = spyOn(budget, "tryReserve");
+      const relayed = relayBody(response, budget, leaf.body, DECLARED, false);
+      await leaf.stalled;
+      expect(response.headers["content-encoding"]).toBe("gzip");
+      expect(response.written).toBe(8 * KiB);
+      expect(reserve).not.toHaveBeenCalled();
+      expect(clock.advance()).toBe(1);
+      expect(await relayed).toBe(true);
+      expect(leaf.aborted).toHaveBeenCalledTimes(1);
+      // Never ended: a client must not take the short body for a whole one.
+      expect(response.destroyed).toBe(true);
+      expect(response.writableEnded).toBe(false);
+      clock.assertDrained();
+    } finally {
+      response.destroy();
+      clock.restore();
+    }
+  });
+
+  test("drops a client that stops reading for 30 seconds, and the leaf with it", async () => {
+    const clock = installControlledTimeout(30_000);
+    const response = new PausedResponse(true);
+    const cancelled = mock(() => {});
+    try {
+      const relayed = relayBody(
+        response,
+        new DynamicCompressionBufferBudget(),
+        () => source([8 * KiB, 8 * KiB], false, cancelled),
+        DECLARED,
+        false,
+      );
+      await response.firstWrite.promise;
+      expect(clock.advance()).toBe(1);
+      expect(await relayed).toBe(true);
+      expect(response.destroyed).toBe(true);
+      expect(response.written).toBe(8 * KiB);
+      expect(cancelled).toHaveBeenCalledTimes(1);
+      clock.assertDrained();
+    } finally {
+      response.destroy();
+      clock.restore();
+    }
+  });
+
+  test.each([
+    ["an event stream", { ...DECLARED, "content-type": "text/event-stream" }],
+    ["a body of no declared length", { "content-type": "text/plain", "content-encoding": "gzip" }],
+  ])("%s may be quiet for as long as it likes", async (_name, headers) => {
+    const clock = installControlledTimeout(30_000);
+    const response = new PausedResponse(false);
+    const leaf = stallingLeaf();
+    try {
+      const budget = new DynamicCompressionBufferBudget();
+      const relayed = relayBody(response, budget, leaf.body, headers, false);
+      await leaf.stalled;
+      expect(response.written).toBe(8 * KiB);
+      expect(clock.pendingCount()).toBe(0);
+      expect(response.destroyed).toBe(false);
+      response.destroy();
+      expect(await relayed).toBe(true);
+      expect(leaf.aborted).toHaveBeenCalledTimes(1);
+    } finally {
+      response.destroy();
+      clock.restore();
+    }
+  });
+
+  test("a whole body leaves no timer behind", async () => {
+    const clock = installControlledTimeout(30_000);
+    const response = new PausedResponse(false);
+    try {
+      const finished = once(response, "finish");
+      await relayBody(
+        response,
+        new DynamicCompressionBufferBudget(),
+        () => source([32 * KiB, 100 * KiB], true),
+        { ...CODED_HEADERS, "content-length": String(132 * KiB) },
+        false,
+      );
+      await finished;
+      expect(response.written).toBe(132 * KiB);
+      clock.assertDrained();
     } finally {
       clock.restore();
     }

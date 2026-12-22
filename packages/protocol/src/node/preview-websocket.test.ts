@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { connect, createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
 import { Duplex } from "node:stream";
+import { constants as zlibConstants, deflateRawSync } from "node:zlib";
 
 import {
   acceptPreviewWebSocket,
@@ -13,9 +15,12 @@ import {
 
 const servers: Server[] = [];
 const endpoints: PreviewWebSocket[] = [];
+/** Upgraded sockets a test answers by hand; `closeAllConnections` does not reach them. */
+const upgraded: Duplex[] = [];
 
 afterEach(async () => {
   for (const endpoint of endpoints.splice(0)) endpoint.terminate();
+  for (const socket of upgraded.splice(0)) socket.destroy();
   await Promise.all(
     servers.splice(0).map(
       (server) =>
@@ -86,10 +91,10 @@ async function client(port: number, maxPayload = 1024): Promise<PreviewWebSocket
 function frame(
   opcode: number,
   payload: Buffer,
-  options: { fin?: boolean; mask?: boolean } = {},
+  options: { fin?: boolean; mask?: boolean; rsv1?: boolean } = {},
 ): Buffer {
   const mask = options.mask ?? true;
-  const first = ((options.fin ?? true) ? 0x80 : 0) | opcode;
+  const first = ((options.fin ?? true) ? 0x80 : 0) | (options.rsv1 ? 0x40 : 0) | opcode;
   const maskBit = mask ? 0x80 : 0;
   let header: Buffer;
   if (payload.length < 126) header = Buffer.from([first, maskBit | payload.length]);
@@ -434,5 +439,185 @@ describe("preview websocket", () => {
     );
     expect(error).toBeInstanceOf(PreviewWebSocketHandshakeError);
     expect((error as PreviewWebSocketHandshakeError).status).toBe(403);
+  });
+});
+
+const AGREED = "permessage-deflate; server_no_context_takeover; client_no_context_takeover";
+
+/** One message's payload as a sender without context takeover writes it. */
+function deflated(payload: Buffer): Buffer {
+  const coded = deflateRawSync(payload, { finishFlush: zlibConstants.Z_SYNC_FLUSH });
+  return coded.subarray(0, coded.length - 4);
+}
+
+/** A server that answers the upgrade with `extensions` and then writes `frames`. */
+async function deflateServer(extensions: string | null, frames: Buffer[] = []) {
+  let offered: string | undefined;
+  const server = createServer();
+  server.on("upgrade", (request, socket) => {
+    offered = request.headers["sec-websocket-extensions"];
+    upgraded.push(socket);
+    socket.on("error", () => undefined);
+    socket.write(
+      [
+        "HTTP/1.1 101 Switching Protocols",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Accept: ${webSocketAccept(String(request.headers["sec-websocket-key"]))}`,
+        "Sec-WebSocket-Protocol: test.v1",
+        ...(extensions === null ? [] : [`Sec-WebSocket-Extensions: ${extensions}`]),
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    if (frames.length) socket.write(Buffer.concat(frames));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { port: (server.address() as AddressInfo).port, offered: () => offered };
+}
+
+async function inflatingClient(port: number, inflate = true, maxPayload = 64 * 1024) {
+  const ws = await connectPreviewWebSocket({
+    url: `ws://127.0.0.1:${port}/`,
+    protocol: "test.v1",
+    maxPayload,
+    connectTimeoutMs: 1_000,
+    handshakeTimeoutMs: 1_000,
+    inflate,
+  });
+  endpoints.push(ws);
+  const messages: Array<[string, boolean]> = [];
+  const changed = signal();
+  let closeCode: number | null = null;
+  ws.on("message", (data, binary) => {
+    messages.push([data.toString(), binary]);
+    changed.notify();
+  });
+  ws.on("close", (code) => {
+    closeCode = code;
+    changed.notify();
+  });
+  return { ws, messages, changed, closeCode: () => closeCode };
+}
+
+/** The code the client closed with after `frames`; the server never answers the close. */
+async function refusal(extensions: string | null, frames: Buffer[], inflate = true) {
+  const { port } = await deflateServer(extensions, frames);
+  const { ws, messages, changed, closeCode } = await inflatingClient(port, inflate, 1024);
+  ws.start();
+  await changed.until(() => closeCode() !== null);
+  expect(messages).toEqual([]);
+  return closeCode();
+}
+
+describe("preview websocket permessage-deflate (client, receive only)", () => {
+  test("inflates each message alone, whole or fragmented, beside plain ones", async () => {
+    const text = "Compiling module ".repeat(200);
+    const coded = deflated(Buffer.from(text));
+    const server = (opcode: number, payload: Buffer, options = {}) =>
+      frame(opcode, payload, { mask: false, ...options });
+    const { port, offered } = await deflateServer(AGREED, [
+      server(0x2, coded, { rsv1: true }),
+      server(0x1, Buffer.from("plain")),
+      server(0x1, coded.subarray(0, 10), { rsv1: true, fin: false }),
+      server(0x9, Buffer.from("p")),
+      server(0x0, coded.subarray(10)),
+      server(0x1, deflated(Buffer.alloc(0)), { rsv1: true }),
+    ]);
+    const { ws, messages, changed } = await inflatingClient(port);
+    ws.start();
+    await changed.until(() => messages.length === 4);
+    expect(offered()).toBe(AGREED);
+    expect(messages).toEqual([
+      [text, true],
+      ["plain", false],
+      [text, false],
+      ["", false],
+    ]);
+    expect(ws.isOpen).toBe(true);
+  });
+
+  test("a message that inflates past the payload bound closes with 1009", async () => {
+    // The frame itself is under the bound: only the inflated size is not.
+    const bomb = deflated(Buffer.alloc(100 * 1024));
+    expect(bomb.length).toBeLessThan(1024);
+    expect(await refusal(AGREED, [frame(0x2, bomb, { mask: false, rsv1: true })])).toBe(1009);
+  });
+
+  test("a message of exactly the payload bound arrives though deflating made it larger", async () => {
+    const maxPayload = 256 * 1024;
+    const payload = randomBytes(maxPayload);
+    const coded = deflated(payload);
+    expect(coded.length).toBeGreaterThan(maxPayload);
+    const rest = { mask: false, fin: false };
+    const { port } = await deflateServer(AGREED, [
+      frame(0x2, coded, { mask: false, rsv1: true }),
+      frame(0x2, coded.subarray(0, 1000), { ...rest, rsv1: true }),
+      frame(0x0, coded.subarray(1000, 200_000), rest),
+      frame(0x0, coded.subarray(200_000), { mask: false }),
+      // The same message again, so nothing of the last one is still counted.
+      frame(0x2, coded, { mask: false, rsv1: true }),
+    ]);
+    const { ws, messages, changed, closeCode } = await inflatingClient(port, true, maxPayload);
+    const received: Buffer[] = [];
+    ws.on("message", (data) => received.push(data));
+    ws.start();
+    await changed.until(() => messages.length === 3 || closeCode() !== null);
+    expect(closeCode()).toBeNull();
+    expect(received.map((data) => data.equals(payload))).toEqual([true, true, true]);
+  });
+
+  test("the room for deflate's overhead admits no larger message", async () => {
+    const whole = (payload: Buffer, rsv1: boolean) => [frame(0x2, payload, { mask: false, rsv1 })];
+    const fragmented = (payload: Buffer, rsv1: boolean) => [
+      frame(0x2, payload.subarray(0, 600), { mask: false, rsv1, fin: false }),
+      frame(0x0, payload.subarray(600), { mask: false }),
+    ];
+    // One byte over the bound, and past what even the wire may carry. A
+    // message that is not deflated has no such room.
+    const sent = [deflated(randomBytes(1025)), deflated(randomBytes(4096))]
+      .flatMap((coded) => [whole(coded, true), fragmented(coded, true)])
+      .concat([whole(randomBytes(1025), false), fragmented(randomBytes(1025), false)]);
+    const codes = await Promise.all(sent.map((frames) => refusal(AGREED, frames)));
+    expect(codes).toEqual(sent.map(() => 1009));
+  });
+
+  test("corrupt deflate data closes with 1007", async () => {
+    const corrupt = frame(0x2, Buffer.from([0xff, 0xff, 0xff, 0xff]), { mask: false, rsv1: true });
+    expect(await refusal(AGREED, [corrupt])).toBe(1007);
+  });
+
+  test("RSV1 is refused where it was not negotiated or does not belong", async () => {
+    const coded = deflated(Buffer.from("text"));
+    const marked = (opcode: number) => frame(opcode, coded, { mask: false, rsv1: true });
+    expect(await refusal(null, [marked(0x1)])).toBe(1002);
+    expect(await refusal(null, [marked(0x1)], false)).toBe(1002);
+    expect(await refusal(AGREED, [marked(0x9)])).toBe(1002);
+    expect(await refusal(AGREED, [marked(0x0)])).toBe(1002);
+  });
+
+  test("a server that declines is used uncompressed, and nothing is offered unasked", async () => {
+    const plain = frame(0x1, Buffer.from("plain"), { mask: false });
+    for (const inflate of [true, false]) {
+      const { port, offered } = await deflateServer(null, [plain]);
+      const { ws, messages, changed } = await inflatingClient(port, inflate);
+      ws.start();
+      await changed.until(() => messages.length === 1);
+      expect(messages).toEqual([["plain", false]]);
+      expect(offered()).toBe(inflate ? AGREED : undefined);
+    }
+  });
+
+  test("an answer this client cannot honour fails the handshake", async () => {
+    for (const answer of [
+      "permessage-deflate",
+      "permessage-deflate; server_no_context_takeover; client_max_window_bits=9",
+      "x-other; server_no_context_takeover",
+    ]) {
+      const { port } = await deflateServer(answer);
+      const error = await inflatingClient(port).catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(PreviewWebSocketHandshakeError);
+    }
   });
 });

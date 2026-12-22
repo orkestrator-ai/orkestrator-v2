@@ -241,7 +241,13 @@ export class NodeFiles {
             .some((part) => part.toLowerCase() === ".git")
         )
           throw new Error("Writing Git metadata is not allowed.");
-        if (!existing) await fs.mkdir(cursor);
+        // Another write may create the same directory first. Whatever is there
+        // now is checked below, exactly as one that existed all along.
+        if (!existing) {
+          await fs.mkdir(cursor).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "EEXIST") throw error;
+          });
+        }
         if (!isPathInsideRoot(await fs.realpath(cursor), root))
           throw new Error("The file path leaves its scope.");
       }
@@ -324,6 +330,25 @@ export class NodeFiles {
       sha256: await sha256File(file),
       executable: (stats.mode & 0o111) !== 0,
     };
+  }
+
+  /**
+   * The size of whatever a write that may not overwrite would leave alone at
+   * `relativePath`, without reading it, or null. Anything uncertain is null
+   * too: the write then decides, and reports what is wrong.
+   */
+  async existingSize(scope: NodeFileScope, relativePath: string): Promise<number | null> {
+    if (relativePath === SEED_MANIFEST) return null;
+    try {
+      const file = await this.resolve(scope, relativePath, false);
+      const inside = path.relative(await fs.realpath(await this.root(scope)), file);
+      const git = [relativePath, inside].some((name) =>
+        name.split(/[\\/]/).some((part) => part.toLowerCase() === ".git"),
+      );
+      return git ? null : (await fs.stat(file)).size;
+    } catch {
+      return null;
+    }
   }
 
   /** One chunk of a file, base64. */

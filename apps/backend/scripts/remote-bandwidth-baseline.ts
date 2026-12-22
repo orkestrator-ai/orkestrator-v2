@@ -6,7 +6,7 @@ import { configureLogger } from "@orkestrator/protocol/logger";
  * workloads, and measures what remote clients would receive:
  *
  *   mise exec -- bun apps/backend/scripts/remote-bandwidth-baseline.ts \
- *     [--transports body,on,websocket] [--workloads quiet,interactive,build,...] \
+ *     [--transports body,on,websocket,websocket-deflate] [--workloads quiet,interactive,build,...] \
  *     [--sessions 1,4] [--clients 3] [--no-slow-client] [--duration-ms 6000] \
  *     [--idle-ms 2000] [--keepalive-ms 5000] [--rate-kbps 0] [--latency-ms 0] \
  *     [--seed 1] [--out result.json]
@@ -20,6 +20,8 @@ import { configureLogger } from "@orkestrator/protocol/logger";
  *   on         the same two streams, compression `on` (streaming gzip)
  *   websocket  main SSE stream (`body`) + the terminal WebSocket, no message
  *              compression; output ACKs coalesced for 1 s like the browser
+ *   websocket-deflate  the same two, compression `on`: streaming gzip on the
+ *              main stream, and the client offers `permessage-deflate`
  *
  * Every client but the slow one reads normally. The slow client opens the same
  * streams and never reads them, so the gateway's slow-consumer limits decide
@@ -43,7 +45,7 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { connect as netConnect, type Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { constants as zlibConstants, createGunzip } from "node:zlib";
+import { constants as zlibConstants, createGunzip, inflateRawSync } from "node:zlib";
 
 import {
   decodeTerminalBinaryFrame,
@@ -61,8 +63,10 @@ import {
 } from "../src/terminal-websocket-server.js";
 
 export const BASELINE_SCHEMA = "orkestrator.remote-bandwidth-baseline.v1";
-export const TRANSPORTS = ["body", "on", "websocket"] as const;
+export const TRANSPORTS = ["body", "on", "websocket", "websocket-deflate"] as const;
 export type Transport = (typeof TRANSPORTS)[number];
+
+const usesWebSocket = (transport: Transport) => transport.startsWith("websocket");
 
 const ACK_DELAY_MS = 1_000;
 const TERMINAL_PREFIX = "terminal-output-";
@@ -261,7 +265,7 @@ export function parseOptions(argv: readonly string[]): BaselineOptions {
         throw new UsageError(`Unknown option ${flag}`);
     }
   }
-  if (options.transports.includes("websocket")) {
+  if (options.transports.some(usesWebSocket)) {
     for (const sessions of options.sessions) validateSocketCapacity(sessions, options);
   }
   return options;
@@ -366,13 +370,21 @@ function openSse(
  * A minimal RFC 6455 client over a raw socket, so the wire bytes are exact and
  * the slow client can really stop reading. Server frames are unfragmented
  * (the terminal gateway sends whole messages); client frames are masked.
+ * With `extensions` it offers `permessage-deflate` and inflates what arrives
+ * deflated; `onMessage` is told which messages those were.
  */
 export function rawWebSocket(
   port: number,
-  onMessage: (data: Buffer, binary: boolean) => void,
+  onMessage: (data: Buffer, binary: boolean, deflated: boolean) => void,
   onFailure: (error: Error) => void = () => undefined,
   timeoutMs = 10_000,
-): Promise<{ socket: Socket; send: (text: string) => void }> {
+  options: { path?: string; headers?: string[]; extensions?: string } = {},
+): Promise<{
+  socket: Socket;
+  send: (text: string) => void;
+  /** The extensions the server agreed to; empty for none. */
+  extensions: string;
+}> {
   return new Promise((resolve, reject) => {
     const key = randomBytes(16).toString("base64");
     const socket = netConnect(port, "127.0.0.1");
@@ -426,13 +438,15 @@ export function rawWebSocket(
         }
         clearTimeout(timer);
         upgraded = true;
-        resolve({ socket, send });
+        const extensions = /^sec-websocket-extensions: *(.*)$/im.exec(head)?.[1]?.trim() ?? "";
+        resolve({ socket, send, extensions });
       }
       for (;;) {
         if (buffer.byteLength < 2) return;
         const opcode = buffer[0]! & 0x0f;
+        const deflated = (buffer[0]! & 0x40) !== 0;
         if (
-          (buffer[0]! & 0xf0) !== 0x80 ||
+          (buffer[0]! & 0xf0) !== (deflated && options.extensions ? 0xc0 : 0x80) ||
           (buffer[1]! & 0x80) !== 0 ||
           ![1, 2, 8, 9, 10].includes(opcode)
         ) {
@@ -455,11 +469,18 @@ export function rawWebSocket(
           return;
         }
         if (buffer.byteLength < offset + length) return;
-        const payload = buffer.subarray(offset, offset + length);
+        const body = buffer.subarray(offset, offset + length);
         buffer = buffer.subarray(offset + length);
         try {
-          if (opcode === 1 || opcode === 2) onMessage(Buffer.from(payload), opcode === 2);
-          else if (opcode === 8) {
+          if (opcode === 1 || opcode === 2) {
+            const payload = deflated
+              ? inflateRawSync(Buffer.concat([body, Buffer.from([0, 0, 0xff, 0xff])]), {
+                  finishFlush: zlibConstants.Z_SYNC_FLUSH,
+                  maxOutputLength: 4 * 1024 * 1024,
+                })
+              : Buffer.from(body);
+            onMessage(payload, opcode === 2, deflated);
+          } else if (opcode === 8) {
             fail(new Error("Terminal WebSocket closed by server"));
             return;
           }
@@ -471,13 +492,15 @@ export function rawWebSocket(
     });
     socket.write(
       [
-        "GET /__orkestrator/terminal HTTP/1.1",
+        `GET ${options.path ?? "/__orkestrator/terminal"} HTTP/1.1`,
         `Host: 127.0.0.1:${port}`,
         "Upgrade: websocket",
         "Connection: Upgrade",
         `Sec-WebSocket-Key: ${key}`,
         "Sec-WebSocket-Version: 13",
         `Sec-WebSocket-Protocol: ${TERMINAL_WEBSOCKET_SUBPROTOCOL}`,
+        ...(options.extensions ? [`Sec-WebSocket-Extensions: ${options.extensions}`] : []),
+        ...(options.headers ?? []),
         "",
         "",
       ].join("\r\n"),
@@ -492,6 +515,7 @@ export async function openTerminalSocket(
   slow: boolean,
   onOutput: (sessionId: string, revision: number, at: number) => void,
   timeoutMs = 10_000,
+  deflate = false,
 ): Promise<ClientConnection> {
   const channels = new Map<number, { sessionId: string; generation: number; revision: number }>();
   let ackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -565,7 +589,12 @@ export async function openTerminalSocket(
       rejectReady(error);
     },
     timeoutMs,
+    deflate ? { extensions: "permessage-deflate; client_max_window_bits" } : {},
   );
+  if (deflate && !connection.extensions) {
+    connection.socket.destroy();
+    throw new Error("The gateway did not agree to permessage-deflate");
+  }
   send = connection.send;
   connection.socket.on("error", () => undefined);
   send(JSON.stringify({ type: "authenticate", version: 1, token }));
@@ -704,7 +733,7 @@ export async function runCase(
   workload: Workload,
   sessions: number,
 ): Promise<CaseResult> {
-  if (transport === "websocket") validateSocketCapacity(sessions, options);
+  if (usesWebSocket(transport)) validateSocketCapacity(sessions, options);
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "ork-bandwidth-"));
   const rendererRoot = path.join(dataDir, "dist");
   await mkdir(rendererRoot, { recursive: true });
@@ -727,7 +756,7 @@ export async function runCase(
     port: 0,
     env: { ORKESTRATOR_GATEWAY_TOKEN: token },
     allowNonTailscaleBind: true,
-    compression: transport === "on" ? "on" : "body",
+    compression: transport === "on" || transport === "websocket-deflate" ? "on" : "body",
     keepaliveMs: options.keepaliveMs,
   });
   const throttles: Throttle[] = [];
@@ -768,7 +797,7 @@ export async function runCase(
           },
         ),
       );
-      if (transport === "websocket") {
+      if (usesWebSocket(transport)) {
         remember(
           await openTerminalSocket(
             await clientPort(),
@@ -776,6 +805,8 @@ export async function runCase(
             sessionIds,
             slow,
             (sessionId, revision, at) => note(`${sessionId}:${revision}`, at),
+            undefined,
+            transport === "websocket-deflate",
           ),
         );
       } else {

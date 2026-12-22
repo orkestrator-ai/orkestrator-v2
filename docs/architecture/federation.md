@@ -973,7 +973,7 @@ button):
   with a web address (`targetsFromNodes`). The machines the command node
   controls are listed where their tiles are, then any other saved connection
   (`useTileOrder`). Each opening loads a new target list. Active rows use the command node's colour, and saved addresses
-  without a node ID or profile can use the colour of a matching HTTPS registry
+  without a node ID or profile (iOS) take the colour and the place of the machine with a matching HTTPS registry
   route. Choosing another machine hands command over (`requestCommandHandover`); one whose token is not saved here
   goes to Settings > Machines first.
 - With federation off the same slot is the switch-and-reload

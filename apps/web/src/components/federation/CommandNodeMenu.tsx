@@ -234,16 +234,10 @@ function CommandNodeTargets({ commandNode }: { commandNode: CommandNodeIdentity 
   const api = connectionsApi();
   const saved = useSwitchTargets(commandNode, api);
   const tileOrder = useTileOrder();
-  // The machines this command node controls go where their tiles are; a saved
-  // connection to any other machine follows, in the saved order. The connected
-  // target is the command node even while its connection names no node.
-  const targets = Array.isArray(saved)
-    ? tileOrder(saved, (target) => target.nodeId ?? (target.current ? commandNode.nodeId : null))
-    : saved;
   const nodes = usePortalNodes();
-  const colorOf = (target: SwitchTarget) => {
-    if (target.current) return commandNode.colorToken;
-    if (target.colorToken) return target.colorToken;
+  // The registry entry of a target that is not the command node. An iOS
+  // connection names no node, so its web address finds the entry instead.
+  const nodeOf = (target: SwitchTarget) => {
     const origin = target.nodeId ? undefined : httpsOrigin(target.address);
     return nodes.find(({ nodeId, view }) =>
       target.nodeId
@@ -252,8 +246,21 @@ function CommandNodeTargets({ commandNode }: { commandNode: CommandNodeIdentity 
           view.routes.some(
             (route) => route.kind === "https" && route.enabled && route.origin === origin,
           ),
-    )?.view.colorToken;
+    );
   };
+  // The machines this command node controls go where their tiles are; a saved
+  // connection to any other machine follows, in the saved order. The connected
+  // target is the command node even while its connection names no node.
+  const targets = Array.isArray(saved)
+    ? tileOrder(
+        saved,
+        (target) => target.nodeId ?? (target.current ? commandNode.nodeId : nodeOf(target)?.nodeId),
+      )
+    : saved;
+  const colorOf = (target: SwitchTarget) =>
+    target.current
+      ? commandNode.colorToken
+      : (target.colorToken ?? nodeOf(target)?.view.colorToken);
 
   return (
     <>

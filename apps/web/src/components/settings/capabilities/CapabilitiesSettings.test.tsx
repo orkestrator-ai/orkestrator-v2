@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import type {
+  CapabilityMachineSummary,
   CapabilityOperationSnapshot,
   CapabilityPackageDetail,
   CapabilityPackageSummary,
   CapabilitySetup,
 } from "@orkestrator/protocol/capability-resources";
 
+import { emptyPortalLayout } from "@orkestrator/protocol/portal-layout";
 import { capabilitiesApi } from "@/lib/backend/capabilities";
+import { portalLayoutStore } from "@/lib/portal/portal-layout";
 
+import { CapabilitiesSettings } from "./CapabilitiesSettings";
 import { ChangePreview } from "./ChangePreview";
 import { LibraryView } from "./LibraryView";
 import { PackageDetail } from "./PackageDetail";
@@ -198,4 +202,47 @@ test("a plan with approval reasons cannot be applied until reviewed, and applies
   await waitFor(() => expect(onApplied).toHaveBeenCalled());
   expect(apply.mock.calls[0]?.[0]).toBe("capop_1");
   expect(apply.mock.calls[0]?.[1]).toBe("sha256:plan");
+});
+
+test("the machine list follows the tiles as they move", async () => {
+  const machine = (nodeId: string, name: string): CapabilityMachineSummary => ({
+    nodeId,
+    name,
+    enrolled: true,
+    groups: [],
+    connection: "connected",
+    pendingOperationIds: [],
+    providers: [],
+    counts: {},
+  });
+  spyOn(capabilitiesApi, "listCapabilitySetups").mockResolvedValue({
+    revision: 1,
+    setups: [setup],
+  });
+  spyOn(capabilitiesApi, "listCapabilityDrift").mockResolvedValue({ drift: [] });
+  spyOn(capabilitiesApi, "listCapabilityMachines").mockResolvedValue({
+    machines: [machine("bk_self", "Desk"), machine("bk_a", "Attic"), machine("bk_b", "Studio")],
+    groups: [],
+  });
+  const setOrder = (revision: number, machineOrder: string[]) =>
+    portalLayoutStore.setState({
+      layout: { ...emptyPortalLayout(), revision, machineOrder },
+      loaded: true,
+      error: null,
+    });
+  const names = () =>
+    within(screen.getByTestId("capability-machines"))
+      .getAllByText(/^(Desk|Attic|Studio)$/)
+      .map((name) => name.textContent);
+  try {
+    // The revisions keep these orders should the test window's layout read answer.
+    setOrder(98, ["bk_b", "bk_self", "bk_a"]);
+    render(<CapabilitiesSettings initialTab="machines" />);
+    await waitFor(() => expect(names()).toEqual(["Studio", "Desk", "Attic"]));
+    act(() => setOrder(99, ["bk_a", "bk_b", "bk_self"]));
+    expect(names()).toEqual(["Attic", "Studio", "Desk"]);
+  } finally {
+    cleanup();
+    portalLayoutStore.setState({ layout: emptyPortalLayout(), loaded: false, error: null });
+  }
 });

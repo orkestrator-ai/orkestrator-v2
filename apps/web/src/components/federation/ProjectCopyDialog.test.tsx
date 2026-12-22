@@ -3,7 +3,9 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { ProjectCopyOptions, ProjectCopyRecord } from "@orkestrator/protocol/project-copy";
+import { emptyPortalLayout } from "@orkestrator/protocol/portal-layout";
 import { invoke } from "@/lib/native/backend";
+import { portalLayoutStore } from "@/lib/portal/portal-layout";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { FederationProvider } from "./FederationProvider";
 import { NodeActionRequestsDialog } from "./NodeActionRequestsDialog";
@@ -205,6 +207,40 @@ describe("copying a project to another machine", () => {
     await clock.advance(30_000);
     expect(count()).toBe(stopped);
     expect(coordinator.getDiagnostics().entries).toEqual([]);
+  });
+
+  test("machines are offered in tile order, the first that can take the copy chosen", async () => {
+    const spare = { ...OPTIONS.targets[1]!, nodeId: "bk_spare", nodeName: "Spare box" };
+    invokeMock.mockImplementation(async (command: string) =>
+      command === "get_project_copy_options"
+        ? { ...OPTIONS, targets: [...OPTIONS.targets, spare] }
+        : undefined,
+    );
+    portalLayoutStore.setState({
+      layout: {
+        ...emptyPortalLayout(),
+        revision: 99,
+        machineOrder: ["bk_down", "bk_spare", "bk_leaf"],
+      },
+      loaded: true,
+      error: null,
+    });
+    try {
+      renderInAppCommandScope(<ProjectCopyDialog />);
+      act(() =>
+        useProjectCopyStore.getState().open({ source: { nodeId: "bk_self", projectId: "p1" } }),
+      );
+      await screen.findByRole("radio", { name: "Spare box" });
+      const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+      expect(radios.map((radio) => [radio.getAttribute("aria-label"), radio.checked])).toEqual([
+        ["Old box", false],
+        ["Spare box", true],
+        ["Build box", false],
+      ]);
+    } finally {
+      cleanup();
+      portalLayoutStore.setState({ layout: emptyPortalLayout(), loaded: false, error: null });
+    }
   });
 
   test("a coordinator's copy request is approved from the copy dialog with the user's choices", async () => {

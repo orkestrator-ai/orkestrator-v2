@@ -22,7 +22,7 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
 import type { ScopeBackend } from "@/lib/backend/scope-backend";
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { inKnownTileOrder } from "@/lib/portal/machine-order";
+import { useTileOrder } from "@/lib/portal/machine-order";
 
 /**
  * The board's one line about other machines (docs/architecture/tickets.md,
@@ -219,9 +219,7 @@ const SYNC_STATUS_READ: TicketSyncReadOptions<BoardTicketSyncStatus> = {
   event: TICKET_SYNC_STATUS_EVENT,
   read: async (nodeBackend, projectId) => {
     const next = await nodeBackend.getTicketSyncStatus(projectId);
-    if (!next || !Array.isArray(next.nodes)) return null;
-    // Answered in registry order; the machines are named where their tiles are.
-    return { ...next, nodes: inKnownTileOrder(next.nodes, (node) => node.nodeId) };
+    return next && Array.isArray(next.nodes) ? next : null;
   },
   failed: (previous, projectId) => ({
     ...(previous?.projectId === projectId ? previous : { projectId, nodes: [], conflicts: [] }),
@@ -238,6 +236,27 @@ export function useTicketSyncStatus(
   boardRevision: unknown,
 ): BoardTicketSyncStatus | null {
   return useTicketSyncRead(projectId, boardRevision, SYNC_STATUS_READ);
+}
+
+/** Answered in registry order; the machines are named where their tiles are, as those move. */
+function SharedWithNodes({ nodes }: { nodes: TicketSyncNodeState[] }) {
+  const tileOrder = useTileOrder();
+  return tileOrder(nodes, (node) => node.nodeId).map((node) => {
+    const label = STATE_LABELS[node.state];
+    return (
+      <span
+        key={node.nodeId}
+        data-testid="ticket-sync-node"
+        data-state={node.state}
+        className="inline-flex items-center gap-1.5"
+        title={nodeTitle(node)}
+      >
+        <span aria-hidden="true" className={cn("h-2 w-2 rounded-full", STATE_DOTS[node.state])} />
+        <span className="font-medium text-foreground">{node.nodeName}</span>
+        {label && <span>· {label}</span>}
+      </span>
+    );
+  });
 }
 
 export function TicketSyncStrip({
@@ -307,26 +326,12 @@ export function TicketSyncStrip({
           of the repository that syncs with {leafStatus.syncedCopy.nodeName}.
         </span>
       )}
-      {status && status.nodes.length > 0 && <span>Tickets shared with</span>}
-      {status?.nodes.map((node) => {
-        const label = STATE_LABELS[node.state];
-        return (
-          <span
-            key={node.nodeId}
-            data-testid="ticket-sync-node"
-            data-state={node.state}
-            className="inline-flex items-center gap-1.5"
-            title={nodeTitle(node)}
-          >
-            <span
-              aria-hidden="true"
-              className={cn("h-2 w-2 rounded-full", STATE_DOTS[node.state])}
-            />
-            <span className="font-medium text-foreground">{node.nodeName}</span>
-            {label && <span>· {label}</span>}
-          </span>
-        );
-      })}
+      {status && status.nodes.length > 0 && (
+        <>
+          <span>Tickets shared with</span>
+          <SharedWithNodes nodes={status.nodes} />
+        </>
+      )}
       {latest && (
         <button
           type="button"

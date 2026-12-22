@@ -59,6 +59,9 @@ export interface HandoverMachine {
   connectionId?: string;
 }
 
+/** One line of the checklist: the command node in charge, or a machine that can go with it. */
+export type HandoverRow = { kind: "self" } | { kind: "machine"; machine: HandoverMachine };
+
 export type HandoverPlan =
   | { kind: "already-command-node" }
   | {
@@ -66,6 +69,8 @@ export type HandoverPlan =
       preview: CommandHandoverPreview;
       /** Machines the target does not control yet, all chosen by default. */
       machines: HandoverMachine[];
+      /** The current command node and `machines` where their tiles are, device-only ones last. */
+      rows: HandoverRow[];
       /** Records on the target that refuse the current command node, cleared on confirm. */
       repairs: CommandHandoverRepair[];
       targetInspectionComplete: boolean;
@@ -126,11 +131,7 @@ export async function loadHandoverPlan(target: HandoverTarget): Promise<Handover
   } else {
     throw new Error("This client cannot make that machine the command node.");
   }
-  // The candidates arrive in registry order; they are listed where the machine tiles are.
-  const machines: HandoverMachine[] = inKnownTileOrder(
-    preview.candidates,
-    (entry) => entry.nodeId,
-  ).map((entry) => ({
+  const machines: HandoverMachine[] = preview.candidates.map((entry) => ({
     key: `node:${entry.nodeId}`,
     name: entry.displayName,
     ...(entry.colorToken ? { colorToken: entry.colorToken } : {}),
@@ -139,7 +140,12 @@ export async function loadHandoverPlan(target: HandoverTarget): Promise<Handover
     ...(entry.hasCredential ? {} : { note: "No token is saved for it" }),
   }));
   if (api) machines.push(...deviceOnlyMachines(await api.list(), preview, target.connectionId));
-  return { kind: "plan", preview, machines, repairs, targetInspectionComplete };
+  // The candidates arrive in registry order, without the command node in charge.
+  const rows = inKnownTileOrder<HandoverRow>(
+    [{ kind: "self" }, ...machines.map((machine) => ({ kind: "machine" as const, machine }))],
+    (row) => (row.kind === "self" ? preview.self.nodeId : row.machine.nodeId),
+  );
+  return { kind: "plan", preview, machines, rows, repairs, targetInspectionComplete };
 }
 
 export async function runHandover(

@@ -1481,6 +1481,89 @@ describe("the sidebar order the command node keeps", () => {
     );
   });
 
+  test("the switcher places an iOS connection without a node ID by its web address", async () => {
+    const fake = installDesktopFake({
+      list: connectionList([MACHINE_A, MACHINE_B]),
+      datasets: { a: sharedIdDataset("idle"), b: sharedIdDataset("idle") },
+      layout: { revision: 1, machineOrder: ["bk_a", "bk_self", "bk_b"] },
+    });
+    const saved = (id: string, name: string, address: string, active = false) => ({
+      id,
+      name,
+      address,
+      active,
+      kind: "remote" as const,
+      requiresToken: false,
+      lastConnectedAt: "2026-11-20T00:00:00Z",
+    });
+    fake.connections.list.mockResolvedValue({
+      activeConnectionId: "ios-current",
+      credentialStorage: "secure",
+      connections: [
+        saved("ios-other", "Other", "https://other.example"),
+        saved("ios-b", "Saved B", MACHINE_B.address!),
+        saved("ios-current", "Current", "https://current.example", true),
+        saved("ios-a", "Saved A", `${MACHINE_A.address}:443/`),
+      ],
+    });
+    renderWithFederation(<SwitcherOnly />);
+    const menu = await openSwitcher();
+    await waitFor(() =>
+      expect(
+        within(menu)
+          .getAllByRole("menuitemradio")
+          .map((item) => item.getAttribute("aria-label")!.split(",")[0]),
+      ).toEqual(["Saved A", "Current", "Saved B", "Other"]),
+    );
+  });
+
+  test("the handover checklist follows the stored order, each row its own choice", async () => {
+    const fake = installDesktopFake({
+      list: connectionList([MACHINE_A, MACHINE_B, remoteConnection("c", "Machine C", "teal")]),
+      datasets: {},
+      layout: { revision: 1, machineOrder: ["bk_c", "bk_self", "bk_b", "bk_a"] },
+    });
+    renderWithFederation(<SwitcherOnly />);
+    const menu = await openSwitcher();
+    await waitFor(() =>
+      expect(within(menu).getAllByRole("menuitemradio")[0]!.textContent).toContain("Machine C"),
+    );
+    // Saved on this device only: no tile, so it goes last.
+    fake.connections.list.mockResolvedValue(
+      connectionList([remoteConnection("saved", "Saved machine", "teal"), MACHINE_A, MACHINE_B]),
+    );
+    fireEvent.click(await switchTarget(menu, /^Machine B/));
+    const dialog = await screen.findByTestId("command-handover-dialog");
+    const self = "This computer, the current command node";
+    await waitFor(() =>
+      expect(
+        within(dialog)
+          .getAllByRole("checkbox")
+          .map((box) => box.getAttribute("aria-label")),
+      ).toEqual(["Machine C", self, "Machine A", "Saved machine"]),
+    );
+    const checked = (name: string) =>
+      within(dialog).getByRole("checkbox", { name }).getAttribute("aria-checked");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: self }));
+    expect([checked("Machine C"), checked(self), checked("Machine A")]).toEqual([
+      "true",
+      "false",
+      "true",
+    ]);
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Machine C" }));
+    expect(checked(self)).toBe("false");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make command node" }));
+    await waitFor(() =>
+      expect(fake.connections.handOverCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nodeIds: ["bk_a"],
+          connectionIds: ["saved"],
+          includeSelf: false,
+        }),
+      ),
+    );
+  });
+
   test("the repository list hides a machine that is not connected", async () => {
     installDesktopFake({
       list: connectionList([

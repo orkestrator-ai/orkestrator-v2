@@ -34,6 +34,9 @@ function committedCheckoutTemplate(): Promise<string> {
     // config, so commits in them start none either.
     await runCommand("git", ["config", "maintenance.auto", "false"], { cwd: checkout });
     await runCommand("git", ["config", "gc.auto", "0"], { cwd: checkout });
+    // Git's sample hooks never run, and are half the files a copy would make.
+    const hooks = path.join(checkout, ".git", "hooks");
+    for (const name of await fs.readdir(hooks)) await fs.rm(path.join(hooks, name));
     await fs.writeFile(path.join(checkout, "README.md"), "initial\n");
     await runCommand("git", ["add", "README.md"], { cwd: checkout });
     await runCommand("git", ["commit", "-m", "initial"], { cwd: checkout });

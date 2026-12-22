@@ -1,6 +1,6 @@
 import { eventSink } from "../backend-emit.js";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChangeEvidenceSpool } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
@@ -32,6 +32,31 @@ export interface Harness {
   database(): StorageDatabase;
 }
 
+/**
+ * The committed repository every harness starts from, built once per file and
+ * copied, so a harness costs no Git process. Keyed by the temporary directory,
+ * which the test preload gives each file and removes with everything in it.
+ */
+const templates = new Map<string, string>();
+
+function repositoryTemplate(): string {
+  const tmp = tmpdir();
+  const cached = templates.get(tmp);
+  if (cached) return cached;
+  const repo = mkdtempSync(join(tmp, "ork-ct-template-"));
+  process.once("exit", () => rmSync(repo, { recursive: true, force: true }));
+  git(repo, "init", "-q", "-b", "main");
+  // Git's sample hooks never run, and are half the files a copy would make.
+  const hooks = join(repo, ".git", "hooks");
+  for (const name of readdirSync(hooks)) rmSync(join(hooks, name));
+  writeFileSync(join(repo, "a.txt"), "one\ntwo\n");
+  git(repo, "add", ".");
+  // Detached maintenance could change the object directory during a copy.
+  git(repo, "-c", "maintenance.auto=false", "commit", "-qm", "init");
+  templates.set(tmp, repo);
+  return repo;
+}
+
 export function createHarness(
   options: {
     policy?: Partial<ChangeTrackingPolicy>;
@@ -46,10 +71,7 @@ export function createHarness(
   const dataDir = mkdtempSync(join(tmpdir(), "ork-ct-data-"));
   const repo = mkdtempSync(join(tmpdir(), "ork-ct-repo-"));
   if (options.repo !== false) {
-    git(repo, "init", "-q", "-b", "main");
-    writeFileSync(join(repo, "a.txt"), "one\ntwo\n");
-    git(repo, "add", ".");
-    git(repo, "commit", "-qm", "init");
+    cpSync(repositoryTemplate(), repo, { recursive: true });
   }
   let database: StorageDatabase | null = null;
   const events: Array<{ event: string; payload: unknown }> = [];

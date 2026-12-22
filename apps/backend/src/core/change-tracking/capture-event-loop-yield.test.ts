@@ -107,8 +107,10 @@ describe("eventLoopYielder", () => {
 });
 
 describe("a warm host capture (S-1)", () => {
-  test("lets a short timer keep firing while it walks five thousand files", async () => {
-    const root = fixture(5_000);
+  test("lets a short timer keep firing while it walks two thousand files", async () => {
+    // Walking these takes several yield intervals; the walk is what is timed.
+    const files = 2_000;
+    const root = fixture(files);
     // The service's one-hour fence grace (policy-registry.ts): an unchanged,
     // recently fenced object is reused without I/O, the path S-1 measured.
     // The store's default grace of 0 renews every fence with an async utimes,
@@ -122,7 +124,7 @@ describe("a warm host capture (S-1)", () => {
     // the second pass: the warm path, which never leaves the thread.
     const executor = new HostCaptureExecutor(root, 0);
     const cold = captured(await captureWorktree({ executor, store }));
-    expect(cold.manifest.entries).toHaveLength(5_000);
+    expect(cold.manifest.entries).toHaveLength(files);
 
     const { walk, timed } = timedWalk(executor);
     const fires: number[] = [];
@@ -140,7 +142,7 @@ describe("a warm host capture (S-1)", () => {
     } finally {
       clearInterval(probe);
     }
-    expect(warm.coverage.metadataReused).toBe(5_000);
+    expect(warm.coverage.metadataReused).toBe(files);
     expect(warm.manifestId).toBe(cold.manifestId);
     const during = fires.filter((at) => at >= walk.start && at <= walk.end);
     // A walk shorter than one yield interval has nothing to prove.

@@ -84,6 +84,7 @@ export function createFixture(
     onHostConfigChange?: () => void;
     /** Added Claude accounts' directories (`claude-account-copies.ts`). */
     claudeAccountHomes?: () => Promise<string[]>;
+    lockWaitMs?: number;
   } = {},
 ): Fixture {
   const root = mkdtempSync(path.join(tmpdir(), "mcp-mgmt-"));
@@ -170,6 +171,7 @@ export function createFixture(
   };
   const newService = () =>
     new McpManagementService({
+      lockWaitMs: options.lockWaitMs,
       dataDir,
       home,
       env: options.env ?? {},

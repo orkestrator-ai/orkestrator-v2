@@ -1,5 +1,5 @@
 /**
- * Path flags for CI's narrow jobs (efficiency plan item 2007, finding V-4).
+ * Path flags for CI's gated jobs (efficiency plan item 2007, finding V-4).
  *
  * Six of CI's job runs check one narrow thing each: the preview worker's
  * staged context and its parity on two other hosts, the mobile shell in two
@@ -9,6 +9,10 @@
  * when its flag is `true`. The `test` gate job treats a job skipped by its
  * flag as passing, so the one required check still reports on every pull
  * request.
+ *
+ * The backend and workspace test shards have flags too, decided the other way
+ * round: such a shard runs unless every changed path is known not to reach it
+ * ({@link SHARD_IGNORED_PATHS}), so a path nobody thought about runs the tests.
  *
  * Every flag is `true` for a push to `main` (`--all`) and whenever the changed
  * paths cannot be listed, so a missing pattern here costs at most one pull
@@ -85,7 +89,61 @@ export const CHANGE_FLAGS = {
   ],
 } as const satisfies Record<string, readonly string[]>;
 
-export type ChangeFlag = keyof typeof CHANGE_FLAGS;
+/**
+ * Paths a test shard's suites cannot observe. `except` names the files under an
+ * ignored tree that they do import, run or read; `tests/unit/ci-workflows.test.ts`
+ * derives those from the sources (`ci-shard-inputs.ts`) and fails when one is
+ * missing here.
+ */
+export const SHARD_IGNORED_PATHS = {
+  /** `test-backend` (two runs): the backend package. */
+  "test-backend": {
+    ignore: [
+      "docs/**",
+      "*.md",
+      "**/AGENTS.md",
+      "**/CLAUDE.md",
+      "apps/web/**",
+      "apps/web-public/**",
+      "e2e/**",
+      "tests/unit/**",
+    ],
+    except: [
+      "apps/web/src/components/settings/mcp-servers/mcp-live-join.ts",
+      "apps/web/src/lib/backend.ts",
+      "apps/web/src/lib/backend/**",
+      "apps/web/src/lib/native-session-read-policy.ts",
+      "apps/web/src/lib/native/terminal-websocket-client.ts",
+      "apps/web/src/lib/terminal-osc52.ts",
+      "e2e/fixture/data-saving-gateway-server.ts",
+      "e2e/fixture/sse-gzip-gateway-server.ts",
+      "tests/unit/gnu-shell-tools.ts",
+    ],
+  },
+  /**
+   * `test-workspace`: every other workspace package. Its tests import most of
+   * the backend, so little but documentation can skip it.
+   */
+  "test-workspace": {
+    ignore: ["docs/**", "*.md", "**/AGENTS.md", "**/CLAUDE.md", "tests/unit/**"],
+    except: [
+      "README.md",
+      "docs/architecture/logging.md",
+      "docs/development/agent-testing.md",
+      "docs/development/releasing.md",
+      "docs/development/source-hint-emitter.md",
+    ],
+  },
+} as const satisfies Record<string, { ignore: readonly string[]; except: readonly string[] }>;
+
+export type ShardFlag = keyof typeof SHARD_IGNORED_PATHS;
+export type ChangeFlag = keyof typeof CHANGE_FLAGS | ShardFlag;
+
+/** Every flag this script publishes, in output order. */
+export const ALL_CHANGE_FLAGS = [
+  ...Object.keys(CHANGE_FLAGS),
+  ...Object.keys(SHARD_IGNORED_PATHS),
+] as ChangeFlag[];
 
 const globs = new Map<string, Bun.Glob>();
 function matches(pattern: string, file: string): boolean {
@@ -97,18 +155,32 @@ function matches(pattern: string, file: string): boolean {
   return glob.match(file);
 }
 
-/** Each narrow job's flag for a list of changed repository paths. */
+/** Whether a changed path may affect a test shard; unknown paths may. */
+function reachesShard(flag: ShardFlag, file: string): boolean {
+  const { ignore, except } = SHARD_IGNORED_PATHS[flag];
+  return (
+    except.some((pattern) => matches(pattern, file)) ||
+    !ignore.some((pattern) => matches(pattern, file))
+  );
+}
+
+/** Each gated job's flag for a list of changed repository paths. */
 export function changeFlags(files: readonly string[]): Record<ChangeFlag, boolean> {
   const touches = (patterns: readonly string[]) =>
     files.some((file) => patterns.some((pattern) => matches(pattern, file)));
   const shared = touches(SHARED_PATHS);
-  return Object.fromEntries(
-    Object.entries(CHANGE_FLAGS).map(([flag, patterns]) => [flag, shared || touches(patterns)]),
-  ) as Record<ChangeFlag, boolean>;
+  return Object.fromEntries([
+    ...Object.entries(CHANGE_FLAGS).map(([flag, patterns]) => [flag, shared || touches(patterns)]),
+    // No listed path is no evidence that a shard is unaffected.
+    ...(Object.keys(SHARD_IGNORED_PATHS) as ShardFlag[]).map((flag) => [
+      flag,
+      shared || files.length === 0 || files.some((file) => reachesShard(flag, file)),
+    ]),
+  ]) as Record<ChangeFlag, boolean>;
 }
 
 export function allFlags(): Record<ChangeFlag, boolean> {
-  return Object.fromEntries(Object.keys(CHANGE_FLAGS).map((flag) => [flag, true])) as Record<
+  return Object.fromEntries(ALL_CHANGE_FLAGS.map((flag) => [flag, true])) as Record<
     ChangeFlag,
     boolean
   >;
@@ -124,6 +196,6 @@ if (import.meta.main) {
   const all = process.argv.includes("--all");
   const files = all ? [] : (await Bun.stdin.text()).split("\0").filter(Boolean);
   const flags = all ? allFlags() : changeFlags(files);
-  process.stderr.write(all ? "Every narrow job runs.\n" : `${files.length} changed path(s).\n`);
+  process.stderr.write(all ? "Every gated job runs.\n" : `${files.length} changed path(s).\n`);
   process.stdout.write(formatFlags(flags));
 }

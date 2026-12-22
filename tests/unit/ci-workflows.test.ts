@@ -2,7 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
-import { allFlags, CHANGE_FLAGS, changeFlags } from "../../scripts/ci-changes";
+import {
+  ALL_CHANGE_FLAGS,
+  allFlags,
+  type ChangeFlag,
+  changeFlags,
+  SHARD_IGNORED_PATHS,
+  type ShardFlag,
+} from "../../scripts/ci-changes";
 import {
   evaluateGate,
   jobsNeedingLegs,
@@ -15,10 +22,13 @@ import { pruneTurboCache, summaryTaskHashes } from "../../scripts/ci-turbo-cache
 import {
   buildConcurrentGroups,
   GUARD_STAGE_TEST_FILES,
+  selectedGroupContention,
   selectedTestGroups,
   TEST_GROUP_KEYS,
 } from "../../scripts/test-all";
+import { TEST_CONTENTIONS } from "../../scripts/test-tiers";
 import { nativeWebPlatform } from "../register-dom";
+import { ignoredShardInputs } from "./ci-shard-inputs";
 
 // The root preload installs Happy DOM's Response, which `Bun.serve` rejects.
 const NativeResponse = nativeWebPlatform.Response;
@@ -48,6 +58,7 @@ type Workflow = {
           include?: {
             shard?: string;
             groups?: string;
+            contention?: string;
             name?: string;
             runner?: string;
             "qualify-claude"?: boolean;
@@ -84,6 +95,16 @@ function gateEnv(): Record<string, string | undefined> {
 
 const workflow = (name: string) =>
   Bun.YAML.parse(read(`.github/workflows/${name}.yml`)) as Workflow;
+
+/** The jobs that run the aggregate's shards, all with the same steps. */
+const SHARD_JOBS = ["test-shard", "test-backend", "test-workspace"] as const;
+
+/** Every flag off except the named ones. */
+const onlyFlags = (...on: ChangeFlag[]) =>
+  Object.fromEntries(ALL_CHANGE_FLAGS.map((flag) => [flag, on.includes(flag)])) as Record<
+    ChangeFlag,
+    boolean
+  >;
 
 describe("CI workflow contracts", () => {
   test("mobile browser cache keys separate Ubuntu releases and rotate only APT daily", () => {
@@ -331,14 +352,31 @@ describe("CI workflow contracts", () => {
 
   test("the test shards together run every aggregate group exactly once", () => {
     const jobs = workflow("ci").jobs;
-    const shard = jobs["test-shard"]!;
-    const step = shard.steps!.find((step) => step.run === "mise run test:full");
+    const steps = jobs["test-shard"]!.steps!;
+    for (const id of SHARD_JOBS) expect(jobs[id]!.steps, id).toEqual(steps);
+    const step = steps.find((step) => step.run === "mise run test:full");
     expect(step?.env?.ORKESTRATOR_TEST_GROUPS).toBe("${{ matrix.groups }}");
+    expect(step?.env?.ORKESTRATOR_TEST_GROUP_CONTENTION).toBe("${{ matrix.contention }}");
     // Each shard fits the default group deadline; raising it is not the fix.
     expect(step?.env?.ORKESTRATOR_TEST_GROUP_TIMEOUT_MS).toBeUndefined();
-    const shards = shard.strategy!.matrix.include!;
-    expect(shards.flatMap((entry) => entry.groups!.split(",")).sort()).toEqual(
-      [...TEST_GROUP_KEYS].sort(),
+    const shards = SHARD_JOBS.flatMap((id) => jobs[id]!.strategy!.matrix.include!);
+    // Shard names key the Turbo cache and the uploaded logs.
+    expect(new Set(shards.map((entry) => entry.shard)).size).toBe(shards.length);
+    // A shard that names no contention class runs both of them.
+    const runs = shards.flatMap((entry) => {
+      const only = selectedGroupContention({
+        ORKESTRATOR_TEST_GROUP_CONTENTION: entry.contention,
+      });
+      return entry
+        .groups!.split(",")
+        .flatMap((group) =>
+          (only ? [only] : TEST_CONTENTIONS).map((contention) => `${group}:${contention}`),
+        );
+    });
+    expect(runs.sort()).toEqual(
+      TEST_GROUP_KEYS.flatMap((group) =>
+        TEST_CONTENTIONS.map((contention) => `${group}:${contention}`),
+      ).sort(),
     );
     // The paired AppArmor evidence comes from one host.
     expect(shards.filter((entry) => entry["qualify-claude"])).toHaveLength(1);
@@ -347,7 +385,7 @@ describe("CI workflow contracts", () => {
     // reports failure rather than going missing when a shard fails.
     const gate = jobs.test!;
     expect(gate.name).toBe("Unit and integration tests");
-    expect(gate.needs).toContain("test-shard");
+    for (const id of SHARD_JOBS) expect(gate.needs).toContain(id);
     // A draft skips it (GitHub cannot merge a draft; marking it ready starts a run).
     expect(gate.if).toBe(
       "${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
@@ -582,10 +620,15 @@ describe("CI workflow contracts", () => {
 });
 
 /** The six narrow job runs (efficiency plan item 2007, finding V-4) and their flags. */
-const NARROW_JOBS: Record<string, keyof typeof CHANGE_FLAGS> = {
+const NARROW_JOBS: Record<string, ChangeFlag> = {
   "worker-context": "worker-context",
   "mobile-shell-browser": "mobile-shell",
   "claude-hook-only-windows": "claude-windows",
+};
+/** The test shards a pull request can skip. */
+const GATED_SHARDS: Record<string, ShardFlag> = {
+  "test-backend": "test-backend",
+  "test-workspace": "test-workspace",
 };
 const LOCK_HASH = "${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}";
 
@@ -597,7 +640,7 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     expect(changes.needs).toBeUndefined();
     expect(changes.outputs).toEqual(
       Object.fromEntries(
-        Object.keys(CHANGE_FLAGS).map((flag) => [flag, `\${{ steps.flags.outputs.${flag} }}`]),
+        ALL_CHANGE_FLAGS.map((flag) => [flag, `\${{ steps.flags.outputs.${flag} }}`]),
       ),
     );
     const checkout = changes.steps!.find((step) => step.uses?.startsWith("actions/checkout@"));
@@ -625,7 +668,16 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     expect(parity.if).toBeUndefined();
     runs += parity.strategy!.matrix.runner!.length;
     expect(runs).toBe(6);
-    // Lint, typecheck and the test shards run on every change.
+    for (const [id, flag] of Object.entries(GATED_SHARDS)) {
+      expect({ id, needs: jobs[id]!.needs, if: jobs[id]!.if }).toEqual({
+        id,
+        needs: "changes",
+        if:
+          "${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && " +
+          `needs.changes.outputs.${flag} == 'true' }}`,
+      });
+    }
+    // Lint, typecheck and the root and bridge shard run on every change.
     for (const id of ["oxc", "typecheck", "test-shard"]) {
       expect({ id, needs: jobs[id]!.needs, if: jobs[id]!.if }).toEqual({
         id,
@@ -652,10 +704,10 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
     const docsOnly = (): Needs => {
       const needs: Needs = {
-        changes: { result: "success", outputs: formatFlagsRecord(changeFlags(["README.md"])) },
+        changes: { result: "success", outputs: formatFlagsRecord(changeFlags(["docs/README.md"])) },
       };
       for (const id of Object.keys(jobs).filter((id) => id !== "test" && id !== "changes")) {
-        const skipped = id in NARROW_JOBS || id === "worker-context-parity";
+        const skipped = id in NARROW_JOBS || id in GATED_SHARDS || id === "worker-context-parity";
         needs[id] = { result: skipped ? "skipped" : "success", outputs: {} };
       }
       return needs;
@@ -666,7 +718,7 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
         env: { ...gateEnv(), NEEDS: JSON.stringify(needs) },
       });
 
-    // A documentation-only pull request: six narrow runs skipped, gate green.
+    // A documentation-only pull request: the gated jobs are skipped, gate green.
     const passing = run(docsOnly());
     expect({ code: passing.exitCode, stderr: passing.stderr.toString() }).toEqual({
       code: 0,
@@ -676,10 +728,13 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     const unexpected = docsOnly();
     unexpected.changes!.outputs["mobile-shell"] = "true";
     expect(run(unexpected).exitCode).toBe(1);
-    // Lint, typecheck and the shards are never skippable.
-    for (const id of ["oxc", "typecheck", "test-shard", "changes"]) {
+    // Lint, typecheck and the ungated shard are never skippable, nor is a
+    // gated shard whose flag asked for it.
+    for (const id of ["oxc", "typecheck", "test-shard", "changes", ...Object.keys(GATED_SHARDS)]) {
       for (const result of ["failure", "skipped", "cancelled"]) {
         const needs = docsOnly();
+        const flag = GATED_SHARDS[id];
+        if (flag) needs.changes!.outputs[flag] = "true";
         needs[id]!.result = result;
         const failed = run(needs);
         expect({ id, result, code: failed.exitCode }).toEqual({ id, result, code: 1 });
@@ -695,30 +750,24 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
   });
 
   test("path flags skip the narrow jobs for documentation and run them for their inputs", () => {
-    expect(changeFlags(["docs/README.md", "plans/efficiency/0000-index.md", "AGENTS.md"])).toEqual({
-      "worker-context": false,
-      "mobile-shell": false,
-      "claude-windows": false,
-    });
+    expect(changeFlags(["docs/README.md", "docs/todo/0000-index.md", "AGENTS.md"])).toEqual(
+      onlyFlags(),
+    );
     // Backend or bridge-only changes outside the narrow inputs skip them too.
     expect(
       changeFlags(["apps/backend/src/core/index.ts", "bridges/codex-bridge/src/index.ts"]),
-    ).toEqual({ "worker-context": false, "mobile-shell": false, "claude-windows": false });
+    ).toEqual(onlyFlags("test-backend", "test-workspace"));
     expect(changeFlags(["docker/artifact-preview-worker/build.sh"])["worker-context"]).toBe(true);
     expect(
       changeFlags(["apps/backend/src/core/transcript-artifacts/preview-jobs.ts"])["worker-context"],
     ).toBe(true);
     expect(changeFlags(["e2e/MobileAppShellLayout.spec.ts"])["mobile-shell"]).toBe(true);
-    expect(changeFlags(["scripts/build-component-fixture.sh"])).toEqual({
-      "worker-context": false,
-      "mobile-shell": true,
-      "claude-windows": false,
-    });
-    expect(changeFlags(["apps/backend/src/core/permission-rules/request-detail.ts"])).toEqual({
-      "worker-context": false,
-      "mobile-shell": true,
-      "claude-windows": false,
-    });
+    expect(changeFlags(["scripts/build-component-fixture.sh"])).toEqual(
+      onlyFlags("mobile-shell", "test-backend", "test-workspace"),
+    );
+    expect(changeFlags(["apps/backend/src/core/permission-rules/request-detail.ts"])).toEqual(
+      onlyFlags("mobile-shell", "test-backend", "test-workspace"),
+    );
     expect(changeFlags(["packages/protocol/src/index.ts"])).toEqual(allFlags());
     expect(changeFlags(["bridges/claude-bridge/src/index.ts"])["claude-windows"]).toBe(true);
     expect(changeFlags(["tests/setup-node.ts"])["claude-windows"]).toBe(true);
@@ -735,12 +784,63 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
   });
 
   test("patched-dependency guard changes run the jobs that use the test runner", () => {
-    expect(changeFlags(["tests/source-guards/patched-dependencies.ts"])).toEqual({
-      "worker-context": false,
-      "mobile-shell": true,
-      "claude-windows": true,
-    });
+    expect(changeFlags(["tests/source-guards/patched-dependencies.ts"])).toEqual(
+      onlyFlags("mobile-shell", "claude-windows", "test-backend", "test-workspace"),
+    );
   });
+
+  test("a gated shard is skipped only when every changed path is known not to reach it", () => {
+    const shards = (...files: string[]) => {
+      const flags = changeFlags(files);
+      return (Object.keys(SHARD_IGNORED_PATHS) as ShardFlag[]).filter((flag) => flags[flag]);
+    };
+    expect(shards("docs/todo/0000-index.md", "tests/unit/ci-workflows.test.ts")).toEqual([]);
+    expect(shards("apps/web/src/App.tsx", "docs/todo/0000-index.md")).toEqual(["test-workspace"]);
+    expect(shards("apps/web-public/src/LandingPage.tsx")).toEqual(["test-workspace"]);
+    // The workspace packages import the backend, and the backend the others.
+    for (const file of [
+      "apps/backend/src/main.ts",
+      "apps/desktop/electron/ipc.ts",
+      "packages/cli/src/index.ts",
+      "bridges/pi-bridge/src/models.ts",
+      "docker/Dockerfile",
+      "tests/setup.ts",
+      "a-new-directory/file.ts",
+    ])
+      expect({ file, shards: shards(file) }).toEqual({
+        file,
+        shards: ["test-backend", "test-workspace"],
+      });
+    // One path that may reach a shard outweighs any number that cannot.
+    expect(shards("docs/a.md", "docs/b.md", "apps/web/src/App.tsx", "docker/Dockerfile")).toEqual([
+      "test-backend",
+      "test-workspace",
+    ]);
+    // An empty list is not evidence that nothing changed.
+    expect(shards()).toEqual(["test-backend", "test-workspace"]);
+  });
+
+  test.each(Object.keys(SHARD_IGNORED_PATHS) as ShardFlag[])(
+    "%s runs for every file its sources import or read from an ignored tree",
+    (flag) => {
+      const inputs = ignoredShardInputs(flag);
+      // Not vacuous: each shard has known inputs in an ignored tree.
+      expect([...inputs.keys()]).toContain(
+        flag === "test-backend"
+          ? "apps/web/src/lib/terminal-osc52.ts"
+          : "docs/development/releasing.md",
+      );
+      const missed = [...inputs]
+        .filter(([file]) => !changeFlags([file])[flag])
+        .map(([file, reader]) => `${file} (named by ${reader})`);
+      expect(missed, `add these to SHARD_IGNORED_PATHS["${flag}"].except`).toEqual([]);
+      // An exception nothing reads any more only costs runs, but is stale.
+      const stale = SHARD_IGNORED_PATHS[flag].except.filter(
+        (pattern) => ![...inputs.keys()].some((file) => new Bun.Glob(pattern).match(file)),
+      );
+      expect(stale).toEqual([]);
+    },
+  );
 
   test.each([
     [
@@ -914,9 +1014,10 @@ describe("CI caches (efficiency item 2007, V-3)", () => {
   }
 
   test("only the shards that build through Turbo carry its cache", () => {
-    const shards = jobs["test-shard"]!.strategy!.matrix.include!;
+    const shards = SHARD_JOBS.flatMap((id) => jobs[id]!.strategy!.matrix.include!);
     expect(shards.filter((shard) => shard["turbo-cache"]).map((shard) => shard.shard)).toEqual([
       "backend",
+      "backend-sensitive",
       "workspace",
     ]);
     const typecheck = jobs.typecheck!.steps!.find((step) => step.run === "mise run typecheck");
@@ -1089,6 +1190,7 @@ describe("macOS runner capacity (a leg GitHub never starts)", () => {
           GITHUB_RUN_ATTEMPT: "2",
           GITHUB_TOKEN: "test-token",
           GITHUB_STEP_SUMMARY: summaryFile,
+          CI_GATE_RETRY_DELAY_MS: "1",
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -1206,7 +1308,7 @@ describe("macOS runner capacity (a leg GitHub never starts)", () => {
       expect({ code: outcome.code, stderr: outcome.stderr }).toEqual({ code: 0, stderr: "" });
       expect(outcome.requests).toHaveLength(3);
       expect(new Set(outcome.requests).size).toBe(1);
-    }, 20_000); // The production retry delays total six seconds.
+    });
 
     test("a macOS parity leg that ran and failed fails the gate", async () => {
       const needs = allRan();
@@ -1249,7 +1351,7 @@ describe("macOS runner capacity (a leg GitHub never starts)", () => {
       for (const id of [
         "oxc",
         "typecheck",
-        "test-shard",
+        ...SHARD_JOBS,
         "mobile-shell-browser",
         "worker-context",
       ]) {

@@ -312,6 +312,29 @@ function readIfPresent(file: string): string | null {
   }
 }
 
+/**
+ * Whether a file is in its directory, listing each directory once: a new data
+ * directory has none of the hundreds of names the import looks for.
+ */
+function directoryListings(): (file: string) => boolean {
+  const listings = new Map<string, ReadonlySet<string>>();
+  return (file) => {
+    const directory = path.dirname(file);
+    let names = listings.get(directory);
+    if (!names) {
+      try {
+        names = new Set(fs.readdirSync(directory));
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+        names = new Set();
+      }
+      listings.set(directory, names);
+    }
+    return names.has(path.basename(file));
+  };
+}
+
 function parseJson(raw: string | null): { value: unknown } | null {
   if (raw === null || !raw.trim()) return null;
   try {
@@ -328,15 +351,21 @@ function parseJson(raw: string | null): { value: unknown } | null {
  * document, preserving "present but corrupt" instead of turning it into an
  * empty store a reconciliation could act on.
  */
-function importLegacyStore(database: StorageDatabase, store: string, file: string): boolean {
-  const primary = readIfPresent(file);
+function importLegacyStore(
+  database: StorageDatabase,
+  store: string,
+  file: string,
+  present: (file: string) => boolean,
+): boolean {
+  const read = (candidate: string) => (present(candidate) ? readIfPresent(candidate) : null);
+  const primary = read(file);
   const parsed = parseJson(primary);
   if (parsed) {
     database.writeStoreInTransaction(store, parsed.value);
     return true;
   }
   for (let index = 1; index <= LEGACY_BACKUPS; index += 1) {
-    const backup = parseJson(readIfPresent(`${file}.bak.${index}`));
+    const backup = parseJson(read(`${file}.bak.${index}`));
     if (backup) {
       database.writeStoreInTransaction(store, backup.value);
       return true;
@@ -354,8 +383,9 @@ export const STORAGE_MIGRATIONS: readonly StorageMigration[] = [
     version: LEGACY_JSON_IMPORT_VERSION,
     name: "import-legacy-json-stores",
     up({ dataDir, database }: StorageMigrationContext) {
+      const present = directoryListings();
       for (const { store, file } of legacyStoreFiles(dataDir)) {
-        importLegacyStore(database, store, file);
+        importLegacyStore(database, store, file, present);
       }
     },
   },

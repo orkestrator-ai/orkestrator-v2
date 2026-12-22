@@ -176,7 +176,7 @@ describe("container stat-stamp reuse (efficiency plan 3003, S-8)", () => {
   test("a periodic capture retries full hashing across every batch after a helper failure", async () => {
     installDockerShim();
     const root = repo();
-    const files = 5_001;
+    const files = 6;
     for (let index = 4; index < files; index++) {
       writeFileSync(join(root, `bulk-${index}.txt`), "same blob\n");
     }
@@ -186,6 +186,7 @@ describe("container stat-stamp reuse (efficiency plan 3003, S-8)", () => {
       settleWindowMs: 0,
       fullHashIntervalMs: 1_000,
       now: () => now,
+      describeBatch: files - 1,
     });
     const first = captured(await captureWorktree({ executor, store }));
     expect(first.manifest.entries).toHaveLength(files);
@@ -204,7 +205,7 @@ describe("container stat-stamp reuse (efficiency plan 3003, S-8)", () => {
     expect(executor.reads.contentRead - before.contentRead).toBe(files);
     expect(executor.reads.stampReused - before.stampReused).toBe(0);
     expect(retried.coverage.metadataReused).toBe(0);
-  }, 30_000);
+  });
 
   test("the ledger records a periodic capture as full verification", async () => {
     installDockerShim();

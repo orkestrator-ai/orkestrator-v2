@@ -22,6 +22,7 @@ import type {
 import { CommandFailedError, runCommandBuffer } from "../shell.js";
 import {
   decodePath,
+  describeBatchSize,
   displayPath,
   findManifestEntry,
   readManifest,
@@ -510,7 +511,7 @@ export class ChangeRestoreService {
     const described = new Map<string, ReadRecord>();
     const signal = AbortSignal.timeout(this.deps.preflightDeadlineMs(actions.length));
     try {
-      const batchSize = owner.executor.kind === "host-worker" ? 1 : 5_000;
+      const batchSize = describeBatchSize(owner.executor);
       for (let index = 0; index < actions.length; index += batchSize) {
         const batch = await owner.executor.describe(
           actions.slice(index, index + batchSize).map((action) => action.pathId),

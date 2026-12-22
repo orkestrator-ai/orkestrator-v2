@@ -216,6 +216,8 @@ export interface CaptureExecutor {
   readonly kind: "host-worker" | "container-worker";
   /** Stable runtime identity for logs and routing (never a content value). */
   readonly label: string;
+  /** Paths per describe call; read it through {@link describeBatchSize}. */
+  readonly describeBatch?: number;
   inventory(limits: CaptureLimits, signal: AbortSignal): Promise<Inventory>;
   /** Hold one reuse policy across all describe batches of a capture. */
   beginDescribe?(statCache?: ReadonlyMap<string, StatCacheEntry>): {
@@ -598,6 +600,12 @@ const OID = /^[0-9a-f]{40,64}$/;
 
 /** Paths per helper invocation; bounded so stdout stays under the 50 MiB cap. */
 const CONTAINER_DESCRIBE_BATCH = 5_000;
+/** How many paths one describe call to `executor` takes. */
+export function describeBatchSize(executor: CaptureExecutor): number {
+  if (executor.kind === "host-worker") return 1;
+  return executor.describeBatch ?? CONTAINER_DESCRIBE_BATCH;
+}
+
 const CONTAINER_FETCH_BATCH_BYTES = 24 * 1024 * 1024;
 
 /**
@@ -611,6 +619,7 @@ export const CONTAINER_FULL_HASH_INTERVAL_MS = 10 * 60_000;
 export class ContainerCaptureExecutor implements CaptureExecutor {
   readonly kind = "container-worker" as const;
   readonly label: string;
+  readonly describeBatch: number;
   /**
    * Files the describe step read and hashed in the container, and files
    * whose settled stamp it reused unread. Byte transfers (`fetch`) are not counted.
@@ -627,9 +636,12 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
       settleWindowMs?: number;
       fullHashIntervalMs?: number;
       now?: () => number;
+      /** Tests lower it to cross a batch boundary with a few files. */
+      describeBatch?: number;
     } = {},
   ) {
     this.label = `container:${containerId}`;
+    this.describeBatch = options.describeBatch ?? CONTAINER_DESCRIBE_BATCH;
   }
 
   private async helper(
@@ -782,9 +794,9 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
     statCache?: ReadonlyMap<string, StatCacheEntry>,
   ): Promise<ReadRecord[]> {
     const records: ReadRecord[] = [];
-    for (let index = 0; index < pathIds.length; index += CONTAINER_DESCRIBE_BATCH) {
+    for (let index = 0; index < pathIds.length; index += this.describeBatch) {
       if (signal.aborted) throw new CaptureError("capture-timeout");
-      const batch = pathIds.slice(index, index + CONTAINER_DESCRIBE_BATCH);
+      const batch = pathIds.slice(index, index + this.describeBatch);
       records.push(
         ...this.parse(
           await this.helper("describe", limits, this.input(batch, statCache), 120_000, signal),
@@ -1030,7 +1042,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
     };
 
     const pass = request.executor.beginDescribe?.(request.statCache);
-    const describeBatch = request.executor.kind === "host-worker" ? 1 : CONTAINER_DESCRIBE_BATCH;
+    const describeBatch = describeBatchSize(request.executor);
     for (let index = 0; index < toDescribe.length; index += describeBatch) {
       const described = await request.executor.describe(
         toDescribe.slice(index, index + describeBatch),

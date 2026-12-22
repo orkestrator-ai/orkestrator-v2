@@ -115,6 +115,13 @@ export const RESOURCE_KINDS = [
    * `get_credential_overview`. A hint only, and content-free.
    */
   "credential",
+  /**
+   * A platform's saved host model list changed after this machine downloaded
+   * it again. The id is the agent platform; clients re-read
+   * `get_agent_model_catalog_cache` (`get_opencode_model_catalog_cache` for
+   * OpenCode). A hint only: every picker reads the list when it opens.
+   */
+  "model-catalog",
 ] as const;
 
 export type ResourceKind = (typeof RESOURCE_KINDS)[number];

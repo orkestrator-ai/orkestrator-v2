@@ -1,3 +1,4 @@
+import { readClaudeDefaultModel } from "./claude-default-model.js";
 import { RemoteAccess } from "./nodes/index.js";
 import { PortableWorkerPolicyError, portableWorker } from "./portable-worker.js";
 import {
@@ -1339,6 +1340,8 @@ export class OrkestratorBackend {
     // opencode2/host-server.ts and opencode2/container-server-lifecycle.ts.
     const openCodeServer = (environmentId: string, options: { start: boolean }) =>
       openCode2EnvironmentServer(context, environmentId, options);
+    const claudeDefaultModel = (environmentId?: string) =>
+      readClaudeDefaultModel(storage, environmentId);
     // Workflows reach the same server, with a pipeline worker's own mailbox.
     const openCodeWorkflow = (environmentId: string) =>
       openCodeWorkflowDependencies(openCodeServer, storage, environmentId, {
@@ -1350,6 +1353,12 @@ export class OrkestratorBackend {
             this.agentTools.connection(id, projectId, target, tabId),
         }),
       });
+    // What every workflow owner's agent providers need, so none can miss one.
+    const workflowProviderDependencies = {
+      planUsage: this.runtime.accounts.planUsage,
+      claudeDefaultModel,
+      openCodeWorkflow,
+    };
     this.nativeAgents = new NativeAgentService(
       storage,
       async <T>(command: string, args: Record<string, unknown> = {}) => {
@@ -1377,6 +1386,7 @@ export class OrkestratorBackend {
           ),
         openCodeServer,
         planUsage: this.runtime.accounts.planUsage,
+        claudeDefaultModel,
         usageLimitStops: this.accountAutoSwitch,
         signInGuidance: (environmentId, agent) =>
           containerSignInGuidance(context, environmentId, agent),
@@ -1840,9 +1850,8 @@ export class OrkestratorBackend {
         workflowResults: this.workflowResults,
         workflowResultRollout: this.workflowResultRollout,
         providerDependencies: {
-          planUsage: this.runtime.accounts.planUsage,
+          ...workflowProviderDependencies,
           usageLimitStops: this.accountAutoSwitch,
-          openCodeWorkflow,
         },
         resolveAgentToolConnection,
         // Each worker's own mailbox identity on turns without a result tool.
@@ -1947,9 +1956,8 @@ export class OrkestratorBackend {
           runtimeFlavor: options.runtimeFlavor,
         }),
         providerDependencies: {
-          planUsage: this.runtime.accounts.planUsage,
+          ...workflowProviderDependencies,
           usageLimitStops: this.accountAutoSwitch,
-          openCodeWorkflow,
         },
         onTranscriptHint: (environmentId, agent, providerSessionId, parts) =>
           this.push.reviewTranscripts?.hint(environmentId, agent, providerSessionId, parts),
@@ -2160,9 +2168,8 @@ export class OrkestratorBackend {
       invoke: invokeCommand,
       workflowResults: this.workflowResults,
       providerDependencies: {
-        planUsage: this.runtime.accounts.planUsage,
+        ...workflowProviderDependencies,
         usageLimitStops: this.accountAutoSwitch,
-        openCodeWorkflow,
       },
       agentTools: this.agentTools as Parameters<typeof installGraphAgentExecutor>[0]["agentTools"],
       ...(assertAgentToolsReachable ? { assertAgentToolsReachable } : {}),
@@ -2226,11 +2233,7 @@ export class OrkestratorBackend {
     this.graphDescribeProviders = new GraphAgentProviders({
       connection: (environment, agent) =>
         graphAgentBridgeConnection(invokeCommand, agent, environment),
-      dependencies: {
-        workflowResults: this.workflowResults,
-        planUsage: this.runtime.accounts.planUsage,
-        openCodeWorkflow,
-      },
+      dependencies: { workflowResults: this.workflowResults, ...workflowProviderDependencies },
     });
     this.graphDescribe = new GraphDescribeService({
       storage,
@@ -2248,7 +2251,7 @@ export class OrkestratorBackend {
     this.goalVerifierProviders = new GraphAgentProviders({
       connection: (environment, agent) =>
         graphAgentBridgeConnection(invokeCommand, agent, environment),
-      dependencies: { workflowResults: this.workflowResults, openCodeWorkflow },
+      dependencies: { workflowResults: this.workflowResults, ...workflowProviderDependencies },
     });
     this.goalVerifier = new NativeAgentGoalVerifier({
       storage,
@@ -2264,11 +2267,7 @@ export class OrkestratorBackend {
     this.suborkProviders = new GraphAgentProviders({
       connection: (environment, agent) =>
         graphAgentBridgeConnection(invokeCommand, agent, environment),
-      dependencies: {
-        workflowResults: this.workflowResults,
-        planUsage: this.runtime.accounts.planUsage,
-        openCodeWorkflow,
-      },
+      dependencies: { workflowResults: this.workflowResults, ...workflowProviderDependencies },
     });
     context.resetWorkflowProviders = (environmentId) => {
       detachWorkflowBridges(environmentId);
@@ -2337,6 +2336,7 @@ export class OrkestratorBackend {
         workflowResults: this.workflowResults,
         workflowResultRollout: this.workflowResultRollout,
         planUsage: this.runtime.accounts.planUsage,
+        claudeDefaultModel,
         resolveAgentToolConnection,
         assertAgentToolsReachable,
         workflowAdmission: this.workflowAdmission,

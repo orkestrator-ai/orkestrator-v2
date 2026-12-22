@@ -76,8 +76,8 @@ import { readAgentAccountPlanUsage, type PlanUsageRead } from "../plan-usage/ind
 import { promoteCodexLogin, promoteClaudeLogin, removeTemporaryClaudeLogin } from "./promotion.js";
 import {
   refreshHostModelCatalog,
+  refreshHostModelCatalogAfterSignIn,
   resetHostModelCatalogSeedCooldown,
-  seedHostModelCatalogIfMissing,
 } from "../host-model-catalog/index.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
@@ -438,8 +438,8 @@ async function switchActiveAccount(
     if (previous && outgoing) {
       await accounts.lastUsage.remember(accountsRoot(context), platform, previous, outgoing);
     }
-    if (previous !== undefined && platform === "codex") {
-      resetHostModelCatalogSeedCooldown(context, platform);
+    if (previous !== undefined) {
+      refreshHostModelCatalogAfterSignIn(context, platform, refreshHostModelCatalog);
     }
     return previous !== undefined;
   });
@@ -841,18 +841,15 @@ async function finishLogin(context: CommandContext, entry: AgentAccountLogin): P
       const store = await context.storage.agentAccounts.loadAgentAccounts();
       entry.state = "succeeded";
       entry.completedAt = new Date().toISOString();
-      // A first-run user who was never signed in has no model list yet; fetch it
-      // now rather than waiting for the picker to be reopened.
-      resetHostModelCatalogSeedCooldown(context, platform);
-      if (platform === "claude") {
-        void seedHostModelCatalogIfMissing(context, platform, refreshHostModelCatalog).catch(
-          () => undefined,
-        );
+      if ((store.active[platform] ?? DEFAULT_AGENT_ACCOUNT_ID) === accountId) {
+        // Another login may offer other models, and a first-run user has no
+        // list yet: fetch it now rather than when a picker is next opened.
+        refreshHostModelCatalogAfterSignIn(context, platform, refreshHostModelCatalog);
         // Held prompts use the active login. Renewing an inactive slot must
         // not consume them while the active login may still be signed out.
-        if ((store.active[platform] ?? DEFAULT_AGENT_ACCOUNT_ID) === accountId) {
-          context.nativeAgents?.signInResends.resendAll();
-        }
+        if (platform === "claude") context.nativeAgents?.signInResends.resendAll();
+      } else {
+        resetHostModelCatalogSeedCooldown(context, platform);
       }
       announceAccountsChanged(context, platform);
       return;

@@ -11,7 +11,9 @@ import { agentAccountLoginKey } from "../agent-accounts/store.js";
 import { agentAccountHome } from "../agent-accounts/homes.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import type { CommandContext } from "../commands/context.js";
+import { checkHostModelCatalogs, refreshHostModelCatalogAfterSignIn } from "./policy.js";
 import { withShortLivedBridge, __testing as refreshTesting } from "./refresh.js";
+import { downloadHostCatalog } from "./seed.js";
 import { HOST_ACP_MODEL_FETCH_TIMEOUT_MS } from "../commands/servers.js";
 import { FakeOpenCode2Server, fakeOpenCode2Model } from "../opencode2/fake-server.test-support.js";
 import { spawnCommand } from "../shell.js";
@@ -220,6 +222,54 @@ describe("host model catalogue refresh", () => {
     expect(children[0]?.exited).toBe(true);
     expect(runtime.localServers.processCount()).toBe(0);
   });
+
+  // Settings' Refresh downloads directly, outside the queue the policy's checks run in.
+  test.each(["old answers first", "new answers first"])(
+    "a sign-in during Settings' Refresh reads the new login's list: %s",
+    async (order) => {
+      stubBridgeSpawn((spawned) => listenAsBridge(Number(spawned.env.PORT)));
+      const config = await storage.loadConfig();
+      await storage.updateGlobalConfig({ ...config.global, enabledAgentPlatforms: ["claude"] });
+      await storage.cacheAgentModelCatalog("claude", [{ id: "saved", name: "Saved" }]);
+      const oldAnswer = Promise.withResolvers<void>();
+      const newAnswer = Promise.withResolvers<void>();
+      const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      let probes = 0;
+      const refresh = refreshTesting.createHostModelCatalogRefresher({
+        fetchClaudeCatalog: mock(async () => {
+          const probe = ++probes;
+          started[probe - 1]!.resolve();
+          await (probe === 1 ? oldAnswer : newAnswer).promise;
+          return { source: "sdk", models: [{ id: `login-${probe}`, name: "Model" }] };
+        }) as never,
+      });
+      const manual = downloadHostCatalog(context(), "claude", refresh).then(
+        () => "saved",
+        (error: Error) => error.message,
+      );
+      await started[0]!.promise;
+      refreshHostModelCatalogAfterSignIn(context(), "claude", refresh);
+      await started[1]!.promise;
+      const steps = [
+        async () => {
+          oldAnswer.resolve();
+          expect(await manual).toBe("The active Claude Code login changed during model discovery");
+        },
+        async () => {
+          newAnswer.resolve();
+          // Queued behind the sign-in's own check.
+          await checkHostModelCatalogs(context(), refresh);
+        },
+      ];
+      if (order === "new answers first") steps.reverse();
+      for (const step of steps) await step();
+
+      expect(probes).toBe(2);
+      expect((await storage.getAgentModelCatalogCache()).claude?.models).toMatchObject([
+        { id: "login-2" },
+      ]);
+    },
+  );
 
   test("uses the selected Codex account's home and drops inherited API credentials", async () => {
     const id = "532774f9-17e8-4fe3-a70a-d81809d8c339";

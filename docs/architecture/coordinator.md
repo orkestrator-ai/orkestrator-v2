@@ -2055,6 +2055,19 @@ environment store and existing federation summaries
 (`useEnvironmentMentionSearch`, `lib/chat/environment-mentions.ts`). Native
 serialization uses `serializeMentionsForLLM`.
 
+The agent receives these references in full, but the user's own message shows
+only the mention, as typed (`@org/app`, `@checkout-fix`). The bubble, transcript
+search, the prompt list, the queue, copy, quoted excerpts and their comments, the
+command palette's message history, session titles and the resume and branch lists
+fold each reference when they show it (`foldMentionReferences` in
+`packages/protocol/src/mention-references.ts`, which also writes every form), so
+messages sent earlier read cleanly too. Fold before cutting text to a length: a
+reference the cut goes through cannot be recognised. Editing or resending keeps the full
+reference. The fold accepts only the exact forms above, with the name matching
+the mention, and never inside Markdown code
+(`packages/protocol/src/markdown-code-ranges.ts`); anything else, including a
+branch with unbalanced parentheses, is shown in full.
+
 In the other direction, a coordinator names environments to the user as links
 that open them ([environment-links.md](environment-links.md)).
 

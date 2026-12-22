@@ -76,6 +76,9 @@ A lock left by a run that no longer exists is replaced automatically.
   the newest release of the machine's update channel
   ([Full update](#full-update)). **It interrupts running agents and
   terminals**, so run it when idle.
+- `ork-worker helper on` lets the machine's **Updates** settings do that same
+  update. It is off by default and gives a second container
+  [administrator access to this Docker host](#update-helper).
 
 Setup pulls the `release` tag, the newest release including prereleases, from
 `ghcr.io/orkestrator-ai/orkestrator-v2-worker`. Before that tag exists, setup
@@ -86,6 +89,8 @@ independently, follow the manual reference below.
 
 The private directory `~/.config/ork-worker/` holds the digest, sandbox mode,
 installation label, limits, SSH setting, last probe results and, for relaxed mode, `seccomp.json`.
+With the [update helper](#update-helper) on, it also holds the helper's settings, its last request and
+the command itself (`bin/ork-worker`, which `~/.local/bin/ork-worker` then links to).
 Keep this directory and the dedicated `ork-worker-home` Docker volume.
 Relaunch reuses the running or stopped container, resumes a paused one, or
 recreates a missing or dead one, or one whose image differs from the saved
@@ -207,6 +212,123 @@ reset is finished by the next `ork-worker` run, before the worker starts.
 
 The device can stay listed in your tailnet. Remove it under **Machines** in the
 Tailscale admin console.
+
+## Update helper
+
+A worker cannot replace its own container: it has no access to the host's
+Docker, on purpose. The optional update helper is a second small container on
+the Docker host, `ork-worker-helper`, that runs `ork-worker update` when the
+machine's **Updates** settings ask for it. The container, the backend and the
+command are then updated together, with no sign-in or pairing.
+
+```sh
+ork-worker helper on     # turn it on for this Docker host
+ork-worker helper        # show whether it is on and running
+ork-worker helper off    # remove it; nothing else changes
+```
+
+**It is off by default. Turning it on gives a container the Docker socket of
+this host, which is effectively administrator access to it**: whoever controls
+that socket can start a container that mounts any file of the host (with
+rootless Docker, any file of the user that runs it). `ork-worker` already has
+that access when you run it. The helper keeps it for as long as it is on.
+Leave it off if you prefer to run `ork-worker update` yourself: Settings then
+updates the backend only, and shows that command when the container is out of
+date.
+
+### What the helper can reach
+
+| | Helper | Worker |
+| --- | --- | --- |
+| Docker socket of the host | yes, at `/run/ork-worker-docker.sock` | no, whether or not the helper is on |
+| Host files mounted | `~/.config/ork-worker/` only | none |
+| Network | none (`--network none`), no published ports | as before |
+| Runs agents or project code | never | yes |
+
+It uses the worker's own image and runs one shell script from it, with a
+read-only root, no capabilities, `no-new-privileges`, 512 MB and 256 processes.
+It runs as your user, or as root in the container where the socket needs that.
+On an SELinux host it also gets `label=disable`, without which the socket is
+unreadable. Downloads are done by the Docker daemon.
+
+`helper on` looks for the socket behind the current Docker context: the
+context's own path first, then `/var/run/docker.sock`, which is where Docker
+Desktop offers it to containers. It then starts a trial container with exactly
+the settings above, which must reach the same Docker engine and write to the
+private directory. A context over TCP or SSH, a socket that no trial can use,
+or a worker image without the helper is refused with the reason, and nothing
+is changed.
+
+### How a request travels
+
+1. Settings asks the worker's backend for an update, as for any machine
+   ([host updates](host-updates.md#portable-workers)). The backend writes one
+   line to its private runtime directory: `update=<job id> restart=no`.
+2. The helper runs `worker-helper` in the worker through `docker exec` every
+   few seconds and reads that line. The worker has no way to reach the helper.
+   A file that is anything but the one line `update=<id> restart=no|yes`, at
+   most 200 bytes, is ignored, so a request **cannot name a version, an image
+   or a command**.
+3. The helper reads the machine's update channel, picks and pulls the release
+   as `ork-worker update` does, checks it and probes it under the saved sandbox
+   and limits. The worker keeps running. It keeps the digest of that image in
+   its private directory and reports `ready` with the version, `current`, or
+   `failed` with the reason. One download may take 30 minutes and one sandbox
+   check 15. The backend waits an hour in total.
+4. The backend applies the choice between updating now and waiting until idle,
+   including its time limit, then counts down 60 seconds. Canceling up to here
+   replaces nothing: it withdraws the request, and a helper that is still
+   preparing stops within seconds and frees the lock. Then the backend writes
+   the same line with `restart=yes`.
+5. The helper runs the [full update](#full-update) to the digest that it
+   prepared, once per request. It does not look at the channel's tags again, so
+   a release published during the wait is left for the next update. If the image
+   is gone, or the worker has moved past it meanwhile, the request fails and
+   nothing is replaced. If the update fails, the previous worker comes back.
+6. The backend that is running afterwards reads the outcome from the helper
+   and settles the job, so Settings shows the result or the failure's reason.
+   A backend that was already newer than the image stays, and Settings names
+   both releases.
+
+If the worker restarts by itself after step 4 but before the helper has read
+that line, the line is lost with the runtime directory. The backend that comes
+up withdraws the request and fails the job, and nothing is replaced.
+
+A worker that asks again and again cannot keep itself restarting. The helper
+prepares at most one request every 30 seconds. After a restart it refuses
+another for 5 minutes, and the wait doubles with each restart of the last 24
+hours, up to a day. `ork-worker update` on the host is never held back.
+
+### Lock, interruption and restarts
+
+The host command and the helper share the lock in `~/.config/ork-worker/`, and
+each names itself in it. A process ID means nothing on the other side, so:
+
+- The host command asks Docker whether the helper container named in the lock
+  still runs. If it does, the command exits and says so. If not, the lock is a
+  leftover and is replaced.
+- The helper never removes a lock of the host command. It waits up to five
+  minutes, then fails the request and says to run `ork-worker` on the host,
+  which clears a leftover lock.
+
+A helper that is killed during an update continues from the
+[saved record](#full-update) when Docker restarts it, and so does the next
+`ork-worker` run on the host. Either way the job counts as done only once the
+`ork-worker` command is updated too.
+
+The helper starts again with Docker (`--restart unless-stopped`). It never
+starts a worker that is stopped: after `ork-worker stop` it waits. The one
+exception is finishing or undoing an update that was interrupted.
+
+### How the helper updates itself
+
+After an update the helper still runs the previous release. It tries the new
+image with its own settings, then starts `ork-worker-helper-next` from it. That
+container waits for the lock, checks that it is the expected successor, removes
+the old helper and takes its name. If the new release's trial fails, the old
+helper stays. If any step is interrupted, whichever helper runs, or the next
+`ork-worker` run on the host, finishes it. `ork-worker update` on the host
+replaces the helper too.
 
 ## Worker limits
 
@@ -499,9 +621,10 @@ blanket trust for the home volume or other projects.
   Projects using the matching Playwright version share `/ms-playwright`.
   Other versions may need to download their own browser revision.
 - The shell uses Starship and `en_US.UTF-8`. The image includes ripgrep,
-  fzf, git-delta, less, man-db, nano, vim, dnsutils and inotify-tools.
-- Installers can use xz-utils, unzip, wget and gnupg2. The sudo package is
-  installed without granting `bun` passwordless root access.
+  fzf, git-delta, less, man-db, nano, vim, dnsutils, inotify-tools and
+  python3 (the standard library, without pip or venv).
+- Installers can use xz-utils, zip, unzip, wget and gnupg2. The sudo package
+  is installed without granting `bun` passwordless root access.
 
 ### GitHub access
 
@@ -677,7 +800,8 @@ volume. Local setup then stops with
 1. When the worker is idle, run `ork-worker update` on the Docker host. For
    a manual installation, replace the container with a newer image on the same
    volume ([outer image change](#restart-update-and-retire)). The machine's
-   **Updates** controls change only the backend and do not include this fix.
+   **Updates** controls include this fix only with the
+   [update helper](#update-helper) on. Otherwise they change only the backend.
 2. If `ork-worker` prints a new code, save it on the existing machine under
    **Address and connection**. A worker that already saved its access
    reconnects by itself.
@@ -733,7 +857,7 @@ issue before retrying deletion.
 
 | Event | What to do |
 | --- | --- |
-| Remote Orkestrator update | Use the machine's normal [Updates](host-updates.md) controls, preferably when idle. The launcher restarts the backend only. Tailscale, the pairing token and private engine stay up. Reapprove temporary grants as needed. |
+| Remote Orkestrator update | Use the machine's normal [Updates](host-updates.md) controls, preferably when idle. The launcher restarts the backend only. Tailscale, the pairing token and private engine stay up. With the [update helper](#update-helper) on, the same controls do the [full update](#full-update) instead. Reapprove temporary grants as needed. |
 | Outer container stopped or restarted, or host rebooted | Run `ork-worker`. For a manual installation run `docker start ork-worker`. The worker returns with the same Tailscale device, address and pairing token, and the command node reconnects. Container environments that were running stay stopped unless `ork-worker` itself stopped them for an update, a limits change or a reset. |
 | Outer image change | Use [`ork-worker update`](#full-update) for Docker, Tailscale, OS or bundled Bun changes. It also updates the backend and the command. For a manual installation stop the old container and replace it using the same dedicated volume. Only the first replacement of an image without saved access needs a new sign-in and pairing. Each boot records the new image's Bun in `service.json`, so the updater checks releases against the runtime that actually runs them. Never run two installations on one volume. |
 | Retirement or suspected compromise | Withdraw tailnet access and remove the device from the admin console. On a host that you keep, run [`ork-worker reset`](#reset-access). Revoke all exposed credentials at their issuers. Forget the worker on the controller and stop the container. Treat retained volumes and copies as sensitive. |
@@ -758,11 +882,15 @@ To exercise the installer, terminal prompts, relaunch, diagnostics, the
 `ork-worker ssh` switch and status query, `worker-login` argument handling,
 full updates and reset against a fake Docker client and fake Tailscale, run
 `mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`
-(append `setup`, `updates`, `failures` or `interruptions` for one part). It also kills `ork-worker` around
+(append `setup`, `updates`, `failures`, `interruptions`, `helper`,
+`helper-releases` or `helper-interruptions` for one part). It also kills `ork-worker` around
 every Docker call of an update (also in relaxed mode), a limits change and a
 reset, and checks that the next run recovers to one worker with the command and
 seccomp policy of its image, and that no start had another SSH setting than the
-saved one.
+saved one. The helper parts cover its settings, hostile requests, the lock
+against the host command, stop and restart, its own replacement, which release
+it installs, withdrawn and hanging preparations, and a kill around every Docker
+call of an update that it runs.
 
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.
@@ -786,12 +914,23 @@ stopped is in force at the next start, that a slow or once failing Tailscale
 keeps its sign-in, and that damaged, linked or exposed files are discarded.
 Another activates the bundled release over an older one, restores it, lets the
 real launcher reject a release that does not start, and retries that release
-after its files were damaged. One more kills a step that holds the activation
-lock and recovers in new containers. A successful nested environment, a live tailnet and an update between
+after its files were damaged. One more freezes a step at the moment
+it holds the activation lock, kills it there and recovers in new containers. It
+also checks the helper's files, and that the helper refuses to run without
+Docker. A successful nested environment, a live tailnet and an update between
 two published releases still require a suitable test host. So does Tailscale SSH beyond the
 offline preference switch: an authorized `bun` session over the tailnet, the
 rejection of a user the policy does not allow, and new connections failing
 after `ork-worker ssh off`.
+
+`bash docker/portable/helper-live.sh ork-worker:local` runs the update helper
+with a real Docker engine and is not part of any suite. It pushes made-up
+releases of that image to a registry on loopback, under names of its own, and
+drives one disposable worker without a tailnet through its backend: an update,
+a release that does not start, a refused quick repeat, a cancel, a helper
+killed mid-update, a host run at the same time, stop and restart, and
+`helper off`. It removes what it created. On a host whose standard sandbox
+check fails, `ACCEPT_RELAXED=1` consents to relaxed mode for that worker.
 
 ### Live checks still needed
 
@@ -816,3 +955,8 @@ stayed stopped.
    One worker runs and the command node reconnects.
 5. Run `ork-worker reset`. The command node's saved token is refused, and
    projects and provider sign-ins are still there.
+6. With `ork-worker helper on`, update a paired worker between two published
+   releases from **Settings → Machines → Updates**. Repeat the turning on and
+   one update with Docker Desktop on macOS, where the socket and the file
+   owners differ, and on arm64. With rootless Docker only the turning on and
+   off was checked, so an update there is still open too.

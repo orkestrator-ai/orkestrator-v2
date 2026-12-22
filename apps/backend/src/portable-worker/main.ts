@@ -23,6 +23,7 @@ import {
 } from "@orkestrator/protocol/node/standalone-service";
 import { PORTABLE_RUNTIME } from "../core/portable-worker.js";
 import { startEnvironments } from "./environments.js";
+import { SEED } from "./helper.js";
 import {
   discardSignIn,
   forgetIdentity,
@@ -42,7 +43,6 @@ import {
   WORKER_GATEWAY,
 } from "./release.js";
 
-const SEED = "/opt/seed";
 const SIGN_IN_WAIT_MS = 20_000;
 
 const runtime = process.env.XDG_RUNTIME_DIR ?? PORTABLE_RUNTIME;

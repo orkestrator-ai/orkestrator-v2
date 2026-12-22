@@ -236,13 +236,13 @@ here.
   the ones `linear-files/` already had, for `agent-tools.ts`.
 - **`host-model-catalog/`.** Five sources and four tests, with a `--map`
   file: `host-model-catalog-refresh.ts` is `refresh.ts`,
-  `host-model-catalog-seed.ts` is `seed.ts` (with
-  `stale-refresh.test.ts`), `host-catalog-seeds.ts` is `seeds.ts`,
+  `host-model-catalog-seed.ts` is `seed.ts` (its stale refresh is now
+  `policy.ts`), `host-catalog-seeds.ts` is `seeds.ts`,
   `pi-model-catalog-seeding.ts` is `pi-seeding.ts` and
   `pi-catalog-probes.ts` is `pi-probes.ts`. `codex-live-model-catalog.ts`
   (an environment's running Codex bridge, read by the model commands) and
   `models.ts` (shared by every domain) stay at the root. `index.ts`
-  re-exports the refresher, the seed and stale-refresh functions and the Pi
+  re-exports the refresher, the seed and refresh-policy functions and the Pi
   probe, for four production importers (`agent-accounts/accounts.ts` and
   three command registry modules). Its two exceptions, `seeds.ts` and
   `pi-probes.ts`, are for `local-server-runtime.ts`: routed through

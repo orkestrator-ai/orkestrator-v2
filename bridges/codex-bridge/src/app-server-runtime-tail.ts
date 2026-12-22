@@ -17,6 +17,7 @@ import { listArchivedThreads } from "./sessions/archived-thread-ids.js";
 import type { BridgeModel } from "./models-cache.js";
 import { toBridgeModel } from "./app-server-runtime-helpers.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 
 const log = createLogger("bridge.codex");
 
@@ -279,7 +280,7 @@ export class CodexRuntimeTail {
         if (!thread.id) continue;
         merged.set(thread.id, {
           id: thread.id,
-          title: thread.name ?? thread.preview ?? undefined,
+          title: threadTitle(thread),
           ...(thread.originator ? { detail: `Created by ${thread.originator.slice(0, 120)}` } : {}),
           updatedAt: thread.updatedAt ?? new Date(this.ctx.now()).toISOString(),
         });
@@ -319,7 +320,7 @@ export class CodexRuntimeTail {
     for (const thread of archived.threads.values()) {
       archivedRows.set(thread.id!, {
         id: thread.id!,
-        title: thread.name ?? thread.preview ?? undefined,
+        title: threadTitle(thread),
         updatedAt: thread.updatedAt ?? new Date(this.ctx.now()).toISOString(),
       });
     }
@@ -427,6 +428,15 @@ export class CodexRuntimeTail {
       storage: this.lifecycle.getStorageStats(),
     };
   }
+}
+
+/**
+ * A listed thread's name, else its first message. The message carries the
+ * reference each `@` mention was sent as; the list shows the mention.
+ */
+function threadTitle(thread: { name?: string | null; preview?: string | null }) {
+  if (thread.name != null) return thread.name;
+  return thread.preview == null ? undefined : foldMentionReferences(thread.preview);
 }
 
 /** Each category fits comfortably inside half the backend's 2 MiB body limit. */

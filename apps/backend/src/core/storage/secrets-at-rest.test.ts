@@ -194,10 +194,14 @@ describe("config.json, which holds the provider secrets", () => {
       `.config.json.bak.1.${id}.tmp`,
     ];
     for (const name of names) {
-      await fs.writeFile(path.join(directory, name), FAKE_SECRETS[0]!, { mode: 0o644 });
+      await fs.writeFile(path.join(directory, name), FAKE_SECRETS[0]!);
     }
     const outside = path.join(directory, "unrelated.tmp");
-    await fs.writeFile(outside, "unrelated", { mode: 0o644 });
+    await fs.writeFile(outside, "unrelated");
+    // The mode given to a new file is cut by the umask, which may be 077.
+    for (const name of [...names, "unrelated.tmp"]) {
+      await fs.chmod(path.join(directory, name), 0o644);
+    }
     await fs.symlink(
       outside,
       path.join(directory, `.config.json.${id.replace("12345678", "abcdef12")}.tmp`),

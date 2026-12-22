@@ -54,6 +54,13 @@ function hostLines(host: HostMaintenanceSnapshot): string[] {
   } else {
     lines.push("Latest: not checked yet");
   }
+  if (host.worker) {
+    lines.push(
+      `Worker container: ${host.worker.containerVersion ?? "unknown"}${
+        host.worker.containerOutdated ? " (out of date)" : ""
+      }; update helper ${host.worker.helper ? "on" : "off"}`,
+    );
+  }
   if (host.checkRequest) lines.push(`Check: requested ${host.checkRequest.requestedAt}`);
   const job = host.job;
   if (job) {
@@ -63,8 +70,8 @@ function hostLines(host: HostMaintenanceSnapshot): string[] {
         ? ` ${job.progressPercent}%`
         : job.state === "awaiting-restart" && job.restartAt
           ? ` until ${job.restartAt}`
-          : job.error
-            ? `: ${job.error}`
+          : (job.error ?? job.note)
+            ? `: ${job.error ?? job.note}`
             : "";
     lines.push(`Update: ${job.fromVersion} → ${target} ${job.state}${detail} (${job.id})`);
   }

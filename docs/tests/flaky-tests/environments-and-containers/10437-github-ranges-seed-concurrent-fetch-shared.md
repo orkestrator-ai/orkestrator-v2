@@ -1,7 +1,7 @@
 # GitHub ranges seed: concurrent requests start a second fetch under load
 
 - **ID:** 10437
-- **Status:** open
+- **Status:** resolved
 - **Test:** `GitHub ranges seed > concurrent requests share one fetch, and a failed fetch is not repeated for a while`
 - **File:** `apps/backend/tests/github-ranges-cache.test.ts:206`
 
@@ -39,3 +39,23 @@ A likely fix is to re-read the seed's age inside the deduplicated refresh and
 return the file without fetching when it is already fresh. Not reproduced
 yet: an injected delay in one caller's `seedAge` before `refreshOnce` should
 make it fail deterministically.
+
+## Resolution (2026-12-22)
+
+- **Root cause:** a product race, as the hypothesis says. `githubRangesSeed`
+  read the seed's age before joining the shared refresh. A caller held between
+  the two arrived after the first refresh had written the seed and left
+  `inFlight`, so it fetched again from its stale age.
+- **Fix:** `refreshOnce` in
+  `apps/backend/src/core/git/github-ranges-cache.ts` reads the age again inside
+  the shared refresh and returns the file without a request when it is already
+  fresh. `a request that read the seed before another one refreshed it does not
+  fetch again` covers it. `a seed under a day old is served without waiting and
+  refreshed behind it` now waits for its background fetch to start, which
+  happens slightly later than before.
+- **Reproduced:** yes — with one caller's age read held 40 ms, the unchanged
+  test failed as recorded (expected 1, received 2) and passed after the fix
+  under the same delay. The new test failed on the old code.
+- **Stress:** from the repository root,
+  `bun test --cwd apps/backend --preload ../../tests/setup-node.ts --isolate --parallel=1 --only-failures ./tests/github-ranges-cache.test.ts --rerun-each=20`
+  passed 380 of 380, beside seven other owners' stress runs.

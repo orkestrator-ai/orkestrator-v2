@@ -37,6 +37,7 @@ import { HostDependencySettings, type OutdatedEnvironment } from "./HostDependen
 import { summarizeUpdateError, updateErrorDetails } from "./host-update-errors";
 import { describeHostUpdateJob } from "./host-update-job-text";
 import { SettingsSectionHeader } from "./SettingsPageLayout";
+import { WorkerContainerNotice } from "./WorkerContainerNotice";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -239,7 +240,10 @@ export function HostUpdatesPanel({
     setInstalling(true);
     try {
       const result = await client.requestHostUpdate({
-        ...(snapshot?.updater.latestVersion ? { version: snapshot.updater.latestVersion } : {}),
+        // The update helper of a worker chooses the release from the channel.
+        ...(snapshot?.updater.latestVersion && !snapshot.worker?.helper
+          ? { version: snapshot.updater.latestVersion }
+          : {}),
         ...(whenIdle ? { drain: "when-idle" as const, maxWaitSeconds: maxWait } : {}),
       });
       accept(result.snapshot);
@@ -280,16 +284,15 @@ export function HostUpdatesPanel({
     );
   }
 
-  const { updater, job } = snapshot;
+  const { updater, job, worker } = snapshot;
   const jobActive = isActiveHostUpdateJob(job);
   const checkPending = snapshot.checkRequest !== null;
   // Backends before update channels do not report one.
   const channel = isHostUpdateChannel(snapshot.updateChannel) ? snapshot.updateChannel : null;
-  const canInstall =
-    updater.available &&
-    !jobActive &&
-    updater.updateAvailable === true &&
-    updater.latestVersion !== null;
+  const newRelease = updater.updateAvailable === true && updater.latestVersion !== null;
+  // Only the helper can replace a container that fell behind its backend.
+  const containerOnly = !newRelease && worker?.helper === true && worker.containerOutdated;
+  const canInstall = updater.available && !jobActive && (newRelease || containerOnly);
 
   return (
     <div className="space-y-10">
@@ -301,6 +304,19 @@ export function HostUpdatesPanel({
         <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
           <dt className="text-muted-foreground">Running</dt>
           <dd className="font-mono">{snapshot.version}</dd>
+          {worker && (
+            <>
+              <dt className="text-muted-foreground">Worker container</dt>
+              <dd>
+                <span className="font-mono">{worker.containerVersion ?? "Unknown"}</span>
+                {worker.containerVersion && (
+                  <span className="text-muted-foreground">
+                    {worker.containerOutdated ? " · out of date" : " · up to date"}
+                  </span>
+                )}
+              </dd>
+            </>
+          )}
           {channel && updater.kind !== "none" && (
             <>
               <dt className="self-center text-muted-foreground">Channel</dt>
@@ -358,7 +374,9 @@ export function HostUpdatesPanel({
               <dd>
                 {updater.kind === "desktop"
                   ? "The Orkestrator app on the host"
-                  : "The backend service itself"}
+                  : worker?.helper
+                    ? "The update helper on the Docker host"
+                    : "The backend service itself"}
               </dd>
             </>
           )}
@@ -367,6 +385,8 @@ export function HostUpdatesPanel({
         {!updater.available && updater.reason && (
           <p className="text-sm text-muted-foreground">{updater.reason}</p>
         )}
+
+        {worker && <WorkerContainerNotice worker={worker} />}
 
         {job && <JobStatus job={job} onCancel={() => void cancel()} />}
 
@@ -386,7 +406,11 @@ export function HostUpdatesPanel({
           </Button>
           <Button size="sm" onClick={() => void openConfirmation()} disabled={!canInstall}>
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            {canInstall ? `Install ${updater.latestVersion}` : "Install update"}
+            {!canInstall
+              ? "Install update"
+              : containerOnly
+                ? "Update worker container"
+                : `Install ${updater.latestVersion}`}
           </Button>
         </div>
       </section>
@@ -401,11 +425,15 @@ export function HostUpdatesPanel({
       <AlertDialog open={confirming} onOpenChange={(open) => !installing && setConfirming(open)}>
         <AlertDialogContent className={Z_FULLSCREEN_DIALOG} overlayClassName={Z_FULLSCREEN_DIALOG}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Install Orkestrator {updater.latestVersion}?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {containerOnly
+                ? "Update the worker container?"
+                : `Install Orkestrator ${updater.latestVersion}?`}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              The host downloads the update, shows a 60-second countdown, then restarts Orkestrator
-              to install it. Restarting ends agent turns and terminals running there; containers
-              keep running. Someone at the host can postpone the restart.
+              {worker?.helper
+                ? "The update helper downloads and checks the newest worker for this channel. After a 60-second countdown it replaces the container, the backend and the ork-worker command. That ends agent turns and terminals running there. Container environments stop and start again. The sign-in and pairing stay."
+                : "The host downloads the update, shows a 60-second countdown, then restarts Orkestrator to install it. Restarting ends agent turns and terminals running there; containers keep running. Someone at the host can postpone the restart."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="space-y-4 text-sm">

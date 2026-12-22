@@ -258,6 +258,14 @@ describe("buildMachineList", () => {
 });
 
 describe("maintenanceIssues", () => {
+  test("a worker container behind its backend is named, unless an update is on offer anyway", () => {
+    const worker = { containerVersion: "2.21.0", containerOutdated: true, helper: false };
+    const current = hostMaintenanceSnapshotFixture({ worker });
+    expect(maintenanceIssues(current)).toEqual(["The worker container is out of date"]);
+    const updater = { ...current.updater, updateAvailable: true, latestVersion: "2.22.0" };
+    expect(maintenanceIssues({ ...current, updater })).toEqual(["Orkestrator 2.22.0 is available"]);
+  });
+
   test("nothing is reported for a current machine", () => {
     expect(maintenanceIssues(hostMaintenanceSnapshotFixture())).toEqual([]);
   });

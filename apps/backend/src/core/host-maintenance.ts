@@ -24,11 +24,13 @@ import {
   type HostUpdaterKind,
   type HostUpdaterReport,
   type HostUpdaterReportedJobState,
+  type HostWorkerStatus,
 } from "@orkestrator/protocol/host-maintenance";
 import type { BackendEmit } from "./backend-emit.js";
 import type { StorageDatabase } from "./storage/index.js";
 import { openBackendDatabase } from "./storage/stores.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { isNewerVersion } from "@orkestrator/protocol/node/standalone-service";
 
 const log = createLogger("host");
 
@@ -95,7 +97,14 @@ export interface HostMaintenanceReaders {
   impact?: () => Promise<HostRestartImpact>;
   tools?: () => Promise<HostToolStatus[]>;
   image?: () => Promise<HostImageStatus | null>;
+  /** On a portable worker. Read for every snapshot, so it must be cheap. */
+  worker?: () => Omit<HostWorkerStatus, "containerOutdated">;
 }
+
+/** How an update that the worker's update helper carries out ended. */
+export type HelperUpdateOutcome =
+  | { state: "succeeded"; version: string; containerVersion?: string; note?: string }
+  | { state: "failed"; error: string };
 
 /** Evidence the standalone launcher leaves when it rolled a release back. */
 export interface HostRollbackEvidence {
@@ -127,6 +136,11 @@ function normalizeJob(value: unknown): HostUpdateJob | null {
     progressPercent: typeof value.progressPercent === "number" ? value.progressPercent : null,
     restartAt: stringOrNull(value.restartAt),
     error: stringOrNull(value.error),
+    ...(value.helper === true ? { helper: true } : {}),
+    ...(typeof value.containerVersion === "string"
+      ? { containerVersion: value.containerVersion }
+      : {}),
+    ...(typeof value.note === "string" ? { note: value.note } : {}),
     requestedAt: value.requestedAt,
     updatedAt: stringOrNull(value.updatedAt) ?? value.requestedAt,
     completedAt: stringOrNull(value.completedAt),
@@ -392,49 +406,97 @@ export class HostMaintenanceService {
   /** Called only after gateway startup, descriptor publication and the ready handshake. */
   markReady(): void {
     if (this.readinessSettled) return;
-    const version = this.options.version;
-    const rollback = this.options.rollbackEvidence?.() ?? null;
     this.update((document) => {
-      const at = this.iso();
       const job = document.job;
       if (!job || job.id !== this.startupJobId || !isActiveHostUpdateJob(job)) return false;
-      const expected = job.targetVersion ?? job.requestedVersion;
-      const settle = (patch: Partial<HostUpdateJob>) => {
-        document.job = {
-          ...job,
-          ...patch,
-          progressPercent: null,
-          restartAt: null,
-          updatedAt: at,
-          completedAt: at,
-        };
-      };
-      if (version !== job.fromVersion && (expected === null || expected === version)) {
-        settle({ state: "succeeded", targetVersion: version, error: null });
-      } else if (version !== job.fromVersion) {
-        settle({ state: "failed", error: `The host restarted on ${version}, not ${expected}` });
-      } else if (
-        rollback &&
-        rollback.restoredVersion === version &&
-        rollback.failedVersion === expected &&
-        Date.parse(rollback.at) >= Date.parse(job.requestedAt)
-      ) {
-        settle({
-          state: "failed",
-          error: `${rollback.failedVersion} did not start, so the host went back to ${version}`,
-        });
-      } else {
-        settle({
-          state: "failed",
-          error:
-            job.state === "restarting"
-              ? "The app restarted without installing the update"
-              : "The app restarted before the update was installed",
-        });
-      }
+      // The helper can still be at work around this backend, and can still put
+      // the previous one back. Its own report settles this job.
+      if (job.helper && job.state === "restarting") return false;
+      this.settleFromEvidence(document, job);
       return true;
     });
     this.readinessSettled = true;
+  }
+
+  /** What became of an update whose restart brought up this backend. */
+  private settleFromEvidence(document: HostMaintenanceDocument, job: HostUpdateJob): void {
+    const version = this.options.version;
+    const rollback = this.options.rollbackEvidence?.() ?? null;
+    const at = this.iso();
+    const expected = job.targetVersion ?? job.requestedVersion;
+    const settle = (patch: Partial<HostUpdateJob>) => {
+      document.job = {
+        ...job,
+        ...patch,
+        progressPercent: null,
+        restartAt: null,
+        updatedAt: at,
+        completedAt: at,
+      };
+    };
+    if (version !== job.fromVersion && (expected === null || expected === version)) {
+      settle({ state: "succeeded", targetVersion: version, error: null });
+    } else if (version !== job.fromVersion) {
+      settle({ state: "failed", error: `The host restarted on ${version}, not ${expected}` });
+    } else if (
+      rollback &&
+      rollback.restoredVersion === version &&
+      rollback.failedVersion === expected &&
+      Date.parse(rollback.at) >= Date.parse(job.requestedAt)
+    ) {
+      settle({
+        state: "failed",
+        error: `${rollback.failedVersion} did not start, so the host went back to ${version}`,
+      });
+    } else {
+      settle({
+        state: "failed",
+        error:
+          job.state !== "restarting"
+            ? "The app restarted before the update was installed"
+            : job.helper
+              ? "The update helper stopped before it reported a result. Run ork-worker doctor on the Docker host."
+              : "The app restarted without installing the update",
+      });
+    }
+  }
+
+  /**
+   * Settles an update that the worker's update helper carried out. Without an
+   * outcome, because the helper is gone, the running version decides.
+   */
+  settleHelperUpdate(jobId: string, outcome: HelperUpdateOutcome | null): HostMaintenanceSnapshot {
+    return this.update((document) => {
+      const job = document.job;
+      if (!job || job.id !== jobId || !job.helper || job.state !== "restarting") return false;
+      if (!outcome) {
+        this.settleFromEvidence(document, job);
+        return true;
+      }
+      const at = this.iso();
+      document.job = {
+        ...job,
+        state: outcome.state,
+        ...(outcome.state === "succeeded"
+          ? {
+              targetVersion: outcome.version,
+              error: null,
+              ...(outcome.containerVersion ? { containerVersion: outcome.containerVersion } : {}),
+              ...(outcome.note ? { note: bounded(outcome.note) } : {}),
+            }
+          : { error: bounded(outcome.error) }),
+        progressPercent: null,
+        restartAt: null,
+        updatedAt: at,
+        completedAt: at,
+      };
+      return true;
+    });
+  }
+
+  /** Publishes a changed reading, for example that the update helper came or went. */
+  announce(): HostMaintenanceSnapshot {
+    return this.update(() => true);
   }
 
   snapshot(): HostMaintenanceSnapshot {
@@ -503,6 +565,22 @@ export class HostMaintenanceService {
       nextRelease,
       ghChannel: document.ghChannel,
       updateChannel: document.updateChannel ?? this.defaultUpdateChannel,
+      ...this.workerStatus(check),
+    };
+  }
+
+  private workerStatus(check: LastCheck | null): { worker?: HostWorkerStatus } {
+    const worker = this.readers.worker?.();
+    if (!worker) return {};
+    const { version } = this.options;
+    const latest = check?.forVersion === version ? check.latestVersion : null;
+    const newest = latest && isNewerVersion(latest, version) ? latest : version;
+    return {
+      worker: {
+        ...worker,
+        containerOutdated:
+          worker.containerVersion !== null && isNewerVersion(newest, worker.containerVersion),
+      },
     };
   }
 
@@ -723,6 +801,7 @@ export class HostMaintenanceService {
             : null,
         restartAt: report.state === "awaiting-restart" ? (report.restartAt ?? null) : null,
         error: report.state === "failed" ? bounded(report.error ?? "The update failed") : null,
+        ...(report.helper === undefined ? {} : { helper: report.helper }),
         updatedAt: at,
         completedAt: terminal ? at : null,
       };

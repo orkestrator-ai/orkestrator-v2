@@ -73,8 +73,10 @@ import { HttpBridgeCatalogAdapter, type HttpBridgeAgent } from "./catalog.js";
 import {
   assertPromptAccepted,
   bridgeAgentMcp,
+  bridgeModel,
   bridgePromptBody,
   supportsCoordinatorInstructions,
+  withBridgeModel,
 } from "./prompt-body.js";
 import { CoordinatorInstructionsRecord } from "./coordinator-instructions.js";
 import { cancelPromptDispatchHold, promptDispatchHold } from "../agent-test-dispatch-hold.js";
@@ -161,6 +163,8 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     observationHint?: ProviderCommonDependencies["onObservationHint"],
     private readonly planUsage?: PlanUsageState,
     revisionGateTimers?: ConstructorParameters<typeof HttpBridgeStateReads>[3],
+    /** Bound to this bridge's environment by `createNativeAgentProvider`. */
+    private readonly claudeDefaultModel?: () => Promise<string | undefined>,
   ) {
     this.agent = connection.agent as HttpBridgeAgent;
     this.steerQualification = new HttpBridgeSteerQualification(this.agent, connection, fetchImpl);
@@ -428,6 +432,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     const rulesGeneration = supportsRules
       ? await this.coordinatorRules.generationBeforeSend(sessionId, options.coordinatorInstructions)
       : undefined;
+    const sent = await withBridgeModel(this.connection, options, this.claudeDefaultModel);
     let response: Response;
     try {
       response = await bridgeFetch(
@@ -436,7 +441,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
         {
           method: "POST",
           body: JSON.stringify(
-            bridgePromptBody(this.agent, this.connection, prompt, options, attachments),
+            bridgePromptBody(this.agent, this.connection, prompt, sent, attachments),
           ),
         },
         this.fetchImpl,
@@ -1008,13 +1013,14 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     update: NativeAgentControlUpdate,
   ): Promise<NativeAgentComposerState | undefined> {
     if (this.agent === "claude") {
+      const model = await bridgeModel(this.agent, update.modelId, this.claudeDefaultModel, true);
       const response = await bridgeFetch(
         this.connection,
         `/session/${encodeURIComponent(sessionId)}/config`,
         {
           method: "POST",
           body: JSON.stringify({
-            ...(update.modelId ? { model: update.modelId } : {}),
+            ...(model ? { model } : {}),
             ...(update.reasoningId ? { reasoningId: update.reasoningId } : {}),
             ...(update.mode ? { mode: update.mode } : {}),
             ...(update.fastMode === undefined ? {} : { fastMode: update.fastMode }),

@@ -1,3 +1,4 @@
+import { formatProjectEnvironmentReference } from "@orkestrator/protocol/mention-references";
 import { describe, expect, spyOn, test } from "bun:test";
 import { marked } from "marked";
 import { getNativeMessageSearchText, markdownToAgentSearchText } from "./native-message-search";
@@ -47,7 +48,24 @@ describe("markdownToAgentSearchText", () => {
   });
 });
 
+const MENTION_REFERENCE =
+  '@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
+  '{"identity":{"projectKey":"github.com/org/app","nodeIds":["bk_a","bk_b"]},' +
+  '"display":{"name":"org/app","machines":["Alpha","Beta"]}})';
+
 describe("getNativeMessageSearchText", () => {
+  test("indexes a mention as the user typed it, without its reference", () => {
+    const source = `Ask ${MENTION_REFERENCE} and @web (Orkestrator environment in this project; environment id: env-1; branch: a/b) to look.`;
+    const text = getNativeMessageSearchText({
+      id: "user-mention",
+      role: "user",
+      content: source,
+      createdAt: "2025-01-01T00:00:00.000Z",
+      parts: [{ type: "text", content: source }],
+    });
+    expect(text).toBe("Ask @org/app and @web to look.");
+  });
+
   test("indexes the trusted delegated prompt without its hidden metadata", () => {
     const source = createCoordinatorDelegatedPrompt(
       {
@@ -161,6 +179,26 @@ Please also rewrite the README and quote ${REVIEW_VALIDATION_DISCOVERY_PROMPT_SI
     };
 
     expect(getNativeMessageSearchText(message)).toBe("Check this\n\nQuoted output\n\nUser note");
+  });
+
+  test("indexes the mention, not its reference, in a quoted excerpt and comment", () => {
+    const reference = formatProjectEnvironmentReference({ name: "web", id: "env-hidden" });
+    const message: NativeMessage = {
+      id: "user-reference-mention",
+      role: "user",
+      content: "",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      parts: [
+        {
+          type: "transcript-reference",
+          content: `Quoted ${reference}`,
+          reference: 1,
+          comment: `Ask ${reference}`,
+        },
+      ],
+    };
+
+    expect(getNativeMessageSearchText(message)).toBe("Quoted @web\n\nAsk @web");
   });
 
   test("indexes a reference-only prompt without inventing a comment source", () => {

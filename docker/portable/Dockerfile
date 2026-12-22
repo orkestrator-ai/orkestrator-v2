@@ -6,7 +6,7 @@ USER root
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
     apt-get update && apt-get install -y --no-install-recommends \
       busybox-static ca-certificates git gh openssh-client bash curl jq tmux tini zsh \
-      xz-utils unzip wget gnupg2 locales ripgrep fzf less man-db nano vim sudo dnsutils inotify-tools \
+      xz-utils zip unzip wget gnupg2 locales ripgrep fzf less man-db nano vim sudo dnsutils inotify-tools python3 \
       iptables iproute2 slirp4netns uidmap procps libcap2-bin && \
     sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen && \
     rm -rf /var/lib/apt/lists/* && \
@@ -109,7 +109,7 @@ ADD --checksum=sha256:6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de
 COPY seccomp.jq /usr/local/share/moby-profiles/
 RUN cd /usr/local/share/moby-profiles && chmod 644 default.json LICENSE && \
     jq -ce -f seccomp.jq default.json > /usr/local/share/worker-seccomp.json
-COPY --chmod=755 start worker-seed worker-admin worker-login worker-pair worker-probe preflight /usr/local/bin/
+COPY --chmod=755 start worker-seed worker-admin worker-helper worker-login worker-pair worker-probe preflight /usr/local/bin/
 # Read by ork-worker on the Docker host. Its presence also tells ork-worker
 # that this image can activate its bundled release and keep a sign-in.
 COPY --chmod=644 ork-worker /usr/local/share/ork-worker-command

@@ -25,6 +25,7 @@ import { createLogger, formatLogError } from "@/lib/logger";
 import type { DeclaredAptPackages } from "@orkestrator/protocol/apt-packages";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { hydrateAgentModelCatalogCache } from "@/lib/agent-model-catalog-cache";
+import { MODEL_CATALOG_REFRESHED_EVENT } from "@/lib/model-catalog-refreshed";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 
 const log = createLogger("web.build-pipeline");
@@ -70,6 +71,7 @@ export function useProjectModelCatalog(projectId: string, enabled: boolean) {
     (state) => state.config.global.openCodeModelProviders,
   );
   const [cachedOpenCodeCatalog, setCachedOpenCodeCatalog] = useState<{
+    backend: typeof nodeBackend;
     projectId: string;
     models: CachedOpenCodeModel[];
   } | null>(null);
@@ -77,8 +79,8 @@ export function useProjectModelCatalog(projectId: string, enabled: boolean) {
 
   useEffect(() => {
     const refresh = () => setCatalogRefreshRevision((revision) => revision + 1);
-    window.addEventListener("orkestrator:model-catalog-refreshed", refresh);
-    return () => window.removeEventListener("orkestrator:model-catalog-refreshed", refresh);
+    window.addEventListener(MODEL_CATALOG_REFRESHED_EVENT, refresh);
+    return () => window.removeEventListener(MODEL_CATALOG_REFRESHED_EVENT, refresh);
   }, []);
 
   // A node's scope starts on the bundled catalogues and is otherwise refreshed
@@ -96,8 +98,13 @@ export function useProjectModelCatalog(projectId: string, enabled: boolean) {
   useEffect(() => {
     let cancelled = false;
     // Drops the previous project's catalogue before this project's read lands.
+    // A refresh of the same project keeps its list until the new one arrives.
     // oxlint-disable-next-line react/set-state-in-effect
-    setCachedOpenCodeCatalog(null);
+    setCachedOpenCodeCatalog((current) =>
+      enabled && current?.projectId === projectId && current.backend === nodeBackend
+        ? current
+        : null,
+    );
     if (!enabled || !projectId)
       return () => {
         cancelled = true;
@@ -107,7 +114,7 @@ export function useProjectModelCatalog(projectId: string, enabled: boolean) {
       .then((snapshot) => {
         const models = normalizeCachedOpenCodeModels(snapshot?.models);
         if (!cancelled && snapshot?.projectId === projectId && models) {
-          setCachedOpenCodeCatalog({ projectId, models });
+          setCachedOpenCodeCatalog({ backend: nodeBackend, projectId, models });
         }
       })
       .catch((error) => {

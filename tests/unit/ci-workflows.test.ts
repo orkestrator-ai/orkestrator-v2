@@ -750,9 +750,12 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
   });
 
   test("path flags skip the narrow jobs for documentation and run them for their inputs", () => {
-    expect(changeFlags(["docs/README.md", "docs/todo/0000-index.md", "AGENTS.md"])).toEqual(
+    expect(changeFlags(["docs/README.md", "docs/todo/0000-index.md", "DESIGN.md"])).toEqual(
       onlyFlags(),
     );
+    // A web test reads the root AGENTS.md; no suite reads a nested one.
+    expect(changeFlags(["AGENTS.md"])).toEqual(onlyFlags("test-workspace"));
+    expect(changeFlags(["bridges/AGENTS.md"])).toEqual(onlyFlags());
     // Backend or bridge-only changes outside the narrow inputs skip them too.
     expect(
       changeFlags(["apps/backend/src/core/index.ts", "bridges/codex-bridge/src/index.ts"]),
@@ -811,6 +814,14 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
         file,
         shards: ["test-backend", "test-workspace"],
       });
+    // Loaded by a backend fixture through a web module's `@/` import.
+    expect(ignoredShardInputs("test-backend").has("apps/web/src/lib/data-saving-policy.ts")).toBe(
+      true,
+    );
+    expect(shards("apps/web/src/lib/data-saving-policy.ts")).toEqual([
+      "test-backend",
+      "test-workspace",
+    ]);
     // One path that may reach a shard outweighs any number that cannot.
     expect(shards("docs/a.md", "docs/b.md", "apps/web/src/App.tsx", "docker/Dockerfile")).toEqual([
       "test-backend",

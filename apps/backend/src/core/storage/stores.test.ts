@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { StorageService } from "./service.js";
@@ -192,6 +192,32 @@ describe("legacy JSON import", () => {
       "s1",
     ]);
     storage.close();
+  });
+
+  test("a file spelled in another case is imported exactly where the volume resolves it", async () => {
+    const directory = await dataDir();
+    const project = (name: string) => [
+      { id: "p1", name, gitUrl: "", localPath: null, addedAt: "x", order: 0 },
+    ];
+    await writeJson(directory, "Projects.json", project("Mixed-case primary"));
+    await writeJson(directory, "projects.json.bak.1", project("Older backup"));
+    await writeJson(directory, "Kanban.json.bak.1", [
+      { id: "t1", projectId: "p1", title: "Mixed-case backup", order: 0 },
+    ]);
+    const caseInsensitive = existsSync(path.join(directory, "projects.json"));
+
+    // Twice: the import is recorded, so a reopen reads what it stored.
+    for (let open = 0; open < 2; open += 1) {
+      const storage = new StorageService(directory);
+      await storage.init();
+      expect((await storage.loadProjects()).map(({ name }) => name)).toEqual([
+        caseInsensitive ? "Mixed-case primary" : "Older backup",
+      ]);
+      expect((await storage.kanban.getKanbanTasks("p1")).map(({ title }) => title)).toEqual(
+        caseInsensitive ? ["Mixed-case backup"] : [],
+      );
+      storage.close();
+    }
   });
 
   test("carries an unrepairable file forward as present but unreadable", async () => {

@@ -582,8 +582,11 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   too. Its tests import most of the backend, so a backend change runs both.
   When a backend or workspace source starts to import or read a file in an
   ignored tree, `tests/unit/ci-workflows.test.ts` fails and names the file to
-  add to that shard's `except` list. Name such a file in one string literal: the
-  check cannot see a path built from parts.
+  add to that shard's `except` list. That includes the root `AGENTS.md` and
+  `README.md`, which web tests read. The check follows relative paths, paths from
+  the repository root, and the runtime `@/` imports of web files a backend test
+  runs. Name such a file in one relative string literal: the check cannot see a
+  path built from parts, or a bare root file name.
 - CI jobs that install dependencies share steps in [ci.yml](../../.github/workflows/ci.yml).
   They restore Bun's install cache by lockfile key with a two-minute step limit.
   If the restore fails, the frozen install clears the partial cache and runs

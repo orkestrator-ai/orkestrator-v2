@@ -3,10 +3,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChangeMeasurement } from "@orkestrator/protocol/change-measurements";
 import {
+  captureWorktree,
   ContainerCaptureExecutor,
   decodePath,
   describeBatchSize,
   HostCaptureExecutor,
+  type CaptureExecutor,
   type CaptureLimits,
 } from "./capture.js";
 import { CHANGE_TRACKING_POLICY_V1, type ChangeTrackingPolicy } from "./policy-registry.js";
@@ -55,6 +57,55 @@ describe("restore preflight deadline", () => {
   test("describes 5,000 container paths, or one host path, per call", () => {
     expect(describeBatchSize(new ContainerCaptureExecutor("fake"))).toBe(5_000);
     expect(describeBatchSize(new HostCaptureExecutor("/workspace"))).toBe(1);
+  });
+
+  test.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 5_001])(
+    "a describe batch of %p is refused before any path is described",
+    async (describeBatch) => {
+      expect(() => new ContainerCaptureExecutor("fake", "/workspace", { describeBatch })).toThrow(
+        RangeError,
+      );
+      let calls = 0;
+      const executor: CaptureExecutor = {
+        kind: "container-worker",
+        label: "custom",
+        describeBatch,
+        inventory: async () => {
+          calls++;
+          return { records: [{ pathId: "u:a", tracked: true }], truncated: false, head: null };
+        },
+        describe: async () => {
+          calls++;
+          return [];
+        },
+        fetch: async () => [],
+      };
+      expect(() => describeBatchSize(executor)).toThrow(RangeError);
+      const h = harness({});
+      await expect(captureWorktree({ executor, store: h.service.objects })).rejects.toThrow(
+        RangeError,
+      );
+      const turn = await addFilesInTurn(h, 1);
+      const owner = h.service.registry.ownerById(turn.worktreeId)!;
+      const lookup = spyOn(h.service.registry, "ownerById").mockReturnValue(
+        Object.assign(Object.create(owner), { executor }),
+      );
+      try {
+        await expect(
+          h.service.restore.prepare({ measurementId: turn.measurementId }),
+        ).rejects.toThrow(RangeError);
+      } finally {
+        lookup.mockRestore();
+      }
+      expect(calls).toBe(0);
+    },
+  );
+
+  test("a describe batch from 1 to the cap is accepted", () => {
+    for (const describeBatch of [1, 5_000]) {
+      const executor = new ContainerCaptureExecutor("fake", "/workspace", { describeBatch });
+      expect(describeBatchSize(executor)).toBe(describeBatch);
+    }
   });
 
   test("is the floor for small plans, grows with the plan, and stops at the ceiling", () => {

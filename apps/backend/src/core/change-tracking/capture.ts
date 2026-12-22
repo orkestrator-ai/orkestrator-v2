@@ -600,10 +600,19 @@ const OID = /^[0-9a-f]{40,64}$/;
 
 /** Paths per helper invocation; bounded so stdout stays under the 50 MiB cap. */
 const CONTAINER_DESCRIBE_BATCH = 5_000;
-/** How many paths one describe call to `executor` takes. */
+
+/** The batch size, refusing one a batch loop could not advance by or that is over the cap. */
+function checkedDescribeBatch(size: number = CONTAINER_DESCRIBE_BATCH): number {
+  if (Number.isInteger(size) && size >= 1 && size <= CONTAINER_DESCRIBE_BATCH) return size;
+  throw new RangeError(
+    `describeBatch must be an integer from 1 to ${CONTAINER_DESCRIBE_BATCH}; got ${size}`,
+  );
+}
+
+/** How many paths one describe call to `executor` takes. Throws a RangeError for an invalid size. */
 export function describeBatchSize(executor: CaptureExecutor): number {
   if (executor.kind === "host-worker") return 1;
-  return executor.describeBatch ?? CONTAINER_DESCRIBE_BATCH;
+  return checkedDescribeBatch(executor.describeBatch);
 }
 
 const CONTAINER_FETCH_BATCH_BYTES = 24 * 1024 * 1024;
@@ -641,7 +650,7 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
     } = {},
   ) {
     this.label = `container:${containerId}`;
-    this.describeBatch = options.describeBatch ?? CONTAINER_DESCRIBE_BATCH;
+    this.describeBatch = checkedDescribeBatch(options.describeBatch);
   }
 
   private async helper(
@@ -936,6 +945,8 @@ export function eventLoopYielder(
 
 export async function captureWorktree(request: CaptureRequest): Promise<CaptureResult> {
   const limits = { ...DEFAULT_CAPTURE_LIMITS, ...request.limits };
+  // Outside the try: a bad size is a caller's bug, not an unavailable worktree.
+  const describeBatch = describeBatchSize(request.executor);
   // Yielding changes only when other work runs, never what this pass reads or
   // decides: byte-budget accounting stays sequential, and the inventory
   // recheck after the loop remains the consistency decision.
@@ -1042,7 +1053,6 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
     };
 
     const pass = request.executor.beginDescribe?.(request.statCache);
-    const describeBatch = describeBatchSize(request.executor);
     for (let index = 0; index < toDescribe.length; index += describeBatch) {
       const described = await request.executor.describe(
         toDescribe.slice(index, index + describeBatch),

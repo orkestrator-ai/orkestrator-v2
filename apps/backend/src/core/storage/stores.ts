@@ -313,8 +313,11 @@ function readIfPresent(file: string): string | null {
 }
 
 /**
- * Whether a file is in its directory, listing each directory once: a new data
- * directory has none of the hundreds of names the import looks for.
+ * Whether a file may be in its directory, listing each directory once: a new
+ * data directory has none of the hundreds of names the import looks for. Names
+ * match in any case, because on a case-insensitive volume `Projects.json` is
+ * `projects.json`. The caller reads the canonical path, so the filesystem
+ * decides whether a case variant is that file.
  */
 function directoryListings(): (file: string) => boolean {
   const listings = new Map<string, ReadonlySet<string>>();
@@ -323,7 +326,7 @@ function directoryListings(): (file: string) => boolean {
     let names = listings.get(directory);
     if (!names) {
       try {
-        names = new Set(fs.readdirSync(directory));
+        names = new Set(fs.readdirSync(directory).map((name) => name.toLowerCase()));
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
@@ -331,7 +334,7 @@ function directoryListings(): (file: string) => boolean {
       }
       listings.set(directory, names);
     }
-    return names.has(path.basename(file));
+    return names.has(path.basename(file).toLowerCase());
   };
 }
 
@@ -355,9 +358,9 @@ function importLegacyStore(
   database: StorageDatabase,
   store: string,
   file: string,
-  present: (file: string) => boolean,
+  mayExist: (file: string) => boolean,
 ): boolean {
-  const read = (candidate: string) => (present(candidate) ? readIfPresent(candidate) : null);
+  const read = (candidate: string) => (mayExist(candidate) ? readIfPresent(candidate) : null);
   const primary = read(file);
   const parsed = parseJson(primary);
   if (parsed) {
@@ -383,9 +386,9 @@ export const STORAGE_MIGRATIONS: readonly StorageMigration[] = [
     version: LEGACY_JSON_IMPORT_VERSION,
     name: "import-legacy-json-stores",
     up({ dataDir, database }: StorageMigrationContext) {
-      const present = directoryListings();
+      const mayExist = directoryListings();
       for (const { store, file } of legacyStoreFiles(dataDir)) {
-        importLegacyStore(database, store, file, present);
+        importLegacyStore(database, store, file, mayExist);
       }
     },
   },

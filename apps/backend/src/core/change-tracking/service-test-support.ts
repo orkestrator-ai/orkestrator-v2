@@ -1,6 +1,6 @@
 import { eventSink } from "../backend-emit.js";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChangeEvidenceSpool } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
@@ -45,10 +45,11 @@ function repositoryTemplate(): string {
   if (cached) return cached;
   const repo = mkdtempSync(join(tmp, "ork-ct-template-"));
   process.once("exit", () => rmSync(repo, { recursive: true, force: true }));
-  git(repo, "init", "-q", "-b", "main");
-  // Git's sample hooks never run, and are half the files a copy would make.
-  const hooks = join(repo, ".git", "hooks");
-  for (const name of readdirSync(hooks)) rmSync(join(hooks, name));
+  // No template: its sample hooks never run and are half the files a copy would
+  // make, and an inherited one (`GIT_TEMPLATE_DIR`) could link to shared files.
+  git(repo, "init", "-q", "-b", "main", "--template=");
+  // The one template directory tests write to.
+  mkdirSync(join(repo, ".git", "info"));
   writeFileSync(join(repo, "a.txt"), "one\ntwo\n");
   git(repo, "add", ".");
   // Detached maintenance could change the object directory during a copy.

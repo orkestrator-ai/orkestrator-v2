@@ -112,6 +112,7 @@ export const SHARD_IGNORED_PATHS = {
       "apps/web/src/components/settings/mcp-servers/mcp-live-join.ts",
       "apps/web/src/lib/backend.ts",
       "apps/web/src/lib/backend/**",
+      "apps/web/src/lib/data-saving-policy.ts",
       "apps/web/src/lib/native-session-read-policy.ts",
       "apps/web/src/lib/native/terminal-websocket-client.ts",
       "apps/web/src/lib/terminal-osc52.ts",
@@ -127,6 +128,7 @@ export const SHARD_IGNORED_PATHS = {
   "test-workspace": {
     ignore: ["docs/**", "*.md", "**/AGENTS.md", "**/CLAUDE.md", "tests/unit/**"],
     except: [
+      "AGENTS.md",
       "README.md",
       "docs/architecture/logging.md",
       "docs/development/agent-testing.md",

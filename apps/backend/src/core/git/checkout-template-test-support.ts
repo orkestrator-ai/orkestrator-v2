@@ -25,7 +25,10 @@ function committedCheckoutTemplate(): Promise<string> {
     const checkout = await fs.mkdtemp(path.join(tmp, "ork-checkout-template-"));
     // The preload's directory goes with the file; this covers any other runner.
     process.once("exit", () => rmSync(checkout, { recursive: true, force: true }));
-    await runCommand("git", ["init", "-b", "main"], { cwd: checkout });
+    // No template: its sample hooks never run and are half the files a copy
+    // would make, and an inherited one (`GIT_TEMPLATE_DIR`) could link to
+    // shared files.
+    await runCommand("git", ["init", "-b", "main", "--template="], { cwd: checkout });
     await runCommand("git", ["config", "user.email", "test@example.invalid"], { cwd: checkout });
     await runCommand("git", ["config", "user.name", "Orkestrator Test"], { cwd: checkout });
     // Without these the commit starts detached auto-maintenance, which creates
@@ -34,9 +37,6 @@ function committedCheckoutTemplate(): Promise<string> {
     // config, so commits in them start none either.
     await runCommand("git", ["config", "maintenance.auto", "false"], { cwd: checkout });
     await runCommand("git", ["config", "gc.auto", "0"], { cwd: checkout });
-    // Git's sample hooks never run, and are half the files a copy would make.
-    const hooks = path.join(checkout, ".git", "hooks");
-    for (const name of await fs.readdir(hooks)) await fs.rm(path.join(hooks, name));
     await fs.writeFile(path.join(checkout, "README.md"), "initial\n");
     await runCommand("git", ["add", "README.md"], { cwd: checkout });
     await runCommand("git", ["commit", "-m", "initial"], { cwd: checkout });

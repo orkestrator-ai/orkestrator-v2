@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import {
   ContainerCaptureExecutor,
   displayPath,
   HostCaptureExecutor,
+  type CaptureExecutor,
   type CaptureResult,
 } from "./capture.js";
 import { ObjectStore } from "./object-store.js";
@@ -205,6 +207,46 @@ describe("container stat-stamp reuse (efficiency plan 3003, S-8)", () => {
     expect(executor.reads.contentRead - before.contentRead).toBe(files);
     expect(executor.reads.stampReused - before.stampReused).toBe(0);
     expect(retried.coverage.metadataReused).toBe(0);
+  });
+
+  test("a cold capture over the batch cap fetches the remaining path once, in a second call", async () => {
+    const paths = Array.from({ length: 5_001 }, (_, index) => `u:bulk-${index}.txt`);
+    const bytes = Buffer.from("same blob\n");
+    const file = {
+      kind: "file",
+      mode: "100644",
+      size: bytes.length,
+      stamp: "10:1:1:1",
+      oid: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
+      stable: true,
+    } as const;
+    const described: number[] = [];
+    const fetched: string[][] = [];
+    // No Docker, Git or files: only the capture's own batching runs.
+    const executor: CaptureExecutor = {
+      kind: "container-worker",
+      label: "synthetic",
+      inventory: async () => ({
+        records: paths.map((pathId) => ({ pathId, tracked: true })),
+        truncated: false,
+        head: null,
+      }),
+      describe: async (batch) => {
+        described.push(batch.length);
+        return batch.map((pathId) => ({ ...file, pathId }));
+      },
+      fetch: async (batch) => {
+        fetched.push([...batch]);
+        return batch.map((pathId) => ({ ...file, pathId, bytes }));
+      },
+    };
+    const store = new ObjectStore({ root: temp("ork-container-stat-store-"), durable: false });
+    const result = captured(await captureWorktree({ executor, store }));
+    expect(described).toEqual([5_000, 1]);
+    expect(fetched.map((batch) => batch.length)).toEqual([5_000, 1]);
+    expect(fetched.flat()).toEqual(paths);
+    expect(result.manifest.entries).toHaveLength(paths.length);
+    expect(result.coverage.omitted).toBe(0);
   });
 
   test("the ledger records a periodic capture as full verification", async () => {

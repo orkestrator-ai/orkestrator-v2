@@ -1291,6 +1291,9 @@ loopback):
    content), for example a reverse proxy bound to the Tailscale address that
    forwards to `http://127.0.0.1:34122`. Forward the original `Host` header:
    the listener answers `421` to any host other than the configured origin.
+   Pass the response headers through unchanged. Without `Connection-Allowlist`
+   every browser asks the reader before it runs a page
+   ([The network block](transcript-artifacts-runtime.md#the-network-block)).
 3. Start the backend with:
 
    ```bash

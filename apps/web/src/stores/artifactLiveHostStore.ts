@@ -104,6 +104,10 @@ export interface LiveHostSession {
   target: LiveArtifactTarget;
   phase: LivePhase;
   session: ArtifactLiveSessionResponse | null;
+  /** When this window received `session`, by its own clock; 0 without one. */
+  sessionReceivedAt: number;
+  /** The content origin the reader ran this page from knowing it can use the network. */
+  acceptedOrigin: string | null;
   placement: LivePlacement;
   frameHeight: number;
   linkRequest: LiveLinkRequest | null;
@@ -142,6 +146,12 @@ export interface ArtifactLiveHostState {
   /** Forget a recorded disposal reason (the user acknowledged it). */
   clearEnded: (nodeId: BackendId, occurrenceKey: string) => void;
   reset: () => void;
+  /**
+   * The reader runs the page from `origin` although it can use the network. A
+   * session that waited for them too long to be sure it is still valid is
+   * replaced; the choice covers the new one only if it has the same origin.
+   */
+  runAccepted: (origin: string) => void;
   setPlacement: (placement: LivePlacement) => void;
   report: (
     hostId: string,
@@ -160,6 +170,13 @@ export interface ArtifactLiveHostState {
 export const DEFAULT_LIVE_FRAME_HEIGHT = 480;
 /** One host per window; enforced structurally by the single `active` slot. */
 export const LIVE_HOSTS_PER_WINDOW = FRONTEND_RENDER_POLICY.liveExecutableHostsPerWindow;
+
+/**
+ * The longest a session may have waited for the reader and still be loaded. Far
+ * below the backend's capability lifetime (15 minutes), and measured by this
+ * window's clock, which need not agree with the backend's `expiresAt`.
+ */
+export const LIVE_SESSION_MAX_WAIT_MS = 60_000;
 
 /** Bounded prefix of this host's reservations in the window `artifacts` budget. */
 export const LIVE_HOST_BUDGET_NAME = "artifact-live-host";
@@ -285,7 +302,11 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
     });
   };
 
-  const start = (target: LiveArtifactTarget, sessionNumber: number) => {
+  const start = (
+    target: LiveArtifactTarget,
+    sessionNumber: number,
+    acceptedOrigin: string | null = null,
+  ) => {
     const hostId = nextHostId();
     const ended = get().ended;
     const owner = owners.get(target.nodeId);
@@ -301,6 +322,8 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
         target,
         phase: "opening",
         session: null,
+        sessionReceivedAt: 0,
+        acceptedOrigin,
         placement: get().active?.placement ?? target.placement ?? "inline",
         frameHeight: clampArtifactFrameHeight(target.initialHeight ?? DEFAULT_LIVE_FRAME_HEIGHT),
         linkRequest: null,
@@ -347,7 +370,9 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
           }
           return;
         }
-        set({ active: { ...current, session, phase: "loading" } });
+        set({
+          active: { ...current, session, sessionReceivedAt: Date.now(), phase: "loading" },
+        });
       })
       .catch((error: unknown) => {
         // A confirmed loss of access discards this view with its saved preview.
@@ -452,6 +477,18 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
       if (!active) return;
       releaseSession(active.session, active.target.nodeId);
       start(active.target, active.sessionNumber + 1);
+    },
+    runAccepted: (origin) => {
+      const active = get().active;
+      if (!active?.session) return;
+      const waited = Date.now() - active.sessionReceivedAt;
+      // Negative: the clock was set back, so nothing is known about the wait.
+      if (waited >= 0 && waited <= LIVE_SESSION_MAX_WAIT_MS) {
+        set({ active: { ...active, acceptedOrigin: origin } });
+        return;
+      }
+      releaseSession(active.session, active.target.nodeId);
+      start(active.target, active.sessionNumber, origin);
     },
     setPlacement: (placement) => {
       const active = get().active;

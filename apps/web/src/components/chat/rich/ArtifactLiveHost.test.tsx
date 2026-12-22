@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TRANSCRIPT_ARTIFACT_COMMANDS } from "@orkestrator/protocol/transcript-artifact-commands";
 import { ARTIFACT_FRAME_CHANNEL } from "@orkestrator/protocol/artifact-frame-channel";
@@ -9,6 +9,7 @@ import { resetTranscriptArtifactCapabilities } from "@/hooks/useTranscriptArtifa
 import {
   LIVE_HOST_INVALIDATION_REASONS,
   LIVE_HOSTS_PER_WINDOW,
+  LIVE_SESSION_MAX_WAIT_MS,
   liveHostScopeInvalidation,
   useArtifactLiveHostStore,
   type LiveArtifactRequest,
@@ -23,6 +24,7 @@ import { LazyArtifactLiveHost } from "./LazyArtifactLiveHost";
 import { ArtifactLiveHost, ArtifactLivePlaceholder } from "./ArtifactLiveHost";
 import { appCommandStore } from "@/test/app-command-store";
 
+import { resetArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
 import { latestArtifactResultCandidate } from "@/lib/chat/artifact-result-candidates";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
@@ -73,6 +75,7 @@ function calls(command: string): Array<Record<string, unknown>> {
 
 beforeEach(() => {
   sessionCounter = 0;
+  resetArtifactNetworkBlock({ [CONTENT_ORIGIN]: "enforced" });
   resetTranscriptArtifactCapabilities();
   useArtifactLiveHostStore.getState().resetForTests();
   invokeMock.mockReset();
@@ -138,6 +141,106 @@ async function startA() {
 }
 
 describe("ArtifactLiveHost (browser mode)", () => {
+  test("without the network block the page loads only when the reader runs it", async () => {
+    resetArtifactNetworkBlock({ [CONTENT_ORIGIN]: "not-enforced" });
+    render(<ArtifactLiveHost />);
+    act(() => {
+      useArtifactLiveHostStore.getState().request(owner(), { ...target("a"), placement: "panel" });
+    });
+    const run = await screen.findByRole("button", { name: "Run page" });
+    expect(screen.getByText(/This page can use the network if you run it/)).toBeTruthy();
+    expect(screen.getByText(/Not running/)).toBeTruthy();
+    expect(document.querySelector("iframe") === null).toBe(true);
+    fireEvent.click(run);
+    await waitFor(() =>
+      expect(document.querySelector("iframe")?.getAttribute("src")).toBe(
+        `${CONTENT_ORIGIN}/shell/a?cap=1`,
+      ),
+    );
+    expect(screen.queryByText(/can use the network/) === null).toBe(true);
+  });
+
+  describe("a session that waited for the reader", () => {
+    let now = 0;
+    let clock: ReturnType<typeof spyOn>;
+    beforeEach(() => {
+      now = Date.now();
+      clock = spyOn(Date, "now").mockImplementation(() => now);
+      resetArtifactNetworkBlock({ [CONTENT_ORIGIN]: "not-enforced" });
+    });
+    afterEach(() => clock.mockRestore());
+    const waiting = async () => {
+      render(<ArtifactLiveHost />);
+      act(() => {
+        useArtifactLiveHostStore
+          .getState()
+          .request(owner(), { ...target("a"), placement: "panel" });
+      });
+      return screen.findByRole("button", { name: "Run page" });
+    };
+    const src = () =>
+      document.querySelector("iframe[data-artifact-live-frame]")?.getAttribute("src");
+
+    test("is loaded while it is surely valid", async () => {
+      const run = await waiting();
+      now += LIVE_SESSION_MAX_WAIT_MS;
+      fireEvent.click(run);
+      await waitFor(() => expect(src()).toBe(`${CONTENT_ORIGIN}/shell/a?cap=1`));
+      expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession)).toHaveLength(1);
+    });
+
+    test.each([
+      ["waited too long", LIVE_SESSION_MAX_WAIT_MS + 1],
+      ["the clock was set back", -1],
+    ])("is replaced when %s, and the reader is not asked twice", async (_case, wait) => {
+      const run = await waiting();
+      now += wait;
+      fireEvent.click(run);
+      await waitFor(() => expect(src()).toBe(`${CONTENT_ORIGIN}/shell/a?cap=2`));
+      expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toEqual([
+        { generation: "live-gen-1" },
+      ]);
+      expect(screen.queryByText(/can use the network/) === null).toBe(true);
+      expect(useArtifactLiveHostStore.getState().active).toMatchObject({
+        placement: "panel",
+        sessionNumber: 1,
+      });
+    });
+
+    test("from another content origin, its replacement asks again", async () => {
+      const moved = "http://127.0.0.1:7777";
+      resetArtifactNetworkBlock({ [CONTENT_ORIGIN]: "not-enforced", [moved]: "not-enforced" });
+      const run = await waiting();
+      now += LIVE_SESSION_MAX_WAIT_MS + 1;
+      const before = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation((command: string, args: Record<string, unknown>) =>
+        command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession
+          ? Promise.resolve({
+              ...liveSessionFor(args),
+              contentUrl: `${moved}/artifact/a?cap=2`,
+              shellUrl: `${moved}/shell/a?cap=2`,
+            })
+          : before(command, args),
+      );
+      fireEvent.click(run);
+      await waitFor(() =>
+        expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession)).toHaveLength(2),
+      );
+      const again = await screen.findByRole("button", { name: "Run page" });
+      expect(src()).toBeUndefined();
+      fireEvent.click(again);
+      await waitFor(() => expect(src()).toBe(`${moved}/shell/a?cap=2`));
+    });
+  });
+
+  test("each session is checked for itself: an answer for an earlier one starts nothing", async () => {
+    await startA();
+    resetArtifactNetworkBlock({ [CONTENT_ORIGIN]: "not-enforced" });
+    act(() => useArtifactLiveHostStore.getState().reset());
+    await screen.findByText(/This page can use the network if you run it/);
+    expect(document.querySelector("iframe[data-artifact-live-frame]") === null).toBe(true);
+  });
+
   test("releases an artifact session that arrives after switching away before the first host mount", async () => {
     const opening = Promise.withResolvers<ReturnType<typeof liveSessionFor>>();
     invokeMock.mockImplementation(async (command: string) =>

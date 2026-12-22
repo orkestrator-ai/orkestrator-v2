@@ -29,9 +29,14 @@ import {
   printStaticCapture,
 } from "@/lib/chat/artifact-download";
 import { artifactBodySearchText } from "@/lib/chat/rich-search-text";
+import { useArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
 import { mediaStreamingAvailable } from "@/lib/chat/media-presentation";
-import { useTranscriptArtifactCapabilities } from "@/hooks/useTranscriptArtifactCapabilities";
+import {
+  refreshTranscriptArtifactCapabilities,
+  useTranscriptArtifactCapabilities,
+} from "@/hooks/useTranscriptArtifactCapabilities";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { nextInteractiveFrameRequest } from "@/stores/interactiveFrameSlots";
 import { useRichViewField, type RichViewChoice } from "@/stores/richContentViewStore";
 import {
   LIVE_HOST_INVALIDATION_REASONS,
@@ -197,6 +202,31 @@ export function HtmlArtifactBody({
   const invalidate = useArtifactLiveHostStore((state) => state.invalidate);
   const clearEnded = useArtifactLiveHostStore((state) => state.clearEnded);
   const runningInline = runsInline && choice === "document" && !live;
+  const contentOrigin = runsInline ? (capabilities?.contentOrigin ?? null) : null;
+  // Nobody answers at that address: the backend may have moved since it was read.
+  const reread = useCallback(
+    () => void refreshTranscriptArtifactCapabilities(nodeScope),
+    [nodeScope],
+  );
+  const networkBlock = useArtifactNetworkBlock(contentOrigin, reread);
+  // The reader's choice is about one page from one place. This row is reused for
+  // another publication, session or content origin, which they have not been asked about.
+  const consentKey = JSON.stringify([
+    occurrenceKey,
+    scope.generation,
+    artifactRef.publicationId,
+    contentOrigin,
+  ]);
+  const [consent, setConsent] = useState({ key: "", at: 0 });
+  /** They have seen the note, so pressing Run after Stop is choice enough. */
+  const told = consent.key === consentKey;
+  /** When the reader ran this page knowing it can use the network; 0 while they have not. */
+  const acceptedAt = told ? consent.at : 0;
+  const accept = () => setConsent({ key: consentKey, at: nextInteractiveFrameRequest() });
+  /** The browser enforces the network block for the page running here now. */
+  const [confirmed, setConfirmed] = useState(false);
+  const awaitsReader =
+    runningInline && networkBlock === "not-enforced" && acceptedAt === 0 && !confirmed;
 
   // A scope change (session replaced) invalidates this occurrence's live channel.
   useEffect(() => {
@@ -225,10 +255,15 @@ export function HtmlArtifactBody({
     });
     if (outcome === "already-active") setPlacement(placement);
   };
-  const run = () => (runsInline ? setChoice("document") : openHost("inline"));
+  const run = () => {
+    if (awaitsReader || told) accept();
+    if (runsInline) setChoice("document");
+    else openHost("inline");
+  };
   const stop = () => {
     if (live) stopHost();
     if (runsInline) setChoice("preview");
+    setConsent((value) => ({ ...value, at: 0 }));
   };
   const expand = () => {
     if (liveEnabled) openHost("fullscreen");
@@ -346,7 +381,7 @@ export function HtmlArtifactBody({
         onDiagnostics={setShowDiagnostics}
       >
         {liveEnabled ? (
-          live || runningInline ? (
+          live || (runningInline && !awaitsReader) ? (
             <RichToolbarButton label="Stop interactive" onClick={stop}>
               <Square aria-hidden="true" />
             </RichToolbarButton>
@@ -404,13 +439,19 @@ export function HtmlArtifactBody({
           onCloseExpanded={closeExpanded}
           onDocumentText={publishDocumentText}
         />
-      ) : runningInline ? (
+      ) : runningInline && contentOrigin !== null ? (
         <InlineInteractiveArtifact
           artifactRef={artifactRef}
           scope={scope}
           occurrenceKey={occurrenceKey}
           preview={preview}
           captureHeight={firstCapture?.height ?? null}
+          contentOrigin={contentOrigin}
+          networkBlock={networkBlock}
+          acceptedAt={acceptedAt}
+          onAccept={accept}
+          confirmed={confirmed}
+          onConfirmed={setConfirmed}
           onExpand={() => openHost("fullscreen")}
         />
       ) : (

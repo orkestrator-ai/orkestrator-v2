@@ -182,11 +182,18 @@ Facts that matter:
   set to require the container worker; without the worker there, the preview
   answers `renderer_unavailable` and the source is kept.
 - A published `html-interactive` page starts by itself when the reader scrolls
-  to it, so its first state must already be useful. Rules for layout and theme
+  to it in the desktop app and current Chrome, so its first state must already be
+  useful. In Firefox, Safari and older Chromium the reader sees the saved
+  preview and presses **Run page** first. Rules for layout and theme
   variables are those of [static reports](#static-reports-html-static).
 - `html-static` strips every authored script, frame and event handler.
-- `html-interactive` runs offline in an isolated sandbox: no network, no
-  storage shared with Orkestrator, no access to tools, files or the
+- `html-interactive` must work offline: a preview that makes a network request
+  fails (WebRTC included). A published page runs in an isolated sandbox whose
+  policy refuses requests such as fetch, WebSocket and images in every
+  browser. WebRTC is refused only where the browser enforces the page's
+  [network block](transcript-artifacts-runtime.md#the-network-block); elsewhere the
+  reader is told that the page can use the network. Do not tell anyone that a page
+  has no network access everywhere. It has no storage shared with Orkestrator, no access to tools, files or the
   conversation. Dependencies are limited to Orkestrator's pinned offline
   manifest (`d3@7.9.0`, `chart.js@4.5.1`), declared in `dependencyIds`. A
   classic `<script>` uses their globals (`d3`, `Chart`); a

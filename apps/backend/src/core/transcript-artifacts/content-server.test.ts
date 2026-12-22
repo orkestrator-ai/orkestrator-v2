@@ -1,7 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { request as httpRequest } from "node:http";
 
+import {
+  ARTIFACT_NETWORK_PROBE_PATH,
+  artifactProcessHostname,
+} from "@orkestrator/protocol/artifact-frame-channel";
+
 import { LoopbackArtifactContentServer } from "./content-server.js";
+import {
+  LIVENESS_ELEMENT,
+  LIVENESS_SCRIPT_HASH,
+  withLivenessResponder,
+} from "./content-liveness.js";
 import { sha256Hex } from "./dependency-manifest.js";
 import {
   DESKTOP_ARTIFACT_SHELL_ORIGIN,
@@ -79,7 +89,11 @@ describe("artifact content server", () => {
     expect(capability.url.startsWith(`${target.origin()}/a/`)).toBe(true);
     const response = await get(capability.url);
     expect(response.status).toBe(200);
-    expect(response.body).toBe(DOCUMENT);
+    // The stored document, with only the application's liveness script added first in its head.
+    expect(response.body).toBe(DOCUMENT.replace("<head>", `<head>${LIVENESS_ELEMENT}`));
+    // Nothing the document or its frames connect to, WebRTC included, is allowed.
+    expect(response.headers["connection-allowlist"]).toBe("()");
+    expect(response.headers["content-length"]).toBe(String(Buffer.byteLength(response.body)));
     expect(response.headers["content-type"]).toBe("text/html; charset=utf-8");
     expect(response.headers["x-content-type-options"]).toBe("nosniff");
     expect(response.headers["cache-control"]).toBe("private, no-store");
@@ -89,6 +103,7 @@ describe("artifact content server", () => {
     const csp = String(response.headers["content-security-policy"]);
     expect(csp).toContain("sandbox allow-scripts");
     expect(csp).toContain(inlineScriptHash("1"));
+    expect(csp).toContain(LIVENESS_SCRIPT_HASH);
     // Ancestors come from server configuration, not the minted policy.
     expect(csp).toContain("frame-ancestors http://127.0.0.1:34121");
     expect(csp).not.toContain("127.0.0.1:*");
@@ -139,6 +154,86 @@ describe("artifact content server", () => {
     const third = mint(target, { ttlMs: 5_000 });
     now += 5_001;
     expect((await get(third.url)).status).toBe(410);
+  });
+
+  test("the network-block probe carries the documents' list, the shell's ancestors and no capability", async () => {
+    const target = await start();
+    const url = `${target.origin()}${ARTIFACT_NETWORK_PROBE_PATH}`;
+    const response = await get(url);
+    expect(response.status).toBe(200);
+    // The endpoint makes older Chromium tell the page; undeclared, it sends nothing.
+    expect(response.headers["connection-allowlist"]).toBe("();report-to=probe");
+    expect(response.headers["reporting-endpoints"]).toBeUndefined();
+    const csp = String(response.headers["content-security-policy"]);
+    expect(csp).toContain("sandbox allow-scripts;");
+    expect(csp).not.toContain("connect-src");
+    expect(csp).toContain("frame-ancestors http://127.0.0.1:34121");
+    const script = /<script>([\s\S]*)<\/script>/.exec(response.body)![1]!;
+    expect(csp).toContain(`script-src ${inlineScriptHash(script)};`);
+    expect((await get(url, { method: "HEAD" })).body).toBe("");
+    expect((await get(`${url}?x=1`)).status).toBe(404);
+    expect((await get(url, { host: "evil.example" })).status).toBe(421);
+    // The shell needs no block of its own, and a block there would not reach the document.
+    expect((await get(mint(target).shellUrl)).headers["connection-allowlist"]).toBeUndefined();
+  });
+
+  test("each page also answers on its own loopback name, and only that page", async () => {
+    const target = await start();
+    const page = mint(target);
+    const other = mint(target);
+    const port = target.port();
+    const own = `${artifactProcessHostname(page.generation)}:${port}`;
+    // The shell and the document name each other by the page's own origin.
+    const shell = await get(page.shellUrl, { host: own });
+    expect(shell.status).toBe(200);
+    expect(shell.body).toContain(`http://${own}/a/`);
+    expect(shell.headers["content-security-policy"]).toContain(`frame-src http://${own}/a/`);
+    const document = await get(page.url, { host: own.toUpperCase() });
+    expect(document.status).toBe(200);
+    expect(document.headers["connection-allowlist"]).toBe("()");
+    const ancestors = String(document.headers["content-security-policy"]).split(
+      "frame-ancestors ",
+    )[1]!;
+    expect(ancestors.split(" ")).toContain(`http://${own}`);
+    expect(ancestors.split(" ")).not.toContain(target.origin()!);
+    // On the shared name nothing changed.
+    expect((await get(page.url)).headers["content-security-policy"]).toContain(target.origin()!);
+
+    for (const [url, host] of [
+      [other.url, own],
+      [other.shellUrl, own],
+      [page.url, `pother.localhost:${port}`],
+      [page.url, `${artifactProcessHostname(page.generation)}:1`],
+      [page.url, `${artifactProcessHostname(page.generation)}.evil.example:${port}`],
+      [`${target.origin()}${ARTIFACT_NETWORK_PROBE_PATH}`, own],
+      [`${target.origin()}/`, own],
+    ] as const)
+      expect({ host, status: (await get(url, { host })).status }).toEqual({ host, status: 421 });
+  });
+
+  test("a content origin that is not `localhost` answers on no other name", async () => {
+    const target = await start();
+    target.configureApplicationOrigins(["http://localhost:34121"]);
+    expect(new URL(target.origin()!).hostname).toBe("127.0.0.1");
+    const page = mint(target);
+    const host = `${artifactProcessHostname(page.generation)}:${target.port()}`;
+    expect((await get(page.url, { host })).status).toBe(421);
+  });
+
+  test("the liveness script goes first in the head whatever the document opens with", () => {
+    const added = (html: string) =>
+      withLivenessResponder(new TextEncoder().encode(html)).toString();
+    const S = LIVENESS_ELEMENT;
+    for (const [before, after] of [
+      ["<!doctype html><html><head>", "<title>é</title></head>"],
+      ['<!DOCTYPE html>\n<!-- <head> --><html lang="en" data-x="a>b"> <head data-y=\'>\'>', "<p>"],
+      ["\ufeff<!doctype html><HTML><HEAD>", "x"],
+      ["<!doctype html><html>", "<body>no head</body>"],
+      ["<!doctype html>", "<p>neither</p>"],
+      ["", "<header>not a head</header>"],
+      ["<!--><html><head>", "x"],
+    ] as const)
+      expect(added(before + after)).toBe(before + S + after);
   });
 
   test("re-verifies the bytes' hash on every request", async () => {

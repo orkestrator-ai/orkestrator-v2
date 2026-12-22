@@ -246,9 +246,12 @@ Isolation (`ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION`):
   500 ms), and verifies exit before freeing the slot. Network denial is
   the browser's, not the OS's: resolver and proxy launch flags, WebRTC limited to
   proxied UDP, request interception installed before page creation, and the
-  CSP. It runs `html-interactive` too, since 2026-12-22, so interactive pages
+  CSP. A page or frame that opens an `RTCPeerConnection` is reported like any other
+  blocked request: `blockedRequests` counts it under `webrtc`, the preview carries the
+  `prohibited_resource` diagnostic and its result is `policy_denied`. It runs `html-interactive` too, since 2026-12-22, so interactive pages
   need no Docker. The published page runs in the reader's own Chromium behind the
-  same browser sandbox and CSP, so checking it that way adds no new kind of
+  same browser sandbox and CSP, and the [network block](#the-network-block) where that
+  browser enforces it, so checking it that way adds no new kind of
   exposure, and `preview-escape.test.ts` finds no way out in either mode
   (below). What the container adds is a second, OS-level boundary should
   Chromium's sandbox fail, which matters most where a container environment's
@@ -633,6 +636,82 @@ non-opaque documents the listener serves are shells (documents and media are
 CSP-sandboxed), and every ancestor above the shell must still be a permitted
 application origin.
 
+Every document response also carries the network block described below, and
+the application's own liveness responder as the first script of its `<head>`
+(`content-liveness.ts`): the stored bytes are re-hashed first, then the fixed script
+is inserted and its hash added to the policy. The shell first tells its parent
+`shell-watching`. At the document's `ready` or its load, whichever is first, it hands the
+responder a `MessagePort`, once, then pings it every two seconds and tells its parent
+`shell-alive` for the one answer it accepts to each ping: the ping's own number, before the
+next ping. The responder keeps references of its own to everything it uses,
+taken before authored code runs, so a page that replaces prototypes or makes up
+messages gets no port and cannot answer for itself.
+
+On loopback a page has one more address. The viewer may replace `localhost` in
+its shell URL with the page's own name, `p<generation>.localhost`
+(`artifactProcessHostname`); the listener answers on that name only for that
+page's shell and document, and each then names the other by it. A browser runs every
+frame of one site in one process and keeps reusing a process that hangs, so
+under a shared name one hung page would stop the others, and running it again
+would join it. A hosted content origin has one name for all pages and does not have
+this separation.
+
+### The network block
+
+No CSP directive covers WebRTC. A page whose policy refuses every fetch could
+still have its browser open UDP, TCP and TLS connections to a STUN or TURN server
+of the page's choosing, and send data that way. Every document is
+therefore served with `Connection-Allowlist: ()` (`content-network-block.ts`),
+which allows the document and every frame it creates no connection of any kind.
+It has to be on the document's own response: on the shell's alone it does
+nothing for the page, and a proxy in front of a hosted content origin must pass
+it through.
+
+Only some browsers enforce it.
+
+| Browser | Enforced | What happens there |
+| --- | --- | --- |
+| Desktop app (Electron 45.8, Chromium 156) | Yes | Pages start when scrolled to |
+| Chromium 153 and later (measured on 153, 156, 159, 160 and 161) | Yes | Pages start when scrolled to |
+| Chromium 145 to 149 | No, header ignored | The reader is told and runs each page |
+| Firefox 162, WebKit 27.2 | No, header ignored | The reader is told and runs each page |
+
+The viewer never goes by a browser's name. It loads the probe the same listener
+serves at `/p`, with the same list
+(`apps/web/src/lib/chat/artifact-network-block.ts`). The probe opens an
+`RTCPeerConnection` with no servers, which contacts nothing, and answers yes only
+if the browser reports that it refused WebRTC. No answer within six seconds, a
+backend without the probe, a header lost on the way or a browser without such reports
+all count as not enforced. A failed request is never taken for a sign: it looks the same
+when the server or the network failed. The probe's header also names a reporting
+endpoint (`();report-to=probe`), because Chromium 153 and 156 tell the page only then;
+the endpoint is never declared, so no report leaves the browser.
+
+The question is asked twice.
+
+- **For the row.** `useArtifactNetworkBlock` keeps the last answer for each content
+  origin. It decides only whether the row waits for the page to be reached or for the
+  reader. Logout, a replaced connection or a changed backend identity clears it.
+- **For each session.** The last answer may come from a backend since replaced
+  at the same address. So once a session is open, `useSessionNetworkBlock` probes the
+  origin that session is served from, and the page loads only on a yes. Only the
+  process that made a session can serve it, so the answer is about the right backend.
+  If that origin is not the one the window knew (the backend restarted on another port), the
+  window reads the capabilities again; the running page stays.
+
+Where the block is not enforced, a page in its row or in the movable host shows its
+saved preview, says that it can use the network, and runs only when the
+reader presses **Run page**. In a row the choice covers one publication in one
+conversation session from one content origin, until it is stopped or the row unmounts;
+anything else shown in the same row asks again. In the movable host it covers
+that view and its content origin. A session that waited there more than a minute
+for the reader is replaced when they press Run, so an expired one is never loaded. There is no other protection against WebRTC in those
+browsers: do not describe a page running in one as having no network access.
+
+Not covered by a check: `<link rel="preconnect">` opened no connection in Chromium
+or Firefox even without the block, so nothing was shown about it there, and it
+did reach a listener in WebKit, which has no block. DNS lookups are not measured.
+
 Serve-time authorization: `mint` accepts an optional `authorize()` that the
 server calls on every request before loading bytes (bounded to 5 s). A
 `false`, a rejection or a timeout answers 404 and revokes the capability, so
@@ -743,7 +822,8 @@ preview stays readable.
 A page runs in one of two places.
 
 - **In its transcript row** (`InlineInteractiveArtifact`), started when the
-  reader scrolls to it. It holds one of the window's three interactive slots
+  reader scrolls to it if the browser enforces the
+  [network block](#the-network-block), and by the reader otherwise. It holds one of the window's three interactive slots
   (`FRONTEND_RENDER_POLICY.inlineInteractiveFramesPerWindow`,
   `interactiveFrameSlots.ts`), ranked like the static ones
   ([allocation](rich-transcripts.md#static-document-presentation)); a page with
@@ -772,10 +852,11 @@ the movable host, which can also sit over the row.
 An inline page uses the browser-mode isolation below on every client, the
 desktop included. There the main window itself frames the shell, so the shell's and
 the document's `frame-ancestors` also name `file:` (`DESKTOP_RENDERER_ANCESTOR`,
-the origin of the packaged renderer), and the main window's WebRTC policy is
-`disable_non_proxied_udp` (`restrictRendererWebRtc` in `window.ts`), because a CSP
-does not cover peer connections. `packaged-security-electron.spec.ts` runs a page this
-way in the shipping package (`mise run test:package:security`). The movable host on
+the origin of the packaged renderer). WebRTC is stopped by the network block; the
+main window's `disable_non_proxied_udp` (`restrictRendererWebRtc` in `window.ts`) is a
+second layer that stops UDP only. `packaged-security-electron.spec.ts` runs a page this
+way in the shipping package (`mise run test:package:security`), and has pages there
+try STUN, TURN over TCP and TURN over TLS with and without the block. The movable host on
 desktop is still a separate view.
 
 - **Browser**: the page frames the viewer shell (`session.shellUrl`), never
@@ -813,12 +894,29 @@ desktop is still a separate view.
   Any other request, redirect, WebSocket, unexpected navigation or nested
   frame closes the host. WebRTC is contained with
   `disable_non_proxied_udp` plus a session proxy that black-holes every host
-  except the content host. The main process drains frame messages from the
+  except the content host, and the document carries the network block as well. The main process drains frame messages from the
   shell with `executeJavaScript` (no preload, no IPC bridge), re-validates
   them, and forwards presentation events to the owning window only. Hangs in
-  the shell or the artifact frame are reported `unresponsive`; Stop destroys
+  the shell or the artifact frame are reported `unresponsive`, and so is a frame
+  whose process the browser ended, which no Electron event reports; Stop destroys
   the view and its renderer processes without affecting the application.
   Qualified as recorded below.
+
+**When a page stops.** In browser mode, inline pages on the desktop included, the
+host watches for the shell's `shell-alive`. From the page's `ready`, more than five
+two-second intervals of silence (10 to 12 seconds) mean that the page hung or its process
+ended: its frame is removed, the saved preview returns with "The page stopped
+responding." and **Retry** starts a new session. Silence is not counted while
+the window is hidden, and a shell from an older backend, which says neither
+`shell-watching` nor `shell-alive`, is not judged. Chromium up to at least 156 ends a page's process when a
+frame inside it tries WebRTC against the block (a try by the page itself is only
+refused); 159 and later refuse both. With its own loopback name a page has its own process, so
+the others keep running. On a hosted content origin the pages share one: all of
+them stop, each shows its saved preview and Retry, and after a hang (not after a
+process that ended) Retry may not work until the window is reloaded.
+Playwright's Firefox and WebKit run the page on the application's own thread, so a page that
+hangs there holds up the application, and this check with it; whether the released
+browsers do the same was not measured.
 
 Browser mode isolates origins but cannot guarantee CPU isolation; the saved
 preview and Stop remain available. DNS prefetch egress from the desktop host
@@ -877,7 +975,8 @@ packaged `.app`.
 ### Browser engine qualification (2026-10-20)
 
 `content-server.engines-*.test.ts` (one file per engine and lane; each lane's tests are defined once in
-`content-server.engines-lane-<n>-test-support.ts`) serves prepared documents from the real
+`content-server.engines-lane-<n>-test-support.ts`; lane 4, the network block, is
+[recorded below](#network-block-qualification-2026-12-22)) serves prepared documents from the real
 `LoopbackArtifactContentServer` (content on `localhost`, the test
 "application" on `127.0.0.1`) and drives each engine through playwright-core
 1.64.0: Chromium is the design renderer's resolved browser (Google Chrome
@@ -981,6 +1080,48 @@ read its parent (`SecurityError`). A non-permitted ancestor receives no
 message from the shell, and the shell opened at the top level frames
 nothing.
 
+### Network block qualification (2026-12-22)
+
+Lane 4 of `content-server.engines-*.test.ts` has the page, a child frame and a frame
+nested in it each try STUN over UDP, TURN over TCP and TURN over TLS against
+listeners on this machine's loopback address, one listener per frame and way
+out. The control serves the same bytes with the same CSP and no
+`Connection-Allowlist`. macOS arm64, playwright-core 1.66.1:
+
+| Engine | Without the block | As served |
+| --- | --- | --- |
+| Chromium 161.0.8219.4 | all 9 reached | 0 of 9 |
+| Firefox 162.0.1 | STUN and TURN over TCP reached from all three frames; no TURN over TLS connection to loopback | the same |
+| WebKit 27.2 | all 9 reached | all 9 reached |
+
+The probe answered yes in Chromium only, matching what the pages did in the same
+test. It answered no in every engine when the block's header was missing, and
+where the page could not observe reports. Lanes 2 and 3 had
+controls that expected a page framed without the shell to navigate itself; the
+header now stops that in Chromium, so those controls serve the document's own CSP
+without the header and must still reach the sink.
+
+`packaged-security-electron.spec.ts` ran the same nine attempts in the
+packaged app's `file:` window (Chromium 156.0.8078.159): without the block TURN over
+TCP and over TLS were reached from all three frames and STUN from none
+(`restrictRendererWebRtc`); with it, none of the nine. The page that tried from its own document kept running
+and said it had tried; the process of a page whose child or nested frame tried
+ended. Each of the three ran again when opened again. A page beside the one
+that tried kept running each time, and the window still
+loaded an image, a request and a WebSocket from another origin on this machine.
+`artifact-host-electron.spec.ts` ran them in the movable host: none was reached with or
+without the block, because of that host's proxy. The page itself tried and kept running,
+and a page that adds a frame was ended as `navigation-blocked`
+(`nested-frame-navigation`) before that frame could try.
+`service-preview-electron.spec.ts` checks an in-app browser tab: its request and
+WebSocket worked before, during and after a blocked page ran in the same window.
+
+`e2e/InteractiveArtifact.spec.ts` ran in all three engines. CI runs it in
+Chromium and WebKit. The cases that hang a page or end its process need Chromium.
+
+Not run: Linux and Windows desktop builds, released Firefox and Safari, and
+mobile browsers.
+
 ### Provider live cycle (2026-10-20)
 
 `e2e/agent-testing/rich-transcripts-live.spec.ts` is the end-to-end check
@@ -1041,8 +1182,8 @@ that the model saw it.
 
 | Setting | Effect |
 | --- | --- |
-| `ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION` | `auto` (default: `container` when Docker and the image are present, else `process`), `container`, `process`, `disabled` |
-| `ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE` | `0` requires the container worker for `html-interactive`; by default it also runs in process isolation |
+| `ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION` | `auto` (`container` when Docker and the image are present, else `process`), `container`, `process`, `disabled`, in any case and with surrounding spaces ignored. Unset or blank is `auto`. Any other value is treated as `container`, the strictest that still renders, and the backend logs a warning naming the setting when it starts |
+| `ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE` | `0`, `false`, `no` or `off` requires the container worker for `html-interactive`. `1`, `true`, `yes`, `on`, unset or blank also lets it run in process isolation (the default). In any case and with surrounding spaces ignored; any other value is treated as `0`, with the same kind of warning |
 | `ORKESTRATOR_ARTIFACT_PREVIEW_IMAGE`, `…_DOCKER`, `…_SECCOMP` | Container worker image (tag, `sha256:<id>` or `name@sha256:<digest>`), Docker binary, seccomp profile |
 | `ORKESTRATOR_DESIGN_CHROMIUM_PATH` | Chromium executable (shared with the design renderer) |
 | `ORKESTRATOR_ARTIFACT_CONTENT_ORIGIN`, `…_CONTENT_PORT` | Public content origin for hosted deployments; listener port |

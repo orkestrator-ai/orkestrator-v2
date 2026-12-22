@@ -21,7 +21,7 @@ import {
   createWorkflowResultTurnHook,
 } from "./claude-workflow-result-tools.js";
 import { readRepositoryInstructions } from "@orkestrator/protocol/node/repository-instructions";
-import { claudeSystemPromptAppend } from "./system-prompt-append.js";
+import { claudeSystemPromptAppend, FINAL_MESSAGE_INSTRUCTION } from "./system-prompt-append.js";
 import {
   claudeAsksForApproval,
   claudeManagedSettings,
@@ -555,6 +555,7 @@ export function claudeQueryOptions(
         coordinatorReadOnly
           ? "You are a read-only coordinator. Inspect the checkout with reading tools and use the trusted research tools available for this turn. Delegate all mutations of files, branches and other shared state to worker environments through Orkestrator tools. Present findings directly in your response, with a visual where it helps; the Orkestrator artifact tools, when you have them, write only to this conversation. Load the `dataviz` skill, when it is listed, before you make a chart."
           : claudeSystemPromptAppend(queryEnvironment),
+        ...(coordinatorReadOnly ? [FINAL_MESSAGE_INSTRUCTION] : []),
         // The fixed coordinator rules (network-bytes 3007). The route accepts
         // them only for a coordinator; the system prompt is outside the
         // history, so a compaction cannot drop them.

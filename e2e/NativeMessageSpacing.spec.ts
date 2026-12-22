@@ -34,3 +34,10 @@ test("a single user paragraph keeps the bubble compact", async ({ page }) => {
   const textHeight = (await paragraph.boundingBox())!.height;
   expect(dimensions.height).toBeCloseTo(textHeight + dimensions.chrome, 1);
 });
+
+test("a progress note reads as text outside the collapsed tool activity", async ({ page }) => {
+  await page.goto("/native-message-spacing");
+  const section = page.getByTestId("progress-note");
+  await expect(section.getByText("The warning is a limit on the Coordinator's")).toBeVisible();
+  await expect(section.getByText("Note shortened by the provider")).toBeVisible();
+});

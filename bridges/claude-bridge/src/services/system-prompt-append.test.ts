@@ -14,4 +14,11 @@ describe("Claude's appended system prompt", () => {
     // Claude alone bundles the skill, so no other provider is told to load it.
     expect(agentSystemInstructions()).not.toContain("dataviz");
   });
+
+  test("tells Claude to put answers in the final message", () => {
+    const append = claudeSystemPromptAppend({});
+    expect(append).toContain("must also be in the final message of your turn");
+    // Only Claude's API summarizes text between tool calls.
+    expect(agentSystemInstructions()).not.toContain("final message of your turn");
+  });
 });

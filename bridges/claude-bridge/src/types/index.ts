@@ -356,6 +356,11 @@ export interface NormalizedPart {
     | "status"
     | "progress";
   content: string;
+  /**
+   * On a `text` part: the API returned only its own summary of what Claude
+   * wrote here (`markProgressNotes`), so `content` is not Claude's wording.
+   */
+  summarized?: boolean;
   /** When this content block first arrived from the SDK. */
   createdAt?: string;
   /**

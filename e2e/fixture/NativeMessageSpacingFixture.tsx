@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { NativeMessage } from "../../apps/web/src/components/chat/NativeMessage";
+import { normalizeNativeMessages } from "../../apps/web/src/lib/chat/native-message-adapters";
 
 export function NativeMessageSpacingFixture() {
   const [dismissed, setDismissed] = useState<string>();
@@ -21,6 +22,38 @@ export function NativeMessageSpacingFixture() {
           />
         </section>
       ))}
+      <section data-testid="progress-note">
+        {normalizeNativeMessages([
+          {
+            id: "progress-note",
+            role: "assistant",
+            content: "",
+            createdAt: "2026-10-28T12:00:00Z",
+            parts: [
+              {
+                type: "thinking",
+                content: "Deciding whether to answer now or after the next edit.",
+              },
+              {
+                type: "text",
+                summarized: true,
+                content:
+                  "The warning is a limit on the Coordinator's record list, not on disk or tokens. Records for workers on other machines stay in the list after you delete them.",
+              },
+              {
+                type: "tool-invocation",
+                content: "Bash",
+                toolName: "Bash",
+                toolUseId: "progress-note-call",
+                toolArgs: { command: "bun test" },
+                toolState: "success",
+              },
+            ],
+          },
+        ]).map((message) => (
+          <NativeMessage key={message.id} assistantLabel="Claude" message={message} />
+        ))}
+      </section>
       <section data-testid="question-column" className="flex">
         <div className="min-w-0 flex-1">
           <NativeMessage

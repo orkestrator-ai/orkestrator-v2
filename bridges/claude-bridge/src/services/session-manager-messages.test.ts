@@ -69,6 +69,33 @@ test("a remote shell call keeps no typed or printed text, live or reloaded", () 
   expect(JSON.stringify(tracker.getTools())).not.toContain("marker");
 });
 
+test("a replayed progress note is summarized text, as it is live", () => {
+  const record = (uuid: string, id: string, block: unknown, parent: string | null = null) => ({
+    type: "assistant" as const,
+    uuid,
+    session_id: "s",
+    parent_tool_use_id: parent,
+    message: { id, role: "assistant", content: [block] },
+  });
+  const thinking = (value: string) => ({ type: "thinking", thinking: value, signature: "sig" });
+  const { messages } = normalizePersistedSessionMessages([
+    record("a", "msg_1", thinking("")),
+    // Another response's record in between does not break the pair.
+    record("other", "msg_2", thinking("a subagent's reasoning"), "task-1"),
+    record("b", "msg_1", thinking("The limit is 2,000 records.\n\n")),
+    record("c", "msg_1", { type: "tool_use", id: "call-1", name: "Bash", input: {} }),
+    record("d", "msg_3", thinking("reasoning about the next step")),
+  ]);
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  expect(byId.get("b")).toMatchObject({
+    content: "The limit is 2,000 records.",
+    parts: [{ type: "text", content: "The limit is 2,000 records.", summarized: true }],
+  });
+  for (const id of ["other", "d"]) {
+    expect(byId.get(id)?.parts.map((part) => part.type)).toEqual(["thinking"]);
+  }
+});
+
 describe("settle stamps", () => {
   /*
    * A long-running child is shown at the bottom of the transcript while it runs,

@@ -227,6 +227,21 @@ settled. Only what follows the fork prompt is the fork's, and a call the
 transcript already holds is never added again. A new CLI record shape that
 copies history needs the same treatment.
 
+### Progress notes
+
+Since Opus 5.5, Sonnet 5.5 and Fable 5 the API returns text Claude writes
+between tool calls as a `thinking` block holding only a summary, once it is
+longer than a sentence or two. It is meant for the user: an answer to a
+question asked mid-turn arrived this way and stayed hidden in the collapsed
+tool group. Nothing marks such a block, so `isProgressNote` takes the second of
+two adjacent thinking blocks in one response, and `buildMessageParts` emits it
+as a `text` part with `summarized: true`. The live stream, a replayed rollout
+and a subagent's transcript must all apply it (`markProgressNotes` for the last
+two), or a reload disagrees with the live tab. A lone thinking block stays
+reasoning. The full wording never reaches the bridge, so
+`FINAL_MESSAGE_INSTRUCTION` also tells Claude, coordinators included, to give
+answers in the final message.
+
 ## History before a compaction
 
 The SDK's `getSessionMessages` returns only the chain after the last

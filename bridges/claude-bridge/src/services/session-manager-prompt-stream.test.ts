@@ -221,6 +221,37 @@ describe("createPromptStreamState", () => {
     ]);
   });
 
+  test("shows a progress note as summarized text, streamed and finalized", () => {
+    const session = bareSession();
+    const stream = streamFor(session);
+
+    stream.applyPartialAssistantMessage(messageStart("msg_a"));
+    stream.applyPartialAssistantMessage(blockStart(0, "thinking"));
+    stream.applyPartialAssistantMessage(delta(0, "weighing options", "thinking"));
+    stream.applyPartialAssistantMessage(blockStart(1, "thinking"));
+    stream.applyPartialAssistantMessage(delta(1, "The limit is", "thinking"));
+    stream.flushStreamedAssistantMessage();
+    const message = row(session, "msg_a");
+    expect(message.parts.map((part) => [part.type, part.content, part.summarized])).toEqual([
+      ["thinking", "weighing options", undefined],
+      ["text", "The limit is", true],
+    ]);
+
+    for (const value of ["weighed options", "The limit is 2,000 records.\n\n"]) {
+      stream.applyAssistantRecord(rootRecord("msg_a", [{ type: "thinking", value }]));
+    }
+    stream.applyAssistantRecord(rootRecord("msg_a", [text("Now the tests.")]));
+    expect(message.parts.map((part) => [part.type, part.content, part.summarized])).toEqual([
+      ["thinking", "weighed options", undefined],
+      ["text", "The limit is 2,000 records.", true],
+      ["text", "Now the tests.", undefined],
+    ]);
+    // Two responses in a row never pair up: each block 1 follows its own block 0.
+    stream.applyAssistantRecord(rootRecord("msg_b", [{ type: "thinking", value: "alone" }]));
+    stream.applyAssistantRecord(rootRecord("msg_c", [{ type: "thinking", value: "alone too" }]));
+    expect(row(session, "msg_c").parts.map((part) => part.type)).toEqual(["thinking"]);
+  });
+
   test("puts a subagent's output on the row holding its call, even after a newer root row", () => {
     const session = bareSession();
     const stream = streamFor(session);

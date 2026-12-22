@@ -358,6 +358,7 @@ function MessagePartContent({
       return (
         <TextPart
           content={part.content}
+          summarized={part.summarized}
           showCopy={showTextCopy}
           truncateUserPrompt={truncateUserPrompt}
           promptPresentation={promptPresentation}

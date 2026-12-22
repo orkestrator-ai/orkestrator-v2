@@ -181,22 +181,40 @@ export const REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE =
   "Commands with the same resource serialize unless the user manually overrides the queue.";
 
 /**
+ * The official body before step 4 limited dependency installs. It stays
+ * recognized for transcripts that recorded it.
+ */
+const PRE_INSTALL_DISCOVERY_PROMPT_BODY = PRE_OVERRIDE_DISCOVERY_PROMPT_BODY.replace(
+  SERIALIZE_SENTENCE,
+  REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE,
+);
+
+/**
+ * Added to step 4, before the provisioning guidance: a planned install must be
+ * one the repository runs itself, and must not hide the tests behind it. A
+ * lockfile in the diff can belong to a template that installs nowhere in place.
+ */
+export const REVIEW_VALIDATION_DISCOVERY_INSTALL_GUIDANCE =
+  " Plan a dependency install only when a selected command needs it, and only in directories where the repository's instructions, setup tasks or CI run one. A changed manifest or lockfile is not by itself a reason to install in its directory: it may be a template or packaging input that cannot be installed in place, and the repository's own drift or packaging tests check it. Make an install its own command that dependent commands list in dependsOn; never chain it in front of tests with &&, because a failed install would then be reported as failed tests.";
+
+/**
  * Official discovery prose after the signature. Legacy transcripts and test
  * fixtures may be truncated; they still match when they are an exact prefix of
  * this body or of {@link LEGACY_REVIEW_VALIDATION_DISCOVERY_PROMPT_BODIES}.
  */
 export const REVIEW_VALIDATION_DISCOVERY_PROMPT_BODY_AFTER_SIGNATURE =
-  PRE_OVERRIDE_DISCOVERY_PROMPT_BODY.replace(
-    SERIALIZE_SENTENCE,
-    REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE,
+  PRE_INSTALL_DISCOVERY_PROMPT_BODY.replace(
+    REVIEW_VALIDATION_DISCOVERY_PROVISIONING_GUIDANCE,
+    `${REVIEW_VALIDATION_DISCOVERY_INSTALL_GUIDANCE}${REVIEW_VALIDATION_DISCOVERY_PROVISIONING_GUIDANCE}`,
   );
 
 /**
  * Earlier official bodies, kept so unframed transcripts recorded before the
- * change-scoped selection guidance, the provisioning guidance or the manual
- * override wording was added are still recognized. Never edit one in place.
+ * change-scoped selection guidance, the provisioning guidance, the manual
+ * override wording or the install guidance was added are still recognized. Never edit one in place.
  */
 const LEGACY_REVIEW_VALIDATION_DISCOVERY_PROMPT_BODIES: readonly string[] = [
+  PRE_INSTALL_DISCOVERY_PROMPT_BODY,
   PRE_OVERRIDE_DISCOVERY_PROMPT_BODY,
   PRE_PROVISIONING_DISCOVERY_PROMPT_BODY,
   ` Usually one batched inventory read and one targeted read of task definitions are sufficient. Stop as soon as you know the required entrypoints and their prerequisites. Do not review implementation correctness, read application/test bodies merely to understand the change, inspect full commit history, or repeat repository-wide scans. Read source only when it defines a validation command or is essential to resolve a specific execution dependency. When parallel safety remains uncertain, mark the command exclusive and disclose the uncertainty instead of exhaustively tracing the codebase. Keep all discovery tool output bounded.

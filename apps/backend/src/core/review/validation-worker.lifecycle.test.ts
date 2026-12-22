@@ -95,6 +95,21 @@ test("shared resources serialize; failed dependencies skip while independent che
   expect(result.results[2]!.stdoutPath).toBeNull();
 });
 
+test("a failed prerequisite skips a changed-scope chain through a general command without failing the run", async () => {
+  // Changed-scope commands are visited first, so "browser" is seen before the
+  // "browser-setup" it waits on is skipped in the same scheduling pass.
+  const { root, run } = await fixture([
+    command("unit", "exit 2", { scope: "changed" }),
+    command("browser-setup", "exit 0", { dependsOn: ["unit"] }),
+    command("browser", "exit 0", { scope: "changed", dependsOn: ["browser-setup"] }),
+  ]);
+  const result = await completed(root, run);
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe("completed");
+  expect(result.results.map((r) => r.status)).toEqual(["failed", "skipped", "skipped"]);
+  expect(result.results[2]!.limitation).toBe("A prerequisite did not pass");
+});
+
 test("cancellation terminates children and a cancelled launch cannot start commands", async () => {
   const { root, run } = await fixture([
     command("slow", "sleep 10; touch .orkestrator/unexpected", { weight: 2 }),

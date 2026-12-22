@@ -479,9 +479,17 @@ mise exec -- bun install --cwd bridges/claude-bridge --frozen-lockfile
 mise exec -- bun test tests/unit/version-drift.test.ts
 ```
 
-If another standalone `bun.lock` is added later, add its owning directory to
-both command lists and to the lockfile coverage in
+If another standalone `bun.lock` that installs in place is added later, add its
+owning directory to both command lists and to the lockfile coverage in
 `tests/unit/version-drift.test.ts`.
+
+The lockfiles under `packages/cli/bridge-runtimes/<bridge>/` and
+`packages/cli/release-runtime/` are packaging inputs. Never run `bun install`
+in those directories, and never plan it as validation: each bridge
+manifest names a patch that is not in its directory (packaging copies it in), so
+the install always fails. Regenerate them with
+`bun packages/cli/scripts/lock-bridge-runtimes.ts`;
+`packages/cli/tests/cli.test.ts` checks them.
 
 `docker/artifact-preview-worker/package-lock.json` is the one npm lockfile: the
 worker image runs Node and installs with `npm ci`. When the backend's

@@ -54,7 +54,9 @@ export const SYSTEM_USAGE_STALE_AFTER_MS = 10_000;
  * The host sample's idle cadence (plan item 2005, PL-6b): the title-bar meters
  * with their popover closed and the sidebar's machine CPU tiles read this
  * slowly, because the shared read was most of the window's idle traffic. An
- * open popover asks for five seconds, and the fastest open view wins.
+ * open popover asks for five seconds, and the fastest open view wins. The
+ * backend averages CPU over the last `CPU_WINDOW_MS` (`system-usage.ts`),
+ * which must stay above this.
  */
 export const SYSTEM_USAGE_IDLE_POLL_MS = 30_000;
 

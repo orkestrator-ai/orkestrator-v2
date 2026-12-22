@@ -9,6 +9,8 @@ import type {
 import type { KanbanTask } from "@/stores/kanbanStore";
 import { KanbanCard } from "./KanbanCard";
 import * as backend from "@/lib/backend";
+import { emptyPortalLayout } from "@orkestrator/protocol/portal-layout";
+import { portalLayoutStore } from "@/lib/portal/portal-layout";
 import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
 import { BOOT_ANNOUNCE_COALESCE_MS, startResourceSync } from "@/lib/resource-sync";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
@@ -154,6 +156,38 @@ test("status failure is visible while the last machine state remains readable", 
   );
   expect(screen.getByRole("status").textContent).toContain("unavailable");
   expect(screen.getByTestId("ticket-sync-node").textContent).toBe("Mini");
+});
+
+test("the machines follow the tiles as they move, without another status read", async () => {
+  const setOrder = (revision: number, machineOrder: string[]) =>
+    portalLayoutStore.setState({
+      layout: { ...emptyPortalLayout(), revision, machineOrder },
+      loaded: true,
+      error: null,
+    });
+  const read = spyOn(backend, "getTicketSyncStatus").mockResolvedValue(
+    status([
+      { nodeId: "a", nodeName: "Mini", state: "in-sync", latestSeq: 4, cursor: 4 },
+      { nodeId: "b", nodeName: "VPS", state: "in-sync", latestSeq: 4, cursor: 4 },
+    ]),
+  );
+  function Board() {
+    return <TicketSyncStrip status={useTicketSyncStatus("p1", 1)} />;
+  }
+  const names = () => screen.getAllByTestId("ticket-sync-node").map((node) => node.textContent);
+  try {
+    // The revisions keep these orders should the test window's layout read answer.
+    setOrder(98, ["b", "a"]);
+    renderInAppCommandScope(<Board />);
+    await waitFor(() => expect(names()).toEqual(["VPS", "Mini"]));
+    const reads = read.mock.calls.length;
+    act(() => setOrder(99, ["a", "b"]));
+    expect(names()).toEqual(["Mini", "VPS"]);
+    expect(read).toHaveBeenCalledTimes(reads);
+  } finally {
+    cleanup();
+    portalLayoutStore.setState({ layout: emptyPortalLayout(), loaded: false, error: null });
+  }
 });
 
 test("a status fetch failure, an unknown command included, shows the error", async () => {

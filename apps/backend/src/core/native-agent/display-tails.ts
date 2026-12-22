@@ -1,3 +1,4 @@
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { createHash } from "node:crypto";
 import { deepFreeze } from "../storage/index.js";
 
@@ -45,7 +46,7 @@ export interface NativeAgentDisplayTail {
 export function stripDisplayTailPayload(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(stripDisplayTailPayload);
-  const source = value as Record<string, unknown>;
+  const source = redactRemoteShellPart(value as Record<string, unknown>);
   const next: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(source)) {
     if (

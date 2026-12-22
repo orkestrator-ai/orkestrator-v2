@@ -190,6 +190,11 @@ export {
   verifyStorageSet,
 } from "./storage.js";
 export {
+  containerRemoteShellArgs,
+  containerRemoteShellReadyLine,
+  stopContainerRemoteShell,
+} from "./remote-shell.js";
+export {
   closeContainerTerminalShell,
   type ContainerTerminalShell,
   newContainerTerminalToken,

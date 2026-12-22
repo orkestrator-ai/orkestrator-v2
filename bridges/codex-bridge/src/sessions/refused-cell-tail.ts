@@ -20,6 +20,9 @@
  * - its output carries a refusal ({@link STRONG_REFUSAL_MARKERS}), so a call
  *   inside a cell that also produced items was refused.
  *
+ * A cell that called `remote_shell` is reported without its source or output
+ * (`shell-cells.ts`), and again if it made the call after it was reported.
+ *
  * A cell an interrupt stopped is never reported, even with no item: it is not
  * a refusal, and its output says only that the user stopped it.
  *
@@ -31,12 +34,14 @@
  * macOS it reports nothing for Codex's appends through its open descriptor.
  */
 import { open, stat } from "node:fs/promises";
+import { REDACTED_SHELL_CODE } from "@orkestrator/protocol/remote-shell-redaction";
 import {
   MAX_ROLLOUT_RECORD_BYTES,
   ROLLOUT_CHUNK_BYTES,
   scanRolloutLines,
   type RolloutScanCursor,
 } from "../rollout-reader.js";
+import { isShellCallRecord, ShellCells } from "../shell-cells.js";
 
 /**
  * Refusal text that does not occur in ordinary command output often enough
@@ -77,6 +82,8 @@ export interface RefusedCell {
   output: string;
   /** True when the output reports a refusal or a failed script. */
   failed: boolean;
+  /** It called `remote_shell`: `source` is a marker and `output` is empty. */
+  remoteShell?: true;
   startedAtMs?: number;
   completedAtMs?: number;
 }
@@ -162,6 +169,10 @@ export function codeModeCellOutcome(output: string): {
   };
 }
 
+function withoutShellContent(cell: RefusedCell): RefusedCell {
+  return { ...cell, source: REDACTED_SHELL_CODE, output: "", remoteShell: true };
+}
+
 function defaultWatch(_path: string, onChange: () => void): RolloutWatcher {
   const timer = setInterval(onChange, ROLLOUT_POLL_INTERVAL_MS);
   timer.unref?.();
@@ -177,7 +188,10 @@ export class RefusedCellTail {
   /** Starts at the pre-dispatch boundary, or a bounded recovery range. */
   private cursor: RolloutScanCursor | undefined;
   private readonly pending = new Map<string, { source: string; startedAtMs: number }>();
-  private readonly reported = new Set<string>();
+  private readonly reported = new Map<string, RefusedCell>();
+  private readonly shellCells = new ShellCells<string>();
+  /** Cells that called `remote_shell`. */
+  private readonly shellCallers = new Set<string>();
   private watcher: RolloutWatcher | undefined;
   private reading: Promise<void> | undefined;
   private again = false;
@@ -279,7 +293,9 @@ export class RefusedCellTail {
   }
 
   private readLine(text: string): void {
-    if (this.closed || !text.includes('"custom_tool_call')) return;
+    if (this.closed) return;
+    const shellCall = text.includes('"item_completed"') && text.includes("remote_shell");
+    if (!shellCall && !text.includes('"custom_tool_call')) return;
     let record: Record<string, unknown>;
     try {
       record = JSON.parse(text) as Record<string, unknown>;
@@ -287,6 +303,10 @@ export class RefusedCellTail {
       return;
     }
     const payload = record.payload as Record<string, unknown> | undefined;
+    if (record.type === "event_msg" && payload?.type === "item_completed") {
+      if (isShellCallRecord(payload.item)) this.noteShellCall();
+      return;
+    }
     if (record.type !== "response_item" || !payload || typeof payload.call_id !== "string") {
       return;
     }
@@ -309,6 +329,7 @@ export class RefusedCellTail {
         source: source.slice(0, MAX_CELL_TEXT_CHARS),
         startedAtMs: recordTimeMs(record, payload),
       });
+      this.shellCells.opened(callId, callId);
       return;
     }
     if (payload.type !== "custom_tool_call_output") return;
@@ -316,6 +337,7 @@ export class RefusedCellTail {
     if (!cell || this.reported.has(callId)) return;
     this.pending.delete(callId);
     const output = cellOutputText(payload.output);
+    this.shellCells.answered(callId, output);
     const completedAtMs = recordTimeMs(record, payload);
     const { refused, failed, interrupted } = codeModeCellOutcome(output);
     // An interrupted cell is not a refusal, and the turn is ending at the
@@ -326,8 +348,7 @@ export class RefusedCellTail {
       !Number.isFinite(completedAtMs) ||
       !this.options.itemStartedBetween(cell.startedAtMs, completedAtMs);
     if (!refused && !unseen) return;
-    this.reported.add(callId);
-    this.options.onCell({
+    this.report({
       callId,
       source: cell.source.slice(0, MAX_CELL_TEXT_CHARS),
       output: output.slice(0, MAX_CELL_TEXT_CHARS),
@@ -335,5 +356,21 @@ export class RefusedCellTail {
       ...(Number.isFinite(cell.startedAtMs) ? { startedAtMs: cell.startedAtMs } : {}),
       ...(Number.isFinite(completedAtMs) ? { completedAtMs } : {}),
     });
+  }
+
+  private report(cell: RefusedCell): void {
+    const shown = this.shellCallers.has(cell.callId) ? withoutShellContent(cell) : cell;
+    this.reported.set(cell.callId, shown);
+    this.options.onCell(shown);
+  }
+
+  /** Every running cell may have made the call, one already on screen included. */
+  private noteShellCall(): void {
+    for (const callId of this.shellCells.called()) {
+      if (this.shellCallers.has(callId)) continue;
+      this.shellCallers.add(callId);
+      const shown = this.reported.get(callId);
+      if (shown) this.report(shown);
+    }
   }
 }

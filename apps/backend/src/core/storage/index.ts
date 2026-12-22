@@ -177,3 +177,5 @@ export type { WatchedPullRequest, WatchedPullRequestReading } from "./watched-pu
 export { promptQueueMessageMatches } from "./prompt-queue-store.js";
 export { transferTarget } from "./prompt-transfer.js";
 export type { GitHubDelivery, GitHubIntent, GitHubTarget } from "./github-delivery.js";
+
+export type { ShellAudit, ShellPolicy } from "./nodes.js";

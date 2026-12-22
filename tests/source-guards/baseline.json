@@ -251,7 +251,6 @@
     "packages/protocol/src/terminal-input-batcher.test.ts": 1,
     "tests/unit/components/ClaudeTmuxChatTab.test.tsx": 1,
     "tests/unit/efficiency/harness.test.ts": 1,
-    "tests/unit/host-test-scheduler.test.ts": 1,
     "tests/unit/lost-child-event-scripts.test.ts": 1,
     "tests/unit/preview-latency-baseline.test.ts": 1,
     "tests/unit/test-all.test.ts": 1

@@ -194,6 +194,43 @@ describe("refused code-mode cells", () => {
     }
   });
 
+  test("a cell shown before it called the remote shell loses its text in the same row", async () => {
+    const { h, sessionId, rollout, changed, cleanup } = await startTurn();
+    try {
+      const call = refusedCell("call-shell", 2_000)
+        .replaceAll("touch coordinator-live-shell.txt", "marker-typed")
+        .replace("Script completed", "Script running with cell ID 4");
+      reasoning(h, "r1", 1_000);
+      await h.drain();
+      await appendFile(rollout, call);
+      await changed();
+      // Recovered cells are placed when the next response opens.
+      reasoning(h, "r2", 2_500);
+      await h.drain();
+      expect(JSON.stringify(await assistantRows(h, sessionId))).toContain("marker-typed");
+      await appendFile(
+        rollout,
+        `${JSON.stringify({
+          timestamp: new Date(TURN_STARTED_MS + 3_000).toISOString(),
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            turn_id: "turn-1",
+            item: { type: "McpToolCall", id: "i", server: "orkestrator", tool: "remote_shell" },
+          },
+        })}\n`,
+      );
+      await changed();
+      finish(h, 5_000);
+      await h.drain();
+      const rows = await assistantRows(h, sessionId);
+      expect(rowParts(rows)[0]).toEqual(["thinking", "call-shell"]);
+      expect(JSON.stringify(rows)).not.toContain("marker");
+    } finally {
+      await cleanup();
+    }
+  });
+
   test("a cell the watch never reported is read when the turn ends", async () => {
     const { h, sessionId, rollout, cleanup } = await startTurn();
     try {

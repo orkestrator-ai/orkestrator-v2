@@ -26,6 +26,7 @@ export const AGENT_TOOL_LIST_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
 /** Every decision of the general server that changes its tool list. */
 export type AgentToolListGates = {
+  remoteShell: boolean;
   messaging: boolean;
   scheduling: boolean;
   /** Null without annotation tools; else whether the result diff is advertised. */
@@ -52,6 +53,7 @@ export function agentToolListKey(scope: AgentToolScope, gates: AgentToolListGate
     scope.workflowResultBroker === true,
     scope.credentialsDisabled === true,
     scope.readOnlyTurn === true,
+    gates.remoteShell,
     gates.messaging,
     gates.scheduling,
     gates.annotations,

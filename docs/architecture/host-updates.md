@@ -18,7 +18,7 @@ What has been qualified against real releases, and how to run it again, is
 in [Qualification](#qualification). Its scripts install real service units:
 run them only in a disposable VM, container or user account.
 
-The [portable Docker worker](portable-worker.md) uses the standalone installer layout and requires a compatible release. Its outer image has a separate lifecycle.
+The [portable Docker worker](portable-worker.md) uses the standalone installer layout and requires a compatible release. Its outer image has a separate lifecycle: `ork-worker update` on the Docker host updates the image and activates its bundled backend release through this same layout, following the update channel saved here ([full update](portable-worker.md#full-update)).
 
 ## Who does what
 

@@ -105,6 +105,7 @@ export type NativeAgentDispatchOutcome =
       goalCarrier?: { goalId: string };
       mode?: "plan" | "build";
       preventPlanMode?: boolean;
+      executionAgent?: string;
     }
   | {
       dispatched: false;
@@ -112,6 +113,12 @@ export type NativeAgentDispatchOutcome =
       /** Recorded under the session's persisted notice field; `null` clears it. */
       incompleteTurnNotice?: IncompleteTurnNotice | null;
     };
+
+/** What one turn may do, where a prompt can override its session's controls. */
+export interface NativeAgentTurnLimits {
+  mode?: "plan" | "build";
+  executionAgent?: string;
+}
 
 /**
  * The per-session delivery journals: a prompt dispatch or steer is recorded
@@ -121,6 +128,8 @@ export type NativeAgentDispatchOutcome =
  * moves its item in and out of the prompt queue (`PromptQueueStore`).
  */
 export class NativeAgentDeliveries {
+  private readonly sendingTurns = new Map<string, NativeAgentTurnLimits>();
+
   constructor(
     private readonly context: StorageContext,
     private readonly files: StorageFiles,
@@ -190,10 +199,25 @@ export class NativeAgentDeliveries {
     };
   }
 
+  /**
+   * The turn being sent, for callers that must not act on the previous one's
+   * limits: only composer prompts journal theirs beforehand, and a provider can
+   * run tools before its acceptance is recorded. Kept after a send of unknown
+   * outcome, whose turn may be running. In memory, like the credentials that
+   * turn holds.
+   */
+  nativeAgentSendingTurn(key: string): NativeAgentTurnLimits | undefined {
+    return this.sendingTurns.get(key);
+  }
+
   async dispatchNativeAgentPromptOnce(
     key: string,
     requestId: string,
-    dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentDispatchOutcome>,
+    dispatch: (
+      session: PersistedNativeAgentSession,
+      /** Call right before the send, and with nothing once it was surely refused. */
+      sending: (turn?: NativeAgentTurnLimits) => void,
+    ) => Promise<NativeAgentDispatchOutcome>,
     pendingDispatch?: PersistedNativeAgentPendingDispatch,
     /** Runs after deduplication/conflict checks, under the delivery lease, before journaling. */
     admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentControlUpdate | undefined>,
@@ -284,8 +308,12 @@ export class NativeAgentDeliveries {
       // stable request id. If the process dies after provider acceptance but
       // before this write, recovery retries the same id rather than inventing a
       // second turn.
-      const outcome = await dispatch(session);
+      const outcome = await dispatch(session, (turn) => {
+        if (turn) this.sendingTurns.set(key, turn);
+        else this.sendingTurns.delete(key);
+      });
       if (outcome?.dispatched === false) {
+        this.sendingTurns.delete(key);
         if (outcome.mailRefused && session.pendingDispatch?.requestId === requestId) {
           const updated: PersistedNativeAgentSession = {
             ...session,
@@ -370,11 +398,13 @@ export class NativeAgentDeliveries {
               requestId,
               ...(outcome.mode ? { mode: outcome.mode } : {}),
               ...(outcome.preventPlanMode ? { preventPlanMode: true } : {}),
+              ...(outcome.executionAgent ? { executionAgent: outcome.executionAgent } : {}),
             }
           : undefined,
         updatedAt: nowIso(),
       };
       await this.repos.nativeAgentSessions.saveNativeAgentSession(key, updated);
+      this.sendingTurns.delete(key);
       await this.repos.nativeAgentSessions.scrubPendingNativeAgentDispatchBackups(key, requestId);
       const supersededResend = sessionSignInResend(session);
       if (supersededResend) await this.scrubSignInResendBackups(key, supersededResend.requestId);
@@ -499,12 +529,15 @@ export class NativeAgentDeliveries {
         return false;
       }
       const carriedHandoffId: unknown = session.pendingDispatch.agentHandoffId;
+      const pendingAgent =
+        session.pendingDispatch.executionAgent ?? session.pendingDispatch.subAgent;
       const updated: PersistedNativeAgentSession = {
         ...session,
         lastDispatchedTurn: {
           requestId,
           mode: session.pendingDispatch.mode ?? session.controls?.mode,
           ...(session.pendingDispatch.preventPlanMode ? { preventPlanMode: true } : {}),
+          ...(pendingAgent ? { executionAgent: pendingAgent } : {}),
         },
         pendingDispatch: undefined,
         retiredDispatch: undefined,
@@ -818,6 +851,9 @@ export class NativeAgentDeliveries {
                 session.lastDispatchedTurn?.requestId ??
                 session.dispatchedRequestIds?.at(-1),
               ...(session.lastDispatchedTurn?.preventPlanMode ? { preventPlanMode: true } : {}),
+              ...(session.lastDispatchedTurn?.executionAgent
+                ? { executionAgent: session.lastDispatchedTurn.executionAgent }
+                : {}),
               mode: session.lastDispatchedTurn
                 ? session.lastDispatchedTurn.mode
                 : session.controls?.mode,

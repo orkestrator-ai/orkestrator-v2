@@ -433,6 +433,9 @@ describe("Orkestrator control MCP server", () => {
       "update_credential_connection",
       "replace_credential_connection_value",
       "delete_credential_connection",
+      // Only a person opens a machine to agents or answers a shell request.
+      "manage_remote_access",
+      "remote_shell_exchange",
     ];
     for (const command of approvalOnly) {
       await expect(checked.invoke(command, {})).rejects.toThrow("Coordinator capability denied");

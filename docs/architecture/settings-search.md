@@ -56,7 +56,7 @@ when both controls are active.
 
 The sections with a component of their own (Machines, Disk usage, Usage,
 Capabilities, MCP, MCP servers, Messaging, Schedules, Self-improvement,
-Permissions, Credentials, Docker and Sounds) load their code on demand
+Permissions, Remote access, Credentials, Docker and Sounds) load their code on demand
 (`lazy-settings-sections.tsx`, network-bytes ticket 2021). The catalogue and
 the general form stay in the Settings page's own chunk, which the window
 preloads at idle, so search covers every section before its code arrives.

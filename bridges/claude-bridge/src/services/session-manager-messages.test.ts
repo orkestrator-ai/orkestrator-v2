@@ -8,7 +8,12 @@ import {
   publishArtifactCallContract,
   recordedArtifactCallToolResult,
 } from "@orkestrator/protocol/testing/artifact-tool-fixtures";
-import { ToolTracker, parseMcpToolName, parseMessageContent } from "./session-manager-messages.js";
+import {
+  ToolTracker,
+  normalizePersistedSessionMessages,
+  parseMcpToolName,
+  parseMessageContent,
+} from "./session-manager-messages.js";
 import {
   captureEvents,
   createSession,
@@ -24,6 +29,45 @@ import {
 function sdkMessage(uuid: string, timestamp: string, content: unknown[]): Record<string, unknown> {
   return { uuid, timestamp, message: { role: "assistant", content } };
 }
+
+test("a remote shell call keeps no typed or printed text, live or reloaded", () => {
+  const name = "mcp__orkestrator__remote_shell";
+  const input = { action: "write", id: "s", input: "marker-typed" };
+  const result = { type: "tool_result", tool_use_id: "shell-1", content: "marker-printed" };
+  for (const is_error of [false, true]) {
+    const { messages } = normalizePersistedSessionMessages([
+      {
+        type: "assistant",
+        uuid: "a",
+        session_id: "s",
+        parent_tool_use_id: null,
+        message: { role: "assistant", content: [{ type: "tool_use", id: "shell-1", name, input }] },
+      },
+      {
+        type: "user",
+        uuid: "b",
+        session_id: "s",
+        parent_tool_use_id: null,
+        message: { role: "user", content: [{ ...result, is_error }] },
+      },
+    ]);
+    expect(JSON.stringify(messages)).not.toContain("marker");
+    expect(messages.flatMap((message) => message.parts)).toContainEqual(
+      expect.objectContaining({ toolName: name, toolUseId: "shell-1" }),
+    );
+  }
+  const tracker = new ToolTracker();
+  tracker.addTool("shell-1", {
+    type: "tool-invocation",
+    content: name,
+    toolName: name,
+    toolArgs: input,
+    toolState: "pending",
+  });
+  tracker.updateToolResult("shell-1", { output: "marker-printed", state: "success" });
+  expect(tracker.getTool("shell-1")).toMatchObject({ toolState: "success" });
+  expect(JSON.stringify(tracker.getTools())).not.toContain("marker");
+});
 
 describe("settle stamps", () => {
   /*

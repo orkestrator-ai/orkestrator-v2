@@ -1,3 +1,4 @@
+import type { RemoteShellMode } from "@orkestrator/protocol/contract/domains/nodes";
 import type { NodeAttachments, NodeRegistry } from "@orkestrator/protocol/command-nodes";
 import {
   parseControllerSettingsStore,
@@ -16,9 +17,66 @@ import {
   type FleetUpdatePolicy,
 } from "@orkestrator/protocol/fleet-currency";
 
-import { readStoredNodeAttachments, readStoredNodeRegistry } from "../nodes/index.js";
+import {
+  readStoredNodeAttachments,
+  readStoredNodeRegistry,
+  ShellPolicyConflict,
+} from "../nodes/index.js";
 import type { StorageContext } from "./context.js";
 import { createLogger } from "@orkestrator/protocol/logger";
+
+export type ShellPolicy = { mode: RemoteShellMode; disabled: string[]; revision: number };
+export type ShellAudit = {
+  at: number;
+  sourceId: string;
+  targetId: string;
+  agent: string;
+  outcome: string;
+  /** `machine`, or `container:<environment id>`. */
+  scope?: string;
+  /** Correlates one session's events across both machines; not its id. */
+  ref?: string;
+  /** Repeats of the same attempt folded into this event, the last at `lastAt`. */
+  count?: number;
+  lastAt?: number;
+};
+/** Attempts have their own budget, so a noisy agent cannot push out who had access. */
+const SHELL_AUDIT_ATTEMPTS = 100;
+const SHELL_AUDIT_ACCESS = 400;
+const SHELL_AUDIT_FOLD_MS = 60_000;
+const isShellAttempt = (event: ShellAudit) =>
+  event.outcome === "requested" || event.outcome === "refused";
+
+/** Appends one event in place, folding repeated attempts and trimming each budget. */
+export function appendShellAudit(events: ShellAudit[], entry: ShellAudit) {
+  const attempt = isShellAttempt(entry);
+  const repeated =
+    attempt &&
+    !entry.ref &&
+    events.findLast(
+      (event) =>
+        !event.ref &&
+        event.outcome === entry.outcome &&
+        event.sourceId === entry.sourceId &&
+        event.targetId === entry.targetId &&
+        event.agent === entry.agent &&
+        event.scope === entry.scope &&
+        entry.at - event.at < SHELL_AUDIT_FOLD_MS,
+    );
+  if (repeated) {
+    repeated.count = (repeated.count ?? 1) + 1;
+    repeated.lastAt = entry.at;
+    return;
+  }
+  events.push(entry);
+  const limit = attempt ? SHELL_AUDIT_ATTEMPTS : SHELL_AUDIT_ACCESS;
+  if (events.filter((event) => isShellAttempt(event) === attempt).length > limit)
+    events.splice(
+      events.findIndex((event) => isShellAttempt(event) === attempt),
+      1,
+    );
+}
+const defaultPolicy = (): ShellPolicy => ({ mode: "off", disabled: [], revision: 0 });
 
 const log = createLogger("storage");
 
@@ -69,6 +127,44 @@ export class NodesRepository {
   /** Leaf → command node mail routing; consulted by the agent mail tools. */
   nodeMailRouter: NodeMailRouter | null = null;
 
+  private shellPolicyFile(): string {
+    return this.context.file("remote-access.json");
+  }
+  private shellAuditFile(): string {
+    return this.context.file("remote-shell-audit.json");
+  }
+  async shellPolicy(): Promise<ShellPolicy> {
+    const value = await this.context.loadJson(this.shellPolicyFile(), defaultPolicy);
+    if (
+      !value ||
+      !["off", "ask", "always"].includes(value.mode) ||
+      !Number.isSafeInteger(value.revision) ||
+      !Array.isArray(value.disabled) ||
+      !value.disabled.every((id) => typeof id === "string")
+    )
+      return defaultPolicy();
+    return value;
+  }
+  /**
+   * Saves the policy and its audit event in one transaction, so neither can
+   * exist without the other. Without `entry` it saves the policy alone: only
+   * for a change that takes access away while the audit store is unwritable.
+   */
+  saveShellPolicy(policy: ShellPolicy, entry?: ShellAudit) {
+    this.context.updateStore(this.shellPolicyFile(), defaultPolicy, (current) => {
+      if (current.revision !== policy.revision) throw new ShellPolicyConflict();
+      Object.assign(current, policy, { revision: current.revision + 1 });
+      // Nested, so it commits or rolls back with the policy.
+      if (entry) this.auditShell(entry);
+    });
+  }
+  auditShell(entry: ShellAudit) {
+    this.context.updateStore(
+      this.shellAuditFile(),
+      (): { events: ShellAudit[] } => ({ events: [] }),
+      (current) => appendShellAudit(current.events, entry),
+    );
+  }
   private nodeRegistryFile(): string {
     return this.context.file("node-registry.json");
   }
@@ -343,6 +439,9 @@ export type NodesStorage = Pick<
   | "saveFleetUpdatePolicy"
   | "loadNodeSummariesCache"
   | "saveNodeSummariesCache"
+  | "auditShell"
+  | "shellPolicy"
+  | "saveShellPolicy"
   | "loadNodeMail"
   | "mutateNodeMail"
   | "loadNodeActionRequests"

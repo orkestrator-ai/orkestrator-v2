@@ -133,9 +133,10 @@ export function authFilePath(dataDir: string): string {
 }
 
 /**
- * A portable worker's gateway credential lives only in the private tmpfs its
- * supervisor seeds on each boot. Fail closed when it is missing or is not a
- * worker session: never fall back to minting or reading one on the volume.
+ * A portable worker's supervisor puts this boot's gateway credential in its
+ * private tmpfs, from the copy it keeps on the volume when that is usable
+ * (`portable-worker/identity.ts`). Fail closed when it is missing or is not a
+ * worker session: the backend never mints one or reads the volume's copy.
  */
 export async function loadPortableGatewayToken(
   directory = PORTABLE_RUNTIME,

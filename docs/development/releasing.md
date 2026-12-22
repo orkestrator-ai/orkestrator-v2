@@ -374,13 +374,17 @@ pins the digest returned by Docker on setup and explicit update.
 - For an approved pre-merge test, push a lightweight Git tag with
   `git push origin "HEAD:refs/tags/worker-test-$(git rev-parse HEAD)"`.
   The workflow checks the tag against the commit and publishes only
-  `sha-<full commit>`. This leaves the version tags, `release` and `latest` untouched.
+  `sha-<full commit>`. This leaves the version tags, `release`, `beta` and `latest` untouched.
 - A release tag matching both package versions also publishes the exact
   version without a leading `v`. A serialized promotion job moves `release`
   to the newest published version including prereleases
-  (`scripts/worker-release-tags.sh promote release`). Only stable releases update `latest`, in a
-  separate job that holds one repository-wide lock
-  (`scripts/worker-release-tags.sh promote latest`). Each job leaves its tag
+  (`scripts/worker-release-tags.sh promote release`). Beta and stable releases
+  also move `beta`, and only stable releases update `latest`, in
+  separate jobs that each hold one repository-wide lock
+  (`scripts/worker-release-tags.sh promote beta` and `promote latest`).
+  `ork-worker update` follows `release` or `latest` for the Unstable or Stable
+  [update channel](../architecture/portable-worker.md#full-update), and the newest
+  accepted release of all three tags for Beta. Each job leaves its tag
   alone when a newer version in its channel already has a published worker,
   so a slow or rerun older release never moves it backwards. A newer Git tag
   whose worker build failed does not count, and a registry error fails the

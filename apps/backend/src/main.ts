@@ -10,12 +10,15 @@ import { APP_VERSION } from "./core/constants.js";
 import { fixPath } from "./core/fix-path.js";
 import { dropInheritedAgentToolConnection } from "./core/agent-tools.js";
 import { PreviewPublicationManager } from "./preview-publication.js";
+import { REMOTE_ACCESS_DESKTOP_ENV } from "@orkestrator/protocol/command-nodes";
+import { loadBridgeAuthority } from "@orkestrator/protocol/node/bridge-authority";
 import { OrkestratorGateway } from "./gateway.js";
 import {
   assertProxiedModeHost,
   gatewayAllowsNonTailscaleBind,
   gatewayBindAddress,
 } from "./gateway-bind-policy.js";
+import { readControllerKey } from "./controller-key-input.js";
 import { createManagedWebClient } from "./managed-web-client.js";
 import { assertSupportedPlatform, parseOptions } from "./options.js";
 import { createBackendExitHandler } from "./shutdown.js";
@@ -71,6 +74,7 @@ const boundedConsole = installBoundedConsole();
 // Before standalone logging clears the flag: the desktop reads this process's
 // stdio and needs each logger entry's level (docs/architecture/logging.md).
 const desktopSupervised = process.env[DESKTOP_SUPERVISED_ENV] === "1";
+const desktopAuthority = loadBridgeAuthority(REMOTE_ACCESS_DESKTOP_ENV);
 configureLoggerFromEnvironment(process.env, { relayToSupervisor: desktopSupervised });
 // A stall line says how much CPU this process used during it: near the stall's
 // length means its own thread was busy, far below means it waited.
@@ -138,6 +142,9 @@ process.on("SIGINT", () => stop("SIGINT"));
 process.on("SIGTERM", () => stop("SIGTERM"));
 // Also cover an explicit process exit on an early startup failure.
 process.once("exit", abortPathDiscovery);
+
+// Started here so the variable is gone before anything is spawned.
+const controllerKey = readControllerKey(process.stdin);
 
 // PATH discovery overlaps ownership and toolchain lease setup.
 const pathReady = fixPath({ signal: pathAbort.signal }).finally(() => {
@@ -221,7 +228,9 @@ await lifetime.start(
           options.tailscaleServePort,
         )
       : null;
+    const shellSigner = yield* Effect.promise(() => controllerKey);
     const backend = new OrkestratorBackend({
+      ...(shellSigner ? { nodeShellSigner: shellSigner } : {}),
       dataDir: options.dataDir,
       applicationLogging: standaloneLogging,
       toolchainBinDir: options.toolchainBinDir,
@@ -258,6 +267,7 @@ await lifetime.start(
     const { gatewayInfo, info } = yield* gatewayServicesStage(lifetime, {
       createGateway: () => {
         return (gateway = new OrkestratorGateway({
+          desktopAuthority: desktopSupervised ? desktopAuthority : undefined,
           previews: backend.previews,
           backend,
           dataDir: options.dataDir,

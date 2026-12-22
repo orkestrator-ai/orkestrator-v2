@@ -26,6 +26,30 @@ import { isBackendId, isRouteId, type BackendId, type RouteId } from "./federati
 /** Identifies the calling command node on every request it sends to a leaf. */
 export const CONTROLLER_HEADER = "x-orkestrator-controller";
 
+const REMOTE_ACCESS_COMMANDS: readonly unknown[] = ["get_remote_access", "manage_remote_access"];
+
+/**
+ * Remote access calls take the trusted desktop IPC path, including those for a
+ * leaf. Writes need its signature; a read carries it so the backend can say
+ * whether this window may write at all.
+ */
+export function isRemoteAccessDesktopCommand(
+  command: string,
+  args?: Readonly<Record<string, unknown>>,
+): boolean {
+  return REMOTE_ACCESS_COMMANDS.includes(command === "invoke_on_node" ? args?.command : command);
+}
+
+export const SHELL_KEY_HEADER = "x-orkestrator-shell-public-key";
+export const REMOTE_ACCESS_DESKTOP_ENV = "ORKESTRATOR_REMOTE_ACCESS_DESKTOP";
+/**
+ * `1` when the desktop writes the controller key pair to the backend's stdin,
+ * as one JSON document. A variable or an argument would show a private key to
+ * every process of the same user.
+ */
+export const REMOTE_ACCESS_CONTROLLER_STDIN_ENV = "ORKESTRATOR_REMOTE_ACCESS_CONTROLLER_STDIN";
+export const REMOTE_ACCESS_DESKTOP_TARGET = "/__orkestrator/invoke?desktop-remote-access";
+
 export const NODE_STATUS_CHANGED_EVENT = "node-status-changed";
 export const NODES_CHANGED_EVENT = "nodes-changed";
 export const NODE_SSH_PROMPT_EVENT = "node-ssh-prompt";
@@ -324,6 +348,8 @@ export interface ControllerAttachment {
    * diagnostics reads must present the same proof. Never projected to clients.
    */
   linkDigest?: string;
+  /** Public signing key fingerprint trusted for shells. Never a key or a bearer. */
+  shellSignerDigest?: string;
 }
 
 /** A command node the user detached on this node; it may not re-attach until allowed again. */

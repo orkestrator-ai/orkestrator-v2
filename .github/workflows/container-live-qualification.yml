@@ -30,6 +30,10 @@ on:
       - "apps/backend/tests/bridge-credential-docker.test.ts"
       - "apps/backend/src/core/containers/bridge-credential.ts"
       - "packages/protocol/src/node/bridge-credential.ts"
+      # A remote agent shell's launch and proven stop under its root supervisor.
+      - "apps/backend/tests/container-remote-shell-docker.test.ts"
+      - "apps/backend/src/core/containers/remote-shell.ts"
+      - "apps/backend/src/core/containers/remote-shell-supervisor.ts"
       - "apps/backend/tests/staged-input-relay-docker.test.ts"
       - "apps/backend/tests/portable-inputs-stamps-docker.test.ts"
       - "apps/backend/tests/claude-config-filter-docker.test.ts"
@@ -180,6 +184,10 @@ jobs:
       - name: Live bridge credential (H4)
         if: ${{ !cancelled() }}
         run: mise run test:logged -- --name bridge-credential -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/bridge-credential-docker.test.ts --parallel=1
+
+      - name: Live remote agent shell stop
+        if: ${{ !cancelled() }}
+        run: mise run test:logged -- --name remote-shell -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/container-remote-shell-docker.test.ts --parallel=1
 
       - name: Live Claude config allowlist and Claude start (M8)
         if: ${{ !cancelled() }}

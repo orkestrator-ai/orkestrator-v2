@@ -13,7 +13,7 @@
 # Tests the image's baked firewall scripts; build the supplied development
 # image from this checkout first. No working-tree files are mounted.
 # Needs outbound access to registry.npmjs.org, example.com, pypi.org and
-# GitHub, plus python3 on the host for a host-service listener. Every
+# GitHub, plus Bun on the host for a host-service listener. Every
 # resource carries a run-private `orkestrator-owner` label and is removed on
 # exit. Exits 0 when every check matched, 1 when one did not, 2 on setup
 # errors.
@@ -21,7 +21,7 @@ set -euo pipefail
 
 IMAGE="${1:-orkestrator-v2:latest}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUN="egp$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
+RUN="egp$(bun -e 'console.log(require("node:crypto").randomBytes(12).toString("hex"))')"
 LABEL="orkestrator-owner=egress-gateway-$RUN"
 NET="$RUN-net" GW="$RUN-gw" WL="$RUN-wl"
 STAGE="$(mktemp -d)"
@@ -51,7 +51,7 @@ create_container() {
 
 rules_digest() { docker exec "$GW" bash -o pipefail -c "iptables-save | sed '/^#/d' | sha256sum"; }
 
-now() { python3 -c 'import time; print(time.time())'; }
+now_ms() { bun -e 'console.log(Date.now())'; }
 check() {
     if [ "$2" = "$3" ]; then echo "PASS $1 ($3)"; else echo "FAIL $1: expected $2, got $3"; FAILED=1; fi
 }
@@ -92,7 +92,7 @@ if [ -z "$HOST_BIND" ]; then
         *) HOST_BIND=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}') ;;
     esac
 fi
-python3 "$ROOT/scripts/egress-probe-server.py" --bind "$HOST_BIND" --ports-file "$STAGE/ports" &
+bun "$ROOT/scripts/egress-probe-server.ts" --bind "$HOST_BIND" --ports-file "$STAGE/ports" &
 HOST_PID=$!
 for _ in $(seq 1 100); do
     [ -s "$STAGE/ports" ] && break
@@ -142,13 +142,13 @@ for defaults in absent empty; do
     docker stop "$boot" >/dev/null
 done
 
-started=$(now)
+started=$(now_ms)
 create_container "$GW" --network "$NET" --add-host host.docker.internal:host-gateway --cap-add NET_ADMIN --user root \
     -p 127.0.0.1::8080 -e ALLOWED_DOMAINS="registry.npmjs.org,example.com:80" \
     -e HOST_SERVICE_PORTS="$HOST_PORT" --entrypoint bash "$IMAGE" \
     -c "$gateway_command"
 wait_gateway || { echo "setup: the gateway firewall did not apply" >&2; exit 2; }
-echo "gateway firewall applied $(python3 -c "print(round($(now) - $started, 1))") s after docker start"
+echo "gateway firewall applied $(($(now_ms) - started)) ms after docker start"
 
 create_container "$WL" --network "container:$GW" \
     --entrypoint sleep "$IMAGE" infinity

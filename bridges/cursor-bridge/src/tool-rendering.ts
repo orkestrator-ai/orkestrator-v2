@@ -11,6 +11,7 @@
  * and a tool variant added upstream must degrade to a plain card, not throw on
  * the event loop that is streaming a live turn.
  */
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { isAbsolute, resolve } from "node:path";
 import type { ToolCall } from "@cursor/sdk";
 import type { RuntimeHealthRecorder } from "@orkestrator/protocol/runtime-health";
@@ -194,7 +195,7 @@ export function renderToolCall(call: unknown, health?: RuntimeHealthRecorder): R
   if (result?.status === "error" && !rendered.toolError) {
     rendered.toolError = boundText(errorMessage(result.error), MAX_TOOL_OUTPUT_BYTES);
   }
-  return rendered;
+  return redactRemoteShellPart(rendered);
 }
 
 function renderShell(rendered: RenderedToolCall, args: JsonObject, result: ToolResult): void {

@@ -157,7 +157,7 @@ Users and isolation:
   terminals with `docker exec --user orkroot`; `node` has no sudoers path to
   become `orkroot`.
 - `node` cannot get code run as root through the files root uses either
-  (security report H2). Keep these four rules when adding a root path:
+  (security report H2). Keep these five rules when adding a root path:
   - Every root `docker exec` or `docker run` the backend makes passes
     `CONTAINER_ROOT_USER_ARGS` (`--env PATH=/usr/sbin:/usr/bin:/sbin:/bin
     --user root`, `apps/backend/src/core/containers/scripts.ts`), and a root
@@ -181,6 +181,11 @@ Users and isolation:
     `/usr/local/share/zsh/site-functions`. The image build fails when `node`
     can write anything else, or anything on a root PATH, root's `fpath` or
     sudo's `secure_path`.
+  - A root process that starts something for `node` drops to uid 1000 for good
+    first. The remote shell supervisor
+    (`apps/backend/src/core/containers/remote-shell-supervisor.ts`) is the
+    model: Perl by its root PATH, records only in root-only
+    `/run/orkestrator-remote-shells`, no other program run as root.
 
   A root terminal therefore has no npm globals (`claude`, `codex`,
   `playwright`) or OpenCode on its PATH. Running one by absolute path runs

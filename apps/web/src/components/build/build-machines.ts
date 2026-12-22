@@ -4,8 +4,9 @@
  * A pipeline creates its environment on one machine and runs there, so a
  * machine is offered only when it holds a project for the ticket's repository
  * (matched by `repositoryHint`, the same match ticket sync and the Linear
- * connect dialog use). This tab's own machine is always first and the default.
- * Without a Git remote there is nothing to match on, so only it is offered.
+ * connect dialog use). This tab's own machine is always offered and is the
+ * default; the machines are listed where the machine tiles show them. Without
+ * a Git remote there is nothing to match on, so only this tab's is offered.
  */
 import { useMemo } from "react";
 import {

@@ -293,6 +293,10 @@ function controllerAttachment(value: unknown): ControllerAttachment | null {
     ...(typeof entry.linkDigest === "string" && /^[0-9a-f]{64}$/.test(entry.linkDigest)
       ? { linkDigest: entry.linkDigest }
       : {}),
+    ...(typeof entry.shellSignerDigest === "string" &&
+    /^[0-9a-f]{64}$/.test(entry.shellSignerDigest)
+      ? { shellSignerDigest: entry.shellSignerDigest }
+      : {}),
   };
 }
 

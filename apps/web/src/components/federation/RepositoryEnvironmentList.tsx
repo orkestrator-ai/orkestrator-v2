@@ -33,6 +33,7 @@ import {
 import {
   byMachineDropTarget,
   manualOrderAfterDrop,
+  membersInMachineOrder,
   orderRepository,
   repositoryEntries,
   repositoryOrderAfterMove,
@@ -236,6 +237,8 @@ export function RepositoryEnvironmentList({
   const renderEntry = (entry: RepositoryEntry) => {
     const ordered = orderRepository(entry, machines, ordering, layout, environmentsOf);
     const opens = repositoryOpenTarget(entry.members, selfId)!;
+    // What the heading lists per machine follows the machine tiles.
+    const byMachine = membersInMachineOrder(entry.members, machines);
     const collapsed = collapsedFolderKeys.includes(repositoryCollapseKey(entry.key));
     const coordinatorGated = opens.machine.bound && leafMode;
     const open = (coordinator = false) =>
@@ -275,7 +278,7 @@ export function RepositoryEnvironmentList({
           source: { nodeId: opens.machine.backendId, projectId: opens.project.ref.projectId },
         }),
       deleteProject: () => openMachineWorkspace({ ...target, dialog: "delete-project" }),
-      newEnvironmentOn: entry.members
+      newEnvironmentOn: byMachine
         .filter((member) => member !== opens)
         .map((member) => ({
           key: member.id,
@@ -287,7 +290,7 @@ export function RepositoryEnvironmentList({
           onSelect: () => create(member),
         })),
     };
-    const homes = entry.members.map((member) => {
+    const homes = byMachine.map((member) => {
       if (member.machine.bound) {
         const home = bound.renderHome?.(member.project.ref.projectId);
         return home ? <span key={member.id}>{home}</span> : null;
@@ -310,7 +313,7 @@ export function RepositoryEnvironmentList({
     const coordinator = repositoryCoordinatorActivity(opens, coordinators);
     const pendingRows = (
       <PendingEnvironmentRows
-        targets={entry.members.map((member) => ({
+        targets={byMachine.map((member) => ({
           nodeId: member.machine.backendId,
           projectId: member.project.ref.projectId,
         }))}

@@ -243,6 +243,53 @@ test("lists every real checkout of the repository on a machine, skipping a pathl
   expect(screen.queryByText("pathless") === null).toBe(true);
 });
 
+test("machines are listed in tile order, one machine's copies keeping theirs", async () => {
+  const windowScope = new WindowScope();
+  const invoke = {
+    get_project_move: ({ projectId }: { projectId: string }) => ({
+      state: "idle",
+      localPath: `/at/${projectId}`,
+    }),
+  };
+  const client = new FakeNodeClient({ nodeId: SELF_NODE_ID, invoke });
+  windowScope.open({ role: "command", client });
+  const a = remoteConnection("a", "Attic", "rose");
+  const b = remoteConnection("b", "Studio", "teal");
+  installDesktopFake({
+    list: connectionList([a, b]),
+    datasets: {
+      a: { projects: [{ ...project, id: "attic" }], environments: {} },
+      b: {
+        projects: [
+          { ...project, id: "second" },
+          { ...project, id: "first" },
+        ],
+        environments: {},
+      },
+    },
+    layout: { revision: 1, machineOrder: ["bk_b", SELF_NODE_ID, "bk_a"] },
+  });
+  for (const leaf of [a, b])
+    windowScope.open({
+      role: "leaf",
+      client: new FakeNodeClient({ nodeId: leaf.backendId!, invoke }),
+    });
+  renderInNodeScope(
+    <FederationProvider>
+      <ProjectFolders project={project} disabled={false} />
+    </FederationProvider>,
+    { client, windowScope },
+  );
+  await waitFor(() =>
+    expect(screen.getAllByText(/^\/at\//).map((path) => path.textContent)).toEqual([
+      "/at/second",
+      "/at/first",
+      "/at/a",
+      "/at/attic",
+    ]),
+  );
+});
+
 test("confirms a move without crypto.randomUUID (plain-HTTP clients)", async () => {
   const randomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
   Object.defineProperty(globalThis.crypto, "randomUUID", { value: undefined, configurable: true });

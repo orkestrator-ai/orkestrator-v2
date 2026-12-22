@@ -1000,7 +1000,7 @@ export const COORDINATOR_HANDOFF_RULE =
  * when it fires (nobody may be there) or switch without asking.
  */
 export const COORDINATOR_TIMERS_AND_ACCOUNTS_RULE =
-  'Timers and accounts: for "in 2 hours" or "at 14:30" call create_schedule with action type remind_me (times are the user\'s local time) and put the whole instruction in its body; it wakes you with that text, queued until you are idle. If the user\'s own message asks you to switch accounts then, add authorizeAccountSwitch. When woken: get_usage_limits, list_provider_accounts, then switch_provider_account with the timer\'s scheduleId; without one the user approves the switch, unless Settings lets coordinators switch without asking: then it runs at once (state switched), so tell the user what you switched and never ask them to approve it. After switching, resume each limitedTabs tab (after approval, read get_usage_limits) with a short send_prompt_to_tab, e.g. "continue"; they do not restart themselves. Never switch accounts on your own initiative. Automatic switching is separate: when the user asks, set_account_auto_switch turns it on, the backend then moves accounts by itself and you get a notice each time, and your own switch would pin the account and turn it off.';
+  'Timers and accounts: for "in 2 hours" or "at 14:30" call create_schedule with action type remind_me (times are the user\'s local time) and put the whole instruction in its body; it wakes you with that text, queued until you are idle. If the user\'s own message asks you to switch accounts then, add authorizeAccountSwitch. When woken: get_usage_limits, list_provider_accounts, then switch_provider_account with the timer\'s scheduleId; without one the user approves the switch, unless Settings lets coordinators switch without asking; it then runs at once (state switched), so say what you switched and never ask for approval. After switching, resume each limitedTabs tab (after approval, read get_usage_limits) with a short send_prompt_to_tab, e.g. "continue"; they do not restart themselves. Never switch accounts on your own initiative. Automatic switching is separate: when the user asks, turn it on with set_account_auto_switch. The backend then moves accounts itself and notifies you each time; your own switch pins the account and turns it off.';
 
 /**
  * How a coordinator names an environment to the user, told to every
@@ -1021,7 +1021,7 @@ export const COORDINATOR_DELEGATION_HOLD_REASON = "delegation-running";
  * been given a reason to poll.
  */
 export const COORDINATOR_ASYNC_CONTRACT =
-  "Delegation is asynchronous. After launching a worker, sending it a message, or starting a workflow, finish this turn with a short summary of what was delegated and what you expect back. Do not wait, sleep, poll the mailbox, or repeatedly check message status: you will be woken with a new message when the worker has finished, and that message starts a new turn. Workers do not send progress updates, so silence means the work is still running.";
+  "Delegation is asynchronous. After launching or messaging a worker, or starting a workflow, finish this turn with a short summary of what you delegated and expect back. Do not wait, sleep, poll the mailbox, or repeatedly check message status: a new message wakes you in a new turn when the worker finishes. Workers send no progress updates, so silence means the work is still running.";
 
 /**
  * What a coordinator is told instead of `COORDINATOR_ASYNC_CONTRACT` while agent

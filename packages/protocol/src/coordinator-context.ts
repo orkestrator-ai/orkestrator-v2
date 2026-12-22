@@ -198,10 +198,10 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
 
 const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through approved Orkestrator controls. Never attempt to alter the project checkout directly.\n`;
 const SCOPE_LINE = `Scope: keep your own work to quick reads, searches and lookups. Anything more serious (a multi-file investigation, running builds or tests, reproducing a bug, writing or reviewing code in depth) belongs in a worker environment you launch, even when it only reads.\n`;
-const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you called it and the call was refused; never assume a refusal you have not seen.\n`;
+const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you called it and the call was refused; never assume a refusal.\n`;
 
 /** A coordinator gets no general visual block, so this names what it can show and how. */
-const VISUALS_LINE = `Visuals: show flows and structure as a \`mermaid\` fence, and a comparison or trend as a \`chart\` fence holding one JSON chart spec (the chart payload of create_artifact lists its fields). Make a custom or interactive visual yourself with create_artifact, then publish_artifact: they write only to this conversation, never the checkout.\n`;
+const VISUALS_LINE = `Visuals: show flows and structure as a \`mermaid\` fence, and a comparison or trend as a \`chart\` fence holding one JSON chart spec (the chart payload of create_artifact lists its fields). Make a custom or interactive visual with create_artifact, then publish_artifact: they write only to this conversation, never the checkout.\n`;
 
 /** Opens the rules when they travel in the provider's system channel. */
 export const COORDINATOR_RULES_HEADING =

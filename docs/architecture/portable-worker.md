@@ -886,7 +886,11 @@ full updates and reset against a fake Docker client and fake Tailscale, run
 `helper-releases` or `helper-interruptions` for one part, and then `dash` or
 `bash` to run it under this shell instead of `/bin/sh`). The test suite runs
 every part that kills processes under both shells and without a terminal: `sh`
-is dash on Debian, Ubuntu and in the worker image. It also kills `ork-worker` around
+is dash on Debian, Ubuntu and in the worker image. A host without dash or
+ShellCheck skips those tests. There, run
+`mise run test:logged -- --name worker-shell-container -- sh tests/unit/portable-worker/in-container.sh`,
+which needs only Docker and runs the whole test file with both installed.
+`check.sh` also kills `ork-worker` around
 every Docker call of an update (also in relaxed mode), a limits change and a
 reset, and checks that the next run recovers to one worker with the command and
 seccomp policy of its image, and that no start had another SSH setting than the

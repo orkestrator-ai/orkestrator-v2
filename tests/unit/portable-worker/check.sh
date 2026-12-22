@@ -7,23 +7,33 @@
 # `-after-host`.
 # The default is all of them. A second argument names the shell, such as dash
 # or bash, that everything here and in ork-worker runs under instead of /bin/sh.
+# A third argument `owned` is for a caller that made this the leader of a process
+# group: once standard input ends, as it does when that caller dies, everything
+# is stopped. The part `hang` only hangs, for the test of that.
 set -eu
 fixture=$(mktemp -d)
 checks=$PWD/tests/unit/portable-worker
-# Update helpers that still run are process groups the fixture started.
+# Update helpers that still run are process groups the fixture started. One that
+# cannot be stopped is reported by stop-group and keeps none of the others alive.
 stop_helpers() {
+  stopped=0
   for group in "$fixture"/*/p.*; do
     [ -f "$group" ] || continue
-    PATH=$host_path sh "$checks/stop-group" "$(cat "$group")" || return 1
-    rm -f "$group"
+    if PATH=$host_path sh "$checks/stop-group" "$(cat "$group")"; then rm -f "$group"; else stopped=1; fi
   done
+  return "$stopped"
 }
 # Leave nothing running, also after a failure. Without the fixture's commands
 # the runs still in the background fail, and can start no other helper.
 finish() {
   status=$?
   trap - EXIT
+  # Nothing cuts this short, neither a second signal nor a lost reader.
+  trap '' HUP INT TERM PIPE
+  # Nor a step that fails: bash fails even wait when it cannot write to stderr.
+  set +e
   PATH=$host_path
+  [ -z "$watcher" ] || kill "$watcher" 2>/dev/null
   rm -rf "${fixture:?}/bin"
   wait
   stop_helpers || status=1
@@ -31,8 +41,17 @@ finish() {
   exit "$status"
 }
 host_path=$PATH
+watcher=
 trap finish EXIT
-trap 'echo "FAILED: stopped by a signal, such as at the time limit"; exit 1' HUP INT TERM
+trap 'trap "" PIPE; echo "FAILED: stopped by a signal, such as at the time limit" || :; exit 1' HUP INT TERM PIPE
+if [ "${3:-}" = owned ]; then
+  # The whole group, because a shell acts on a signal only after the command
+  # that it waits for, and that may be what hangs.
+  exec 3<&0 </dev/null
+  (read -r _ <&3 || :; kill -s TERM -- "-$$") >/dev/null 2>&1 &
+  watcher=$!
+  exec 3<&-
+fi
 part=${1:-all}
 # The slices of the interruption checks to run.
 phases='before after'
@@ -171,7 +190,7 @@ fresh() {
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
     unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh \
     prefs prefsfail upfail t.* r.* none.* mints backend journal token signin paired inner channel nochannel \
-    killat shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command \
+    killat killed slowcall shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command \
     cmd.* exposed survived wrongprofile sshvolumefail readyexit commandfail rmfail listfail neverready sshfail command.before settings.before
   : >calls
   : >ts-calls
@@ -234,6 +253,14 @@ worker_login() {
 if [ "$part" != setup ]; then
   # shellcheck source=tests/unit/portable-worker/update-helpers.sh
   . "$checks/update-helpers.sh"
+fi
+if [ "$part" = hang ]; then
+  # The first record names no group, so stopping that one fails.
+  with_helper 2.43.0-beta
+  echo 0 >p.0
+  echo "hangs with helper $(cat "p.$(helper_id)") in $fixture"
+  /bin/sleep 600
+  exit 1
 fi
 if [ "$part" = updates ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/update-checks.sh

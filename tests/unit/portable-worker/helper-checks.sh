@@ -28,11 +28,10 @@ echo 'ok - without helper on, no run creates, asks or answers a helper'
 names_socket=yes
 with_helper 2.43.0-beta
 group=$(cat "p.$(helper_id)")
-alive() { ps -A -o pgid= -o stat= -o args= | awk -v group="$group" '$1 == group && $2 !~ /^Z/'; }
-alive >output
+alive "$group" >output
 has output helper-serve
 docker crash "$(helper_id)"
-alive >output
+alive "$group" >output
 [ ! -s output ] || abort 'a killed helper still runs'
 mkdir blind
 # No process can have this ID.
@@ -328,9 +327,9 @@ publish release 2 '2.43.1-beta full'
 serving=$(helper_id)
 kill_at 3 before
 ask one no
-killed() { [ ! -f killat ]; }
-await killed
-/bin/sleep 0.05
+counted() { [ ! -f killat ]; }
+await counted
+await_killed
 docker restart-policy "$serving"
 await reported one failed
 case $(reason) in 'The update helper was interrupted.'*) ;; *) abort "reason: $(reason)" ;; esac
@@ -339,6 +338,52 @@ echo 60 >clock
 ask two no
 await reported two ready
 echo 'ok - a helper killed while it prepares reports that and serves the next request'
+
+# Killed after a call: the call is finished first, however long it takes.
+with_helper 2.43.0-beta
+publish release 2 '2.43.1-beta full'
+ask one no
+await reported one ready
+await unlocked
+serving=$(helper_id)
+touch slowcall
+: >calls
+kill_at 1 after stop
+ask one yes
+await counted
+has c.ork-worker ' running '
+await_killed
+has calls 'stop '
+has c.ork-worker ' exited '
+[ ! -e survived ] || abort 'a killed helper is still running'
+docker restart-policy "$serving"
+await reported one failed
+await one_helper 1
+on_release 1 2.43.0-beta
+settled
+echo 'ok - a helper killed after a slow call has finished that call'
+
+# The same kill by a call from outside the helper, while a step has the lock.
+for when in before after; do
+  with_helper 2.43.0-beta
+  serving=$(helper_id)
+  group=$(cat "p.$serving")
+  ln -s "helper.$serving.step" "$config/lock"
+  kill_at 1 "$when"
+  status=0
+  docker stop "$(cid)" >output 2>&1 || status=$?
+  # Without waiting: the call returns only once the helper has ended.
+  alive "$group" >output
+  [ ! -s output ] || abort "a helper killed $when a call from outside still runs"
+  [ ! -e survived ] || abort "a helper killed $when a call from outside counts as a survivor"
+  case $when:$status in
+    before:1) has c.ork-worker ' running ' ;;
+    after:0) has c.ork-worker ' exited ' ;;
+    *) abort "a call from outside exited $status after a kill $when it" ;;
+  esac
+  rm "$config/lock"
+done
+echo 'ok - a helper killed by a call from outside it has ended and is no survivor'
 
 # A new release whose helper cannot work keeps the current helper.
 with_helper 2.43.0-beta

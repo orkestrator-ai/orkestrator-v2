@@ -10,7 +10,9 @@
 # volume), exposed (SSH other than the saved choice) or wrongprofile (a seccomp
 # policy of another image).
 # The update helper really runs, as a process group whose ID is in p.<id>.
-# survived names a helper that could not be killed.
+# survived names a helper that could not be killed. killat asks for a kill, and
+# killed then names the process, or as a negative number the group, that it is
+# for. The kill is over once that has ended. slowcall delays the call before it.
 # endpoint is this host's Docker endpoint and sockets lists the paths a
 # container can mount a usable socket from (default /var/run/docker.sock).
 # hangpull and hangprobe hold a download or a sandbox check for as long as they
@@ -28,25 +30,40 @@ kill_here() {
     case "$*" in container*|*' worker-helper '*) return 1 ;; esac
     case $(readlink .config/ork-worker/lock) in "helper.$HELPER_ID."*) ;; *) return 1 ;; esac
   fi
-  read -r left when <killat
+  read -r left when only <killat
+  [ -z "$only" ] || [ "$only" = "$1" ] || return 1
   case $when:$1 in after:--version|after:info|after:image|after:container|after:ps|after:logs) return 1 ;; esac
 }
+# Kill the holder $1 of the lock. A helper dies as a whole, and with it this
+# very call if the helper made it. Any other caller goes on once that is done.
 # Without a signal name, dash takes no -- and would kill nothing.
 kill_holder() {
-  kill -s KILL -- "$1" || { echo "$1" >>survived; exit 1; }
-  # The group of a helper includes this very process.
-  case $1 in -*) echo "$1" >>survived; exit 1 ;; esac
+  case $1 in
+    -*)
+      stop-group "${1#-}" || { echo "$1" >>survived; exit 1; }
+      if [ -n "${HELPER_ID:-}" ]; then echo "$1" >>survived; exit 1; fi ;;
+    *) kill -s KILL -- "$1" || { echo "$1" >>survived; exit 1; } ;;
+  esac
 }
 if kill_here "$@"; then
-  echo "$((left - 1)) $when" >killat.new
-  mv killat.new killat
-  if [ "$left" = 1 ]; then
-    rm killat
-    # The lock names its holder as "<pid>.<nonce>". A helper dies as a whole.
+  if [ "$left" != 1 ]; then
+    echo "$((left - 1)) $when $only" >killat.new
+    mv killat.new killat
+  else
+    # The lock names its holder as "<pid>.<nonce>" or "helper.<id>.<nonce>".
     holder=$(readlink .config/ork-worker/lock)
-    holder=${holder%%.*}
-    if [ "$holder" = helper ]; then holder=-$(cat "p.$HELPER_ID"); fi
+    case $holder in
+      helper.*)
+        holder=${holder#helper.}
+        holder=-$(cat "p.${holder%%.*}") ;;
+      *) holder=${holder%%.*} ;;
+    esac
+    # Without killat no further call counts. That is not yet the kill: whoever
+    # waits for it waits for the end of what killed names.
+    echo "$holder" >killed
+    rm killat
     if [ "$when" = before ]; then kill_holder "$holder"; exit 1; fi
+    if [ -f slowcall ]; then /bin/sleep 0.5; fi
     status=0
     "$0" "$@" || status=$?
     kill_holder "$holder"

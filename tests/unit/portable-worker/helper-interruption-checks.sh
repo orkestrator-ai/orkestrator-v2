@@ -29,7 +29,7 @@ helper_killed() {
     finished() { [ ! -f killat ] || { reported one succeeded && one_helper 2; }; }
     await finished
     if [ -f killat ]; then break; fi
-    /bin/sleep 0.05
+    await_killed
     docker crash "$serving"
     for each in c.ork-worker-helper c.ork-worker-helper-next; do
       [ -f "$each" ] || continue

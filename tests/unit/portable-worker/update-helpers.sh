@@ -57,6 +57,23 @@ kept_access() {
   if [ ! -f signin ] || [ ! -f paired ]; then abort 'the sign-in or pairing was lost'; fi
 }
 environments_run() { [ "$(sort inner | tr '\n' ' ')" = 'env-a env-b ' ] || abort 'environments not running'; }
+unlocked() { [ ! -L "$config/lock" ]; }
+# Kill the holder of the lock before or after its Nth Docker call from now on,
+# or its Nth call of the Docker command $3.
+# In one step: a call that read a half-written file would lose the count.
+kill_at() {
+  echo "$1 $2 ${3:-}" >killat.new
+  mv killat.new killat
+}
+# The live processes of group $1.
+alive() { ps -A -o pgid= -o stat= -o args= | awk -v group="$1" '$1 == group && $2 !~ /^Z/'; }
+ended() { [ -z "$(alive "$1")" ]; }
+# Wait until the helper that kill_at chose has ended by itself. Stopping it from
+# here could cut off the call that it may still finish.
+await_killed() {
+  read -r group <killed || abort 'nothing was killed'
+  await ended "${group#-}"
+}
 settled() {
   for leftover in c.ork-worker-previous c.ork-worker-task "$config/update" "$config/environments" \
     "$config/reset" "$config/lock"; do
@@ -69,6 +86,7 @@ settled() {
 sound() {
   [ ! -e shared ] || abort 'two containers shared the volume'
   [ ! -e exposed ] || abort 'a worker started with another SSH setting than the saved one'
+  [ ! -e survived ] || abort 'a killed helper is still running'
   [ ! -e wrongprofile ] || abort 'a worker started with the seccomp policy of another image'
 }
 

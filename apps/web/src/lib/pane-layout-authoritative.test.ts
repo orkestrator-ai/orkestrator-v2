@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "b
 import type { Environment } from "@/types";
 
 // These hydrators have their own test files. Snapshot and restore per the Bun
-// mock rules in AGENTS.md so a non-isolated run does not leave them faked.
+// mock rules in the testing guide so a non-isolated run does not leave them faked.
 import * as realBuildPipeline from "@/lib/build-pipeline-persistence";
 import * as realMultiReview from "@/lib/multi-review-persistence";
 

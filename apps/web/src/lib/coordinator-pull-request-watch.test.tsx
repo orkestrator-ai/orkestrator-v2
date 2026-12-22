@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, mock, test, spyOn } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, mock, test, spyOn } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import { watchCoordinatorPullRequest } from "@/lib/backend/coordinator";
 import { invoke } from "@/lib/native/backend";
 import { MarkdownLink } from "@/components/chat/MessageMarkdown";
 import { PullRequestOpenerProvider } from "@/lib/pull-request-opener";
@@ -20,6 +21,17 @@ function watchCalls(): unknown[] {
     .filter((call) => call[0] === "watch_coordinator_pull_request")
     .map((call) => call[1]);
 }
+
+// The coordinator contract loads with the page's first call (`lazyDomainApi`).
+// Load it first, as opening the coordinator does in the app, so each report
+// below reaches `invoke` in the tick it is made.
+beforeAll(async () => {
+  await watchCoordinatorPullRequest(
+    "first-call",
+    { owner: "acme", repo: "app", number: 1 },
+    "opened",
+  ).catch(() => undefined);
+});
 
 describe("coordinator pull request watch", () => {
   beforeEach(() => {

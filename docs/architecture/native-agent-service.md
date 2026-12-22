@@ -22,6 +22,7 @@ collaborators that own it privately, and the service wires them together.
 | `NativeAgentGoalService` | `native-agent/goal-service.ts` | An index of sessions with a running goal, per-session advance tasks, running checks. All durable goal state is on the session record; see [goals.md](goals.md). |
 | `NativeAgentHandoffs` | `native-agent/handoffs.ts` | No state. "Continue in…": the full source-transcript read `create_agent_handoff` builds from, and the pending handoff a dispatch carries. |
 | `NativeAgentSignInResends` | `native-agent/sign-in-resend.ts` | A bounded in-memory copy of each session's last accepted plain Claude prompt. The durable hold is on the session record; see [agent-accounts.md](agent-accounts.md). |
+| `NativeAgentUsageLimitResumes` | `native-agent/usage-limit-resume.ts` | When to look again at each tab a usage limit stopped, and the one timer for it. What the user set is on the session record; see [agent-accounts.md](agent-accounts.md#resuming-at-the-reset). |
 | `NativeAgentSessionOperations` | `native-agent/session-operations.ts` | No state. The session controls that are not a dispatch: Stop and its abort ladder (taking the dispatcher's mutation intent and turn-interrupt fences), background-task stop, suggested prompts, the resume list, resume and closing the session it replaced, fork, session and MCP actions, sign-in, composer controls and interaction answers. |
 | `NativeAgentPromptDispatch` | `native-agent/prompt-dispatch.ts` | No state. Prompt dispatch: the intent path and its one bounded recovery retry, the at-most-once prompt path (`dispatchAdmittedPrompt`, which holds the storage lease across provider I/O), command planning, the parked-dispatch and parked-steer settles, retry and discard, prompt readiness, and steer (the persisted-steer dispatch it shares with the prompt queue). It is the one place the dispatch fence and lease order is written down; see [Dispatch fence order](#dispatch-fence-order). |
 | `NativeAgentMailInjection` | `native-agent/mail-injection.ts` | No state. Agent mail delivered into a session: the presence gate, idle-turn injection, Deliver now's steer into a running turn, and the two reconciliations. It reaches dispatch only through `NativeAgentPromptDispatch`'s entry points, so it takes no fence or lease itself. |
@@ -167,7 +168,8 @@ always reaches the current method, and a circular need (the reconciler
 dispatching the startup prompt, the dispatcher settling a parked dispatch, the
 projection scheduling that settle) is a callback rather than an abstract
 method. The service constructs, in order: catalogues, the observation broker,
-the provider registry, turn recovery, the projection, the prompt-queue
+the provider registry, turn recovery, the usage-limit resend and
+resumes, the projection, the prompt-queue
 dispatcher, the launch reconciler, the goal service, the interaction tracker,
 the session operations, the handoffs, the sign-in resends, then the prompt
 dispatch and mail injection. A callback that names a later collaborator only

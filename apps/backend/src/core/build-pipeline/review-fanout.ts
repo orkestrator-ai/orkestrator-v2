@@ -42,6 +42,7 @@ import {
   type BuildPipelineAgent,
   type PipelineSession,
   type PipelineSessionPhase,
+  pipelineReviewTestCoverage,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   usableReviewerReports,
@@ -754,7 +755,12 @@ export class BuildPipelineReviewFanout {
           const reviewInstruction = await this.deps.reviewInstruction();
           reads.notesReads += 1;
           const context = await this.deps.reviewContext(pipeline);
-          return createDiscoveryPrompt({ reviewPackage, reviewInstruction, context });
+          return createDiscoveryPrompt({
+            reviewPackage,
+            reviewInstruction,
+            context,
+            testCoverage: pipelineReviewTestCoverage(pipeline),
+          });
         })(),
       };
       sharedPrompt = entry;
@@ -887,7 +893,12 @@ export class BuildPipelineReviewFanout {
         const prompt = withBuildStepInstructions(
           [
             await sharedReviewerPrompt(reviewPackage),
-            reviewerPanelTail(index + 1, count, reviewer.lens),
+            reviewerPanelTail(
+              index + 1,
+              count,
+              reviewer.lens,
+              pipelineReviewTestCoverage(pipeline),
+            ),
           ].join("\n\n"),
           pipelineReviewerInstructions(pipeline, index),
         );
@@ -1108,6 +1119,7 @@ export class BuildPipelineReviewFanout {
       origin: "build-pipeline",
       interactionPolicy: UNATTENDED_AGENT_INTERACTION_POLICY,
       iteration: pipeline.iteration,
+      reviewTestCoverage: pipelineReviewTestCoverage(pipeline),
       // Reviewer IDs are allocated once per full launch and survive individual retries.
       reviewPassId: pipeline.reviewFanout?.reviewers[0]?.id,
       sessionKey: fields.sessionKey,
@@ -1280,6 +1292,7 @@ export class BuildPipelineReviewFanout {
           createReviewConsolidationPrompt({
             targetBranch,
             reports: consolidationReports(state.reviewers),
+            testCoverage: pipelineReviewTestCoverage(pipeline),
             validationPlan: buildPipelineSealedValidationPlan(pipeline),
             // Only the result tool's slot fills the scope lists in.
             scopeFilledByBackend:

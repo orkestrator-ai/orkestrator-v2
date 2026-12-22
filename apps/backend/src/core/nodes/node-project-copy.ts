@@ -69,6 +69,7 @@ const COPIED_REPOSITORY_SETTINGS = [
   "defaultPortMappings",
   "entryPort",
   "agentSettings",
+  "reviewTestCoverage",
 ] as const;
 
 export interface NodeProjectCopiesOptions {

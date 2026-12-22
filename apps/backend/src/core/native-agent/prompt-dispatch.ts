@@ -315,6 +315,21 @@ export class NativeAgentPromptDispatch {
   }
 
   /**
+   * The intent path for a prompt the backend sends by itself: `prepare` is asked
+   * under the session's lease and may still withdraw it. A withdrawn prompt also
+   * answers `accepted`, so the caller reads the journal to learn what happened.
+   */
+  dispatchPreparedIntent(
+    input: DispatchNativeAgentPromptInput,
+    prepare: (
+      session: PersistedNativeAgentSession,
+      provider: NativeAgentRuntimeProvider,
+    ) => Promise<PromptDispatchPreparation>,
+  ): Promise<NativeAgentDispatchOutcome> {
+    return this.dispatchIntentInternal(input, false, prepare);
+  }
+
+  /**
    * Whether an existing tab's session can take another prompt, for a caller
    * choosing between that tab and a new one. `busy` means the prompt has to wait
    * in the durable queue. `unavailable` means it would not run there: no session,
@@ -1742,15 +1757,11 @@ export class NativeAgentPromptDispatch {
           ? this.host.options.userCommandContext?.take(input.environmentId, userCommandTab)
           : undefined;
       if (commandPlan.kind === "session-action") {
+        let preparation: PromptDispatchPreparation = { dispatch: true };
         const result = await this.host.storage.dispatchNativeAgentPromptOnce(
           session.key,
           input.requestId,
           async (durable) => {
-            // A queued /compact yields to a draft the person returned to; the
-            // last check sits after the status read, before the provider acts.
-            const preparation: PromptDispatchPreparation = prepare
-              ? await prepare(durable, provider)
-              : { dispatch: true };
             if (!preparation.dispatch) return { dispatched: false as const };
             try {
               await this.performCommandSessionAction(
@@ -1764,6 +1775,13 @@ export class NativeAgentPromptDispatch {
               if (error instanceof DispatchNoLongerEligible) return { dispatched: false as const };
               throw error;
             }
+          },
+          undefined,
+          async (durable) => {
+            // A queued /compact yields to a draft the person returned to; the
+            // last check sits after the status read, before the provider acts.
+            if (prepare) preparation = await prepare(durable, provider);
+            return preparation.dispatch ? undefined : "withheld";
           },
         );
         return result.session;
@@ -2178,7 +2196,7 @@ export class NativeAgentPromptDispatch {
               }
             }
             preparation = prepare ? await prepare(durable, provider) : { dispatch: true };
-            if (!preparation.dispatch) return undefined;
+            if (!preparation.dispatch) return "withheld";
             // The storage session lease also serializes durable control updates.
             // Recheck after provider preparation, immediately before delivery.
             if (

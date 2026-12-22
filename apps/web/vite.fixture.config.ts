@@ -8,8 +8,8 @@ import {
   FIXTURE_OUT_DIR_ENV,
   FIXTURE_PREVIEW_IDENTITY_ENV,
   fixtureDevIdentity,
-} from "../../e2e/fixture-server-identity";
-import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
+} from "../../e2e/fixture-server-identity.ts";
+import { reactCompilerExperimentPlugins } from "./react-compiler-experiment.ts";
 
 function fixtureServerIdentity(): Plugin {
   function identify(middlewares: Connect.Server, identity: string) {

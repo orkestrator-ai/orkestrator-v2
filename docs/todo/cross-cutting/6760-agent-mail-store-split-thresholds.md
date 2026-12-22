@@ -94,7 +94,7 @@ One run's 1.85 MB retained reading came out at 0.3 MB, an accounting lag the scr
 
 ## Constraints and rationale
 
-Stored-format changes follow the migration rules in `AGENTS.md` ("Storage rules": one migration in `storage/record-upgrades.ts`, not a reader upgrade on every load) and need tests for old rows. Queue and cache bounds apply, per the efficiency report's invariants (`git show 413bd6219:docs/reports/2026-10-27-efficiency.md`): the 2,000-entry pending-inject cap and the 32 MiB store bound must hold across any split.
+Stored-format changes follow the migration rules in [`storage.md`](../../architecture/storage.md#storage-rules) ("Storage rules": one migration in `storage/record-upgrades.ts`, not a reader upgrade on every load) and need tests for old rows. Queue and cache bounds apply, per the efficiency report's invariants (`git show 413bd6219:docs/reports/2026-10-27-efficiency.md`): the 2,000-entry pending-inject cap and the 32 MiB store bound must hold across any split.
 
 ## Needs verification
 

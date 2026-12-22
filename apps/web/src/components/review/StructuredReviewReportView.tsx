@@ -18,6 +18,10 @@ import {
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
 import { useMessagePartExpansion } from "@/lib/chat/message-part-expansion";
+import {
+  REVIEW_TEST_COVERAGE_LABELS,
+  type ReviewTestCoverageMode,
+} from "@orkestrator/protocol/review-test-coverage";
 import { structuredReviewVerdictSummary } from "@orkestrator/protocol/structured-review-summary";
 import { cn } from "@/lib/utils";
 
@@ -312,6 +316,8 @@ export interface StructuredReviewReportViewProps {
    * the card would otherwise open onto a duplicate of the row just clicked.
    */
   showHeading?: boolean;
+  /** How strongly the review asked for tests; omit it when the caller cannot know. */
+  testCoverage?: ReviewTestCoverageMode;
 }
 
 export function StructuredReviewReportView(props: StructuredReviewReportViewProps) {
@@ -375,6 +381,7 @@ function ReportArticle({
   collapsibleSections = false,
   showRawJson = true,
   showHeading = true,
+  testCoverage,
 }: StructuredReviewReportViewProps) {
   const [showRaw, setShowRaw] = useState(false);
   const scope = report.reviewScope;
@@ -414,6 +421,11 @@ function ReportArticle({
                 {collapsibleSections && (
                   <p className="mt-1 text-xs text-muted-foreground">
                     {structuredReviewVerdictSummary(report)}
+                  </p>
+                )}
+                {testCoverage && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Test coverage: {REVIEW_TEST_COVERAGE_LABELS[testCoverage]}
                   </p>
                 )}
               </>

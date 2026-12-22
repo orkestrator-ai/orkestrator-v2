@@ -10,6 +10,7 @@ import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 
 import { stopProcessGroup } from "../process-cleanup";
 import { closeElectronWithin } from "./design-electron-cleanup";
+import { closeDevToolsWindows } from "./electron-devtools";
 import { recordElectronDiagnostics } from "./electron-diagnostics";
 import { expect, test } from "./electron-fixtures";
 import {
@@ -280,11 +281,7 @@ async function countRelay(app: ElectronApplication): Promise<void> {
  * run without them (#1894).
  */
 async function closeDevTools(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ BrowserWindow }) => {
-    for (const browserWindow of BrowserWindow.getAllWindows()) {
-      if (browserWindow.webContents.isDevToolsOpened()) browserWindow.webContents.closeDevTools();
-    }
-  });
+  await closeDevToolsWindows(app);
   await expect
     .poll(() =>
       app.evaluate(({ BrowserWindow }) =>

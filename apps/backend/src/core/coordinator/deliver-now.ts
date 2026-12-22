@@ -19,8 +19,10 @@ const log = createLogger("coordinator");
  *   (refused, too large, or the turn could not take it); queued for idle delivery.
  * - `unsupported, queued`: the worker's agent cannot take mail mid-turn (a
  *   terminal agent, provider without steer, or node link); queued for idle delivery.
- * - `verifying`: the steer was handed off but not confirmed. It is checked
- *   against the session's steer journal and never offered twice.
+ * - `verifying`: the steer was handed off, and the worker has not read it yet or
+ *   its delivery is unconfirmed. It is checked against the session's steer
+ *   journal and never offered twice; one the turn ends without reading is
+ *   delivered as the worker's next turn, or expires if the worker has ended.
  * - `not queued`: delivery is blocked (budget, storage policy, bounce, pause,
  *   or environment readiness). `deliverNow` never bypasses those decisions.
  */
@@ -51,7 +53,7 @@ export function coordinatorDeliverNowResult(
     return {
       deliverNow: "verifying",
       deliverNowNote:
-        "The steer was handed to the worker but not confirmed. It is checked against the session's steer journal and never sent twice.",
+        "The steer was handed to the worker, which has not confirmed reading it: an agent finishes its current step first. Its delivery is followed, so do not resend it. If the turn ends before it is read, it becomes the worker's next turn, or expires and you are told if the worker has ended.",
     };
   }
   const reason = options.blockedReason ?? message.placementReason;

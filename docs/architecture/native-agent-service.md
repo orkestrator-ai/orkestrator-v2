@@ -307,7 +307,9 @@ the session record (`storage/native-waiting-steers.ts`), with the queue item it
 came from. Both projections publish it, so a tab that was switched away from or
 reloaded shows the same list; the renderer holds no copy of its own. A session
 keeps at most 20 waiting steers and 4 MiB of their text; past that a steer is
-refused before anything is sent.
+refused before anything is sent, and one steered from the queue keeps its place
+there. A parked steer that turns out to be waiting stays parked until the list
+has room.
 
 `NativeAgentWaitingSteers` asks the provider what became of each one:
 
@@ -315,8 +317,8 @@ refused before anything is sent.
 | --- | --- |
 | `waiting` | Asked again, after 0.5 s growing to 3 s; every 15 s while the environment is stopped or the provider cannot be reached. |
 | read | Removed. The bridge adds the transcript row. |
-| `absent` (proven unread) | Returned to the front of the queue, in order. The queue is written before the record is removed, and the item keeps its id, so a crash between the two leaves one copy. |
-| `unknown`, three times in a row | Parked as `pendingSteer`, for Retry or Discard. It is never sent again without that click. |
+| `absent` (proven unread) | Returned to the front of the queue, in the order sent. It is marked `unread` and waits until every steer beside it is decided, so two decided in different reads cannot swap. The queue is written before the record is removed, and the item keeps its id, so a crash between the two leaves one copy. |
+| `unknown`, three times in a row | Parked as `pendingSteer`, for Retry or Discard, with where it came from (a queue item, agent mail, a turn-bound steer). It is never sent again without that click. Retry asks the provider first; when nothing answers for it and its run is over, the text goes out as a new turn, or back to the queue it came from. |
 
 An unread steer's delivery is undone as well: the request that was the turn's
 own before it becomes the last dispatched one again. A steer typed as `/steer`
@@ -330,10 +332,22 @@ as `capabilities.actions.interruptAndSend`, which is set for Claude and
 withdrawn when the running bridge does not support it
 (`native-agent/steer-support.ts`). A session that cannot do it refuses the
 request; it is never downgraded to a plain steer. Agent mail never asks for it.
+The urgent message goes ahead of steers already waiting, which return to the
+queue. The outcome carries `interrupted: true` only when the CLI confirmed that
+it stopped the step.
 
-Build pipeline and review workers steer their provider directly, without this
-record. When such a turn ends normally the CLI runs an unread steer itself; a
-worker stopped first loses it (to-do
+Build pipeline and review workers have no session record. Each owner of their
+messages follows an unread steer itself, with the same three answers:
+
+- **A user's steer into a pipeline** stays in `pendingUserSteers`, marked
+  `waiting`, and the supervisor asks about it on each pass
+  (`build-pipeline/user-steers.ts`; see
+  [build-pipeline-view.md](build-pipeline-view.md)).
+- **Agent mail to a pipeline or Multi Review worker** stays `verifying` in the
+  mail store, and the drain asks about it (see
+  [agent-messaging.md](agent-messaging.md)).
+
+"Interrupt and send" is not offered in the pipeline message box yet (to-do
 [8395](../todo/coordinator-and-multi-review/8395-worker-steer-unread-at-stop.md)).
 
 ## Resume and the tab that holds a conversation

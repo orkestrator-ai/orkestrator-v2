@@ -16,6 +16,11 @@ import {
   userMessageDueDuringBackgroundWork,
 } from "./service-user-messages.js";
 import {
+  holdForWaitingUserSteers,
+  settleWaitingUserSteers,
+  waitingUserSteers,
+} from "./user-steers.js";
+import {
   type BuildPipeline,
   type BuildPipelineAgent,
   type PipelineSession,
@@ -25,6 +30,7 @@ import {
   isActiveBuildPhase,
   reviewValidationStage,
   BRANCH_PUSH_SESSION_LABEL,
+  MAX_PIPELINE_USER_MESSAGES,
   usesReviewFanout,
   executionModeForSessionPhase,
   pipelineReviewIssueCounts,
@@ -756,6 +762,12 @@ export class BuildPipelineSupervisor {
     if (status === "missing") {
       throw new Error(`The ${session.label.toLowerCase()} is no longer available`);
     }
+    // Before anything can fail, dispatch or advance: a steer this turn stopped
+    // without reading goes back to the queue.
+    if (await settleWaitingUserSteers(pipeline, session, provider)) {
+      await this.ctx.save(pipeline, record.revision);
+      return;
+    }
     if (status === "error") {
       settlePipelineSessionActivity(session, activity);
       // Usage must survive failure handling, including when the transcript is
@@ -1049,6 +1061,20 @@ export class BuildPipelineSupervisor {
       delete pipeline.delivery;
       await this.startReviewPackagePreparation(pipeline);
       return;
+    }
+
+    // A steer still unaccounted for goes before later messages and the next stage.
+    if (
+      waitingUserSteers(pipeline).length > 0 &&
+      (pipeline.pendingUserMessages?.length ?? 0) < MAX_PIPELINE_USER_MESSAGES
+    ) {
+      const hold = holdForWaitingUserSteers(
+        pipeline,
+        this.ctx.reviewerPollGate,
+        this.ctx.passTrigger(pipeline.id),
+      );
+      await this.ctx.save(pipeline, pipeline.backendRevision);
+      if (hold) return;
     }
 
     if (pipeline.pendingUserMessages?.length) {

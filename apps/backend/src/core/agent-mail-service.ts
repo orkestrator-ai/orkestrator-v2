@@ -35,7 +35,10 @@ import type {
   MailboxPresence,
 } from "@orkestrator/protocol/agent-mail";
 import { recurringWorkMetrics } from "./recurring/index.js";
-import type { PipelineWorkerMailPort } from "./build-pipeline/worker-mail.js";
+import type {
+  PipelineWorkerMailPort,
+  WorkerSteerReconciliation,
+} from "./build-pipeline/worker-mail.js";
 import { pipelineWorkerEnded } from "@orkestrator/protocol/pipeline-worker-mail";
 
 /** Why a pipeline worker's mail waits: the pipeline hands it over when the turn ends. */
@@ -340,9 +343,11 @@ export class AgentMailService {
               ? steerRequestId
                 ? { outcome: "accepted", via: "steer" }
                 : { outcome: "accepted" }
-              : status === "not-dispatched"
-                ? { outcome: "held", reason: PIPELINE_WORKER_TURN_HOLD_REASON }
-                : { outcome: "failed", reason: "ambiguous" },
+              : status === "waiting" && steerRequestId
+                ? { outcome: "verify", requestId: steerRequestId, steer: true, waiting: true }
+                : status === "not-dispatched"
+                  ? { outcome: "held", reason: PIPELINE_WORKER_TURN_HOLD_REASON }
+                  : { outcome: "failed", reason: "ambiguous" },
           ),
         );
         continue;
@@ -577,6 +582,9 @@ export class AgentMailService {
    * was sent with. Delivered settles as injected; provably not delivered goes
    * back to the queue; still unknown is asked again later, and only after
    * repeated inconclusive answers fails closed, so mail is never sent twice.
+   * A steer the worker's turn still holds unread is asked about until the agent
+   * reads it or the turn ends without it. `now` asks before that is due.
+   * Returns whether the message went back to the queue.
    */
   private async verifyAmbiguousInject(
     mailbox: MailboxDescriptor,
@@ -584,9 +592,10 @@ export class AgentMailService {
     logicalSessionKey: string,
     requestId: string,
     attempts: number,
-    verified: Map<string, "dispatched" | "not-dispatched" | "unknown">,
+    verified: Map<string, WorkerSteerReconciliation>,
     steer: boolean,
-  ): Promise<void> {
+    now = false,
+  ): Promise<boolean> {
     let status = verified.get(requestId);
     if (!status) {
       if (steer) status = await this.reconcileSteer(mailbox, logicalSessionKey, requestId);
@@ -610,9 +619,10 @@ export class AgentMailService {
         message.id,
         mailbox.incarnationId,
         requestId,
+        now ? { verifyNow: true } : {},
       ),
     );
-    if (!claimed) return;
+    if (!claimed) return false;
     const result =
       status === "dispatched"
         ? steer
@@ -621,16 +631,24 @@ export class AgentMailService {
         : status === "not-dispatched"
           ? // The journal may still hold the refused row; "parked" lets presence
             // reconciliation clear it before the next attempt, as on startup.
-            ({ outcome: "held", reason: "parked" } as const)
-          : attempts >= AGENT_MAIL_MAX_VERIFY_ATTEMPTS
-            ? ({ outcome: "failed", reason: "ambiguous" } as const)
-            : steer
-              ? ({ outcome: "verify", requestId, steer: true } as const)
-              : ({ outcome: "verify", requestId } as const);
+            // A worker's steer has no such row: it waits for the turn to end.
+            ({
+              outcome: "held",
+              reason: mailbox.kind === "pipeline" ? PIPELINE_WORKER_TURN_HOLD_REASON : "parked",
+            } as const)
+          : status === "waiting"
+            ? ({ outcome: "verify", requestId, steer: true, waiting: true } as const)
+            : attempts >= AGENT_MAIL_MAX_VERIFY_ATTEMPTS
+              ? ({ outcome: "failed", reason: "ambiguous" } as const)
+              : steer
+                ? ({ outcome: "verify", requestId, steer: true } as const)
+                : ({ outcome: "verify", requestId } as const);
     this.skipReasons.delete(message.id);
     await this.applyInjectorMutation(() =>
       this.storage.finishAgentMailInject(mailbox.mailboxId, message.id, result),
     );
+    // Asked every few seconds while a step runs: only the answer that ends it is news.
+    if (status === "waiting") return false;
     log.info("inject.verified", () => ({
       messageId: message.id,
       toEnvironmentId: mailbox.environmentId,
@@ -638,13 +656,14 @@ export class AgentMailService {
       journal: status,
       outcome: result.outcome,
     }));
+    return result.outcome === "held";
   }
 
   private async reconcileSteer(
     mailbox: MailboxDescriptor,
     logicalSessionKey: string,
     requestId: string,
-  ): Promise<"dispatched" | "not-dispatched" | "unknown"> {
+  ): Promise<WorkerSteerReconciliation> {
     if (mailbox.kind === "pipeline") {
       return (
         (await this.hooks.pipelineWorkers
@@ -691,6 +710,9 @@ export class AgentMailService {
     const config = await this.storage.loadConfig();
     if (!config.global.agentMessaging?.enabled || config.global.agentMessaging.paused) return null;
     const settings = normalizeAgentMessagingSettings(config.global.agentMessaging);
+    // A steer the turn that just ended never read becomes part of this turn,
+    // rather than being found unread after the pipeline has moved on.
+    await this.settleWorkerSteers(environmentId, tabId);
     const mine = (
       await this.storage.listPendingAgentMailInjects(AGENT_MAIL_MAX_PENDING_INJECTS, {
         includeDeferred: true,
@@ -756,6 +778,39 @@ export class AgentMailService {
       ),
     );
     return { text: rendered.join("\n\n"), messageIds: claimed.map((message) => message.id) };
+  }
+
+  /**
+   * At a worker's turn end, ask at once about the mail steered into that turn
+   * that is still unconfirmed, whenever its next check was due.
+   */
+  private async settleWorkerSteers(environmentId: string, tabId: string): Promise<void> {
+    const unconfirmed = (
+      await this.storage.listPendingAgentMailInjects(AGENT_MAIL_MAX_PENDING_INJECTS, {
+        includeDeferred: true,
+        includeVerifying: true,
+      })
+    ).filter(
+      (entry) =>
+        entry.mailbox.kind === "pipeline" &&
+        entry.mailbox.environmentId === environmentId &&
+        entry.mailbox.tabId === tabId &&
+        entry.verifyRequestId !== undefined &&
+        entry.steerRequestId === entry.verifyRequestId,
+    );
+    const verified = new Map<string, WorkerSteerReconciliation>();
+    for (const entry of unconfirmed) {
+      await this.verifyAmbiguousInject(
+        entry.mailbox,
+        entry.message,
+        tabId,
+        entry.verifyRequestId!,
+        entry.verificationAttempts ?? 0,
+        verified,
+        true,
+        true,
+      );
+    }
   }
 
   /** `accepted`: the pipeline journaled it as the worker's turn. `returned`: back to the queue. */
@@ -858,7 +913,7 @@ export class AgentMailService {
     settings: ReturnType<typeof normalizeAgentMessagingSettings>,
   ): Promise<void> {
     // One journal read per ambiguous dispatch per pass, shared by its batch.
-    const verified = new Map<string, "dispatched" | "not-dispatched" | "unknown">();
+    const verified = new Map<string, WorkerSteerReconciliation>();
     for (const {
       mailbox,
       message,
@@ -874,6 +929,30 @@ export class AgentMailService {
       // not start a turn. (The listing reports an unconfirmed rider's dispatch
       // as an ordinary entry, so the journal check below still runs for it.)
       if (coalescingUntil || rideAlong) continue;
+      if (
+        mailbox.kind === "pipeline" &&
+        verifyRequestId &&
+        verifySteerRequestId === verifyRequestId
+      ) {
+        // Confirming sends nothing, so it comes before every check on whether
+        // mail may be sent: the worker may have ended, and its mailbox closed,
+        // with this steer unread. A stopped environment has no agent to ask.
+        const environment = await this.storage.getEnvironment(mailbox.environmentId);
+        if (environment?.status !== "running" && !verified.has(verifyRequestId))
+          verified.set(verifyRequestId, "unknown");
+        const returned = await this.verifyAmbiguousInject(
+          mailbox,
+          message,
+          mailbox.tabId,
+          verifyRequestId,
+          verificationAttempts ?? 0,
+          verified,
+          true,
+        );
+        // An ended worker's returned mail expires, and its sender is told.
+        if (returned) await this.storage.synchronizeAgentMailboxes();
+        continue;
+      }
       if (!mayInjectMessage(mailbox, message, settings)) {
         this.noteSkip(message, mailbox, "not-eligible");
         continue;
@@ -931,11 +1010,7 @@ export class AgentMailService {
       }
       const logicalSessionKey =
         mailbox.logicalSessionKey ?? `env-${mailbox.environmentId}:${mailbox.tabId}`;
-      if (
-        verifyRequestId &&
-        ((mailbox.kind === "native" && mailbox.agent) ||
-          (mailbox.kind === "pipeline" && verifySteerRequestId === verifyRequestId))
-      ) {
+      if (verifyRequestId && mailbox.kind === "native" && mailbox.agent) {
         await this.verifyAmbiguousInject(
           mailbox,
           message,
@@ -1185,7 +1260,7 @@ export class AgentMailService {
           | { outcome: "held"; reason: string }
           | { outcome: "failed"; reason: "ambiguous" | "rejected" }
           | { outcome: "retry"; reason: string }
-          | { outcome: "verify"; requestId: string; steer?: true },
+          | { outcome: "verify"; requestId: string; steer?: true; waiting?: true },
         via: "inject" | "steer" = "inject",
       ): Promise<void> => {
         for (const entry of batched) {
@@ -1247,7 +1322,14 @@ export class AgentMailService {
           steered = { outcome: "refused", reason: "steer-refused" };
         }
         if (steered.outcome === "applied") {
-          await settle({ outcome: "accepted", via: "steer" }, "steer");
+          // Held by the turn but not read: a stop can still drop it, so it is
+          // followed until the agent reads it or the turn ends without it.
+          await settle(
+            steered.reading === "waiting"
+              ? { outcome: "verify", requestId: steerRequestId, steer: true, waiting: true }
+              : { outcome: "accepted", via: "steer" },
+            "steer",
+          );
           continue;
         }
         if (steered.outcome === "unknown") {

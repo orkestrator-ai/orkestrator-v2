@@ -289,7 +289,12 @@ export type MailInjectDispatchOutcome =
 
 /** What became of mail offered to the turn that is running now (Deliver now). */
 export type MailSteerDispatchOutcome =
-  | { outcome: "applied" }
+  /**
+   * The turn holds it. `reading: "waiting"`: the agent has not read it yet, so
+   * a stop can still drop it. Only a pipeline or Multi Review worker says so:
+   * a native session follows its own waiting steers.
+   */
+  | { outcome: "applied"; reading?: "waiting" }
   /** No turn is running: deliver it the ordinary way. */
   | { outcome: "idle" }
   /** Provably not delivered. */

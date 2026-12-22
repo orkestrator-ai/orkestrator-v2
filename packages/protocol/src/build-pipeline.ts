@@ -1458,9 +1458,27 @@ export interface PipelineUserMessage {
   createdAt: string;
 }
 
+/** A message the user steered into a running turn, kept until its fate is known. */
+export interface PipelineUserSteer extends PipelineUserMessage {
+  requestId: string;
+  /**
+   * The turn holds it and the agent has not read it. The supervisor asks the
+   * provider until it is read (removed) or proven unread (back to the queue).
+   * Absent: it may have been delivered, and is kept for inspection only.
+   */
+  waiting?: {
+    /** The provider session and turn it was handed to. */
+    sessionId: string;
+    runId?: string;
+    /** Passes the finished turn has been held for it. */
+    checks?: number;
+  };
+}
+
 /**
  * What became of a queued message the user asked to steer into the running turn:
- * - `steered`: it is in the turn and out of the queue;
+ * - `steered`: it is in the turn and out of the queue. If the turn stops before
+ *   the agent reads it, it returns to the queue;
  * - `queued`: nothing was sent and it is still queued;
  * - `next-turn`: there was no running turn to steer, so it stays queued and goes
  *   out as a new turn;
@@ -1653,8 +1671,11 @@ export interface BuildPipeline {
    * so a message survives an unmounted tab, a paused pipeline and a restart.
    */
   pendingUserMessages?: PipelineUserMessage[];
-  /** Attempted steers retained for inspection only; never automatically dispatched. */
-  pendingUserSteers?: (PipelineUserMessage & { requestId: string })[];
+  /**
+   * Steers the agent has not read (`waiting`), and attempts whose delivery is
+   * unconfirmed, which are kept for inspection and never dispatched again.
+   */
+  pendingUserSteers?: PipelineUserSteer[];
   /** Set by the retry-review control; consumed by the next supervisor pass. */
   reviewRetryRequested?: boolean;
   /** Selected historical stage to start again on the next supervisor pass. */
@@ -2671,7 +2692,15 @@ export function isBuildPipeline(value: unknown): value is BuildPipeline {
         value.pendingUserSteers.length > MAX_PIPELINE_USER_MESSAGES ||
         !value.pendingUserSteers.every(
           (entry: unknown) =>
-            isUserMessage(entry) && isRecord(entry) && isNonBlankString(entry.requestId),
+            isUserMessage(entry) &&
+            isRecord(entry) &&
+            isNonBlankString(entry.requestId) &&
+            (entry.waiting === undefined ||
+              (isRecord(entry.waiting) &&
+                isNonBlankString(entry.waiting.sessionId) &&
+                (entry.waiting.runId === undefined || isNonBlankString(entry.waiting.runId)) &&
+                (entry.waiting.checks === undefined ||
+                  isNonNegativeInteger(entry.waiting.checks)))),
         ))) ||
     (value.reviewRetryRequested !== undefined && typeof value.reviewRetryRequested !== "boolean") ||
     (value.coordinatorRestarts !== undefined &&

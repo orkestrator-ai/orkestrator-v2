@@ -1,4 +1,4 @@
-# A message steered into a pipeline or review worker is lost if the worker stops before reading it
+# Steering a pipeline or review worker that has not finished its step
 
 ## Task analysis
 
@@ -6,16 +6,18 @@ Analysed 2026-12-22 against `main` at `5892f4afa`, plus the ork-1139 branch that
 
 ### Tasks
 
-1. **Put back a worker steer that Claude never read**: the pipeline and the review keep an accepted steer until it is read, and return it when the worker stops first. Status: open.
-2. **Offer "Interrupt and send" in the pipeline message box**: the urgent action exists in agent tabs only. Status: open (depends on 1).
+1. **Put back a worker steer that Claude never read**: the pipeline and the review keep an accepted steer until it is read, and return it when the worker stops first. Status: done (2026-12-22, ork-1139).
+2. **Offer "Interrupt and send" in the pipeline message box**: the urgent action exists in agent tabs only. Status: open.
 
 ### 1. Put back a worker steer that Claude never read
+
+Done with the ork-1139 branch, by the recommended option. [native-agent-service.md](../../architecture/native-agent-service.md#steers-the-agent-has-not-read-yet) describes the behaviour. The choices made are under [Assumptions and decisions](#assumptions-and-decisions).
 
 **Problem.** A message sent to a running Claude pipeline or review worker is reported as delivered as soon as the bridge accepts it. Claude reads it at its next step. If the worker is stopped, or its process dies, in between, nobody reads the message and nothing says so.
 
 **Context.** Before ork-1139 a steer cut the current step short, so the gap between accepted and read was short. It now lasts until the step ends, or until a long command is moved to the background after about 3 s. A step that cannot be backgrounded can hold it for minutes. Agent tabs are covered: their session record keeps the steer in `waitingSteers` and the poller returns an unread one to the queue ([native-agent-service.md](../../architecture/native-agent-service.md#steers-the-agent-has-not-read-yet)).
 
-**Investigation.** Three callers steer the provider directly and treat `applied` as final: `steerLiveTurn` in `build-pipeline/service-user-messages.ts`, `steer` in `build-pipeline/worker-mail.ts` and `steer` in `review/worker-mail.ts`. Each drops the `reading` field of the outcome. Both `reconcileSteer` methods also count a `waiting` answer as dispatched, so agent mail settles as applied. At a normal turn end nothing is lost: the CLI runs an unread steer itself, which was seen against the real CLI with a loopback model. Loss at a stop follows from the code (the bridge reports such a steer as unread and no pipeline caller asks); it has not been reproduced in a pipeline.
+**Investigation.** As analysed, before the fix: three callers steered the provider directly and treated `applied` as final: `steerLiveTurn` in `build-pipeline/service-user-messages.ts`, `steer` in `build-pipeline/worker-mail.ts` and `steer` in `review/worker-mail.ts`. Each dropped the `reading` field of the outcome. Both `reconcileSteer` methods also counted a `waiting` answer as dispatched, so agent mail settled as applied. At a normal turn end nothing is lost: the CLI runs an unread steer itself, which was seen against the real CLI with a loopback model. Loss at a stop followed from the code (the bridge reports such a steer as unread and no pipeline caller asked).
 
 **Decisions.**
 
@@ -45,6 +47,20 @@ Analysed 2026-12-22 against `main` at `5892f4afa`, plus the ork-1139 branch that
     - Pros: no new path through the supervisor.
     - Cons: stopping loses the stage's progress.
 
+## Assumptions and decisions
+
+### Task 1: a user's steer holds the finished stage until it is accounted for
+
+The supervisor asks before it can fail, dispatch or advance, and holds a finished turn for at most five passes while the answer is missing. Then the text is kept for the user to check. Advancing at once would have put the message into a later stage's session or lost it.
+
+### Task 1: waiting mail stays `verifying` rather than getting a new state
+
+A worker's unread mail uses the claim that already confirms an unanswered steer, with checks that do not count as attempts. A new placement would have changed the mail contract for every reader. The cost is that `deliverNow` to a Claude worker answers `verifying` where it used to answer `steered`.
+
+### Task 1: a cancelled, restarted or skipped stage keeps the text and does not send it
+
+Queued messages are dropped there by design. A steer's text may have been read, so it is retained as unconfirmed instead.
+
 ## Constraints and rationale
 
 - At most once: a steer whose fate is unknown stays parked for the user and is never sent again on its own.
@@ -52,7 +68,7 @@ Analysed 2026-12-22 against `main` at `5892f4afa`, plus the ork-1139 branch that
 
 ## Needs verification
 
-- Reproduce the loss with the scripted fake Claude: steer a worker during a step that cannot be backgrounded, stop the stage, and read the worker's transcript and the pipeline's queue.
+- The recovery is tested over a scripted provider and the real stores, not over the bridge. With the scripted fake Claude, steer a worker during a step that cannot be backgrounded, pause the stage, and read the worker's transcript and the pipeline's queue. An agent can do this with task 2.
 
 ## Related
 

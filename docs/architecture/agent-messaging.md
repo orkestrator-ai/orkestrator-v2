@@ -499,7 +499,13 @@ outcomes:
 - **Applied:** the message is `injected`. Claude reads it after its current
   step; mail never interrupts one. If the turn ends before it is read, it goes
   back to the session's prompt queue under the same id, which still counts as
-  injected, so mail does not send it again.
+  injected, so mail does not send it again. A pipeline or Multi Review worker
+  has no prompt queue, so its mail waits as `verifying` until the agent reads
+  it (`AGENT_MAIL_STEER_WAIT_POLL_MS`; these checks never use up the attempts an
+  unanswered dispatch gets). Read, it is `injected`. When the turn ends without
+  reading it, the worker's turn-end claim asks at once and hands it over as the
+  next turn. If the worker has already ended, it expires and the sender is told.
+  Expiry never touches mail that is still being confirmed.
 - **The turn has already ended:** the message goes out the ordinary way in the
   same pass.
 - **No answer:** the message waits as `verifying`, and `reconcileMailSteer`

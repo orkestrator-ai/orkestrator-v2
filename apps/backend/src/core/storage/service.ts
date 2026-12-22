@@ -2438,7 +2438,11 @@ export class StorageService {
 
   listPendingAgentMailInjects(
     limit = 100,
-    options: { includeDeferred?: boolean; includeCoalescing?: boolean } = {},
+    options: {
+      includeDeferred?: boolean;
+      includeCoalescing?: boolean;
+      includeVerifying?: boolean;
+    } = {},
   ): Promise<PendingAgentMailInject[]> {
     return this.repos.agentMailInjects.listPendingAgentMailInjects(limit, options);
   }
@@ -2498,7 +2502,7 @@ export class StorageService {
     messageId: string,
     incarnationId: string,
     verificationRequestId?: string,
-    options: { joinCoalescing?: boolean; steerRequestId?: string } = {},
+    options: { joinCoalescing?: boolean; steerRequestId?: string; verifyNow?: boolean } = {},
   ): Promise<AgentMailMessage | null> {
     return this.repos.agentMailInjects.beginAgentMailInject(
       mailboxId,
@@ -2535,7 +2539,7 @@ export class StorageService {
        * Outcome unknown: confirm `requestId` against the journal before
        * resending — the steer journal when `steer` is set.
        */
-      | { outcome: "verify"; requestId: string; steer?: true },
+      | { outcome: "verify"; requestId: string; steer?: true; waiting?: true },
   ): Promise<AgentMailMessage | null> {
     return this.repos.agentMailInjects.finishAgentMailInject(mailboxId, messageId, outcome);
   }

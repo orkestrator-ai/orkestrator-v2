@@ -11,8 +11,8 @@ import { archiveValidationRun } from "./validation-history.js";
  * - `state`: is this worker running a turn, between turns, or ended;
  * - `steer`: put a `deliverNow` message into the worker's running turn, under
  *   the pipeline lock so no pass can advance the stage in between;
- * - `reconcileDelivery` / `reconcileSteer`: after a restart, did a claimed
- *   delivery reach the worker;
+ * - `reconcileDelivery` / `reconcileSteer`: after a restart, or while a steer
+ *   waits for the agent to read it, did a claimed delivery reach the worker;
  * - at turn end (`BuildPipelineSupervisor`), queued mail for the current
  *   session becomes that session's next turn before the pipeline advances,
  *   through the same at-most-once prompt attempt every stage prompt uses.
@@ -49,6 +49,18 @@ const log = createLogger("build-pipeline");
 /** The bound on how many recent mail deliveries a session remembers for restart reconciliation. */
 export const MAX_PIPELINE_SESSION_MAIL_DELIVERIES = 20;
 
+/**
+ * What became of mail steered into a worker's turn. `waiting`: the turn holds it
+ * and the agent has not read it, so it is neither delivered nor safe to resend.
+ */
+export type WorkerSteerReconciliation = "dispatched" | "waiting" | "not-dispatched" | "unknown";
+
+/** A provider's steer status, as the mail drain settles it. */
+export function workerSteerReconciliation(status: string): WorkerSteerReconciliation {
+  if (status === "dispatched" || status === "waiting") return status;
+  return status === "absent" ? "not-dispatched" : "unknown";
+}
+
 /** What the mail drain asks a pipeline about one of its worker mailboxes. */
 export interface PipelineWorkerMailPort {
   /** The worker's status, or null when no pipeline in that environment has it. */
@@ -68,7 +80,7 @@ export interface PipelineWorkerMailPort {
     environmentId: string,
     tabId: string,
     requestId: string,
-  ): Promise<"dispatched" | "not-dispatched" | "unknown">;
+  ): Promise<WorkerSteerReconciliation>;
 }
 
 export class BuildPipelineWorkerMail implements PipelineWorkerMailPort {
@@ -171,7 +183,9 @@ export class BuildPipelineWorkerMail implements PipelineWorkerMailPort {
       switch (outcome.outcome) {
         case "applied":
           await discardPreparation().catch(() => undefined);
-          return { outcome: "applied" } as const;
+          return outcome.reading === "waiting"
+            ? ({ outcome: "applied", reading: "waiting" } as const)
+            : ({ outcome: "applied" } as const);
         case "rejected":
           return { outcome: "refused", reason: "steer-refused" } as const;
         case "unknown":
@@ -207,19 +221,14 @@ export class BuildPipelineWorkerMail implements PipelineWorkerMailPort {
     environmentId: string,
     tabId: string,
     requestId: string,
-  ): Promise<"dispatched" | "not-dispatched" | "unknown"> {
+  ): Promise<WorkerSteerReconciliation> {
     const pipeline = await this.pipelineFor(environmentId, tabId).catch(() => null);
     const live = pipeline ? this.liveSession(pipeline, tabId, true) : null;
     if (!pipeline || !live) return "unknown";
     try {
       const provider = await this.agents.provider(pipeline, live.agent);
       if (!provider.steerStatus) return "unknown";
-      const status = await provider.steerStatus(live.sessionId, requestId);
-      return status === "dispatched" || status === "waiting"
-        ? "dispatched"
-        : status === "absent"
-          ? "not-dispatched"
-          : "unknown";
+      return workerSteerReconciliation(await provider.steerStatus(live.sessionId, requestId));
     } catch {
       return "unknown";
     }

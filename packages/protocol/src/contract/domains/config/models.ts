@@ -190,6 +190,11 @@ export const globalSettingsFields = {
   addressFindingsRepairsPreExisting: optionalBoolean,
   agentMessaging: Schema.optional(ownedObject<AgentMessagingSettings>()),
   agentAccountAutoSwitch: Schema.optional(ownedObject<AgentAccountAutoSwitchSettings>()),
+  /**
+   * A Claude or Codex tab a usage limit stopped continues by itself once the
+   * limit resets (`usage-limit-resume.ts`). Off when absent.
+   */
+  usageLimitAutoResume: optionalBoolean,
   /** Machine-local standing permission for coordinators to switch accounts. */
   coordinatorAccountSwitchGrant: Schema.optional(ownedObject<CoordinatorAccountSwitchGrants>()),
   /** Backend-owned rollout gate for tool-mode workflow results. */

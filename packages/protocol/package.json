@@ -19,6 +19,7 @@
     "./agent-handoff-frame": "./src/agent-handoff-frame.ts",
     "./agent-account-auto-switch": "./src/agent-account-auto-switch.ts",
     "./agent-usage-limits": "./src/agent-usage-limits.ts",
+    "./usage-limit-resume": "./src/usage-limit-resume.ts",
     "./provider-failures": "./src/provider-failures.ts",
     "./coordinator-notices": "./src/coordinator-notices.ts",
     "./coordinator-account-switch-grant": "./src/coordinator-account-switch-grant.ts",

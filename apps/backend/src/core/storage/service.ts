@@ -1524,6 +1524,12 @@ export class StorageService {
     );
   }
 
+  updateNativeAgentUsageLimitStop(
+    ...args: Parameters<NativeAgentDeliveries["updateNativeAgentUsageLimitStop"]>
+  ) {
+    return this.repos.nativeAgentDeliveries.updateNativeAgentUsageLimitStop(...args);
+  }
+
   takeNativeAgentSignInResend(key: string, requestId: string) {
     return this.repos.nativeAgentDeliveries.takeNativeAgentSignInResend(key, requestId);
   }

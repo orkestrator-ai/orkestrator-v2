@@ -37,6 +37,7 @@ export const INHERITED_GLOBAL_SETTING_KEYS = [
   "autoSteer",
   // The automatic-account ticks, by email. Each machine applies them to its own logins.
   "agentAccountAutoSwitch",
+  "usageLimitAutoResume",
 ] as const;
 
 export type InheritedGlobalSettingKey = (typeof INHERITED_GLOBAL_SETTING_KEYS)[number];

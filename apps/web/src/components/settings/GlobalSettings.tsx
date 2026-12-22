@@ -134,6 +134,7 @@ export function storedCoreFields(global: GlobalConfig): CoreFieldsSnapshot {
     autoMergeRequireChecks: global.autoMergeRequireChecks ?? true,
     orkestratorHomeAccess: global.orkestratorHomeAccess ?? true,
     autoSteer: global.autoSteer ?? false,
+    usageLimitAutoResume: global.usageLimitAutoResume ?? false,
     defaultProjectsDirectory: global.defaultProjectsDirectory ?? "",
     useHostClaudeCredentials: global.useHostClaudeCredentials ?? true,
     preferredEditor: global.preferredEditor ?? "vscode",
@@ -236,6 +237,7 @@ export function globalFormSignature(global: GlobalConfig): string {
     global.autoMergeRequireChecks ?? true,
     global.orkestratorHomeAccess ?? true,
     global.autoSteer ?? false,
+    global.usageLimitAutoResume ?? false,
     global.defaultProjectsDirectory ?? "",
     global.useHostClaudeCredentials ?? true,
     global.allowedDomains ?? [],
@@ -329,6 +331,9 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     global.orkestratorHomeAccess ?? true,
   );
   const [autoSteer, setAutoSteer] = useState(global.autoSteer ?? false);
+  const [usageLimitAutoResume, setUsageLimitAutoResume] = useState(
+    global.usageLimitAutoResume ?? false,
+  );
   const [defaultProjectsDirectory, setDefaultProjectsDirectory] = useState(
     global.defaultProjectsDirectory ?? "",
   );
@@ -504,6 +509,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     sync(setAutoMergeRequireChecks, (global) => global.autoMergeRequireChecks ?? true);
     sync(setOrkestratorHomeAccess, (global) => global.orkestratorHomeAccess ?? true);
     sync(setAutoSteer, (global) => global.autoSteer ?? false);
+    sync(setUsageLimitAutoResume, (global) => global.usageLimitAutoResume ?? false);
     sync(setDefaultProjectsDirectory, (global) => global.defaultProjectsDirectory ?? "");
     sync(setUseHostClaudeCredentials, (global) => global.useHostClaudeCredentials ?? true);
     sync(setAllowedDomains, (global) => (global.allowedDomains || []).join("\n"));
@@ -744,6 +750,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       autoMergeRequireChecks,
       orkestratorHomeAccess,
       autoSteer,
+      usageLimitAutoResume,
       defaultProjectsDirectory: defaultProjectsDirectory.trim(),
       useHostClaudeCredentials,
       preferredEditor,
@@ -791,6 +798,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       autoMergeRequireChecks,
       orkestratorHomeAccess,
       autoSteer,
+      usageLimitAutoResume,
       defaultProjectsDirectory,
       useHostClaudeCredentials,
       preferredEditor,
@@ -942,6 +950,11 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       // rejected edit. Keep a newer edit made while this request was in flight.
       setAutoSteer((current) =>
         current === autoSteer ? (newConfig.global.autoSteer ?? false) : current,
+      );
+      setUsageLimitAutoResume((current) =>
+        current === usageLimitAutoResume
+          ? (newConfig.global.usageLimitAutoResume ?? false)
+          : current,
       );
       setAddressFindingsRepairsPreExisting((current) =>
         current === addressFindingsRepairsPreExisting
@@ -1166,7 +1179,9 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     orkestratorHomeAccess,
     setOrkestratorHomeAccess,
     autoSteer,
+    usageLimitAutoResume,
     setAutoSteer,
+    setUsageLimitAutoResume,
     defaultProjectsDirectory,
     setDefaultProjectsDirectory,
     defaultProjectsDirectoryValidationError,

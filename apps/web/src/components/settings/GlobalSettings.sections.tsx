@@ -7,6 +7,7 @@ import { DiagnosticsExportCard } from "./DiagnosticsExportCard";
 import { CoordinatorWebResearchSettings } from "./CoordinatorWebResearchSettings";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { AutoSteerSetting } from "./AutoSteerSetting";
+import { UsageLimitResumeSetting } from "./UsageLimitResumeSetting";
 import { AddressFindingsPreExistingSetting } from "./AddressFindingsPreExistingSetting";
 import { SettingField, SettingExplanation } from "./search/SettingField";
 import { DataSavingSetting } from "./DataSavingSetting";
@@ -307,6 +308,8 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
     setOrkestratorHomeAccess,
     autoSteer,
     setAutoSteer,
+    usageLimitAutoResume,
+    setUsageLimitAutoResume,
     defaultProjectsDirectory,
     setDefaultProjectsDirectory,
     defaultProjectsDirectoryValidationError,
@@ -1015,6 +1018,12 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
       </SettingField>
       <SettingField setting="general.auto-steer">
         <AutoSteerSetting checked={autoSteer} onCheckedChange={setAutoSteer} />
+      </SettingField>
+      <SettingField setting="general.usage-limit-resume">
+        <UsageLimitResumeSetting
+          checked={usageLimitAutoResume}
+          onCheckedChange={setUsageLimitAutoResume}
+        />
       </SettingField>
 
       {/* Preferred editor */}

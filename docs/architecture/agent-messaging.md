@@ -496,7 +496,10 @@ uuid and remembers every id it has been offered. The id is stamped on the
 claim (`steerRequestId`), so a restart asks the steer journal about it. The
 outcomes:
 
-- **Applied:** the message is `injected`.
+- **Applied:** the message is `injected`. Claude reads it after its current
+  step; mail never interrupts one. If the turn ends before it is read, it goes
+  back to the session's prompt queue under the same id, which still counts as
+  injected, so mail does not send it again.
 - **The turn has already ended:** the message goes out the ordinary way in the
   same pass.
 - **No answer:** the message waits as `verifying`, and `reconcileMailSteer`

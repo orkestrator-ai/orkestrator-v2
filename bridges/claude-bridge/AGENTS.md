@@ -280,6 +280,55 @@ for the transcript detail, output and page routes. When touching it:
   reason: a fixed `UnreadableReason`, or an exception's code or name. A new
   way to give up goes through `unreadable()`.
 
+## Steering waits for the current step
+
+What the CLI does with a message written into a running turn is recorded from
+the real CLI in
+[`test-fixtures/claude-steer-priority.json`](test-fixtures/claude-steer-priority.json)
+by `src/services/claude-steer-priority.live-probe.ts` (credential-free,
+loopback model). `claude-steer-priority.live.test.ts` compares the two in the
+slow tier; record again and read the diff on a CLI bump. It shows:
+
+- **`priority: "now"` does not stop a running command.** The command runs to
+  its end, a later call of the same response is refused, the turn ends as
+  `aborted_tools`, and only then does the message start a turn of its own. It
+  costs the rest of the step and saves no time, so nothing here sends it.
+- **`priority: "next"` is read at the next step**, inside the command's tool
+  result and in the same turn. Every steer is sent this way.
+- **A command moved to the background keeps running**, and the message is read
+  at once. A later call of the same response then starts immediately, without
+  the first one's result.
+- **An interrupt kills the command at once**, and a message already queued
+  runs next. `cancelQueued` withdraws that message instead: it is never read.
+
+When touching steering (`claude-steer-delivery.ts`,
+`claude-steer-background.ts`, `steerClaudeSession`):
+
+- **`applied` means the CLI holds the steer, not that Claude read it.** The
+  transcript row (`steer:<requestId>`) is added when the CLI's
+  `command_lifecycle` frame says the message started. Until then the reading is
+  `waiting`; `GET /session/:id/steer/dispatch` reports it, and the backend acts
+  on it ([native-agent-service.md](../../docs/architecture/native-agent-service.md#steers-the-agent-has-not-read-yet)).
+- **`unread` needs proof.** Either the CLI said it withdrew the message, or its
+  process ended and the rollout does not hold it. Anything else is `unknown`,
+  because the backend sends an `unread` steer again. After a bridge restart the
+  rollout can only prove that a steer was read.
+- **Move only a root Bash call that nothing waits on.** A call with a later
+  unstarted call in the same response stays in the foreground: the bridge
+  cannot tell whether that call needs the result, so it assumes so.
+- **Never await `backgroundTasks()` on the frame or hook path.** A refusal, or
+  background tasks being disabled, means the steer waits. It fails neither the
+  steer nor the turn.
+- **"Interrupt and send" is an interrupt, then a `next` message.** The steer is
+  reserved on the turn first (`reserveSteerInput`), so the interrupted result
+  does not end the turn. Steers that were already waiting are read before it.
+- **Never offer the CLI a uuid it has cancelled.** It drops the message without
+  a word. A withdrawn steer that is sent again gets a new uuid
+  (`steerInputUuid`); the request id stays the journal's key.
+- **No result names relayed text** (`isSynthetic`), so the turn stops waiting
+  for a relayed steer when it starts, not when a result names it. The backend
+  does not mark agent mail this way today.
+
 ## Session catalogue and transport
 
 When touching the session catalogue (`session-manager-catalog.ts`):

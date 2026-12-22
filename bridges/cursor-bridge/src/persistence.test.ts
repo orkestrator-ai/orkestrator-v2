@@ -66,6 +66,17 @@ describe("round trip", () => {
     expect(generalInstructionsFor(restored, "agent-2")).toBe(instructions);
   });
 
+  test("an agent that holds the instructions without the repository's name gets them again", () => {
+    const state = newSessionState();
+    const unnamed = generalInstructionsFor(state, "agent-1")!;
+    state.generalInstructions = { agentId: "agent-1", digest: instructionsDigest(unnamed) };
+    const repository = { owner: "acme", name: "widget" };
+    const named = generalInstructionsFor(state, "agent-1", repository)!;
+    expect(named).toContain("acme/widget");
+    state.generalInstructions = { agentId: "agent-1", digest: instructionsDigest(named) };
+    expect(generalInstructionsFor(state, "agent-1", repository)).toBeUndefined();
+  });
+
   test("drops a malformed instructions marker on load (3009)", async () => {
     await writeFile(
       stateFile,

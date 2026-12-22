@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import {
   PromptRejectedError,
   ProviderUnavailableError,
   TURN_STOPPED_BY_USER_MESSAGE,
@@ -14,6 +18,7 @@ import {
   openCode2TurnTerminalError,
   type OpenCode2ServerConnection,
 } from "./environment-provider.js";
+import { OPENCODE2_INSTRUCTIONS_KEY } from "./instructions.js";
 import { openCode2ReloadGateCount } from "./reload-gate.js";
 import type { OpenCode2Message } from "./types.js";
 import { openCode2CoordinatorPolicy, openCode2CoordinatorSignature } from "./coordinator.js";
@@ -553,6 +558,33 @@ describe("a run its server never settled", () => {
     advance(OPENCODE2_UNSETTLED_RUN_GRACE_MS);
     await expect(provider.turnTerminalError("s", "r")).rejects.toThrow(ProviderUnavailableError);
   });
+});
+
+test("created and resumed sessions name the repository the environment's project gives now", async () => {
+  server = new FakeOpenCode2Server();
+  const connection: OpenCode2ServerConnection = {
+    baseUrl: server.baseUrl,
+    password: "pw",
+    directory: "/work",
+    generation: "g1",
+  };
+  let name = "widget";
+  router = new OpenCodeEnvironmentProvider({
+    connection: async () => connection,
+    gitHubRepository: async () => ({ owner: "acme", name }),
+  });
+  const expected = () => ({
+    [OPENCODE2_INSTRUCTIONS_KEY]: agentSystemInstructions([
+      gitHubRepositoryInstruction({ owner: "acme", name })!,
+    ]),
+  });
+  const id = await router.createSession("build", "b");
+  expect(server.sessions.get(id)?.instructions).toEqual(expected());
+
+  router.releaseSession(id);
+  name = "renamed";
+  expect(await router.resumeSession(`opencode2:${id}`)).toBe(id);
+  expect(server.sessions.get(id)?.instructions).toEqual(expected());
 });
 
 describe("a coordinator's server", () => {

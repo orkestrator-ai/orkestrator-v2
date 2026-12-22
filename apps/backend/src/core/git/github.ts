@@ -2,6 +2,7 @@ import {
   parseGitHubRepositoryRemote,
   type GitHubRepositoryRef,
 } from "@orkestrator/protocol/github-repository";
+import { GITHUB_NOT_FOUND_MESSAGE_PREFIX } from "@orkestrator/protocol/github-pull-requests";
 import type { GitHubWriteLocks } from "../integration-locks.js";
 
 export const GITHUB_STATUS_LABELS = {
@@ -251,7 +252,7 @@ function responseError(
   }
   if (status === 404) {
     return new GitHubApiError(
-      `GitHub could not find the requested repository, ${
+      `${GITHUB_NOT_FOUND_MESSAGE_PREFIX}, ${
         isPullRequest ? "pull request" : "issue"
       }, or comment while trying to ${operation}. It may have been deleted, or the token may not have access.`,
       { status, code: "not-found", detail },

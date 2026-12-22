@@ -10,6 +10,7 @@ import {
   AGENT_VISUAL_OUTPUT_INSTRUCTION,
   GENERAL_AGENT_INSTRUCTIONS,
   agentSystemInstructions,
+  gitHubRepositoryInstruction,
 } from "./agent-system-instructions.js";
 
 describe("agentSystemInstructions", () => {
@@ -134,5 +135,18 @@ describe("agentSystemInstructions", () => {
     // Orkestrator's own environment containers carry the `orkestrator-owner`
     // family; an agent's label must never select them.
     expect(AGENT_DOCKER_SESSION_LABEL.startsWith("orkestrator-")).toBe(false);
+  });
+});
+
+describe("gitHubRepositoryInstruction", () => {
+  test("names the repository and its address, and forbids guessing the owner", () => {
+    const line = gitHubRepositoryInstruction({ owner: "acme", name: "widget" });
+    expect(line).toContain("acme/widget (https://github.com/acme/widget)");
+    expect(line).toContain("Never infer the owner");
+  });
+
+  test("says nothing without a GitHub repository", () => {
+    expect(gitHubRepositoryInstruction(undefined)).toBeUndefined();
+    expect(gitHubRepositoryInstruction(null)).toBeUndefined();
   });
 });

@@ -23,7 +23,16 @@
 - **Next step:** delay the event subscription in a copy of the owner to
   reproduce it, then wait for the poll to be armed before advancing.
 
-## Recurrence, 2026-12-22
+## Recurrence, 2026-12-22 (`pr-repo-mismatch`)
+
+- Branch `pr-repo-mismatch-642a4f8bb5a2-r1` at `6781ef844`,
+  base `fd9782517` (recurrence check: open). The branch changes pull request
+  links and agent instructions, not this component or its test. `mise run test`
+  (review preparation) failed the same assertion, `expected > 1, received 1`
+  (13.83 ms), as the only failure. The runner's one-file rerun passed
+  (`PASSED ALONE`, 476 ms), and the file's rerun on the merge base passed.
+
+## Recurrence, 2026-12-22 (`stacked-work-warnings`)
 
 - **Branch and base:** `stacked-work-warnings-4285cbab6bce-r1`, uncommitted
   work on base `fd9782517`. It changes Coordinator notices and workflow

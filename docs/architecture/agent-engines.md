@@ -536,6 +536,15 @@ Those rules include one line on visuals, which a coordinator makes itself
 its bundled `dataviz` skill before drawing a chart, on every session including a
 coordinator's, because only Claude Code ships it.
 
+One line after the general block names the project's GitHub repository
+(`gitHubRepositoryInstruction`), so an agent that knows a pull request only by
+number does not guess the owner in its link. The bridges read it from the
+workspace's `origin` on each session start, resume or prompt
+(`readWorkspaceGitHubRepository`: owner and name only, never the URL). The
+backend writes OpenCode's instructions and cannot read a container's checkout,
+so it uses the project's saved Git URL, as does the line in a coordinator's
+context block. A checkout with no github.com remote gets no line.
+
 | Provider | Channel | Where |
 | --- | --- | --- |
 | Claude | Appended to the `claude_code` system prompt preset, with Claude's own lines | `bridges/claude-bridge/src/services/system-prompt-append.ts` |

@@ -1,4 +1,8 @@
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import { runCommand } from "@orkestrator/protocol/node/command-capture";
 import { describe, expect, jest, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -93,6 +97,37 @@ describe("session system prompt", () => {
     } finally {
       if (previousCwd === undefined) delete process.env.CWD;
       else process.env.CWD = previousCwd;
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  test("the launched CLI is told the checkout's GitHub repository, except on a read-only turn", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "claude-origin-"));
+    const previous = process.env.CWD;
+    process.env.CWD = workspace;
+    try {
+      await runCommand("git", ["init", "--quiet"], { cwd: workspace });
+      await runCommand("git", ["remote", "add", "origin", "git@github.com:acme/widget.git"], {
+        cwd: workspace,
+      });
+      const appendFor = async (id: string, options?: Parameters<typeof sendPrompt>[2]) => {
+        const session = createSession(id);
+        track(session.id);
+        const prompt = sendPrompt(session.id, "hello", options);
+        const call = await nextQueryCall();
+        call.push({ type: "result", subtype: "success", is_error: false, result: "" });
+        call.finish();
+        await prompt;
+        return (call.options.systemPrompt as { append: string }).append;
+      };
+      const line = gitHubRepositoryInstruction({ owner: "acme", name: "widget" })!;
+      expect(await appendFor("origin-writable")).toStartWith(
+        `${agentSystemInstructions()}\n\n${line}\n\n`,
+      );
+      expect(await appendFor("origin-read-only", { readOnly: true })).not.toContain("acme/widget");
+    } finally {
+      if (previous === undefined) delete process.env.CWD;
+      else process.env.CWD = previous;
       await rm(workspace, { recursive: true, force: true });
     }
   });

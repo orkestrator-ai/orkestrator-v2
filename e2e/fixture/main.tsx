@@ -209,6 +209,9 @@ const PullRequestCodeFixture = lazy(async () => ({
 const PullRequestMergeMenuFixture = lazy(async () => ({
   default: (await import("./PullRequestMergeMenuFixture")).PullRequestMergeMenuFixture,
 }));
+const PullRequestNotFoundFixture = lazy(async () => ({
+  default: (await import("./PullRequestNotFoundFixture")).PullRequestNotFoundFixture,
+}));
 const MarkdownEditorDiagramFixture = lazy(async () => ({
   default: (await import("./MarkdownEditorDiagramFixture")).MarkdownEditorDiagramFixture,
 }));
@@ -2688,6 +2691,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <PullRequestMergeMenuFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/pull-request-not-found") {
+    return (
+      <Suspense fallback={null}>
+        <PullRequestNotFoundFixture />
       </Suspense>
     );
   }

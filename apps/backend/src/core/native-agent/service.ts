@@ -3,6 +3,7 @@ import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-ef
 import { DEFAULT_AGENT_ACCOUNT_ID } from "@orkestrator/protocol/agent-accounts";
 import { recurringDiagnosticsRegistry } from "../recurring/index.js";
 import type { TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
+import { gitHubRepositoryOf } from "@orkestrator/protocol/github-repository";
 import { turnOutcomeFailureKind } from "../agent-usage-limits.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -1722,6 +1723,7 @@ export class NativeAgentService {
             id: workspace.projectId,
             name: project?.name,
             checkoutPath: project?.localPath ?? status?.repositoryRoot,
+            gitHubRepository: gitHubRepositoryOf(project?.gitUrl),
           },
           coordinatorId,
           repository: {

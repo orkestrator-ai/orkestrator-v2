@@ -1,8 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
 import { claudeSystemPromptAppend } from "./system-prompt-append.js";
 
 describe("Claude's appended system prompt", () => {
+  test("names the GitHub repository after the shared instructions", () => {
+    const repository = { owner: "acme", name: "widget" };
+    expect(claudeSystemPromptAppend({}, repository)).toStartWith(
+      `${agentSystemInstructions()}\n\n${gitHubRepositoryInstruction(repository)}\n\n`,
+    );
+    expect(claudeSystemPromptAppend({})).not.toContain("GitHub repository is");
+  });
+
   test("sends a chart through the dataviz skill, then into Orkestrator's own output", () => {
     const append = claudeSystemPromptAppend({});
     const instruction = append

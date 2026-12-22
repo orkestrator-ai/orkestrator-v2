@@ -25,9 +25,14 @@ import {
   normalizeNativeAgentSelectionPricing,
 } from "@orkestrator/protocol/native-agent";
 import type { NativeAgentCatalogCache } from "./catalog-cache.js";
+import type { NativeAgentWaitingSteer } from "@orkestrator/protocol/native-agent";
 import type { PermissionRuleEnforcer } from "../permission-rules/index.js";
 import { sameEncoding } from "./projection-encoding.js";
 import { goalPublicView, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
+import {
+  currentUsageLimitStop,
+  type UsageLimitStopView,
+} from "@orkestrator/protocol/usage-limit-resume";
 import type { NativeAgentResumeIdentityObserver } from "./resume-identity.js";
 import type { NativeAgentSessionTitles } from "./session-titles.js";
 import type { UsageHistoryRecorder } from "../usage-history-recorder.js";
@@ -250,6 +255,8 @@ export interface NativeAgentTranscriptProjectionHost {
     requestId: string,
     provider: NativeAgentRuntimeProvider,
   ): void;
+  /** Follow this session's accepted but unread steers until each is settled. */
+  watchWaitingSteers(session: PersistedNativeAgentSession): void;
   /**
    * Orkestrator's permission rules (todo 0723 (retired)): answers the pending requests a
    * rule covers before any card is built, and offers "Approve and remember"
@@ -258,10 +265,37 @@ export interface NativeAgentTranscriptProjectionHost {
   permissionRules?: PermissionRuleEnforcer;
 }
 
+/** The steers the agent has not read yet, for a view. Both projection builders use it. */
+export function waitingSteersProjectionField(
+  session: Pick<PersistedNativeAgentSession, "waitingSteers">,
+): { waitingSteers?: NativeAgentWaitingSteer[] } {
+  if (!session.waitingSteers?.length) return {};
+  return {
+    waitingSteers: session.waitingSteers.map(({ requestId, text, createdAt }) => ({
+      requestId,
+      text,
+      createdAt,
+    })),
+  };
+}
+
 /** The goal a view shows. The session record is the only place it lives. */
 export function goalProjectionField(session: PersistedNativeAgentSession) {
   const goal = sessionGoal(session);
   return goal ? { goal: goalPublicView(goal) } : {};
+}
+
+/**
+ * What a view shows about the usage limit that stopped the last turn. Hidden while
+ * a send is unresolved, because that card already asks the user what to do.
+ */
+export function usageLimitStopProjectionField(session: PersistedNativeAgentSession): {
+  usageLimitStop?: UsageLimitStopView;
+} {
+  const stop = currentUsageLimitStop(session);
+  if (!stop || session.pendingDispatch || session.pendingSteer) return {};
+  const { providerSessionId: _providerSessionId, ...view } = stop;
+  return { usageLimitStop: view };
 }
 
 /** One provider snapshot joined by the reads of a session that overlap it. */

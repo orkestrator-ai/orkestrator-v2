@@ -6,7 +6,7 @@ import {
 } from "@orkestrator/protocol/device-catalogue";
 import type { RouteId } from "@orkestrator/protocol/federation";
 import { checkBackendRoute, connectionCheckError, type HelloOutcome } from "./backend-hello.js";
-import type { Established, MachineStatus } from "./connection-records.js";
+import { savedMachineName, type Established, type MachineStatus } from "./connection-records.js";
 import {
   classifyRouteFailure,
   openRoute,
@@ -152,7 +152,7 @@ export function assertSshOutcome(outcome: HelloOutcome): void {
 export function identityMismatch(backend: SavedBackend, routeLabel: string) {
   return routeError(
     "identity-mismatch",
-    `${routeLabel} answered as a different Orkestrator installation than ${backend.localAlias || backend.fallbackName}. Nothing was merged; check the address or re-pair the machine.`,
+    `${routeLabel} answered as a different Orkestrator installation than ${savedMachineName(backend)}. Nothing was merged; check the address or re-pair the machine.`,
     false,
   );
 }

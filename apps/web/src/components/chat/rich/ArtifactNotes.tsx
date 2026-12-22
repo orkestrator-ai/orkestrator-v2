@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ExternalLink, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Play, RefreshCw, X } from "lucide-react";
 import { openInBrowser } from "@/lib/backend";
 
 /** One-line notes above a published HTML document: its state, and a link it asked to open. */
@@ -31,6 +31,25 @@ export function ArtifactStatusNote({
       ) : null}
       {action}
     </p>
+  );
+}
+
+/** What running a page means in a browser that does not enforce its network block. */
+export const PAGE_CAN_USE_NETWORK =
+  "This page can use the network if you run it: this browser does not block it.";
+
+/** The page is not running, and only the reader starts it. */
+export function ArtifactNetworkNote({ onRun }: { onRun: () => void }) {
+  return (
+    <ArtifactStatusNote
+      action={
+        <button type="button" onClick={onRun} className="inline-flex items-center gap-1 underline">
+          <Play aria-hidden="true" className="size-3" /> Run page
+        </button>
+      }
+    >
+      Saved preview. {PAGE_CAN_USE_NETWORK}
+    </ArtifactStatusNote>
   );
 }
 

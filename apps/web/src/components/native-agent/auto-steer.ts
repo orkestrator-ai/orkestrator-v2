@@ -173,6 +173,23 @@ function queuedSteerRejectionReason(
 export type AutoSteerNotice = { tone: "success" | "info"; message: string } | null;
 
 /**
+ * How to report a steer the agent accepted. One that waits for the current
+ * step (`reading`) has not been read yet, so its message must not say it was.
+ * Nor may an "Interrupt and send" claim the step was stopped unless the
+ * provider confirmed it (`interrupted`): the message then waits like any other.
+ */
+export function deliveredSteerMessage(
+  outcome: { reading?: "waiting"; interrupted?: true },
+  label: string,
+  delivered: string,
+): string {
+  if (outcome.interrupted) return `Interrupted ${label}. It reads your message next.`;
+  return outcome.reading === "waiting"
+    ? `${label} will read your message after its current step`
+    : delivered;
+}
+
+/**
  * What to tell the user after auto-steering a just-queued message. `null`
  * outcome means the message had already left the queue (the turn ended and the
  * queue sent it as the next one). An `unknown` outcome is owned by the
@@ -190,7 +207,10 @@ export function autoSteerNotice(
   }
   switch (outcome.outcome) {
     case "applied":
-      return { tone: "success", message: `Steered the active ${label} turn` };
+      return {
+        tone: "success",
+        message: deliveredSteerMessage(outcome, label, `Steered the active ${label} turn`),
+      };
     case "unknown":
       return null;
     case "rejected":
@@ -220,7 +240,11 @@ export function autoSteerNotice(
  * `target` names the turn in the plain case ("the active Codex turn").
  */
 export function directSteerNotice(
-  outcome: { deliveredAs?: NativeAgentSteerDelivery },
+  outcome: {
+    deliveredAs?: NativeAgentSteerDelivery;
+    reading?: "waiting";
+    interrupted?: true;
+  },
   label: string,
   target = `the active ${label} turn`,
 ): NonNullable<AutoSteerNotice> {
@@ -236,7 +260,10 @@ export function directSteerNotice(
         message: "Your message missed the active turn, so it was queued as the next turn.",
       };
     default:
-      return { tone: "success", message: `Sent to ${target}` };
+      return {
+        tone: "success",
+        message: deliveredSteerMessage(outcome, label, `Sent to ${target}`),
+      };
   }
 }
 

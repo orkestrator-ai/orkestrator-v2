@@ -164,7 +164,7 @@ export function NodeRoutesSection({
         ))}
       </ul>
 
-      <div className="space-y-2 rounded-md border border-dashed border-zinc-800 p-2.5">
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-zinc-800 p-2.5">
         <SegmentedSelector
           ariaLabel="New address type"
           value={kind}
@@ -175,7 +175,7 @@ export function NodeRoutesSection({
             { value: "ssh", label: "SSH" },
           ]}
         />
-        <div className="flex gap-2">
+        <div className="flex min-w-64 flex-1 gap-2">
           {kind === "https" ? (
             <Input
               aria-label="New HTTPS address"
@@ -218,22 +218,21 @@ export function NodeRoutesSection({
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor={`node-token-${node.nodeId}`}>Connection token</Label>
-        <TokenInput
-          id={`node-token-${node.nodeId}`}
-          value={token}
-          onChange={setToken}
-          disabled={busy}
-          placeholder={node.hasCredential ? "Saved — enter a new one to replace it" : "Required"}
-        />
-      </div>
-
-      {error ? <FormError message={error} /> : null}
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-56 flex-1 space-y-1.5">
+          <Label htmlFor={`node-token-${node.nodeId}`}>Connection token</Label>
+          <TokenInput
+            id={`node-token-${node.nodeId}`}
+            value={token}
+            onChange={setToken}
+            disabled={busy}
+            placeholder={node.hasCredential ? "Saved — enter a new one to replace it" : "Required"}
+          />
+        </div>
         <Button
           type="button"
           size="sm"
+          className="ml-auto h-9"
           onClick={() => void save()}
           disabled={busy || !dirty || routes.length === 0}
         >
@@ -241,6 +240,7 @@ export function NodeRoutesSection({
           Save connection
         </Button>
       </div>
+      {error ? <FormError message={error} /> : null}
     </MachineSection>
   );
 }

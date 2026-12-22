@@ -128,11 +128,10 @@ function installIos(list: ConnectionList, options: { nativeEditor?: boolean } = 
     probe: mock(async () => true),
     connect: mock(async (_input: Record<string, unknown>) => list),
     addInNativeEditor: mock(async () => true),
-    rename: mock(async (_id: string, _name: string | null) => list),
     use: mock(async (_id: string) => list),
     forget: mock(async (_id: string) => list),
     connectInNativeEditor: mock(
-      async (_input: { address?: string; nickname?: string }): Promise<ConnectionList> => list,
+      async (_input: { address?: string }): Promise<ConnectionList> => list,
     ),
   };
   const exposed: Record<string, unknown> = { ...connections };
@@ -183,13 +182,13 @@ describe("Add machine on iOS", () => {
     fireEvent.change(dialog.getByLabelText("Machine name or HTTPS address"), {
       target: { value: "https://lab.tailnet.ts.net/" },
     });
-    fireEvent.change(dialog.getByLabelText(/^Name/), { target: { value: "Lab" } });
+    // Only the command node uses a provisional name; saved here, it goes by its own.
+    expectDomAbsent(dialog.queryByLabelText(/^Name/), "name field");
     fireEvent.click(dialog.getByRole("button", { name: "Add machine" }));
 
     await waitFor(() => expect(connections.connectInNativeEditor).toHaveBeenCalledTimes(1));
     expect(connections.connectInNativeEditor.mock.calls[0]![0]).toEqual({
       address: "https://lab.tailnet.ts.net",
-      nickname: "Lab",
     });
     expect(connections.connect).not.toHaveBeenCalled();
     expect(backend.called("add_node")).toHaveLength(0);

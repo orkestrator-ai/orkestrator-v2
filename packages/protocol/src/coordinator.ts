@@ -629,6 +629,14 @@ export interface CoordinatorWorkflowAssociation {
   /** Remote lookup proved no created environment (terminal/missing/foreign admission).
    * Stops repair polling and permits retention after the replay window. */
   environmentCreationSettledAt?: string;
+  /**
+   * The record's node (`nodeId`) answered that it no longer has this work: the
+   * worker environment was deleted, or the review or pipeline is gone. Retention
+   * then treats the record like local work whose resource is gone. Never set
+   * from an unreachable node or a failed read. Older backends ignore it and
+   * keep the record, as they did before.
+   */
+  remoteGoneAt?: string;
   dependsOnResourceId?: string;
   createdAt: string;
   lastNotifiedRevision?: number;

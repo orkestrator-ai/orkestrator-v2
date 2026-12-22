@@ -147,7 +147,6 @@ function createHarness(
   const probeConnection = mock(async () => true);
   const connectToRemote = mock(async () => connectionList);
   const updateConnectionToken = mock(async () => connectionList);
-  const renameConnection = mock(async () => connectionList);
   const useConnection = mock(async () => connectionList);
   const previewCommandHandover = mock(async () => ({ kind: "already-command-node" as const }));
   const handOverCommandNode = mock(async () => null);
@@ -156,6 +155,11 @@ function createHarness(
   const setRendererDebugLogging = mock((event: { sender?: { id: number } }, enabled: boolean) => {
     options.debugTools?.reportSender(event, enabled, options.lookupRenderer ?? (() => undefined));
   });
+  const attentionBadge = {
+    report: mock(() => undefined),
+    claim: mock(() => false),
+    share: mock(() => undefined),
+  };
   const browserPreviewState = {
     tabId: "browser-1",
     url: "http://localhost:3000/",
@@ -221,7 +225,6 @@ function createHarness(
     probeConnection,
     connectToRemote,
     updateConnectionToken,
-    renameConnection,
     useConnection,
     previewCommandHandover,
     handOverCommandNode,
@@ -239,6 +242,7 @@ function createHarness(
         }
       : {}),
     setRendererDebugLogging,
+    attentionBadge,
     trustedRendererUrl,
   });
 
@@ -295,7 +299,6 @@ function createHarness(
     probeConnection,
     connectToRemote,
     updateConnectionToken,
-    renameConnection,
     useConnection,
     previewCommandHandover,
     handOverCommandNode,
@@ -304,6 +307,7 @@ function createHarness(
     browserPreviews,
     routedPreview,
     setRendererDebugLogging,
+    attentionBadge,
   };
 }
 
@@ -578,6 +582,26 @@ describe("main IPC registration", () => {
       harness.invokeFrom("https://evil.example/", "orkestrator:window:set-renderer-debug", true),
     ).rejects.toThrow("untrusted renderer");
     expect(harness.setRendererDebugLogging).toHaveBeenCalledTimes(1);
+  });
+
+  test("takes attention reports and notification claims only from a trusted renderer", async () => {
+    const harness = createHarness();
+    const report = { environments: ["env-key"], viewing: null };
+    await harness.invoke("orkestrator:window:report-attention", report);
+    expect(harness.attentionBadge.report.mock.calls.map((call: unknown[]) => call[1])).toEqual([
+      report,
+    ]);
+    await expect(
+      harness.invoke("orkestrator:window:claim-notification", "attention-1", "env-key"),
+    ).resolves.toBe(false);
+    await harness.invoke("orkestrator:window:share-attention-decisions", []);
+    for (const channel of ["report-attention", "claim-notification", "share-attention-decisions"])
+      await expect(
+        harness.invokeFrom("https://evil.example/", `orkestrator:window:${channel}`, report),
+      ).rejects.toThrow("untrusted renderer");
+    expect(harness.attentionBadge.report).toHaveBeenCalledTimes(1);
+    expect(harness.attentionBadge.claim).toHaveBeenCalledTimes(1);
+    expect(harness.attentionBadge.share).toHaveBeenCalledTimes(1);
   });
 
   test("validates zoom factors and reports a missing main window", async () => {
@@ -1007,24 +1031,14 @@ describe("main IPC registration", () => {
       "replacement-token-123456",
       expect.anything(),
     );
-    await harness.invoke("orkestrator:connections:rename", "remote-1", "Studio Mac");
-    expect(harness.renameConnection).toHaveBeenCalledWith(
-      "remote-1",
-      "Studio Mac",
-      expect.anything(),
-    );
-    await harness.invoke("orkestrator:connections:rename", "remote-1", null);
-    expect(harness.renameConnection).toHaveBeenLastCalledWith("remote-1", null, expect.anything());
     await harness.invoke("orkestrator:connections:connect", {
       address: "https://desk.example",
       token: "gateway-token-123456",
-      nickname: "Desk",
     });
     expect(harness.connectToRemote).toHaveBeenLastCalledWith(
       {
         address: "https://desk.example",
         token: "gateway-token-123456",
-        nickname: "Desk",
       },
       expect.anything(),
     );
@@ -1078,20 +1092,6 @@ describe("main IPC registration", () => {
     await expect(
       harness.invoke("orkestrator:connections:update-token", "remote-1", null),
     ).rejects.toThrow("connection ID and gateway token");
-    await expect(
-      harness.invoke("orkestrator:connections:connect", {
-        address: "https://desk.example",
-        token: "gateway-token-123456",
-        nickname: 42,
-      }),
-    ).rejects.toThrow("nickname to be a string");
-    await expect(harness.invoke("orkestrator:connections:rename", null, "Desk")).rejects.toThrow(
-      "connection ID",
-    );
-    await expect(harness.invoke("orkestrator:connections:rename", "remote-1", 42)).rejects.toThrow(
-      "nickname string or null",
-    );
-    expect(harness.renameConnection).not.toHaveBeenCalled();
     await expect(harness.invoke("orkestrator:connections:probe", null)).rejects.toThrow(
       "connection ID",
     );

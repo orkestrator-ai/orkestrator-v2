@@ -1,3 +1,4 @@
+import { createAttentionApi } from "./attention-ipc.js";
 import type { GatewayTokenSettings, WebClientStatus } from "@orkestrator/protocol/web-client";
 import type {
   BrowserPreviewCaptureApi,
@@ -702,9 +703,6 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       updateToken(connectionId: string, token: string): Promise<ConnectionList> {
         return ipcRenderer.invoke("orkestrator:connections:update-token", connectionId, token);
       },
-      rename(connectionId: string, nickname: string | null): Promise<ConnectionList> {
-        return ipcRenderer.invoke("orkestrator:connections:rename", connectionId, nickname);
-      },
       use(connectionId: string): Promise<ConnectionList> {
         return ipcRenderer.invoke("orkestrator:connections:use", connectionId);
       },
@@ -816,6 +814,7 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       setRendererDebugLogging(enabled: boolean): Promise<boolean> {
         return ipcRenderer.invoke("orkestrator:window:set-renderer-debug", enabled);
       },
+      ...createAttentionApi(ipcRenderer),
     },
 
     browserPreview: {

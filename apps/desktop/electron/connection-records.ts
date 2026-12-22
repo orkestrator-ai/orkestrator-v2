@@ -87,9 +87,9 @@ export function backendAddress(backend: SavedBackend): string | null {
   return primaryHttpsRoute(backend)?.origin ?? null;
 }
 
-export function withAlias(backend: SavedBackend, alias: string | undefined): SavedBackend {
-  const { localAlias: _previous, ...rest } = backend;
-  return alias ? { ...rest, localAlias: alias } : rest;
+/** The machine's own name as last read from it, or its hostname before that. */
+export function savedMachineName(backend: SavedBackend): string {
+  return backend.profileCache?.displayName || backend.fallbackName;
 }
 
 export function replaceRoute(backend: SavedBackend, route: SavedRoute): SavedBackend {

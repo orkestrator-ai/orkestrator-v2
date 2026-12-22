@@ -65,6 +65,7 @@ import { OpenCode2Client, type OpenCode2Connection } from "./client.js";
 import { OPENCODE2_EVIDENCE_SCAN_LIMIT, OpenCode2Provider } from "./provider.js";
 import type { OpenCode2SessionState } from "./session-state.js";
 import type { OpenCode2CoordinatorAuthority } from "./coordinator.js";
+import type { OpenCode2GitHubRepositoryReader } from "./instructions.js";
 import type { OpenCode2WorkerMailbox } from "./turn-connections.js";
 import {
   exclusiveOpenCode2Reload,
@@ -122,6 +123,8 @@ export interface OpenCodeEnvironmentDependencies {
    * a turn that carries `workerMail` (`turn-connections.ts`).
    */
   workerMailbox?: OpenCode2WorkerMailbox;
+  /** The GitHub repository of the environment's project, for the session instructions. */
+  gitHubRepository?: OpenCode2GitHubRepositoryReader;
   /**
    * The model and effort the caller's connection names (a pipeline step's
    * configured model), used when a create or send names none, as every
@@ -629,12 +632,13 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
     const previous = this.current;
     const client = new OpenCode2Client(connection);
     const allowedModelProviders = this.deps.allowedModelProviders?.bind(this.deps);
-    const workerMailbox = this.deps.workerMailbox;
+    const { workerMailbox, gitHubRepository } = this.deps;
     const provider =
       this.deps.createProvider?.(client, connection) ??
       new OpenCode2Provider(client, {
         ...(allowedModelProviders ? { allowedModelProviders } : {}),
         ...(workerMailbox ? { workerMailbox } : {}),
+        ...(gitHubRepository ? { gitHubRepository } : {}),
         ...(connection.coordinator ? { coordinator: connection.coordinator } : {}),
       });
     this.current = {

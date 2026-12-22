@@ -245,6 +245,13 @@ export function agentMailRetryDelayMs(attempt: number): number {
  */
 export const AGENT_MAIL_HELD_BACKOFF_MAX_MS = 60_000;
 
+/**
+ * How often a steer the recipient's turn holds is asked about while the agent has
+ * not read it. A step can run for many minutes, so these checks never count
+ * against `AGENT_MAIL_MAX_VERIFY_ATTEMPTS`.
+ */
+export const AGENT_MAIL_STEER_WAIT_POLL_MS = 5_000;
+
 /** Inconclusive journal checks before an ambiguous dispatch is given up as failed. */
 export const AGENT_MAIL_MAX_VERIFY_ATTEMPTS = 8;
 
@@ -718,7 +725,12 @@ export class AgentMailInjects {
 
   async listPendingAgentMailInjects(
     limit = 100,
-    options: { includeDeferred?: boolean; includeCoalescing?: boolean } = {},
+    options: {
+      includeDeferred?: boolean;
+      includeCoalescing?: boolean;
+      /** Also list unconfirmed dispatches whose next check is not due yet. */
+      includeVerifying?: boolean;
+    } = {},
   ): Promise<PendingAgentMailInject[]> {
     const [store, config] = await Promise.all([
       this.store.snapshot(),
@@ -755,7 +767,12 @@ export class AgentMailInjects {
       steerRequestId,
     } of entries) {
       const held = Boolean(retryAt && Date.parse(retryAt) > now);
-      if (held && !(coalescing && options.includeCoalescing)) continue;
+      if (
+        held &&
+        !(coalescing && options.includeCoalescing) &&
+        !(verifyRequestId && options.includeVerifying)
+      )
+        continue;
       const deferred = Boolean(nextAttemptAt && Date.parse(nextAttemptAt) > now);
       if (deferred && !options.includeDeferred) continue;
       const mailbox = store.mailboxes[mailboxId];
@@ -774,7 +791,7 @@ export class AgentMailInjects {
         ...(verifyRequestId ? { verifyRequestId } : {}),
         ...(retryAttempts ? { retryAttempts } : {}),
         ...(verificationAttempts ? { verificationAttempts } : {}),
-        ...(held && retryAt ? { coalescingUntil: retryAt } : {}),
+        ...(held && retryAt && !verifyRequestId ? { coalescingUntil: retryAt } : {}),
         ...(rideAlong ? { rideAlong: true as const } : {}),
         ...(steerRequested ? { steerRequested } : {}),
         ...(steerRequestId ? { steerRequestId } : {}),
@@ -927,13 +944,15 @@ export class AgentMailInjects {
    * going to this mailbox: the hold only exists to gather notices into one
    * wake, and that wake is happening now. `steerRequestId` records, with the
    * claim, that this dispatch is a steer, so a restart asks the right journal.
+   * `verifyNow` claims an unconfirmed dispatch before its next check is due. A
+   * closed pipeline worker mailbox still lets one be confirmed, never dispatched.
    */
   async beginAgentMailInject(
     mailboxId: string,
     messageId: string,
     incarnationId: string,
     verificationRequestId?: string,
-    options: { joinCoalescing?: boolean; steerRequestId?: string } = {},
+    options: { joinCoalescing?: boolean; steerRequestId?: string; verifyNow?: boolean } = {},
   ): Promise<AgentMailMessage | null> {
     return this.store.enqueue(async () => {
       const store = await this.store.load();
@@ -943,7 +962,7 @@ export class AgentMailInjects {
         !mailbox ||
         !message ||
         mailbox.incarnationId !== incarnationId ||
-        mailbox.tombstonedAt ||
+        (mailbox.tombstonedAt && !(mailbox.kind === "pipeline" && verificationRequestId)) ||
         message.toIncarnationId !== incarnationId ||
         message.placement !== "pending-inject"
       )
@@ -969,6 +988,7 @@ export class AgentMailInjects {
         (isRideAlongMessage(message) && !options.joinCoalescing && !verificationRequestId) ||
         (pendingEntry?.retryAt &&
           Date.parse(pendingEntry.retryAt) > Date.now() &&
+          !(options.verifyNow && verificationRequestId) &&
           !(options.joinCoalescing && pendingEntry.coalescing)) ||
         (pendingEntry?.nextAttemptAt && Date.parse(pendingEntry.nextAttemptAt) > Date.now())
       )
@@ -1024,9 +1044,11 @@ export class AgentMailInjects {
       | { outcome: "retry"; reason: string }
       /**
        * Outcome unknown: confirm `requestId` against the journal before
-       * resending — the steer journal when `steer` is set.
+       * resending — the steer journal when `steer` is set. `waiting`: the turn
+       * holds the steer and the agent has not read it, which is an answer, so
+       * it is asked again soon and never counts as an inconclusive check.
        */
-      | { outcome: "verify"; requestId: string; steer?: true },
+      | { outcome: "verify"; requestId: string; steer?: true; waiting?: true },
   ): Promise<AgentMailMessage | null> {
     return this.store.enqueue(async () => {
       const store = await this.store.load();
@@ -1075,8 +1097,11 @@ export class AgentMailInjects {
       } else if (outcome.outcome === "retry" || outcome.outcome === "verify") {
         const retryAttempts =
           (pendingEntry?.retryAttempts ?? 0) + (outcome.outcome === "retry" ? 1 : 0);
+        const waiting = outcome.outcome === "verify" && outcome.waiting === true;
         const verificationAttempts =
-          outcome.outcome === "verify" ? (pendingEntry?.verificationAttempts ?? 0) + 1 : 0;
+          outcome.outcome === "verify" && !waiting
+            ? (pendingEntry?.verificationAttempts ?? 0) + 1
+            : 0;
         const reason = outcome.outcome === "retry" ? "retrying" : "verifying";
         // `beginAgentMailInject` saved the placement reason it replaced.
         const previousReason = pendingEntry?.lastHoldReason;
@@ -1089,9 +1114,11 @@ export class AgentMailInjects {
           verificationAttempts,
           retryAt: new Date(
             Date.now() +
-              agentMailRetryDelayMs(
-                outcome.outcome === "verify" ? verificationAttempts : retryAttempts,
-              ),
+              (waiting
+                ? AGENT_MAIL_STEER_WAIT_POLL_MS
+                : agentMailRetryDelayMs(
+                    outcome.outcome === "verify" ? verificationAttempts : retryAttempts,
+                  )),
           ).toISOString(),
           lastHoldReason: reason,
           ...(outcome.outcome === "verify" ? { verifyRequestId: outcome.requestId } : {}),

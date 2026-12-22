@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the component fixture (e2e/fixture) once for a mobile shell CI job
-# (.github/workflows/ci.yml, "Build component fixture"). The job's three
+# (.github/workflows/ci.yml, "Build component fixture"). The job's
 # component checks preview this build with ORKESTRATOR_E2E_FIXTURE_SERVER=
 # prebuilt, and global setup checks the served entry page against the digest
 # written here (docs/development/testing-guide.md, "The fixture server").

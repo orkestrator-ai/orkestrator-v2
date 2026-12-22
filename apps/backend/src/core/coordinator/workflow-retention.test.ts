@@ -686,6 +686,45 @@ describe("released nodes", () => {
   });
 });
 
+describe("remote work its node no longer has", () => {
+  const remote = (id: string, overrides: Partial<CoordinatorWorkflowAssociation>) =>
+    finished(id, { nodeId: "leaf", ...overrides });
+  const records = [
+    remote("launch", { kind: "environment", resourceId: "env-1", baseCommit: "abc" }),
+    remote("created", { kind: "build-pipeline", createdEnvironmentId: "env-1" }),
+    remote("review", { kind: "multi-review", terminalNotifiedAt: undefined }),
+  ];
+  const selectRemote = (workflows: CoordinatorWorkflowAssociation[]) =>
+    selectCoordinatorWorkflowsToClear({
+      workflows,
+      environmentExists: () => false,
+      resourceState: (item) => (item.remoteGoneAt ? "missing" : "unknown"),
+      now: NOW,
+    });
+
+  test("is kept while unconfirmed and cleared once its node says it is gone", () => {
+    expect(selectRemote(records)).toEqual(new Set());
+    expect(selectRemote(records.map((item) => ({ ...item, remoteGoneAt: OLD })))).toEqual(
+      new Set(["launch", "created", "review"]),
+    );
+  });
+
+  test("still keeps replay, an unfinished delegation and a live outcome watch", () => {
+    const [launch] = records;
+    const gone = { ...launch!, remoteGoneAt: OLD };
+    expect(
+      selectRemote([
+        { ...gone, createdAt: minutesAgo(1) },
+        {
+          ...gone,
+          delegation: { requestedAt: OLD, workerTabId: "tab", state: "running" },
+        },
+        { ...gone, workerOutcome: { observedAt: OLD } },
+      ]),
+    ).toEqual(new Set());
+  });
+});
+
 describe("coordinator workflow store state", () => {
   test("near the limit once less than one cleanup batch is left, full when every record is in use", () => {
     expect(COORDINATOR_WORKFLOW_NEAR_LIMIT).toBe(

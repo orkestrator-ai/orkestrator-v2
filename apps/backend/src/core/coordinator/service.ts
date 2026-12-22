@@ -315,6 +315,13 @@ export class CoordinatorService {
     const registered = await this.remote?.registeredNodeIds?.();
     if (registered) await this.nodeReleases.releaseUnregistered(registered);
     else await this.nodeReleases.deliverNotices();
+    // No registry was ever written: normal until the first node is registered,
+    // but a record that names a node means one was lost. Release nothing.
+    if (
+      registered === null &&
+      (await this.storage.coordinators.listCoordinatorWorkflowNodeIds()).length > 0
+    )
+      throw new Error("Node registry missing");
   }
 
   /**

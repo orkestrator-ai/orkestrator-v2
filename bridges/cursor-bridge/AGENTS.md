@@ -12,7 +12,11 @@ is Grok-only. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
   Cursor-specific shape stops there; nothing downstream should learn a new
   field to render a Cursor turn.
 - `applyInteractionUpdate` never awaits. It runs on the SDK's own callback, so
-  an await there would let a large transcript back-pressure a live run.
+  an await there would let a large transcript back-pressure a live run. It also
+  enforces the display budget itself (`boundTranscriptDuringStreaming`) after
+  every top-level update — an inactive tab issues no reads, so a bound that
+  waited for one would never run. Charge appended bytes as encoded upper bounds
+  and name new parts with `nextPartOrdinal`, never `parts.length`.
 - A tool variant the SDK adds must degrade to a plain card, never throw. The
   SDK is a fast-moving dependency and these branches run mid-turn.
 - Sign-in runs the bridge's own `--login` mode as a short-lived child. Keeping
@@ -80,10 +84,13 @@ is Grok-only. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
   measured-command trigger waits 250 ms after the last change
   (`scheduleDelayedPersist()`). Other triggers write at once, and a failed
   covering write leaves one delayed attempt available. When the
-  aggregate state outgrows `MAX_STATE_FILE_BYTES`, the oldest-touched persisted
-  transcript copies are shed (`src/persistence-budget.ts`). If the recovery
-  metadata alone does not fit, the publication fails with a typed error rather
-  than being skipped.
+  aggregate state outgrows `MAX_STATE_FILE_BYTES`, persisted transcript copies
+  are cut to their newest whole messages, oldest-touched sessions first
+  (`src/persistence-budget.ts`). If the recovery metadata alone does not fit,
+  the publication fails with a typed error rather than being skipped. Each
+  write uses a unique temporary file, flushed before the rename, and the
+  directory is flushed after it: process-crash durable everywhere, power-loss
+  durable on Linux.
 - `GET /session/:id/dispatch` answers `absent` only when the prompt journal
   has no record of the id and is complete for the session
   (`promptJournalComplete`): the bridge created the session with a new agent,

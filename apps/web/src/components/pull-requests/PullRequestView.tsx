@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpDown,
   CircleCheck,
@@ -7,12 +7,16 @@ import {
   MessageSquare,
 } from "lucide-react";
 import {
+  GITHUB_NOT_FOUND_MESSAGE_PREFIX,
   gitHubPullRequestKey,
+  gitHubPullRequestUrl,
+  sameNumberInProjectRepository,
   type GitHubPullRequestDetail,
   type GitHubPullRequestRef,
   type GitHubPullRequestState,
   type GitHubPullRequestViewTab,
 } from "@orkestrator/protocol/github-pull-requests";
+import { gitHubRepositoryOf } from "@orkestrator/protocol/github-repository";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
 import {
   usePullRequestDetail,
@@ -20,10 +24,13 @@ import {
   usePullRequestTimeline,
   useStablePullRequestRef,
 } from "@/hooks/usePullRequestData";
+import { openInBrowser } from "@/lib/backend";
 import { settlePullRequestFallback } from "@/lib/pull-request-load-fallback";
+import { usePullRequestOpener } from "@/lib/pull-request-opener";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useNodeScope } from "@/lib/node-scope/providers";
+import { useProjectStore } from "@/stores/projectStore";
 import { pullRequestsStore, resourceKey, usePullRequestsStore } from "@/stores/pullRequestsStore";
 import { PullRequestChecksMenu } from "./PullRequestChecksMenu";
 import { PullRequestCodeTab } from "./PullRequestCodeTab";
@@ -98,6 +105,33 @@ function OrderToggle({
   );
 }
 
+/**
+ * What the link probably meant when GitHub has no such pull request: the same
+ * number in this project's own repository, which an agent can name under the
+ * wrong owner. `pending` while the projects that decide it are still loading,
+ * so an unloaded store is not read as "no suggestion"; a failed load decides.
+ */
+function useProjectPullRequestSuggestion(
+  ref: GitHubPullRequestRef,
+  projectId: string | undefined,
+  error: string | undefined,
+): { suggestion: GitHubPullRequestRef | null; pending: boolean } {
+  const gitUrl = useProjectStore(
+    (state) => state.projects.find((project) => project.id === projectId)?.gitUrl,
+  );
+  const projectsUnknown = useProjectStore((state) => !state.hasLoaded && !state.error);
+  const notFound = error?.startsWith(GITHUB_NOT_FOUND_MESSAGE_PREFIX) === true;
+  const suggestion = useMemo(() => {
+    if (!notFound) return null;
+    const repository = gitHubRepositoryOf(gitUrl);
+    return repository ? sameNumberInProjectRepository(ref, repository) : null;
+  }, [notFound, gitUrl, ref]);
+  return {
+    suggestion,
+    pending: notFound && projectId !== undefined && gitUrl === undefined && projectsUnknown,
+  };
+}
+
 export function PullRequestView({
   pullRequest,
   projectId,
@@ -114,6 +148,12 @@ export function PullRequestView({
   const [timelineOrder, setTimelineOrder] = useState<SortOrder>("newest");
   const [revealLog, setRevealLog] = useState<{ jobId: number } | null>(null);
   const { detail, loading, error, reload } = usePullRequestDetail(ref, active);
+  const { suggestion, pending: suggestionPending } = useProjectPullRequestSuggestion(
+    ref,
+    projectId,
+    detail ? undefined : error,
+  );
+  const openPullRequest = usePullRequestOpener();
   const pullRequests = useNodeScope().store(pullRequestsStore);
   useEffect(() => {
     // Activation starts its load in the hook's earlier effect. Read the
@@ -123,13 +163,16 @@ export function PullRequestView({
       !active ||
       state.loading.has(resourceKey("detail", gitHubPullRequestKey(ref))) ||
       loading ||
+      suggestionPending ||
       (!detail && !error)
     )
       return;
-    void settlePullRequestFallback(ref, !detail && Boolean(error)).catch(() =>
+    // With a suggestion the notice offers the way on, so the browser is not
+    // sent to a page that GitHub would also answer with "not found".
+    void settlePullRequestFallback(ref, !detail && Boolean(error) && !suggestion).catch(() =>
       toast.error("Could not open the link"),
     );
-  }, [ref, detail, error, loading, active, pullRequests]);
+  }, [ref, detail, error, loading, active, pullRequests, suggestion, suggestionPending]);
   const timeline = usePullRequestTimeline(ref, visited.has("timeline"));
   const files = usePullRequestFiles(ref, visited.has("code"));
   const refreshAll = usePullRequestsStore((state) => state.refreshAll);
@@ -178,10 +221,28 @@ export function PullRequestView({
   const pageWidth = layout === "page" ? "mx-auto w-full max-w-5xl" : "w-full";
   const codeFills = tab === "code" && Boolean(detail) && Boolean(files.files);
 
+  const openSuggestion = (target: GitHubPullRequestRef) => {
+    if (openPullRequest(target, tab)) return;
+    void openInBrowser(gitHubPullRequestUrl(target)).catch(() =>
+      toast.error("Could not open the link"),
+    );
+  };
+
   let body: ReactNode;
   if (!detail) {
     body =
-      error && !loading ? (
+      error && !loading && suggestion ? (
+        <ErrorNotice
+          message={`GitHub could not find #${ref.number} in ${ref.owner}/${ref.repo}. This project's repository is ${suggestion.owner}/${suggestion.repo}, so the link probably names the wrong owner.`}
+          action={{
+            label: `Open #${suggestion.number} in ${suggestion.owner}/${suggestion.repo}`,
+            onClick: () => openSuggestion(suggestion),
+          }}
+          // The message quotes repository names and a number ("token-service", #401).
+          credentialHint={false}
+          onRetry={() => void reload()}
+        />
+      ) : error && !loading ? (
         <ErrorNotice message={error} onRetry={() => void reload()} />
       ) : (
         <SkeletonLines lines={6} />

@@ -29,7 +29,7 @@ describe("environment attention events", () => {
       expect(isEnvironmentAttentionEvent(events[0])).toBe(true);
 
       // Already unread: the badge is re-lit, not raised again.
-      await storage.recordEnvironmentSessionCompletion(environment.id, at(), "agent_failed");
+      await storage.recordEnvironmentSessionCompletion(environment.id, at());
       expect(events).toHaveLength(1);
 
       await storage.setEnvironmentUnread(environment.id, false);
@@ -49,6 +49,64 @@ describe("environment attention events", () => {
         "terminal_finished",
       ]);
       expect(new Set(events.map((event) => event.attentionId)).size).toBe(3);
+    });
+  });
+
+  test("every agent failure raises attention with its tab, whatever the badge already shows", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const events: EnvironmentAttentionEvent[] = [];
+      storage.addEnvironmentAttentionListener((event) => events.push(event));
+      const environment = await storage.addEnvironment(createEnvironment("project-1"));
+      const at = () => new Date().toISOString();
+      const key = (tab: string) => `env-${environment.id}:${tab}`;
+      const fail = (tab: string, completionKey: string) =>
+        storage.recordEnvironmentSessionCompletion(
+          environment.id,
+          at(),
+          "agent_failed",
+          completionKey,
+          key(tab),
+        );
+
+      await storage.recordEnvironmentSessionCompletion(environment.id, at());
+      await fail("a", "turn-1");
+      // The same turn reported again is not another failure.
+      await fail("a", "turn-1");
+      await fail("b", "turn-2");
+      // An unread question outranks the failure on the badge, not in the event.
+      await storage.recordEnvironmentAgentAttention(
+        environment.id,
+        ["question-1"],
+        at(),
+        "agent_question",
+        key("a"),
+      );
+      await fail("b", "turn-3");
+      expect(events.map(({ reason, tabId }) => [reason, tabId])).toEqual([
+        ["agent_finished", undefined],
+        ["agent_failed", "a"],
+        ["agent_failed", "b"],
+        ["agent_question", "a"],
+        ["agent_failed", "b"],
+      ]);
+      expect(events.every(isEnvironmentAttentionEvent)).toBe(true);
+
+      // A source that ends failed raises once too.
+      const start = Date.now() + 1_000;
+      for (const [state, offset, options] of [
+        ["working", 0, {}],
+        ["idle", 1_000, { completionOutcome: "failed" }],
+      ] as const)
+        await storage.setEnvironmentAgentActivity(
+          environment.id,
+          state,
+          new Date(start + offset).toISOString(),
+          "claude-terminal",
+          undefined,
+          false,
+          options,
+        );
+      expect(events.slice(5).map(({ reason }) => reason)).toEqual(["agent_failed"]);
     });
   });
 

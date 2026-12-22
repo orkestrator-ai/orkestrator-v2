@@ -153,6 +153,8 @@ describe("notification sounds", () => {
           coordinatorReport: true,
           agentQuestion: false,
           questionDesktopNotification: true,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     expect(isNotificationSoundEnabled("agent-question")).toBe(false);
@@ -190,6 +192,8 @@ describe("notification sounds", () => {
           coordinatorReport: true,
           agentQuestion: true,
           questionDesktopNotification: false,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
 
@@ -205,6 +209,8 @@ describe("notification sounds", () => {
           coordinatorReport: false,
           agentQuestion: true,
           questionDesktopNotification: false,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     expect(isNotificationSoundEnabled("coordinator-report")).toBe(false);
@@ -217,6 +223,8 @@ describe("notification sounds", () => {
           coordinatorReport: true,
           agentQuestion: true,
           questionDesktopNotification: false,
+          failureDesktopNotification: true,
+          finishedDesktopNotification: false,
         },
       });
     expect(await playConfiguredNotificationSound("agent-stopped")).toBe(false);

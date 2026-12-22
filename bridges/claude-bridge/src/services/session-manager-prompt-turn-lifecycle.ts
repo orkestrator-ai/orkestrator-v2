@@ -138,22 +138,53 @@ export function ownsActiveTurn(turn: TurnState): boolean {
   );
 }
 
+/**
+ * Count a steer as this turn's input before it is written. The turn then waits
+ * for a result that names it, so the result of an interrupt sent first does
+ * not end the turn.
+ */
+export function reserveSteerInput(turn: TurnState, uuid: string): boolean | "capacity-exceeded" {
+  // Only the turn that owns the root conversation can be steered.
+  if (!turn.runtime || turn.runtime.latestTurn !== turn.thisTurn) return false;
+  if (turn.steerUuids.has(uuid)) return true;
+  // Bound all steers for this query, not just the unacknowledged ones:
+  // merged prompt batches and tool-round fold-ins share the result cap.
+  if (turn.steerUuids.size >= MAX_RESULT_INPUT_UUIDS - 1) return "capacity-exceeded";
+  turn.latestSteerUuid = uuid;
+  turn.steerUuids.add(uuid);
+  turn.unansweredSteerUuids.add(uuid);
+  return true;
+}
+
+/**
+ * Count the steer an interrupt is about to be sent for. The interrupted
+ * result is then this steer's doing even when it names no input at all, as in
+ * a continuation the CLI started by itself (`resultInterruptedForSteer`).
+ */
+export function reserveInterruptingSteer(
+  turn: TurnState,
+  uuid: string,
+): boolean | "capacity-exceeded" {
+  const reserved = reserveSteerInput(turn, uuid);
+  if (reserved === true) turn.interruptingSteerUuid = uuid;
+  return reserved;
+}
+
 export function pushSteerInput(
   turn: TurnState,
   message: SDKUserMessage,
 ): boolean | "capacity-exceeded" {
-  // Only the turn that owns the root conversation can be steered.
-  if (!turn.runtime || turn.runtime.latestTurn !== turn.thisTurn) return false;
-  // Bound all steers for this query, not just the unacknowledged ones:
-  // merged prompt batches and tool-round fold-ins share the result cap.
-  if (turn.steerUuids.size >= MAX_RESULT_INPUT_UUIDS - 1) return "capacity-exceeded";
-  const pushed = turn.runtime.input.push(message);
-  if (pushed && typeof message.uuid === "string" && message.uuid) {
-    turn.latestSteerUuid = message.uuid;
-    turn.steerUuids.add(message.uuid);
-    turn.unansweredSteerUuids.add(message.uuid);
-  }
-  return pushed;
+  const { uuid } = message;
+  if (typeof uuid !== "string" || !uuid) return false;
+  const previous = turn.latestSteerUuid;
+  const reserved = reserveSteerInput(turn, uuid);
+  if (reserved !== true) return reserved;
+  if (turn.runtime!.input.push(message)) return true;
+  turn.steerUuids.delete(uuid);
+  turn.unansweredSteerUuids.delete(uuid);
+  if (turn.latestSteerUuid === uuid)
+    turn.latestSteerUuid = previous === uuid ? undefined : previous;
+  return false;
 }
 
 export function publishStreamUsage(turn: TurnState, message: unknown) {

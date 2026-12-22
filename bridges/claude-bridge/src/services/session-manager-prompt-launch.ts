@@ -1,5 +1,6 @@
 import { claudeResumeExtraArgs } from "./claude-account-switch.js";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { settleSteersOfEndedRuntime } from "./claude-steer-delivery.js";
 import { replayRecorder } from "./replay-recorder.js";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { eventEmitter } from "./event-emitter.js";
@@ -118,6 +119,7 @@ function endClaudeRuntime(
   disarmClaudeRuntimeIdleDetach(runtime);
   // Nothing reads the held prompt any more; release it.
   runtime.input.close();
+  void settleSteersOfEndedRuntime(runtime);
   const { session, control } = runtime;
   const killedBy =
     session.claudeRuntime === runtime && !runtime.abortController.signal.aborted
@@ -337,6 +339,7 @@ function launchClaudeRuntime(
   });
   const liveQuery = Object.assign(queryIterator, {
     pushInput: (message: SDKUserMessage) => turnFor().pushSteerInput(message),
+    reserveInput: (uuid: string) => turnFor().reserveSteerInput(uuid),
   });
   const created = createClaudeRuntime({
     session,

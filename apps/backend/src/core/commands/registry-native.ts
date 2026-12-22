@@ -21,6 +21,7 @@ import {
   getNativeAgentSessionCommand,
   getNativeAgentSessionStateUpdateCommand,
   getNativeAgentSignInResendCommand,
+  setNativeAgentUsageLimitResumeCommand,
   getNativeAgentToolDetailsCommand,
   getNativeAgentToolOutputCommand,
   getNativeAgentTranscriptUpdateCommand,
@@ -53,6 +54,7 @@ import {
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
 import { NATIVE_AGENT_LEAN_UPDATE_VERSION } from "@orkestrator/protocol/native-agent-lean-update";
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
+import { USAGE_LIMIT_RESUME_ACTIONS } from "@orkestrator/protocol/usage-limit-resume";
 import { nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { resetAgentMailBudget } from "./registry-mail.js";
 import {
@@ -286,6 +288,22 @@ export function registerNativeAgentCommands(
       agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
       logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
     });
+  });
+
+  // "Resume at reset" on a turn a usage limit stopped, and its cancel.
+  register(setNativeAgentUsageLimitResumeCommand, async (args, context) => {
+    const action = USAGE_LIMIT_RESUME_ACTIONS.find((entry) => entry === args.action);
+    if (!action) throw new Error("Expected action to be schedule, now or cancel");
+    const nativeAgents = context.nativeAgents;
+    if (!nativeAgents) throw new Error("Native agent service is unavailable");
+    const stop = await nativeAgents.usageLimitResumes.act({
+      environmentId: asNonBlankString(args.environmentId, "environmentId"),
+      agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
+      logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
+      requestId: asNonBlankString(args.requestId, "requestId"),
+      action,
+    });
+    return { stop: stop ? { ...stop } : null };
   });
 
   // Which of an environment's sessions are working or need input, for the tab
@@ -637,6 +655,7 @@ export function registerNativeAgentCommands(
       agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
       logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
       messageId: asNonBlankString(args.messageId, "messageId"),
+      ...(args.interrupt === true ? { interrupt: true } : {}),
     });
   });
 

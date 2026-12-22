@@ -51,6 +51,12 @@ export interface RemotePullRequestReading {
   deleting?: boolean;
 }
 
+/** A piece of work on another node, as `CoordinatorRemoteAccess.workGone` asks about it. */
+export interface RemoteWork {
+  kind: "environment" | "build-pipeline" | "multi-review";
+  id: string;
+}
+
 export interface CoordinatorRemoteAccess {
   workerState(nodeId: string, environmentId: string, tabId: string): Promise<RemoteWorkerState>;
   /** The worker's last assistant text, best effort. */
@@ -84,6 +90,12 @@ export interface CoordinatorRemoteAccess {
     nodeId: string,
     environmentId: string,
   ): Promise<RemotePullRequestReading | null | "unavailable">;
+  /**
+   * Whether the node says it no longer has this work. True only when the node
+   * answered that there is no such record: the environment, or for a review or
+   * pipeline the workflow itself or the environment it ran in.
+   */
+  workGone?(nodeId: string, work: RemoteWork): Promise<boolean | "unavailable">;
   nodeName(nodeId: string): Promise<string>;
   /**
    * Collect a node's outbox. Without `from`, true only after a complete drain,
@@ -94,7 +106,9 @@ export interface CoordinatorRemoteAccess {
   collectMail?(nodeId: string, from?: { environmentId: string; tabId: string }): Promise<boolean>;
   /**
    * Every node this command node still controls. A record naming any other
-   * node is released on the sweep (`node-release.ts`).
+   * node is released on the sweep (`node-release.ts`). `null` when no node
+   * registry was ever written; rejects when it cannot be read whole. Neither
+   * is evidence that a node is gone.
    */
-  registeredNodeIds?(): Promise<ReadonlySet<string>>;
+  registeredNodeIds?(): Promise<ReadonlySet<string> | null>;
 }

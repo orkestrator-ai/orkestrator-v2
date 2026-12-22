@@ -406,7 +406,7 @@ async function openDesktopSurface(topology: Topology): Promise<Surface> {
             orkestrator: { connections: { connect(input: object): Promise<unknown> } };
           }
         ).orkestrator;
-        await api.connections.connect({ address, token, nickname: "Multi-node command node" });
+        await api.connections.connect({ address, token });
       },
       { address: command.origin, token: command.gateway.secret() },
     );

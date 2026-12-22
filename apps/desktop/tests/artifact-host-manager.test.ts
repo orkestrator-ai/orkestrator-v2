@@ -989,6 +989,36 @@ describe("artifact host lifecycle", () => {
     expect(contents.close).toHaveBeenCalled();
   });
 
+  test.each(["rejects the check", "is gone", "never answers"] as const)(
+    "a frame whose process was ended is reported unresponsive when it %s",
+    async (how) => {
+      const harness = createHarness();
+      const { session, contents } = await openLive(harness);
+      const child = loadDocuments(session, contents);
+      child.url = CONTENT_URL;
+      contents.mainFrame.frames = [child];
+      contents.emit("dom-ready");
+      await Promise.resolve();
+      contents.mainFrame.drains.shift()!.resolve({ messages: [readyMessage()], dropped: 0 });
+      const reported = new Promise<void>((resolve) => {
+        const push = harness.events.push.bind(harness.events);
+        harness.events.push = (...events) => {
+          if (events.some((event) => event.type === "unresponsive")) resolve();
+          return push(...events);
+        };
+      });
+      if (how === "is gone") contents.mainFrame.frames = [];
+      else if (how === "never answers") child.hung = true;
+      else
+        child.executeJavaScript.mockImplementation(() =>
+          Promise.reject(new Error("Render frame was disposed")),
+        );
+      await reported;
+      expect(harness.events.at(-1)).toEqual({ hostId: "host-1", type: "unresponsive" });
+      harness.manager.close("host-1");
+    },
+  );
+
   test("window close destroys the host and refuses further opens", async () => {
     const harness = createHarness();
     const { view, session } = await openLive(harness);

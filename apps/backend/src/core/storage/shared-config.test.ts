@@ -119,6 +119,8 @@ describe("defaultConfig", () => {
       coordinatorReport: true,
       agentQuestion: true,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
   });
 

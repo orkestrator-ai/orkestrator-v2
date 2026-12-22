@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import { runCommand } from "@orkestrator/protocol/node/command-capture";
 import {
   stripSystemInstructions,
   wrapSystemInstructions,
@@ -117,8 +121,9 @@ describe("general instructions once per agent", () => {
     state: ReturnType<typeof newSessionState>,
     agent: FakeAgent,
     text: string,
+    cwd?: string,
   ): Promise<void> {
-    const handle = await dispatchPrompt(state, agent, { prompt: text, images: [] });
+    const handle = await dispatchPrompt(state, agent, { prompt: text, images: [] }, cwd);
     await handle.completion;
   }
 
@@ -131,6 +136,34 @@ describe("general instructions once per agent", () => {
     expect(sent(agent, 0)).toContain(agentSystemInstructions());
     expect(sent(agent, 1)).toBe("second");
     expect(state.generalInstructions?.agentId).toBe("fake-agent");
+  });
+
+  test("a dispatched prompt names the checkout's GitHub repository, once per agent", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "cursor-origin-"));
+    try {
+      await runCommand("git", ["init", "--quiet"], { cwd: checkout });
+      const state = session();
+      const agent = fakeAgent();
+      await prompt(state, agent, "first", checkout);
+      expect(sent(agent, 0)).toBe(`first\n\n${wrapSystemInstructions(agentSystemInstructions())}`);
+      await runCommand("git", ["remote", "add", "origin", "git@github.com:acme/widget.git"], {
+        cwd: checkout,
+      });
+      const line = gitHubRepositoryInstruction({ owner: "acme", name: "widget" })!;
+      await prompt(state, agent, "second", checkout);
+      expect(sent(agent, 1)).toBe(
+        `second\n\n${wrapSystemInstructions(agentSystemInstructions([line]))}`,
+      );
+      await prompt(state, agent, "third", checkout);
+      expect(sent(agent, 2)).toBe("third");
+
+      const readOnly = session();
+      readOnly.readOnly = true;
+      await prompt(readOnly, agent, "inspect", checkout);
+      expect(sent(agent, 3)).toBe("inspect");
+    } finally {
+      await rm(checkout, { recursive: true, force: true });
+    }
   });
 
   test("a new agent after a failed resume gets them", async () => {

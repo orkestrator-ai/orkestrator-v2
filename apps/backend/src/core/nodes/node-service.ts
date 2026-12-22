@@ -108,6 +108,7 @@ export interface NodeServiceStorage extends ControllerSettingsStorage {
     | "getControllerSettings"
     | "mutateControllerSettings"
     | "getNodeRegistry"
+    | "getNodeRegistryStrict"
     | "mutateNodeRegistry"
     | "getNodeAttachments"
     | "mutateNodeAttachments"
@@ -1735,10 +1736,12 @@ export class NodeService {
   /**
    * Every node this command node still controls or is handing over: what a
    * record naming any other node can no longer reach. A forgotten node whose
-   * detach is pending is not in it.
+   * detach is pending is not in it. `null` when no registry was ever written,
+   * which says nothing about any node; throws when it cannot be read whole.
    */
-  async registeredNodeIds(): Promise<Set<string>> {
-    const registry = await this.storage.nodes.getNodeRegistry(true);
+  async registeredNodeIds(): Promise<Set<string> | null> {
+    const registry = await this.storage.nodes.getNodeRegistryStrict();
+    if (!registry) return null;
     return new Set<string>([
       ...registry.nodes.map((node) => node.nodeId),
       ...(registry.pendingHandover ? [registry.pendingHandover.target.nodeId] : []),

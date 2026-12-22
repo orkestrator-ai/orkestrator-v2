@@ -21,6 +21,7 @@ import {
   ProviderUnavailableError,
   isEnvironmentReadyForAgents,
 } from "./service-shared.js";
+import { asRecord } from "../agent-provider-runtime.js";
 import {
   coordinatorIdFromRuntimeId,
   coordinatorConversationIdFromRuntimeId,
@@ -428,10 +429,19 @@ export class NativeAgentMailInjection {
             ? "not-dispatched"
             : "unknown";
       }
+      // Claude never read it, so it is back in the queue, which delivers it.
+      const queue = await this.host.storage.getPromptQueue(
+        `${input.agent}\0${input.logicalSessionKey}`,
+      );
+      if (
+        queue?.inFlight?.requestId === input.requestId ||
+        queue?.messages.some((message) => asRecord(message)?.id === input.requestId)
+      )
+        return "dispatched";
       const status = await (
         await this.host.provider(input)
       ).steerStatus?.(session.providerSessionId, input.requestId);
-      return status === "dispatched"
+      return status === "dispatched" || status === "waiting"
         ? "dispatched"
         : status === "absent"
           ? "not-dispatched"

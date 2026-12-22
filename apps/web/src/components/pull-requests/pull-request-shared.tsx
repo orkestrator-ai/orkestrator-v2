@@ -71,14 +71,23 @@ export function ErrorNotice({
   message,
   onRetry,
   retrying,
+  action,
+  credentialHint = isCredentialError(message),
   className,
 }: {
   message: string;
   onRetry?: () => void;
   retrying?: boolean;
+  /** The likelier way out, shown before Retry. */
+  action?: { label: string; onClick: () => void };
+  /**
+   * Whether to point at the GitHub credentials settings. Defaults to what the
+   * message's words suggest; pass it when the message quotes names, which can
+   * contain the same words.
+   */
+  credentialHint?: boolean;
   className?: string;
 }) {
-  const credential = isCredentialError(message);
   return (
     <div
       role="alert"
@@ -91,7 +100,7 @@ export function ErrorNotice({
         <AlertCircle className="mt-0.5 size-4 shrink-0" />
         <div className="min-w-0 flex-1 space-y-1">
           <p className="break-words">{message}</p>
-          {credential && (
+          {credentialHint && (
             <p className="text-xs text-failure/80">
               The pull request viewer uses the GitHub credentials configured in Settings → Version
               control. Add a token there (or enable host GitHub CLI credentials) and retry.
@@ -99,21 +108,34 @@ export function ErrorNotice({
           )}
         </div>
       </div>
-      {onRetry && (
-        <Button
-          variant="outline"
-          size="sm"
-          className="mt-2 h-7 text-xs"
-          onClick={onRetry}
-          disabled={retrying}
-        >
-          {retrying ? (
-            <Loader2 className="size-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="size-3.5" />
+      {(action || onRetry) && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {action && (
+            <Button
+              size="sm"
+              className="h-auto min-h-7 max-w-full whitespace-normal break-words py-1 text-left text-xs"
+              onClick={action.onClick}
+            >
+              {action.label}
+            </Button>
           )}
-          Retry
-        </Button>
+          {onRetry && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={onRetry}
+              disabled={retrying}
+            >
+              {retrying ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="size-3.5" />
+              )}
+              Retry
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

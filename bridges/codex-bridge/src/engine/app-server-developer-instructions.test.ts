@@ -10,7 +10,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import { runCommand } from "@orkestrator/protocol/node/command-capture";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { BUILD, harness, thread } from "./app-server-engine-test-harness.js";
 import type { EngineTurnConfig } from "./types.js";
@@ -162,6 +166,19 @@ describe("the repository's AGENTS.md on Codex threads", () => {
     expect(instructions).toStartWith(agentSystemInstructions());
     expect(instructions).toContain("# Repository instructions (AGENTS.md)");
     expect(instructions).toContain("Always show visual changes as images.");
+  });
+
+  test("a GitHub checkout is named after the shared instructions", async () => {
+    await runCommand("git", ["init", "--quiet"], { cwd: workspace });
+    await runCommand("git", ["remote", "add", "origin", "git@github.com:acme/widget.git"], {
+      cwd: workspace,
+    });
+    expect(await instructionsFor({ projectResources: true })).toBe(
+      `${agentSystemInstructions()}\n\n${gitHubRepositoryInstruction({ owner: "acme", name: "widget" })}`,
+    );
+    expect(
+      await instructionsFor({ id: "coordinator-read-only", projectResources: false }),
+    ).toBeUndefined();
   });
 
   test("a thread that loads the project leaves it to Codex", async () => {

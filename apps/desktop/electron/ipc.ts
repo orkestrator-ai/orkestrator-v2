@@ -60,6 +60,8 @@ import {
   showOnPageInput,
   startCaptureInput,
 } from "./browser-preview-capture-validation.js";
+import type { AttentionBadge } from "./attention-badge.js";
+import { registerAttentionHandlers } from "./attention-ipc.js";
 import { registerArtifactHostIpc, type ArtifactHostController } from "./artifact-host-ipc.js";
 import { parseNodeId } from "./node-ipc.js";
 import { incompatibilityIpcMessage } from "@orkestrator/protocol/contract/errors";
@@ -290,11 +292,6 @@ export type MainIpcDependencies = {
     token: string,
     event?: IpcEventLike,
   ) => Promise<ConnectionList>;
-  renameConnection: (
-    connectionId: string,
-    nickname: string | null,
-    event?: IpcEventLike,
-  ) => Promise<ConnectionList>;
   useConnection: (connectionId: string, event?: IpcEventLike) => Promise<ConnectionList>;
   previewCommandHandover: (
     targetConnectionId: string,
@@ -325,6 +322,8 @@ export type MainIpcDependencies = {
    * Decides only whether Help offers Open Developer Tools.
    */
   setRendererDebugLogging?: (event: IpcEventLike, enabled: boolean) => void;
+  /** The app icon's count and which window notifies, over every window. */
+  attentionBadge?: Pick<AttentionBadge, "report" | "claim" | "share">;
   trustedRendererUrl: string;
 };
 
@@ -400,7 +399,6 @@ export function registerMainIpc({
   probeConnection,
   connectToRemote,
   updateConnectionToken,
-  renameConnection,
   useConnection,
   previewCommandHandover,
   handOverCommandNode,
@@ -412,6 +410,7 @@ export function registerMainIpc({
   browserPreviewRouting,
   getArtifactHosts,
   setRendererDebugLogging,
+  attentionBadge,
   trustedRendererUrl,
   nodes,
 }: MainIpcDependencies): void {
@@ -642,10 +641,9 @@ export function registerMainIpc({
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw new Error("Expected connection details");
     }
-    const { address, token, nickname, select, connectionId } = input as {
+    const { address, token, select, connectionId } = input as {
       address?: unknown;
       token?: unknown;
-      nickname?: unknown;
       select?: unknown;
       connectionId?: unknown;
     };
@@ -655,14 +653,10 @@ export function registerMainIpc({
     if (typeof address !== "string" || typeof token !== "string") {
       throw new Error("Expected an address and gateway token");
     }
-    if (nickname !== undefined && typeof nickname !== "string") {
-      throw new Error("Expected the nickname to be a string");
-    }
     return connectToRemote(
       {
         address,
         token,
-        ...(nickname === undefined ? {} : { nickname }),
         ...(select === false ? { select: false } : {}),
         ...(typeof connectionId === "string" ? { connectionId, select: false } : {}),
       },
@@ -685,13 +679,6 @@ export function registerMainIpc({
       throw new Error("Expected a connection ID and gateway token");
     }
     return updateConnectionToken(connectionId, token, event);
-  });
-  handle("orkestrator:connections:rename", (event, connectionId: unknown, nickname: unknown) => {
-    if (typeof connectionId !== "string") throw new Error("Expected a connection ID");
-    if (nickname !== null && typeof nickname !== "string") {
-      throw new Error("Expected a nickname string or null");
-    }
-    return renameConnection(connectionId, nickname, event);
   });
   handle("orkestrator:connections:forget", (event, connectionId: unknown) => {
     if (typeof connectionId !== "string") throw new Error("Expected a connection ID");
@@ -746,6 +733,7 @@ export function registerMainIpc({
     setRendererDebugLogging(event, enabled);
     return true;
   });
+  registerAttentionHandlers(handle, attentionBadge);
 
   const previews = (event: IpcEventLike): BrowserPreviewController => {
     const resolved = getBrowserPreviews?.(event) ?? browserPreviews;

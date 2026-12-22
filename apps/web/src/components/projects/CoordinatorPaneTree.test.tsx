@@ -1,6 +1,12 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import * as sortable from "@dnd-kit/sortable";
+import { MOBILE_SHELL_MEDIA_QUERY } from "@/components/layout/MobileAppShellLayout";
+import {
+  FloatingNotice,
+  FloatingNoticeAnchor,
+  FloatingNoticeLayer,
+} from "@/components/ui/floating-notice";
 import {
   collectCoordinatorLeaves,
   focusedCoordinatorConversationId,
@@ -110,11 +116,24 @@ function renderTree(layout: CoordinatorPaneLayout, onFocusPane = mock((_paneId: 
         </SortableCoordinatorTab>
       )}
       renderStripActions={() => <button type="button">New</button>}
-      renderContent={(pane) => <button type="button">Content {pane.id}</button>}
+      renderContent={(pane, _isFocused, isTopRight) => (
+        <button type="button" data-top-right={isTopRight}>
+          Content {pane.id}
+        </button>
+      )}
     />,
   );
   return onFocusPane;
 }
+
+test("tells only the group in the top right corner that it is there", () => {
+  const layout = twoGroups();
+  renderTree(layout);
+  const [left, right] = collectCoordinatorLeaves(layout.root);
+  const mark = (id: string) =>
+    screen.getByRole("button", { name: `Content ${id}` }).getAttribute("data-top-right");
+  expect([mark(left!.id), mark(right!.id)]).toEqual(["false", "true"]);
+});
 
 test("each group is a labelled tab list whose panel is labelled by its front tab", () => {
   const layout = twoGroups();
@@ -215,4 +234,97 @@ test("entering content from its own tab strip focuses the group", () => {
     relatedTarget: tab,
   });
   expect(onFocusPane).toHaveBeenCalledWith(left!.id);
+});
+
+/** The coordinator page's layers: a panel-wide notice over groups that own their stacks. */
+function panelWithNotice(layout: CoordinatorPaneLayout, onFocusPane: (paneId: string) => void) {
+  return (
+    <FloatingNoticeLayer anchor={false}>
+      <FloatingNotice
+        tone="error"
+        role="alert"
+        label="Work records full"
+        summary="Work records full"
+        actions={<button type="button">Notice action</button>}
+      />
+      <FloatingNoticeAnchor />
+      <CoordinatorPaneTree
+        layout={layout}
+        onLayoutChange={() => {}}
+        onFocusPane={onFocusPane}
+        conversationLabel={(id) => id}
+        renderTab={(id) => (
+          <button key={id} type="button" role="tab">
+            {id}
+          </button>
+        )}
+        renderStripActions={() => null}
+        renderContent={(pane, _isFocused, isTopRight) => (
+          <FloatingNoticeLayer independent hostsOuterNotices={isTopRight}>
+            <button type="button">Content {pane.id}</button>
+          </FloatingNoticeLayer>
+        )}
+      />
+    </FloatingNoticeLayer>
+  );
+}
+
+const paneElement = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-coordinator-pane="${id}"]`)!;
+
+test("tabbing through a hosted panel notice into its group's content focuses the group", () => {
+  const layout = twoGroups();
+  const [, right] = collectCoordinatorLeaves(layout.root);
+  const onFocusPane = mock((_paneId: string) => {});
+  render(panelWithNotice(layout, onFocusPane));
+  const action = screen.getByRole("button", { name: "Notice action" });
+  expect(paneElement(right!.id).contains(action)).toBe(true);
+  // React delivers the notice's own focus through the group's portal host too.
+  const tab = screen.getByRole("tab", { name: "c" });
+  fireEvent.focus(action, { relatedTarget: tab });
+  expect(onFocusPane.mock.calls).toEqual([[right!.id]]);
+  // Entering the content from the notice focuses the group by itself, whatever
+  // became of that first call: this layout never made the group active.
+  onFocusPane.mockClear();
+  fireEvent.focus(screen.getByRole("button", { name: `Content ${right!.id}` }), {
+    relatedTarget: action,
+  });
+  expect(onFocusPane.mock.calls).toEqual([[right!.id]]);
+});
+
+test("in the mobile switcher the panel notice follows the group on screen, once and quietly", () => {
+  const matchMedia = spyOn(window, "matchMedia").mockImplementation(
+    (query) =>
+      ({
+        matches: query === MOBILE_SHELL_MEDIA_QUERY,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList,
+  );
+  try {
+    const layout = twoGroups();
+    const [left, right] = collectCoordinatorLeaves(layout.root);
+    const onFocusPane = () => {};
+    const { rerender } = render(panelWithNotice(layout, onFocusPane));
+    const holders = () =>
+      screen
+        .getAllByText("Work records full")
+        .map((text) =>
+          text.closest("[data-coordinator-pane]")?.getAttribute("data-coordinator-pane"),
+        );
+    const parked = (id: string) => paneElement(id).closest("[inert]") !== null;
+    // The left group is on screen, though the right one is in the desktop corner.
+    expect(holders()).toEqual([left!.id]);
+    expect([parked(left!.id), parked(right!.id)]).toEqual([false, true]);
+    expect(screen.getByRole("alert", { name: "Work records full" })).toBeTruthy();
+
+    rerender(panelWithNotice({ ...layout, activePaneId: right!.id }, onFocusPane));
+    expect(holders()).toEqual([right!.id]);
+    expect([parked(left!.id), parked(right!.id)]).toEqual([true, false]);
+    expect(screen.queryByRole("alert") === null).toBe(true);
+    expect(screen.getByRole("region", { name: "Work records full" })).toBeTruthy();
+  } finally {
+    matchMedia.mockRestore();
+  }
 });

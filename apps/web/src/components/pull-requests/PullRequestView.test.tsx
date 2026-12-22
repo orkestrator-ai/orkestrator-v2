@@ -1,15 +1,20 @@
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import type { GitHubPullRequestDetail } from "@orkestrator/protocol/github-pull-requests";
+import type {
+  GitHubPullRequestDetail,
+  GitHubPullRequestRef,
+} from "@orkestrator/protocol/github-pull-requests";
+import { armPullRequestFallback } from "@/lib/pull-request-load-fallback";
+import { PullRequestOpenerProvider } from "@/lib/pull-request-opener";
 import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import type { Environment } from "@/types";
 import { uiStore } from "@/stores/uiStore";
 import { mockWriteText } from "../../../../../tests/mocks/clipboard";
-import { mockToastSuccess } from "../../../../../tests/mocks/sonner";
+import { mockToastError, mockToastSuccess } from "../../../../../tests/mocks/sonner";
 import { PullRequestView } from "./PullRequestView";
 import { mergeBlockedReason, mergeWarning } from "./pull-request-format";
 import {
@@ -58,7 +63,7 @@ beforeEach(() => {
   restoreDomains = () => domains.mockRestore();
   resetPullRequestsStore();
   appCommandStore(environmentStore).setState({ environments: [] });
-  appCommandStore(projectStore).setState({ projects: [] });
+  appCommandStore(projectStore).setState({ projects: [], hasLoaded: false, error: null });
   appCommandStore(configStore).setState({ config: originalConfig });
 });
 
@@ -145,6 +150,135 @@ describe("PullRequestView", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     await waitFor(() => expect(callsFor("get_github_pull_request_files")).toHaveLength(1));
     expect(await screen.findByText("0 / 1 viewed")).toBeTruthy();
+  });
+
+  describe("a pull request GitHub cannot find", () => {
+    const notFound =
+      "GitHub could not find the requested repository, pull request, or comment while trying to load pull request #42. It may have been deleted, or the token may not have access.";
+
+    function trackProject(gitUrl: string) {
+      trackWidgetProject("main");
+      appCommandStore(projectStore).setState((state) => ({
+        projects: state.projects.map((project) => ({ ...project, gitUrl })),
+        hasLoaded: true,
+      }));
+    }
+
+    function renderMissing(
+      owner: string,
+      repo: string,
+      {
+        number = 42,
+        gitUrl = "git@github.com:acme/widget.git" as string | null,
+        accepts = true,
+      } = {},
+    ) {
+      // Null leaves the project store as a new window has it: not loaded yet.
+      if (gitUrl) trackProject(gitUrl);
+      mockToastError.mockClear();
+      installBackend({
+        get_github_pull_request: () => Promise.reject(new Error(notFound)),
+      });
+      const wrong = { owner, repo, number };
+      armPullRequestFallback(wrong);
+      const open = mock((_ref: GitHubPullRequestRef, _view?: string) => accepts);
+      renderInAppCommandScope(
+        <PullRequestOpenerProvider open={open}>
+          <PullRequestView pullRequest={wrong} projectId="project-widget" layout="sidebar" />
+        </PullRequestOpenerProvider>,
+      );
+      return open;
+    }
+
+    test("under another owner offers the same number in the project's repository", async () => {
+      const open = renderMissing("ada", "Widget");
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("could not find #42 in ada/Widget");
+      expect(alert.textContent).toContain("This project's repository is acme/widget");
+      expect(within(alert).queryByText(/Settings → Version control/) === null).toBe(true);
+      expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+      fireEvent.click(within(alert).getByRole("button", { name: "Open #42 in acme/widget" }));
+      expect(open).toHaveBeenCalledWith({ owner: "acme", repo: "widget", number: 42 }, "summary");
+      // No browser fallback: it would only show GitHub's own "not found" page.
+      expect(mockToastError).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ["design-tokens", 42],
+      ["token-service", 42],
+      ["credential-store", 42],
+      ["widget", 401],
+    ])("the offer for %s #%i never shows the credentials hint", async (name, number) => {
+      renderMissing("ada", name, { number, gitUrl: `git@github.com:acme/${name}.git` });
+      const alert = await screen.findByRole("alert");
+      expect(
+        within(alert).getByRole("button", { name: `Open #${number} in acme/${name}` }),
+      ).toBeTruthy();
+      expect(within(alert).queryByText(/Settings → Version control/) === null).toBe(true);
+    });
+
+    test("the offer opens in the browser when nothing in the app can host it", async () => {
+      const openExternal = mock((_url: string) => Promise.resolve());
+      const original = window.orkestrator;
+      window.orkestrator = {
+        ...original,
+        shell: { ...original?.shell, openExternal },
+      } as never;
+      try {
+        const open = renderMissing("ada", "widget", { accepts: false });
+        fireEvent.click(await screen.findByRole("button", { name: "Open #42 in acme/widget" }));
+        expect(open).toHaveBeenCalledTimes(1);
+        await waitFor(() =>
+          expect(openExternal.mock.calls).toEqual([["https://github.com/acme/widget/pull/42"]]),
+        );
+      } finally {
+        window.orkestrator = original;
+      }
+    });
+
+    const fallbackToasts = () =>
+      mockToastError.mock.calls.filter(
+        ([message]: unknown[]) => message === "Could not load the pull request",
+      );
+
+    test("the browser fallback waits for the projects that decide the offer", async () => {
+      renderMissing("ada", "widget", { gitUrl: null });
+      await screen.findByRole("alert");
+      expect(fallbackToasts()).toHaveLength(0);
+      act(() => trackProject("git@github.com:acme/widget.git"));
+      expect(await screen.findByRole("button", { name: "Open #42 in acme/widget" })).toBeTruthy();
+      expect(fallbackToasts()).toHaveLength(0);
+    });
+
+    test.each([
+      ["load without this one", { hasLoaded: true }],
+      ["cannot be loaded", { error: "Failed to load projects" }],
+    ])("the browser fallback runs once the projects %s", async (_label, settled) => {
+      renderMissing("ada", "widget", { gitUrl: null });
+      await screen.findByRole("alert");
+      expect(fallbackToasts()).toHaveLength(0);
+      act(() => appCommandStore(projectStore).setState(settled));
+      await waitFor(() => expect(fallbackToasts()).toHaveLength(1));
+    });
+
+    test.each([
+      ["the project's own repository", "acme", "widget"],
+      ["a different repository", "ada", "gadget"],
+    ])("in %s keeps the plain error and the browser fallback", async (_label, owner, repo) => {
+      renderMissing(owner, repo);
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(notFound);
+      expect(within(alert).getByText(/Settings → Version control/)).toBeTruthy();
+      expect(within(alert).queryByRole("button", { name: /^Open #/ }) === null).toBe(true);
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith(
+          "Could not load the pull request",
+          expect.objectContaining({
+            action: expect.objectContaining({ label: "Open on GitHub" }),
+          }),
+        ),
+      );
+    });
   });
 
   test("shows an inline credential hint and retries a failed load", async () => {

@@ -13,6 +13,7 @@ describe("settings search", () => {
   test("finds a setting by its label first", () => {
     expect(ids("scrollback")[0]).toBe("terminal.scrollback");
     expect(ids("Auto-steer")[0]).toBe("general.auto-steer");
+    expect(ids("usage limit resets")[0]).toBe("general.usage-limit-resume");
   });
 
   test("finds settings by curated aliases and says which alias matched", () => {

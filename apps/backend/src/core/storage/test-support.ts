@@ -1,4 +1,5 @@
 import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
+import type { AgentMailStore } from "./agent-mail-store.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -265,6 +266,18 @@ export function storageInternals(storage: StorageService): {
   repos: StorageRepositories;
 } {
   return storage as unknown as { context: StorageContext; repos: StorageRepositories };
+}
+
+/** Time passed: every unconfirmed mail dispatch may be checked again now. */
+export async function makeMailChecksDue(storage: StorageService): Promise<void> {
+  const { store } = storageInternals(storage).repos.agentMailInjects as unknown as {
+    store: AgentMailStore;
+  };
+  await store.enqueue(async () => {
+    const mail = await store.load();
+    for (const entry of mail.pendingInject) delete entry.retryAt;
+    await store.save(mail);
+  });
 }
 
 /** The open database of a running `StorageService`. */

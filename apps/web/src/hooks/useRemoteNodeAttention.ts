@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
 
 import type { EnvironmentAttentionEvent } from "@orkestrator/protocol/environment-attention";
+import type { BackendId } from "@orkestrator/protocol/federation";
 
 import { startWindowAttention, type AttentionSource } from "@/lib/federation/window-attention";
-import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { portalStore } from "@/lib/portal/portal-store";
 
@@ -36,33 +36,24 @@ export function useRemoteNodeAttention(
 }
 
 /**
- * How a desktop notification names and opens another node's environment: from
- * that node's summary (every tier has one), and opens it through
- * `openMachineWorkspace`, in the window's own tree.
+ * How a desktop notification names another node's environment: by its project
+ * and its own name, from that node's summary, which every tier has. Never by
+ * its machine: a notification is shown outside the app and names no host.
  */
 export function remoteAttentionTarget(
   nodeId: string,
   projectId: string,
   environmentId: string,
-): { nodeId: string; label: string | null; open: () => void } {
+): { nodeId: BackendId; label: string | null; home: boolean } {
   const node = portalStore.store.getState().nodes.find((candidate) => candidate.nodeId === nodeId);
   const project = node?.projects.find((candidate) => candidate.ref.projectId === projectId);
   const environment = node?.environments.find(
     (candidate) => candidate.ref.environmentId === environmentId,
   );
   const environmentName = environment?.isProjectHome ? "Project home" : environment?.name;
-  const label =
-    [node?.view.displayName, project?.name, environmentName].filter(Boolean).join(" · ") || null;
   return {
-    nodeId,
-    label,
-    open: () =>
-      openMachineWorkspace({
-        connectionId: nodeId,
-        projectId,
-        environmentId,
-        ...(environment?.isProjectHome ? { boardTab: "home" as const } : {}),
-        title: label ?? "Machine",
-      }),
+    nodeId: nodeId as BackendId,
+    label: [project?.name, environmentName].filter(Boolean).join(" · ") || null,
+    home: environment?.isProjectHome === true,
   };
 }

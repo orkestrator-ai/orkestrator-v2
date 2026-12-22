@@ -1865,8 +1865,14 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(hasAuthoritativeState && current.recoverableDispatch
           ? { recoverableDispatch: current.recoverableDispatch }
           : {}),
+        ...(hasAuthoritativeState && current.waitingSteers
+          ? { waitingSteers: current.waitingSteers }
+          : {}),
         ...(hasAuthoritativeState && current.retiredDispatch
           ? { retiredDispatch: current.retiredDispatch }
+          : {}),
+        ...(hasAuthoritativeState && current.usageLimitStop
+          ? { usageLimitStop: current.usageLimitStop }
           : {}),
         // Task cards and subork groups are cached presentation, like the
         // transcript itself. A failed state read or remount revokes action
@@ -2060,7 +2066,9 @@ export function useNativeAgentSession<TMessage = unknown>({
           : { runtimeHealthAuthoritative: value.runtimeHealthAuthoritative }),
         notices: value.notices,
         ...(value.recoverableDispatch ? { recoverableDispatch: value.recoverableDispatch } : {}),
+        ...(value.waitingSteers ? { waitingSteers: value.waitingSteers } : {}),
         ...(value.retiredDispatch ? { retiredDispatch: value.retiredDispatch } : {}),
+        ...(value.usageLimitStop ? { usageLimitStop: value.usageLimitStop } : {}),
         ...(value.backgroundTasks ? { backgroundTasks: value.backgroundTasks } : {}),
         ...(value.suggestedPrompt ? { suggestedPrompt: value.suggestedPrompt } : {}),
         ...(value.completionBlockedByBackgroundTasks === undefined
@@ -4271,11 +4279,15 @@ export function useNativeAgentSession<TMessage = unknown>({
   // Ownership and recovery live in the backend; a lost renderer response must
   // never restore a possibly delivered prompt or abandon its durable source.
   const steerQueued = useCallback(
-    async (messageId: string): Promise<NativeAgentSessionActionOutcome | null> => {
+    async (
+      messageId: string,
+      options?: { interrupt?: boolean },
+    ): Promise<NativeAgentSessionActionOutcome | null> => {
       try {
         return await backendForScope(scope).steerNativeAgentQueuedPrompt({
           ...identity,
           messageId,
+          ...(options?.interrupt ? { interrupt: true } : {}),
         });
       } finally {
         await refresh();

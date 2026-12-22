@@ -369,6 +369,36 @@ class DisabledPreviewRunner implements PreviewRunner {
   }
 }
 
+/**
+ * The two preview isolation settings. A value nobody recognises means someone
+ * tried to set something, so it gets the stricter behaviour, never the default:
+ * the container worker, and no interactive previews in a host process. The
+ * warning names the setting but not its value.
+ */
+export function previewIsolationSettings(
+  env: Record<string, string | undefined>,
+  warn: (warning: string) => void,
+): {
+  isolationSetting: "auto" | "container" | "process" | "disabled";
+  allowProcessInteractive: boolean;
+} {
+  const isolation = env.ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION?.trim().toLowerCase() || "auto";
+  const known = (["auto", "container", "process", "disabled"] as const).find(
+    (value) => value === isolation,
+  );
+  if (!known)
+    warn(
+      "ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION is not a recognised value (auto, container, process or disabled); previews run only in the container worker",
+    );
+  const allow = env.ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE?.trim() || "1";
+  const allowProcessInteractive = /^(1|true|yes|on)$/i.test(allow);
+  if (!allowProcessInteractive && !/^(0|false|no|off)$/i.test(allow))
+    warn(
+      "ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE is not a recognised value (1 or 0); interactive previews outside a container are off",
+    );
+  return { isolationSetting: known ?? "container", allowProcessInteractive };
+}
+
 export async function createTranscriptArtifactRuntime(
   options: TranscriptArtifactRuntimeOptions,
 ): Promise<TranscriptArtifactRuntime> {
@@ -407,18 +437,15 @@ export async function createTranscriptArtifactRuntime(
     options.applicationOrigins ?? [],
     options.developmentOrigins ?? [],
   );
-  const isolationSetting = (env.ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION ?? "auto")
-    .trim()
-    .toLowerCase();
+  const { isolationSetting, allowProcessInteractive } = previewIsolationSettings(env, (warning) =>
+    options.logger?.warn(`[transcript-artifacts] ${warning}`),
+  );
   const isolationSelection: "auto" | "configured" =
     isolationSetting === "container" ||
     isolationSetting === "process" ||
     isolationSetting === "disabled"
       ? "configured"
       : "auto";
-  const allowProcessInteractive = !/^(0|false|no|off)$/i.test(
-    env.ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE?.trim() ?? "",
-  );
   const docker = env.ORKESTRATOR_ARTIFACT_PREVIEW_DOCKER?.trim() || "docker";
   const explicitImage = env.ORKESTRATOR_ARTIFACT_PREVIEW_IMAGE?.trim() || undefined;
   const buildContext = options.workerBuildContext ?? resolveWorkerBuildContext();

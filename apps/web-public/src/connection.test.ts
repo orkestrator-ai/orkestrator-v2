@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from "bun:test";
+import { connectionDisplayName } from "@orkestrator/protocol/connections";
 import {
   checkBackendConnection,
   forgetBrowserConnection,
@@ -8,8 +9,8 @@ import {
   loadSavedConnection,
   normalizeBackendAddress,
   probeBrowserConnection,
-  renameBrowserConnection,
   saveConnection,
+  saveConnectionProfile,
   selectBrowserConnection,
   updateSavedToken,
   updateBrowserConnectionToken,
@@ -113,27 +114,68 @@ describe("saved public connection", () => {
     expect(listBrowserConnections().connections).toEqual([]);
   });
 
-  test("renames a saved server, keeps the nickname on reconnect, and restores the hostname", () => {
+  test("a nickname saved by an earlier version is dropped for the hostname", () => {
     saveConnection({ address: "https://one.example", token });
-    const id = listBrowserConnections().connections[0]?.id ?? "missing";
-
-    expect(renameBrowserConnection(id, "  Home   lab ").connections[0]).toMatchObject({
-      name: "Home lab",
-      nickname: "Home lab",
-      address: "https://one.example",
-    });
-    saveConnection({ address: "https://one.example", token });
-    expect(listBrowserConnections().connections[0]?.name).toBe("Home lab");
-    saveConnection({ address: "https://one.example", token, nickname: "Desk" });
-    expect(listBrowserConnections().connections[0]?.name).toBe("Desk");
-
-    const cleared = renameBrowserConnection(id, null).connections[0];
-    expect(cleared?.name).toBe("one.example");
-    expect(cleared).not.toHaveProperty("nickname");
-    expect(() => renameBrowserConnection("remote:https://missing.example", "x")).toThrow(
-      "no longer exists",
+    const key = Object.keys(localStorage).find((entry) =>
+      localStorage.getItem(entry)?.includes('"name":"one.example"'),
+    )!;
+    const stored = JSON.parse(localStorage.getItem(key)!) as object[];
+    localStorage.setItem(
+      key,
+      JSON.stringify(stored.map((entry) => ({ ...entry, nickname: "Home lab" }))),
     );
-    expect(() => renameBrowserConnection(id, "x".repeat(65))).toThrow("64 characters");
+    const [connection] = listBrowserConnections().connections;
+    expect(connection?.name).toBe("one.example");
+    expect(connection).not.toHaveProperty("nickname");
+  });
+
+  test("keeps each server's published profile across a reconnect and a switch", () => {
+    const profile = { revision: 2, displayName: "Studio", colorToken: "teal", updatedAt: "" };
+    saveConnection({ address: "https://one.example", token });
+    expect(saveConnectionProfile("https://one.example", profile)).toBe(true);
+    expect(saveConnectionProfile("https://one.example", profile)).toBe(false);
+    expect(saveConnectionProfile("https://unsaved.example", profile)).toBe(false);
+
+    saveConnection({ address: "https://two.example", token });
+    saveConnection({ address: "https://one.example", token });
+    saveConnection({ address: "https://two.example", token });
+    const [two, one] = listBrowserConnections().connections;
+    expect(two).not.toHaveProperty("profile");
+    expect(one?.profile).toEqual({
+      displayName: "Studio",
+      colorToken: "teal",
+      revision: 2,
+      cached: true,
+    });
+  });
+
+  test("drops malformed profiles and unknown fields from saved records", () => {
+    const addresses = ["https://empty.example", "https://numeric.example", "https://list.example"];
+    const profiles = [{}, { revision: 1, displayName: 7, colorToken: "teal" }, []];
+    localStorage.setItem(
+      "orkestrator.public.connections",
+      JSON.stringify(
+        addresses.map((address, index) => ({
+          id: `remote:${address}`,
+          name: new URL(address).hostname,
+          address,
+          lastConnectedAt: "now",
+          profile: profiles[index],
+          routes: "not-a-list",
+        })),
+      ),
+    );
+
+    const { connections } = listBrowserConnections();
+    expect(connections.map(connectionDisplayName)).toEqual([
+      "empty.example",
+      "numeric.example",
+      "list.example",
+    ]);
+    for (const connection of connections) {
+      expect(connection).not.toHaveProperty("profile");
+      expect(connection).not.toHaveProperty("routes");
+    }
   });
 
   test("verifies and replaces the token for a saved server without selecting it", async () => {

@@ -24,8 +24,12 @@ import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
  */
 import type { InteractionDeadlineClock } from "@orkestrator/protocol/agent-interaction-deadline";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
 import { readRepositoryInstructions } from "@orkestrator/protocol/node/repository-instructions";
+import { readWorkspaceGitHubRepository } from "@orkestrator/protocol/node/workspace-github-repository";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_SUBORK_TOOL_NAMES } from "@orkestrator/protocol/suborks";
 import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "@orkestrator/protocol/auto-pipeline-tool";
@@ -1859,7 +1863,12 @@ export class AppServerEngine implements CodexEngine {
     const loadsProject = !config.policy || config.policy.projectResources;
     const cwd = config.cwd ?? this.options.cwd;
     const ours = [
-      ...(config.policy?.id === "coordinator-read-only" ? [] : [agentSystemInstructions()]),
+      ...(config.policy?.id === "coordinator-read-only"
+        ? []
+        : [
+            agentSystemInstructions(),
+            gitHubRepositoryInstruction(await readWorkspaceGitHubRepository(cwd)),
+          ]),
       ...(loadsProject ||
       config.sandbox === "read-only" ||
       config.readOnlyCommandSandboxOff !== undefined ||

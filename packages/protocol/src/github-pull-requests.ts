@@ -408,6 +408,28 @@ export function parseGitHubPullRequestLink(href: string): ParsedGitHubPullReques
   return { owner, repo, number, view };
 }
 
+/**
+ * How the backend's message for a GitHub 404 starts. Commands carry only the
+ * message to the renderer, so this is how a view tells "not found" from other
+ * failures. Older nodes send the same words.
+ */
+export const GITHUB_NOT_FOUND_MESSAGE_PREFIX = "GitHub could not find the requested repository";
+
+/**
+ * The pull request a "not found" link probably meant: the same number in the
+ * project's own repository, when the link names that repository under another
+ * owner. Null for a different repository, so a link to a dependency's pull
+ * request is never second-guessed.
+ */
+export function sameNumberInProjectRepository(
+  ref: GitHubPullRequestRef,
+  project: { owner: string; name: string },
+): GitHubPullRequestRef | null {
+  if (ref.repo.toLowerCase() !== project.name.toLowerCase()) return null;
+  if (ref.owner.toLowerCase() === project.owner.toLowerCase()) return null;
+  return { owner: project.owner, repo: project.name, number: ref.number };
+}
+
 export function gitHubPullRequestKey(ref: GitHubPullRequestRef): string {
   return `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`;
 }

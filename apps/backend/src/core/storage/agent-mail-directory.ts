@@ -197,7 +197,7 @@ export type ExpiredPipelineWorkerMail = {
 };
 
 function expirePipelineWorkerMail(
-  store: { pendingInject: Array<{ mailboxId: string; messageId: string }> },
+  store: Pick<PersistedAgentMailStore, "pendingInject">,
   mailbox: PersistedMailbox,
   worker: MailboxPipelineWorker,
   expired: ExpiredPipelineWorkerMail[],
@@ -213,12 +213,15 @@ function expirePipelineWorkerMail(
       // A claim in flight settles through its own dispatch outcome.
       (message.placement === "inject-held" && message.placementReason !== "submitting");
     if (!queued) continue;
-    message.placement = "expired";
-    message.placementReason = reason;
-    message.revision += 1;
     const index = store.pendingInject.findIndex(
       (entry) => entry.mailboxId === mailbox.mailboxId && entry.messageId === message.id,
     );
+    // So does a dispatch still being confirmed: the worker may have read it, so
+    // neither "expired" nor a notice is true until its journal answers.
+    if (index >= 0 && store.pendingInject[index]!.verifyRequestId) continue;
+    message.placement = "expired";
+    message.placementReason = reason;
+    message.revision += 1;
     if (index >= 0) store.pendingInject.splice(index, 1);
     expired.push({
       mailbox: {

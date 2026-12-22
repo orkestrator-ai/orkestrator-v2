@@ -117,7 +117,7 @@ describe("PublicApp connection form", () => {
     await window.orkestrator?.invoke("get_projects");
 
     expect(
-      requests.find((request) => request.url.endsWith("/__orkestrator/invoke"))?.authorization,
+      requests.findLast((request) => request.url.endsWith("/__orkestrator/invoke"))?.authorization,
     ).toBe("Bearer replacement-token-123456");
   });
 
@@ -151,6 +151,25 @@ describe("PublicApp connection form", () => {
     expect(
       requests.findLast((request) => request.url.endsWith("/__orkestrator/invoke"))?.authorization,
     ).toBe(`Bearer ${token}`);
+  });
+
+  test("labels the connected server with its machine's own name", async () => {
+    saveConnection({ address: "https://workstation.example", token });
+    const profile = { revision: 3, displayName: "Studio", colorToken: "teal", updatedAt: "" };
+    globalThis.fetch = mock(async (input) =>
+      String(input).endsWith("/__orkestrator/invoke")
+        ? new Response(JSON.stringify({ result: profile }), { status: 200 })
+        : new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    render(<PublicApp />);
+    await screen.findByText("Main app stub");
+
+    await waitFor(async () =>
+      expect((await window.orkestrator?.connections?.list())?.connections[0]).toMatchObject({
+        name: "workstation.example",
+        profile: { displayName: "Studio", revision: 3 },
+      }),
+    );
   });
 
   test("warns when this HTTPS page targets a plain-HTTP backend", () => {

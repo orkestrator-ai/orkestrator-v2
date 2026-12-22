@@ -13,6 +13,12 @@
 - **Failure:** `expect(callbacks.size).toBe(3)` received `2` (19.96 ms).
 - **Isolated rerun:** CI's one-file rerun passed (652 ms). Locally the file
   passed 20 of 20 runs, four at a time.
+- **Recurrence 2026-12-22:** `mise run test` on
+  `machine-settings-layout-46e7c65adedf-r1` (base `2b10d7458`, load average
+  about 60 to 90 on 18 cores) failed on the same line with the same counts
+  (`3` expected, `2` received, 16.56 ms; web package 18,510 passed, 1 failed).
+  The runner's one-file rerun passed (580 ms). The branch does not change this
+  component or its test.
 - **Hypothesis (from reading the test, not reproduced):** the test waits for the
   text "System resources" and then counts polls at once. The last poll's effect
   may not have run yet.

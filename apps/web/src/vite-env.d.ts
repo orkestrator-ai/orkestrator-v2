@@ -206,16 +206,10 @@ interface Window {
        */
       connectInNativeEditor?(input: {
         address?: string;
-        nickname?: string;
       }): Promise<import("@orkestrator/protocol/connections").ConnectionList>;
       updateToken(
         connectionId: string,
         token: string,
-      ): Promise<import("@orkestrator/protocol/connections").ConnectionList>;
-      /** Sets a display nickname; `null` or a blank value restores the hostname. */
-      rename?(
-        connectionId: string,
-        nickname: string | null,
       ): Promise<import("@orkestrator/protocol/connections").ConnectionList>;
       use(
         connectionId: string,
@@ -294,6 +288,19 @@ interface Window {
        * Help menu offers Open Developer Tools while it is on.
        */
       setRendererDebugLogging?(enabled: boolean): Promise<boolean>;
+      /**
+       * Electron only: the environments that need the user (`environmentKey`)
+       * and the one this window shows while focused, for the app icon's count.
+       */
+      reportAttention?(report: { environments: string[]; viewing: string | null }): Promise<void>;
+      /** Electron only: whether this window, of all open ones, shows a notification. */
+      claimNotification?(attentionId: string, environment: string): Promise<boolean>;
+      /** Electron only: the alerts the user settled here, for the app's other windows. */
+      shareAttentionDecisions?(decisions: { key: string; removed: boolean }[]): Promise<void>;
+      /** Electron only: those of the other windows, now and on each change. Returns its stop. */
+      onAttentionDecisions?(
+        listener: (decisions: { key: string; removed: boolean }[]) => void,
+      ): () => void;
     };
     /** Electron only: the sandboxed live host for interactive transcript artifacts. */
     artifactHost?: import("@orkestrator/protocol/artifact-host-ipc").ArtifactHostApi;

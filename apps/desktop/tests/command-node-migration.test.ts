@@ -13,7 +13,6 @@ import {
 const saved: SavedBackend = {
   id: "saved-1",
   verifiedInstallationId: "bk_build-box" as never,
-  localAlias: "Build box",
   fallbackName: "build.example.ts.net",
   routeOrder: ["tailnet" as never, "ssh" as never],
   routes: [
@@ -58,7 +57,7 @@ describe("MG-01/MG-03 desktop saved machines become leaves once", () => {
       expect(command).toBe("import_desktop_connections");
       expect(args.entries[0]).toMatchObject({
         importedFrom: "saved-1",
-        fallbackName: "Build box",
+        fallbackName: "build.example.ts.net",
         verifiedNodeId: "bk_build-box",
         token: "plain-token",
         enabled: true,

@@ -58,7 +58,7 @@ and rerun the same day on top of `b392ecead`.
 
 **Problem.** Every model-catalogue read starts a separate Claude CLI, even when a warm CLI is running, costing a process (about 230-340 MB and seconds) per read.
 
-**Context.** The catalogue route is `bridges/claude-bridge/src/routes/config.ts:12`. AGENTS.md notes `createProbe()` spawns a whole CLI and is cached for commands and MCP.
+**Context.** The catalogue route is `bridges/claude-bridge/src/routes/config.ts:12`. `bridges/claude-bridge/AGENTS.md` notes `createProbe()` spawns a whole CLI and is cached for commands and MCP.
 
 **Recheck, 2026-11-01.** The live read was on `main` already (`live-claude-control.ts`). It reads `initializationResult()` rather than `supportedModels()`, which at SDK 0.3.314 is still the same held promise (`supportedModels(){return(await this.initialization).models}` in `sdk.mjs`), so the two recommended options below give one answer. The cold probe was still uncached and unbounded. That part is now `claude-model-catalog.ts`; see "Model catalogue: what a read may reuse".
 
@@ -885,7 +885,10 @@ steer must have reached the agent exactly once.
 - **Claude's model.** Options: (a) the profile's real Claude CLI and bridge
   on a scripted loopback Anthropic endpoint; (b) a fake Claude bridge. Chose
   (a), as the warm-CLI run (task 8) did: the CLI's own handling of a
-  `priority: "now"` steer is part of what is proved. The script
+  steer is part of what is proved (sent with `priority: "now"` then, and with
+  `"next"` since ork-1139; see
+  [Steering waits for the current step](../../architecture/claude-steering.md#steering-waits-for-the-current-step)).
+  The script
   (`steer-inactive-fake-claude.ts`) writes the ready file, keeps the turn
   running with short `sleep` calls, and appends the steer's marker once per
   delivery, looking for the steer in every user text of the request because

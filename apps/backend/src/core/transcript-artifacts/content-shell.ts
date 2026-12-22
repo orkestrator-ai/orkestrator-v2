@@ -21,6 +21,10 @@
  * validated fields. Any load of the artifact frame after the first, or a
  * frame navigation its policy blocked, disposes the frame and sends the
  * parent one `shell-disposed` message so the host shows the saved preview.
+ * It first sends the parent `shell-watching`: from the document's `ready` on
+ * the shell pings the application's own responder in it (content-liveness.ts)
+ * over a private port, and sends `shell-alive` for the one answer it accepts to
+ * each ping. The host decides when silence means stopped.
  *
  * The shell has the content origin (its policy sandboxes it with
  * `allow-scripts allow-same-origin`): a real origin lets the host check
@@ -33,7 +37,11 @@ import { createHash } from "node:crypto";
 
 import {
   ARTIFACT_FRAME_CHANNEL,
+  ARTIFACT_LIVENESS,
+  ARTIFACT_LIVENESS_INTERVAL_MS,
+  ARTIFACT_SHELL_ALIVE,
   ARTIFACT_SHELL_DISPOSED,
+  ARTIFACT_SHELL_WATCHING,
 } from "@orkestrator/protocol/artifact-frame-channel";
 import { FRAME_CHANNEL_POLICY } from "@orkestrator/protocol/rich-content-policy";
 
@@ -51,6 +59,10 @@ export interface ArtifactShellRelayConfig {
   identity: ArtifactShellIdentity;
   channel: string;
   disposedType: string;
+  livenessType: string;
+  aliveType: string;
+  watchingType: string;
+  livenessIntervalMs: number;
   maxMessageBytes: number;
   messagesPerSecond: number;
   burst: number;
@@ -286,9 +298,34 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
   const frame = doc.createElement("iframe");
   let disposed = false;
   let loads = 0;
+  let pings: ReturnType<typeof setInterval> | undefined;
+  /**
+   * Pings the document for as long as it is shown, from its `ready` or its load,
+   * whichever is first. Its silence is the host's to judge.
+   */
+  const watch = (target: Window) => {
+    if (pings !== undefined) return;
+    const { port1, port2 } = new MessageChannel();
+    let sequence = 0;
+    let answered = 0;
+    port1.onmessage = (event) => {
+      // One answer to the latest ping: a repeated, early or invented one says nothing.
+      if (disposed || event.data !== sequence || answered === sequence) return;
+      answered = sequence;
+      toParent({ channel: CHANNEL, v: 1, type: config.aliveType });
+    };
+    target.postMessage({ channel: CHANNEL, v: 1, type: config.livenessType }, "*", [port2]);
+    const ping = () => {
+      sequence += 1;
+      port1.postMessage(sequence);
+    };
+    ping();
+    pings = setInterval(ping, config.livenessIntervalMs);
+  };
   const dispose = (reason: string) => {
     if (disposed) return;
     disposed = true;
+    clearInterval(pings);
     frame.remove();
     toParent({ channel: CHANNEL, v: 1, type: config.disposedType, reason });
   };
@@ -296,6 +333,7 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
     loads += 1;
     // The document loads exactly once; anything else is a reload or navigation.
     if (loads > 1) dispose("unexpected-load");
+    else if (frame.contentWindow) watch(frame.contentWindow);
   });
   doc.addEventListener("securitypolicyviolation", (event: SecurityPolicyViolationEvent) => {
     const directive = event.effectiveDirective || event.violatedDirective;
@@ -309,8 +347,11 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
       if (event.origin !== "null" || (event.ports && event.ports.length > 0)) return;
       const message = frameMessage(event.data);
       if (!message || !admit()) return;
-      if (message.type === "ready") readySeen = true;
       toParent(message);
+      if (message.type === "ready") {
+        readySeen = true;
+        watch(target);
+      }
       return;
     }
     if (event.source === win.parent && target !== null) {
@@ -332,6 +373,9 @@ export function installArtifactShellRelay(config: ArtifactShellRelayConfig): voi
   frame.setAttribute("referrerpolicy", "no-referrer");
   frame.setAttribute("allow", "");
   frame.setAttribute("src", config.documentUrl);
+  // Ahead of anything the document can say, so its host knows from `ready` on
+  // that silence means something.
+  toParent({ channel: CHANNEL, v: 1, type: config.watchingType });
   doc.body.appendChild(frame);
 }
 
@@ -362,6 +406,10 @@ export function artifactShellScript(input: {
     },
     channel: ARTIFACT_FRAME_CHANNEL,
     disposedType: ARTIFACT_SHELL_DISPOSED,
+    livenessType: ARTIFACT_LIVENESS,
+    aliveType: ARTIFACT_SHELL_ALIVE,
+    watchingType: ARTIFACT_SHELL_WATCHING,
+    livenessIntervalMs: ARTIFACT_LIVENESS_INTERVAL_MS,
     maxMessageBytes: FRAME_CHANNEL_POLICY.maxMessageBytes,
     messagesPerSecond: FRAME_CHANNEL_POLICY.messagesPerSecond,
     burst: FRAME_CHANNEL_POLICY.burst,

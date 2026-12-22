@@ -32,6 +32,7 @@ import {
   reorderCoordinatorConversations,
   resizeCoordinatorSplit,
   splitCoordinatorPaneAtEdge,
+  topRightCoordinatorLeaf,
   type CoordinatorPaneLayout,
   type CoordinatorPaneLeaf,
   type CoordinatorPaneNode,
@@ -76,13 +77,15 @@ interface CoordinatorPaneTreeProps {
   renderTab: (conversationId: string, pane: CoordinatorPaneLeaf, isFocused: boolean) => ReactNode;
   /** Trailing strip controls, such as the new-conversation action. */
   renderStripActions: (pane: CoordinatorPaneLeaf) => ReactNode;
-  renderContent: (pane: CoordinatorPaneLeaf, isFocused: boolean) => ReactNode;
+  /** `isTopRight` marks the visible pane in the area's top right corner. */
+  renderContent: (pane: CoordinatorPaneLeaf, isFocused: boolean, isTopRight: boolean) => ReactNode;
   /** Mobile pane switcher label for a conversation. */
   conversationLabel: (conversationId: string) => string;
 }
 
 interface PaneTreeContextValue extends Omit<CoordinatorPaneTreeProps, "layout"> {
   activePaneId: string;
+  topRightPaneId: string;
   isSplit: boolean;
   activeDragId: string | null;
   dragOverPaneId: string | null;
@@ -102,6 +105,8 @@ export function CoordinatorPaneTree({ layout, ...props }: CoordinatorPaneTreePro
   const [dragOverPaneId, setDragOverPaneId] = useState<string | null>(null);
   // Pointer only: the keyboard sensor claims Enter and Space, which select a tab here.
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
+  // The mobile switcher shows only the active pane, which then fills the area.
+  const isMobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   const { onLayoutChange } = props;
   const leaves = useMemo(() => collectCoordinatorLeaves(layout.root), [layout.root]);
   const hosts = useStablePaneHosts(useMemo(() => leaves.map((leaf) => leaf.id), [leaves]));
@@ -148,6 +153,7 @@ export function CoordinatorPaneTree({ layout, ...props }: CoordinatorPaneTreePro
   const context: PaneTreeContextValue = {
     ...props,
     activePaneId: layout.activePaneId,
+    topRightPaneId: isMobile ? layout.activePaneId : topRightCoordinatorLeaf(layout.root).id,
     isSplit: layout.root.kind === "split",
     activeDragId,
     dragOverPaneId,
@@ -253,6 +259,7 @@ function PaneSplitView({ split }: { split: CoordinatorPaneSplit }) {
 function PaneLeafView({ pane }: { pane: CoordinatorPaneLeaf }) {
   const {
     activePaneId,
+    topRightPaneId,
     isSplit,
     activeDragId,
     dragOverPaneId,
@@ -294,7 +301,11 @@ function PaneLeafView({ pane }: { pane: CoordinatorPaneLeaf }) {
       }}
       onFocusCapture={(event) => {
         if (!focusesPane(event.currentTarget, event.target)) return;
+        // Focus in a group that is not active always activates it. Where it came
+        // from does not settle that: a panel-wide notice hosted here is in this
+        // group's DOM, but belongs to the panel.
         if (
+          !isFocused ||
           !event.currentTarget.contains(event.relatedTarget) ||
           (event.relatedTarget instanceof Element &&
             event.relatedTarget.closest("[data-coordinator-tab-strip]"))
@@ -336,7 +347,7 @@ function PaneLeafView({ pane }: { pane: CoordinatorPaneLeaf }) {
             }
           : {})}
       >
-        {renderContent(pane, isFocused)}
+        {renderContent(pane, isFocused, pane.id === topRightPaneId)}
         <DropZoneOverlay paneId={pane.id} />
       </div>
     </div>

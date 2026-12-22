@@ -94,6 +94,8 @@ export const CROSS_PACKAGE_CONTRACTS: ReadonlySet<string> = new Set([
   "tests/unit/disk-report.test.ts",
   "tests/unit/components/GitHubCloneIntegration.test.tsx",
   "tests/unit/components/SettingsPage.test.tsx",
+  // A stopped tab's card, the resume it sets and the send at the reset are one path.
+  "tests/unit/components/UsageLimitResumeIntegration.test.tsx",
   "tests/unit/firewall-refresh.test.ts",
   // Exercises backend normalization through the renderer's pipeline adapter.
   "tests/unit/lib/opencode-pipeline-transcript.test.ts",

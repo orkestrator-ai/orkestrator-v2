@@ -2,7 +2,11 @@ import {
   clearArtifactResultCandidates,
   publishArtifactResultCandidate,
 } from "@/lib/chat/artifact-result-candidates";
-import { useCallback, useEffect, useMemo, useRef, useLayoutEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState } from "react";
+import {
+  ARTIFACT_LIVENESS_INTERVAL_MS,
+  ARTIFACT_LIVENESS_MISSES,
+} from "@orkestrator/protocol/artifact-frame-channel";
 import type { ArtifactLiveSessionResponse } from "@orkestrator/protocol/transcript-artifact-commands";
 import { PREVIEW_ADMISSION_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import { ArtifactFrameSession, artifactShellLocation } from "@/lib/chat/artifact-frame-session";
@@ -35,6 +39,13 @@ import { cn } from "@/lib/utils";
  * `shell-disposed` (the artifact frame loaded again or tried to navigate) and
  * a second `load` of the shell both end the channel and show the saved
  * preview. Theme messages go to the shell window only, after `ready`.
+ *
+ * The shell also says that it pings the document, and each time the document
+ * answers. From `ready` on, silence then means the page hung, or the browser ended the process it ran in
+ * (perhaps for something another page did); either way the frame stays on
+ * screen, blank or frozen, with no event to say so. Silence is counted in this
+ * window's own ticks, and not while the window is hidden, so a sleeping
+ * computer or a throttled tab is never mistaken for a stopped page.
  */
 
 /** Generous allowance for the live document to announce readiness. */
@@ -43,6 +54,7 @@ export const LIVE_READY_TIMEOUT_MS = PREVIEW_ADMISSION_POLICY.readinessMs * 2;
 /** The shell's sandbox: scripts and its own (content) origin only. */
 export const ARTIFACT_SHELL_SANDBOX = "allow-scripts allow-same-origin";
 
+const STOPPED_RESPONDING = "The page stopped responding.";
 const NAVIGATION_STOPPED = "The interactive document tried to navigate or reload and was stopped.";
 
 type Report = (
@@ -55,6 +67,7 @@ export function ArtifactLiveHostFrame({
   appearance,
   report,
   readyTimeoutMs = LIVE_READY_TIMEOUT_MS,
+  ownProcess = false,
   onDetaching,
   attach,
   className,
@@ -64,6 +77,8 @@ export function ArtifactLiveHostFrame({
   appearance: AppAppearance;
   report: Report;
   readyTimeoutMs?: number;
+  /** Run the page in a process no other page shares; see `artifactShellLocation`. */
+  ownProcess?: boolean;
   /**
    * A layout move is about to reload this frame: its channel is over, through no
    * fault of the document. The owner replaces it with a new live session.
@@ -74,7 +89,12 @@ export function ArtifactLiveHostFrame({
   className?: string;
 }) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
-  const shell = useMemo(() => artifactShellLocation(session, window.location.origin), [session]);
+  // Decided once: a later answer about the browser must not reload a running page.
+  const [isolated] = useState(ownProcess);
+  const shell = useMemo(
+    () => artifactShellLocation(session, window.location.origin, isolated),
+    [session, isolated],
+  );
   const shellOrigin = shell?.origin ?? null;
   // Opened by the effect that listens for it, and invalidated with it: an effect
   // that runs again (StrictMode's second mount) must not inherit a dead channel.
@@ -127,6 +147,25 @@ export function ArtifactLiveHostFrame({
     channelRef.current = channel;
     const clearCandidates = () =>
       clearArtifactResultCandidates(session.artifactId, session.revision, session.generation);
+    let silentTicks = 0;
+    let watch: ReturnType<typeof setInterval> | undefined;
+    /** The shell said it pings the page. One from an older backend does not, and is not judged. */
+    let watched = false;
+    const checkAlive = () => {
+      if (document.hidden) {
+        silentTicks = 0;
+        return;
+      }
+      silentTicks += 1;
+      if (silentTicks <= ARTIFACT_LIVENESS_MISSES) return;
+      clearInterval(watch);
+      channel.invalidate();
+      clearCandidates();
+      reportRef.current({ phase: "unresponsive", message: STOPPED_RESPONDING, linkRequest: null });
+    };
+    const startWatch = () => {
+      watch ??= setInterval(checkAlive, ARTIFACT_LIVENESS_INTERVAL_MS);
+    };
     const onMessage = (event: MessageEvent) => {
       const outcome = channel.handle(
         { source: event.source, data: event.data, origin: event.origin },
@@ -136,6 +175,8 @@ export function ArtifactLiveHostFrame({
         case "ready":
           reportRef.current({ phase: "ready", message: null });
           sendTheme(appearanceRef.current);
+          // From here on, not from the first answer: a page that hangs at once gives none.
+          if (watched) startWatch();
           break;
         case "size":
           reportRef.current({ height: outcome.height });
@@ -154,7 +195,15 @@ export function ArtifactLiveHostFrame({
             value: outcome.value,
           });
           break;
+        case "watching":
+          watched = true;
+          break;
+        case "alive":
+          silentTicks = 0;
+          startWatch();
+          break;
         case "disposed":
+          clearInterval(watch);
           clearCandidates();
           // The shell already tore the artifact frame down; show the saved preview.
           reportRef.current({
@@ -178,6 +227,7 @@ export function ArtifactLiveHostFrame({
     }, readyTimeoutMs);
     return () => {
       clearTimeout(readyTimer);
+      clearInterval(watch);
       window.removeEventListener("message", onMessage);
       channel.invalidate();
       clearCandidates();

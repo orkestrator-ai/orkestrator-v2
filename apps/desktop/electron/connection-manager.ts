@@ -7,7 +7,6 @@ import {
 } from "@orkestrator/protocol/backend-profile";
 import {
   LOCAL_CONNECTION_ID,
-  normalizeConnectionNickname,
   type ConnectSshRouteInput,
   type ConnectToRemoteInput,
   type ConnectionList,
@@ -48,7 +47,7 @@ import {
   normalizeRemoteAddress,
   primaryHttpsRoute,
   replaceRoute,
-  withAlias,
+  savedMachineName,
   type Established,
   type MachineStatus,
 } from "./connection-records.js";
@@ -363,7 +362,6 @@ export class ConnectionManager {
       this.assertScopeGeneration(scope, generation);
       const address = normalizeRemoteAddress(input.address, this.knownAddresses());
       const token = normalizeGatewayToken(input.token);
-      const requestedNickname = normalizeConnectionNickname(input.nickname);
       this.secureStorageAvailable = await this.detectSecureStorage();
       this.assertScopeGeneration(scope, generation);
 
@@ -414,7 +412,7 @@ export class ConnectionManager {
       if (!input.connectionId && !byAddress && byIdentity) {
         throw routeError(
           "identity-duplicate",
-          `This address answers as ${byIdentity.localAlias || byIdentity.fallbackName}, which is already saved. If it is the same machine, add it from that machine's Details as another connection method.`,
+          `This address answers as ${savedMachineName(byIdentity)}, which is already saved. If it is the same machine, add it from that machine's Details as another connection method.`,
           false,
         );
       }
@@ -431,7 +429,6 @@ export class ConnectionManager {
         enabled: true,
         lastConnectedAt: now,
       };
-      const nickname = requestedNickname ?? existing?.localAlias;
       const newId = randomUUID();
       const base: SavedBackend = existing ?? {
         id: newId,
@@ -445,16 +442,13 @@ export class ConnectionManager {
       const routes = existingRoute
         ? base.routes.map((candidate) => (candidate.id === route.id ? route : candidate))
         : [...base.routes, route];
-      let record: SavedBackend = withAlias(
-        {
-          ...base,
-          ...(existing ? {} : { fallbackName: new URL(address).hostname }),
-          routes,
-          routeOrder: existingRoute ? base.routeOrder : [...base.routeOrder, route.id],
-          lastConnectedAt: now,
-        },
-        nickname,
-      );
+      let record: SavedBackend = {
+        ...base,
+        ...(existing ? {} : { fallbackName: new URL(address).hostname }),
+        routes,
+        routeOrder: existingRoute ? base.routeOrder : [...base.routeOrder, route.id],
+        lastConnectedAt: now,
+      };
       if (hello) record = this.recordHello(record, hello);
       const committed = record;
       const select = input.select !== false;
@@ -509,7 +503,6 @@ export class ConnectionManager {
       const identityFile = validateIdentityFile(input.identityFile);
       const remoteGatewayPort = validatePort(input.remoteGatewayPort, "remote gateway port");
       const token = normalizeGatewayToken(input.token);
-      const nickname = normalizeConnectionNickname(input.nickname);
       const target = input.connectionId
         ? this.catalogue.backends.find((backend) => backend.id === input.connectionId)
         : undefined;
@@ -562,7 +555,7 @@ export class ConnectionManager {
         if (byIdentity) {
           throw routeError(
             "identity-duplicate",
-            `This SSH route reaches ${byIdentity.localAlias || byIdentity.fallbackName}, which is already saved. Add it from that machine's Details as another connection method.`,
+            `This SSH route reaches ${savedMachineName(byIdentity)}, which is already saved. Add it from that machine's Details as another connection method.`,
             false,
           );
         }
@@ -592,7 +585,6 @@ export class ConnectionManager {
                 provisionalColor: defaultMachineColor(id),
               };
             })();
-        if (nickname) record = withAlias(record, nickname);
         if (hello) record = this.recordHello(record, hello);
         const committed = record;
         await this.mutateCatalogue((current) => {
@@ -856,25 +848,6 @@ export class ConnectionManager {
       this.emitStateChange();
       return this.getList(scope);
     }
-  }
-
-  /** Set or clear (`null`/blank) the display nickname of a saved remote connection. */
-  async rename(
-    connectionId: string,
-    value: string | null,
-    scope = DEFAULT_CONNECTION_SCOPE,
-  ): Promise<ConnectionList> {
-    const generation = this.captureScopeGeneration(scope);
-    this.assertScopeGeneration(scope, generation);
-    if (connectionId === LOCAL_CONNECTION_ID) {
-      throw new Error("The Local connection cannot be renamed.");
-    }
-    const nickname = normalizeConnectionNickname(value);
-    await this.updateBackend(connectionId, (backend) => withAlias(backend, nickname));
-    // Once durable, reconcile shared state even if the initiating window closed.
-    this.emitStateChange();
-    this.assertScopeGeneration(scope, generation);
-    return this.getList(scope);
   }
 
   async updateToken(

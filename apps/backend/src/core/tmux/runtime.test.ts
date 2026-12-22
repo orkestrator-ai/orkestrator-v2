@@ -119,11 +119,12 @@ describe("tmux completion attention across tabs and restart", () => {
     const activity = spyOn(runtime.tmux.sessions, "activityState").mockReturnValue("working");
     try {
       await runtime.tmux.persistEnvironmentActivity(context, "e1");
-      await runtime.tmux.noteTurnFinished(context, "e1");
+      await runtime.tmux.noteTurnFinished(context, "e1", "tab-a");
       expect(await storage.getEnvironment("e1")).toMatchObject({
         agentActivityState: "working",
         hasUnreadWork: true,
         unreadReason: "agent_finished",
+        unreadSessionKeys: ["env-e1:tab-a"],
       });
       activity.mockReturnValue("idle");
       await runtime.tmux.persistEnvironmentActivity(context, "e1");
@@ -133,6 +134,43 @@ describe("tmux completion attention across tabs and restart", () => {
         unreadReason: "agent_finished",
       });
     } finally {
+      activity.mockRestore();
+      runtime.shutdown();
+      storage.close();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("each finished turn names its own tab, and one that could not be stored rings later", async () => {
+    const { storage, runtime, context, root, fs } = await fixture();
+    const activity = spyOn(runtime.tmux.sessions, "activityState").mockReturnValue("working");
+    const events: { tabId?: string; reason: string }[] = [];
+    const notify = spyOn(
+      (
+        storage as unknown as {
+          context: { changes: { notifyEnvironmentAttention: (event: never) => void } };
+        }
+      ).context.changes,
+      "notifyEnvironmentAttention",
+    ).mockImplementation((event: never) => void events.push(event));
+    try {
+      await runtime.tmux.persistEnvironmentActivity(context, "e1");
+      await runtime.tmux.noteTurnFinished(context, "e1", "tab-a");
+      activity.mockReturnValue("idle");
+      const write = spyOn(storage, "recordEnvironmentSessionCompletion").mockRejectedValueOnce(
+        new Error("disk full"),
+      );
+      await runtime.tmux.noteTurnFinished(context, "e1", "tab-b");
+      expect((await storage.getEnvironment("e1"))!.unreadSessionKeys).toEqual(["env-e1:tab-a"]);
+      await runtime.tmux.persistEnvironmentActivity(context, "e1");
+      write.mockRestore();
+      const finished = (await storage.getEnvironment("e1"))!;
+      expect(finished.unreadSessionKeys).toEqual(["env-e1:tab-a", "env-e1:tab-b"]);
+      // No tab-less entry beside them, which would open the wrong place.
+      expect(finished).not.toHaveProperty("unreadEnvironmentReason");
+      expect(events).toMatchObject([{ reason: "agent_finished", tabId: "tab-a" }]);
+    } finally {
+      notify.mockRestore();
       activity.mockRestore();
       runtime.shutdown();
       storage.close();

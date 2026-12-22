@@ -260,6 +260,8 @@ describe("StorageService config migration", () => {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       });
     } finally {
       await fs.rm(dataDir, { recursive: true, force: true });
@@ -295,6 +297,8 @@ describe("StorageService config migration", () => {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       });
 
       await Promise.all([globalWrite, soundWrite]);
@@ -306,6 +310,8 @@ describe("StorageService config migration", () => {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       });
 
       const malformedWholeGlobal = await storage.updateGlobalConfig({
@@ -318,6 +324,8 @@ describe("StorageService config migration", () => {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       });
 
       const malformed = await storage.updateNotificationSoundSettings({
@@ -330,6 +338,8 @@ describe("StorageService config migration", () => {
         coordinatorReport: true,
         agentQuestion: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       });
       expect(malformed.global.terminalAppearance?.fontSize).toBe(19);
     } finally {

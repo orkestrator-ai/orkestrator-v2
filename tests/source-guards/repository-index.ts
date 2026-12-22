@@ -19,6 +19,12 @@ export interface SourceIndex {
    * tree (deleted, a directory, or a symbolic link, which is never followed).
    */
   read(relative: string): string | null;
+  /**
+   * Whether the working tree holds anything at the path: a file, a directory or
+   * a symbolic link itself, dangling or not. Tells an entry `read` will not
+   * open from one that is gone.
+   */
+  exists(relative: string): boolean;
 }
 
 export class RepositoryIndex implements SourceIndex {
@@ -76,6 +82,10 @@ export class RepositoryIndex implements SourceIndex {
     }
     this.sources.set(relative, source);
     return source;
+  }
+
+  exists(relative: string): boolean {
+    return lstatSync(path.join(this.root, relative), { throwIfNoEntry: false }) !== undefined;
   }
 
   /** Files equal to `prefix` or beneath it, as `git ls-files -- <prefix>` lists them. */

@@ -1850,6 +1850,75 @@ describe("HTTP bridge provider", () => {
     await expect(provider.steerSupported!("codex-session")).resolves.toBe(false);
   });
 
+  test.each([
+    [{ dispatch: "dispatched", reading: "waiting" }, "waiting"],
+    [{ dispatch: "dispatched", reading: "read" }, "dispatched"],
+    [{ dispatch: "dispatched", reading: "unread" }, "absent"],
+    // Handed over by a bridge that has since stopped: nothing shows it arrived.
+    [{ dispatch: "dispatched", reading: "unknown" }, "unknown"],
+    // Read from the saved journal of a session that is not resident.
+    [{ dispatch: "unknown", reading: "read" }, "dispatched"],
+    [{ dispatch: "absent", reading: "unknown" }, "absent"],
+    // A bridge that predates `reading`.
+    [{ dispatch: "dispatched" }, "dispatched"],
+  ] as const)("reads what became of a Claude steer from %j", async (body, expected) => {
+    const { provider, requests } = httpProvider(() => Response.json(body), claudeConnection);
+    await expect(provider.steerStatus!("claude-session", "steer-1", "run-1")).resolves.toBe(
+      expected,
+    );
+    expect(requests.at(-1)?.url).toContain("requestId=steer-1&expectedRunId=run-1");
+  });
+
+  test("asks Claude to stop its step only for an interrupting steer, and says when one waits", async () => {
+    const { provider, requests } = httpProvider(
+      () => Response.json({ outcome: "applied", reading: "waiting" }),
+      claudeConnection,
+    );
+    const steer = { kind: "steer", text: "Stop", expectedRunId: "run-1" } as const;
+    await expect(
+      provider.performSessionAction!("claude-session", { ...steer, requestId: "steer-1" }),
+    ).resolves.toEqual({ outcome: "applied", reading: "waiting" });
+    await provider.performSessionAction!("claude-session", {
+      ...steer,
+      requestId: "steer-2",
+      interrupt: true,
+    });
+    const bodies = requests.map((request) => JSON.parse(String(request.init?.body)));
+    expect(bodies[0]).not.toHaveProperty("interrupt");
+    expect(bodies[1]).toMatchObject({ requestId: "steer-2", interrupt: true });
+  });
+
+  test.each([
+    // The turn ended between the hand-over and the bridge's answer.
+    [{ outcome: "applied", reading: "unread" }, { outcome: "idle" }],
+    [
+      { outcome: "applied", reading: "unknown" },
+      { outcome: "unknown", requestId: "steer-1" },
+    ],
+    [{ outcome: "applied", reading: "read" }, { outcome: "applied" }],
+    [{ outcome: "applied" }, { outcome: "applied" }],
+    [
+      { outcome: "applied", reading: "waiting", interrupted: true },
+      { outcome: "applied", reading: "waiting", interrupted: true },
+    ],
+    // The interrupt failed or timed out: the message only waits.
+    [
+      { outcome: "applied", reading: "waiting", interrupted: false },
+      { outcome: "applied", reading: "waiting" },
+    ],
+  ] as const)("reports a Claude steer answered with %j as what it is", async (body, expected) => {
+    const { provider } = httpProvider(() => Response.json(body), claudeConnection);
+    expect(
+      await provider.performSessionAction!("claude-session", {
+        kind: "steer",
+        text: "Stop",
+        requestId: "steer-1",
+        expectedRunId: "run-1",
+        interrupt: true,
+      }),
+    ).toEqual(expected);
+  });
+
   test("preserves positive evidence that Pi dropped an undelivered steer", async () => {
     const { provider } = httpProvider(() => Response.json({ dispatch: "absent" }), piConnection);
     await expect(provider.steerStatus!("pi-session", "steer-dropped")).resolves.toBe("absent");

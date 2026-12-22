@@ -4,7 +4,32 @@ import {
   gitHubPullRequestUrl,
   isGitHubPullRequestRef,
   parseGitHubPullRequestLink,
+  sameNumberInProjectRepository,
 } from "./github-pull-requests.js";
+
+describe("sameNumberInProjectRepository", () => {
+  const project = { owner: "Acme", name: "Widget" };
+
+  test.each([
+    ["the exact repository", "Acme", "Widget"],
+    ["an owner and name that differ only by case", "aCME", "wIDGET"],
+    ["another repository of the same owner", "Acme", "gadget"],
+    ["another repository of another owner", "ada", "gadget"],
+  ])("suggests nothing for %s", (_label, owner, repo) => {
+    expect(sameNumberInProjectRepository({ owner, repo, number: 7 }, project)).toBeNull();
+  });
+
+  test.each(["Widget", "widget", "WIDGET"])(
+    "suggests the project's own casing for %s under another owner",
+    (repo) => {
+      expect(sameNumberInProjectRepository({ owner: "Ada", repo, number: 7 }, project)).toEqual({
+        owner: "Acme",
+        repo: "Widget",
+        number: 7,
+      });
+    },
+  );
+});
 
 describe("parseGitHubPullRequestLink", () => {
   test.each([

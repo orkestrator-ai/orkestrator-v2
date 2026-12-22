@@ -8,10 +8,15 @@ import { approvalOptions, denyApprovals } from "./approvals.js";
  * outcome a previous bridge process could not record.
  */
 import { replayRecorder } from "./replay-recorder.js";
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import type { GitHubRepositoryRef } from "@orkestrator/protocol/github-repository";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { boundedWaitOrThrow } from "@orkestrator/protocol/node/bounded-wait";
 import { readRepositoryInstructions } from "@orkestrator/protocol/node/repository-instructions";
+import { readWorkspaceGitHubRepository } from "@orkestrator/protocol/node/workspace-github-repository";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { tryParseStructuredOutputText } from "@orkestrator/protocol/structured-output";
 import type {
@@ -112,9 +117,10 @@ export interface DispatchHandle {
 export function generalInstructionsFor(
   state: Pick<SessionState, "policy" | "readOnly" | "generalInstructions">,
   agentId: string | undefined,
+  repository?: GitHubRepositoryRef,
 ): string | undefined {
   if (cursorAppliedPolicy(state).id === "coordinator-read-only") return undefined;
-  const text = agentSystemInstructions();
+  const text = agentSystemInstructions([gitHubRepositoryInstruction(repository) ?? ""]);
   return instructionsDelivered(state, agentId, text) ? undefined : text;
 }
 
@@ -188,8 +194,12 @@ export async function dispatchPrompt(
   state: SessionState,
   agent: SDKAgent,
   input: DispatchInput,
+  cwd: string = workingDirectory,
 ): Promise<DispatchHandle> {
-  const repositoryInstructions = await repositoryInstructionsFor(state);
+  const [repositoryInstructions, repository] = await Promise.all([
+    repositoryInstructionsFor(state, cwd),
+    readWorkspaceGitHubRepository(cwd),
+  ]);
   // The agent this send reaches. When the live handle names a different
   // agent than the session records, neither can vouch for the other: send the
   // instructions and record nothing.
@@ -197,7 +207,7 @@ export async function dispatchPrompt(
     state.agentId && (agent.agentId === undefined || agent.agentId === state.agentId)
       ? state.agentId
       : undefined;
-  const generalInstructions = generalInstructionsFor(state, targetAgentId);
+  const generalInstructions = generalInstructionsFor(state, targetAgentId, repository);
   const text = cursorPromptText(state, input, repositoryInstructions, generalInstructions ?? null);
   // A compaction reported while `send` is in flight may already have dropped
   // what this text carries.

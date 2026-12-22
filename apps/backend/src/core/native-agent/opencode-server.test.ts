@@ -49,6 +49,26 @@ describe("openCodeEnvironmentDependencies", () => {
   });
 });
 
+test("the GitHub repository comes from the environment's project", async () => {
+  const host = async () => undefined;
+  const gitUrls: Record<string, string> = {
+    "project-1": "git@github.com:acme/widget.git",
+    "project-2": "git@gitlab.com:acme/widget.git",
+  };
+  const read = (projectId?: string) =>
+    openCodeEnvironmentDependencies(
+      host,
+      {
+        getEnvironment: async () => (projectId ? { projectId } : null),
+        getProject: async (id) => ({ gitUrl: gitUrls[id]! }),
+      },
+      "env",
+    )!.gitHubRepository!();
+  expect(await read("project-1")).toEqual({ owner: "acme", name: "widget" });
+  expect(await read("project-2")).toBeNull();
+  expect(await read()).toBeNull();
+});
+
 describe("openCodeWorkflowDependencies", () => {
   test("hand a worker mailbox resolver to the provider only when given one", () => {
     const host = async () => undefined;

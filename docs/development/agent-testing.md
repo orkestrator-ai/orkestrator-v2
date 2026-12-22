@@ -20,6 +20,36 @@ timeouts, cache behavior, or failure artifacts.
   smoke path do not require a Docker image.
 - The first TypeScript compilation and Vite startup normally take under a minute.
 
+## Safety boundaries
+
+- Use `dev:test`, not a production Orkestrator instance, for agent-driven QA.
+- Choose a unique, task-specific profile such as `agent-settings-dialog`. Do not
+  reuse a profile owned by another agent or workspace.
+- Always pass `--fixture` for UI workflows that need a project. Use only the
+  returned `testProject`; never add this Orkestrator checkout as a project.
+- Agent-test profiles authorize the host credentials for Claude, Codex, Cursor,
+  Grok, and OpenCode by default so live agent paths can be tested. This is
+  authorized for this repository's isolated `dev:test` profiles. Use
+  `--credential-source <name>`
+  to narrow a run to one provider, or `--no-agent-credentials` only when the
+  scenario specifically requires a credential-free state. Credentials permit
+  real external requests, so keep prompts and mutations scoped to the seeded
+  fixture and never place secrets in logs or artifacts. Managed toolchains are
+  provisioned separately, for every platform by default, so Cursor and Grok —
+  which have no PATH fallback — are launchable; `--agent-platforms` narrows it.
+- Do not assume ports, profile paths, browser URLs, or process IDs. Discover them
+  through `dev:status --json` on every run.
+- Sign the browser in with `mise run dev:login --profile <profile>` and open
+  the single-use `loginUrl` it prints. Never print, paste into chat, add to a
+  URL, or save the gateway token itself, and never put it in a shell argument,
+  screenshot or test report. The status manifest contains only the
+  path to the mode-`0600` auth file.
+- Do not use broad cleanup commands (`docker prune`, recursive removal of a
+  development root, killing by executable name, or killing by port). Use the
+  profile lifecycle commands below.
+- Never use this checkout as the project a profile works on, and confirm the page
+  shows the orange DEV identity and the expected profile before changing state.
+
 ## One-shot browser validation
 
 For review plans and automated validation, use these exact commands from the
@@ -27,7 +57,8 @@ repository root:
 
 ```bash
 mise run test:agent:browser:isolated
-# For design-only changes, run the design-canvas spec instead of the full suite:
+# For design-only changes, run the design-canvas spec instead of the full suite,
+# which already covers it; select only one of the two:
 mise run test:agent:design:isolated
 ```
 
@@ -816,7 +847,9 @@ mise run dev:status --profile codex-qa --json
 
 The second start is idempotent and reports the already-running launcher. Wait for
 `status: "ready"`; never assume fixed ports. Use only the returned `browserUrl`,
-`testProject`, `electronTitle`, and `logDir`. The manifest names the mode-0600
+`testProject`, `electronTitle`, and `logDir`. If startup reports `failed`,
+inspect the manifest and the files below its `logDir`; do not search arbitrary
+production application-data directories for diagnostics. The manifest names the mode-0600
 gateway auth file but never includes its token.
 
 ### What a profile inherits from your shell
@@ -925,7 +958,7 @@ The Electron Playwright config starts its own app and does not use this guard.
 The coordinator panel says when the workflow records every project's
 coordinator shares are nearly full or full
 ([coordinator.md, "Workflow record limit and cleanup"](../architecture/coordinator.md#workflow-record-limit-and-cleanup)).
-No ordinary fixture gets near the 2,000-record limit, so `dev:test` can seed
+No ordinary fixture gets near the 3,000-record limit, so `dev:test` can seed
 records that are still in use:
 
 ```bash
@@ -934,8 +967,8 @@ ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile workflow-sto
   --seed-workflow-records near-limit
 ```
 
-The value is a count from 1 to 2,000 (no sign or leading zeros), `near-limit`
-(1,800, where the banner first shows) or `full` (2,000, where new launches are
+The value is a count from 1 to 3,000 (no sign or leading zeros), `near-limit`
+(2,800, where the banner first shows) or `full` (3,000, where new launches are
 refused); anything else fails at argument parsing, before any build.
 `dev:test` only; `dev` rejects it. After the bridge build and before Electron starts, the launcher runs
 `apps/backend/scripts/seed-coordinator-workflows.ts` against the profile's
@@ -963,7 +996,7 @@ seeded record goes in the way any launch's does: the store clears the oldest
 finished records, whichever project they belong to, and never one still in
 use. When only records in use are left before the requested count is reached,
 seeding stops there with the store full and the summary names how many were
-refused, so `full` on a profile with other live work seeds fewer than 2,000.
+refused, so `full` on a profile with other live work seeds fewer than 3,000.
 
 ### A production renderer: `--production-renderer`
 
@@ -1043,14 +1076,15 @@ durable per-installation choice — an isolated run never inherits or rewrites
 your real one.
 
 An agent-test profile runs only the agents its own toolchain holds. Outside a
-profile, Claude, Codex, OpenCode and Pi fall back to a PATH lookup when no
+profile, Claude, Codex and Pi fall back to a PATH lookup when no
 managed copy exists; inside one they do not, so availability reporting
 (`checkHostTool`) and spawning agree: a platform the profile did not provision
 reports as unavailable, and a launch requested directly through the backend
 fails with `<Agent> is not installed in this agent-test profile's toolchain`
-rather than running whatever version the host has on PATH. Cursor and Grok
-resolve **only** through the managed toolchain everywhere, by design (`cursor`
-on PATH is the desktop editor, not the ACP agent). A profile without them
+rather than running whatever version the host has on PATH. OpenCode, Cursor,
+Grok and Antigravity resolve **only** through the managed toolchain everywhere,
+by design (`opencode` on PATH is often 1.x, and `cursor` on PATH is the desktop
+editor). A profile without them
 reports `Cursor Agent is enabled but not installed yet` when a session is
 created, which reads like a broken install rather than a missing selection.
 A terminal tab is a shell, not a backend launch: a command typed there still
@@ -1071,7 +1105,7 @@ Chromium, which aborts it with `net::ERR_NETWORK_CHANGED` whenever Docker adds
 or removes an interface, and an unattended profile quits on that failure.
 Electron still downloads anything the launcher could not, and a toolchain the
 profile already has is left alone. Narrow the set when a run does not need all
-five:
+seven:
 
 ```bash
 mise run dev:test --profile cursor-qa --fixture --agent-platforms cursor,grok
@@ -5036,8 +5070,8 @@ output, or fixture contents to reports.
 ## Manual browser QA
 
 Use the in-app Browser, or Playwright for repeatable assertions, against the
-exact `browserUrl` from status. This is the default client for normal UI and
-agent testing. Do not use Computer Use to open or drive the desktop app unless
+exact `browserUrl` from status; do not use internet browsing or search tools for
+a loopback page. This is the default client for normal UI and agent testing. Do not use Computer Use to open or drive the desktop app unless
 the change specifically exercises Electron-only behavior such as menus,
 clipboard, preload/IPC, window identity, or shutdown. For those native checks,
 target the exact `electronTitle`; never interact with a window titled only
@@ -5053,7 +5087,7 @@ OTP, and it must never be echoed, put in a shell argument or URL, pasted into
 chat, or captured in screenshots, traces, logs, and reports.
 
 Use the fixture to create/start an environment and open a terminal. Run the
-fixture project's own `bun run dev` — the script belongs to the copied fixture,
+fixture project's own `bun run dev`, never in the Orkestrator source root — the script belongs to the copied fixture,
 not to this repository, whose commands are mise tasks — then open the printed
 preview, change the `fixture-v1` marker, and verify status/diff updates. Every
 background change must include this path:
@@ -5127,6 +5161,8 @@ Iterate without restarting unnecessarily:
   or installed dependencies require stopping and starting the profile again.
 - Backend business-logic changes generally require a restart because the
   supervised backend is not a Vite module.
+- Bridge changes need a profile restart, because `dev:test` builds the bridges
+  only when it starts ([Bridge builds](#bridge-builds)).
 - Use `dev:reset` only when the scenario requires pristine persisted state. A
   normal implementation loop should preserve the profile so reload and
   rehydration behavior remain testable.
@@ -5196,7 +5232,13 @@ docker run --rm --network none --mount "type=bind,source=$HOME/Library/Applicati
 Profiles whose checkout has since been deleted are removed automatically the
 next time any profile starts. `mise run dev:prune --dry-run` lists what would
 go; `--older-than <days>` also removes stopped profiles idle for that long, and
-the empty directories a reset or prune left that long ago.
+the empty directories a reset or prune left that long ago. `mise run
+disk:report` shows everything Orkestrator work leaves on disk and who cleans it
+([disk-usage.md](disk-usage.md)).
+
+Always stop a profile when browser or manual QA is finished, even after a failed
+test, and reset it too unless keeping its state is intentional and stated in the
+handoff.
 
 Startup and empty-skeleton pruning coordinate through per-profile locks in
 the development root's `.profile-locks` directory. Pruning skips a locked

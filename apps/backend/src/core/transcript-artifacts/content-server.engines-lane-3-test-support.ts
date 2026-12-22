@@ -1,5 +1,5 @@
 /**
- * Lane 3 of 3 of the executable-document policy qualification: isolation, CSP sandbox and the viewer-shell attacks and channel.
+ * Lane 3 of 4 of the executable-document policy qualification: isolation, CSP sandbox and the viewer-shell attacks and channel.
  * Each `content-server.engines-<engine>-3.test.ts` file calls
  * {@link defineEngineLane3} for its own engine, so the test bodies exist once
  * while `bun test --parallel` still runs every engine and lane in its own
@@ -7,6 +7,7 @@
  * `content-server.engines-test-support.ts`.
  */
 import { describe, expect, test } from "bun:test";
+import { parseArtifactShellMessage } from "@orkestrator/protocol/artifact-frame-channel";
 import { type Frame, type Page } from "playwright-core";
 import {
   CANARY,
@@ -22,6 +23,7 @@ import {
   artifactFrame,
   enginesNamed,
   fixture,
+  knownToEnforceNetworkBlock,
   messages,
   pathHits,
   pause,
@@ -164,7 +166,7 @@ export function defineEngineLane3(engineName: EngineSpec["name"]): void {
           /** Reach of one attack: its own sink paths (and the decoy capability for the decoy). */
           const reachOf = (attack: (typeof SHELL_ATTACKS)[number]) =>
             pathHits(SHELL_ATTACK_PATHS[attack]) + (attack === "decoy" ? decoyRequests : 0);
-          const run = async (mode: "control" | "direct" | "shell") => {
+          const run = async (mode: "control" | "policy" | "direct" | "shell") => {
             const observed: Record<string, number> = {};
             const disposed: Record<string, string[]> = {};
             if (mode === "control") {
@@ -195,11 +197,17 @@ export function defineEngineLane3(engineName: EngineSpec["name"]): void {
             try {
               await resetObservations();
               const url =
-                mode === "direct"
-                  ? allowed.page(target.url, target, SANDBOX)
-                  : allowed.page(target.shellUrl, target, SHELL_SANDBOX, {
-                      generation: target.generation,
-                    });
+                mode === "policy"
+                  ? allowed.page(
+                      allowed.controlWithoutNetworkBlock(`shell-policy-${engine.name}`, target),
+                      target,
+                      SANDBOX,
+                    )
+                  : mode === "direct"
+                    ? allowed.page(target.url, target, SANDBOX)
+                    : allowed.page(target.shellUrl, target, SHELL_SANDBOX, {
+                        generation: target.generation,
+                      });
               const opened = await Promise.all(
                 SHELL_ATTACKS.map(async (attack) => {
                   const { context: own, page } = await openIsolated(url);
@@ -230,11 +238,18 @@ export function defineEngineLane3(engineName: EngineSpec["name"]): void {
           const control = await run("control");
           results.shellAttackControl = control.observed;
           for (const attack of SHELL_ATTACKS) expect(control.observed[attack]).toBeGreaterThan(0);
-          // The document framed directly by the page (browser mode before the
-          // shell): its own policy stops the popup and the form only.
+          // The document framed directly by the page, with its own policy but
+          // neither the shell nor the network block: that policy stops the popup
+          // and the form only.
+          const policy = await run("policy");
+          results.shellAttackPolicyOnly = policy.observed;
+          expect(policy.observed.refresh).toBeGreaterThan(0);
+          // The same document as served: the network block also stops every
+          // navigation that leaves the page's own data, where it is enforced.
           const direct = await run("direct");
           results.shellAttackWithoutShell = direct.observed;
-          expect(direct.observed.refresh).toBeGreaterThan(0);
+          if (knownToEnforceNetworkBlock(engine, results.version))
+            expect(direct.observed.refresh).toBe(0);
           // Through the shell: nothing reaches any sink.
           const shell = await run("shell");
           results.shellAttackThroughShell = shell.observed;
@@ -292,7 +307,10 @@ export function defineEngineLane3(engineName: EngineSpec["name"]): void {
           await waitForMessages(page, `m.verdict === "link-request"`);
           await waitForMessages(page, `m.verdict === "size"`);
           await settle(page, 1_000);
-          const all = (await messages(page)).filter((message) => message.fromFrame);
+          // The shell's own liveness reports are not relayed from the page.
+          const all = (await messages(page)).filter(
+            (message) => message.fromFrame && parseArtifactShellMessage(message.data).ok === false,
+          );
           // The relay dropped every hostile message: the host saw only valid ones.
           expect(
             all.map((message) => message.verdict).filter((v) => v.startsWith("rejected:")),

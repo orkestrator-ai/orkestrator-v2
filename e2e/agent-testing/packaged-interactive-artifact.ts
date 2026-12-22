@@ -23,6 +23,8 @@ const AUTHORED_SCRIPT = `(() => {
 export interface PackagedInteractiveArtifact {
   /** What the page needs to frame the shell and check its messages. */
   probe: InteractiveProbeInput;
+  /** The page itself, whose response carries its policies; the shell frames it. */
+  documentUrl: string;
   close(): Promise<void>;
 }
 
@@ -38,10 +40,17 @@ export interface InteractiveProbeInput {
  * the backend's two desktop defaults (`runtime.ts`), so the packaged `file:`
  * renderer is admitted by the same source expression as in a release.
  */
-export async function servePackagedInteractiveArtifact(): Promise<PackagedInteractiveArtifact> {
+export async function servePackagedInteractiveArtifact(
+  /** The renderer's origin where it is not `file:`, as in a development build. */
+  applicationOrigins: string[] = [],
+): Promise<PackagedInteractiveArtifact> {
   const server = await LoopbackArtifactContentServer.start({
-    frameAncestors: [DESKTOP_ARTIFACT_SHELL_ORIGIN, DESKTOP_RENDERER_ANCESTOR],
-    applicationOrigins: [],
+    frameAncestors: [
+      DESKTOP_ARTIFACT_SHELL_ORIGIN,
+      DESKTOP_RENDERER_ANCESTOR,
+      ...applicationOrigins,
+    ],
+    applicationOrigins,
   });
   const runtime = artifactFrameRuntimeScript({ ...IDENTITY, nonce: NONCE });
   const bytes = new TextEncoder().encode(
@@ -67,6 +76,7 @@ export async function servePackagedInteractiveArtifact(): Promise<PackagedIntera
       nonce: NONCE,
       identity: { ...IDENTITY, generation: live.generation },
     },
+    documentUrl: live.url,
     close: () => server.close(),
   };
 }

@@ -49,7 +49,10 @@ import {
   type NativeAgentTranscriptProjectionHost,
   type NativeAgentProjectionContext,
   goalProjectionField,
+  waitingSteersProjectionField,
+  usageLimitStopProjectionField,
 } from "./projection-context.js";
+import { readSteerSupport, withSteerSupport } from "./steer-support.js";
 import { projectedAsyncQuestionResponses } from "./async-question-responses.js";
 import { nativeAgentQueueEditingField } from "./queue-editing.js";
 
@@ -483,40 +486,31 @@ export class NativeAgentFullProjection {
           commands: [],
           state: { status: "unavailable", revision: 0, enhanced: false },
         }));
-      const steerSupportedPromise = advertisedCapabilities.actions?.steer
-        ? (resolved.provider
-            .steerSupported?.(resolved.session.providerSessionId)
-            .catch(() => false) ?? Promise.resolve(false))
-        : Promise.resolve(false);
+      const steerSupportPromise = readSteerSupport(
+        advertisedCapabilities,
+        resolved.provider,
+        resolved.session.providerSessionId,
+      );
       const mcpPromise =
         resolved.provider.mcpServers?.(resolved.session.providerSessionId).catch(() => []) ??
         Promise.resolve([]);
-      const [snapshot, interactionSnapshot, queue, commandCatalogue, steerSupported, mcpServers] =
+      const [snapshot, interactionSnapshot, queue, commandCatalogue, steerSupport, mcpServers] =
         await Promise.all([
           snapshotPromise,
           interactionSnapshotPromise,
           queuePromise,
           slashCommandsPromise,
-          steerSupportedPromise,
+          steerSupportPromise,
           mcpPromise,
         ]);
-      if (advertisedCapabilities.actions?.steer && !steerSupported) {
+      if (advertisedCapabilities.actions?.steer && !steerSupport.steer) {
         log.debug("steer.capability-cleared", {
           agent: input.agent,
           environmentId: input.environmentId,
           status: snapshot.status,
         });
       }
-      const steerQualified =
-        !advertisedCapabilities.actions?.steer || steerSupported
-          ? advertisedCapabilities
-          : {
-              ...advertisedCapabilities,
-              actions: {
-                ...advertisedCapabilities.actions,
-                steer: false,
-              },
-            };
+      const steerQualified = withSteerSupport(advertisedCapabilities, steerSupport);
       // A live session's own answer wins over the platform table. The table
       // says what a platform *may* raise; a Pi session with its approval gate
       // off raises nothing, and reporting the platform's list there would
@@ -761,6 +755,7 @@ export class NativeAgentFullProjection {
           resolved.provider,
         );
       }
+      if (!resolved.transient) this.host.watchWaitingSteers(resolved.session);
       const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
       const retiredDispatch = projectedRetiredDispatch(
         input.agent,
@@ -853,6 +848,7 @@ export class NativeAgentFullProjection {
             ? { queue: snapshot.providerQueue }
             : {}),
         ...goalProjectionField(resolved.session),
+        ...usageLimitStopProjectionField(resolved.session),
         ...this.context.parts.suborkProjectionField(resolved.session),
         ...(asyncQuestionResponses.length > 0 ? { asyncQuestionResponses } : {}),
         ...(contextUsage ? { contextUsage } : {}),
@@ -893,6 +889,7 @@ export class NativeAgentFullProjection {
             }
           : {}),
         ...(retiredDispatch ? { retiredDispatch } : {}),
+        ...waitingSteersProjectionField(resolved.session),
         ...(snapshot.backgroundTasks ? { backgroundTasks: snapshot.backgroundTasks } : {}),
         ...(snapshot.suggestedPrompt ? { suggestedPrompt: snapshot.suggestedPrompt } : {}),
         ...(snapshot.completionBlockedByBackgroundTasks === undefined

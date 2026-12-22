@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   connectionDisplayName,
-  normalizeConnectionNickname,
   parseConnectionList,
   parseStoredDesktopConnections,
 } from "../../../packages/protocol/src/connections";
@@ -27,82 +26,50 @@ describe("connection protocol validation", () => {
     expect(parsed.connections[0]).not.toBe(input.connections[0]);
   });
 
-  test("keeps optional nicknames on stored records and summaries", () => {
-    const stored = parseStoredDesktopConnections({
-      activeConnectionId: "local",
-      connections: [
-        {
-          id: "remote-1",
-          name: "desk.example",
-          nickname: "Desk",
-          address: "https://desk.example",
-          encryptedToken: "",
-          lastConnectedAt: "2026-07-14T00:00:00.000Z",
-        },
-        {
-          id: "remote-2",
-          name: "lab.example",
-          nickname: "",
-          address: "https://lab.example",
-          encryptedToken: "",
-          lastConnectedAt: "2026-07-14T00:00:00.000Z",
-        },
-      ],
-    });
-    expect(stored.connections[0]?.nickname).toBe("Desk");
-    expect(stored.connections[1]).not.toHaveProperty("nickname");
-    expect(() =>
-      parseStoredDesktopConnections({
+  test("a nickname stored by an earlier version is dropped, whatever its shape", () => {
+    for (const nickname of ["Desk", "", 7]) {
+      const stored = parseStoredDesktopConnections({
         activeConnectionId: "local",
         connections: [
           {
             id: "remote-1",
             name: "desk.example",
-            nickname: 7,
+            nickname,
             address: "https://desk.example",
             encryptedToken: "",
             lastConnectedAt: "2026-07-14T00:00:00.000Z",
           },
         ],
-      }),
-    ).toThrow("connections[0].nickname");
-
-    const list = parseConnectionList({
-      activeConnectionId: "local",
-      connections: [
-        {
-          id: "remote-1",
-          name: "Desk",
-          nickname: "Desk",
-          address: "https://desk.example",
-          kind: "remote",
-          active: false,
-          requiresToken: false,
-        },
-      ],
-    });
-    expect(list.connections[0]?.nickname).toBe("Desk");
-  });
-
-  test("normalizes nicknames and falls back to the hostname for display", () => {
-    expect(normalizeConnectionNickname("  Studio \t\n Mac ")).toBe("Studio Mac");
-    expect(normalizeConnectionNickname("   ")).toBeUndefined();
-    expect(normalizeConnectionNickname(null)).toBeUndefined();
-    expect(normalizeConnectionNickname(undefined)).toBeUndefined();
-    expect(normalizeConnectionNickname("🖥️".repeat(32))).toBe("🖥️".repeat(32));
-    expect(() => normalizeConnectionNickname("x".repeat(65))).toThrow("64 characters");
-    expect(connectionDisplayName({ name: "desk.example", nickname: "Desk" })).toBe("Desk");
-    expect(connectionDisplayName({ name: "desk.example" })).toBe("desk.example");
-  });
-
-  test("preserves emoji joiners, variation selectors, and format characters", () => {
-    for (const value of ["👨‍👩‍👧‍👦", "👩‍💻", "🖥️", "\u200d\u200e\u202e", "\u0085"]) {
-      expect(normalizeConnectionNickname(value)).toBe(value);
+      });
+      expect(stored.connections[0]).not.toHaveProperty("nickname");
     }
-    expect(normalizeConnectionNickname("Desk\u0000\u001f\u007fMac")).toBe("Desk Mac");
-    expect(normalizeConnectionNickname("\ufeff\u00a0\u2028")).toBeUndefined();
-    expect(normalizeConnectionNickname(" \u200d ")).toBe("\u200d");
   });
+
+  test("a machine shows its own name, then its hostname, and never a device nickname", () => {
+    const address = "https://desk.example";
+    const profile = { displayName: "Studio", colorToken: "teal", revision: 1, cached: true };
+    expect(connectionDisplayName({ name: "desk.example", address, profile })).toBe("Studio");
+    expect(connectionDisplayName({ name: "Desk", nickname: "Desk", address, profile })).toBe(
+      "Studio",
+    );
+    // An iOS app may still hold a nickname, which its `name` repeats.
+    expect(connectionDisplayName({ name: "Desk", nickname: "Desk", address })).toBe("desk.example");
+    expect(connectionDisplayName({ name: "desk.example", address })).toBe("desk.example");
+    expect(connectionDisplayName({ name: "Local", address: null })).toBe("Local");
+  });
+
+  test.each([{}, { displayName: 7 }, { displayName: null }, { displayName: "  " }])(
+    "falls back to the reported name for the malformed saved profile %j",
+    (profile) => {
+      expect(
+        connectionDisplayName({
+          name: "desk.example",
+          address: "https://desk.example",
+          profile: profile as never,
+        }),
+      ).toBe("desk.example");
+    },
+  );
 
   test("treats null nicknames as absent on stored records and summaries", () => {
     const record = {

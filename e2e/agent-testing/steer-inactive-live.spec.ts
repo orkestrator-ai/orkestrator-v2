@@ -125,6 +125,11 @@ test.beforeEach(async ({ page }) => {
   await page.addLocatorHandler(claudeLogin, async () => {
     await claudeLogin.getByRole("button", { name: "Continue without Claude", exact: true }).click();
   });
+  // A host whose user cannot reach a Docker daemon; this spec is local only.
+  const docker = page.getByRole("alertdialog", { name: "Docker permission required" });
+  await page.addLocatorHandler(docker, async () => {
+    await docker.getByRole("button", { name: "Continue without Docker", exact: true }).click();
+  });
 });
 
 /** The platform's scripted-model wiring; the returned function undoes it. */

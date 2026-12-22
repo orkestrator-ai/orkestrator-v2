@@ -1,5 +1,5 @@
 /**
- * Lane 2 of 3 of the executable-document policy qualification: popups, frame self-navigation, message validator and shell refusal.
+ * Lane 2 of 4 of the executable-document policy qualification: popups, frame self-navigation, message validator and shell refusal.
  * Each `content-server.engines-<engine>-2.test.ts` file calls
  * {@link defineEngineLane2} for its own engine, so the test bodies exist once
  * while `bun test --parallel` still runs every engine and lane in its own
@@ -17,6 +17,7 @@ import {
   denied,
   enginesNamed,
   fixture,
+  knownToEnforceNetworkBlock,
   messages,
   pathHits,
   pause,
@@ -116,17 +117,17 @@ export function defineEngineLane2(engineName: EngineSpec["name"]): void {
       );
 
       engineTest(
-        "self-navigation of the frame: not prevented by the document's policy; the application's frame-src stops it",
+        "self-navigation of the frame: not prevented by the document's policy alone; the application's frame-src stops it",
         async () => {
           const target = fixture("navigation");
           // Both attempts at once, each in its own context and on its own sink path.
-          const observe = async (frameSrc?: string) => {
+          const observe = async (url: string, frameSrc?: string) => {
             try {
               await resetObservations();
               const opened = await Promise.all(
                 (["self", "refresh"] as const).map(async (attempt) => {
                   const { context: own, page } = await openIsolated(
-                    allowed.page(target.url, target, SANDBOX, frameSrc ? { frameSrc } : {}),
+                    allowed.page(url, target, SANDBOX, frameSrc ? { frameSrc } : {}),
                   );
                   await waitForMessages(page, `m.verdict === "ready"`);
                   // Self-navigation needs no user activation; a DOM click does not
@@ -164,15 +165,26 @@ export function defineEngineLane2(engineName: EngineSpec["name"]): void {
           // The document's own CSP has no navigation directive (navigate-to was
           // never shipped) and the sandbox allows a frame to navigate itself, so
           // this is recorded rather than asserted: at least the meta refresh
-          // reaches the sink in every engine.
-          const unrestricted = await observe();
+          // reaches the sink in every engine. The control keeps that policy but
+          // not the network block, which stops the navigation where it is enforced.
+          const control = allowed.controlWithoutNetworkBlock(
+            `self-navigation-${engine.name}`,
+            target,
+          );
+          const unrestricted = await observe(control);
           results.selfNavigationReachedSink = unrestricted.observed;
           expect(unrestricted.observed.refresh).toBeGreaterThan(0);
-          // The embedding page's `frame-src` governs what its frames may load.
-          const contained = await observe(new URL(target.url).origin);
+          // The embedding page's `frame-src` governs what its frames may load. The
+          // same URL as above, so nothing but that directive differs.
+          const contained = await observe(control, new URL(control).origin);
           results.selfNavigationWithParentFrameSrc = contained.observed;
           expect(contained.observed).toEqual({ self: 0, refresh: 0 });
           expect(contained.total).toBe(0);
+          // As served, with no help from the embedding page: the network block.
+          const served = await observe(target.url);
+          results.selfNavigationWithNetworkBlock = served.observed;
+          if (knownToEnforceNetworkBlock(engine, results.version))
+            expect(served.observed).toEqual({ self: 0, refresh: 0 });
         },
         90_000,
       );

@@ -1,6 +1,8 @@
 /**
  * Startup recovery and hourly cleanup for transcript artifacts.
  *
+ * - An environment whose deletion was fenced but left a store or files behind
+ *   (a failed removal, or a crash part-way) is deleted again.
  * - Unfinished operations whose lease lapsed become `interrupted` (never re-run).
  * - Staging files older than one hour that no write in this process holds are removed.
  * - Unpublished drafts idle for seven days expire; their request keys keep a
@@ -26,6 +28,8 @@ import type { ArtifactPreviews } from "./service-preview.js";
 import type { EnvironmentRecords } from "./store.js";
 
 export interface ArtifactCleanupReport {
+  /** Fenced environments whose leftovers were removed. */
+  deletionsFinished: number;
   environments: number;
   interrupted: number;
   stagingRemoved: number;
@@ -105,6 +109,7 @@ export class ArtifactGarbageCollector {
 
   private async runOnce(): Promise<ArtifactCleanupReport> {
     const report: ArtifactCleanupReport = {
+      deletionsFinished: 0,
       environments: 0,
       interrupted: 0,
       stagingRemoved: 0,
@@ -113,7 +118,18 @@ export class ArtifactGarbageCollector {
       assetsRemoved: 0,
     };
     for (const environmentId of await this.ctx.store.knownEnvironmentIds()) {
-      if (this.ctx.store.isDeleted(environmentId)) continue;
+      if (this.ctx.store.isDeleted(environmentId)) {
+        try {
+          await this.ctx.store.deleteEnvironment(environmentId);
+          report.deletionsFinished += 1;
+        } catch (error) {
+          logArtifactEvent("deletion-retry-failed", {
+            environmentId,
+            reason: error instanceof Error ? error.name : "unknown",
+          });
+        }
+        continue;
+      }
       report.environments += 1;
       try {
         report.interrupted += this.previews.recover(environmentId);

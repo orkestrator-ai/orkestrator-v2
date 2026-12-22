@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { DESKTOP_ARTIFACT_SHELL_ORIGIN } from "./interactive-csp.js";
+import { DESKTOP_ARTIFACT_SHELL_ORIGIN, DESKTOP_RENDERER_ANCESTOR } from "./interactive-csp.js";
 import { PROCESS_INTERACTIVE_REFUSAL } from "./preview-runner.js";
 import {
   DEFAULT_PREVIEW_WORKER_IMAGE,
@@ -39,11 +39,13 @@ describe("transcript artifact runtime factory", () => {
       expect(runtime.config).toMatchObject({
         isolation: "process",
         isolationSelection: "auto",
-        interactiveIsolation: "unavailable",
+        // No Docker on this host: interactive pages still preview.
+        interactiveIsolation: "process",
         workerImage: null,
       });
       expect(runtime.config.frameAncestors).toEqual([
         DESKTOP_ARTIFACT_SHELL_ORIGIN,
+        DESKTOP_RENDERER_ANCESTOR,
         "http://127.0.0.1:34121",
         "https://app.example.com",
       ]);
@@ -65,6 +67,7 @@ describe("transcript artifact runtime factory", () => {
       runtime.setApplicationOrigins({ application: ["http://127.0.0.1:4100/"] });
       expect(runtime.config.frameAncestors).toEqual([
         DESKTOP_ARTIFACT_SHELL_ORIGIN,
+        DESKTOP_RENDERER_ANCESTOR,
         "http://127.0.0.1:34121",
         "https://app.example.com",
       ]);
@@ -74,14 +77,17 @@ describe("transcript artifact runtime factory", () => {
     expect(runtime.contentServer.origin()).toBeNull();
   });
 
-  test("default ancestors are the desktop shell plus the gateway's real origins, never loopback wildcards", async () => {
+  test("default ancestors are the desktop app plus the gateway's real origins, never loopback wildcards", async () => {
     const runtime = await createTranscriptArtifactRuntime({
       dataDir: "/tmp/unused",
       env: { ...NO_DOCKER },
     });
     try {
-      // Before the gateway binds only the desktop shell may frame documents.
-      expect(runtime.config.frameAncestors).toEqual([DESKTOP_ARTIFACT_SHELL_ORIGIN]);
+      // Before the gateway binds only the desktop app may frame documents.
+      expect(runtime.config.frameAncestors).toEqual([
+        DESKTOP_ARTIFACT_SHELL_ORIGIN,
+        DESKTOP_RENDERER_ANCESTOR,
+      ]);
       const status = runtime.setApplicationOrigins({
         application: ["http://127.0.0.1:4100/", "https://host.tailnet.ts.net"],
         development: ["http://127.0.0.1:1420"],
@@ -89,6 +95,7 @@ describe("transcript artifact runtime factory", () => {
       expect(status.available).toBe(true);
       expect(runtime.config.frameAncestors).toEqual([
         DESKTOP_ARTIFACT_SHELL_ORIGIN,
+        DESKTOP_RENDERER_ANCESTOR,
         "http://127.0.0.1:4100",
         "https://host.tailnet.ts.net",
         "http://127.0.0.1:1420",
@@ -122,17 +129,17 @@ describe("transcript artifact runtime factory", () => {
     }
   });
 
-  test("process isolation refuses interactive previews unless explicitly allowed", async () => {
+  test("process isolation runs interactive previews unless the host requires the container worker", async () => {
     const refused = await createTranscriptArtifactRuntime({
-      dataDir: "/tmp/unused",
-      env: { ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION: "process" },
-    });
-    const allowed = await createTranscriptArtifactRuntime({
       dataDir: "/tmp/unused",
       env: {
         ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION: "process",
-        ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE: "1",
+        ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE: "0",
       },
+    });
+    const allowed = await createTranscriptArtifactRuntime({
+      dataDir: "/tmp/unused",
+      env: { ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION: "process" },
     });
     try {
       expect(refused.config).toMatchObject({
@@ -254,6 +261,7 @@ test("gateway wildcard and underscore hosts never become inferred frame ancestor
   try {
     expect(runtime.config.frameAncestors).toEqual([
       DESKTOP_ARTIFACT_SHELL_ORIGIN,
+      DESKTOP_RENDERER_ANCESTOR,
       "https://valid.example.com",
     ]);
     expect(() =>
@@ -261,7 +269,10 @@ test("gateway wildcard and underscore hosts never become inferred frame ancestor
         application: ["https://*.example.com", "https://under_score.example.com"],
       }),
     ).not.toThrow();
-    expect(runtime.config.frameAncestors).toEqual([DESKTOP_ARTIFACT_SHELL_ORIGIN]);
+    expect(runtime.config.frameAncestors).toEqual([
+      DESKTOP_ARTIFACT_SHELL_ORIGIN,
+      DESKTOP_RENDERER_ANCESTOR,
+    ]);
   } finally {
     await runtime.close();
   }

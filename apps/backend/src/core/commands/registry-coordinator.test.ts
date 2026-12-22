@@ -162,6 +162,55 @@ describe("coordinator command registry", () => {
     expect(await storage.getProject(project.id)).toBeNull();
   });
 
+  describe("a removed project's coordinator artifacts", () => {
+    const setup = async (deletion: () => Promise<void>) => {
+      const project = await storage.addProject(createProject("remote", checkout));
+      const { workspace } = await coordinator.ensure(project.id);
+      const steps: string[] = [];
+      const removeProject = coordinator.removeProject.bind(coordinator);
+      coordinator.removeProject = async (id) => {
+        steps.push("workspace");
+        await removeProject(id);
+      };
+      context.transcriptArtifacts = {
+        fenceCoordinator: (id: string) => steps.push(`fence ${id}`),
+        unfenceCoordinator: (id: string) => steps.push(`unfence ${id}`),
+        deleteCoordinator: async (id: string) => {
+          steps.push(`delete ${id}`);
+          await deletion();
+        },
+      } as unknown as CommandContext["transcriptArtifacts"];
+      const remove = () => commands.get("remove_project")!({ projectId: project.id }, context);
+      return { project, id: workspace.id, steps, remove };
+    };
+
+    test("are fenced before the workspace goes, and a failure reaches the caller", async () => {
+      let failing = true;
+      const { project, id, steps, remove } = await setup(async () => {
+        if (failing)
+          throw new Error("Artifacts of 1 coordinator conversation could not be removed");
+      });
+      await expect(remove()).rejects.toThrow("Project removal failed");
+      expect(steps).toEqual([`fence ${id}`, "workspace", `delete ${id}`]);
+      expect(await storage.coordinators.getCoordinatorWorkspace(project.id)).toBeNull();
+      // The project is still listed, and removing it again completes.
+      expect(await storage.getProject(project.id)).not.toBeNull();
+      failing = false;
+      await remove();
+      expect(await storage.getProject(project.id)).toBeNull();
+    });
+
+    test("stay usable when the workspace could not be removed", async () => {
+      const { project, id, steps, remove } = await setup(async () => undefined);
+      coordinator.removeProject = async () => {
+        throw new Error("workspace is busy");
+      };
+      await expect(remove()).rejects.toThrow("Project removal failed");
+      expect(steps).toEqual([`fence ${id}`, `unfence ${id}`]);
+      expect(await storage.coordinators.getCoordinatorWorkspace(project.id)).not.toBeNull();
+    });
+  });
+
   test("launches once with an attested prompt and rejects request reuse", async () => {
     const project = await storage.addProject(createProject("remote", checkout));
     const snapshot = await coordinator.ensure(project.id);

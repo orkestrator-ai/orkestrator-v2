@@ -25,6 +25,11 @@ import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { dismissStartupDialogsOnPage } from "./electron-startup-dialogs";
 import { seedLegacyTransportOptOut } from "./local-window-transport-config";
 import { packagedLaunchEnvironment, packagedLaunchSwitches } from "./packaged-electron-app";
+import {
+  probeInteractiveShell,
+  servePackagedInteractiveArtifact,
+  type PackagedInteractiveArtifact,
+} from "./packaged-interactive-artifact";
 import { packagedWorkerAssets, probePackagedWorkers } from "./packaged-renderer-workers";
 import { shippingPackage, verifyShippingPackage } from "../../scripts/packaged-security";
 
@@ -719,6 +724,7 @@ for (const transport of ["default", "legacy"] as const) {
     ).toBe(true);
     const scratch = await mkdtemp(path.join(os.tmpdir(), "orkestrator-package-transport-"));
     let browser: Browser | undefined;
+    let interactive: PackagedInteractiveArtifact | undefined;
     let child: ReturnType<typeof spawn> | undefined;
     let stopped = false;
     await withCleanup(async () => {
@@ -807,6 +813,27 @@ for (const transport of ["default", "legacy"] as const) {
       // The control listener main already uses, on loopback; not the gateway port.
       expect(probe.hostOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
       expect(new Set(probe.invokesOverHttp)).toEqual(new Set([probe.hostOrigin]));
+      if (transport === "default")
+        await test.step("an interactive page runs in a frame of the file: renderer", async () => {
+          // The renderer's `frame-src`, `frame-ancestors file:` on the shell and
+          // the document, and messages both ways with a `file:` parent: neither a
+          // development build nor a browser exercises any of them.
+          interactive = await servePackagedInteractiveArtifact();
+          expect(await page.evaluate(probeInteractiveShell, interactive.probe)).toEqual({
+            page: "file:",
+            ready: true,
+            sized: true,
+          });
+          const probe = page.locator('iframe[data-security-probe="interactive"]');
+          const artifact = probe.contentFrame().locator("#artifact").contentFrame();
+          // The host's theme passed the shell, which accepts it only from its parent.
+          await expect(artifact.getByText("Theme dark")).toBeVisible();
+          // A startup dialog makes the app behind it ignore the pointer.
+          await artifact.getByRole("button", { name: "Count 0" }).dispatchEvent("click");
+          await expect(artifact.getByRole("button", { name: "Count 1" })).toBeVisible();
+          await probe.evaluate((frame) => frame.remove());
+        });
+
       // The retired switch stays absent even with a legacy preference.
       dismissStartupDialogsOnPage(page);
       await page.getByRole("button", { name: "Global settings", exact: true }).click();
@@ -830,6 +857,9 @@ for (const transport of ["default", "legacy"] as const) {
     }, [
       async () => {
         await browser?.close();
+      },
+      async () => {
+        await interactive?.close();
       },
       async () => {
         if (child) await stopProcessGroup(child);

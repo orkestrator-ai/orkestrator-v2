@@ -57,8 +57,8 @@ const scope = () => ({
 });
 
 beforeAll(() => {
-  // Process-mode qualification of the executable path; production requires
-  // the explicit opt-in (container isolation is the default for this kind).
+  // Process-mode qualification of the executable path, the default on a host
+  // without a prepared container worker.
   runner = new TranscriptPreviewRunner({
     isolation: "process",
     allowProcessInteractive: true,
@@ -127,8 +127,9 @@ describe("interactive preview in Chromium", () => {
       expect(result.captures.map((capture) => capture.label)).toEqual(["initial", "final"]);
       for (const capture of result.captures) {
         expect(isPng(capture.png)).toBe(true);
-        expect(capture.width).toBe(960);
-        expect(capture.height).toBe(640);
+        expect(capture.width).toBe(DEFAULT_PREVIEW_PROFILE.viewport.width);
+        // As tall as the calculator, not as the default viewport.
+        expect(capture.height).toBeLessThan(DEFAULT_PREVIEW_PROFILE.viewport.height);
       }
       expect(result.runtimeErrors).toBe(0);
       expect(result.blockedRequests).toEqual({});

@@ -13,6 +13,10 @@ const READ_BEFORE_EDIT_INSTRUCTION =
 const CLAUDE_DOCS_INSTRUCTION =
   "Write a requested document as that Markdown file rather than as a Claude Doc or claude.ai artifact: Orkestrator cannot open those, so the user would never see it.";
 
+/** Claude Code bundles a chart-design skill; the other providers have none to name. */
+const CHART_SKILL_INSTRUCTION =
+  "Before you make a chart, graph or dashboard, load the `dataviz` skill when it is listed, then use Orkestrator's `chart` fence or artifact tools and theme colours for the output.";
+
 /**
  * What a writable Claude session appends to the `claude_code` preset: the
  * instructions every provider receives, then Claude's own.
@@ -21,6 +25,7 @@ export function claudeSystemPromptAppend(env: NodeJS.ProcessEnv): string {
   return agentSystemInstructions([
     // Directly after the general block's document rule, which it refines.
     CLAUDE_DOCS_INSTRUCTION,
+    CHART_SKILL_INSTRUCTION,
     READ_BEFORE_EDIT_INSTRUCTION,
     // Since Claude Code 2.1.285 an Agent SDK session stops a background
     // shell command at its `timeout`, so a dev server Claude starts here

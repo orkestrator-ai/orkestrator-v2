@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ControlMcpServer, type ControlMcpInvoker } from "./server.js";
+import type { TranscriptArtifactToolHost } from "../transcript-artifacts/index.js";
 
 /**
  * Shared setup for the `server*.test.ts` files: a real
@@ -76,6 +77,8 @@ export const BASE = { baseBranch: "main", baseCommit: "a".repeat(40) };
 export function useControlMcpServerHarness() {
   let dataDir: string;
   let server: ControlMcpServer;
+  /** The artifact service coordinators reach; null leaves the tools out. */
+  let artifactHost: TranscriptArtifactToolHost | null = null;
   const invocations: Array<{ command: string; args: Record<string, unknown> }> = [];
   const overrides = new Map<
     string,
@@ -86,6 +89,7 @@ export function useControlMcpServerHarness() {
     dataDir = await mkdtemp(path.join(tmpdir(), "ork-control-mcp-"));
     invocations.length = 0;
     overrides.clear();
+    artifactHost = null;
     const invoke: ControlMcpInvoker = async <T>(command: string, args = {}) => {
       invocations.push({ command, args });
       const override = overrides.get(command);
@@ -183,7 +187,10 @@ export function useControlMcpServerHarness() {
       }
       return result as T;
     };
-    server = new ControlMcpServer(dataDir, invoke, { port: 0 });
+    server = new ControlMcpServer(dataDir, invoke, {
+      port: 0,
+      artifactTools: () => artifactHost,
+    });
     await server.start();
   });
 
@@ -229,6 +236,9 @@ export function useControlMcpServerHarness() {
     invocations,
     overrides,
     coordinatorCredential,
+    useArtifactHost(host: TranscriptArtifactToolHost) {
+      artifactHost = host;
+    },
     get server() {
       return server;
     },

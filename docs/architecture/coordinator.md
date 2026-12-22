@@ -2587,6 +2587,33 @@ GitHub does not answer, or an older node does not relay the count, it is
 null and every failing check counts; that notice says the check may not be
 required.
 
+### Visuals
+
+A coordinator shows a visual in its own conversation. Mermaid and chart fences
+need no tool. For anything durable, custom or interactive it has five of the
+transcript artifact tools: `create_artifact`, `update_artifact`,
+`preview_artifact`, `publish_artifact` and `get_artifact_operation`
+(`control-mcp/coordinator-artifacts.ts`; the
+[tool guide](transcript-artifacts-agent-guide.md) describes them). They write
+only to that conversation's transcript, never to the checkout, so a read-only
+coordinator and its side agents have them. Before 2026-12-22 a visual needed a
+worker, and it landed in the worker's transcript.
+
+- **Owner.** An artifact belongs to the runtime id
+  `coordinator:<coordinatorId>:<conversationId>` where an environment's belongs to
+  the environment. The conversation's tab comes from the revalidated workspace,
+  never from the caller, and the credential already names the conversation, so
+  the tools take no `scopeCapability`.
+- **Kinds.** Every kind but `workflow-snapshot`, which reads a run of an
+  environment that a coordinator does not have.
+- **Lifetime.** Closing a conversation keeps its artifacts. They are deleted
+  with the project: removal first fences them, so nothing can add one, then
+  removes the project and deletes them last. If that last step fails, the removal
+  reports it and the artifact cleanup finishes the deletion.
+- **Cost.** Every schema is sent on every turn. The five cost about 6.8 KB
+  (`coordinator-schema-size.test.ts`), so `get_artifact` and
+  `cancel_artifact_operation` are left out.
+
 ### GitHub
 
 A main coordinator answers questions about GitHub and makes small changes

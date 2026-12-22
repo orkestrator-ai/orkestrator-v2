@@ -48,6 +48,11 @@ import { WORKER_TURN_TOOL_CAPABILITIES } from "./coordinator-worker-turns.js";
 import { ACCOUNT_TOOL_CAPABILITIES } from "./account-tools.js";
 import { COORDINATOR_GOAL_TOOL_CAPABILITIES } from "./coordinator-goals.js";
 import { COORDINATOR_SUBORK_TOOL_CAPABILITIES } from "./coordinator-suborks.js";
+import {
+  COORDINATOR_ARTIFACT_TOOL_CAPABILITIES,
+  registerCoordinatorArtifactTools,
+  type CoordinatorArtifacts,
+} from "./coordinator-artifacts.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
 import {
   LAUNCH_DEFAULTS_GUIDANCE,
@@ -143,6 +148,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...ACCOUNT_TOOL_CAPABILITIES,
   ...COORDINATOR_GOAL_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
+  ...COORDINATOR_ARTIFACT_TOOL_CAPABILITIES,
 ]);
 /** Capabilities only an Orkestrator home credential carries, and it carries no other. */
 export const HOME_CAPABILITIES: ReadonlySet<string> = new Set([
@@ -309,6 +315,7 @@ export async function createControlMcp(
   coordinatorScope?: CoordinatorControlScope,
   pollGuard?: CoordinatorPollGuard,
   operatorCaller?: (messagingEnabled: boolean) => ControlMcpCaller,
+  artifacts?: CoordinatorArtifacts,
 ): Promise<McpServer> {
   if (coordinatorScope?.projectId === ORKESTRATOR_WORKSPACE_ID) {
     // Every home conversation reads home folders; only the main also gets the
@@ -526,6 +533,7 @@ export async function createControlMcp(
       onNodeResult,
       pollGuard,
     });
+    if (artifacts) registerCoordinatorArtifactTools(server, artifacts, coordinatorScope);
   }
 
   registerMailTools(server, tools);

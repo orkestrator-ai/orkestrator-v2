@@ -62,7 +62,7 @@ export {
   type StoreLayout,
   type StoreRows,
 } from "./database.js";
-export { deletionFence, deletionMarker, markDeletion } from "./deletion-fences.js";
+export { deletionFence, clearDeletion, deletionMarker, markDeletion } from "./deletion-fences.js";
 export { deepFreeze } from "./frozen-snapshot.js";
 export {
   GRAPH_DESCRIBE_JOB_VERSION,

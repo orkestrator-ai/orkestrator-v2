@@ -41,11 +41,12 @@ import {
  * (capability URL, integrity re-hash, nosniff/no-store/no-referrer, header
  * CSP with `sandbox allow-scripts` and `frame-ancestors` rebinding) with a
  * policy built by the real `buildInteractiveCsp` around the real frame
- * runtime. What is not covered here: seeding a published `html-interactive`
- * artifact into a transcript and pressing the Run interactive button. Creating
- * one needs an agent-tool credential that only a live provider dispatch mints,
- * and preview publication needs the container worker; that path is covered by
- * rich-transcripts-live.spec.ts in the browser.
+ * runtime. The app opens this host for the side panel and full screen; in its
+ * transcript row a page runs in a frame of the renderer, which
+ * `e2e/InteractiveArtifact.spec.ts` covers. What is not covered here: seeding a
+ * published `html-interactive` artifact into a transcript. Creating one needs
+ * an agent-tool credential that only a live provider dispatch mints; that path
+ * is covered by rich-transcripts-live.spec.ts in the browser.
  */
 
 type Bounds = { x: number; y: number; width: number; height: number };
@@ -319,7 +320,7 @@ test("Run interactive opens a sandboxed host view that relays readiness, size an
     });
     expect((await snapshot(app, windowId)).views).toEqual([]);
 
-    // Run interactive: the same calls ArtifactLiveHost makes.
+    // Open in side panel: the same calls ArtifactLiveHost makes.
     const bounds: Bounds = { x: 40, y: 80, width: 600, height: 320 };
     const opened = await window.evaluate(
       async ({ hostId, contentUrl, generation, identity, nonce, bounds }) => {

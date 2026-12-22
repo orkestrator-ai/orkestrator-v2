@@ -47,6 +47,14 @@ function bar(container: HTMLElement, series: string, category: string): Element 
   return element;
 }
 
+/** Top and height of a drawn bar, from the coordinates of its path (none for a zero value). */
+function extent(element: Element): { y: number; height: number } {
+  const pairs = (element.getAttribute("d") ?? "").match(/[\d.]+ [\d.]+/g) ?? [];
+  const ys = pairs.map((pair) => Number(pair.split(" ")[1]));
+  if (ys.length === 0) return { y: Number.NaN, height: 0 };
+  return { y: Math.min(...ys), height: Math.max(...ys) - Math.min(...ys) };
+}
+
 const downloads: Array<{ filename: string; blob: Blob }> = [];
 let createObjectUrl: ReturnType<typeof spyOn> | null = null;
 let clickSpy: ReturnType<typeof spyOn> | null = null;
@@ -128,7 +136,7 @@ describe("NativeChart — representative bar fixture", () => {
       ],
     };
     const { container } = renderChart(zeroSpec);
-    const heightOf = (element: Element) => Number(element.getAttribute("height"));
+    const heightOf = (element: Element) => extent(element).height;
     expect(heightOf(bar(container, "b", "unit"))).toBeGreaterThan(
       heightOf(bar(container, "a", "unit")),
     );
@@ -235,7 +243,8 @@ describe("NativeChart — representative bar fixture", () => {
     expect(svg).toContain("<svg");
     expect(svg).toContain("Illustrative test outcomes");
     expect(svg).toContain('viewBox="0 0 640 360"');
-    expect(svg).not.toMatch(/<script|href=|url\(http/i);
+    expect(svg).toContain("url(#chart-texture-1)");
+    expect(svg).not.toMatch(/<script|href=|url\((?!#)/i);
   });
 
   test("the unsanitized scene SVG is self-contained with a title, description and both themes", () => {
@@ -244,7 +253,7 @@ describe("NativeChart — representative bar fixture", () => {
       expect(svg).toContain("<title>Illustrative test outcomes</title>");
       expect(svg).toContain("<desc>");
       expect(svg).toContain('width="640" height="360" viewBox="0 0 640 360"');
-      expect(svg).not.toMatch(/<script|href=|url\(|@import|<image/i);
+      expect(svg).not.toMatch(/<script|href=|url\((?!#)|@import|<image/i);
     }
   });
 
@@ -281,6 +290,165 @@ describe("NativeChart — representative bar fixture", () => {
   });
 });
 
+describe("NativeChart — small multiples", () => {
+  const spec: ChartSpecV1 = {
+    schemaVersion: 1,
+    kind: "bar",
+    title: "Benchmark scores",
+    description: "",
+    layout: "small-multiples",
+    sort: "descending",
+    xAxis: { kind: "category", label: "Benchmark" },
+    yAxis: { label: "Score", unit: "%" },
+    categories: [
+      { id: "code", label: "Coding" },
+      { id: "sci", label: "Science" },
+    ],
+    series: [
+      ["m1", "Model 1", "Acme", 60, 55],
+      ["m2", "Model 2", "Bolt", 72, 40],
+      ["m3", "Model 3", "Acme", 66, 81],
+    ].map(([id, label, group, code, sci]) => ({
+      id: id as string,
+      label: label as string,
+      group: group as string,
+      points: [
+        { categoryId: "code", value: code as number, low: (code as number) - 2, high: 90 },
+        { categoryId: "sci", value: sci as number },
+      ],
+    })),
+  };
+  const svgOf = (container: HTMLElement) =>
+    container.querySelector("svg[data-chart-kind]") as SVGSVGElement;
+  const dimmed = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll("[data-dimmed]"), (row) =>
+      row.getAttribute("data-chart-row"),
+    );
+  const row = (container: HTMLElement, id: string) =>
+    container.querySelector(`[data-chart-row="${id}"]`)!;
+
+  test("names and values every row, and toggles whole groups from the legend", () => {
+    const { container } = renderChart(spec);
+    expect(row(container, "m2").textContent).toBe("Model 272%");
+    expect(container.querySelectorAll('[data-chart-mark="whisker"]')).toHaveLength(3);
+    const legend = screen.getByRole("group", { name: "Legend: toggle groups in this view" });
+    const names = within(legend)
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+    expect(names).toEqual(["Acme", "Bolt"]);
+    fireEvent.click(within(legend).getByRole("button", { name: "Acme" }));
+    expect(
+      new Set(marks(container, "bar").map((mark) => mark.getAttribute("data-series"))),
+    ).toEqual(new Set(["m2"]));
+    expect(useRichContentViewStore.getState().entries.get(VIEW_KEY)?.hiddenSeries).toEqual([
+      "m1",
+      "m3",
+    ]);
+    fireEvent.click(within(legend).getByRole("button", { name: "Acme" }));
+    expect(marks(container, "bar")).toHaveLength(6);
+  });
+
+  test("hovering a row shows its value, group and range", () => {
+    const { container } = renderChart(spec);
+    fireEvent.mouseEnter(row(container, "m2"));
+    expect(container.querySelector('[data-chart-tooltip="true"]')?.textContent).toBe(
+      "Model 2 · BoltCoding: 72%Range 70% to 90%",
+    );
+    fireEvent.mouseLeave(svgOf(container));
+    expect(container.querySelector('[data-chart-tooltip="true"]') === null).toBe(true);
+  });
+
+  test("a selected row dims the others in every panel until a second click or Escape", () => {
+    const { container, unmount } = renderChart(spec);
+    fireEvent.click(row(container, "m2"));
+    expect(dimmed(container).sort()).toEqual(["m1", "m1", "m3", "m3"]);
+    // The choice lives in the view store, so a row scrolled away comes back with it.
+    unmount();
+    const again = renderChart(spec).container;
+    expect(dimmed(again)).toHaveLength(4);
+    fireEvent.click(row(again, "m2"));
+    expect(dimmed(again)).toHaveLength(0);
+
+    fireEvent.click(row(again, "m1"));
+    expect(dimmed(again)).toHaveLength(4);
+    // Claimed, so that the tab's Escape-to-stop leaves the agent running.
+    expect(fireEvent.keyDown(svgOf(again), { key: "Escape" })).toBe(false);
+    expect(dimmed(again)).toHaveLength(0);
+    expect(fireEvent.keyDown(svgOf(again), { key: "Escape" })).toBe(true);
+  });
+
+  test("the keyboard follows a row too, and hiding that series ends the dimming", () => {
+    const { container } = renderChart(spec);
+    fireEvent.keyDown(svgOf(container), { key: "ArrowDown" });
+    fireEvent.keyDown(svgOf(container), { key: "Enter" });
+    expect(new Set(dimmed(container))).toEqual(new Set(["m1", "m3"]));
+    fireEvent.click(screen.getByRole("button", { name: "Bolt" }));
+    expect(dimmed(container)).toHaveLength(0);
+  });
+
+  test("Escape in the expanded dialog clears the row first and closes second", () => {
+    renderChart(spec);
+    fireEvent.click(screen.getByRole("button", { name: "Expand chart" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(row(dialog, "m2"));
+    expect(dimmed(dialog)).toHaveLength(4);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(dimmed(screen.getByRole("dialog"))).toHaveLength(0);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog") === null).toBe(true);
+  });
+
+  test("is laid out for the width it has: one column of panels in a narrow transcript", () => {
+    const width = spyOn(HTMLElement.prototype, "clientWidth", "get");
+    try {
+      const headings = (container: HTMLElement) =>
+        Array.from(container.querySelectorAll('[data-part="axes"] text'), (text) =>
+          text.getAttribute("x"),
+        );
+      width.mockReturnValue(700);
+      const wide = renderChart(spec).container;
+      expect(svgOf(wide).getAttribute("viewBox")).toStartWith("0 0 700 ");
+      expect(new Set(headings(wide)).size).toBe(2);
+      cleanup();
+      width.mockReturnValue(340);
+      const narrow = renderChart(spec).container;
+      expect(svgOf(narrow).getAttribute("viewBox")).toStartWith("0 0 340 ");
+      expect(new Set(headings(narrow)).size).toBe(1);
+    } finally {
+      width.mockRestore();
+    }
+  });
+});
+
+describe("NativeChart — fill textures", () => {
+  test("stay off the screen until the palette repeats, and are there for print and forced colours", () => {
+    const { container } = renderChart(REPRESENTATIVE_BAR_CHART);
+    const overlays = Array.from(container.querySelectorAll("[data-chart-texture]"));
+    expect(overlays.length).toBeGreaterThan(0);
+    for (const overlay of overlays) {
+      expect(overlay.getAttribute("data-chart-texture")).toBe("static");
+      expect(overlay.classList).toContain("hidden");
+      expect(overlay.classList).toContain("print:block");
+      expect(overlay.classList).toContain("forced-colors:block");
+    }
+    cleanup();
+    const donut = renderChart({
+      schemaVersion: 1,
+      kind: "donut",
+      title: "Many",
+      description: "",
+      valueLabel: "v",
+      slices: Array.from({ length: 10 }, (_, index) => ({
+        id: `s${index}`,
+        label: `S${index}`,
+        value: 1,
+      })),
+    }).container;
+    // Slots 9 and 10 repeat the first two colours: in the plot and in the legend.
+    expect(donut.querySelectorAll('[data-chart-texture="screen"]')).toHaveLength(4);
+  });
+});
+
 describe("NativeChart — every kind", () => {
   test("bar with negatives draws below the baseline", () => {
     const spec: ChartSpecV1 = {
@@ -311,10 +479,8 @@ describe("NativeChart — every kind", () => {
     );
     const negative = bar(container, "s", "w1");
     const positive = bar(container, "s", "w2");
-    expect(Number(negative.getAttribute("y"))).toBeCloseTo(baseline, 1);
-    expect(
-      Number(positive.getAttribute("y")) + Number(positive.getAttribute("height")),
-    ).toBeCloseTo(baseline, 1);
+    expect(extent(negative).y).toBeCloseTo(baseline, 1);
+    expect(extent(positive).y + extent(positive).height).toBeCloseTo(baseline, 1);
   });
 
   test("bar with no categories renders an empty plot, and long labels are truncated with the full label kept", () => {

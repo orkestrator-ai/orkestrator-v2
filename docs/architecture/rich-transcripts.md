@@ -19,9 +19,15 @@ shipped design. Executable HTML specifics live in
    published into a conversation's ledger, and rendered by `ArtifactPart`
    from a `type: "artifact"` transcript part.
 
-Both share `RichBlockFrame` (title, toolbar, error boundary, source
-fallback), the scoped view-state store, the render scheduler and the copy /
-search conventions.
+Both share `RichBlockFrame` (error boundary, source fallback and, for the kinds
+that keep a card, title and toolbar), the scoped view-state store, the render
+scheduler and the copy / search conventions. HTML artifacts and charts are drawn
+`bare`: they sit in the reply with no border, header or background. An HTML
+artifact's actions (`ArtifactActionsMenu`) sit in their own row above it, at the
+right, so they never cover a control the page puts in its corner. The row always
+takes its space; its buttons appear while the pointer or focus is on the artifact,
+and always where there is no hover: Stop or Run, Full screen, and a menu holding
+the views, exports, side panel, verification details and diagnostics.
 
 ## Shared contracts (`packages/protocol`)
 
@@ -415,7 +421,19 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   away and back.
 - **RichTable**: semantic headers and alignment, local horizontal scrolling,
   wrap and expand, Copy as Markdown / CSV, Download CSV (UTF-8 BOM) and a
-  separately labelled spreadsheet-safe CSV. No automatic sorting.
+  separately labelled spreadsheet-safe CSV. A header button sorts the view:
+  ascending, descending, then back to source order, with `aria-sort`. A column
+  whose filled cells are all numbers (`%`, currency, thousands separators,
+  K/M/B, a leading `±` or `~`) sorts by value, anything else as text; blank,
+  `–` and `n/a` cells stay last. Number columns without an authored alignment
+  are set right. The choice lives in the rich view store. Copies and downloads
+  always keep source order, so they stay the table the agent wrote. A table
+  that is still streaming or was cut off cannot be sorted. Find counts matches
+  in source order, so `find-reveal.ts` reads a sorted body back in that order
+  before pairing matches with rows; a match that spans two rows of a sorted
+  table is counted but not highlighted. Sorting while Find is open moves rows
+  without changing the text, so the table announces it
+  (`SEARCH_TEXT_MOVED_EVENT`) and the list draws the highlights again.
 - **Media**: a shared environment-scoped resolver (existing detail refs and
   file reads, the image preview cache), a gallery dialog with keyboard
   navigation, zoom, pan, fit, original size, Copy image and Download
@@ -869,9 +887,30 @@ pass it yet, so a bare tool name is judged by its title alone.
 
 `NativeChart` renders the protocol scene as React SVG: legend toggles (view
 only), hover/focus inspection, a semantic data table, Source JSON,
-Copy/Download CSV, Download JSON and theme-aware Download SVG, fill/dash/
-marker patterns so colour is never the only distinction. The same component
-serves `chart` fences and published chart artifacts.
+Copy/Download CSV, Download JSON and theme-aware Download SVG. The same
+component serves `chart` fences and published chart artifacts. The scene is
+laid out at the measured width of the transcript, not scaled, so text keeps
+its size on a phone.
+
+Bar charts have three layouts: columns, rows (`orientation: "horizontal"`)
+and `layout: "small-multiples"`, one panel of rows per category on a shared
+scale, in two columns from 520px and one below that. A series `group` shares
+one colour and one legend entry, and toggling the entry hides all its series.
+`sort` orders the drawing (and its SVG export) only; the data view, CSV and
+JSON keep source order. `low`/`high` on a point draw a whisker and appear in
+the tooltip, data view and CSV. In small multiples, selecting a row dims the
+other series in every panel until it is selected again or Escape is pressed.
+The options are strict: a combination that would draw something misleading is
+rejected with the path of the field to change, and the bounds are in
+`CHART_POLICY`.
+
+The palette (`CHART_PALETTE`) has eight fixed slots per theme, chosen for
+separation under simulated colour blindness and 3:1 contrast;
+`chart-svg.test.ts` pins both. A ninth entry repeats a colour with a fill
+texture. Textures are otherwise left off on screen, where the legend, row
+labels, tooltip and data view carry identity too, and are added for forced
+colours, print and exported SVG. Lines always keep their dashes and markers.
+A change to what a scene looks like needs a new `CHART_RENDERER_VERSION`.
 
 `WorkflowSnapshotCard` shows the captured snapshot labelled with its capture
 time and revision, an omission notice for summary snapshots, a bounded inline
@@ -883,6 +922,12 @@ existing Multi Review views; other targets are shown as
 unavailable.
 
 ## Live interactive host scope
+
+An interactive page normally runs in its own transcript row; the live host below
+is for the side panel, full screen and clients that cannot frame the content
+origin
+([Displaying live artifacts](transcript-artifacts-runtime.md#displaying-live-artifacts)).
+A page in its row ends with the row, so it needs none of these rules.
 
 The live host disposes its document and releases the backend live session
 when its scope stops being valid: the conversation's environment is deleted
@@ -1075,9 +1120,11 @@ browser per old document when Find opens, the cost the stored text exists to
 avoid, and re-verifying a revision stores its text.
 
 **Theme.** `--ork-*` tokens and `--ork-chart-1…8` (`readStaticHtmlThemeTokens`).
-The application currently ships dark only (`class="dark"`), while verified
-captures default to a light profile. Authored documents often hard-code colours,
-and inheriting a dark theme's pale text would make them unreadable, so a document
+The application currently ships dark only (`class="dark"`), and verified captures
+default to the same dark profile with the application's own values
+(`artifact-theme-defaults.ts`; `artifact-theme-defaults.test.ts` keeps them equal to
+`index.css`). Authored documents often hard-code colours, and inheriting a dark
+theme's pale text would make them unreadable, so a document
 adopts the application theme only if its source names an `--ork-` variable. Any
 other keeps its receipt's appearance on an opaque canvas. The iframe element's
 `color-scheme` always matches the document's, because a mismatch makes the browser
@@ -1097,7 +1144,7 @@ paint an opaque canvas over a transparent themed document.
 | Stored text Find reads | 64 documents per Find session, 2 reads at a time, 192 KiB each | One read per document per session; 192 KiB is the UTF-8 of 64 Ki UTF-16 units at three bytes each, so a whole text always fits one bounded read |
 | Find query sent to a frame | 1,024 characters | Three-byte characters this many still fit `FRAME_CHANNEL_POLICY.maxMessageBytes`, which a test pins. Beside the runtime rather than in `STATIC_PRESENTATION_POLICY`, because that table feeds the worker's digest |
 
-**Allocation (`stores/staticHtmlFrameSlots.ts`).** Ranks, highest first:
+**Allocation (`stores/staticHtmlFrameSlots.ts`, over the shared `frameSlots.ts`).** Ranks, highest first:
 expanded, interacting (focus, selection or pointer down, reported by the frame),
 visible, held (scrolled out of view but still mounted). A holder keeps its slot
 against an equal rank, so scrolling does not churn reloads; a held frame yields
@@ -1160,17 +1207,20 @@ to-do 7670 (retired)).
 Multiple automatically executing JavaScript documents and more chart types are
 out of scope.
 
-**Publishing tool.** Publishing a visual takes four tool calls
-(`create_artifact`, `preview_artifact`, `get_artifact_operation`,
-`publish_artifact`), and no thinner wrapper is built. The lifecycle is
-sufficient and the shared instructions describe it; a wrapper would add
-protocol surface, and it would have to keep the inspect-and-repair step and
-honest pending states or it would report visuals as finished before they are.
-It waits on evidence that the four calls stop real agents, which the
-manual-test checklist collects
+**Publishing tool.** Publishing a visual takes two tool calls. `create_artifact`
+and `update_artifact` preview the draft they store and wait up to 45 seconds for
+it (`service-verification.ts`), so their answer already holds the picture, the
+page's errors and the receipt; `publish_artifact` is the other call. The
+inspect-and-repair step stays between them: nothing is published until the agent
+asks for it, and a preview that outlasts the wait is reported as still running.
+The preview is read back only for a caller that may read the artifact, checked
+again after the wait: a call whose permission covers only creating or updating,
+or ends meanwhile, gets the stored draft and the operation's id, not its result.
+`preview_artifact` and `get_artifact_operation` remain for previewing again and
+for reading such a preview. Until 2026-12-22 all four were separate calls. The
+manual-test checklist collects how real agents get on
 ([7568](../todo/manual-test/7568-manual-test-checklist.md), 4650 (retired)
-task 4); if that evidence shows a need, a new to-do builds the wrapper over the
-existing services.
+task 4).
 
 ## Rollout
 
@@ -1178,8 +1228,8 @@ existing services.
 The backend has no off switch for any of them and reports each `true`; the
 fields stay so the capability contract is unchanged. The renderer still honours
 a `false` from an older backend. With `richMarkdown` off, text renders and is
-indexed through the plain Markdown path. With `liveInteractive` off, Run
-interactive is unavailable and saved previews remain. With `staticPresentation`
+indexed through the plain Markdown path. With `liveInteractive` off,
+interactive pages do not run and their saved previews remain. With `staticPresentation`
 off, `html-static` cards show their saved preview and no document view; it is
 independent of `liveInteractive`, and an older backend that does not send it
 displays documents as usual. The hosted client (`apps/web-public`) shows documents

@@ -1,7 +1,8 @@
 /**
  * Semantic model of a rendered Markdown table, read from the same hast the
- * renderer draws, so exports carry exactly the displayed cell text. Ordinary
- * Markdown tables are never sorted or typed: every cell stays text.
+ * renderer draws, so exports carry exactly the displayed cell text. Every
+ * cell stays text and rows stay in source order; a reader's sort is a view of
+ * the rendered table (`table-sort.ts`), never of this model.
  */
 import type { MarkdownAlignment } from "@orkestrator/protocol/tabular-export";
 import { hastChildrenSearchText, type HastNode } from "./markdown-search";

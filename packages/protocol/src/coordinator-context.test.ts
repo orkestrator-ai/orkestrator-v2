@@ -263,7 +263,9 @@ describe("buildCoordinatorContext", () => {
     // Actions marking adds 99 characters of per-turn guidance.
     // The parallel-work rule adds 189: workers launched side by side edited the
     // same files, and every merge of their branches conflicted.
-    expect(buildCoordinatorContext(longest).length).toBeLessThan(9_600);
+    // The visuals rule adds 336 (2026-12-22): a coordinator gets no general
+    // block, and drew no charts or diagrams without being told it could.
+    expect(buildCoordinatorContext(longest).length).toBeLessThan(9_800);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_000);
   });

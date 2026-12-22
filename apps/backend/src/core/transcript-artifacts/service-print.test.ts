@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { PDF_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import { ARTIFACT_VERSIONS, type ArtifactKind } from "@orkestrator/protocol/transcript-artifacts";
+import { DEFAULT_PREVIEW_PROFILE } from "@orkestrator/protocol/transcript-artifacts-validation";
 
 import { referencedAssets } from "./gc.js";
 import { sha256Hex } from "./hashing.js";
@@ -139,12 +140,7 @@ describe("pdf representation", () => {
     const derived = records.get("derived", `${artifactId}/1`)!;
     expect(derived.printed?.map((entry) => entry.paper).sort()).toEqual(["a4", "letter"]);
     expect(derived.printed?.[0]?.printProfileHash).toBe(
-      printProfileIdentity(
-        artifactPrintProfile("a4", {
-          theme: "light",
-          viewport: { width: 960, height: 640, deviceScaleFactor: 1 },
-        }),
-      ),
+      printProfileIdentity(artifactPrintProfile("a4", DEFAULT_PREVIEW_PROFILE)),
     );
     expect(referencedAssets(records).has(first.sha256)).toBe(true);
   });

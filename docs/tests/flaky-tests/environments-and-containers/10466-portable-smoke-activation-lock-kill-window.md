@@ -46,6 +46,16 @@ window. Not reproduced deliberately at the time.
   put before `docker kill`. The case from before #2976 (`6689e7dbd`) failed 3
   of 3 times with the output above. The current case passed 3 of 3 times with
   the same delay.
+- **Stress:** on the same host, `lock_checks` as it is in `smoke.sh` at
+  `492193024`, against an image built from that commit with
+  `bash docker/portable/build.sh ork-worker:stress-10466`, passed 20 of 20
+  (exit 0, 47 s). Five cases ran at a time, each on its own home volume. The
+  burners slowed only the Docker client, since the daemon runs the containers
+  outside the pinned core.
+
+  ```bash
+  mise run test:logged -- --name portable-lock-10466 -- bun scripts/test-under-contention.ts -- bash -c 'export image=$1 session_id=${SESSION_ID:-$(openssl rand -hex 16)}; seq 20 | xargs -P 5 -I{} bash -euc '\''source <(sed -n "/^older_release=/,/^)$/p; /^lock_checks() {/,/^}/p" docker/portable/smoke.sh); home=$(docker volume create --label "orkestrator.agent-session=$session_id"); trap "docker volume rm $home >/dev/null" EXIT; lock_checks "$home"'\''' stress ork-worker:stress-10466
+  ```
 
 ## Related gap: a broken recovery could pass (2026-12-22)
 

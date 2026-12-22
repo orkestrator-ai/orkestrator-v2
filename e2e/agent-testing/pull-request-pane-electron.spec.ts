@@ -43,6 +43,8 @@ const electronExecutable = path.join(packageRoot, "node_modules", ".bin", "elect
 const previewDir = path.join(repositoryRoot, "output", "visual-previews");
 const SHOWN_PR = "https://github.com/acme/widget/pull/42";
 const MISSING_PR = "https://github.com/acme/widget/pull/43";
+/** Short tickets before and after the tested one, so the Backlog column is scrolled mid-way. */
+const FILLERS_EACH_SIDE = 12;
 
 async function waitForUrl(url: string): Promise<void> {
   await expect
@@ -188,10 +190,27 @@ function mainViewState(window: Page) {
     );
     const ui = getWindowScope().commandScope().store(useUIStore.def).getState();
     const board = document.querySelector("#project-panel-kanban");
+    // Only elements a user can scroll. Clipped text (`line-clamp`, `sr-only`)
+    // also overflows, but whether it does depends on the column width, which
+    // follows the board's width and so changes when the pane opens. Tickets
+    // change height with it, and the browser moves `scrollTop` to keep the same
+    // ones in view, so the place is the first visible ticket, not the offset.
     const scroll = board
       ? [board, ...board.querySelectorAll("*")]
-          .filter((node) => node.scrollHeight > node.clientHeight)
-          .map((node) => node.scrollTop)
+          .filter((node) => {
+            const { overflowX, overflowY } = getComputedStyle(node);
+            return [overflowX, overflowY].some((value) => value === "auto" || value === "scroll");
+          })
+          .map((node) => {
+            const top = node.getBoundingClientRect().top;
+            const tickets = Array.from(node.querySelectorAll('[data-testid="kanban-card"]'));
+            return {
+              firstVisibleTicket: tickets.findIndex(
+                (ticket) => ticket.getBoundingClientRect().bottom > top + 1,
+              ),
+              left: node.scrollLeft,
+            };
+          })
       : null;
     return {
       marker: (globalThis as unknown as { __prPaneQa?: number }).__prPaneQa ?? null,
@@ -305,11 +324,21 @@ test("a pull request link opens the PR pane without moving native window focus",
       localPath: projectPath,
     });
     const title = "PR pane native focus";
+    const addFillers = async () => {
+      for (let index = 0; index < FILLERS_EACH_SIDE; index += 1)
+        await invoke("add_kanban_task", {
+          projectId: project.id,
+          title: "Filler",
+          description: "",
+        });
+    };
+    await addFillers();
     await invoke("add_kanban_task", {
       projectId: project.id,
       title,
       description: `[Review PR](${SHOWN_PR})\n\n[Missing PR](${MISSING_PR})`,
     });
+    await addFillers();
     await window.reload();
     await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
     startup.dispose();
@@ -348,6 +377,11 @@ test("a pull request link opens the PR pane without moving native window focus",
     const closePanel = window.getByRole("button", { name: "Close panel", exact: true });
     if (await closePanel.isVisible()) await closePanel.click();
     const card = window.getByText(title, { exact: true }).first();
+    // Scroll the Backlog column to this ticket's top edge. A ticket cut off
+    // there could drop out of view just by becoming shorter in a wider column.
+    await card.evaluate((node) =>
+      node.closest('[data-testid="kanban-card"]')!.scrollIntoView({ block: "start" }),
+    );
     await card.click();
     const dialog = window.getByRole("dialog");
     await expect(dialog).toBeVisible();
@@ -361,6 +395,8 @@ test("a pull request link opens the PR pane without moving native window focus",
       selectedProjectId: project.id,
       kanbanSelected: "true",
     });
+    // Without a scrolled board, comparing scroll positions below proves nothing.
+    expect(view.scroll?.some((port) => port.firstVisibleTicket === FILLERS_EACH_SIDE)).toBe(true);
     const native = await nativeWindowState(electronApp);
     // Where the OS made the window key, the comparisons below require it to
     // stay the key window of the active app.

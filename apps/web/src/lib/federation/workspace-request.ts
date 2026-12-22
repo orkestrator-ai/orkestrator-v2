@@ -1,3 +1,4 @@
+import type { NodeSelection } from "@/lib/node-scope/window-scope";
 import type { ProjectBoardTab } from "@/stores/uiStore";
 
 /**
@@ -41,11 +42,24 @@ export type WorkspaceWorkTarget =
       environmentId: string;
       tabId?: string;
       interactionId?: string;
+      /** Say so when the environment has no such tab, instead of waiting for it. */
+      reportMissingTab?: true;
     }
   /** A build pipeline's tab; the environment may not exist yet. */
   | { type: "build"; projectId: string; pipelineId: string; environmentId?: string }
   | { type: "review"; projectId: string; environmentId: string; workflowId: string }
   | { type: "graph-run"; projectId: string; environmentId: string; runId: string; title?: string };
+
+/**
+ * A link in a transcript asked for this environment. Its text is untrusted, so
+ * it only navigates: it never starts the environment, and when the environment
+ * turns out to be gone the window returns to `previous` rather than showing
+ * something the link did not name.
+ */
+export interface WorkspaceLinkOrigin {
+  /** What the window showed when the link was clicked. */
+  previous: NodeSelection | null;
+}
 
 /** What the window asks another node's workspace to show. */
 export interface WorkspaceRequest {
@@ -66,4 +80,6 @@ export interface WorkspaceRequest {
   addProject?: true;
   /** Open one of the node's dialogs for the selected project or environment. */
   dialog?: WorkspaceDialog;
+  /** Set when a transcript link asked for `environmentId`. */
+  link?: WorkspaceLinkOrigin;
 }

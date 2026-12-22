@@ -33,6 +33,7 @@ import { NodeWorkspaceHost } from "./NodeWorkspaceHost";
 import { NO_BOUND_ROWS } from "./federation-ui-test-fixture";
 import { RepositoryEnvironmentList } from "./RepositoryEnvironmentList";
 import { appCommandStore } from "@/test/app-command-store";
+import { mockToastInfo, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
 
 /** Outside a node scope provider, components act for the app's command node. */
 const commandNodeId = () => getWindowScope().commandScope().nodeId;
@@ -519,6 +520,61 @@ test("environment settings waits for its environment and selects without startin
   expect(
     nativeInvoke.mock.calls.filter(([command]) => String(command).startsWith("start_environment")),
   ).toEqual([]);
+});
+
+test.each([false, true])(
+  "a legacy local environment starts for a sidebar click, never for a transcript link (link=%s)",
+  async (link) => {
+    nativeInvoke.mockImplementation(async (command: string) => {
+      if (command === "get_projects") return [project];
+      if (command === "get_environments" || command === "get_environment_snapshots")
+        return [environment];
+      return undefined;
+    });
+    open(
+      {
+        projectId: project.id,
+        environmentId: environment.id,
+        ...(link ? { link: { previous: null } } : {}),
+      },
+      <NodeWorkspaceHost />,
+    );
+    await waitFor(() =>
+      expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe(environment.id),
+    );
+    // Starting asks the owner for its request key first.
+    const started = () =>
+      nativeInvoke.mock.calls.some(([command]) => command === "get_environment_work");
+    if (link) {
+      await settle();
+      expect(started()).toBe(false);
+    } else await waitFor(() => expect(started()).toBe(true));
+  },
+);
+
+test("a linked environment that is gone on its machine returns to what was shown, and says so", async () => {
+  resetSonnerMocks();
+  const previous = {
+    nodeId: commandNodeId(),
+    projectId: project.id,
+    environmentId: environment.id,
+  };
+  nativeInvoke.mockImplementation(async (command: string) => {
+    if (command === "get_projects") return [project];
+    if (command === "get_environments" || command === "get_environment_snapshots")
+      return [environment];
+    return undefined;
+  });
+  open(
+    { projectId: project.id, environmentId: "deleted-meanwhile", link: { previous } },
+    <NodeWorkspaceHost />,
+  );
+  await waitFor(() =>
+    expect(mockToastInfo).toHaveBeenCalledWith("That environment is not available", {
+      description: "It may have been deleted. Nothing was opened.",
+    }),
+  );
+  expect(getWindowScope().selection.get()).toEqual(previous);
 });
 
 test("remote Updates Rebuild reaches the node's visible Container section without starting a stopped environment", async () => {

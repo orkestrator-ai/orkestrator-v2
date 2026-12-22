@@ -26,6 +26,8 @@ export interface MachineWorkspaceSpec {
   /** The tab for a project with no last tab of its own (`WorkspaceRequest.landingTab`). */
   landingTab?: WorkspaceBoardTab;
   workTarget?: WorkspaceWorkTarget;
+  /** The environment was asked for by a transcript link (`openEnvironmentLink`). */
+  link?: WorkspaceRequest["link"];
   filesPanelTab?: WorkspaceRequest["filesPanelTab"];
   /**
    * Open the window's New Environment dialog aimed at this node's
@@ -97,6 +99,7 @@ export function openMachineWorkspace(spec: MachineWorkspaceSpec): void {
           ...(spec.landingTab ? { landingTab: spec.landingTab } : {}),
           ...(spec.filesPanelTab ? { filesPanelTab: spec.filesPanelTab } : {}),
           ...(spec.workTarget ? { workTarget: spec.workTarget } : {}),
+          ...(spec.link ? { link: spec.link } : {}),
           ...(spec.dialog ? { dialog: spec.dialog } : {}),
         },
   );

@@ -6,6 +6,10 @@
  * dialog uses, the graph run view request every launch surface uses, the PR
  * opener, and the machine-qualified workspace opener for another node's work.
  */
+import { toast } from "sonner";
+import { getPaneLayout } from "@/lib/backend";
+import { backendApiForScope } from "@/lib/backend/client";
+import { createFilesSessionsApi } from "@/lib/backend/files-sessions";
 import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
@@ -14,14 +18,17 @@ import { requestGraphRunView } from "@/lib/graph-run-navigation";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
 import { requestPaneTabActivation } from "@/lib/pane-layout-authoritative";
+import { isPaneNode } from "@/lib/pane-layout-merge";
 import { openPullRequestUrl } from "@/lib/pull-request-opener";
 import { requestInteractionFocus } from "./native-interaction-navigation";
-import { paneLayoutStore, type PaneLayoutState } from "@/stores/paneLayoutStore";
+import { getAllLeaves, paneLayoutStore, type PaneLayoutState } from "@/stores/paneLayoutStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { finishedUnreadTabId } from "./unread-result-view";
 import type { StoreApi } from "zustand/vanilla";
 import { uiStore } from "@/stores/uiStore";
 import type { CoordinatorWorkTarget } from "./coordinator-work-items";
+import type { Environment } from "@/types";
+import type { PersistedPaneLayout } from "@/types/paneLayout";
 
 export interface CoordinatorWorkNavigation {
   openPullRequest: (url: string) => void;
@@ -82,7 +89,8 @@ function focusTab(scope: NodeScope, environmentId: string, tabId: string): void 
 }
 
 type ReviewTarget = Extract<CoordinatorWorkTarget, { type: "review" }>;
-type PendingTab = { kind: "named"; tabId: string } | { kind: "unread-result" };
+type PendingTab =
+  { kind: "named"; tabId: string; reportMissing?: true } | { kind: "unread-result" };
 
 /**
  * One node's open requests still waiting for their environment's layout:
@@ -157,6 +165,62 @@ function queueTabActivation(scope: NodeScope, environmentId: string, pending: Pe
   while (pendingTabs.size > 64) pendingTabs.delete(pendingTabs.keys().next().value!);
   state.offTabs ??= state.layouts.subscribe(() => reconcileTabs(state));
   reconcileTabs(state);
+  if (
+    pending.kind === "named" &&
+    pending.reportMissing &&
+    pendingTabs.get(environmentId) === pending
+  )
+    void reportMissingTab(state, environmentId, pending);
+}
+
+/** An environment still being set up can name a tab its layout does not hold yet. */
+function settingUp(environment: Environment): boolean {
+  return (
+    environment.pendingAgentLaunch === true ||
+    environment.status === "creating" ||
+    environment.setupPhase === "pending" ||
+    environment.setupPhase === "running"
+  );
+}
+
+/**
+ * Drops an activation whose tab is gone and says so. The environment's saved
+ * layout decides, read from its own node: the layout in this window hydrates
+ * only once the environment runs, so a stopped one would wait forever. A
+ * failed read claims nothing.
+ */
+async function reportMissingTab(
+  state: CoordinatorNavigationState,
+  environmentId: string,
+  pending: Extract<PendingTab, { kind: "named" }>,
+): Promise<void> {
+  let layout: PersistedPaneLayout | null;
+  try {
+    layout = await backendApiForScope(state.scope, createFilesSessionsApi, {
+      getPaneLayout,
+    }).getPaneLayout(environmentId);
+  } catch {
+    return;
+  }
+  // Opened meanwhile, or another click replaced it.
+  if (state.pendingTabs.get(environmentId) !== pending) return;
+  const environment = state.scope
+    .store(environmentStore)
+    .getState()
+    .getEnvironmentById(environmentId);
+  if (!environment || settingUp(environment)) return;
+  if (state.layouts.getState().findPaneWithTab(pending.tabId, environmentId)) return;
+  if (layout) {
+    // A layout this client cannot read claims nothing either.
+    if (!isPaneNode(layout.root)) return;
+    const leaves = getAllLeaves(layout.root);
+    if (leaves.some((leaf) => leaf.tabs.some((tab) => tab.id === pending.tabId))) return;
+  }
+  state.pendingTabs.delete(environmentId);
+  reconcileTabs(state);
+  toast.info("That tab is no longer open", {
+    description: `Showing ${environment.name} without it.`,
+  });
 }
 
 function reconcileReviews(state: CoordinatorNavigationState): void {
@@ -222,7 +286,11 @@ export function openCoordinatorWorkTarget(
       );
       selectEnvironment(scope, target.projectId, target.environmentId);
       if (target.tabId) {
-        queueTabActivation(scope, target.environmentId, { kind: "named", tabId: target.tabId });
+        queueTabActivation(scope, target.environmentId, {
+          kind: "named",
+          tabId: target.tabId,
+          ...(target.reportMissingTab ? { reportMissing: true as const } : {}),
+        });
       }
       return;
     case "build":

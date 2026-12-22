@@ -232,6 +232,7 @@
     "./renderer-errors": "./src/renderer-errors.ts",
     "./docker-availability": "./src/docker-availability.ts",
     "./feature-build": "./src/feature-build.ts",
+    "./environment-links": "./src/environment-links.ts",
     "./federation": "./src/federation.ts",
     "./fleet-currency": "./src/fleet-currency.ts",
     "./contract/domains/agent-servers": "./src/contract/domains/agent-servers/index.ts",

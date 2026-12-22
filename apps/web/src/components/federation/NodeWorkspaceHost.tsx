@@ -9,6 +9,7 @@ import { useProjects } from "@/hooks/useProjects";
 import { startsOnSelection } from "@/lib/environment-auto-start";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { openDialog } from "@/lib/federation/open-workspace";
+import { returnFromGoneEnvironmentLink } from "@/lib/open-environment-link";
 import type { WorkspaceRequest } from "@/lib/federation/workspace-request";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
 import { useConfigStore } from "@/stores/configStore";
@@ -86,7 +87,7 @@ export function dialogHydrated(
  * tree, which has the window's sidebar instead: keep the node's projects and
  * environments loaded, show what the window asks for
  * (`remoteWorkspaceStore.requests`) as a sidebar click would (starting a
- * local environment that needs it), add the Home flag and recents to the
+ * local environment that needs it, unless a transcript link asked), add the Home flag and recents to the
  * window's selection, and open the node's Add Project, project and
  * environment dialogs. New Environment is the window's own dialog
  * (`AppDialogHost`), whichever node it creates on.
@@ -214,9 +215,14 @@ export function NodeWorkspaceHost() {
     }
     const environment = allEnvironments.find((candidate) => candidate.id === request.environmentId);
     if (!environment) {
-      // Gone since the window listed it: show its project instead.
+      // Gone since the window listed it: show its project instead, or for a
+      // link, which names this environment and nothing else, go back.
       if (environmentsReady) {
         applied();
+        if (request.link) {
+          returnFromGoneEnvironmentLink(request.link);
+          return;
+        }
         ui.selectProject(request.projectId, { landingTab: request.landingTab });
         if (request.boardTab) ui.setProjectBoardTab(request.boardTab);
       }
@@ -239,7 +245,8 @@ export function NodeWorkspaceHost() {
       openDialog(request.dialog, environment.projectId, environment.id, scope.nodeId);
       return;
     }
-    if (startsOnSelection(environment)) {
+    // A link only navigates; starting is the user's own action.
+    if (!request.link && startsOnSelection(environment)) {
       startEnvironment(environment.id).catch((error: unknown) => {
         log.error("environment.start-failed", {
           environmentId: environment.id,

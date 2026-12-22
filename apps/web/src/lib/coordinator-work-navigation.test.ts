@@ -14,6 +14,8 @@ import {
 } from "./coordinator-work-navigation";
 import { appCommandStore } from "@/test/app-command-store";
 import { createSessionKey } from "./utils";
+import { invoke } from "@/lib/native/backend";
+import { mockToastInfo, resetSonnerMocks } from "../../../../tests/mocks/sonner";
 
 function seedLayout() {
   appCommandStore(paneLayoutStore).setState({
@@ -324,4 +326,110 @@ test("a work selection back to the command node activates its surface locally", 
   } finally {
     portalStore.store.setState(original, true);
   }
+});
+
+describe("a named tab that may be gone", () => {
+  const environments = appCommandStore(environmentStore);
+  const panes = appCommandStore(paneLayoutStore);
+  const nativeInvoke = invoke as unknown as ReturnType<typeof mock>;
+  const layoutOf = (...ids: string[]) => ({
+    version: 1,
+    environmentId: "env-1",
+    containerId: null,
+    activePaneId: "pane",
+    root: {
+      kind: "leaf",
+      id: "pane",
+      tabs: ids.map((id) => ({ id, type: "plain" })),
+      activeTabId: ids[0] ?? null,
+    },
+    updatedAt: "2026-12-22T00:00:00Z",
+    revision: 1,
+  });
+  const openTab = (tabId: string, reportMissingTab?: true) =>
+    openCoordinatorWorkTarget(
+      {
+        type: "worker-tab",
+        projectId: "project-1",
+        environmentId: "env-1",
+        tabId,
+        reportMissingTab,
+      },
+      navigation(),
+    );
+  /** Lets the layout read and what follows it settle. */
+  const settle = async () => {
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  };
+
+  beforeEach(() => {
+    seedLayout();
+    resetSonnerMocks();
+    environments.setState({
+      environments: [clientEnvironmentFixture({ id: "env-1", name: "feature" })],
+    });
+  });
+  afterEach(() => {
+    nativeInvoke.mockReset();
+    environments.setState({ environments: [] });
+  });
+
+  const answer = (layout: unknown) =>
+    nativeInvoke.mockImplementation(async (command: string) =>
+      command === "get_pane_layout" ? layout : undefined,
+    );
+
+  test.each([
+    ["the saved layout lacks it", layoutOf("other")],
+    ["the environment has no saved layout", null],
+  ])("is reported when %s, even while the environment is stopped", async (_name, layout) => {
+    panes.setState({ hydration: new Map() });
+    answer(layout);
+    openTab("gone", true);
+    await settle();
+    expect(mockToastInfo).toHaveBeenCalledWith("That tab is no longer open", {
+      description: "Showing feature without it.",
+    });
+    // The activation is dropped: a later tab of that name does not take focus.
+    panes.getState().addTab("pane-1", { id: "gone", type: "plain" } as never, "env-1");
+    panes.getState().setActiveTab("pane-1", "terminal-1", "env-1");
+    panes.setState({ hydration: new Map([["env-1", "done"]]) });
+    expect(activeTab("pane-1")).toBe("terminal-1");
+  });
+
+  test("still opens once the layout here restores it", async () => {
+    panes.setState({ hydration: new Map([["env-1", "pending"]]) });
+    answer(layoutOf("worker-tab"));
+    openTab("worker-tab", true);
+    await settle();
+    panes.getState().finishHydration("env-1");
+    expect(activeTab("pane-2")).toBe("worker-tab");
+    expect(mockToastInfo).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["its environment is still being set up", { setupPhase: "running" }, async () => null],
+    ["its launch is still pending", { pendingAgentLaunch: true }, async () => null],
+    ["the layout could not be read", {}, async () => Promise.reject(new Error("offline"))],
+    ["the layout is not readable", {}, async () => ({ ...layoutOf(), root: { kind: "new" } })],
+  ])("is not called gone when %s", async (_name, record, read) => {
+    environments.setState({
+      environments: [clientEnvironmentFixture({ id: "env-1", ...record } as never)],
+    });
+    nativeInvoke.mockImplementation(async (command: string) =>
+      command === "get_pane_layout" ? read() : undefined,
+    );
+    openTab("gone", true);
+    await settle();
+    expect(mockToastInfo).not.toHaveBeenCalled();
+  });
+
+  test("only the latest click is reported, and only when asked", async () => {
+    answer(layoutOf("other"));
+    openTab("gone", true);
+    openTab("worker-tab", true);
+    openTab("gone-quietly");
+    await settle();
+    expect(mockToastInfo).not.toHaveBeenCalled();
+  });
 });

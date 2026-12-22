@@ -1,7 +1,6 @@
 /**
  * Plan item 3003 (LA-7): the files panel, the bug-report sheet and the host
- * folder, project copy and GitHub sign-in dialogs left the startup bundle,
- * and later the command handover dialog.
+ * folder, project copy and GitHub sign-in dialogs left the startup bundle.
  * These smoke tests exercise the wrappers with their shared module registry.
  * The browser's lazy-startup-dialogs spec holds the actual network request
  * to check the visible delay, cancellation, and reminder failure.
@@ -91,15 +90,15 @@ describe("features loaded on demand (3003, LA-7)", () => {
     expect(await screen.findByTestId("project-copy-dialog")).toBeTruthy();
   });
 
-  test("a command handover requested while cold opens behind the loading fallback, afresh each time", async () => {
-    const originalBridge = window.orkestrator;
-    let previews = 0;
+  test("the command node handover opens from a request made while cold, and again after a cancel", async () => {
+    const previous = window.orkestrator;
+    const previewed: string[] = [];
     window.orkestrator = {
       connections: {
-        // The plan never arrives, so the dialog stays on its own loading view.
-        previewCommandHandover: () => {
-          previews += 1;
-          return new Promise(() => {});
+        // Never answers, so the dialog stays on its checking step.
+        previewCommandHandover: (id: string) => {
+          previewed.push(id);
+          return new Promise(() => undefined);
         },
         handOverCommand: () => Promise.reject(new Error("not expected")),
       },
@@ -107,24 +106,24 @@ describe("features loaded on demand (3003, LA-7)", () => {
     try {
       renderInAppCommandScope(<LazyCommandHandoverDialog />);
       expect(screen.queryByTestId("lazy-dialog-loading") === null).toBe(true);
-      const request = (name: string) =>
-        act(() => requestCommandHandover({ name, connectionId: "connection-b" }));
-      request("Machine B");
+      act(() => requestCommandHandover({ name: "Machine B", connectionId: "b" }));
       expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
       const dialog = await screen.findByTestId("command-handover-dialog");
       expect(dialog.textContent).toContain("Make Machine B the command node");
-      expect(previews).toBe(1);
+      expect(screen.queryByTestId("lazy-dialog-loading") === null).toBe(true);
+
       fireEvent.keyDown(dialog, { key: "Escape" });
       await waitFor(() =>
         expect(screen.queryByTestId("command-handover-dialog") === null).toBe(true),
       );
-      request("Machine C");
-      const next = await screen.findByTestId("command-handover-dialog");
-      expect(next.textContent).toContain("Make Machine C the command node");
-      expect(previews).toBe(2);
+      act(() => requestCommandHandover({ name: "Machine C", connectionId: "c" }));
+      expect((await screen.findByTestId("command-handover-dialog")).textContent).toContain(
+        "Make Machine C the command node",
+      );
+      expect(previewed).toEqual(["b", "c"]);
     } finally {
       cleanup();
-      window.orkestrator = originalBridge;
+      window.orkestrator = previous;
     }
   });
 

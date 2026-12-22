@@ -258,7 +258,7 @@ test.skipIf(!enabled)(
         { storage: { getDataDir: () => setup.dataDir } } as never,
         PROJECT_ID,
       );
-      expect(await sweepOrphanedProjectGitMirrors(setup.dataDir, new Set(), 0)).toBe(0);
+      expect(await sweepOrphanedProjectGitMirrors(setup.dataDir, async () => new Set(), 0)).toBe(0);
       expect(await fs.stat(projectDirectory)).toBeDefined();
 
       // Model the documented host operator repair, confined to this test's
@@ -285,7 +285,7 @@ test.skipIf(!enabled)(
       await gitMirrorContainerArguments(setup.dataDir, { id: PROJECT_ID }, "anonymous"),
     ).not.toEqual([]);
     expect(await setup.build()).toBe("built");
-    expect(await sweepOrphanedProjectGitMirrors(setup.dataDir, new Set(), 0)).toBe(1);
+    expect(await sweepOrphanedProjectGitMirrors(setup.dataDir, async () => new Set(), 0)).toBe(1);
   },
   300_000,
 );

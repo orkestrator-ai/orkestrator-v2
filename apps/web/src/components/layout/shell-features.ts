@@ -2,9 +2,9 @@
  * The shell features that load on demand behind their triggers (plan item
  * 3003, LA-7): the files panel, the bug-report sheet, and the host folder,
  * project copy and GitHub sign-in dialogs, joined later by the Add project
- * dialog, the command handover dialog and the confirmation dialogs behind menu
- * choices (delete project and the coordinator's restart backend;
- * `LazyConfirmationDialogs.tsx`).
+ * dialog, the confirmation dialogs behind menu choices (delete project and
+ * the coordinator's restart backend; `LazyConfirmationDialogs.tsx`) and the
+ * command node handover.
  * Each `Lazy*` wrapper imports this one module, so they are one dynamic chunk
  * rather than one each.
  *

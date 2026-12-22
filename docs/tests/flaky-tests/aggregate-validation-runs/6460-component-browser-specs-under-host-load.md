@@ -386,3 +386,29 @@ reported this case open.
 - The branch changes the video viewer, media gateway routes and the nodes
   contract; no CloseRetention code or test changed. No isolated rerun was made
   by this stage. No assertion, deadline, retry or skip changed.
+
+## Recurrence (2026-12-22) during worker update helper review preparation
+
+On `ork-worker-update-f3281afd8799-r1` at `f26d505c5`, merge base
+`2dd4df2d827c2ebb1425ff4b8d5b98ae4432c5e6`,
+`mise run flaky:recurrence -- 6460 --base 2dd4df2d827c2ebb1425ff4b8d5b98ae4432c5e6`
+reported this case open.
+
+- Review preparation's `cd '.' && mise run test:browser` on Linux ended with
+  2,299 passed, 179 skipped, one flaky and nine failed (26.5 minutes). Desktop
+  `closing a Pi tab keeps the conversation; resume restores it and the next
+  prompt continues it` (`e2e/CloseRetention.spec.ts:327`) failed on both
+  attempts (12.6 s and 14.4 s) with the same strict mode violation: after the
+  reload, `getByText` matched the `p.sr-only` answer and the visible paragraph.
+- The unchanged case then passed alone with one worker and no retries (13.9 s):
+  `mise run test:logged -- --name retention-pi --show-output -- env -u NODE_ENV bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts -g "closing a Pi tab" --project=desktop-chromium --workers=1 --retries=0`.
+- In the same run, mobile `keyboard-only journey keeps focus through
+  acknowledgement, panels, culling and errors`
+  (`e2e/DesignCanvasAccessibility.spec.ts:364`) waited 30 s at line 529 for the
+  `Design revision conflict:` alert, and passed on Playwright's retry (57.2 s).
+- The other eight failures of that run were not flaky. They are
+  `e2e/PipelineFlow.spec.ts` cases that expect the model label `opus`, which
+  the catalogue has named `Opus` since `2f3d38523`.
+- The branch changes the portable worker and its update settings, no
+  CloseRetention or design canvas code. No assertion, deadline, retry or skip
+  changed.

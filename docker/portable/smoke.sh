@@ -25,6 +25,11 @@ test "$(locale -k territory)" = 'territory="United States"'
 NODE_PATH=/opt/playwright/node_modules node /usr/local/share/verify-playwright.cjs
 mise --version
 test "$MISE_SELF_UPDATE_AVAILABLE" = false
+# The optional update helper: this same image, run with the ork-worker command.
+test -x /usr/local/bin/worker-helper
+sh -n /usr/local/share/ork-worker-command
+if ORK_WORKER_HELPER=1 DOCKER_HOST=unix:///nonexistent sh /usr/local/share/ork-worker-command helper-serve 2>/tmp/helper; then exit 1; fi
+grep -qx 'The update helper could not identify its container.' /tmp/helper
 (
   workspace=$(mktemp -d "$HOME/project.XXXXXX")
   cd "$workspace"
@@ -585,14 +590,33 @@ CONTAINER
 }
 # A step killed while it holds the activation lock, then the next one in a new
 # container, where the process has the same PID as the dead holder.
+# The step stops itself the moment it holds the lock, however fast the host
+# is: taking the lock is one synchronous call, and everything after it returns
+# to the event loop, where this preload looks first.
 lock_checks() {
   local step=(docker run --label "orkestrator.agent-session=$session_id" --network none --pull never
-    --mount "type=volume,src=$1,dst=/home/bun") killed started
+    --mount "type=volume,src=$1,dst=/home/bun") killed started held=no
+  local freeze='const { existsSync } = require("node:fs");
+    const lock = process.env.HOME + "/worker/backend/.activation-lock";
+    const look = () => {
+      if (!existsSync(lock)) return void setImmediate(look);
+      console.log("The step holds the lock");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    };
+    look();'
   "${step[@]}" --rm -i "$image" bash -seu <<<"$older_release"
-  killed=$("${step[@]}" -d "$image" worker-admin activate one)
-  docker exec "$killed" bash -c 'until [[ -d $HOME/worker/backend/.activation-lock ]]; do :; done' || :
+  # exec keeps the PID that the step has without this preload.
+  # shellcheck disable=SC2016
+  killed=$("${step[@]}" -d --env BUN_OPTIONS=--preload=/tmp/freeze.js "$image" \
+    bash -c 'printf %s "$1" > /tmp/freeze.js; exec worker-admin activate one' freeze "$freeze")
+  for _ in {1..300}; do
+    if docker logs "$killed" 2>&1 | grep -qx 'The step holds the lock'; then held=yes; break; fi
+    sleep .2
+  done
+  if [[ $held == no ]]; then docker logs "$killed" >&2; fi
   docker kill "$killed" >/dev/null || :
   docker rm -f "$killed" >/dev/null
+  [[ $held == yes ]] || { echo 'The step never held the lock'; return 1; }
   "${step[@]}" --rm "$image" find /home/bun/worker/backend/.activation-lock -mindepth 1 | grep -q . ||
     { echo 'The step was not killed inside the lock'; return 1; }
   started=$SECONDS

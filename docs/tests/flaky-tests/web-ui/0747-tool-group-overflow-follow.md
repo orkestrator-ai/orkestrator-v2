@@ -447,3 +447,11 @@ Branch `flaky-web-ui-9dd57a63722b-r1`, base `922113751` (`main`). No commit on
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Overflow follow passed 8/8 across both layouts.
 
 Still open. Capture scroll writes around the upward gesture on a miss to distinguish follow from size compensation. No pull back to 704 or shortfall appeared.
+
+## Progress note validation (2026-12-22)
+
+- Base `120eaf34a9ff3887499bcef654330872f825d0b0`, head `dcc117a62a74f367542bfaefad205b958050fa1d`. The recurrence check returned `open`.
+- `e2e/ToolGroupFold.spec.ts:664` — `a waiting group that fits its cap follows appended calls as it starts overflowing`.
+- `mise run test:logged -- --name note-test-browser --show-output -- mise run test:browser` on Linux with five workers. The component run had 2,367 passes, 179 skips and two failures (21.4 min).
+- Desktop Chromium timed out at line 673 after 30 seconds waiting for tool-5011 to be visible. The inner viewport contained no matching element. This failed before the first append, so it gives no evidence about scroll compensation during overflow.
+- Isolated rerun with `mise run test:logged -- --name note-group --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts ToolGroupFold.spec.ts` — 41 passed, 1 skipped (22.0 s).

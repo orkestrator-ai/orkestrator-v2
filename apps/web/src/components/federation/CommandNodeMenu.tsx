@@ -16,6 +16,7 @@ import {
 import { requestCommandHandover } from "@/lib/command-handover";
 import { subscribeToConnections } from "@/lib/connections";
 import { NO_ARGS, portalNodesApi } from "@/lib/node-scope/domains/nodes";
+import { useTileOrder } from "@/lib/portal/machine-order";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import { MachineColorDot, MachineRoleIcon } from "./MachineDot";
@@ -231,7 +232,14 @@ export function CommandNodeSwitcher({ compact = false }: { compact?: boolean }) 
 
 function CommandNodeTargets({ commandNode }: { commandNode: CommandNodeIdentity }) {
   const api = connectionsApi();
-  const targets = useSwitchTargets(commandNode, api);
+  const saved = useSwitchTargets(commandNode, api);
+  const tileOrder = useTileOrder();
+  // The machines this command node controls go where their tiles are; a saved
+  // connection to any other machine follows, in the saved order. The connected
+  // target is the command node even while its connection names no node.
+  const targets = Array.isArray(saved)
+    ? tileOrder(saved, (target) => target.nodeId ?? (target.current ? commandNode.nodeId : null))
+    : saved;
   const nodes = usePortalNodes();
   const colorOf = (target: SwitchTarget) => {
     if (target.current) return commandNode.colorToken;

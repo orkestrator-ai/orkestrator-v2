@@ -13,12 +13,16 @@ import type {
   FileSyncTarget,
 } from "@orkestrator/protocol/file-sync";
 import { portalNodesApi } from "@/lib/node-scope/domains/nodes";
+import { inKnownTileOrder } from "./machine-order";
 
-export function getFileSyncMachines(
+/** The command node answers in its registry order; the machines are listed where their tiles are. */
+export async function getFileSyncMachines(
   source: FileSyncSource,
   path: string,
 ): Promise<FileSyncMachines> {
-  return portalNodesApi().get_file_sync_machines({ source, path });
+  const answer = await portalNodesApi().get_file_sync_machines({ source, path });
+  if (!Array.isArray(answer?.machines)) return answer;
+  return { ...answer, machines: inKnownTileOrder(answer.machines, (machine) => machine.nodeId) };
 }
 
 export function compareFileAcrossMachines(

@@ -12,7 +12,6 @@ import {
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { scopeRowsSource } from "@/lib/federation/scope-overlay";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { usePortalLayout } from "@/lib/portal/portal-layout";
 import { portalStore } from "@/lib/portal/portal-store";
 import { cn } from "@/lib/utils";
 import type { ProjectBoardTab } from "@/stores/uiStore";
@@ -40,7 +39,7 @@ export function ProjectMachineSwitcher(props: ProjectMachineSwitcherProps) {
   const source = scopeRowsSource(windowScope, "projects");
   const projects = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
   const targets = useLinearMachineTargets(props.projectId, projects);
-  // Mount the select (and its sidebar-order subscription) only when there is a choice.
+  // The targets arrive in machine-tile order. Mount the select only when there is a choice.
   if (targets.length < 2) return null;
   return <ProjectMachineSelect {...props} targets={targets} />;
 }
@@ -54,19 +53,11 @@ function ProjectMachineSelect({
   const { windowScope } = useScopesWithCommandFallback();
   const selfId = useStore(portalStore.store, (state) => state.selfId);
   const commandNodeId = selfId ?? windowScope.commandScope().nodeId;
-  const nodes = useStore(portalStore.store, (state) => state.nodes);
-  const layout = usePortalLayout();
   const closeMobileTools = useContext(CloseMobileToolsContext);
   const choseMachine = useRef(false);
   const options = useMemo(
-    () =>
-      projectMachineOptions(
-        targets,
-        layout,
-        commandNodeId,
-        nodes.map((node) => node.nodeId),
-      ),
-    [commandNodeId, layout, nodes, targets],
+    () => projectMachineOptions(targets, commandNodeId),
+    [commandNodeId, targets],
   );
   const current = options.find((option) => option.current);
   const switchTo = (key: string) => {

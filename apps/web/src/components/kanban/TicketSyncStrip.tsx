@@ -22,6 +22,7 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
 import type { ScopeBackend } from "@/lib/backend/scope-backend";
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { inKnownTileOrder } from "@/lib/portal/machine-order";
 
 /**
  * The board's one line about other machines (docs/architecture/tickets.md,
@@ -218,7 +219,9 @@ const SYNC_STATUS_READ: TicketSyncReadOptions<BoardTicketSyncStatus> = {
   event: TICKET_SYNC_STATUS_EVENT,
   read: async (nodeBackend, projectId) => {
     const next = await nodeBackend.getTicketSyncStatus(projectId);
-    return next && Array.isArray(next.nodes) ? next : null;
+    if (!next || !Array.isArray(next.nodes)) return null;
+    // Answered in registry order; the machines are named where their tiles are.
+    return { ...next, nodes: inKnownTileOrder(next.nodes, (node) => node.nodeId) };
   },
   failed: (previous, projectId) => ({
     ...(previous?.projectId === projectId ? previous : { projectId, nodes: [], conflicts: [] }),

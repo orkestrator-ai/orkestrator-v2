@@ -6,6 +6,7 @@ import type {
 import type { ConnectionList, ConnectionSummary } from "@orkestrator/protocol/connections";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { portalNodesApi } from "@/lib/node-scope/domains/nodes";
+import { inKnownTileOrder } from "@/lib/portal/machine-order";
 
 /**
  * Making another machine the command node. The command node in charge hands
@@ -125,7 +126,11 @@ export async function loadHandoverPlan(target: HandoverTarget): Promise<Handover
   } else {
     throw new Error("This client cannot make that machine the command node.");
   }
-  const machines: HandoverMachine[] = preview.candidates.map((entry) => ({
+  // The candidates arrive in registry order; they are listed where the machine tiles are.
+  const machines: HandoverMachine[] = inKnownTileOrder(
+    preview.candidates,
+    (entry) => entry.nodeId,
+  ).map((entry) => ({
     key: `node:${entry.nodeId}`,
     name: entry.displayName,
     ...(entry.colorToken ? { colorToken: entry.colorToken } : {}),

@@ -1464,6 +1464,23 @@ describe("the sidebar order the command node keeps", () => {
     );
   });
 
+  test("the command-node switcher lists its machines in the stored order too", async () => {
+    installDesktopFake({
+      list: connectionList([MACHINE_A, MACHINE_B]),
+      datasets: { a: sharedIdDataset("idle"), b: sharedIdDataset("idle") },
+      layout: { revision: 1, machineOrder: ["bk_b", "bk_self", "bk_a"] },
+    });
+    renderWithFederation(<SwitcherOnly />);
+    const menu = await openSwitcher();
+    await waitFor(() =>
+      expect(
+        within(menu)
+          .getAllByRole("menuitemradio")
+          .map((item) => item.getAttribute("aria-label")!.split(",")[0]),
+      ).toEqual(["Machine B", "Local", "Machine A"]),
+    );
+  });
+
   test("the repository list hides a machine that is not connected", async () => {
     installDesktopFake({
       list: connectionList([

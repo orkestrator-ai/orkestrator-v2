@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   COMPACTED_HISTORY_RESULT_SENTINEL,
@@ -65,3 +67,45 @@ test("a conversation the real CLI compacted pages back to its first prompt", asy
   expect(result.missing).toEqual([]);
   expect(result.duplicateRows).toBe(0);
 }, 120_000);
+
+test("the probe refuses a CLI inside the real data directory before it starts anything", async () => {
+  const root = await mkdtemp(join(tmpdir(), "claude-compacted-history-guard-"));
+  try {
+    const temporary = join(root, "tmp");
+    const config = join(root, "config");
+    await mkdir(temporary);
+    const probe = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "claude-compacted-history.live-probe.ts")],
+      {
+        cwd: join(import.meta.dir, "..", ".."),
+        // The default data directory resolves under this home on every
+        // platform; the CLI named does not exist, so nothing could run.
+        env: {
+          PATH: process.env.PATH,
+          HOME: root,
+          XDG_CONFIG_HOME: config,
+          TMPDIR: temporary,
+          CLAUDE_CLI_PATH:
+            process.platform === "darwin"
+              ? join(
+                  root,
+                  "Library",
+                  "Application Support",
+                  "orkestrator-v2",
+                  "toolchains",
+                  "claude",
+                )
+              : join(config, "orkestrator-v2", "toolchains", "claude"),
+        },
+        stdout: "ignore",
+        stderr: "pipe",
+      },
+    );
+    const [stderr, exitCode] = await Promise.all([new Response(probe.stderr).text(), probe.exited]);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("real Orkestrator data directory");
+    expect(await readdir(temporary)).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

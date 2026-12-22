@@ -1084,9 +1084,15 @@ union, so a bump that adds a row id fails the typecheck until it is placed.
    result with the bridge's own reader:
 
    ```bash
-   CLAUDE_CLI_PATH=<managed claude> \
+   CLAUDE_CLI_PATH=<throwaway dir>/toolchains/claude/<version>/<platform>/claude \
      bun test --cwd bridges/claude-bridge ./src/services/claude-compacted-history.live.test.ts --preload ../../tests/setup-node.ts --parallel=1
    ```
+
+   The CLI must be a throwaway install (`mise run toolchain:install
+   --data-dir <throwaway dir> --tool claude`), never the one the production
+   app manages: like the live MCP probes below, this one refuses a
+   `CLAUDE_CLI_PATH` inside the real data directory (`live-cli-guard.ts`).
+   Unset, it runs the SDK's bundled CLI.
 
    Run `claude-compacted-history.live-probe.ts` directly to see what changed:
    it prints which compactions named a recorded parent, how many of the

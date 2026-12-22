@@ -238,17 +238,18 @@ for the transcript detail, output and page routes. When touching it:
 
 - **The SDK builds the chain, not the bridge.** A block is the rollout lines
   before a boundary, handed to `getSessionMessages` through its `sessionStore`
-  option with the row the compaction reached selected as the tip
-  (`compactionTip`). Widen the
-  window when the selected chain needs older rows to relink a preserved
-  segment. `sessionStore` is an alpha option. Rerun the synthetic-rollout tests
+  option with the row the compaction reached selected as the tip (its logical
+  parent, or `lastRecorded` of what it kept). Widen the window when the
+  selected chain needs older rows to relink a preserved segment. `sessionStore` is an alpha option. Rerun the synthetic-rollout tests
   against the real SDK in `earlier-history.test.ts` on every Claude bump.
 - **The logical parent is often not in the rollout.** The CLI names the newest
   message it holds in memory, and it never records a hook's outcome. The
   bridge hooks every tool call, so a compaction in the middle of a turn names a
   parent no line has. The tip is then the last message in
   `preservedMessages.allUuids` that is recorded. Never treat a boundary's ids
-  as present without checking.
+  as present without checking. That list is read back from the boundary's line
+  when a block needs it; the retained index holds only offsets and ids, so its
+  size follows the number of boundaries, never the length of their lists.
   `claude-compacted-history.live.test.ts` pages back through compactions
   written by the pinned CLI (loopback model, no credentials); rerun it on
   every Claude bump.

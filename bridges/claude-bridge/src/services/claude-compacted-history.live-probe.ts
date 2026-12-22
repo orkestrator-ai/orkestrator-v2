@@ -15,7 +15,10 @@
 // `/compact` between turns follows. The output counts records and names no
 // content.
 //
-//   CLAUDE_CLI_PATH=<managed claude> bun src/services/claude-compacted-history.live-probe.ts
+// A `CLAUDE_CLI_PATH` inside the real data directory is refused
+// (`live-cli-guard.ts`), so point it at a throwaway install:
+//
+//   CLAUDE_CLI_PATH=<throwaway claude> bun src/services/claude-compacted-history.live-probe.ts
 import { query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -24,6 +27,7 @@ import { join } from "node:path";
 import type { SessionState } from "../types/index.js";
 import { setClaudeHomeForTesting } from "./claude-home.js";
 import { earlierHistoryFor, noteHydratedTranscriptStart } from "./earlier-history.js";
+import { refuseRealDataDirClaudeCli } from "./live-cli-guard.js";
 import { claudeExecutableOptions } from "./session-manager-core.js";
 import { readPersistedSessionMessages } from "./session-manager-persistence.js";
 import { resetTranscriptEpoch } from "./transcript-revision.js";
@@ -123,6 +127,7 @@ const userMessage = (content: string): SDKUserMessage => ({
 });
 
 async function main(): Promise<void> {
+  refuseRealDataDirClaudeCli();
   const root = await mkdtemp(join(tmpdir(), "claude-compacted-history-"));
   const configDir = join(root, "config");
   const cwd = join(root, "project");

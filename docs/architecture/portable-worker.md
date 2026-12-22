@@ -915,7 +915,9 @@ keeps its sign-in, and that damaged, linked or exposed files are discarded.
 Another activates the bundled release over an older one, restores it, lets the
 real launcher reject a release that does not start, and retries that release
 after its files were damaged. One more freezes a step at the moment
-it holds the activation lock, kills it there and recovers in new containers. It
+it holds the activation lock, kills it there, makes the lock name PID 1 and
+recovers in new containers. PID 1 is alive in every container, so the ordinary
+reclaim of a dead holder's lock cannot hide a broken recovery. The smoke test
 also checks the helper's files, and that the helper refuses to run without
 Docker. A successful nested environment, a live tailnet and an update between
 two published releases still require a suitable test host. So does Tailscale SSH beyond the

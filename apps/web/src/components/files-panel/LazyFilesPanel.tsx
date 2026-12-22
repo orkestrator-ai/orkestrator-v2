@@ -74,8 +74,8 @@ export function AlertsButton({
 }) {
   const { scope } = useScopesWithCommandFallback();
   const target = shown === undefined ? scope : shown;
-  const count = useAlertsStore((state) => state.unread);
-  const label = count ? `Alerts, ${count} unread` : "Alerts";
+  const count = useAlertsStore((state) => state.counts["needs-you"]);
+  const label = count ? `Alerts, ${count} ${count === 1 ? "needs" : "need"} you` : "Alerts";
   return (
     <Button
       variant="ghost"

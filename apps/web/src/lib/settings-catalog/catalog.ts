@@ -22,7 +22,7 @@ import {
   type NotificationSoundSettings,
 } from "@orkestrator/protocol/notification-sounds";
 import { platformOwnsSpeed } from "@/lib/agent-launch";
-import { desktopNotificationPermission } from "@/lib/question-desktop-notification";
+import { desktopNotificationPermission } from "@/lib/attention-desktop-notification";
 import { DEFAULT_AGENT_MESSAGING_SETTINGS } from "@orkestrator/protocol/agent-mail";
 import { resolveClaudeBackgroundCommandLimitHours } from "@orkestrator/protocol/claude-background-commands";
 import { DEFAULT_COORDINATOR_PROVIDER_TIER } from "@orkestrator/protocol/coordinator";
@@ -90,7 +90,9 @@ const sound = (field: keyof NotificationSoundSettings): SettingValueBinding => (
     (global) => normalizeNotificationSoundSettings(global.notificationSounds)[field],
   ),
   field,
-  ...(field === "questionDesktopNotification"
+  ...(field === "questionDesktopNotification" ||
+  field === "failureDesktopNotification" ||
+  field === "finishedDesktopNotification"
     ? {
         readEffective: (value, onWindowMachine) => {
           if (!value || !onWindowMachine) return value;
@@ -1280,6 +1282,26 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     appliesWhen: "immediately",
     value: sound("questionDesktopNotification"),
     locate: { ariaLabel: "Agent questions desktop notification" },
+  },
+  {
+    id: "sounds.failure-notifications",
+    section: "sounds",
+    label: "Desktop notifications for agent failures",
+    description: "Show a system notification when an agent fails.",
+    aliases: ["notifications", "alerts", "system notification", "os notification", "error"],
+    appliesWhen: "immediately",
+    value: sound("failureDesktopNotification"),
+    locate: { ariaLabel: "Agent failures desktop notification" },
+  },
+  {
+    id: "sounds.finished-notifications",
+    section: "sounds",
+    label: "Desktop notifications for finished work",
+    description: "Show a system notification when an agent finishes.",
+    aliases: ["notifications", "alerts", "system notification", "os notification", "done"],
+    appliesWhen: "immediately",
+    value: sound("finishedDesktopNotification"),
+    locate: { ariaLabel: "Finished work desktop notification" },
   },
 
   // --- Docker, container ------------------------------------------------------------------

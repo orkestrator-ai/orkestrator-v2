@@ -23,3 +23,23 @@
   and focus never came back. The second would affect users: the loss was not
   located in the journey, so check that first. Not reproduced; no assertion,
   timeout or skip changed.
+
+## Recurrence: mobile, a different step (2026-12-22)
+
+- **Project and step:** mobile-chromium, line 397. After Enter had expanded the
+  `Homepage` frame, ArrowDown did not move focus to the `title (h1)` layer row.
+- **Base:** `27af89592f8991677eaad066eafa124a015a9544`; observed at
+  `d3895aa997098926d7fde38add18ab6a6f4eb093`, which changes no design canvas code
+  or test. `mise run flaky:recurrence -- 10478 --base 27af89592` reports the case
+  open.
+- **Original command:** review preparation's `mise run test:browser` on a macOS
+  arm64 host, with one retry per test.
+- **Failure:** `expectSettledFocus` (line 265) timed out after 30 s: the row was
+  present in all 56 polls and `inactive` in each. Suite: 2,352 passed, 1 flaky
+  (this case), 8 failed.
+- **Reruns:** the runner's retry passed. The complete owning file then passed
+  alone for mobile (5 passed, 4 skipped, 21.4 s, two workers, `--retries=0`), and
+  so did this case by itself (17.2 s).
+- **Note:** the step and the assertion differ from the first observation, so the
+  two may not share a cause. A key press that arrives while the expanded rows are
+  still being rendered would explain this one; that is not established.

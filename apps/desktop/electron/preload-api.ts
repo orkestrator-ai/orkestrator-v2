@@ -1,3 +1,4 @@
+import { createAttentionApi } from "./attention-ipc.js";
 import type { GatewayTokenSettings, WebClientStatus } from "@orkestrator/protocol/web-client";
 import type {
   BrowserPreviewCaptureApi,
@@ -816,6 +817,7 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       setRendererDebugLogging(enabled: boolean): Promise<boolean> {
         return ipcRenderer.invoke("orkestrator:window:set-renderer-debug", enabled);
       },
+      ...createAttentionApi(ipcRenderer),
     },
 
     browserPreview: {

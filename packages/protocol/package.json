@@ -317,6 +317,7 @@
     "./native-agent-transcript-patch": "./src/native-agent-transcript-patch.ts",
     "./network-allowlist": "./src/network-allowlist.ts",
     "./apt-packages": "./src/apt-packages.ts",
+    "./attention-list": "./src/attention-list.ts",
     "./environment-attention": "./src/environment-attention.ts",
     "./notification-sounds": "./src/notification-sounds.ts",
     "./opencode-message-id": "./src/opencode-message-id.ts",

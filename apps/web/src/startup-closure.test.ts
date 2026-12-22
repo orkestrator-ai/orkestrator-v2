@@ -17,6 +17,9 @@ const SOURCE_EXTENSIONS = [".ts", ".tsx"];
 /** Each must load on demand; one static import from the startup graph puts it back in the bundle. */
 const ON_DEMAND_MODULES = [
   "components/chat/AgentModelPicker.tsx",
+  // Window-level observers that load just after first paint.
+  "components/layout/AlertObserver.tsx",
+  "components/docker/ContainerHostReachabilityNotice.tsx",
   "components/chat/MessageMarkdown.tsx",
   "components/chat/NativeMessage.tsx",
   "components/chat/native-message-search.ts",
@@ -229,6 +232,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * bytes, over the byte budget. Moving the mail carrier's wording, which only
  * the backend writes, into `agent-mail-carrier.ts` left 884 modules and
  * 7,644,410 bytes, under the unchanged budget.
+ * Main at 27af89592 was over both again. The alerts filter branch, measuring
+ * 890 modules and 7,692,791 bytes there, loads the alert observer and the
+ * container reachability notice just after first paint (about 49 KB): each
+ * reads its state when it mounts, and the alerts pane reads as loading until
+ * then. That left 887 modules and 7,644,400 bytes, under the unchanged budget.
  * Main at 27af89592 measured 886 modules and 7,652,431 bytes, over the byte
  * budget. Loading the command handover dialog (11 KB) on its first request
  * left 886 modules and 7,642,980 bytes, under the unchanged budget: its
@@ -239,6 +247,9 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * left 872 modules and 7,553,872 bytes. Merged with main at a98e479ee (both
  * repairs), the graph measures 873 modules and 7,550,241 bytes, under the
  * unchanged budget.
+ * The alerts filter branch merged with main at 45e7ebdc5 (all of these
+ * repairs) measures 874 modules and 7,542,210 bytes, under the unchanged
+ * budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

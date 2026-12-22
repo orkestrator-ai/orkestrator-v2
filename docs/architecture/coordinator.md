@@ -255,6 +255,15 @@ same cursor pages through the rest.
 An agent seen waiting whose request cannot be read is still listed, with a
 generic title.
 
+Which failed turns count comes from the same definition the window's alerts
+pane uses (`@orkestrator/protocol/attention-list`; see
+[federation.md](federation.md#sidebar-presentation)). A
+failed or paused build stands for its own worker tabs' failed turns, so one
+stop is one item; a failure of any other agent there is still listed. The pane
+also lists setup approvals, credential requests, interaction cards and shell
+prompts. It leaves out coordinator approvals, coordinator conversations and
+failed or paused builds, and adds signed-out accounts and finished work.
+
 It cannot see a question an agent only wrote in its reply or marked with
 `mark_question`, a signed-out provider account, a failed review, or a question
 in an Orkestrator conversation itself. Only a coordinator can report the

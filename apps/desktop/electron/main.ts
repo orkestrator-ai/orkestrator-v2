@@ -207,6 +207,7 @@ import {
   type CommandHandoverDeps,
 } from "./command-handover.js";
 import { findCleanupCoordinator } from "./cleanup-coordinator.js";
+import { AttentionBadge } from "./attention-badge.js";
 import { ArtifactHostManager } from "./artifact-host-manager.js";
 import {
   followAnnouncedSleeps,
@@ -590,6 +591,11 @@ function focusedRenderer(): Electron.WebContents | null {
 
 // Help → Open Developer Tools, offered only while a renderer has debug logging on.
 const rendererDebugTools = new RendererDebugTools(() => createMenu());
+const attentionBadge = new AttentionBadge({
+  platform: process.platform,
+  setBadgeCount: (count) => app.setBadgeCount(count),
+  lookup: (id) => webContents.fromId(id),
+});
 
 const keyboardShortcuts = new KeyboardShortcutsController();
 const shortcutRouting = new KeyboardShortcutsRouting(
@@ -1328,6 +1334,7 @@ function registerIpc(): void {
     setRendererDebugLogging: (event, enabled) => {
       rendererDebugTools.reportSender(event, enabled, (id) => webContents.fromId(id));
     },
+    attentionBadge,
     ipc: ipcMain,
     clipboardApi: clipboard,
     createClipboardItem: (items) => new ClipboardItem(items),

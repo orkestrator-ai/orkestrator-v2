@@ -715,9 +715,10 @@ session.post("/:id/mcp/:serverId/:action", async (c) => {
 session.get("/:id/steer/dispatch", async (c) => {
   const id = c.req.param("id");
   const requestId = c.req.query("requestId")?.trim();
+  const runId = c.req.query("expectedRunId")?.trim() || undefined;
   return c.json({
-    dispatch: requestId ? readClaudeSteerDispatch(id, requestId) : "unknown",
-    reading: requestId ? await readClaudeSteerReading(id, requestId) : "unknown",
+    dispatch: requestId ? readClaudeSteerDispatch(id, requestId, runId) : "unknown",
+    reading: requestId ? await readClaudeSteerReading(id, requestId, runId) : "unknown",
     interrupt: true,
   });
 });

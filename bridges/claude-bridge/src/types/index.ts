@@ -1010,7 +1010,7 @@ export interface SessionState {
   steerJournal?: Map<string, ClaudeSteerJournalEntry>;
   /**
    * Steers handed to the running CLI that the model has not read yet, by
-   * request id. Process state: `claude-steer-delivery.ts` owns it.
+   * `steerInputUuid`. Process state: `claude-steer-delivery.ts` owns it.
    */
   waitingSteers?: Map<string, ClaudeWaitingSteer>;
   /**
@@ -1022,6 +1022,8 @@ export interface SessionState {
 
 export interface ClaudeSteerJournalEntry {
   requestId: string;
+  /** The uuid the CLI was given, when not the request id. See `steerInputUuid`. */
+  inputUuid?: string;
   inputDigest: string;
   expectedRunId: string;
   state: "prepared" | "dispatched" | "absent" | "unknown" | "capacity-exceeded";
@@ -1036,6 +1038,7 @@ export interface ClaudeSteerJournalEntry {
 }
 
 export interface ClaudeWaitingSteer {
+  requestId: string;
   text: string;
   /** The process that holds it. Nothing else can deliver it. */
   runtime: import("../services/session-manager-runtime.js").ClaudeRuntime | undefined;

@@ -98,16 +98,35 @@ export async function currentRolloutOffset(session: SessionState): Promise<numbe
 }
 
 /**
+ * The uuid the CLI knows a steer by. It is the request id, except for one
+ * offered again after it was withdrawn: the CLI silently drops a uuid it has
+ * already cancelled.
+ */
+export function steerInputUuid(
+  entry: Pick<ClaudeSteerJournalEntry, "requestId" | "inputUuid">,
+): string {
+  return entry.inputUuid ?? entry.requestId;
+}
+
+/**
  * The CLI is about to be handed this steer. Recorded before the write, because
  * the frame that says it was read can arrive before the caller continues.
  */
-export function trackWaitingSteer(session: SessionState, requestId: string, text: string): void {
-  (session.waitingSteers ??= new Map()).set(requestId, { text, runtime: session.claudeRuntime });
+export function trackWaitingSteer(
+  session: SessionState,
+  entry: ClaudeSteerJournalEntry,
+  text: string,
+): void {
+  (session.waitingSteers ??= new Map()).set(steerInputUuid(entry), {
+    requestId: entry.requestId,
+    text,
+    runtime: session.claudeRuntime,
+  });
 }
 
 /** The CLI did not take it after all. */
-export function untrackWaitingSteer(session: SessionState, requestId: string): void {
-  session.waitingSteers?.delete(requestId);
+export function untrackWaitingSteer(session: SessionState, uuid: string): void {
+  session.waitingSteers?.delete(uuid);
   if (!session.waitingSteers?.size) stopSteerBackgrounding(session);
 }
 
@@ -115,33 +134,33 @@ export function untrackWaitingSteer(session: SessionState, requestId: string): v
 const LIFECYCLE_CAPABILITY = "msg_lifecycle_v1";
 
 /** The CLI holds the steer: move a long command out of its way, unless it was read already. */
-export function awaitSteerReading(session: SessionState, requestId: string): void {
+export function awaitSteerReading(session: SessionState, uuid: string): void {
   // An older CLI never says when it reads one. Showing the steer at once is
   // what such a CLI always got; a turn that has not started yet has reported
   // no capabilities, and waits.
   if (session.sdkCapabilities && !session.sdkCapabilities.includes(LIFECYCLE_CAPABILITY)) {
-    settleSteer(session, requestId, "read");
+    settleSteer(session, uuid, "read");
     return;
   }
-  if (session.queryControl && session.waitingSteers?.has(requestId)) {
+  if (session.queryControl && session.waitingSteers?.has(uuid)) {
     startSteerBackgrounding(session, session.queryControl);
   }
 }
 
 function settleSteer(
   session: SessionState,
-  requestId: string,
+  uuid: string,
   reading: Exclude<NativeAgentSteerReading, "waiting">,
 ): void {
-  const waiting = session.waitingSteers?.get(requestId);
+  const waiting = session.waitingSteers?.get(uuid);
   if (!waiting) return;
-  untrackWaitingSteer(session, requestId);
-  const entry = session.steerJournal?.get(requestId);
+  untrackWaitingSteer(session, uuid);
+  const entry = session.steerJournal?.get(waiting.requestId);
   if (entry) entry.reading = reading;
   // Best effort: after a restart the rollout answers the same question.
   void persistSteerJournal(session);
   if (reading === "read") {
-    appendSteerUserMessage(session, waiting.text, requestId);
+    appendSteerUserMessage(session, waiting.text, waiting.requestId);
     return;
   }
   eventEmitter.emit({ type: "session.updated", sessionId: session.id, data: {} });
@@ -192,17 +211,18 @@ export function settleAnsweredSteers(turn: TurnState): void {
 export async function settleSteersOfEndedRuntime(runtime: ClaudeRuntime): Promise<void> {
   const { session } = runtime;
   forgetSteerSteps(session);
-  for (const [requestId, waiting] of Array.from(session.waitingSteers ?? [])) {
+  for (const [uuid, waiting] of Array.from(session.waitingSteers ?? [])) {
     if (waiting.runtime !== runtime) continue;
-    const found = await rolloutHoldsSteer(session.id, session.steerJournal?.get(requestId));
-    settleSteer(session, requestId, found === undefined ? "unknown" : found ? "read" : "unread");
+    const entry = session.steerJournal?.get(waiting.requestId);
+    const found = await rolloutHoldsSteer(session.id, entry);
+    settleSteer(session, uuid, found === undefined ? "unknown" : found ? "read" : "unread");
   }
 }
 
 /** Whether the conversation holds the steer, or undefined when that cannot be read. */
 async function rolloutHoldsSteer(
   sessionId: string,
-  entry: Pick<ClaudeSteerJournalEntry, "requestId" | "rolloutOffset"> | undefined,
+  entry: ClaudeSteerJournalEntry | undefined,
 ): Promise<boolean | undefined> {
   const session = sessions.get(sessionId);
   const sdkSessionId = session
@@ -210,6 +230,7 @@ async function rolloutHoldsSteer(
     : sdkSessionIdFromBridgeId(sessionId);
   const path = entry && sdkSessionId ? await rolloutPath(sdkSessionId) : undefined;
   if (!entry || !path) return undefined;
+  const uuid = steerInputUuid(entry);
   try {
     const { size } = await stat(path);
     const start = entry.rolloutOffset ?? 0;
@@ -218,7 +239,7 @@ async function rolloutHoldsSteer(
     const input = createReadStream(path, { start, end: size - 1 });
     try {
       for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-        if (line.includes(entry.requestId) && recordsSteer(line, entry.requestId)) return true;
+        if (line.includes(uuid) && recordsSteer(line, uuid)) return true;
       }
     } finally {
       input.destroy();
@@ -230,18 +251,18 @@ async function rolloutHoldsSteer(
 }
 
 /** A line that puts the steer in the conversation, not one about the CLI's queue. */
-function recordsSteer(line: string, requestId: string): boolean {
+function recordsSteer(line: string, uuid: string): boolean {
   try {
     const record = JSON.parse(line) as {
       type?: unknown;
       uuid?: unknown;
       attachment?: { type?: unknown; source_uuid?: unknown };
     };
-    if (record.type === "user") return record.uuid === requestId;
+    if (record.type === "user") return record.uuid === uuid;
     return (
       record.type === "attachment" &&
       record.attachment?.type === "queued_command" &&
-      record.attachment.source_uuid === requestId
+      record.attachment.source_uuid === uuid
     );
   } catch {
     // The last line of a killed process can be cut short.
@@ -256,9 +277,10 @@ function recordsSteer(line: string, requestId: string): boolean {
 export async function readClaudeSteerReading(
   sessionId: string,
   requestId: string,
+  /** See `readClaudeSteerDispatch`. */
+  expectedRunId?: string,
 ): Promise<NativeAgentSteerReading> {
   const session = sessions.get(sessionId);
-  if (session?.waitingSteers?.has(requestId)) return "waiting";
   let entry = session?.steerJournal?.get(requestId);
   if (!session) {
     const sdkSessionId = sdkSessionIdFromBridgeId(sessionId);
@@ -267,6 +289,8 @@ export async function readClaudeSteerReading(
       : undefined;
     entry = stored?.steerJournal?.find((candidate) => candidate.requestId === requestId);
   }
+  if (expectedRunId !== undefined && entry?.expectedRunId !== expectedRunId) return "unknown";
+  if (entry && session?.waitingSteers?.has(steerInputUuid(entry))) return "waiting";
   if (!entry || (entry.state !== "dispatched" && entry.reading === undefined)) return "unknown";
   if (entry.reading !== "waiting") return entry.reading ?? "read";
   // A bridge that has since stopped handed it over.

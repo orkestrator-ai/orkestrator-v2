@@ -187,6 +187,7 @@ function parseShellTaskDetails(value: unknown): ClaudeShellTaskDetails | undefin
 
 export interface ClaudeSteerPreferenceEntry {
   requestId: string;
+  inputUuid?: string;
   inputDigest: string;
   expectedRunId: string;
   state: "prepared" | "dispatched" | "absent" | "unknown" | "capacity-exceeded";
@@ -710,6 +711,9 @@ function parseSteerJournalEntry(value: unknown): ClaudeSteerPreferenceEntry | un
   }
   return {
     requestId,
+    ...(typeof record.inputUuid === "string" && /^[0-9a-f-]{36}$/.test(record.inputUuid)
+      ? { inputUuid: record.inputUuid }
+      : {}),
     inputDigest,
     expectedRunId,
     state,

@@ -68,11 +68,25 @@ async function startTurn(title: string) {
     });
   const result = (uuids: string[], fields: Record<string, unknown> = {}) =>
     call.push({ type: "result", subtype: "success", user_message_uuids: uuids, ...fields });
-  return { session, prompt, call, input, promptUuid, sdkSessionId, steer, lifecycle, reply, result };
+  return {
+    session,
+    prompt,
+    call,
+    input,
+    promptUuid,
+    sdkSessionId,
+    steer,
+    lifecycle,
+    reply,
+    result,
+  };
 }
 
 async function writeRollout(sdkSessionId: string, lines: unknown[]): Promise<void> {
-  const project = join(claudeProjectsDir(), currentWorkingDirectory().replace(/[^a-zA-Z0-9]/g, "-"));
+  const project = join(
+    claudeProjectsDir(),
+    currentWorkingDirectory().replace(/[^a-zA-Z0-9]/g, "-"),
+  );
   await mkdir(project, { recursive: true });
   await writeFile(
     join(project, `${sdkSessionId}.jsonl`),
@@ -226,6 +240,41 @@ describe("a steer the turn never read", () => {
     turn.call.finish();
   });
 
+  test("steered again into a later turn, it is sent under an id the CLI has not cancelled", async () => {
+    const turn = await startTurn("Offered again");
+    const firstRun = String(turn.session.latestTurnGeneration);
+    await turn.steer();
+    await turn.input.next();
+    turn.lifecycle("cancelled");
+    await waitFor(() => !turn.session.waitingSteers?.size);
+    // The turn that follows, in the same process.
+    turn.session.latestTurnGeneration = (turn.session.latestTurnGeneration ?? 0) + 1;
+    const laterRun = String(turn.session.latestTurnGeneration);
+    // The first attempt's fate is not an answer about the second.
+    expect(await readClaudeSteerReading(turn.session.id, STEER, laterRun)).toBe("unknown");
+    expect(readClaudeSteerDispatch(turn.session.id, STEER, laterRun)).toBe("unknown");
+    expect(await turn.steer()).toBe("applied");
+    const again = (await turn.input.next()).value!;
+    expect(again.uuid).not.toBe(STEER);
+    expect(await readClaudeSteerReading(turn.session.id, STEER, laterRun)).toBe("waiting");
+    expect(await readClaudeSteerReading(turn.session.id, STEER, firstRun)).toBe("unknown");
+    turn.lifecycle("started", again.uuid);
+    await waitFor(() => !turn.session.waitingSteers?.size);
+    expect(await readClaudeSteerReading(turn.session.id, STEER, laterRun)).toBe("read");
+    expect(turn.session.messages.filter((message) => message.id === `steer:${STEER}`)).toHaveLength(
+      1,
+    );
+    // The reading is saved in the background; the uuid was saved before the send.
+    const stored = await readSessionPreferences(turn.sdkSessionId);
+    expect(steerJournalMapFromPreferences(stored?.steerJournal)?.get(STEER)).toMatchObject({
+      inputUuid: again.uuid,
+    });
+    turn.session.latestTurnGeneration = Number(firstRun);
+    turn.result([turn.promptUuid, again.uuid!]);
+    await turn.prompt;
+    turn.call.finish();
+  });
+
   test("a stop with nothing waiting, or a CLI that cannot withdraw, asks for a plain stop", async () => {
     const interrupts: unknown[] = [];
     const turn = await startTurn("Plain stop");
@@ -291,8 +340,11 @@ describe("a steer the turn never read", () => {
     sessions.set(turn.session.id, restarted);
     expect(readClaudeSteerDispatch(turn.session.id, STEER)).toBe("dispatched");
     expect(await readClaudeSteerReading(turn.session.id, STEER)).toBe("unknown");
+    // A retry must not report a delivery nothing proves.
+    expect(await turn.steer()).toBe("unknown");
     await writeRollout(turn.sdkSessionId, [{ type: "user", uuid: STEER }]);
     expect(await readClaudeSteerReading(turn.session.id, STEER)).toBe("read");
+    expect(await turn.steer()).toBe("applied");
     sessions.set(turn.session.id, turn.session);
     abortSession(turn.session.id);
     await turn.prompt;

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { controlOnlyQuery } from "./control-only-query.js";
 import type { McpServerStatus, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -30,6 +30,8 @@ import {
   durableClaudeSessionId,
   persistSteerJournal,
   rememberSteer,
+  readClaudeSteerReading,
+  steerInputUuid,
   trackWaitingSteer,
   untrackWaitingSteer,
 } from "./claude-steer-delivery.js";
@@ -103,12 +105,19 @@ export function setClaudeSteerTestHooks(hooks?: ClaudeSteerTestHooks): void {
   steerTestHooks = hooks;
 }
 
+/**
+ * `expectedRunId` asks about the attempt made for that run: a steer put back
+ * in the queue is offered again under the same request id, and what became of
+ * the earlier attempt says nothing about the later one.
+ */
 export function readClaudeSteerDispatch(
   sessionId: string,
   requestId: string,
+  expectedRunId?: string,
 ): "dispatched" | "absent" | "unknown" {
   if (requestId === "orkestrator-steer-qualification") return "unknown";
   const entry = sessions.get(sessionId)?.steerJournal?.get(requestId);
+  if (expectedRunId !== undefined && entry?.expectedRunId !== expectedRunId) return "unknown";
   if (entry?.state === "dispatched") return "dispatched";
   if (entry?.state === "absent" || entry?.state === "capacity-exceeded") return "absent";
   return "unknown";
@@ -407,13 +416,23 @@ export async function steerClaudeSession(
   const session = sessions.get(sessionId);
   const inputDigest = createHash("sha256").update(text).digest("hex");
   const previous = session?.steerJournal?.get(requestId);
-  if (previous) {
+  // Put back in the queue unread and now steered into a later turn: that is a
+  // new attempt, because this one is proven never to have been delivered.
+  const offeredAgain =
+    previous !== undefined &&
+    (previous.reading === "unread" || previous.state === "absent") &&
+    previous.inputDigest === inputDigest &&
+    previous.expectedRunId !== expectedRunId;
+  if (previous && !offeredAgain) {
     if (previous.inputDigest !== inputDigest || previous.expectedRunId !== expectedRunId) {
       return "unknown";
     }
-    // Withdrawn unread: this request will never be delivered.
+    // Withdrawn unread: this attempt will never be delivered.
     if (previous.reading === "unread") return "idle";
-    if (previous.state === "dispatched") return "applied";
+    if (previous.state === "dispatched") {
+      const reading = await readClaudeSteerReading(sessionId, requestId);
+      return reading === "unknown" ? "unknown" : reading === "unread" ? "idle" : "applied";
+    }
     if (previous.state === "absent") return "idle";
     if (previous.state === "capacity-exceeded") return capacityRefusal;
     return "unknown";
@@ -442,7 +461,9 @@ export async function steerClaudeSession(
     expectedRunId,
     state: "prepared",
     createdAt: Date.now(),
+    ...(offeredAgain ? { inputUuid: randomUUID() } : {}),
   };
+  const uuid = steerInputUuid(entry);
   rememberSteer(session, entry);
   const rolloutOffset = await currentRolloutOffset(session);
   if (rolloutOffset !== undefined) entry.rolloutOffset = rolloutOffset;
@@ -458,7 +479,7 @@ export async function steerClaudeSession(
     message: { role: "user", content: [{ type: "text", text }] },
     parent_tool_use_id: null,
     priority: "next",
-    uuid: requestId as SDKUserMessage["uuid"],
+    uuid: uuid as SDKUserMessage["uuid"],
     session_id: session.sdkSessionId,
     ...(options.relayed === true ? { isSynthetic: true } : {}),
   };
@@ -472,13 +493,13 @@ export async function steerClaudeSession(
   }
   let pushed: boolean | "capacity-exceeded" | undefined;
   if (options.interrupt) {
-    pushed = control.reserveInput?.(requestId);
+    pushed = control.reserveInput?.(uuid);
     if (pushed !== "capacity-exceeded") await interruptForSteer(session);
   }
   if (pushed !== "capacity-exceeded") {
-    trackWaitingSteer(session, requestId, text);
+    trackWaitingSteer(session, entry, text);
     pushed = control.pushInput(message);
-    if (pushed !== true) untrackWaitingSteer(session, requestId);
+    if (pushed !== true) untrackWaitingSteer(session, uuid);
   }
   await steerTestHooks?.afterPushInput?.();
   if (pushed !== true) {
@@ -490,7 +511,7 @@ export async function steerClaudeSession(
   entry.state = "dispatched";
   // The model may have read it while this function was suspended.
   entry.reading ??= "waiting";
-  awaitSteerReading(session, requestId);
+  awaitSteerReading(session, uuid);
   await steerTestHooks?.beforePersistDispatched?.();
   const dispatchedOk = steerTestHooks?.failPersistDispatched
     ? false

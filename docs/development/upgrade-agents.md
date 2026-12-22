@@ -1075,6 +1075,25 @@ union, so a bump that adds a row id fails the typecheck until it is placed.
    closes the first-tab gap described under Claude in
    [native-agent-commands.md](../architecture/native-agent-commands.md#provider-notes).
 
+   Re-prove that a compacted conversation still loads back to its first
+   prompt. The bridge reads history from before a compaction out of the
+   rollout, whose format is undocumented (see
+   [Earlier blocks](../architecture/native-transcripts.md#history-pages-and-cursors)).
+   This has the real CLI compact twice in the middle of a turn and once
+   between turns, against a loopback model with no credentials, and reads the
+   result with the bridge's own reader:
+
+   ```bash
+   CLAUDE_CLI_PATH=<managed claude> \
+     bun test --cwd bridges/claude-bridge ./src/services/claude-compacted-history.live.test.ts --preload ../../tests/setup-node.ts --parallel=1
+   ```
+
+   Run `claude-compacted-history.live-probe.ts` directly to see what changed:
+   it prints which compactions named a recorded parent, how many of the
+   messages they kept are recorded, and what did not load. At 2.1.341 and
+   2.1.354 both mid-turn compactions name a parent that is not recorded, and
+   everything loads.
+
    Re-check how the new CLI reports an MCP call it ran as an MCP task (see
    [MCP tasks](../architecture/agent-engines.md#claude-mcp-tasks)). The bridge
    recognises the placeholder `tool_result` by its opening words

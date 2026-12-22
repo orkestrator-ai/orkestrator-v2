@@ -116,7 +116,12 @@ never compacted has none.
 - A block that cannot be read answers an empty page with `complete: false`
   and no cursor: paging stops there and is never reported as the start of the
   conversation. The backend does not cache this answer, so the same request
-  can retry within the same epoch.
+  can retry within the same epoch. The Claude bridge logs why
+  (`transcript.earlier-read-failed`).
+- A Claude compaction names the row it ended at, but that row is often one the
+  CLI never recorded (a hook's outcome). The bridge then ends the block at the
+  last message the compaction kept that is recorded; only when none is does
+  the block count as unreadable.
 - `parseBridgeTranscriptPageResponse` therefore accepts a next cursor on a
   page that starts at index 0. It rejects a page with no cursor that does not
   start at 0, and a page whose next cursor is the cursor it was asked with,

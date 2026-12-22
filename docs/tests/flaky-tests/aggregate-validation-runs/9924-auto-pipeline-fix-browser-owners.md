@@ -445,3 +445,16 @@ glow shows without fading and is removed" failed in `measureJumpGlow`
 Playwright's retry. Review triage: unrelated (`passed-on-retry`).
 `mise run flaky:recurrence -- 9924 --base 77d76352d90917e813dd5aed5aa68243131905df`
 reported `open`. No assertion, deadline, retry or skip changed.
+
+### Recurrence (2026-12-22) during failing-check actions review
+
+`fix-pr-checks-da865d12b89c-r1` at `f7de37419`, merge base `27af89592`. The
+branch changes the pull request viewer and does not change the mail pill or
+its jump glow. `cd '.' && mise run test:browser` was interrupted before it
+finished (exit 130). Desktop `e2e/CoordinatorActions.spec.ts:319` "with reduced
+motion the jump glow shows without fading and is removed" failed in
+`measureJumpGlow` (`:217`, `getBoundingClientRect` of a missing glow element)
+and passed on Playwright's retry. Review triage: flaky. The complete owner
+then passed in a one-worker run without retries. `mise run flaky:recurrence --
+9924 --base 27af89592 --registry-ref origin/main` reported `open`. No
+assertion, deadline, retry or skip changed.

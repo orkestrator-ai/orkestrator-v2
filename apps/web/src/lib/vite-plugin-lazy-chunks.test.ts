@@ -3,6 +3,8 @@ import {
   LAZY_CHUNK_FLOOR,
   LAZY_LIBRARY_FLOOR,
   MONACO_LANGUAGES,
+  foldedChunkNames,
+  foldedSmallChunks,
   imageViewerModules,
   lazyChunkGroupsEnabled,
   lazyChunksPlugin,
@@ -58,6 +60,186 @@ describe("mergeableSmallModules", () => {
       ]),
     );
     expect([...plan]).toEqual(["/m/ok.js"]);
+  });
+});
+
+describe("foldedSmallChunks", () => {
+  const big = (fileName: string, overrides: Partial<ReferenceChunk> = {}) =>
+    chunk(fileName, { size: 50_000, ...overrides });
+  const folds = (chunks: ReferenceChunk[]) =>
+    Object.fromEntries(foldedSmallChunks(reference(chunks)));
+
+  test("folds a small chunk into the import whose closure holds its other imports", () => {
+    expect(
+      folds([
+        chunk("app.js", { moduleIds: ["/m/app.js"], size: 400_000 }),
+        chunk("icon.js"),
+        big("library.js"),
+        big("message.js", { imports: ["library.js", "icon.js"] }),
+        // Startup code never stands in the way, nor a merged chunk the host loads.
+        chunk("question.js", { imports: ["library.js", "message.js", "app.js", "icon.js"] }),
+      ]),
+    ).toEqual({ "question.js": "message.js" });
+  });
+
+  describe("imports merged into a shared chunk", () => {
+    /** The output chunks an entry downloads, by the plugin's own plan. */
+    const requests = (chunks: ReferenceChunk[], entry: string, folding: boolean) => {
+      const plan = reference(chunks);
+      const small = mergeableSmallModules(plan);
+      const names = folding ? foldedChunkNames(plan) : new Map<string, string>();
+      const outputsOf = (file: string) =>
+        chunks
+          .find((c) => c.fileName === file)!
+          .moduleIds.map((id) =>
+            small.has(id)
+              ? id.includes("/node_modules/")
+                ? "lazy-small-vendor"
+                : "lazy-small-app"
+              : (names.get(id) ?? file).replace(/\.js$/, ""),
+          );
+      const loaded = new Set<string>();
+      const pending = outputsOf(entry);
+      while (pending.length > 0) {
+        const output = pending.pop()!;
+        if (loaded.has(output)) continue;
+        loaded.add(output);
+        // Loading an output chunk loads what every chunk grouped into it imports.
+        for (const c of chunks) {
+          if (outputsOf(c.fileName).includes(output)) pending.push(...c.imports.flatMap(outputsOf));
+        }
+      }
+      return [...loaded].sort();
+    };
+    const vendorIcon = chunk("vendor-icon.js", { moduleIds: ["/n/node_modules/icons/x.js"] });
+    const view = (imports: string[]) =>
+      big("view.js", { isDynamicEntry: true, imports: ["message.js", ...imports] });
+
+    test("a chunk stays apart when only it needs the merged chunk", () => {
+      const chunks = [
+        chunk("icon.js"),
+        big("message.js"),
+        chunk("question.js", { imports: ["message.js", "icon.js"] }),
+        view([]),
+      ];
+      expect(folds(chunks)).toEqual({});
+      expect(requests(chunks, "view.js", true)).toEqual(["message", "view"]);
+      expect(requests(chunks, "view.js", true)).toEqual(requests(chunks, "view.js", false));
+    });
+
+    test("a chunk folds when its host already loads that merged chunk through another module", () => {
+      const chunks = [
+        chunk("icon.js"),
+        chunk("other-icon.js"),
+        big("library.js", { imports: ["other-icon.js"] }),
+        big("message.js", { imports: ["library.js"] }),
+        chunk("question.js", { imports: ["message.js", "icon.js"] }),
+        view([]),
+      ];
+      expect(folds(chunks)).toEqual({ "question.js": "message.js" });
+      expect(requests(chunks, "view.js", true)).toEqual([
+        "lazy-small-app",
+        "library",
+        "message",
+        "view",
+      ]);
+      expect(requests(chunks, "view.js", true)).toEqual(requests(chunks, "view.js", false));
+    });
+
+    test("third-party and first-party merged chunks count apart", () => {
+      const chunks = [
+        chunk("icon.js"),
+        vendorIcon,
+        big("message.js", { imports: ["icon.js"] }),
+        chunk("question.js", { imports: ["message.js", "vendor-icon.js"] }),
+        view([]),
+      ];
+      expect(folds(chunks)).toEqual({});
+    });
+
+    test("a merged chunk brings the merged chunks its own modules import", () => {
+      const chunks = [
+        chunk("icon.js", { imports: ["vendor-icon.js"] }),
+        vendorIcon,
+        big("message.js", { imports: ["icon.js"] }),
+        chunk("question.js", { imports: ["message.js", "vendor-icon.js"] }),
+        view([]),
+      ];
+      expect(folds(chunks)).toEqual({ "question.js": "message.js" });
+      expect(requests(chunks, "view.js", true)).toEqual(requests(chunks, "view.js", false));
+    });
+
+    test("the image viewer is a chunk of its own, not part of the first-party one", () => {
+      const viewer = chunk("viewer.js", { moduleIds: ["/m/chat/rich/useImageViewer.tsx"] });
+      const gallery = chunk("gallery.js", {
+        moduleIds: ["/m/chat/rich/MediaGallery.tsx"],
+        imports: ["viewer.js"],
+      });
+      const rest = [
+        chunk("icon.js"),
+        viewer,
+        gallery,
+        chunk("question.js", { imports: ["message.js", "viewer.js"] }),
+      ];
+      expect(folds([big("message.js", { imports: ["icon.js"] }), ...rest])).toEqual({});
+      expect(folds([big("message.js", { imports: ["gallery.js"] }), ...rest])).toEqual({
+        "question.js": "message.js",
+      });
+    });
+  });
+
+  test("follows a host that folds itself", () => {
+    expect(
+      folds([
+        chunk("outer.js", { imports: ["inner.js", "message.js"] }),
+        chunk("inner.js", { imports: ["message.js"] }),
+        big("message.js"),
+      ]),
+    ).toEqual({ "inner.js": "message.js", "outer.js": "message.js" });
+  });
+
+  test("never makes a host load something new, and never folds or hosts a lazy boundary", () => {
+    expect(
+      folds([
+        big("a.js"),
+        big("b.js"),
+        // Folding into either import would make its loaders fetch the other.
+        chunk("both.js", { imports: ["a.js", "b.js"] }),
+        chunk("lazy.js", { isDynamicEntry: true, imports: ["a.js"] }),
+        big("view.js", { isDynamicEntry: true }),
+        chunk("uses-view.js", { imports: ["view.js"] }),
+        big("large.js", { imports: ["a.js"], size: LAZY_CHUNK_FLOOR }),
+        // Merged by the small-chunk group instead.
+        chunk("icon.js"),
+      ]),
+    ).toEqual({});
+  });
+
+  test("leaves chunks that import each other alone", () => {
+    expect(
+      folds([
+        chunk("one.js", { imports: ["two.js", "library.js"] }),
+        big("two.js", { imports: ["one.js"] }),
+        big("library.js"),
+      ]),
+    ).toEqual({});
+  });
+
+  test("names each host's chunk after it, and apart from another host of the same name", () => {
+    const names = foldedChunkNames(
+      reference([
+        big("assets/prompts-AbCd1234.js"),
+        big("assets/prompts-EfGh5678.js"),
+        chunk("assets/one-AbCd1234.js", { imports: ["assets/prompts-AbCd1234.js"] }),
+        chunk("assets/two-AbCd1234.js", { imports: ["assets/prompts-EfGh5678.js"] }),
+      ]),
+    );
+    expect(Object.fromEntries(names)).toEqual({
+      "/m/assets/prompts-AbCd1234.js": "prompts",
+      "/m/assets/one-AbCd1234.js": "prompts",
+      "/m/assets/prompts-EfGh5678.js": "prompts-2",
+      "/m/assets/two-AbCd1234.js": "prompts-2",
+    });
   });
 });
 
@@ -224,7 +406,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     codeSplitting: { groups: [startup] },
   }).codeSplitting.groups;
   expect(preserved).toBe(startup);
-  expect(groups.map((group) => group.priority)).toEqual([3, 3, 2, 1, 1]);
+  expect(groups.map((group) => group.priority)).toEqual([3, 3, 2, 1, 1, 0]);
   expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
 
   const matches = (id: string) =>
@@ -246,7 +428,14 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
       moduleIds: ["/m/Editor.tsx", library],
       moduleSizes: { [library]: LAZY_LIBRARY_FLOOR },
     }),
+    chunk("message-AbCd1234.js", { moduleIds: ["/m/message.tsx"], size: 50_000 }),
+    chunk("question.js", { imports: ["message-AbCd1234.js"], moduleIds: ["/m/question.tsx"] }),
+    chunk("video.js", { imports: ["viewer.js"], moduleIds: ["/m/video.ts"] }),
   ]);
+  expect(matches("/m/message.tsx")).toEqual(["message"]);
+  expect(matches("/m/question.tsx")).toEqual(["message"]);
+  // What folds into the viewer joins its group rather than a second chunk.
+  expect(matches("/m/video.ts")).toEqual(["image-viewer"]);
   expect(matches(gallery)).toEqual(["image-viewer"]);
   expect(matches(viewer)).toEqual(["image-viewer"]);
   expect(matches(icon)).toEqual(["image-viewer"]);

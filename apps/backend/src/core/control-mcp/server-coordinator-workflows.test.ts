@@ -11,6 +11,7 @@ import {
 } from "@orkestrator/protocol/coordinator";
 import { MAX_BUILD_PIPELINE_ITERATIONS } from "@orkestrator/protocol/build-pipeline";
 import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
+import { unlinkedRecords } from "./test-support.js";
 
 /**
  * Coordinator worker, workflow, review and schedule tools (`coordinator-tools.ts`,
@@ -1148,6 +1149,7 @@ describe("Orkestrator control MCP server", () => {
 
   test("list_workflows shows a followed pull request with its follow and PR fields", async () => {
     const prUrl = "https://github.com/org/repo/pull/7";
+    overrides.set("get_node_status", () => ({ mode: "command", nodeId: "bk_desk" }));
     overrides.set("get_project_coordinator", () => ({
       workspace: {
         id: "coordinator-1",
@@ -1196,16 +1198,22 @@ describe("Orkestrator control MCP server", () => {
       name: "list_workflows",
       arguments: {},
     });
+    expect(unlinkedRecords(listed.body.result?.structuredContent)).toEqual([]);
     expect(listed.body.result?.structuredContent).toMatchObject({
       workflows: [
         {
           kind: "pull-request",
+          environmentLink: "orkestrator-environment://bk_desk/env-1",
           follow: {
             source: "create-pr",
             prUrl,
             following: true,
             lastReportedState: "pr-conflicts",
-            resolve: { tabId: "resolve-tab", state: "running" },
+            resolve: {
+              tabId: "resolve-tab",
+              state: "running",
+              environmentLink: "orkestrator-environment://bk_desk/env-1/resolve-tab",
+            },
           },
           resource: {
             id: "env-1",
@@ -1222,5 +1230,55 @@ describe("Orkestrator control MCP server", () => {
     expect(tools.find((tool) => tool.name === "list_workflows")?.description).toContain(
       "pull-request associations",
     );
+  });
+
+  test.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    [
+      "a worker on another machine, with its delegation",
+      {
+        kind: "environment",
+        resourceId: "env-b",
+        nodeId: "bk_leaf",
+        delegation: { state: "running", workerTabId: "job" },
+      },
+      {
+        environmentLink: "orkestrator-environment://bk_leaf/env-b",
+        delegation: { environmentLink: "orkestrator-environment://bk_leaf/env-b/job" },
+      },
+    ],
+    [
+      "a followed pull request, with its resolver tab",
+      {
+        kind: "pull-request",
+        resourceId: "env-1",
+        pullRequest: { source: "create-pr", resolve: { tabId: "resolve-tab" } },
+      },
+      {
+        environmentLink: "orkestrator-environment://bk_desk/env-1",
+        pullRequest: {
+          resolve: { environmentLink: "orkestrator-environment://bk_desk/env-1/resolve-tab" },
+        },
+      },
+    ],
+    [
+      "a launch whose environment does not exist yet",
+      { kind: "environment", resourceId: "pending:launch-1", pending: true },
+      {},
+    ],
+    ["a Build pipeline", { kind: "build-pipeline", resourceId: "pipeline-1" }, {}],
+  ])("adopt_workflow links %s", async (_name, record, expected) => {
+    const association = { id: "association-1", requestId: "r", ...record };
+    overrides.set("get_node_status", () => ({ mode: "command", nodeId: "bk_desk" }));
+    overrides.set("adopt_coordinator_workflow", () => association);
+    const credential = coordinatorCredential(["discovery"]);
+    const adopted = await rpc(credential.url, credential.token, "tools/call", {
+      name: "adopt_workflow",
+      arguments: { associationId: "association-1" },
+    });
+    const result = adopted.body.result!.structuredContent!;
+    expect(result.association).toMatchObject(association);
+    expect(result.association).toMatchObject(expected);
+    if (Object.keys(expected).length === 0)
+      expect(JSON.stringify(result)).not.toContain("orkestrator-environment:");
   });
 });

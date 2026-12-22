@@ -27,6 +27,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { mermaidRendererBundleHash } from "../dependency-manifest.js";
+import { PAGE_RENDERING_VERSION } from "../preview-worker-protocol.js";
 
 const ORPHAN_CHECK_MS = 250;
 const LAUNCHER_FLAG = "--fake-launcher-pid=";
@@ -112,6 +113,7 @@ if (source === "split-utf8") {
       diagnostics: [],
       blockedRequests: {},
       captures: [],
+      pageRendering: PAGE_RENDERING_VERSION,
       rendererBundleHash: mermaidRendererBundleHash(),
       svg: '<svg xmlns="http://www.w3.org/2000/svg"><g><rect width="1" height="1"/></g></svg>',
       diagramType: "flowchart",

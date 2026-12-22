@@ -406,6 +406,8 @@ export async function createHarness(
     const service: TranscriptArtifactService = new TranscriptArtifactService({
       dataDir,
       workflows: storage,
+      // Each step is its own call here; service-verification.test.ts covers the joined one.
+      verificationWaitMs: 0,
       announce: (environmentId, conversationKey) =>
         announcements.push({ environmentId, conversationKey }),
       // Production wiring: staged uploads of the same owner only.

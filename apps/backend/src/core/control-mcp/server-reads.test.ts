@@ -126,6 +126,27 @@ describe("Orkestrator control MCP server", () => {
     expect(await call()).toMatchObject({ state: "rejected", result: { code: "rejected" } });
   });
 
+  test("a coordinator's environment and tab reads carry a link to copy; an operator's do not", async () => {
+    overrides.set("get_node_status", () => ({ mode: "command", nodeId: "bk_desk" }));
+    const { url, token } = coordinatorCredential(["environments"]);
+    const call = async (credential: string, name: string, args: Record<string, unknown> = {}) =>
+      (await rpc(url, credential, "tools/call", { name, arguments: args })).body.result!;
+    const listed = await call(token, "list_environments");
+    const rows = listed.structuredContent!.environments as Array<Record<string, unknown>>;
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows)
+      expect(row.environmentLink).toBe(`orkestrator-environment://bk_desk/${row.id as string}`);
+    const environmentId = rows[0]!.id as string;
+    const read = await call(token, "get_environment", { environmentId });
+    expect(read.structuredContent!.environment).toMatchObject({
+      environmentLink: `orkestrator-environment://bk_desk/${environmentId}`,
+    });
+
+    const descriptor = await readControlMcpDescriptor(server.getInfo()!.descriptorFile);
+    const plain = await call(descriptor.token, "list_environments");
+    expect(JSON.stringify(plain)).not.toContain("orkestrator-environment:");
+  });
+
   test("keeps the original operator tools first without leaking project paths", async () => {
     const descriptor = await readControlMcpDescriptor(server.getInfo()!.descriptorFile);
     const listed = await rpc(descriptor.url, descriptor.token, "tools/list");

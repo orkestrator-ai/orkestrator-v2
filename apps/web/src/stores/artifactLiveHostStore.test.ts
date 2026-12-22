@@ -5,6 +5,11 @@ import { TRANSCRIPT_ARTIFACT_COMMANDS } from "@orkestrator/protocol/transcript-a
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import {
+  artifactConversationStatus,
+  resetArtifactConversationRevocations,
+} from "@/lib/chat/artifact-requests";
+import { useRichContentViewStore } from "@/stores/richContentViewStore";
+import {
   artifactLiveHostOwner,
   isLiveOccurrence,
   LIVE_HOST_BUDGET_NAME,
@@ -32,12 +37,17 @@ function liveSession(args: Readonly<Record<string, unknown>>) {
   };
 }
 
+let openSession: typeof liveSession;
+let ledger: () => unknown;
+
 function client(nodeId: BackendId): FakeNodeClient {
   return new FakeNodeClient({
     nodeId,
     invoke: {
-      [TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession]: liveSession,
+      [TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession]: (args: Readonly<Record<string, unknown>>) =>
+        openSession(args),
       [TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession]: undefined,
+      [TRANSCRIPT_ARTIFACT_COMMANDS.listPublications]: () => ledger(),
     },
   });
 }
@@ -78,8 +88,15 @@ function waitForPhase(phase: "loading" | "error") {
   return waitFor(() => expect(useArtifactLiveHostStore.getState().active?.phase).toBe(phase));
 }
 
+const rowView = (id: string) =>
+  useRichContentViewStore.getState().entries.get(`occurrence-${id}`)?.view;
+
 beforeEach(() => {
   sessions = 0;
+  openSession = liveSession;
+  ledger = () => ({ publications: [], nextSequence: null });
+  useRichContentViewStore.getState().reset();
+  resetArtifactConversationRevocations();
   useArtifactLiveHostStore.getState().resetForTests();
 });
 
@@ -233,5 +250,108 @@ describe("saved preview bytes in the window budget", () => {
     // Stopping afterwards gives nothing back twice.
     useArtifactLiveHostStore.getState().stop();
     expect(budget.usedBytes).toBe(60);
+  });
+});
+
+describe("a view whose row runs the page itself", () => {
+  test("opens where it was asked to, and stops when brought back into the row", async () => {
+    const { b } = open();
+    const store = useArtifactLiveHostStore.getState();
+    store.request(b, target("a", { placement: "panel", runsInTranscript: true }));
+    await waitForPhase("loading");
+    expect(useArtifactLiveHostStore.getState().active?.placement).toBe("panel");
+    store.setPlacement("fullscreen");
+    expect(useArtifactLiveHostStore.getState().active?.placement).toBe("fullscreen");
+    store.setPlacement("inline");
+    expect(useArtifactLiveHostStore.getState().active).toBeNull();
+    expect(clientB.calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toHaveLength(1);
+  });
+
+  // No row is mounted in these: the choice has to survive a virtualized one.
+  test("Show inline sets the row to run the page, whatever it showed before", async () => {
+    const { b } = open();
+    const store = useArtifactLiveHostStore.getState();
+    for (const view of ["source", "preview"] as const) {
+      useRichContentViewStore.getState().update("occurrence-a", { view });
+      store.request(b, target("a", { placement: "panel", runsInTranscript: true }));
+      expect(rowView("a")).toBe(view);
+      store.setPlacement("inline");
+      expect(useArtifactLiveHostStore.getState().active).toBeNull();
+      expect(rowView("a")).toBe("document");
+    }
+  });
+
+  test("Stop, and a switch to another page, leave the row stopped", async () => {
+    const { b } = open();
+    const store = useArtifactLiveHostStore.getState();
+    const away = { placement: "fullscreen", runsInTranscript: true } as const;
+    store.request(b, target("a", away));
+    store.stop();
+    expect(rowView("a")).toBe("preview");
+
+    store.request(b, target("b", away));
+    expect(store.request(b, target("c", away))).toBe("switch-pending");
+    store.confirmSwitch();
+    expect(useArtifactLiveHostStore.getState().active?.target.occurrenceKey).toBe("occurrence-c");
+    expect(rowView("b")).toBe("preview");
+    expect(rowView("c")).toBeUndefined();
+
+    // A row showing the source is not running, and keeps showing it.
+    useRichContentViewStore.getState().update("occurrence-c", { view: "source" });
+    store.stop();
+    expect(rowView("c")).toBe("source");
+  });
+
+  test("a view that ends without the reader stopping it records no choice", async () => {
+    const { b } = open();
+    const store = useArtifactLiveHostStore.getState();
+    store.request(b, target("a", { placement: "panel", runsInTranscript: true }));
+    store.discard();
+    store.request(b, target("a", { placement: "panel", runsInTranscript: true }));
+    store.invalidate("The conversation's session was replaced.");
+    // Neither does a view its row cannot run.
+    store.request(b, target("b", { placement: "panel" }));
+    store.stop();
+    expect([rowView("a"), rowView("b")]).toEqual([undefined, undefined]);
+  });
+
+  test("any other view returns to its row and keeps running", async () => {
+    const { b } = open();
+    const store = useArtifactLiveHostStore.getState();
+    store.request(b, target("a", { placement: "panel" }));
+    await waitForPhase("loading");
+    store.setPlacement("inline");
+    expect(useArtifactLiveHostStore.getState().active?.placement).toBe("inline");
+    expect(clientB.calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toHaveLength(0);
+  });
+});
+
+describe("a session the backend refuses", () => {
+  const refuse = (code: string) => () => {
+    throw new Error(JSON.stringify({ code, message: "Refused." }));
+  };
+  const withPreview = { previewDataUrl: "data:image/png;base64,AAAA" };
+
+  test("a confirmed loss of access takes the view and its saved preview away", async () => {
+    const { b } = open();
+    openSession = refuse("forbidden");
+    ledger = refuse("forbidden");
+    const input = target("a", withPreview);
+    useArtifactLiveHostStore.getState().request(b, input);
+    await waitFor(() => expect(artifactConversationStatus(input.scope)).toBe("revoked"));
+    expect(useArtifactLiveHostStore.getState().active).toBeNull();
+  });
+
+  test("while the conversation can still be read, the preview stays with the reason", async () => {
+    const { b } = open();
+    openSession = refuse("not_found");
+    ledger = () => ({ publications: [{}], nextSequence: null });
+    const input = target("a", withPreview);
+    useArtifactLiveHostStore.getState().request(b, input);
+    await waitForPhase("error");
+    await waitFor(() => expect(artifactConversationStatus(input.scope)).toBe("seen"));
+    const active = useArtifactLiveHostStore.getState().active;
+    expect(active?.message).toBe("Refused.");
+    expect(active?.target.previewDataUrl).toBe(withPreview.previewDataUrl);
   });
 });

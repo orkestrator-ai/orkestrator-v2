@@ -109,6 +109,7 @@ export const useRemoteWorkspaceStore = create<RemoteWorkspaceState>()((set, get)
         nodeId: nodeId as BackendId,
         projectId: request.projectId ?? null,
         environmentId: request.environmentId ?? null,
+        ...(request.link ? { navigationOnly: true } : {}),
       };
       set({ active: activeFor(selection, openNodes), openNodes, requests });
       // The window's own node shows nothing behind it: its `uiStore`

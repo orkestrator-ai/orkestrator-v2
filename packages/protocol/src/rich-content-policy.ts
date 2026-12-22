@@ -43,6 +43,10 @@ export const CHART_POLICY = {
   maxPayloadBytes: 256 * KIB,
   maxSeries: 6,
   maxBarCategories: 100,
+  /** Panels of a small-multiples bar chart (one per category). */
+  maxSmallMultiplePanels: 24,
+  /** Rows of a horizontal or small-multiples bar chart: they set its height. */
+  maxHorizontalBars: 144,
   maxCartesianPoints: 2_000,
   maxDonutSlices: 24,
   maxTitleCharacters: 200,
@@ -133,7 +137,8 @@ export const PREVIEW_CAPTURE_POLICY = {
   maxDimension: 4_096,
   minDimension: 240,
   maxCapturesPerReceipt: 3,
-  defaultViewport: { width: 960, height: 640, deviceScaleFactor: 1 as const },
+  /** The transcript column's width; a capture is as tall as its content, up to the inline limit. */
+  defaultViewport: { width: 768, height: 480, deviceScaleFactor: 1 as const },
 } as const;
 
 export const PREVIEW_ADMISSION_POLICY = {
@@ -164,7 +169,10 @@ export const FRONTEND_RENDER_POLICY = {
   /** Visible and pinned entries are bounded separately so a pin cannot grow memory without limit. */
   maxActiveViewStateEntries: 200,
   maxPinnedViewStateEntries: 50,
+  /** The movable viewer (side panel, full screen). */
   liveExecutableHostsPerWindow: 1,
+  /** Interactive pages running in their own transcript rows at once. */
+  inlineInteractiveFramesPerWindow: 3,
   imageDecodeMaxPixels: 40_000_000,
   pdfPreviewMaxPages: 100,
   pdfPreviewMaxBytes: 20 * MIB,

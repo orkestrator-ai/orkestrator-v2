@@ -1,4 +1,5 @@
 import { expect, test, type Frame, type Page } from "@playwright/test";
+import { chooseArtifactView, openArtifactMenu } from "./artifact-menu";
 
 const IFRAME = 'iframe[data-artifact-static-document="true"]';
 
@@ -139,13 +140,13 @@ test.describe("static HTML presentation", () => {
   test("source, saved preview and expanded views are each accurate", async ({ page }) => {
     await open(page);
     await rendered(page);
-    await page.getByRole("button", { name: "Saved preview", exact: true }).click();
+    await chooseArtifactView(page, "Saved preview");
     await expect(page.locator('[data-artifact-capture="true"]')).toBeVisible();
     await expect(page.locator(IFRAME)).toHaveCount(0);
-    await page.getByRole("button", { name: "Source", exact: true }).click();
+    await chooseArtifactView(page, "Source");
     await expect(page.getByText("Agent activity and cost").first()).toBeVisible();
     await expect(page.locator(IFRAME)).toHaveCount(0);
-    await page.getByRole("button", { name: "Document", exact: true }).click();
+    await chooseArtifactView(page, "Document");
     await rendered(page);
     await page.getByRole("button", { name: "Expand document", exact: true }).click();
     const dialog = page.getByRole("dialog");
@@ -174,7 +175,7 @@ test.describe("static HTML presentation", () => {
     expect(text).toContain("UI polish");
     expect(text).not.toContain("{");
     await expect(mirror).toBeHidden();
-    await page.getByRole("button", { name: "Saved preview", exact: true }).click();
+    await chooseArtifactView(page, "Saved preview");
     await expect(mirror).toHaveCount(0);
 
     await open(page, "doc=hostile");
@@ -241,7 +242,48 @@ test.describe("static HTML presentation", () => {
     ).toBe("light");
   });
 
-  test("a themed document's canvas stays transparent over the card", async ({ page }) => {
+  test("the document is part of the reply, with its actions above it on hover", async ({
+    page,
+  }) => {
+    await open(page);
+    await rendered(page);
+    const card = page.locator('[data-rich-block="artifact"]');
+    const style = await card.evaluate((element) => {
+      const computed = getComputedStyle(element);
+      return {
+        border: computed.borderTopWidth,
+        background: computed.backgroundColor,
+        inset:
+          element.querySelector("iframe")!.getBoundingClientRect().left -
+          element.getBoundingClientRect().left,
+      };
+    });
+    expect(style).toEqual({ border: "0px", background: "rgba(0, 0, 0, 0)", inset: 0 });
+    await expect(card.locator("figcaption")).toHaveCount(0);
+    const toolbar = page.getByRole("toolbar", { name: "Artifact actions" });
+    const opacity = () => toolbar.evaluate((element) => getComputedStyle(element).opacity);
+    // In a row of their own: shown or hidden, they cover nothing in the document.
+    const actions = (await toolbar.boundingBox())!;
+    const frame = (await page.locator(IFRAME).boundingBox())!;
+    expect(actions.y + actions.height).toBeLessThanOrEqual(frame.y);
+    if (await page.evaluate(() => matchMedia("(hover: none)").matches)) {
+      // Nothing to hover with: the actions stay on screen.
+      expect(await opacity()).toBe("1");
+      return;
+    }
+    await page.mouse.move(0, 0);
+    await expect.poll(opacity).toBe("0");
+    // Over the frame, which has the pointer to itself, still counts as over the document.
+    await page.locator(IFRAME).hover({ position: { x: 40, y: 200 } });
+    await expect.poll(opacity).toBe("1");
+    await page.mouse.move(0, 0);
+    await expect.poll(opacity).toBe("0");
+    // The keyboard reaches them too.
+    await page.getByRole("button", { name: "Expand document" }).focus();
+    await expect.poll(opacity).toBe("1");
+  });
+
+  test("a themed document's canvas stays transparent over the page", async ({ page }) => {
     await open(page);
     const frame = await rendered(page);
     expect(
@@ -295,9 +337,9 @@ test.describe("static HTML presentation", () => {
         ).__staticFixture.stats(),
       );
     for (let cycle = 0; cycle < 6; cycle++) {
-      await page.getByRole("button", { name: "Saved preview", exact: true }).click();
+      await chooseArtifactView(page, "Saved preview");
       await expect(page.locator(IFRAME)).toHaveCount(0);
-      await page.getByRole("button", { name: "Document", exact: true }).click();
+      await chooseArtifactView(page, "Document");
       await rendered(page);
       await page.getByRole("button", { name: "Expand document", exact: true }).click();
       await expect(
@@ -413,7 +455,8 @@ test.describe("static HTML presentation", () => {
     await expect(page.getByText("more than 5000 elements")).toBeVisible();
     await expect(page.locator(IFRAME)).toHaveCount(0);
     await expect(page.locator('[data-artifact-capture="true"]')).toBeVisible();
-    await expect(page.getByRole("button", { name: "Source", exact: true })).toBeVisible();
+    await chooseArtifactView(page, "Source");
+    await expect(page.locator('[data-artifact-capture="true"]')).toHaveCount(0);
   });
 
   test("a tall report never clips silently: bounded inline, reachable, expandable", async ({
@@ -450,10 +493,10 @@ test.describe("static HTML presentation", () => {
     await expect(page.locator(IFRAME)).toHaveCount(4);
   });
 
-  test("static documents do not touch the single interactive host", async ({ page }) => {
+  test("static documents open no interactive session", async ({ page }) => {
     await open(page, "count=2&interactive=1");
     await expect(page.locator(`${IFRAME}[data-state="rendered"]`)).toHaveCount(2);
-    await expect(page.getByRole("button", { name: "Run interactive" })).toBeVisible();
+    await expect(page.locator('[data-artifact-part="html-interactive"]')).toBeVisible();
     const calls = await page.evaluate(() =>
       (
         window as unknown as { __staticFixture: { calls: () => Record<string, number> } }
@@ -466,7 +509,7 @@ test.describe("static HTML presentation", () => {
     await open(page, "presentation=off");
     await expect(page.locator('[data-artifact-capture="true"]')).toBeVisible();
     await expect(page.locator(IFRAME)).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Document", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Preview", exact: true })).toBeVisible();
+    const menu = await openArtifactMenu(page);
+    await expect(menu.getByRole("menuitemradio")).toHaveText(["Saved preview", "Source"]);
   });
 });

@@ -1,26 +1,73 @@
 #!/bin/sh
 # Run from the repository root. No real client, daemon, network or shell rc.
 # With `setup`, `updates`, `failures`, `interruptions`, `helper`,
-# `helper-releases` or `helper-interruptions`, run only that part.
-# The default is all of them.
+# `helper-releases` or `helper-interruptions`, run only that part. The kills
+# take the longest and come in slices: `interruptions-before` and `-after`, and
+# `helper-interruptions-before-restart`, `-before-host`, `-after-restart` and
+# `-after-host`.
+# The default is all of them. A second argument names the shell, such as dash
+# or bash, that everything here and in ork-worker runs under instead of /bin/sh.
+# A third argument `owned` is for a caller that made this the leader of a process
+# group: once standard input ends, as it does when that caller dies, everything
+# is stopped. The part `hang` only hangs, for the test of that.
 set -eu
 fixture=$(mktemp -d)
-# Update helpers that still run are process groups the fixture started.
+checks=$PWD/tests/unit/portable-worker
+# Update helpers that still run are process groups the fixture started. One that
+# cannot be stopped is reported by stop-group and keeps none of the others alive.
 stop_helpers() {
+  stopped=0
   for group in "$fixture"/*/p.*; do
-    if [ -f "$group" ]; then kill -9 -- "-$(cat "$group")" 2>/dev/null || :; rm -f "$group"; fi
+    [ -f "$group" ] || continue
+    if PATH=$host_path sh "$checks/stop-group" "$(cat "$group")"; then rm -f "$group"; else stopped=1; fi
   done
+  return "$stopped"
 }
-trap 'stop_helpers; rm -rf "$fixture"' EXIT
+# Leave nothing running, also after a failure. Without the fixture's commands
+# the runs still in the background fail, and can start no other helper.
+finish() {
+  status=$?
+  trap - EXIT
+  # Nothing cuts this short, neither a second signal nor a lost reader.
+  trap '' HUP INT TERM PIPE
+  # Nor a step that fails: bash fails even wait when it cannot write to stderr.
+  set +e
+  PATH=$host_path
+  [ -z "$watcher" ] || kill "$watcher" 2>/dev/null
+  rm -rf "${fixture:?}/bin"
+  wait
+  stop_helpers || status=1
+  rm -rf "$fixture" || status=1
+  exit "$status"
+}
+host_path=$PATH
+watcher=
+trap finish EXIT
+trap 'trap "" PIPE; echo "FAILED: stopped by a signal, such as at the time limit" || :; exit 1' HUP INT TERM PIPE
+if [ "${3:-}" = owned ]; then
+  # The whole group, because a shell acts on a signal only after the command
+  # that it waits for, and that may be what hangs.
+  exec 3<&0 </dev/null
+  (read -r _ <&3 || :; kill -s TERM -- "-$$") >/dev/null 2>&1 &
+  watcher=$!
+  exec 3<&-
+fi
 part=${1:-all}
+# The slices of the interruption checks to run.
+phases='before after'
+recoveries='restart host'
+case $part in *-before*) phases=before ;; *-after*) phases=after ;; esac
+case $part in *-restart) recoveries=restart ;; *-host) recoveries=host ;; esac
+shell=$(command -v "${2:-sh}") || { echo "FAILED: no $2 on PATH"; exit 1; }
 export HOME="$fixture/test home" SHELL=/bin/zsh
-export installer="$PWD/apps/web-public/public/worker.sh"
 export login="$PWD/docker/portable/worker-login"
 export workerhelper="$PWD/docker/portable/worker-helper"
 bin=$fixture/bin
 mkdir "$bin" "$HOME"
-cp tests/unit/portable-worker/docker "$bin/"
-checks=$PWD/tests/unit/portable-worker
+# The same script, except that it and the command it installs name the shell.
+export installer="$fixture/worker.sh"
+sed "s|^#!/bin/sh\$|#!$bin/sh|" apps/web-public/public/worker.sh >"$installer"
+cp "$checks/docker" "$checks/stop-group" "$bin/"
 cat >"$bin/curl" <<'CURL'
 #!/bin/sh
 if [ ! -f attempted ]; then touch attempted; exit 1; fi
@@ -68,7 +115,7 @@ TIMEOUT
 # Waits end at once. Only the update helper polls, so it needs a short one.
 cat >"$bin/sleep" <<'SLEEP'
 #!/bin/sh
-if [ -n "${HELPER_ID:-}" ]; then exec /bin/sleep 0.02; fi
+if [ -n "${HELPER_ID:-}" ]; then exec /bin/sleep "${HELPER_PAUSE:-0.02}"; fi
 SLEEP
 # The ID of the helper container, and a clock the checks can move.
 cat >"$bin/hostname" <<HOSTNAME
@@ -81,13 +128,18 @@ echo \$((\$("$(command -v date)" +%s) + \$(cat "\$HOME/clock" 2>/dev/null || ech
 DATE
 printf '#!/bin/sh\necho worker-pair >>ts-calls\n' >"$bin/worker-pair"
 chmod +x "$bin"/*
+for each in "$bin"/*; do
+  sed "1s|^#!/bin/sh\$|#!$bin/sh|" "$each" >"$fixture/edited"
+  cat "$fixture/edited" >"$each"
+done
+# A link by this name, so bash too behaves as it does when it is sh.
+ln -s "$shell" "$bin/sh"
 # Keep even the missing-Docker test isolated from system binaries in PATH.
 # jq runs the launcher's real in-worker SSH status filter.
-for tool in awk bash cat chmod cmp cp find grep head id jq ln mkdir mktemp mv readlink rm rmdir sed seq sh sort stat tail touch tr uname wc; do
+for tool in awk bash cat chmod cmp cp find grep head id jq ln mkdir mktemp mv perl ps readlink rm rmdir sed seq sort stat tail touch tr uname wc; do
   tool_path=$(command -v "$tool") || { echo "FAILED: the fixture needs $tool on PATH"; exit 1; }
   ln -s "$tool_path" "$bin/$tool"
 done
-host_path=$PATH
 # Runs the launcher's own store query, by path, never from the fixture PATH.
 bun=$(command -v bun) || { echo 'FAILED: the fixture needs bun on PATH'; exit 1; }
 export PATH="$bin"
@@ -138,8 +190,8 @@ fresh() {
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
     unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh \
     prefs prefsfail upfail t.* r.* none.* mints backend journal token signin paired inner channel nochannel \
-    killat shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command \
-    cmd.* exposed wrongprofile sshvolumefail readyexit commandfail rmfail listfail neverready sshfail command.before settings.before
+    killat killed slowcall shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command \
+    cmd.* exposed survived wrongprofile sshvolumefail readyexit commandfail rmfail listfail neverready sshfail command.before settings.before
   : >calls
   : >ts-calls
 }
@@ -202,6 +254,14 @@ if [ "$part" != setup ]; then
   # shellcheck source=tests/unit/portable-worker/update-helpers.sh
   . "$checks/update-helpers.sh"
 fi
+if [ "$part" = hang ]; then
+  # The first record names no group, so stopping that one fails.
+  with_helper 2.43.0-beta
+  echo 0 >p.0
+  echo "hangs with helper $(cat "p.$(helper_id)") in $fixture"
+  /bin/sleep 600
+  exit 1
+fi
 if [ "$part" = updates ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/update-checks.sh
   . "$checks/update-checks.sh"
@@ -210,10 +270,11 @@ if [ "$part" = failures ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/failure-checks.sh
   . "$checks/failure-checks.sh"
 fi
-if [ "$part" = interruptions ] || [ "$part" = all ]; then
-  # shellcheck source=tests/unit/portable-worker/interruption-checks.sh
-  . "$checks/interruption-checks.sh"
-fi
+case $part in
+  interruptions|interruptions-before|interruptions-after|all)
+    # shellcheck source=tests/unit/portable-worker/interruption-checks.sh
+    . "$checks/interruption-checks.sh" ;;
+esac
 if [ "$part" = helper ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/helper-checks.sh
   . "$checks/helper-checks.sh"
@@ -222,11 +283,12 @@ if [ "$part" = helper-releases ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/helper-release-checks.sh
   . "$checks/helper-release-checks.sh"
 fi
-if [ "$part" = helper-interruptions ] || [ "$part" = all ]; then
-  # shellcheck source=tests/unit/portable-worker/helper-interruption-checks.sh
-  . "$checks/helper-interruption-checks.sh"
-fi
-case $part in updates|failures|interruptions|helper|helper-releases|helper-interruptions) exit 0 ;; esac
+case $part in
+  helper-interruptions|helper-interruptions-before-*|helper-interruptions-after-*|all)
+    # shellcheck source=tests/unit/portable-worker/helper-interruption-checks.sh
+    . "$checks/helper-interruption-checks.sh" ;;
+esac
+case $part in updates|failures|interruptions*|helper|helper-releases|helper-interruptions*) exit 0 ;; esac
 
 fresh
 mv "$bin/docker" "$bin/disabled"

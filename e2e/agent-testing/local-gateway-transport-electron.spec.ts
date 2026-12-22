@@ -10,6 +10,7 @@ import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 
 import { stopProcessGroup } from "../process-cleanup";
 import { closeElectronWithin } from "./design-electron-cleanup";
+import { closeDevToolsWindows } from "./electron-devtools";
 import { recordElectronDiagnostics } from "./electron-diagnostics";
 import { expect, test } from "./electron-fixtures";
 import {
@@ -29,6 +30,7 @@ import {
   webRoot,
 } from "./local-gateway-transport-stack";
 import { electronSpecEnvironment } from "./electron-spec-environment";
+import { waitForRendererDocument } from "./electron-startup-document";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { watchElectronStartup } from "./electron-startup-recovery";
 import { expandProjectUntilVisible } from "./sidebar-project";
@@ -280,11 +282,7 @@ async function countRelay(app: ElectronApplication): Promise<void> {
  * run without them (#1894).
  */
 async function closeDevTools(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ BrowserWindow }) => {
-    for (const browserWindow of BrowserWindow.getAllWindows()) {
-      if (browserWindow.webContents.isDevToolsOpened()) browserWindow.webContents.closeDevTools();
-    }
-  });
+  await closeDevToolsWindows(app);
   await expect
     .poll(() =>
       app.evaluate(({ BrowserWindow }) =>
@@ -853,7 +851,7 @@ async function runScenario(temporaryRoot: string): Promise<Counts> {
       recordElectronDiagnostics(app);
       dismissStartupDialogs(app);
       const fileWindow = await app.firstWindow();
-      await expect.poll(() => fileWindow.url(), { timeout: 60_000 }).toMatch(/^file:/);
+      await waitForRendererDocument(fileWindow, { protocol: "file:", timeoutMs: 60_000 });
       await expect
         .poll(
           () =>

@@ -69,7 +69,7 @@ function fixtureWebServer() {
   if (mode === "dev") {
     return {
       ...common,
-      command: `bunx vite ${fixture} --config ${config} --host 127.0.0.1 --port ${port} --strictPort`,
+      command: `bunx vite ${fixture} --bypass-lock --config ${config} --host 127.0.0.1 --port ${port} --strictPort`,
       reuseExistingServer: !process.env.CI,
     };
   }
@@ -82,13 +82,13 @@ function fixtureWebServer() {
   if (!outDir || !path.isAbsolute(outDir)) {
     throw new Error(`Expected an absolute ${FIXTURE_OUT_DIR_ENV} for the fixture preview`);
   }
-  const preview = `bunx vite preview ${fixture} --config ${config} --host 127.0.0.1 --port ${port} --strictPort`;
+  const preview = `bunx vite preview ${fixture} --bypass-lock --config ${config} --host 127.0.0.1 --port ${port} --strictPort`;
   return {
     ...common,
     command:
       mode === "prebuilt"
         ? preview
-        : `bunx vite build ${fixture} --config ${config} --emptyOutDir && ${preview}`,
+        : `bunx vite build ${fixture} --bypass-lock --config ${config} --emptyOutDir && ${preview}`,
     // React's development build, which the fixtures' retry paths need, even
     // when the shell set `NODE_ENV=production`.
     env: {

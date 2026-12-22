@@ -23,6 +23,7 @@ import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scri
 import { closeElectron, electronProcessTree } from "./design-electron-cleanup";
 import { openDesignWindow } from "./design-canvas-electron-journey";
 import { recordElectronDiagnostics } from "./electron-diagnostics";
+import { closeDevToolsWindows } from "./electron-devtools";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { waitForStopped, withCleanup } from "../process-cleanup";
 import {
@@ -169,9 +170,7 @@ test("the packaged app's Help offers Open Developer Tools only while this window
         .click({} as Electron.KeyboardEvent, win, win.webContents);
     }, OPEN_DEVELOPER_TOOLS);
     await expect.poll(devToolsOpen).toBe(true);
-    await app.evaluate(({ BrowserWindow }) => {
-      for (const win of BrowserWindow.getAllWindows()) win.webContents.closeDevTools();
-    });
+    await closeDevToolsWindows(app);
     await expect.poll(devToolsOpen).toBe(false);
 
     await openDebugSettings(window);

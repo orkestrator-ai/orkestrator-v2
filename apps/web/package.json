@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bunx vite build && bun run scripts/precompress.ts",
-    "dev": "bunx vite --host 127.0.0.1",
-    "dev:web": "bunx vite --host 127.0.0.1",
-    "preview": "bunx vite preview",
+    "build": "bunx vite build --bypass-lock && bun run scripts/precompress.ts",
+    "dev": "bunx vite --bypass-lock --host 127.0.0.1",
+    "dev:web": "bunx vite --bypass-lock --host 127.0.0.1",
+    "preview": "bunx vite preview --bypass-lock",
     "test": "bun test src --parallel",
     "test:workspace": "bun --no-env-file ../../scripts/bun-test-tier.ts apps/web src -- --only-failures ${ORKESTRATOR_TEST_TIMINGS_DIR:+--timings=$ORKESTRATOR_TEST_TIMINGS_DIR/web.json --update-timings} --parallel=${ORKESTRATOR_TEST_WORKERS:-2}",
     "typecheck": "bun check"

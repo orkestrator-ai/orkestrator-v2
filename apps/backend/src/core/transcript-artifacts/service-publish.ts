@@ -421,5 +421,6 @@ export function publicationSummary(publication: StoredPublication): Record<strin
     conversationSequence: publication.conversationSequence,
     publishedAt: publication.publishedAt,
     ref: publication.ref,
+    note: "The reader now sees this in your reply, after what you have written so far. Do not describe, link or repeat it.",
   };
 }

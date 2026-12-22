@@ -10,268 +10,44 @@
  */
 import type {
   AreaChartSpecV1,
-  BarChartSpecV1,
   ChartSpecV1,
   DonutChartSpecV1,
   LineChartSpecV1,
   ScatterChartSpecV1,
 } from "./chart-spec.js";
+import {
+  layoutChartLegend,
+  niceStep,
+  normalizeDomain,
+  numericTicks,
+  scaleLinear,
+  thinHorizontalTicks,
+  valueAxisLabelWidth,
+  type ChartTick,
+} from "./chart-scales.js";
+import { AXIS_FONT_SIZE, barLegend, buildBarScene } from "./chart-scene-bars.js";
+import {
+  CHART_RENDERER_VERSION,
+  type ChartAxisScene,
+  type ChartDataTable,
+  type ChartLegendEntry,
+  type ChartScene,
+  type ChartSceneOptions,
+  type DonutArc,
+  type ScenePathSegment,
+  type ScenePoint,
+} from "./chart-scene-types.js";
 import { toCsv, toHtmlTable, type CsvMode, type TabularCell } from "./tabular-export.js";
 
-export const CHART_RENDERER_VERSION = "native-chart:v1";
-
-export interface ChartSceneOptions {
-  width?: number;
-  height?: number;
-  /** View-only selection; never changes stored data or default exports. */
-  hiddenSeriesIds?: ReadonlySet<string>;
-}
-
-export interface ChartTick {
-  value: number;
-  position: number;
-  label: string;
-}
-
-export interface ChartAxisScene {
-  label: string;
-  unit?: string;
-  kind: "category" | "number" | "utc-time";
-  domain: [number, number];
-  ticks: ChartTick[];
-}
-
-export interface ChartLegendEntry {
-  id: string;
-  label: string;
-  /** Palette slot by stable source order; identical across view toggles. */
-  slot: number;
-  hidden: boolean;
-}
-
-export interface BarRect {
-  seriesId: string;
-  categoryId: string;
-  value: number | null;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  slot: number;
-  missing: boolean;
-}
-
-export interface ScenePoint {
-  seriesId: string;
-  index: number;
-  x: number;
-  y: number;
-  px: number;
-  py: number;
-  slot: number;
-}
-
-export interface ScenePathSegment {
-  seriesId: string;
-  slot: number;
-  points: Array<{ px: number; py: number }>;
-}
-
-export interface DonutArc {
-  id: string;
-  label: string;
-  value: number;
-  /** Derived percentage of the positive total; zero entries report 0. */
-  percent: number;
-  startAngle: number;
-  endAngle: number;
-  slot: number;
-  fullRing: boolean;
-  path: string;
-}
-
-export interface ChartDataTable {
-  header: string[];
-  rows: TabularCell[][];
-  note?: string;
-}
-
-interface SceneBase {
-  rendererVersion: typeof CHART_RENDERER_VERSION;
-  width: number;
-  height: number;
-  title: string;
-  description: string;
-  summary: string;
-  legend: ChartLegendEntry[];
-  plot: { x: number; y: number; width: number; height: number };
-}
-
-export type ChartScene =
-  | (SceneBase & {
-      kind: "bar";
-      xAxis: ChartAxisScene;
-      yAxis: ChartAxisScene;
-      categories: Array<{ id: string; label: string; center: number }>;
-      bars: BarRect[];
-      baselineY: number;
-    })
-  | (SceneBase & {
-      kind: "line" | "area" | "scatter";
-      xAxis: ChartAxisScene;
-      yAxis: ChartAxisScene;
-      segments: ScenePathSegment[];
-      /** Closed polygons for area fills, one per nonnull run. */
-      areas: ScenePathSegment[];
-      points: ScenePoint[];
-      baselineY: number | null;
-    })
-  | (SceneBase & {
-      kind: "donut";
-      center: { x: number; y: number };
-      outerRadius: number;
-      innerRadius: number;
-      arcs: DonutArc[];
-      total: number;
-      empty: boolean;
-    });
+export * from "./chart-scales.js";
+export * from "./chart-scene-types.js";
+export { AXIS_FONT_SIZE, HEADING_FONT_SIZE, ROW_FONT_SIZE } from "./chart-scene-bars.js";
 
 const DEFAULT_WIDTH = 640;
 const DEFAULT_HEIGHT = 360;
-const MARGIN = { top: 40, right: 16, bottom: 56, left: 64 };
-
-export class ChartGeometryError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ChartGeometryError";
-  }
-}
-
-function finite(value: number, what: string): number {
-  if (!Number.isFinite(value)) throw new ChartGeometryError(`Non-finite ${what}`);
-  return value;
-}
-
-/** Map a value from a normalized domain to pixels: p0 + (v - d0) / (d1 - d0) * (p1 - p0). */
-export function scaleLinear(
-  value: number,
-  domain: readonly [number, number],
-  range: readonly [number, number],
-): number {
-  const [d0, d1] = domain;
-  const [p0, p1] = range;
-  const span = finite(d1 - d0, "domain span");
-  if (span === 0) throw new ChartGeometryError("Degenerate domain");
-  const ratio = finite((value - d0) / span, "scale ratio");
-  return finite(p0 + ratio * (p1 - p0), "scaled position");
-}
-
-/** 1/2/5 × 10^n step closest to range/target, always positive and finite. */
-export function niceStep(range: number, targetTicks = 5): number {
-  const raw = Math.abs(range) / Math.max(1, targetTicks);
-  if (!Number.isFinite(raw) || raw <= 0) return 1;
-  const exponent = Math.floor(Math.log10(raw));
-  const magnitude = 10 ** exponent;
-  const fraction = raw / magnitude;
-  const nice = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
-  return nice * magnitude;
-}
-
-/**
- * Normalize a raw [min, max] into a nonzero domain aligned to tick steps.
- * `includeZero` is required for bars and areas; a constant domain expands by
- * a magnitude-based pad with a positive minimum.
- */
-export function normalizeDomain(
-  min: number,
-  max: number,
-  options: { includeZero: boolean; pad: boolean },
-): { domain: [number, number]; step: number } {
-  let lo = min;
-  let hi = max;
-  if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-    lo = 0;
-    hi = 1;
-  }
-  if (options.includeZero) {
-    lo = Math.min(lo, 0);
-    hi = Math.max(hi, 0);
-  }
-  if (lo === hi) {
-    const pad = Math.max(Math.abs(lo) * 0.1, 1);
-    lo -= options.includeZero && lo === 0 ? 0 : pad;
-    hi += pad;
-  } else if (options.pad) {
-    const pad = (hi - lo) * 0.05;
-    lo -= options.includeZero && lo === 0 ? 0 : pad;
-    hi += options.includeZero && hi === 0 ? 0 : pad;
-  }
-  const step = niceStep(hi - lo);
-  const niceLo = Math.floor(lo / step) * step;
-  const niceHi = Math.ceil(hi / step) * step;
-  return {
-    domain: [
-      finite(niceLo === niceHi ? niceLo - step : niceLo, "domain"),
-      finite(niceHi, "domain"),
-    ],
-    step,
-  };
-}
-
-function decimalsFor(step: number): number {
-  if (step >= 1) return 0;
-  return Math.min(12, Math.ceil(-Math.log10(step) - 1e-9));
-}
-
-/** Compact tick label; exact values stay available in the tooltip and data view. */
-export function formatTickNumber(value: number, step: number): string {
-  const abs = Math.abs(value);
-  const units: Array<[number, string]> = [
-    [1e12, "T"],
-    [1e9, "B"],
-    [1e6, "M"],
-    [1e3, "k"],
-  ];
-  for (const [size, suffix] of units) {
-    if (abs >= size && step >= size / 100) {
-      const scaled = value / size;
-      const decimals = Math.max(0, Math.min(2, decimalsFor(step / size)));
-      return `${trimZeros(scaled.toFixed(decimals))}${suffix}`;
-    }
-  }
-  const text = value.toFixed(decimalsFor(step));
-  return text === "-0" ? "0" : text;
-}
-
-function trimZeros(text: string): string {
-  return text.includes(".") ? text.replace(/\.?0+$/, "") : text;
-}
-
-/** Exact value text used in tooltips and the data view. */
-export function formatExactValue(value: number | null, unit?: string): string {
-  if (value === null) return "missing";
-  const text = String(value);
-  return unit ? `${text} ${unit}` : text;
-}
-
-function numericTicks(
-  domain: [number, number],
-  step: number,
-  range: [number, number],
-): ChartTick[] {
-  const ticks: ChartTick[] = [];
-  const first = Math.ceil(domain[0] / step - 1e-9);
-  const last = Math.floor(domain[1] / step + 1e-9);
-  for (let i = first; i <= last && ticks.length < 25; i++) {
-    const value = Number((i * step).toPrecision(12));
-    ticks.push({
-      value,
-      position: scaleLinear(value, domain, range),
-      label: formatTickNumber(value, step),
-    });
-  }
-  return ticks;
-}
+/** Below this width (a phone, a split pane) a plot of the usual height is needlessly tall. */
+const NARROW_WIDTH = 480;
+const NARROW_HEIGHT = 280;
 
 const TIME_STEPS_MS = [
   1_000, 5_000, 15_000, 30_000, 60_000, 300_000, 900_000, 1_800_000, 3_600_000, 10_800_000,
@@ -321,15 +97,6 @@ function timeDomain(
   return { domain, ticks };
 }
 
-function plotBounds(width: number, height: number) {
-  return {
-    x: MARGIN.left,
-    y: MARGIN.top,
-    width: Math.max(1, width - MARGIN.left - MARGIN.right),
-    height: Math.max(1, height - MARGIN.top - MARGIN.bottom),
-  };
-}
-
 function legendFor(
   items: ReadonlyArray<{ id: string; label: string }>,
   hidden: ReadonlySet<string>,
@@ -339,96 +106,18 @@ function legendFor(
     label: item.label,
     slot: index,
     hidden: hidden.has(item.id),
+    seriesIds: [item.id],
   }));
 }
 
-function buildBarScene(
-  spec: BarChartSpecV1,
-  width: number,
-  height: number,
-  hidden: ReadonlySet<string>,
-): ChartScene {
-  const plot = plotBounds(width, height);
-  const visible = spec.series.filter((series) => !hidden.has(series.id));
-  const values = visible.flatMap((series) =>
-    series.points.map((point) => point.value).filter((value): value is number => value !== null),
-  );
-  const { domain, step } = normalizeDomain(
-    values.length ? Math.min(...values) : 0,
-    values.length ? Math.max(...values) : 0,
-    { includeZero: true, pad: false },
-  );
-  const yRange: [number, number] = [plot.y + plot.height, plot.y];
-  const baselineY = scaleLinear(0, domain, yRange);
-  const categoryCount = Math.max(1, spec.categories.length);
-  const band = plot.width / categoryCount;
-  const groupWidth = band * 0.8;
-  const slotOf = new Map(spec.series.map((series, index) => [series.id, index]));
-  const barWidth = groupWidth / Math.max(1, visible.length);
-  const categories = spec.categories.map((category, index) => ({
-    id: category.id,
-    label: category.label,
-    center: plot.x + band * index + band / 2,
-  }));
-  const bars: BarRect[] = [];
-  spec.categories.forEach((category, categoryIndex) => {
-    const groupStart = plot.x + band * categoryIndex + (band - groupWidth) / 2;
-    visible.forEach((series, visibleIndex) => {
-      const point = series.points.find((candidate) => candidate.categoryId === category.id);
-      const value = point?.value ?? null;
-      const x = groupStart + barWidth * visibleIndex;
-      const slot = slotOf.get(series.id) ?? 0;
-      if (value === null) {
-        bars.push({
-          seriesId: series.id,
-          categoryId: category.id,
-          value: null,
-          x,
-          y: baselineY,
-          width: barWidth,
-          height: 0,
-          slot,
-          missing: true,
-        });
-        return;
-      }
-      const valueY = scaleLinear(value, domain, yRange);
-      bars.push({
-        seriesId: series.id,
-        categoryId: category.id,
-        value,
-        x,
-        y: Math.min(valueY, baselineY),
-        width: barWidth,
-        height: Math.abs(baselineY - valueY),
-        slot,
-        missing: false,
-      });
-    });
-  });
-  const missing = bars.filter((bar) => bar.missing).length;
-  return {
-    kind: "bar",
-    rendererVersion: CHART_RENDERER_VERSION,
-    width,
-    height,
-    title: spec.title,
-    description: spec.description,
-    summary: `Bar chart with ${spec.categories.length} categories and ${spec.series.length} series${missing ? `; ${missing} missing values shown as gaps` : ""}. Y axis: ${spec.yAxis.label}${spec.yAxis.unit ? ` (${spec.yAxis.unit})` : ""}.`,
-    legend: legendFor(spec.series, hidden),
-    plot,
-    xAxis: { label: spec.xAxis.label, kind: "category", domain: [0, categoryCount], ticks: [] },
-    yAxis: {
-      label: spec.yAxis.label,
-      unit: spec.yAxis.unit,
-      kind: "number",
-      domain,
-      ticks: numericTicks(domain, step, yRange),
-    },
-    categories,
-    bars,
-    baselineY,
-  };
+function legendOf(spec: ChartSpecV1, hidden: ReadonlySet<string>): ChartLegendEntry[] {
+  if (spec.kind === "bar") return barLegend(spec.series, hidden);
+  return legendFor(spec.kind === "donut" ? spec.slices : spec.series, hidden);
+}
+
+/** Legend text as an export prints it, where a hidden entry cannot be struck through. */
+export function chartLegendLabels(legend: readonly ChartLegendEntry[]): string[] {
+  return legend.map((entry) => (entry.hidden ? `${entry.label} (hidden)` : entry.label));
 }
 
 type XYSpec = LineChartSpecV1 | AreaChartSpecV1 | ScatterChartSpecV1;
@@ -437,9 +126,9 @@ function buildXYScene(
   spec: XYSpec,
   width: number,
   height: number,
+  top: number,
   hidden: ReadonlySet<string>,
 ): ChartScene {
-  const plot = plotBounds(width, height);
   const visible = spec.series.filter((series) => !hidden.has(series.id));
   const xs: number[] = [];
   const ys: number[] = [];
@@ -449,6 +138,18 @@ function buildXYScene(
       if (point.y !== null) ys.push(point.y);
     }
   }
+  const { domain: yDomain, step: yStep } = normalizeDomain(
+    ys.length ? Math.min(...ys) : 0,
+    ys.length ? Math.max(...ys) : 0,
+    { includeZero: spec.kind === "area", pad: spec.kind !== "area" },
+  );
+  const left = valueAxisLabelWidth(yDomain, yStep, AXIS_FONT_SIZE);
+  const plot = {
+    x: left,
+    y: top,
+    width: Math.max(1, width - left - 16),
+    height: Math.max(1, height - top - 56),
+  };
   const xRange: [number, number] = [plot.x, plot.x + plot.width];
   const yRange: [number, number] = [plot.y + plot.height, plot.y];
   const xMin = xs.length ? Math.min(...xs) : 0;
@@ -461,7 +162,7 @@ function buildXYScene(
       unit: "UTC",
       kind: "utc-time",
       domain: time.domain,
-      ticks: time.ticks,
+      ticks: thinHorizontalTicks(time.ticks, AXIS_FONT_SIZE),
     };
   } else {
     const { domain, step } = normalizeDomain(xMin, xMax, {
@@ -473,14 +174,9 @@ function buildXYScene(
       unit: spec.xAxis.unit,
       kind: "number",
       domain,
-      ticks: numericTicks(domain, step, xRange),
+      ticks: thinHorizontalTicks(numericTicks(domain, step, xRange), AXIS_FONT_SIZE),
     };
   }
-  const { domain: yDomain, step: yStep } = normalizeDomain(
-    ys.length ? Math.min(...ys) : 0,
-    ys.length ? Math.max(...ys) : 0,
-    { includeZero: spec.kind === "area", pad: spec.kind !== "area" },
-  );
   const yAxis: ChartAxisScene = {
     label: spec.yAxis.label,
     unit: spec.yAxis.unit,
@@ -608,9 +304,10 @@ function buildDonutScene(
   spec: DonutChartSpecV1,
   width: number,
   height: number,
+  top: number,
   hidden: ReadonlySet<string>,
 ): ChartScene {
-  const plot = { x: 16, y: 40, width: width - 32, height: height - 56 };
+  const plot = { x: 16, y: top, width: width - 32, height: Math.max(1, height - top - 16) };
   const center = { x: plot.x + plot.width / 2, y: plot.y + plot.height / 2 };
   const outerRadius = Math.max(8, Math.min(plot.width, plot.height) / 2 - 8);
   const innerRadius = outerRadius * 0.6;
@@ -690,21 +387,33 @@ function buildDonutScene(
 
 export function buildChartScene(spec: ChartSpecV1, options: ChartSceneOptions = {}): ChartScene {
   const width = Math.max(240, Math.min(4096, Math.round(options.width ?? DEFAULT_WIDTH)));
-  const height = Math.max(160, Math.min(4096, Math.round(options.height ?? DEFAULT_HEIGHT)));
+  const requested = options.height ?? (width < NARROW_WIDTH ? NARROW_HEIGHT : DEFAULT_HEIGHT);
   const hidden = options.hiddenSeriesIds ?? new Set<string>();
+  const legendInside = options.legend !== "outside";
+  const legendHeight = legendInside
+    ? layoutChartLegend(chartLegendLabels(legendOf(spec, hidden)), width).height
+    : 0;
+  const top = legendInside ? Math.max(40, legendHeight + 8) : 14;
+  // A legend past its usual room adds height; it never eats into the plot.
+  const height =
+    Math.max(160, Math.min(4096, Math.round(requested))) + (legendInside ? top - 40 : 0);
   switch (spec.kind) {
     case "bar":
-      return buildBarScene(spec, width, height, hidden);
+      return buildBarScene(spec, { width, height, top, legendInside }, hidden);
     case "line":
     case "area":
     case "scatter":
-      return buildXYScene(spec, width, height, hidden);
+      return buildXYScene(spec, width, height, top, hidden);
     case "donut":
-      return buildDonutScene(spec, width, height, hidden);
+      return buildDonutScene(spec, width, height, top, hidden);
   }
 }
 
-/** Data view rows; also the CSV schema. Missing values stay empty cells. */
+/**
+ * Data view rows, always in source order; also the CSV schema. Missing values
+ * stay empty cells. The group and interval columns exist only in a chart that
+ * uses them, so the CSV of every other bar chart is unchanged.
+ */
 export function chartDataTable(
   spec: ChartSpecV1,
   options: { hiddenSeriesIds?: ReadonlySet<string> } = {},
@@ -712,23 +421,37 @@ export function chartDataTable(
   const hidden = options.hiddenSeriesIds ?? new Set<string>();
   switch (spec.kind) {
     case "bar": {
-      const labels = new Map(spec.categories.map((category) => [category.id, category.label]));
+      const grouped = spec.series.some((series) => series.group !== undefined);
+      const interval = spec.series.some((series) =>
+        series.points.some((point) => point.low !== undefined),
+      );
       const rows: TabularCell[][] = [];
       for (const series of spec.series) {
         if (hidden.has(series.id)) continue;
+        const points = new Map(series.points.map((point) => [point.categoryId, point]));
         for (const category of spec.categories) {
-          const point = series.points.find((candidate) => candidate.categoryId === category.id);
+          const point = points.get(category.id);
           rows.push([
             category.id,
-            labels.get(category.id) ?? "",
+            category.label,
             series.id,
             series.label,
+            ...(grouped ? [series.group ?? null] : []),
             point?.value ?? null,
+            ...(interval ? [point?.low ?? null, point?.high ?? null] : []),
           ]);
         }
       }
       return {
-        header: ["category_id", "category_label", "series_id", "series_label", "value"],
+        header: [
+          "category_id",
+          "category_label",
+          "series_id",
+          "series_label",
+          ...(grouped ? ["series_group"] : []),
+          "value",
+          ...(interval ? ["low", "high"] : []),
+        ],
         rows,
         note: "Empty value cells are missing observations, not zero.",
       };

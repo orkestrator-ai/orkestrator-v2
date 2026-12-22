@@ -229,6 +229,10 @@ const SidebarDragFixture = lazy(async () => ({
   default: (await import("../../apps/web/src/test/SidebarDragFixture")).SidebarDragFixture,
 }));
 
+const EnvironmentLinksFixture = lazy(async () => ({
+  default: (await import("./EnvironmentLinksFixture")).EnvironmentLinksFixture,
+}));
+
 const RichTranscriptPerfFixture = lazy(async () => ({
   default: (await import("./RichTranscriptPerfFixture")).RichTranscriptPerfFixture,
 }));
@@ -2305,6 +2309,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <SidebarDragFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/environment-links") {
+    return (
+      <Suspense fallback={null}>
+        <EnvironmentLinksFixture />
       </Suspense>
     );
   }

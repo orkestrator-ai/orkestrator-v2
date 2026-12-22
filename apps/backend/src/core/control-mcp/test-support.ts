@@ -112,3 +112,28 @@ export async function controlMcpHarness(
     },
   };
 }
+
+/** Other people's words, whose IDs a coordinator's results never link on purpose. */
+const UNLINKED_KEYS = new Set(["message", "messages", "state", "ticket", "tickets"]);
+
+/**
+ * The records of a coordinator's tool result that name an environment or a tab
+ * in one and carry no link to it, by path: a key `environment-links.ts` does
+ * not follow. Empty when the result is complete.
+ */
+export function unlinkedRecords(value: unknown, path = ""): string[] {
+  if (Array.isArray(value))
+    return value.flatMap((entry, index) => unlinkedRecords(entry, `${path}[${index}]`));
+  if (!value || typeof value !== "object") return [];
+  const record = value as Record<string, unknown>;
+  const names = ["environmentId", "tabId"].filter((key) => typeof record[key] === "string");
+  const coordinator = String(record.environmentId ?? "").startsWith("coordinator");
+  return [
+    ...(names.length > 0 && !coordinator && !record.environmentLink
+      ? [`${path || "."} (${names.join(", ")})`]
+      : []),
+    ...Object.entries(record).flatMap(([key, child]) =>
+      UNLINKED_KEYS.has(key) ? [] : unlinkedRecords(child, path ? `${path}.${key}` : key),
+    ),
+  ];
+}

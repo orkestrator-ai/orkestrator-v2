@@ -43,7 +43,16 @@ export interface BuildOptions {
  * `package.json`, and changes nothing else.
  */
 export async function buildRenderer(outDir: string, options: BuildOptions = {}) {
-  const args = ["build", "--outDir", outDir, "--emptyOutDir", "--manifest", "--logLevel", "error"];
+  const args = [
+    "build",
+    "--bypass-lock",
+    "--outDir",
+    outDir,
+    "--emptyOutDir",
+    "--manifest",
+    "--logLevel",
+    "error",
+  ];
   let wrapper: string | undefined;
   if (options.version || options.edit) {
     wrapper = join(outDir + "-config.mjs");
@@ -198,9 +207,11 @@ export interface ChunkCounts {
   under10k: number;
 }
 
+/** The page's own chunks. Vite's manifest lists each worker's too since 8.4; `workerFigures` has those. */
 export async function chunkCounts(outDir: string, manifest: Manifest): Promise<ChunkCounts> {
   const files = new Set(
     Object.values(manifest)
+      .filter((entry) => !entry.isWorker)
       .map((entry) => entry.file)
       .filter((file) => file.endsWith(".js")),
   );
@@ -219,7 +230,7 @@ export async function assetFiles(outDir: string, pattern: RegExp): Promise<FileF
 
 /**
  * A worker's own file and the chunks it imports statically, read from the
- * emitted code (Vite's manifest does not list worker chunks).
+ * emitted code.
  */
 export async function workerFigures(outDir: string, worker: RegExp) {
   const names = (await readdir(join(outDir, "assets"))).filter(

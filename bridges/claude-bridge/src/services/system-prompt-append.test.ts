@@ -1,0 +1,17 @@
+import { describe, expect, test } from "bun:test";
+import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import { claudeSystemPromptAppend } from "./system-prompt-append.js";
+
+describe("Claude's appended system prompt", () => {
+  test("sends a chart through the dataviz skill, then into Orkestrator's own output", () => {
+    const append = claudeSystemPromptAppend({});
+    const instruction = append
+      .split("\n")
+      .find((line) => line.startsWith("Before you make a chart, graph or dashboard"));
+    // Only when listed: a session without the bundled skill has nothing to load.
+    expect(instruction).toContain("load the `dataviz` skill when it is listed");
+    expect(instruction).toContain("`chart` fence or artifact tools");
+    // Claude alone bundles the skill, so no other provider is told to load it.
+    expect(agentSystemInstructions()).not.toContain("dataviz");
+  });
+});

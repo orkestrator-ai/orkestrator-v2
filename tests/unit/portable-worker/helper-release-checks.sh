@@ -77,7 +77,6 @@ for phase in hangpull hangprobe; do
   rm runtime/helper/request
   await reported one failed
   case $(reason) in 'The update was withdrawn while it was being prepared.') ;; *) abort "reason: $(reason)" ;; esac
-  unlocked() { [ ! -L "$config/lock" ]; }
   await unlocked
   no_scratch
   lacks calls 'stop '

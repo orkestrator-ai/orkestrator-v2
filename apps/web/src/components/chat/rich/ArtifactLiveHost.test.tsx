@@ -163,9 +163,11 @@ describe("ArtifactLiveHost (browser mode)", () => {
       opening.resolve(liveSessionFor({ publicationId: "pub_aabcdefgh" }));
       await import("./ArtifactLiveHost");
     });
-    expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toContainEqual({
-      generation: "live-gen-1",
-    });
+    await waitFor(() =>
+      expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toContainEqual({
+        generation: "live-gen-1",
+      }),
+    );
     expect(useArtifactLiveHostStore.getState().active).toBeNull();
     expect(document.querySelectorAll("[data-artifact-live-host]")).toHaveLength(0);
   });
@@ -214,7 +216,9 @@ describe("ArtifactLiveHost (browser mode)", () => {
     expect(result).toBe("switch-pending");
     expect(useArtifactLiveHostStore.getState().active?.target.title).toBe("Calculator a");
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain("Only one interactive artifact runs per window");
+    expect(dialog.textContent).toContain(
+      "One interactive artifact can be open outside the conversation at a time",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Switch" }));
     await waitFor(() =>
       expect(frame().getAttribute("src")).toBe(`${CONTENT_ORIGIN}/shell/b?cap=2`),

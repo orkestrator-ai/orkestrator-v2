@@ -40,7 +40,7 @@ export default defineConfig({
   ...reviewValidationRunOptions("line"),
   outputDir: path.join(repositoryRoot, "output/playwright/public-site"),
   webServer: {
-    command: `bun check && bunx vite build --outDir "${distDirectory}" --emptyOutDir && bun "${server}" --dist "${distDirectory}" --config "${vercelConfig}" --port ${port}`,
+    command: `bun check && bunx vite build --bypass-lock --outDir "${distDirectory}" --emptyOutDir && bun "${server}" --dist "${distDirectory}" --config "${vercelConfig}" --port ${port}`,
     cwd: path.join(repositoryRoot, "apps/web-public"),
     url: baseURL,
     reuseExistingServer: false,

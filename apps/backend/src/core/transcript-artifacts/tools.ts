@@ -30,7 +30,11 @@ import {
   STATIC_PRESENTATION_POLICY,
   utf8ByteLength,
 } from "@orkestrator/protocol/rich-content-policy";
-import { ARTIFACT_KINDS, type ArtifactToolName } from "@orkestrator/protocol/transcript-artifacts";
+import {
+  ARTIFACT_KINDS,
+  type ArtifactKind,
+  type ArtifactToolName,
+} from "@orkestrator/protocol/transcript-artifacts";
 import type { ArtifactCallerScope } from "./owner.js";
 import {
   MAX_REQUEST_KEY_BYTES,
@@ -61,7 +65,7 @@ export interface TranscriptArtifactToolHost {
  * system instructions carry a one-line pointer too.
  */
 export const ARTIFACT_TOOL_INSTRUCTIONS =
-  " Artifacts: answer in Markdown by default and use the artifact tools for durable, larger or interactive output; create_artifact describes each kind, then preview_artifact, get_artifact_operation and publish_artifact. Pass scopeCapability when your instructions provide one.";
+  " Artifacts: answer in Markdown by default and use the artifact tools for durable, larger or interactive output; create_artifact describes each kind and returns its preview; then publish_artifact. Pass scopeCapability when your instructions provide one.";
 
 /**
  * Instructions of the artifact-only `orkestrator-artifacts` server a backend
@@ -110,30 +114,39 @@ const scopeCapability = Schema.optionalKey(
 const artifactId = str({ min: 1, max: 80 });
 const positiveInteger = int({ min: 1 });
 
-const payloadSchema = describe(
-  looseObject({
-    kind: Schema.Literals(ARTIFACT_KINDS),
-  }),
-  `html-static: {kind, html}, a custom report or layout: self-contained HTML, CSS and inline SVG, no scripts or network; shown as selectable content within ${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB and ${STATIC_PRESENTATION_POLICY.maxElements} elements. Use fluid widths, let content set the height (no 100vh) and colour with --ork-foreground, --ork-muted-foreground, --ork-background, --ork-border, --ork-primary and --ork-chart-1..8, each with a fallback (var(--ork-foreground, #18181b)): the preview defines none. ` +
-    'html-interactive: {kind, html, dependencyIds? (from "d3@7.9.0", "chart.js@4.5.1"; classic scripts read the globals d3/Chart, module scripts import "d3", "chart.js" or "chart.js/auto"), probes?}, for authored JavaScript; runs offline when the reader activates it, and probes verify it. ' +
-    "probes: up to 20 of {op:'click',target} | {op:'set-number',target,value} | {op:'fill',target,text} | " +
-    "{op:'expect-text',target,equals} | {op:'expect-number',target,equals,tolerance?} | {op:'wait-visible',target,timeoutMs?}; " +
-    "target is the value of a unique data-artifact-test attribute. mermaid: {kind, source}. " +
-    `chart: {kind, spec} where spec = {schemaVersion:1, kind:'bar'|'line'|'area'|'scatter'|'donut', title, description, sourceNotes?, ...}; ${AGENT_CHART_SPEC_SHAPES}. ` +
-    "workflow-snapshot: {kind, workflowId: multi-review|build-pipeline, runId, expectedWorkflowRevision?}.",
+/** Kinds of a caller with no workflow runs of its own to snapshot. */
+const KINDS_WITHOUT_WORKFLOWS: readonly ArtifactKind[] = ARTIFACT_KINDS.filter(
+  (kind) => kind !== "workflow-snapshot",
 );
 
-const draftSchema = looseObject({
-  title: describe(Schema.String, "At most 120 characters."),
-  summary: describe(Schema.String, "Plain-language summary, at most 400 characters."),
-  payload: payloadSchema,
-  assets: Schema.optionalKey(
-    describe(
-      list(looseObject({ name: Schema.String, assetRef: Schema.String }), { max: 32 }),
-      "HTML only: {name, assetRef}. assetRef is a staged upload id (stg-…) the user attached to this conversation. Never a path or URL.",
+const PAYLOAD_SHAPES =
+  `html-static: {kind, html}, a custom report or layout: self-contained HTML, CSS and inline SVG, no scripts or network; shown as selectable content within ${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB and ${STATIC_PRESENTATION_POLICY.maxElements} elements. ` +
+  'html-interactive: {kind, html, dependencyIds? (from "d3@7.9.0", "chart.js@4.5.1"; classic scripts read the globals d3/Chart, module scripts import "d3", "chart.js" or "chart.js/auto"), probes?}, for authored JavaScript; runs offline as soon as the reader sees it, and probes verify it. ' +
+  "Both HTML kinds sit in your reply, at most 768px wide on a dark theme: no page background, outer card, padding or repeated title; fluid widths, height from content (no vh units). Colour with --ork-foreground, --ork-muted-foreground, --ork-card, --ork-border, --ork-primary, --ork-success, --ork-destructive and --ork-chart-1..8. " +
+  "probes: up to 20 of {op:'click',target} | {op:'set-number',target,value} | {op:'fill',target,text} | " +
+  "{op:'expect-text',target,equals} | {op:'expect-number',target,equals,tolerance?} | {op:'wait-visible',target,timeoutMs?}; " +
+  "target is the value of a unique data-artifact-test attribute. mermaid: {kind, source}. " +
+  `chart: {kind, spec} where spec = {schemaVersion:1, kind:'bar'|'line'|'area'|'scatter'|'donut', title, description, sourceNotes?, ...}; ${AGENT_CHART_SPEC_SHAPES}.`;
+const WORKFLOW_SHAPE =
+  " workflow-snapshot: {kind, workflowId: multi-review|build-pipeline, runId, expectedWorkflowRevision?}.";
+
+const draftSchema = (workflowSnapshots: boolean) =>
+  looseObject({
+    title: describe(Schema.String, "At most 120 characters."),
+    summary: describe(Schema.String, "Plain-language summary, at most 400 characters."),
+    payload: describe(
+      looseObject({
+        kind: Schema.Literals(workflowSnapshots ? ARTIFACT_KINDS : KINDS_WITHOUT_WORKFLOWS),
+      }),
+      PAYLOAD_SHAPES + (workflowSnapshots ? WORKFLOW_SHAPE : ""),
     ),
-  ),
-});
+    assets: Schema.optionalKey(
+      describe(
+        list(looseObject({ name: Schema.String, assetRef: Schema.String }), { max: 32 }),
+        "HTML only: {name, assetRef}. assetRef is a staged upload id (stg-…) the user attached to this conversation. Never a path or URL.",
+      ),
+    ),
+  });
 
 /**
  * `update_artifact`'s draft: a patch, not a second copy of `draftSchema`
@@ -142,22 +155,25 @@ const draftSchema = looseObject({
  * revision `expectedRevision` and validates the merged draft as a whole
  * (`ArtifactAuthoring.mergedDraft`), so a full draft is still accepted.
  */
-const draftPatchSchema = describe(
-  looseObject({
-    title: Schema.optionalKey(Schema.String),
-    summary: Schema.optionalKey(Schema.String),
-    payload: Schema.optionalKey(
-      describe(
-        looseObject({ kind: Schema.Literals(ARTIFACT_KINDS) }),
-        "A whole payload in create_artifact's shapes; kind is fixed.",
+const draftPatchSchema = (workflowSnapshots: boolean) =>
+  describe(
+    looseObject({
+      title: Schema.optionalKey(Schema.String),
+      summary: Schema.optionalKey(Schema.String),
+      payload: Schema.optionalKey(
+        describe(
+          looseObject({
+            kind: Schema.Literals(workflowSnapshots ? ARTIFACT_KINDS : KINDS_WITHOUT_WORKFLOWS),
+          }),
+          "A whole payload in create_artifact's shapes; kind is fixed.",
+        ),
       ),
-    ),
-    assets: Schema.optionalKey(
-      list(looseObject({ name: Schema.String, assetRef: Schema.String }), { max: 32 }),
-    ),
-  }),
-  "Partial drafts inherit omitted fields. Title, summary and payload together replace the draft; omit assets to clear them. Workflow snapshots need payload.",
-);
+      assets: Schema.optionalKey(
+        list(looseObject({ name: Schema.String, assetRef: Schema.String }), { max: 32 }),
+      ),
+    }),
+    `Partial drafts inherit omitted fields. Title, summary and payload together replace the draft; omit assets to clear them.${workflowSnapshots ? " Workflow snapshots need payload." : ""}`,
+  );
 
 const profileSchema = Schema.optionalKey(
   describe(
@@ -169,7 +185,7 @@ const profileSchema = Schema.optionalKey(
         deviceScaleFactor: Schema.Literal(1),
       }),
     }),
-    "Defaults to light, 960×640, scale 1.",
+    "Defaults to dark, 768 wide, scale 1; the capture is as tall as the page.",
   ),
 );
 
@@ -202,6 +218,8 @@ const KEPT_RESULT_FIELDS = new Set([
   "operation",
   "conversationSequence",
   "next",
+  "previewError",
+  "captures",
   "visualInspection",
   "imageDelivery",
   "image",
@@ -281,8 +299,25 @@ export function registerTranscriptArtifactTools(
      * passed: the connection, not the model, names the conversation.
      */
     boundGrant?: string;
+    /**
+     * The connection already names one conversation and never needs a grant
+     * (a coordinator's credential), so the tools leave `scopeCapability` out.
+     */
+    sessionBound?: boolean;
+    /**
+     * Whether this caller can have workflow runs of its own (default true). A
+     * snapshot belongs to the environment that ran the workflow, so a
+     * coordinator, which has none, is not offered the kind.
+     */
+    workflowSnapshots?: boolean;
   } = {},
 ): void {
+  const workflowSnapshots = options.workflowSnapshots ?? true;
+  // Typed as present so every schema below keeps one shape; absent, the strict
+  // object refuses the argument.
+  const capabilityField = (options.sessionBound ? {} : { scopeCapability }) as {
+    scopeCapability: typeof scopeCapability;
+  };
   const callerScope: ArtifactCallerScope = {
     environmentId: scope.environmentId,
     projectId: scope.projectId,
@@ -305,8 +340,10 @@ export function registerTranscriptArtifactTools(
     {
       title: "Create a transcript artifact",
       description:
-        "Create a draft artifact (revision 1) for durable, larger or interactive output; Markdown, Mermaid and ```chart fences render inline without one, and HTML fences never execute. Validates and stores the draft; does not publish. Returns artifactId and revision. Next: preview_artifact, get_artifact_operation, then publish_artifact with the receipt.",
-      inputSchema: toolInput(strictObject({ requestKey, draft: draftSchema, scopeCapability })),
+        "Create a draft artifact (revision 1) for durable, larger or interactive output; Markdown, Mermaid and ```chart fences render inline without one, and HTML fences never execute. Returns its preview picture, size, page errors and a receiptId. Fix problems with update_artifact, then call publish_artifact.",
+      inputSchema: toolInput(
+        strictObject({ requestKey, draft: draftSchema(workflowSnapshots), ...capabilityField }),
+      ),
       annotations: MUTATION,
     },
     async (args, ctx) => run("create_artifact", args as Record<string, unknown>, ctx),
@@ -316,14 +353,14 @@ export function registerTranscriptArtifactTools(
     "update_artifact",
     {
       title: "Update a transcript artifact",
-      description: `Write revision expectedRevision + 1 (compare-and-swap; kind is fixed): that revision with the draft fields you give replaced. Older revisions never change. Use this to repair a failed preview, at most ${ARTIFACT_TOOL_POLICY.maxRepairRevisions} times, previewing again after each.`,
+      description: `Write revision expectedRevision + 1 (compare-and-swap; kind is fixed): the given draft fields replaced. Use it to fix what the preview showed, at most ${ARTIFACT_TOOL_POLICY.maxRepairRevisions} times; previews and returns like create_artifact.`,
       inputSchema: toolInput(
         strictObject({
           requestKey,
           artifactId,
           expectedRevision: positiveInteger,
-          draft: draftPatchSchema,
-          scopeCapability,
+          draft: draftPatchSchema(workflowSnapshots),
+          ...capabilityField,
         }),
       ),
       annotations: MUTATION,
@@ -336,14 +373,14 @@ export function registerTranscriptArtifactTools(
     {
       title: "Verify a transcript artifact revision",
       description:
-        "Start asynchronous verification of one exact revision and return its operationId immediately. Poll get_artifact_operation; a successful operation carries the receiptId publish_artifact needs.",
+        "Preview a revision again, after a capacity error or in another profile (light, or 390 wide). create_artifact and update_artifact already preview. If still running, use get_artifact_operation.",
       inputSchema: toolInput(
         strictObject({
           requestKey,
           artifactId,
           revision: positiveInteger,
           profile: profileSchema,
-          scopeCapability,
+          ...capabilityField,
         }),
       ),
       annotations: MUTATION,
@@ -356,14 +393,14 @@ export function registerTranscriptArtifactTools(
     {
       title: "Publish a transcript artifact",
       description:
-        "Publish exactly expectedRevision (it must be the current head) into this conversation using a successful receipt for that revision. Returns the durable reference. Retrying returns the same publication.",
+        "Publish exactly expectedRevision (it must be the current head) into this conversation using a successful receipt for that revision. It appears in your reply here: write any lead-in first and do not describe it after. Retrying returns the same publication.",
       inputSchema: toolInput(
         strictObject({
           requestKey,
           artifactId,
           expectedRevision: positiveInteger,
           receiptId: str({ min: 1, max: 80 }),
-          scopeCapability,
+          ...capabilityField,
         }),
       ),
       annotations: MUTATION,
@@ -387,7 +424,7 @@ export function registerTranscriptArtifactTools(
               limitBytes: int({ min: 1, max: ARTIFACT_TOOL_POLICY.maxSourceSliceBytes }),
             }),
           ),
-          scopeCapability,
+          ...capabilityField,
         }),
       ),
       annotations: READ,
@@ -400,13 +437,13 @@ export function registerTranscriptArtifactTools(
     {
       title: "Read a verification operation",
       description:
-        "Read-only status of a preview operation: status, bounded diagnostics, probe results and evidence references. includePreviewImage adds one capture image (captureIndex, default 0); seeing it is not an assessment.",
+        "Read-only status, diagnostics, probe results and evidence of a preview. includePreviewImage adds one capture (captureIndex, default 0); seeing it is not an assessment.",
       inputSchema: toolInput(
         strictObject({
           operationId: str({ min: 1, max: 80 }),
           includePreviewImage: Schema.optionalKey(Schema.Boolean),
           captureIndex: Schema.optionalKey(int({ min: 0 })),
-          scopeCapability,
+          ...capabilityField,
         }),
       ),
       annotations: READ,
@@ -424,7 +461,7 @@ export function registerTranscriptArtifactTools(
         strictObject({
           requestKey,
           operationId: str({ min: 1, max: 80 }),
-          scopeCapability,
+          ...capabilityField,
         }),
       ),
       annotations: MUTATION,

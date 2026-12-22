@@ -561,6 +561,20 @@ None. The update-manifest key question is decided below.
      cover them.
    - Cons: two overrides to revisit when d3 releases, and one wrapper around
      every shared overlay.
+16. **Keep Vite 8.4 and adapt the build to it (2026-12-22).**
+   - Options: (a) hold Vite at 8.3; (b) take 8.4, pass `--bypass-lock`, lower
+     `LAZY_CHUNK_FLOOR` from 10,240 to 10,000 bytes and leave worker files out
+     of the chunk count.
+   - Choice: (b).
+   - Why: 8.4 refuses a second `dev`, `build` or `preview` of one project.
+     Two profiles of one checkout, and tests that build at the same time, need
+     that. Its slightly smaller output also took three shared chunks under the
+     merge floor, which added 15 KB (brotli) to the Settings preload, and its
+     manifest now lists worker files.
+   - Pros: both size budgets stay as they were, and the merged chunks are the
+     ones `main` ships.
+   - Cons: nothing stops two builds from writing the same output directory,
+     as before 8.4.
 
 ## Related
 

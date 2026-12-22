@@ -348,7 +348,12 @@ exit 0
       containerId: "container-cursor-sdk",
       status: "running",
     });
-    const globalConfig: Record<string, unknown> = { debugLogging: true };
+    // Stored settings always name the enabled platforms; Cursor is opt-in, and
+    // a container receives its credential only while it is enabled.
+    const globalConfig: Record<string, unknown> = {
+      debugLogging: true,
+      enabledAgentPlatforms: ["cursor"],
+    };
     const { context } = createContext(environment, { globalConfig, dataDir });
     const commands = createCommandRegistry();
 
@@ -492,8 +497,10 @@ exit 0
           "createdAtMs",
         ]);
 
+        // Names the login-minted key the bridge started with, so a new
+        // sign-in no longer matches and replaces the bridge (#2956).
         expect(await fs.readFile(cursorFingerprintFile, "utf8")).toBe(
-          `sdk:${createHash("sha256").update("").digest("hex")}`,
+          `sdk:${createHash("sha256").update("minted-sdk-key").digest("hex")}`,
         );
 
         // Several branches of the launch script expand to nothing for this
@@ -523,6 +530,21 @@ exit 0
         )) as { wasRunning: boolean; authToken: string };
         expect(reused).toMatchObject({ wasRunning: true });
         expect(reused.authToken).toBe(started.authToken);
+
+        // The environment stops sharing Cursor: the next start removes what
+        // the first one delivered and replaces the bridge that loaded it.
+        environment.revokedInputProviders = ["cursor"];
+        const revoked = (await commands.get("start_cursor_server")?.(
+          { containerId: "container-cursor-sdk" },
+          context,
+        )) as { wasRunning: boolean; authToken: string };
+        expect(revoked).toMatchObject({ wasRunning: false });
+        expect(revoked.authToken).not.toBe(started.authToken);
+        expect(existsSync(sdkKeyCapture)).toBe(false);
+        expect(await fs.readFile(cursorFingerprintFile, "utf8")).toBe(
+          `sdk:${createHash("sha256").update("").digest("hex")}`,
+        );
+        expect(await fs.readFile(logs.exec, "utf8")).not.toContain("minted-sdk-key");
       });
     } finally {
       const pid = await fs.readFile(pidFile, "utf8").catch(() => "");
@@ -1250,7 +1272,10 @@ exit 0
       containerId: "container-cursor-rotation",
       status: "running",
     });
-    const globalConfig: Record<string, unknown> = { cursorApiKey: "first-cursor-key" };
+    const globalConfig: Record<string, unknown> = {
+      cursorApiKey: "first-cursor-key",
+      enabledAgentPlatforms: ["cursor"],
+    };
     const { context } = createContext(environment, { globalConfig });
     let busy = false;
     const liveWorkChecks: Array<[string, string]> = [];
@@ -1313,6 +1338,9 @@ case "$1" in
         exit 0 ;;
       *"rm -f /tmp/orkestrator-ai/cursor-sdk-auth.json"*)
         exit 0 ;;
+      *"rm -f /tmp/orkestrator-ai/cursor-api-key"*)
+        rm -f "$FAKE_CURSOR_KEY_CAPTURE"
+        exit 0 ;;
     esac
     token=$(sed -n "s/.*CURSOR_BRIDGE_TOKEN='\\([^']*\\)'.*/\\1/p" "$FAKE_DOCKER_EXEC_LOG.secrets" 2>/dev/null)
     printf '%s' "$token" > "$FAKE_BRIDGE_TOKEN_FILE"
@@ -1357,6 +1385,9 @@ exit 0
         expect(await fs.readFile(process.env.FAKE_CURSOR_KEY_CAPTURE!, "utf8")).toBe(
           "rotated-cursor-key",
         );
+        for (const key of ["first-cursor-key", "rotated-cursor-key"]) {
+          expect(await fs.readFile(logs.all, "utf8")).not.toContain(key);
+        }
         expect(liveWorkChecks).toContainEqual(["env-container-cursor-rotation", "cursor"]);
 
         // Idle: the next start replaces the bridge with the rotated key.

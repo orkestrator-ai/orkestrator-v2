@@ -142,3 +142,64 @@ No spontaneous target loss occurred. Keep open for an isolated
 `--repeat-each=20 --retries=0` on Windows or Ubuntu Xvfb. Compare the
 failure's `electron-diagnostics.txt` with the trace and any crash dump
 before attributing it to the process, its window or the debugger connection.
+
+## Recurrences and cause (2026-12-22, still open for Windows)
+
+Two more runs, both one failed repetition at the same `devtools-closed`
+evaluate. The process diagnostics added on 2026-12-16 now show that Electron
+itself died, not the debugger connection.
+
+| Run | Job | Head | Electron exit |
+| --- | --- | --- | --- |
+| 50900433965 | `windows-latest` | `75e30b8df` | code 4294930435 (`0xFFFF7003`) |
+| 50876965971 | `ubuntu-latest` | `6fcfe85ca` | `SIGTRAP` |
+
+`mise run flaky:recurrence -- 9929 --base 2dd4df2d8 --registry-ref origin/main`
+answered "open".
+
+**Cause, confirmed on Linux.** Reproduced on Linux with Electron 45.4.1 and a
+private Xvfb, by a script that opened and closed DevTools through Playwright.
+The dumps were read with Electron's published symbols. The SIGTRAP is
+Chromium's `CHECK(!observers_.is_notifying_observers())` in
+`WebContentsImpl::~WebContentsImpl`, reached from
+`InspectableWebContents::CloseDevTools`. The stack below it holds:
+
+1. the DevTools contents telling its observers that the cursor changed;
+2. Electron emitting `cursor-changed` to JavaScript for that;
+3. a V8 interrupt inside that JavaScript, in which Node's inspector runs
+   Playwright's `evaluate`;
+4. the evaluate calling `closeDevTools()`, which destroys the contents that is
+   still notifying.
+
+The same script also died with SIGSEGV, in
+`RenderWidgetHostImpl::NotifyObserversOfInputEventWithSource`, when it kept
+opening and closing. That stack does not show the evaluate, but it
+stopped with the same change.
+
+| How DevTools was closed | Launches that crashed |
+| --- | --- |
+| Directly in the evaluate | 16 of 20 (four open and close cycles each) |
+| From `setImmediate` in the evaluate | 0 of 40, and no dumps |
+| By plain Electron, with no Playwright attached | 0 of 42 |
+
+**Product impact:** none found. The interrupt needs an inspector client, and
+the product never calls `closeDevTools()`.
+
+**Fix:** `closeDevToolsWindows` in `e2e/agent-testing/electron-devtools.ts`
+closes from `setImmediate`, which is an event-loop task of its own, and waits
+for `devtools-closed`. This spec and `renderer-log-boundary-electron.spec.ts`
+([10369](10369-ubuntu-close-devtools-target.md)) use it. The workflow's Linux
+command passed 25 of 25 with it. The unfixed Help test also passed 15 of 15 on
+this host, so that run alone proves little; the evidence is the table above.
+
+**Why this stays open:** no Windows dump exists, so the Windows exit has only
+the same call site and timing in common. Resolve it once `Native menu
+(windows-latest)` has passed for several runs with the fix. If it recurs, the
+cause there is different.
+
+The other specs that closed DevTools directly in an evaluate now defer it too.
+`log-controls-packaged-electron.spec.ts` and
+`local-gateway-transport-electron.spec.ts` use the helper.
+`local-gateway-transport-cpu-electron.spec.ts` (a bare inspector client) and
+`service-preview-electron.spec.ts` (a view, not a window) call `setImmediate`
+themselves. `git grep closeDevTools -- e2e` finds no direct close.

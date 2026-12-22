@@ -1,7 +1,7 @@
 # Ubuntu lost the Electron target while closing DevTools
 
 - **ID:** 10369
-- **Status:** open
+- **Status:** resolved
 - **Test:** `a real window sends its startup markers to the main process and none of its logger lines`
 - **File:** `e2e/agent-testing/renderer-log-boundary-electron.spec.ts:345`
 
@@ -35,3 +35,29 @@ On an Ubuntu Xvfb recurrence preserve both the trace and
 cleanup marker together. An exit observed after cleanup begins is ambiguous
 (see the controlled exit in [9929](9929-windows-native-menu-devtools-app-closed.md)).
 The original report does not establish a crash or a close-order defect.
+
+## Recurrences (2026-12-22)
+
+Three `ubuntu-latest` runs, each losing one repetition of this test at the
+`closeDevTools()` evaluate: 50943767553 (`d118e00df`), 50876965971
+(`6fcfe85ca`) and 50906014826 (`43210e175`). `electron-diagnostics.txt` records
+`SIGTRAP` in all three, so Electron crashed; the connection was not the first
+thing to go.
+`mise run flaky:recurrence -- 10369 --base 2dd4df2d8 --registry-ref origin/main`
+answered "open".
+
+## Resolution (2026-12-22)
+
+- **Root cause:** Playwright's `evaluate` ran as a V8 interrupt while the
+  DevTools contents was notifying its observers, and `closeDevTools()` destroyed
+  that contents. Chromium stops the process on
+  `CHECK(!observers_.is_notifying_observers())`. The stack is in
+  [9929](9929-windows-native-menu-devtools-app-closed.md#recurrences-and-cause-2026-12-22-still-open-for-windows).
+  It is a test problem: the product never calls `closeDevTools()`.
+- **Fix:** `closeDevToolsWindows` in `e2e/agent-testing/electron-devtools.ts`
+  closes from `setImmediate` and waits for `devtools-closed`.
+- **Reproduced:** yes, outside the spec — a script with the same two calls
+  crashed in 16 of 20 launches, and other runs of it gave CI's SIGTRAP. With
+  the close deferred, 0 of 40 crashed.
+- **Stress:** the workflow's Linux command (`--repeat-each=5 --retries=0`) on a
+  private Xvfb passed 25 of 25, including five of this test.

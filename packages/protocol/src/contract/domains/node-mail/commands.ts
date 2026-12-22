@@ -354,6 +354,23 @@ export const delegateHomeProjectWorkCommand = defineCommand({
   critical: ["requestId"],
 });
 
+/** What the owner of a project did with mail from Orkestrator to its main coordinator. */
+const HomeDeliveryOutcomeSchema = Schema.Literals([
+  "delivered",
+  "queued",
+  "held",
+  "retrying",
+  "verifying",
+  "rejected",
+  "startup-blocked",
+  "unavailable",
+  "messaging-disabled",
+  "paused",
+  "controls-off",
+  "startup-failed",
+  "no-agent",
+]);
+
 /** Separate command so an older leaf cannot silently treat a delegation as ordinary node mail. */
 export const deliverHomeProjectWorkCommand = defineCommand({
   domain: nodeMailDomain,
@@ -377,21 +394,7 @@ export const deliverHomeProjectWorkCommand = defineCommand({
     messageId: optionalString,
     /** The owner will accept project updates for this request. Older owners omit it. */
     homeReports: optionalBoolean,
-    outcome: Schema.Literals([
-      "delivered",
-      "queued",
-      "held",
-      "retrying",
-      "verifying",
-      "rejected",
-      "startup-blocked",
-      "unavailable",
-      "messaging-disabled",
-      "paused",
-      "controls-off",
-      "startup-failed",
-      "no-agent",
-    ]),
+    outcome: HomeDeliveryOutcomeSchema,
   }),
   critical: ["delegationId"],
 });
@@ -483,6 +486,161 @@ export const deliverHomeProjectAnswerCommand = defineCommand({
   critical: ["delegationId", "messageId", "questionId"],
 });
 
+/**
+ * What waits on the user in these projects on this machine: questions,
+ * approvals and errors, oldest first. `after` is a position, not an offset,
+ * so an item resolved between two pages never hides another. Titles are
+ * bounded; no message body, transcript or option is included. Run locally
+ * and, over the node link, on each connected machine.
+ */
+export const listWaitingOnUserCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "list_waiting_on_user",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({
+    projectIds: Schema.Array(Schema.String),
+    after: Schema.optionalKey(
+      Schema.NullOr(Schema.Struct({ since: Schema.String, id: Schema.String })),
+    ),
+    limit: Schema.optionalKey(Sequence),
+  }),
+  result: Schema.Struct({
+    items: mutableArray(
+      Schema.Struct({
+        id: Schema.String,
+        projectId: Schema.String,
+        kind: Schema.Literals(["question", "approval", "error", "waiting"]),
+        title: Schema.String,
+        /** ISO time it started waiting, or null when this machine never recorded it. */
+        since: Schema.NullOr(Schema.String),
+        environmentId: optionalString,
+        environmentName: optionalString,
+        tabId: optionalString,
+        /** A coordinator conversation's title, for one that waits in no environment. */
+        coordinator: optionalString,
+        /** False for a question the agent works on without waiting for. */
+        blocking: optionalBoolean,
+      }),
+    ),
+    total: Sequence,
+    projects: mutableArray(
+      Schema.Struct({
+        projectId: Schema.String,
+        /** False when the project is not on this machine (any more). */
+        found: Schema.Boolean,
+        /** Its repository now, so a re-pointed project is not read as the one listed. */
+        repositoryHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        count: Sequence,
+        /** What could not be read. Never the same as nothing waiting. */
+        unreadable: mutableArray(Schema.String),
+      }),
+    ),
+  }),
+  critical: [],
+});
+
+/** How recently each project's coordinator worked, to choose whom a status question goes to. */
+export const getHomeStatusTargetsCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "get_home_status_targets",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({ projectIds: Schema.Array(Schema.String) }),
+  result: Schema.Struct({
+    targets: mutableArray(
+      Schema.Struct({
+        projectId: Schema.String,
+        found: Schema.Boolean,
+        activity: Schema.Literals(["idle", "working", "waiting"]),
+        /** Its newest turn that was not a status question; null when it never had one. */
+        lastActiveAt: Schema.NullOr(Schema.String),
+      }),
+    ),
+  }),
+  critical: [],
+});
+
+/** Orkestrator asks project coordinators the user's status question (command node). */
+export const askHomeProjectStatusCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "ask_home_project_status",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    ...conversation,
+    requestId: Schema.String,
+    question: Schema.String,
+    /**
+     * `named` asks only `keys`; `active` also asks every visible project that
+     * is working or was active in the last seven days; `every` asks them all.
+     */
+    scope: Schema.Literals(["named", "active", "every"]),
+    keys: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
+  result: openRecord({ requestId: Schema.String, status: Schema.String }),
+  critical: ["requestId", "scope", "keys"],
+});
+
+/**
+ * Separate from `deliver_home_project_work`, so a machine that cannot keep a
+ * status question apart from work refuses it as unknown and nothing is sent.
+ */
+export const deliverHomeStatusQuestionCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "deliver_home_status_question",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    controllerId: Schema.String,
+    projectId: Schema.String,
+    repositoryKey: Schema.String,
+    /** The idempotency key: a retry replays the stored question. */
+    questionId: Schema.String,
+    question: Schema.String,
+  }),
+  result: Schema.Struct({
+    questionId: Schema.String,
+    projectId: Schema.String,
+    messageId: optionalString,
+    outcome: HomeDeliveryOutcomeSchema,
+  }),
+  critical: ["questionId"],
+});
+
+/** A project coordinator's one reply to a status question, on its own machine. */
+export const answerHomeStatusQuestionCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "answer_home_status_question",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    ...conversation,
+    projectId: Schema.String,
+    messageId: Schema.String,
+    body: Schema.String,
+  }),
+  result: Schema.Struct({ placement: Schema.String }),
+  critical: ["messageId"],
+});
+
+/** One status round: who has replied, who has not and why, with the full replies. */
+export const getHomeStatusUpdateCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "get_home_status_update",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({ ...conversation, requestId: optionalString, offset: Sequence }),
+  result: openRecord({ status: Schema.String }),
+  critical: [],
+});
+
 /** Every `node-mail` command definition, in registration order. */
 export const NODE_MAIL_COMMANDS = [
   deliverNodeMailCommand,
@@ -505,4 +663,10 @@ export const NODE_MAIL_COMMANDS = [
   ackHomeProjectUpdateCommand,
   answerHomeProjectQuestionCommand,
   deliverHomeProjectAnswerCommand,
+  listWaitingOnUserCommand,
+  getHomeStatusTargetsCommand,
+  askHomeProjectStatusCommand,
+  deliverHomeStatusQuestionCommand,
+  answerHomeStatusQuestionCommand,
+  getHomeStatusUpdateCommand,
 ] as const;

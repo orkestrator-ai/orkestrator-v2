@@ -3492,6 +3492,46 @@ describe("NativeAgentService", () => {
       await service.dispatchPrompt(fetchingDispatch);
       expect(provider.send).toHaveBeenCalledTimes(7);
 
+      // A status question marks its own turn, and only the turns after it end
+      // the mark: a second question keeps the time of the last real turn.
+      const statusTurn = async () =>
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]!
+          .statusTurn;
+      const lastRealTurnAt = (await turnAuthority()).lastTurnStartedAt!;
+      const sendInternal = (
+        requestId: string,
+        options: { statusQuestion?: true; mail: boolean; prepare?: typeof withdrawnPrepare },
+      ) =>
+        internalDispatch(
+          {
+            environmentId: runtimeId,
+            agent: "codex",
+            logicalSessionKey: "coordinator-coordinator-1:conversation-1",
+            requestId,
+            prompt: "Any news?",
+            ...(options.statusQuestion ? { statusQuestion: true } : {}),
+          },
+          options.prepare as typeof withdrawnPrepare,
+          false,
+          options.mail,
+        );
+      expect(await statusTurn()).toBeUndefined();
+      await sendInternal("request-status-1", { statusQuestion: true, mail: true });
+      expect(await statusTurn()).toEqual({ previousTurnStartedAt: lastRealTurnAt });
+      await sendInternal("request-status-2", { statusQuestion: true, mail: true });
+      expect(await statusTurn()).toEqual({ previousTurnStartedAt: lastRealTurnAt });
+      // A send withdrawn before the provider call gives nothing back to act with.
+      await sendInternal("request-status-withdrawn", { mail: false, prepare: withdrawnPrepare });
+      expect(await statusTurn()).toEqual({ previousTurnStartedAt: lastRealTurnAt });
+      // Other mail and the user's own message are ordinary turns again.
+      await sendInternal("request-after-status", { mail: true });
+      expect(await statusTurn()).toBeUndefined();
+      await sendInternal("request-status-3", { statusQuestion: true, mail: true });
+      expect(await statusTurn()).toBeDefined();
+      // Only mail injection can set the mark; a caller's own flag does nothing.
+      await sendInternal("request-user-flagged", { statusQuestion: true, mail: false });
+      expect(await statusTurn()).toBeUndefined();
+
       // The persisted conversation decides the platform. A caller naming a
       // different one is asking for somebody else's session.
       await expect(

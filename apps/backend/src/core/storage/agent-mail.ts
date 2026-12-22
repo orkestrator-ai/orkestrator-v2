@@ -310,11 +310,15 @@ export class AgentMailRepository {
       throw new AgentMailError("recipient-not-found", "Recipient mailbox is not active");
     if (
       recipient.projectId === ORKESTRATOR_WORKSPACE_ID &&
-      !(sender.kind === "system" && sender.source === "home-report" && sender.recipientIncarnation)
+      !(
+        sender.kind === "system" &&
+        (sender.source === "home-report" || sender.source === "home-status-update") &&
+        sender.recipientIncarnation
+      )
     )
       throw new AgentMailError(
         "policy-denied",
-        "Only delegated project updates can reach Orkestrator",
+        "Only delegated project updates and status updates can reach Orkestrator",
       );
     if (
       sender.kind === "system" &&

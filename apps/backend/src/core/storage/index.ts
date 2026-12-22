@@ -123,6 +123,11 @@ export {
 } from "./prompts.js";
 export { RETIRED_REVIEW_ENVIRONMENT_GONE, type RetirementSchedule } from "./retired-features.js";
 export type { StorageService } from "./service.js";
+export type {
+  HomeStatusRound,
+  HomeStatusTarget,
+  HomeStatusTargetState,
+} from "./home-status-rounds.js";
 export { defaultConfig, defaultRepositoryConfig } from "./shared-config.js";
 export {
   createEnvironment,

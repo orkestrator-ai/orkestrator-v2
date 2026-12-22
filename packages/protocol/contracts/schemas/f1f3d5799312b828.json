@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:f1f3d5799312b8280a3eff74acf579543e11a5b6cd8fc1c9230a0891124bb69a",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "coordinatorId": {
+          "type": "string"
+        },
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mailboxIncarnationId": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": ["named", "active", "every"],
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversationId",
+        "coordinatorId",
+        "mailboxIncarnationId",
+        "question",
+        "requestId",
+        "scope"
+      ],
+      "type": "object"
+    }
+  }
+}

@@ -117,10 +117,11 @@ home directory (`userCommandLocation`), independently of the agent's tools.
 
 When Control MCP is running, only the main home conversation's credential
 also carries the project directory (`home-projects`) and delegation
-(`home-delegation`). The directory adds three read-only tools, `list_visible_projects`,
-`resolve_project_coordinator` and `get_project_status`. Delegation adds
-`delegate_project_work`, `list_delegated_work`, `ack_project_update` and
-`answer_project_question` (below), served by the same home server. A side
+(`home-delegation`). The directory adds four read-only tools, `list_visible_projects`,
+`resolve_project_coordinator`, `get_project_status` and `list_waiting_on_user`. Delegation adds
+`delegate_project_work`, `list_delegated_work`, `ack_project_update`,
+`answer_project_question`, `ask_project_status` and `get_status_update`
+(below), served by the same home server. A side
 conversation's credential carries neither, and Control MCP refuses one that
 does with 401. Each directory read rebuilds the directory from
 the command node's projects, connected and loaded remote summaries and the
@@ -144,7 +145,12 @@ contact. The result names the node, project and main role, so it never pins
 a conversation that might later become a side agent. None of the read tools starts a
 coordinator or sends mail. A missing group returns `unavailable`.
 
-For a status question, `get_project_status` reads up to four exact keys and
+Orkestrator's rules (`orkestratorHomeRules`) say which to use. "Is anything
+waiting on me?" is a read: `list_waiting_on_user`, then `get_project_status`
+for detail. Project coordinators are messaged only when the user asks for an
+update from them, or for something only a coordinator can say.
+
+For progress on named projects, `get_project_status` reads up to four exact keys and
 three visible copies per key per page, grouped by project and machine.
 Each remote inventory is checked again once per call before reading that
 machine's project records. The tool reads environment snapshots with PR
@@ -207,6 +213,108 @@ user's answer. The recipient comes from the original handoff, even when the
 directory now selects a different machine, and must still be the conversation
 that asked: an answer for a replaced coordinator is `superseded` and sends
 nothing. See [Agent Mail](agent-messaging.md#delegated-work-in-orkestrator) for delivery and retention.
+
+#### What waits on the user
+
+`list_waiting_on_user` answers for every visible project in one read. It
+contacts no coordinator, starts nothing and uses no model. The command node
+asks itself and each connected machine for the internal `list_waiting_on_user`
+command (`commands/waiting-on-user.ts`) and merges the answers
+(`control-mcp/home-waiting.ts`), longest waiting first. Each item has a kind,
+a title of at most 200 characters, its project and machine, its environment or
+coordinator conversation, and when it started waiting (null when that was
+never recorded). It lists:
+
+- questions and approvals pending in an environment's agent tabs and in
+  project coordinator conversations, unanswered inline questions, interaction
+  cards and credential requests;
+- terminal agents and shell commands that wait for input;
+- setup commands and coordinator requests that need approval;
+- environments that failed to set up, start, stop or be deleted, failed agent
+  turns, coordinators that failed to start, and builds that failed or that the
+  supervisor paused (the newest build of each environment, unless its pull
+  request is merged or closed).
+
+Titles come from the pending request's own summary, which leaves out secret
+questions, forms, links and plans. Errors and shell prompts get fixed titles,
+because the stored text can hold output, paths or a one-time code. No message
+body or transcript is included. The first page of an unfiltered read adds
+`delegatedQuestions`: questions about work this conversation delegated.
+
+A page holds 50 items. `total` counts all of them, and the cursor is a
+position rather than an offset, so an item resolved between two pages never
+hides another. Whatever could not be read is in `unknown` with its machine,
+project and a fixed reason, and `unknownTotal` counts it: an offline machine,
+one too old for the command, one that did not answer within 10 seconds, a
+project whose repository changed, or a single session whose state is unknown.
+An agent seen waiting whose request cannot be read is still listed, with a
+generic title.
+
+It cannot see a question an agent only wrote in its reply or marked with
+`mark_question`, a signed-out provider account, a failed review, or a question
+in an Orkestrator conversation itself. Only a coordinator can report the
+first, which is what a status question is for.
+
+#### Status questions
+
+`ask_project_status` sends the user's question to project main coordinators.
+It is a separate request from delegated work, with its own commands, mail
+source (`home-status-question`) and rules. One call covers any number of
+projects:
+
+- `named` asks only the given keys;
+- `active` asks projects whose coordinator is working or waiting, or had a
+  turn in the last 7 days, plus any given keys. The rest are listed as not
+  asked with their last activity. A turn that only answered a status question
+  does not count as activity;
+- `every` also asks inactive projects. The rules allow it only when the user
+  says to include every project.
+
+Only a turn the user started that is still running in the main conversation
+can ask, checked before and after the directory is read. A call from a mail
+turn, a side conversation or a finished turn is refused and sends nothing. One
+question reaches at most 200 coordinators.
+
+The question is recorded as a round (`home-status-rounds`) before anything is
+sent. The same request ID replays it, and so does the same question to the
+same selection while the round is open. `HomeStatusSender`
+(`commands/home-status-sender.ts`) then hands the questions over, at most four
+at a time, starting coordinators that are not open. Each project's question
+has one ID, which is its delivery key, so an attempt whose answer was lost, or
+one cut short by a restart, is repeated without asking twice. An offline
+machine is tried three times and an unconfirmed delivery four times. A machine
+without `deliver_home_status_question` is reported as an unsupported version:
+nothing falls back to ordinary mail.
+
+What keeps a status question from starting work:
+
+- **Enforced.** Agent Mail delivers it alone in its own turn, never steered
+  into a running one and never batched with other mail. The turn is marked on
+  the conversation (`statusTurn`), and until another turn starts, Control MCP
+  refuses every tool that does not declare itself read-only, except
+  `answer_status_question` and `ack_message`. Coordinators are read-only
+  outside Control MCP. A scheduled fire keeps the standing of the turn that
+  created it.
+- **Instructed.** The question tells the coordinator not to act on it, and its
+  later turns are ordinary ones, so nothing but that instruction stops it from
+  acting then.
+
+The coordinator replies once with `answer_status_question` (at most 4 KiB):
+progress, blockers and anything waiting on the user, including questions asked
+only in chat. A second, different reply is refused. A leaf queues the reply in
+its durable outbox like a delegated-work update.
+
+The round ends when everyone asked has replied, or 10 minutes after the last
+one was asked, and at most 30 minutes after it was sent. A due job checks
+every 10 seconds. Agent Mail then delivers one combined update
+(`home-status-update`) that accounts for every project: who replied, did not
+answer in time, is offline, could not start, could not be asked, runs an older
+version or was not asked. Replies are quoted line by line as untrusted data
+and shortened evenly when they do not fit. When nobody could be asked, the
+tool's own answer is complete and no update follows. A reply that arrives
+later is kept and marked late, and does not start a turn. `get_status_update`
+reads any of the last 10 rounds at any time, with replies in full, and sends
+nothing.
 
 Home conversations have no project coordinator directives or general mail
 or project action tools. A side conversation

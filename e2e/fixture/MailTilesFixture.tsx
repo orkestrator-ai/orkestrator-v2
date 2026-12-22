@@ -123,6 +123,35 @@ const IMAGE_MAIL = renderAgentMailCarrier(
   }),
 );
 
+// The one combined answer to a status question, as the top-level Orkestrator
+// conversation receives it (`?variant=status-update`, `renderHomeStatusUpdate`).
+const STATUS_UPDATE = renderAgentMailCarrier(
+  message({
+    id: "status-update",
+    from: {
+      kind: "system",
+      projectId: "orkestrator:home",
+      source: "home-status-update",
+      resourceId: "status-1",
+    },
+    subject: "Status update · 2 projects replied of 5 · #a1b2c3",
+    body: [
+      "Status question: Is anything blocked?",
+      "Request status-1. 2 projects replied of 3 asked.",
+      "example/importer (Build server) replied:\n> Two builds are running. Nothing is waiting on you.",
+      "example/website (Laptop) replied:\n> The pricing page is ready for review.\n> Blocked: which currency should it show first?",
+      "Did not answer in time (1):\n- example/api (Build server)",
+      "Machine offline (1):\n- example/mobile (Studio): Its machine is not connected.",
+      "Not asked: inactive for the last 7 days (1):\n- example/archive (Laptop): last active 2026-10-02",
+    ].join("\n\n"),
+    notice: {
+      resource: { kind: "home-status", id: "status-1" },
+      state: "completed",
+      tone: "info",
+    },
+  }),
+);
+
 export function MailTilesFixture() {
   const [mounted, setMounted] = useState(true);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
@@ -146,7 +175,8 @@ export function MailTilesFixture() {
     );
   }
   const rows = createPeerMailNativeMessagesFromCarrier({
-    content: variant === "attachments" ? IMAGE_MAIL : BATCH,
+    content:
+      variant === "attachments" ? IMAGE_MAIL : variant === "status-update" ? STATUS_UPDATE : BATCH,
     createdAt: "2026-10-16T10:04:00.000Z",
   });
   return (

@@ -36,7 +36,7 @@ tab. A result with `addressFindingsTabId` also has `addressFindingsLink`.
 | Conversation | Results with links |
 | --- | --- |
 | Project coordinator and its side agents | Environments, tabs and agents (`list_environments` with its other-machine rows, `get_environment`, `list_tabs`, `list_agents`, the tab reads), launches and prompts (`launch_environment`, `launch_job`, `send_prompt_to_tab`, `fork_worker`), `list_workflows` and `adopt_workflow` with their job and Resolve conflicts tabs, the tabs a usage limit stopped (`get_usage_limits`, `switch_provider_account`), Build pipelines, Multi Reviews and saved graph runs, pull request actions, `list_mailboxes`, `read_node_environment` |
-| Top-level Orkestrator conversation | `get_project_status`: each environment and pipeline, on its own machine |
+| Top-level Orkestrator conversation | `get_project_status`: each environment and pipeline, and `list_waiting_on_user`: each environment, on its own machine |
 
 `apps/backend/src/core/control-mcp/environment-links.ts` adds them in one pass
 over the finished result. The machine is the one the record names, then the one

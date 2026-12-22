@@ -1,5 +1,5 @@
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
-export { homeDirectory } from "@orkestrator/protocol/portal-layout";
+export { homeDirectory, homeFleet } from "@orkestrator/protocol/portal-layout";
 
 /**
  * Whether the project an owning backend holds now is still the one a

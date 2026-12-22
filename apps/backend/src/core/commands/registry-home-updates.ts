@@ -27,7 +27,7 @@ import type { CommandContext } from "./context.js";
 import { userTurnActive } from "./registry-home-delegation.js";
 import type { CommandRegistrar } from "./registry-types.js";
 
-type Scope = { coordinatorId: string; conversationId: string; mailboxIncarnationId: string };
+export type Scope = { coordinatorId: string; conversationId: string; mailboxIncarnationId: string };
 
 /** How long a local report waits for its own handoff to finish being confirmed. */
 const HANDOFF_WAIT_MS = 30_000;
@@ -35,7 +35,7 @@ const DELIVERED = ["stored", "pending-inject", "inject-held", "injected"];
 
 const fingerprint = (body: string) => createHash("sha256").update(body, "utf8").digest("hex");
 
-async function mainMailbox(context: CommandContext, projectId: string, scope?: Scope) {
+export async function mainMailbox(context: CommandContext, projectId: string, scope?: Scope) {
   const workspace = await context.storage.coordinators.getCoordinatorWorkspace(projectId);
   const main = workspace && coordinatorMainConversation(workspace);
   if (
@@ -56,12 +56,12 @@ async function mainMailbox(context: CommandContext, projectId: string, scope?: S
   };
 }
 
-async function originalRequest(
+export async function originalRequest(
   context: CommandContext,
   projectId: string,
   messageId: string,
   scope: Scope,
-  options: { reporting?: boolean } = {},
+  options: { reporting?: boolean; source?: "home-delegation" | "home-status-question" } = {},
 ) {
   if (projectId === ORKESTRATOR_WORKSPACE_ID) throw new Error("Expected a project coordinator");
   const mailbox = await mainMailbox(context, projectId, scope);
@@ -72,7 +72,7 @@ async function originalRequest(
   );
   if (
     original.from.kind !== "system" ||
-    original.from.source !== "home-delegation" ||
+    original.from.source !== (options.source ?? "home-delegation") ||
     original.from.projectId !== projectId ||
     !isBackendId(original.from.controllerId) ||
     original.toIncarnationId !== mailbox.main.mailboxIncarnationId ||
@@ -167,6 +167,7 @@ async function reportWork(
   return { placement: "queued" };
 }
 
+/** A project's update, or a combined status update, addressed to this conversation. */
 async function homeUpdate(context: CommandContext, scope: Scope, messageId: string) {
   const mailbox = await mainMailbox(context, ORKESTRATOR_WORKSPACE_ID, scope);
   const message = await context.storage.getAgentMailMessage(
@@ -176,13 +177,13 @@ async function homeUpdate(context: CommandContext, scope: Scope, messageId: stri
   );
   if (
     message.from.kind !== "system" ||
-    message.from.source !== "home-report" ||
-    !message.from.report ||
+    (message.from.source !== "home-status-update" &&
+      !(message.from.source === "home-report" && message.from.report)) ||
     message.toIncarnationId !== scope.mailboxIncarnationId ||
     message.discardedAt
   )
     throw new Error("Expected a project update in this conversation");
-  return { ...mailbox, delegationId: message.from.resourceId, report: message.from.report };
+  return mailbox;
 }
 
 type Answer = ArgsOf<typeof deliverHomeProjectAnswerCommand>;

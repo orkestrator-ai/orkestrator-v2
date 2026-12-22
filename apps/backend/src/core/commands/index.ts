@@ -3,7 +3,7 @@
 // that defines it. It does not re-export the registry: `createCommandRegistry`
 // (`registry.ts`) reaches every domain, and most domains import this file.
 //
-// Nineteen modules are named exceptions in the `apps/backend/src/**` lint
+// Twenty-one modules are named exceptions in the `apps/backend/src/**` lint
 // pattern, and their values are not re-exported here: re-exporting any of
 // them would close a runtime import cycle, because each reaches, at runtime,
 // a file that imports this one. Their importers take those values from the
@@ -18,7 +18,9 @@
 //     review layers: `agent-support.ts`, `containers.ts`,
 //     `environment.ts`, `environment-fork.ts`, `files.ts`,
 //     `local-server-lifecycle.ts`, `pr-monitor.ts`, `pr-monitor-batch.ts`,
-//     `projects.ts`, `review.ts` and `servers.ts`.
+//     `projects.ts`, `review.ts` and `servers.ts`;
+//   - `project-move-journal.ts` and `home-status-sender.ts`, which the
+//     composition root starts and which reach the project and node domains.
 // The set was found from the runtime import graph (value imports only, as
 // for `import/no-cycle`): a module is left out when a value re-export of it
 // reaches a file that imports this one, repeated until nothing changes.

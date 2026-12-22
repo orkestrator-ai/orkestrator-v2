@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:55db5e4826c78d19993367f0f8e5ac6b936d0889421684438f709708f29e191d",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "conversationId": {
+          "type": "string"
+        },
+        "coordinatorId": {
+          "type": "string"
+        },
+        "mailboxIncarnationId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "body",
+        "conversationId",
+        "coordinatorId",
+        "mailboxIncarnationId",
+        "messageId",
+        "projectId"
+      ],
+      "type": "object"
+    }
+  }
+}

@@ -20,6 +20,7 @@ import {
   COORDINATOR_LAUNCH_DEFAULTS_RULE,
   COORDINATOR_PR_RULE,
   COORDINATOR_REQUEST_ID_RULE,
+  COORDINATOR_STATUS_TURN_REFUSAL,
   COORDINATOR_TIMERS_AND_ACCOUNTS_RULE,
   COORDINATOR_VALIDATION_RULE,
   COORDINATOR_CHECK_EVIDENCE_RULE,
@@ -131,6 +132,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ["list_mailboxes", "mail"],
   ["send_message", "mail"],
   ["report_project_work", "mail"],
+  ["answer_status_question", "mail"],
   ["read_messages", "mail"],
   ["get_message", "mail"],
   ["get_message_status", "mail"],
@@ -239,9 +241,18 @@ export type CoordinatorControlScope = {
    * never from a request. See `coordinatorCallTurnOrigin`.
    */
   turnOrigin?: CoordinatorTurnOrigin;
+  /**
+   * The conversation's newest turn answers a status question from
+   * Orkestrator, so only reads and that one reply run. From the revalidated
+   * workspace, never a credential or tool argument.
+   */
+  statusTurn?: true;
 };
 
 export type { CoordinatorPollGuard };
+
+/** What a status-question turn may call besides tools that declare themselves read-only. */
+const STATUS_TURN_TOOLS: ReadonlySet<string> = new Set(["answer_status_question", "ack_message"]);
 
 /**
  * Registers only the tools a credential may use, so `tools/list` never offers
@@ -253,17 +264,20 @@ function filteredToolServer(
   server: McpServer,
   listed: (tool: string) => boolean,
   finishResult: (result: unknown, input: unknown) => unknown = (result) => result,
-  beforeCall?: (tool: string, input: unknown) => Promise<void>,
+  beforeCall?: (tool: string, input: unknown, readOnly: boolean) => Promise<void>,
 ): McpServer {
   return {
     registerTool: ((name: string, ...rest: unknown[]) => {
       if (!listed(name)) return undefined;
       const handler = rest.at(-1) as (...args: unknown[]) => unknown;
+      const config = rest[0];
+      const annotations = isRecord(config) ? config.annotations : undefined;
+      const readOnly = isRecord(annotations) && annotations.readOnlyHint === true;
       return (server.registerTool as (...args: unknown[]) => unknown)(
         name,
         ...rest.slice(0, -1),
         async (...args: unknown[]) => {
-          await beforeCall?.(name, args[0]);
+          await beforeCall?.(name, args[0], readOnly);
           return finishResult(await handler(...args), args[0]);
         },
       );
@@ -379,7 +393,10 @@ export async function createControlMcp(
     },
     finishCoordinatorResult,
     coordinatorScope
-      ? async (tool, input) => {
+      ? async (tool, input, readOnly) => {
+          // Undeclared means refused: a new tool must say it is read-only to run here.
+          if (coordinatorScope.statusTurn && !readOnly && !STATUS_TURN_TOOLS.has(tool))
+            throw new Error(COORDINATOR_STATUS_TURN_REFUSAL);
           const target = COORDINATOR_ENVIRONMENT_ACTIONS.get(tool)?.(isRecord(input) ? input : {});
           if (
             typeof target?.environmentId !== "string" &&

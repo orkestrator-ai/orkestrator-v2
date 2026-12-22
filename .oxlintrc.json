@@ -604,6 +604,7 @@
                   "!**/commands/environment-fork.js",
                   "!**/commands/environment.js",
                   "!**/commands/files.js",
+                  "!**/commands/home-status-sender.js",
                   "!**/commands/local-server-lifecycle.js",
                   "!**/commands/pr-monitor-batch.js",
                   "!**/commands/pr-monitor.js",

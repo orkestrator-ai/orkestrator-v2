@@ -18,6 +18,10 @@ export const NODES_LOG_AREAS = defineLogAreas({
       "seed-files.incomplete": "Seed files for a leaf environment were not all copied.",
       "file-sync.finished":
         "The user synced a file across machines; counts of each outcome only, never paths or content.",
+      "home-status.attempt-failed":
+        "Handing a status question to a project coordinator failed here; the question stays recorded and is retried.",
+      "home-status.advance-failed":
+        "The next status questions could not be started; the due job retries.",
       "contact.record-failed": "The latest controller contact could not be recorded.",
       "controller.link-replacement-refused":
         "An attach for an already attached controller offered a different link proof; the bound link was kept.",

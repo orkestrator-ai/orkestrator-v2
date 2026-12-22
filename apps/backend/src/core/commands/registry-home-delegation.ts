@@ -1,6 +1,5 @@
 import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import {
-  COORDINATOR_MAIL_ADDRESS,
   COORDINATOR_REQUEST_ID_REUSED_ERROR,
   ORKESTRATOR_WORKSPACE_ID,
   coordinatorConversationRunnable,
@@ -18,13 +17,13 @@ import {
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { CommandContext } from "./context.js";
+import { HOME_MAIL_NO_SEND, deliverToMainCoordinator } from "./home-mail-delivery.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { NodeUnavailableError, routedDomainApi, validMailBody } from "../nodes/index.js";
 import {
   actionHash,
   coordinatorReceiptPayloadHash,
   homeDirectory,
-  projectMatchesDirectoryKey,
   withCoordinatorReceipt,
 } from "../coordinator/index.js";
 
@@ -52,20 +51,6 @@ const messages: Record<Outcome["outcome"], string> = {
   "no-agent": `No eligible agent for the main coordinator. No mail sent. ${RETRY_SAME_ID}`,
 };
 
-/**
- * Outcomes where the owner confirmed it sent nothing. Their receipt is
- * released, so the same request ID can deliver once the cause is fixed;
- * every other outcome is stored and replayed so it is never sent twice.
- */
-const NO_SEND: ReadonlySet<Outcome["outcome"]> = new Set([
-  "unavailable",
-  "messaging-disabled",
-  "paused",
-  "controls-off",
-  "startup-failed",
-  "no-agent",
-]);
-
 /** Carries a definitive no-send answer out of the receipt, releasing it. */
 class NoSendRefusal extends Error {
   constructor(readonly answer: Record<string, unknown>) {
@@ -73,103 +58,35 @@ class NoSendRefusal extends Error {
   }
 }
 
-/** Runs on the owning backend. The mail injector owns the only prompt dispatch,
- * including the cold start. Never send a separate startup prompt. */
+/** Runs on the owning backend. */
 async function deliver(context: CommandContext, input: Delivery): Promise<Outcome> {
   const { projectId, repositoryKey, delegationId, instructions } = input;
-  const { storage, coordinators } = context;
-  const failed = (outcome: Outcome["outcome"]): Outcome => ({ projectId, delegationId, outcome });
-  const project =
-    projectId === ORKESTRATOR_WORKSPACE_ID ? null : await storage.getProject(projectId);
-  if (!coordinators || !project) return failed("unavailable");
   if (!validMailBody(instructions) || !/^home-[a-f0-9]{64}$/.test(delegationId))
     throw new Error("Invalid delegation");
-
   // Only a command node that collects updates is offered them; an older one
   // would leave them in this machine's outbox for good.
   const homeReports = input.homeReports === true;
-  const sender = {
-    kind: "system",
-    source: "home-delegation",
+  const { outcome, sent } = await deliverToMainCoordinator(context, {
     controllerId: input.controllerId,
-    repositoryKey,
     projectId,
-    resourceId: delegationId,
-    ...(homeReports ? { homeReports } : {}),
-  } as const;
-  const mail = {
+    repositoryKey,
     requestId: delegationId,
-    toEnvironmentId: COORDINATOR_MAIL_ADDRESS,
-    toTabId: "",
+    source: "home-delegation",
     subject: "Implementation request from Orkestrator",
     body: instructions,
-  };
-  // A retried node write must not even reopen a main the user has since closed.
-  let sent = await storage.replayAgentMail(sender, mail);
-  if (!sent) {
-    // The command node resolved the key from cached summaries. A project whose
-    // repository changed in place under the same id is not the one it named.
-    if (!projectMatchesDirectoryKey(project, repositoryKey)) return failed("unavailable");
-    const settings = normalizeAgentMessagingSettings(
-      (await storage.loadConfig()).global.agentMessaging,
-    );
-    if (!settings.enabled || settings.paused) return failed("messaging-disabled");
-    try {
-      const snapshot = await coordinators.ensure(projectId);
-      if (snapshot.workspace.lifecycleState !== "ready") return failed("paused");
-      if (!snapshot.controlMcp.running) return failed("controls-off");
-      const { workspace, main } = await coordinators.ensureMainConversation(projectId);
-      if (!coordinatorConversationRunnable(workspace, main)) return failed("startup-failed");
-      const provider = main.agent && snapshot.providerAvailability[main.agent];
-      if (!provider?.available || !provider.delegation) return failed("no-agent");
-    } catch {
-      return failed("startup-failed");
-    }
-    sent = await storage.sendAgentMail(sender, mail);
-  }
-  const receipt = {
+    ...(homeReports ? { homeReports } : {}),
+  });
+  return {
     projectId,
     delegationId,
-    messageId: sent.id,
-    ...(sent.from.kind === "system" && sent.from.homeReports ? { homeReports: true } : {}),
+    ...(sent
+      ? {
+          messageId: sent.id,
+          ...(sent.from.kind === "system" && sent.from.homeReports ? { homeReports: true } : {}),
+        }
+      : {}),
+    outcome,
   };
-  if (sent.placement === "pending-inject") {
-    try {
-      await context.drainAgentMail?.();
-      sent = await storage.getAgentMailMessage(sent.toEnvironmentId, sent.toTabId, sent.id);
-    } catch {
-      return { ...receipt, outcome: "verifying" };
-    }
-  }
-  if (sent.placement === "injected") return { ...receipt, outcome: "delivered" };
-  // A muted inbox keeps nothing: the bounce lives only in the send record.
-  if (sent.placement === "bounced") return { ...receipt, outcome: "rejected" };
-  if (sent.placement !== "pending-inject") return { ...receipt, outcome: "held" };
-  const reason = sent.placementReason;
-  if (reason === "verifying") return { ...receipt, outcome: "verifying" };
-  // A start that recorded a startup error is not retried by the drain until
-  // someone retries the conversation, so "will retry automatically" is wrong.
-  if (await startupBlocked(context, projectId, sent))
-    return { ...receipt, outcome: "startup-blocked" };
-  return { ...receipt, outcome: reason === "retrying" ? reason : "queued" };
-}
-
-async function startupBlocked(
-  context: CommandContext,
-  projectId: string,
-  sent: { toEnvironmentId: string; toTabId: string },
-): Promise<boolean> {
-  try {
-    const workspace = await context.storage.coordinators.getCoordinatorWorkspace(projectId);
-    const addressed = workspace?.conversations.find(
-      (conversation) =>
-        coordinatorRuntimeId(workspace.id, conversation.id) === sent.toEnvironmentId &&
-        conversation.tabId === sent.toTabId,
-    );
-    return Boolean(addressed?.startupError);
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -236,7 +153,7 @@ async function dispatch(
       ...(outcome.outcome === "rejected" ? { rejected: true } : {}),
       ...(outcome.homeReports === true ? { homeReports: true } : {}),
       messageId: outcome.messageId,
-      noSend: NO_SEND.has(outcome.outcome),
+      noSend: HOME_MAIL_NO_SEND.has(outcome.outcome),
     };
   } catch (error) {
     // Both answers come before the target could act: an older machine that

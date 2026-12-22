@@ -2429,15 +2429,20 @@ export function SharedNativeAgentController({
   const suborkActions = useMemo<SuborkGroupActions>(
     () => ({
       openTranscript: (batchId, suborkId) => setOpenSubork({ batchId, suborkId }),
-      stop: (batchId) =>
-        backendForScope(composeScope).stopNativeAgentSuborks({
-          environmentId: data.environmentId,
-          agent: platform,
-          logicalSessionKey: sessionKey,
-          batchId,
-        }),
+      // The group outlives a failed state read; stopping it needs a current one.
+      ...(sessionStateAuthoritative
+        ? {
+            stop: (batchId: string) =>
+              backendForScope(composeScope).stopNativeAgentSuborks({
+                environmentId: data.environmentId,
+                agent: platform,
+                logicalSessionKey: sessionKey,
+                batchId,
+              }),
+          }
+        : {}),
     }),
-    [composeScope, data.environmentId, platform, sessionKey],
+    [composeScope, data.environmentId, platform, sessionKey, sessionStateAuthoritative],
   );
   const openSuborkBatch = openSubork
     ? projection?.suborks?.find((batch) => batch.id === openSubork.batchId)

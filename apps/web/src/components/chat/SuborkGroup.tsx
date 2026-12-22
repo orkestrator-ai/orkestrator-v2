@@ -138,12 +138,13 @@ export const SuborkGroup = memo(function SuborkGroup({
   const { suborks } = batch;
   const running = batch.status === "running";
   const note = deliveryNote(batch);
+  const stopCall = actions?.stop;
   const stop = () => {
-    if (!actions) return;
+    if (!stopCall) return;
     setStopping(true);
     setStopError(undefined);
     void Promise.resolve()
-      .then(() => actions.stop(batch.id))
+      .then(() => stopCall(batch.id))
       .catch(() => setStopError("Could not stop these suborks. Try again."))
       .finally(() => setStopping(false));
   };
@@ -194,7 +195,7 @@ export const SuborkGroup = memo(function SuborkGroup({
               )}
             />
           </button>
-          {running && actions ? (
+          {running && stopCall ? (
             <button
               type="button"
               aria-label="Stop these suborks"

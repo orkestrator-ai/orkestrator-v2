@@ -9,6 +9,7 @@ import {
   isNativeAgentSessionStateUpdate,
   isNativeAgentTranscriptUpdate,
   mergeNativeAgentDiscoveryAnswer,
+  nativeAgentCapabilities,
   type NativeAgentDiscoveryView,
   type NativeAgentViewIdentity,
 } from "./native-agent.js";
@@ -32,6 +33,90 @@ describe("an `unchanged` answer's freshness marker (2004)", () => {
     expect(isNativeAgentTranscriptUpdate({ ...unchanged, freshness: "fresh" })).toBe(false);
     // State answers share the envelope and never carry it; an absent one is valid.
     expect(isNativeAgentSessionStateUpdate(unchanged)).toBe(true);
+  });
+});
+
+describe("a state snapshot's suborks", () => {
+  const snapshot = (extra: Record<string, unknown>) => ({
+    viewVersion: 1,
+    status: "snapshot",
+    token: "s1",
+    value: {
+      identity,
+      connection: "connected",
+      turn: { phase: "idle" },
+      interactions: [],
+      composerControls: [],
+      capabilities: nativeAgentCapabilities("codex"),
+      notices: [],
+      ...extra,
+    },
+  });
+  const subork = { id: "a", name: "Astra opinion", status: "running" };
+  const batch = {
+    id: "batch-1",
+    createdAt: "2026-12-22T16:18:00.000Z",
+    status: "running",
+    delivery: "waiting",
+    suborks: [subork],
+  };
+
+  test("may be omitted, empty or populated", () => {
+    expect(isNativeAgentSessionStateUpdate(snapshot({}))).toBe(true);
+    for (const suborks of [
+      [],
+      [batch],
+      [{ ...batch, suborks: [] }],
+      [
+        {
+          ...batch,
+          settledAt: "2026-12-22T16:20:00.000Z",
+          deliveryDetail: "muted",
+          suborks: [
+            {
+              ...subork,
+              agent: "codex",
+              model: "gpt",
+              modelLabel: "GPT",
+              line: "Reading",
+              startedAt: "2026-12-22T16:18:00.000Z",
+              endedAt: "2026-12-22T16:19:00.000Z",
+              tokens: 900,
+              readOnly: "advisory",
+              guarded: true,
+              transcriptRevision: 2,
+            },
+          ],
+        },
+      ],
+      // A newer backend's agent or status does not cost the reader the session.
+      [{ ...batch, status: "paused", suborks: [{ ...subork, agent: "new", status: "paused" }] }],
+    ]) {
+      expect(isNativeAgentSessionStateUpdate(snapshot({ suborks }))).toBe(true);
+    }
+  });
+
+  test("are refused when a row could not be drawn from them", () => {
+    const { suborks: _children, ...childless } = batch;
+    for (const suborks of [
+      {},
+      null,
+      "batch-1",
+      [null],
+      [[]],
+      [childless],
+      [{ ...batch, id: "" }],
+      [{ ...batch, createdAt: 1 }],
+      [{ ...batch, suborks: {} }],
+      [{ ...batch, suborks: [null] }],
+      [{ ...batch, suborks: [{ ...subork, name: undefined }] }],
+      [{ ...batch, suborks: [{ ...subork, line: { text: "Reading" } }] }],
+      [{ ...batch, suborks: [{ ...subork, tokens: null }] }],
+      Array.from({ length: 513 }, () => batch),
+      [{ ...batch, suborks: Array.from({ length: 513 }, () => subork) }],
+    ]) {
+      expect(isNativeAgentSessionStateUpdate(snapshot({ suborks }))).toBe(false);
+    }
   });
 });
 

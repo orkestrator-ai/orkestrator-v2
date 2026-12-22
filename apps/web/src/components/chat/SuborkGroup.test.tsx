@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { NativeAgentSuborkBatchView } from "@orkestrator/protocol/suborks";
 import { useMessagePartExpansionStore } from "@/stores/messagePartExpansionStore";
 import { NativeMessage } from "./NativeMessage";
-import { SuborkGroupActionsContext } from "./subork-context";
+import { SuborkGroupActionsContext, type SuborkGroupActions } from "./subork-context";
 import { SuborkGroup } from "./SuborkGroup";
 
 const BATCH: NativeAgentSuborkBatchView = {
@@ -123,6 +123,19 @@ describe("SuborkGroup", () => {
     cleanup();
     renderGroup({ ...BATCH, status: "settled", settledAt: "2026-11-04T00:05:00.000Z" });
     expect(screen.queryByRole("button", { name: "Stop these suborks" }) === null).toBe(true);
+  });
+
+  test("without a current session state the call offers no Stop, and its rows still open", () => {
+    const openTranscript = mock();
+    const actions: SuborkGroupActions = { openTranscript };
+    render(
+      <SuborkGroupActionsContext.Provider value={actions}>
+        <SuborkGroup batch={BATCH} expansionKey="no-stop" />
+      </SuborkGroupActionsContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Stop these suborks" }) === null).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /Sol review\. Running/ }));
+    expect(openTranscript).toHaveBeenCalledWith("batch-1", "b");
   });
 
   test("says when the answers did not reach the agent", () => {

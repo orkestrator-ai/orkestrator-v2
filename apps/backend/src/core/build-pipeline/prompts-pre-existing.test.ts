@@ -9,7 +9,9 @@
  * and updated on 2026-12-03 when the validation report guide gained its
  * `outcome` and test counts, and on 2026-12-07 when the pipeline Address
  * guidance gained the rule that only the pull request stage opens a pull
- * request; change them only when the excuse-path text is meant to change.
+ * request, and on 2026-12-22 when the rerun rule gained its exception for a
+ * command that stopped early; change them only when the excuse-path text is
+ * meant to change.
  */
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
@@ -70,7 +72,7 @@ const builders: Array<{
   },
   {
     name: "Multi Review instruction with the rerun rule",
-    digest: "d3046e692f795b657732f15734815162a16f4c70130793c39e9bf6a7452822d1",
+    digest: "5b4d78121b9c9e387e66afffd7bb7e3083ed4bcfcc8f9a17f1abdaea8c7b803d",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,
@@ -82,7 +84,7 @@ const builders: Array<{
   },
   {
     name: "Multi Review instruction with verified checks",
-    digest: "9059bb7978bfc95f89b1df016a12d8177fba43317f3ef14732c2848fde53498b",
+    digest: "5e8ab13f5381d71f4e482ba83d899417415312c8be00467c1c69c5a57a4fed44",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,

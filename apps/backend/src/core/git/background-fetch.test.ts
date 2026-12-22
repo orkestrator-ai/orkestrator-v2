@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -54,38 +54,40 @@ async function fetchHead(cwd: string): Promise<string> {
   return fs.readFile(file, "utf8");
 }
 
-beforeEach(async () => {
-  savedEnv = { ...process.env };
-  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ork-background-fetch-")));
-  // Isolate from the developer's own Git configuration; the code under test
-  // spawns Git with process.env.
-  await fs.writeFile(path.join(root, "gitconfig"), "");
-  process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig");
-  process.env.GIT_CONFIG_NOSYSTEM = "1";
-  process.env.GIT_TERMINAL_PROMPT = "0";
-
-  remote = path.join(root, "remote.git");
-  publisher = path.join(root, "publisher");
-  checkout = path.join(root, "checkout");
-  await git(root, "init", "-q", "--bare", "-b", "main", remote);
-  await git(root, "init", "-q", "-b", "main", publisher);
+/**
+ * The remote, its publisher and a checkout under `base`: two dozen Git spawns,
+ * so the file builds them once and each test copies them.
+ */
+async function buildRepositories(base: string): Promise<void> {
+  remote = path.join(base, "remote.git");
+  publisher = path.join(base, "publisher");
+  checkout = path.join(base, "checkout");
+  await git(base, "init", "-q", "--bare", "-b", "main", remote);
+  await git(base, "init", "-q", "-b", "main", publisher);
+  // Detached maintenance could change the object directory during a copy.
+  await git(publisher, "config", "maintenance.auto", "false");
   await git(publisher, "remote", "add", "origin", remote);
   await publish("base.txt");
   await publish("side.txt", "side");
-  await git(root, "clone", "-q", remote, checkout);
+  await git(base, "clone", "-q", "-c", "maintenance.auto=false", remote, checkout);
 
   // What the person in the checkout last fetched by hand.
   await git(checkout, "fetch", "-q", "origin", "side");
-  expect(await fetchHead(checkout)).toContain("'side'");
-});
+}
 
-afterEach(async () => {
-  for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT"]) {
-    if (savedEnv[key] === undefined) delete process.env[key];
-    else process.env[key] = savedEnv[key];
+/** Copies the template to `root` and points both clones at the copied remote. */
+async function copyRepositories(template: string): Promise<void> {
+  await fs.cp(template, root, { recursive: true });
+  remote = path.join(root, "remote.git");
+  publisher = path.join(root, "publisher");
+  checkout = path.join(root, "checkout");
+  for (const clone of [publisher, checkout]) {
+    const config = path.join(clone, ".git", "config");
+    const contents = await fs.readFile(config, "utf8");
+    expect(contents).toContain(template);
+    await fs.writeFile(config, contents.replaceAll(template, root));
   }
-  await fs.rm(root, { recursive: true, force: true });
-});
+}
 
 describe("backgroundFetchArgs", () => {
   test("names one remote-tracking ref, skips tags and suppresses FETCH_HEAD", () => {
@@ -113,6 +115,50 @@ describe("backgroundFetchArgs", () => {
 });
 
 describe("background fetches leave FETCH_HEAD alone", () => {
+  let template: string;
+
+  /** Isolates Git from the developer's configuration; the code under test spawns it with process.env. */
+  function isolateGit(): void {
+    savedEnv = { ...process.env };
+    process.env.GIT_CONFIG_GLOBAL = path.join(template, "gitconfig");
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
+    process.env.GIT_TERMINAL_PROMPT = "0";
+  }
+
+  function restoreGit(): void {
+    for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT"]) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  }
+
+  beforeAll(async () => {
+    template = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ork-fetch-template-")));
+    await fs.writeFile(path.join(template, "gitconfig"), "");
+    isolateGit();
+    try {
+      await buildRepositories(template);
+    } finally {
+      restoreGit();
+    }
+  });
+
+  afterAll(async () => {
+    await fs.rm(template, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ork-background-fetch-")));
+    isolateGit();
+    await copyRepositories(template);
+    expect(await fetchHead(checkout)).toContain("'side'");
+  });
+
+  afterEach(async () => {
+    restoreGit();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
   test("the worktree fetch scheduler moves origin/<ref> in a linked worktree", async () => {
     const worktree = path.join(root, "worktree");
     await git(checkout, "worktree", "add", "-q", "-b", "work", worktree, "origin/main");

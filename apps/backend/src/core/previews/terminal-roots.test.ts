@@ -45,7 +45,11 @@ describe("preview terminal process roots", () => {
     "the spawned local setup terminal is a managed root until it exits",
     async () => {
       const harness = await createPreviewHarness();
-      const runtime = new BackendRuntime({ emit: () => undefined });
+      // The setup shell ends in `exec <shell> -l`, which ignores SIGTERM: escalate fast.
+      const runtime = new BackendRuntime({
+        emit: () => undefined,
+        terminals: { terminateGraceMs: 50 },
+      });
       const originalShell = process.env.SHELL;
       // This tests managed process roots, not the host user's interactive shell setup.
       process.env.SHELL = "/bin/sh";

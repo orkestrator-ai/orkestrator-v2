@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
@@ -159,6 +160,47 @@ describe("StorageDatabase", () => {
       (db.db.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode,
     ).toBe("wal");
     expect(db.schemaVersion()).toBe(1);
+  });
+
+  test("creates every missing index or none, and a reopen after a failure retries them all", async () => {
+    const directory = await dataDir();
+    const options = { unownedRowIndexes: ["owned"] };
+    const indexes = [
+      "store_rows_malformed_owned",
+      "store_rows_position",
+      "store_rows_unowned_owned",
+    ];
+    const present = (db: Database) =>
+      (
+        db
+          .query(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'store_rows_%' ORDER BY name",
+          )
+          .all() as Array<{ name: string }>
+      )
+        .map((row) => row.name)
+        .filter((name) => indexes.includes(name));
+    const first = database(directory, options);
+    first.writeStore("owned", { a: { owner: "o" } });
+    expect(present(first.db)).toEqual(indexes);
+    first.close();
+
+    // A table with the second index's name makes its creation fail for real.
+    const raw = new Database(path.join(directory, STORAGE_DATABASE_FILE), { strict: true });
+    try {
+      for (const index of indexes) raw.exec(`DROP INDEX ${index}`);
+      raw.exec("CREATE TABLE store_rows_unowned_owned (x)");
+      expect(() => database(directory, options)).toThrow("store_rows_unowned_owned");
+      // The first index, already created in that transaction, went with it.
+      expect(present(raw)).toEqual([]);
+      raw.exec("DROP TABLE store_rows_unowned_owned");
+    } finally {
+      raw.close();
+    }
+
+    const reopened = database(directory, options);
+    expect(present(reopened.db)).toEqual(indexes);
+    expect(reopened.readStore("owned")?.value).toEqual({ a: { owner: "o" } });
   });
 
   test("round-trips every layout and reports absent stores as null", async () => {

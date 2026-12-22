@@ -549,8 +549,9 @@ export class StorageDatabase {
         }>
       ).map((row) => row.name),
     );
+    const missing: string[] = [];
     if (!present.has("store_rows_position")) {
-      this.db.exec(
+      missing.push(
         "CREATE INDEX IF NOT EXISTS store_rows_position ON store_rows (store, collection, position)",
       );
     }
@@ -561,10 +562,17 @@ export class StorageDatabase {
       ...this.malformedRowIndexes.values(),
     ]) {
       if (present.has(index.name)) continue;
-      this.db.exec(
+      missing.push(
         `CREATE INDEX IF NOT EXISTS ${index.name} ON store_rows (key) WHERE ${index.where}`,
       );
     }
+    if (missing.length === 0) return;
+    // One commit, and so one sync, for all of them.
+    this.db
+      .transaction(() => {
+        for (const statement of missing) this.db.exec(statement);
+      })
+      .immediate();
   }
 
   /**

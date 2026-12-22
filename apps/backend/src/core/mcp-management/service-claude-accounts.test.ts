@@ -21,7 +21,8 @@ afterEach(async () => {
 function withAccount(env: NodeJS.ProcessEnv = {}) {
   let accountHome = "";
   const homes = { value: [] as string[] };
-  fixture = createFixture({ env, claudeAccountHomes: async () => homes.value });
+  // Long enough for a free lock, short enough to wait out a held one.
+  fixture = createFixture({ env, claudeAccountHomes: async () => homes.value, lockWaitMs: 200 });
   accountHome = path.join(fixture.root, "accounts", "claude", "a1");
   mkdirSync(accountHome, { recursive: true });
   const accountJson = path.join(accountHome, ".claude.json");
@@ -196,7 +197,7 @@ describe("Claude account copies", () => {
       later: { type: "stdio", command: "y" },
     });
     expect(readFileSync(brokenJson, "utf8")).toBe("{ incomplete");
-  }, 10_000);
+  });
 
   test("with the backend's own CLAUDE_CONFIG_DIR, accounts copy another file: no note, no copy", async () => {
     const configDir = "/nonexistent-claude-config-dir";

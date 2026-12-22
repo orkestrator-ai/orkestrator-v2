@@ -32,6 +32,7 @@ export class ClaudeAccountCopies {
     private readonly homes: ClaudeAccountHomes | undefined,
     env: NodeJS.ProcessEnv,
     home: string,
+    private readonly lockWaitMs?: number,
   ) {
     this.hostJson = path.resolve(hostClaudeJsonPath(env, home));
   }
@@ -72,7 +73,7 @@ export class ClaudeAccountCopies {
   async refresh(spec: SourceSpec): Promise<void> {
     if (!this.copied(spec)) return;
     for (const home of await this.list()) {
-      await syncClaudeAccountSettings(home, this.hostJson).catch(() => undefined);
+      await syncClaudeAccountSettings(home, this.hostJson, this.lockWaitMs).catch(() => undefined);
     }
   }
 }

@@ -48,6 +48,7 @@ import {
   type PromptQueueListLoader,
   type PromptQueueLoader,
 } from "@/lib/prompt-queue-persistence";
+import { adoptChangedModelCatalog } from "@/lib/model-catalog-refreshed";
 import { createPromptQueueSources } from "@/lib/prompt-queue-sources";
 import { configStore } from "@/stores/configStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
@@ -697,10 +698,27 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
  * Every registration, in the order they bind and their resync reads start.
  * Projects and environments come first: later phases read those collections.
  */
+/**
+ * Each node's saved model lists. No resync phase: every picker reads its lists
+ * when it opens, which recovers a change this window missed.
+ */
+const modelCatalogHandlers = defineStoreResourceHandlers(
+  "model-catalog",
+  "every-scope",
+  (context) => {
+    context.onResourceChanged("model-catalog", () =>
+      adoptChangedModelCatalog(context.scope).catch((error: unknown) => {
+        log.warn("model-catalog.refresh-failed", { error: formatLogError(error) });
+      }),
+    );
+  },
+);
+
 export const STORE_RESOURCE_HANDLERS: readonly StoreResourceHandlers[] = [
   projectResourceHandlers,
   environmentResourceHandlers,
   configHandlers,
+  modelCatalogHandlers,
   agentMailHandlers,
   promptQueueHandlers,
   sessionHandlers,

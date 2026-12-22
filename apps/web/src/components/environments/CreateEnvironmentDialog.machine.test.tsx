@@ -8,7 +8,7 @@ import * as machineViews from "@/components/federation/useMachineViews";
 import type { MachineView } from "@/lib/federation/aggregate";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
 import { portalStore } from "@/lib/portal/portal-store";
-import { MODEL_CATALOG_REFRESHED_EVENT } from "@/components/settings/agent/refresh-model-catalog";
+import { MODEL_CATALOG_REFRESHED_EVENT } from "@/lib/model-catalog-refreshed";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { configStore } from "@/stores/configStore";
 import { appCommandStore } from "@/test/app-command-store";

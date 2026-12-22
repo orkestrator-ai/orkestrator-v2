@@ -1,15 +1,7 @@
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import * as backend from "@/lib/backend";
-import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { hydrateAgentModelCatalogCache } from "@/lib/agent-model-catalog-cache";
-
-export const MODEL_CATALOG_REFRESHED_EVENT = "orkestrator:model-catalog-refreshed";
-
-/** A null target means the window's command node. */
-export function modelCatalogRefreshTargetsScope(event: Event, scope: NodeScope): boolean {
-  const nodeId = (event as CustomEvent<string | null>).detail ?? null;
-  return nodeId === null ? scope.role === "command" : scope.nodeId === nodeId;
-}
+import { announceModelCatalogRefreshed } from "@/lib/model-catalog-refreshed";
 
 type GlobalCatalogAgent = Exclude<AgentPlatform, "opencode">;
 type RefreshResult = { agent: AgentPlatform; modelCount: number };
@@ -55,10 +47,6 @@ export async function refreshSettingsModelCatalog(
     result = await dependencies.refreshGlobal(platform);
   }
   await dependencies.hydrate();
-  const event = new CustomEvent(MODEL_CATALOG_REFRESHED_EVENT, {
-    detail: dependencies.nodeId ?? null,
-  });
-  if (dependencies.dispatch) dependencies.dispatch(event);
-  else window.dispatchEvent(event);
+  announceModelCatalogRefreshed(dependencies.nodeId ?? null, dependencies.dispatch);
   return result;
 }

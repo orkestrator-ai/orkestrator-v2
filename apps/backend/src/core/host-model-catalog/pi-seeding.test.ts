@@ -353,6 +353,35 @@ describe("discoverHostPiModelCatalog", () => {
     expect(spawns).toHaveLength(2);
   });
 
+  test("a forced probe after a sign-in does not join one asked for before it", async () => {
+    const firstGate = Promise.withResolvers<void>();
+    let generation = 0;
+    stubBridgeSpawn(async (spawned) => {
+      generation += 1;
+      return listenAsBridge(
+        Number(spawned.env.PORT),
+        spawned.env.PI_BRIDGE_TOKEN ?? "",
+        generation === 1
+          ? async () => {
+              await firstGate.promise;
+              return [{ id: "provider/old" }];
+            }
+          : [{ id: "provider/fresh" }],
+      );
+    });
+
+    const before = discoverHostPiModelCatalog(context(), true);
+    const joined = discoverHostPiModelCatalog(context(), true);
+    context().runtime.localServers.catalogSeeds.requestSignInRefresh("pi");
+    const after = discoverHostPiModelCatalog(context(), true);
+    firstGate.resolve();
+
+    expect(joined).toBe(before);
+    expect((await before)[0]?.id).toBe("provider/old");
+    expect((await after)[0]?.id).toBe("provider/fresh");
+    expect(spawns).toHaveLength(2);
+  });
+
   test("does not re-probe within the backoff after an empty catalogue", async () => {
     stubBridgeSpawn(async (spawned) =>
       listenAsBridge(Number(spawned.env.PORT), spawned.env.PI_BRIDGE_TOKEN ?? "", []),

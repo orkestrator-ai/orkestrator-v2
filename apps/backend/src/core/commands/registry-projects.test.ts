@@ -3,6 +3,9 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createCommandRegistry } from "./registry.js";
 import type { CommandContext } from "./context.js";
 import { registerProjectCommands, withDefaultBranches } from "./registry-projects.js";
+import { hostAgentVersion } from "../host-agent-version.js";
+import { readClaudeDefaultModel } from "../claude-default-model.js";
+import type { AgentModel } from "@orkestrator/protocol/native-agent";
 import { HostCatalogSeeds } from "../host-model-catalog/seeds.js";
 import type { Project } from "../models.js";
 
@@ -166,10 +169,17 @@ describe("projectless bug report catalogue", () => {
           scopes.push(scope);
           return openCode;
         },
-        cacheOpenCodeModelCatalog: async (scope: string, models: unknown[]) => {
-          scopes.push(scope);
+        cacheHostOpenCodeModels: async (
+          models: unknown[],
+          target: { hostScope: string; projectId?: string },
+        ) => {
+          scopes.push(target.projectId ?? target.hostScope);
           openCode = { models };
+          return true;
         },
+        listOpenCodeModelCatalogScopes: async () => [],
+        confirmHostModelCatalog: async () => undefined,
+        announceModelCatalogChanged: () => undefined,
       },
     } as unknown as CommandContext;
     const commands = new Map();
@@ -266,19 +276,19 @@ test("a summary read naming held icon hashes sends those icons by name alone (ne
 
 describe("host catalogue reads refresh a stale Codex list", () => {
   function registryWith(codexUpdatedAt: string) {
+    const checks: Record<string, unknown> = {
+      codex: { version: hostAgentVersion("codex"), at: codexUpdatedAt },
+    };
+    const announced = Promise.withResolvers<string>();
     const cache: Record<string, unknown> = {
       schemaVersion: 1,
       codex: { updatedAt: codexUpdatedAt, models: [{ id: "gpt-6.1-sol", name: "GPT-6.1-Sol" }] },
     };
-    const downloaded = Promise.withResolvers<void>();
-    const refresh = mock(async (_context: unknown, agent: string) => {
-      downloaded.resolve();
-      return {
-        agent,
-        accountLoginKey: agentAccountLoginKey(),
-        models: [{ id: "gpt-6.2-sol", name: "GPT-6.2-Sol" }],
-      };
-    });
+    const refresh = mock(async (_context: unknown, agent: string) => ({
+      agent,
+      accountLoginKey: agentAccountLoginKey(),
+      models: [{ id: "gpt-6.2-sol", name: "GPT-6.2-Sol" }],
+    }));
     const context = {
       runtime: {
         localServers: { catalogSeeds: new HostCatalogSeeds() },
@@ -286,7 +296,10 @@ describe("host catalogue reads refresh a stale Codex list", () => {
       },
       storage: {
         agentAccounts: { loadAgentAccounts: async () => ({ active: {} }) },
-        getAgentModelCatalogCache: async () => cache,
+        getAgentModelCatalogCache: async () => ({ ...cache }),
+        getHostModelCatalogChecks: async () => checks,
+        forgetHostModelCatalogCheck: async () => undefined,
+        announceModelCatalogChanged: announced.resolve,
         cacheAgentModelCatalog: async (agent: string, models: unknown[]) => {
           cache[agent] = { updatedAt: new Date().toISOString(), models };
           return cache;
@@ -301,26 +314,27 @@ describe("host catalogue reads refresh a stale Codex list", () => {
     );
     const read = (args: Record<string, unknown>) =>
       commands.get("get_agent_model_catalog_cache")(args, context);
-    return { cache, refresh, downloaded: downloaded.promise, read };
+    return { cache, refresh, announced: announced.promise, read };
   }
 
   const twoDaysAgo = () => new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
 
   test("a launcher's read answers from the cache and refreshes behind it", async () => {
-    const { cache, refresh, downloaded, read } = registryWith(twoDaysAgo());
+    const { cache, refresh, announced, read } = registryWith(twoDaysAgo());
     const answered = await read({});
     expect(answered.codex.models.map((model: { id: string }) => model.id)).toEqual(["gpt-6.1-sol"]);
-    await downloaded;
-    await Bun.sleep(0);
+    expect(await announced).toBe("codex");
     expect(refresh).toHaveBeenCalledTimes(1);
     expect((cache.codex as { models: Array<{ id: string }> }).models[0]!.id).toBe("gpt-6.2-sol");
   });
 
-  test("startup's seeding read waits for the refresh", async () => {
-    const { refresh, read } = registryWith(twoDaysAgo());
+  test("startup's seeding read answers with the saved list and announces the new one", async () => {
+    const { cache, refresh, announced, read } = registryWith(twoDaysAgo());
     const answered = await read({ seed: true });
+    expect(answered.codex.models.map((model: { id: string }) => model.id)).toEqual(["gpt-6.1-sol"]);
+    expect(await announced).toBe("codex");
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(answered.codex.models.map((model: { id: string }) => model.id)).toEqual(["gpt-6.2-sol"]);
+    expect((cache.codex as { models: Array<{ id: string }> }).models[0]!.id).toBe("gpt-6.2-sol");
   });
 
   test("the pre-render read and a fresh list start nothing", async () => {
@@ -438,6 +452,44 @@ describe("native model catalogue with a running Codex bridge", () => {
       } finally {
         runtime.shutdown();
       }
+    });
+  }
+
+  for (const container of [false, true]) {
+    test(`a ${container ? "container keeps" : "local environment drops"} its own Claude list once the host has a newer one`, async () => {
+      await withRegistry(
+        async ({ context, readNative }) => {
+          await context.storage.updateEnvironment("e1", {
+            claudeModelCatalog: {
+              environmentId: "e1",
+              models: [
+                { id: "old-opus", name: "Old Opus" },
+                { id: "default", name: "Default", resolvedModel: "claude-opus-5-5" },
+              ],
+              source: "sdk",
+              fetchedAt: new Date(0).toISOString(),
+              stale: false,
+            },
+          });
+          const hostDefault = {
+            id: "default",
+            name: "Default",
+            resolvedModel: "claude-opus-5-6",
+          };
+          await context.storage.cacheAgentModelCatalog("claude", [claudeModel, hostDefault]);
+          const models = (await readNative()) as AgentModel[];
+          const shown = models.filter((model) => model.platform === "claude");
+          expect(shown.map((model) => model.id).toSorted()).toEqual([
+            "default",
+            container ? "old-opus" : claudeModel.id,
+          ]);
+          // What the picker describes as Default is what a launch names.
+          const described = shown.find((model) => model.id === "default")?.resolvedModel;
+          expect(described).toBe(container ? "claude-opus-5-5" : "claude-opus-5-6");
+          expect(await readClaudeDefaultModel(context.storage, "e1")).toBe(described);
+        },
+        { container },
+      );
     });
   }
 

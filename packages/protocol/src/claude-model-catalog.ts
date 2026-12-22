@@ -88,6 +88,25 @@ export function claudeReasoningSelection(
   return parameterValues?.ultracode === true ? CLAUDE_ULTRACODE_REASONING_ID : reasoningId;
 }
 
+/**
+ * The model id to give Claude Code for a selection.
+ *
+ * Claude Code does not start "default" (or no model at all) on the model its
+ * own catalogue lists for that row: signed in, it can start on a model picked
+ * elsewhere on the Claude account. Only a later model switch follows the
+ * catalogue. So a launch names the model the row resolves to, which is the one
+ * the picker describes. Measured on 2.1.354. Without a catalogue row that says,
+ * the selection is left as it was.
+ */
+export function claudeLaunchModel(
+  selected: string | undefined,
+  models: readonly { id: string; resolvedModel?: string }[] | undefined,
+): string | undefined {
+  const model = selected?.trim();
+  if (model && model !== "default") return selected;
+  return models?.find((entry) => entry.id === "default")?.resolvedModel?.trim() || selected;
+}
+
 /** The fields of a Claude catalogue entry its parameters depend on. */
 export interface ClaudeParameterModel {
   id: string;

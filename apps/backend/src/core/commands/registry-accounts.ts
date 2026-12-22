@@ -97,6 +97,10 @@ import { readSessionAgentAccount } from "../agent-accounts/session.js";
 import { cachedPlanUsage, readProjectUsageLimits } from "../agent-usage-limits.js";
 import { openAgentSignInTerminal, readHostAgentSignIns } from "../agent-sign-ins.js";
 import {
+  refreshHostModelCatalog,
+  refreshHostModelCatalogAfterSignIn,
+} from "../host-model-catalog/index.js";
+import {
   openCodeProviderLogin,
   openCodeProviderLoginProgress,
 } from "../opencode2/provider-login.js";
@@ -330,7 +334,9 @@ export function registerAgentAccountCommands(
           await retireHostLogin(context, platform);
         if (ok && (platform === "pi" || platform === "grok"))
           context.runtime.localServers.markLoginStale(platform);
-        context.runtime.localServers.catalogSeeds.resetCooldown(platform);
+        if (ok && action !== "logout")
+          refreshHostModelCatalogAfterSignIn(context, platform, refreshHostModelCatalog);
+        else context.runtime.localServers.catalogSeeds.resetCooldown(platform);
         context.emit(agentAccountsChangedEvent, { platform });
       },
       args.apiKey,
@@ -545,6 +551,7 @@ export function registerOpenCodeProviderLoginCommands(register: CommandRegistrar
       asString(args.key, "key"),
       asOpenCodeAuthInputs(args.metadata, "metadata"),
     );
+    refreshHostModelCatalogAfterSignIn(context, "opencode", refreshHostModelCatalog);
   });
   define(removeOpenCodeProviderLoginCommand, async (args, context) => {
     await openCodeProviderLogin.signOut(context, asNonBlankString(args.providerId, "providerId"));
@@ -557,6 +564,8 @@ export function registerOpenCodeProviderLoginCommands(register: CommandRegistrar
       providerLabel: asOptionalString(args.providerLabel),
       method: args.method,
       inputs: asOpenCodeAuthInputs(args.inputs, "inputs"),
+      onSignedIn: () =>
+        refreshHostModelCatalogAfterSignIn(context, "opencode", refreshHostModelCatalog),
     });
   });
   define(getOpenCodeProviderLoginCommand, async (_args, context) => {

@@ -17,6 +17,7 @@ import { MessageShell } from "@/components/chat/MessageShell";
 import { ProviderFailureAlert } from "@/components/chat/ProviderFailureAlert";
 import { NATIVE_TERMINAL_ERROR_MESSAGE_ID_PREFIX } from "@orkestrator/protocol/native-terminal-rows";
 import { MessageCopyButton } from "@/components/chat/MessageCopyButton";
+import { userPromptCopyText } from "@/lib/chat/user-prompt-display";
 import { ClaudeAuthRecoveryCard } from "@/components/claude/ClaudeAuthRecoveryCard";
 import { isClaudeAuthenticationFailureMessage } from "@/lib/claude-auth";
 import { OpenCodeAuthRecoveryAction } from "@/components/opencode/OpenCodeAuthRecoveryAction";
@@ -192,20 +193,22 @@ export const NativeMessage = memo(function NativeMessage({
   const userCopyContent = isUser
     ? message.parts
         .flatMap((part) => {
-          if (part.type === "text" || part.type === "async-question") return [part.content];
+          // Copy gives the clean mention; edit and resend keep the reference.
+          if (part.type === "text") return [userPromptCopyText(part.content)];
+          if (part.type === "async-question") return [part.content];
           if (part.type === "interaction-receipt")
             return [`${part.interaction.title}: ${part.content}`];
           if (part.type !== "transcript-reference") return [];
           return [
             [
               `Reference ${part.reference}`,
-              part.content,
-              ...(part.comment ? ["Your comment", part.comment] : []),
+              userPromptCopyText(part.content),
+              ...(part.comment ? ["Your comment", userPromptCopyText(part.comment)] : []),
             ].join("\n"),
           ];
         })
         .join("\n\n")
-        .trim() || message.content
+        .trim() || userPromptCopyText(message.content)
     : "";
   const assistantCopyContent = !isUser
     ? message.parts

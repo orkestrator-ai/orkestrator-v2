@@ -1,8 +1,11 @@
 /**
- * Removes backend-only evidence frames from the text shown in a user bubble.
+ * Removes backend-only evidence frames from the text shown in a user bubble,
+ * and folds each `@` mention's reference back to the mention the user typed.
  *
  * The provider must still receive and retain the complete prompt. This helper
- * is presentation-only: copy actions continue to use the original source.
+ * is presentation-only: copy actions use the original source with only the
+ * mention references folded (`userPromptCopyText`), and edit and resend use it
+ * unchanged, so the agent can still resolve every mention.
  */
 import {
   COORDINATOR_DELEGATION_FRAME_CLOSE,
@@ -30,6 +33,7 @@ import {
   MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION,
   MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION,
 } from "@orkestrator/protocol/multi-review";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { parseJsonPayload, type JsonPayload } from "./json-payload";
 
 export interface UserPromptPresentation {
@@ -52,7 +56,15 @@ function withCoordinatorDelegationNotice(
   };
 }
 
-function boundedPromptDisplay(source: string): UserPromptPresentation {
+/**
+ * `fold` runs on the whole source before the cut: a mention's reference is far
+ * longer than the mention, and one the limit cut through could not be folded.
+ */
+function boundedPromptDisplay(
+  fullSource: string,
+  fold: (text: string) => string,
+): UserPromptPresentation {
+  const source = fold(fullSource);
   if (source.length <= USER_PROMPT_RENDER_CHARACTER_LIMIT) {
     return { displayText: source, evidencePayload: null };
   }
@@ -89,7 +101,10 @@ function reviewPackagePreparationPresentation(source: string): UserPromptPresent
     : null;
 }
 
-function customAddressFindingsPresentation(source: string): UserPromptPresentation | null {
+function customAddressFindingsPresentation(
+  source: string,
+  fold: (text: string) => string,
+): UserPromptPresentation | null {
   const instructionPrefix = `${MULTI_REVIEW_CUSTOM_FIX_INSTRUCTIONS_PREFIX}\n`;
   if (!source.startsWith(instructionPrefix)) return null;
 
@@ -130,7 +145,7 @@ function customAddressFindingsPresentation(source: string): UserPromptPresentati
 
   const evidenceSource = source.slice(open + contract.openMarker.length, close).trim();
   const parsedEvidence = parseJsonPayload(evidenceSource);
-  const instructionDisplay = boundedPromptDisplay(instruction).displayText;
+  const instructionDisplay = boundedPromptDisplay(instruction, fold).displayText;
   return {
     displayText: parsedEvidence
       ? instructionDisplay
@@ -233,6 +248,12 @@ export interface UserPromptPresentationOptions {
    * frame there is something the user quoted, never a producer's preamble.
    */
   continuation?: boolean;
+  /**
+   * How a folded mention is written. `displayText` is Markdown everywhere it
+   * is rendered or searched, so a name is escaped by default; a consumer that
+   * shows the text verbatim asks for `plain`.
+   */
+  mentionText?: "markdown" | "plain";
 }
 
 interface PromptDisplaySource {
@@ -327,7 +348,7 @@ export function isAddressFindingsOpeningPrompt(
   options: UserPromptPresentationOptions = {},
 ): boolean {
   const displaySource = promptDisplaySource(source, promptPresentation, options).source;
-  if (customAddressFindingsPresentation(displaySource) !== null) return true;
+  if (customAddressFindingsPresentation(displaySource, (text) => text) !== null) return true;
   if (generatedReviewInstructionPresentation(displaySource) !== null) return true;
   const presentation = userPromptPresentation(source, promptPresentation, options);
   if (presentation.evidencePayload !== null) return true;
@@ -379,11 +400,15 @@ export function userPromptPresentation(
     promptPresentation,
     options,
   );
+  // Each text is folded once, where the user's own words enter the display: a
+  // folded name may itself look like a reference and must stay as it is.
+  const fold = (text: string) =>
+    foldMentionReferences(text, { markdown: options.mentionText !== "plain" });
   const finish = (presentation: UserPromptPresentation): UserPromptPresentation => {
     const withFindings = attachAddressFindings(displaySource, presentation);
     return showDelegationNotice ? withCoordinatorDelegationNotice(withFindings) : withFindings;
   };
-  const customAddressFindings = customAddressFindingsPresentation(displaySource);
+  const customAddressFindings = customAddressFindingsPresentation(displaySource, fold);
   if (customAddressFindings !== null) return finish(customAddressFindings);
   const generatedReviewInstruction = generatedReviewInstructionPresentation(displaySource);
   if (generatedReviewInstruction !== null) return finish(generatedReviewInstruction);
@@ -402,9 +427,10 @@ export function userPromptPresentation(
   // evidence hidden, not rendered as raw JSON by the bounded fallback.
   for (const contract of REVIEW_EVIDENCE_FRAME_DISPLAY_CONTRACTS) {
     const presentation = presentationForContract(evidenceSource, contract);
-    if (presentation !== null) return finish(presentation);
+    if (presentation !== null)
+      return finish({ ...presentation, displayText: fold(presentation.displayText) });
   }
-  return finish(boundedPromptDisplay(evidenceSource));
+  return finish(boundedPromptDisplay(evidenceSource, fold));
 }
 
 /** Hide the reviewer-report JSON that already has a structured presentation. */
@@ -414,4 +440,18 @@ export function userPromptDisplayText(
   options: UserPromptPresentationOptions = {},
 ): string {
   return userPromptPresentation(source, promptPresentation, options).displayText;
+}
+
+/** A quoted excerpt, or the comment on it, as Markdown with its mentions folded. */
+export function transcriptReferenceDisplayText(source: string): string {
+  return foldMentionReferences(source, { markdown: true });
+}
+
+/**
+ * What copying a user message gives: the source exactly as sent, except that
+ * each mention reference is folded to the mention the user typed. Edit and
+ * resend keep the full reference so the agent can still resolve it.
+ */
+export function userPromptCopyText(source: string): string {
+  return foldMentionReferences(source);
 }

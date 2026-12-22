@@ -299,6 +299,7 @@
     "./capability-admin-policy": "./src/capability-admin-policy.ts",
     "./capability-resources-manifest": "./src/capability-resources-manifest.ts",
     "./capability-resources-api": "./src/capability-resources-api.ts",
+    "./mention-references": "./src/mention-references.ts",
     "./model-id": "./src/model-id.ts",
     "./multi-review": "./src/multi-review.ts",
     "./multi-review-live": "./src/multi-review-live.ts",

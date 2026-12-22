@@ -10,6 +10,7 @@
 import { appendFile, mkdir, open, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { codexBridgeStateDir } from "./bridge-state-dir.js";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { stripTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 
@@ -54,8 +55,11 @@ interface PersistedSessionTitleEntry {
  */
 export function buildFallbackSessionTitle(prompt: string): string {
   // The tag pass below would drop the annotation fence but keep the quoted
-  // instruction and JSON inside it; remove the whole envelope first.
-  const normalized = stripTranscriptAnnotations(stripSystemInstructions(prompt))
+  // instruction and JSON inside it; remove the whole envelope first. An `@`
+  // mention's reference folds before the punctuation it is recognised by goes.
+  const normalized = foldMentionReferences(
+    stripTranscriptAnnotations(stripSystemInstructions(prompt)),
+  )
     .replace(/<[^>]+>/g, " ")
     .replace(/[`*_#[\]{}()]/g, " ")
     .replace(/\s+/g, " ")

@@ -15,7 +15,20 @@ const withShot = buildInitialPromptWithAttachmentReferences("Compare against thi
   { name: "shot.png", path: shotPath },
 ]);
 
+const MENTION_REFERENCE =
+  '@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
+  '{"identity":{"projectKey":"github.com/org/app","nodeIds":["bk_a","bk_b"]},' +
+  '"display":{"name":"org/app","machines":["Alpha","Beta"]}})';
+
 describe("queuedPromptDisplay", () => {
+  test("shows a mention without its reference; editing keeps it", () => {
+    const text = buildInitialPromptWithAttachmentReferences(`Ask ${MENTION_REFERENCE}`, [
+      { name: "shot.png", path: shotPath },
+    ]);
+    expect(queuedPromptDisplay(text).text).toBe("Ask @org/app");
+    expect(queuedPromptEditText(text, [{ path: shotPath }])).toBe(`Ask ${MENTION_REFERENCE}`);
+  });
+
   test("strips the marked block and lists the files it names", () => {
     expect(queuedPromptDisplay(withShot)).toEqual({
       text: "Compare against this",

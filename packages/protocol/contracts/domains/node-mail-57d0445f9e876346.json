@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 1,
+  "domain": "node-mail",
+  "version": 1,
+  "min": 1,
+  "commands": {
+    "ack_home_project_update": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["messageId"],
+      "argsDigest": "sha256:5374ec3a47e39aab97b14caef8444b405f4c52d383f48d5546a8b830575d3c1c",
+      "resultDigest": "sha256:03e00fa87effe214169552e74365e27cdb14b2b7e6a84b3dd508754abd9225fc"
+    },
+    "ack_node_outbox": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:b468f5d8c14b4fd6085c7f04b9792ac13b19643fb0b382791ac818d9be1e4bf0",
+      "resultDigest": "sha256:6a3ef05aa407237fd680e097e8035b004f08af83af86a298f1185dc400666c7f"
+    },
+    "answer_home_project_question": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["questionId"],
+      "argsDigest": "sha256:0b0e67187306f09fe9342c490e126bc85f590380d8bf4d9289690c70c6f1e36f",
+      "resultDigest": "sha256:8457e1fc99633f7b6b88ea26a2b0a09d5b0ded86c0caeecfdc85b12bc93ec9a6"
+    },
+    "answer_home_status_question": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["messageId"],
+      "argsDigest": "sha256:55db5e4826c78d19993367f0f8e5ac6b936d0889421684438f709708f29e191d",
+      "resultDigest": "sha256:60b65bbbd1f1777a8a5f9c506b7479c14a296e54dd867dd28f803a37ad805578"
+    },
+    "ask_home_project_status": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["keys", "requestId", "scope"],
+      "argsDigest": "sha256:f1f3d5799312b8280a3eff74acf579543e11a5b6cd8fc1c9230a0891124bb69a",
+      "resultDigest": "sha256:f195719903681a56fea5265af21096c19066251d8ffeae2faea21cb2dd28b6de"
+    },
+    "collect_node_outbox": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:22c501619040d66978e0d1887aca5bfe5f671f4521b36827cb4a7fa12e6d79d0",
+      "resultDigest": "sha256:72a502e0700129e7d8f6c1d0b43e23b54f6b60c87ff633f2910efb8165e04479"
+    },
+    "create_node_action_request": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["requestId"],
+      "argsDigest": "sha256:00ffb6d9dfad52244b483f2603d97187c3c0b21447971bfe4da32b6092417a46",
+      "resultDigest": "sha256:1207d6ab1b0e75169b5127ac1e8d11eecaeb68016252531c190988711e9c7a0f"
+    },
+    "delegate_home_project_work": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["requestId"],
+      "argsDigest": "sha256:7e05b286ad30518aec802f5e2bd7c73217c986b91c67a035498b8c6a27c6bf16",
+      "resultDigest": "sha256:d1590d04596b37d1d5770fa15909a6b7ed5c14f1a4000d855f450b1416e2a2f4"
+    },
+    "deliver_home_project_answer": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["delegationId", "messageId", "questionId"],
+      "argsDigest": "sha256:aba6e175c554621a721776757058f6fc39f40a72ea2facd5d2d6851841a44669",
+      "resultDigest": "sha256:8a4736713b47c88fed4263258a6217873e466ba371c60458145cf790b10260f6"
+    },
+    "deliver_home_project_work": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["delegationId"],
+      "argsDigest": "sha256:04808ac89cbffd810dfc93850384b770e9a9535cd6a5b834b80f59873ee99808",
+      "resultDigest": "sha256:9ec805ea8d21e665c8968afd12cf410bba26fe499e3643236b17b67674e863f3"
+    },
+    "deliver_home_status_question": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["questionId"],
+      "argsDigest": "sha256:b387bb411ab93e548a62efdf65b618f82bb899d4982117291e2a79a5711895b4",
+      "resultDigest": "sha256:86995620d23ff6f02595fcd3c35361d296c73c28974ac3085c7e2018d0874525"
+    },
+    "deliver_node_mail": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["attachments", "nodeParent", "requestId", "steer"],
+      "argsDigest": "sha256:c3ad5ac27dcc0ba4ac93fb95f89281091f6507a7a2b4327e6d118df7588d2d76",
+      "resultDigest": "sha256:2b1bba7cde567582dc3ffe7d919c852c0be772720013ca51c15e7217352b5e10"
+    },
+    "get_home_status_targets": {
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:915da4d309c89aca93db9c4642f4a8d1930f776b9e1a7430b65033b0e137d3d7",
+      "resultDigest": "sha256:1c7980f65ffe8c4fff425f79b0bf9ade5c0baff129310008f07502b45e7a743e"
+    },
+    "get_home_status_update": {
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:1727872849bd435cd67e4d9ff8bde315f5d910c495d18a0a559d56e6d4eec9e8",
+      "resultDigest": "sha256:5ad47eb5b91ac5f126ac27995c6612ca75e7f0a5f83ad5dddc2ffddb9f09567f"
+    },
+    "get_node_project_coordinator": {
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:786c7fbb037ddfcbdcd1a12adb32f69b71e81e24222a424bbe514e3bcb10995b",
+      "resultDigest": "sha256:be6502d330ffcbcf92a6ee3f986945e36d68b9bc1e6f1c08be18a965a8d1713c"
+    },
+    "get_worker_request_state": {
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a0d6eec5c947629e71bf200b1665dc49c0cfd7eafc115c639076208931c66e3d",
+      "resultDigest": "sha256:e7a869579fd19c59e02fd5cae5bb67b4c6669281f134f08cc37a74351c10bdd8"
+    },
+    "list_home_project_work": {
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:670ca74c772de385094960029f068b7205b4eedf56bc6628d4031b963abe6cd6",
+      "resultDigest": "sha256:506d08428090498d92f224501645c2db4cca58b1175f8dbdb6a389d5b790c2fb"
+    },
+    "list_node_action_requests": {
+      "since": 1,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:b2dd3f3fbb95127ee40d71e425988aa2441e32c1f800fa8a609f042922dd8c5a",
+      "resultDigest": "sha256:c781e653c11e37ba0cba18de24fb3fe413987edd93abc3637447484606e5bbe4"
+    },
+    "list_waiting_on_user": {
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:812955910473826da08d0a1cf7030d0b1486f13aa136b8a36b51f67b33f7a55f",
+      "resultDigest": "sha256:ca43c14f73dbab258810c4c402b5e125a6de9d3add2b36acc7fc2ddf494cb7e0"
+    },
+    "place_node_mail_attachments": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:b4d60f1562eed5c7351fe9ed43c2366e575b496ed4f6ae3d3954b2d777b962b3",
+      "resultDigest": "sha256:acd121cb990db1d09e859ec060cada43d09b04c4e6c443d937630f814145c526"
+    },
+    "prepare_node_mail_attachments": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:b4d60f1562eed5c7351fe9ed43c2366e575b496ed4f6ae3d3954b2d777b962b3",
+      "resultDigest": "sha256:2ba9ef4655e43d0b3c48aa9ccb8e739d67fbc0b7024029cc9942a2b21b1ee3bd"
+    },
+    "record_node_environment_origin": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:f8631faf351e7ed8f42e9b5f8bbb56799981b6c52d9e8f4098c9fe133bfa301f",
+      "resultDigest": "sha256:cf517a96e2a51faf07e22a7853c352873a2cfc38ca37234d39c07a4db15aa3c4"
+    },
+    "report_home_project_work": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["messageId", "requestId", "status"],
+      "argsDigest": "sha256:bd0588fd1fdf01500e8f2e9c8f52e47801a6797ad9a6c46dddaf406a030ea60b",
+      "resultDigest": "sha256:60b65bbbd1f1777a8a5f9c506b7479c14a296e54dd867dd28f803a37ad805578"
+    },
+    "resolve_node_action_request": {
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:e005d2bd16f3b3e69d62a147c70032bc72f697f666c170a9427c56870e21b6c5",
+      "resultDigest": "sha256:1207d6ab1b0e75169b5127ac1e8d11eecaeb68016252531c190988711e9c7a0f"
+    },
+    "return_node_outbox_mail": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:89b91b3f8f5d375c018a171edd3808b8d2ff6935d681b032244504ad8ac9b116",
+      "resultDigest": "sha256:5957557ad5a85e429d0c66dadefaf2b79056520e28a1013ca8d7e11e620da36c"
+    },
+    "send_coordinator_command_node_mail": {
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["attachments", "replyToMessageId", "requestId"],
+      "argsDigest": "sha256:09ffd3038e3a8b258c64c445c0a1db78368a7ac886777c7c39f8335e0b231f0f",
+      "resultDigest": "sha256:9dc68a6dad76b7f28a83814135e9ff597eac09324d2814f159a5544127d51df7"
+    }
+  }
+}

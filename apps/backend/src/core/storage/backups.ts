@@ -828,12 +828,22 @@ export function purgeStorageSnapshots(dataDir: string, now = Date.now()): void {
   purgeFailedUpdateDatabases(dataDir, now);
 }
 
-/** Applies the snapshots' age bound to databases kept after a failed update. */
+/** Applies the snapshots' age bound to databases kept after a failed update. Never throws. */
 function purgeFailedUpdateDatabases(dataDir: string, now: number): void {
-  for (const entry of fs.readdirSync(dataDir)) {
-    const stamp = FAILED_UPDATE_DATABASE.exec(entry)?.[1];
-    if (stamp && now - timeOfStamp(stamp) > MAX_BACKUP_AGE_MS) {
-      fs.rmSync(path.join(dataDir, entry), { force: true });
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dataDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const stamp = FAILED_UPDATE_DATABASE.exec(entry.name)?.[1];
+    if (!stamp || !entry.isFile() || now - timeOfStamp(stamp) <= MAX_BACKUP_AGE_MS) continue;
+    try {
+      fs.rmSync(path.join(dataDir, entry.name), { force: true });
+    } catch (error) {
+      // Runs before a migration, which a leftover must not stop.
+      log.warn("snapshot.failed-database-purge-failed", { error: formatLogError(error) });
     }
   }
 }

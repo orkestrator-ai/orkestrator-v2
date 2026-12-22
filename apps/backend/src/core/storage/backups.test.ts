@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 import { Database } from "bun:sqlite";
 import * as childProcess from "node:child_process";
 import { spawn, execFileSync, type SpawnOptions } from "node:child_process";
-import { promises as fs } from "node:fs";
+import nodeFs, { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -166,6 +166,43 @@ describe("database snapshots", () => {
     for (const name of names) await fs.writeFile(path.join(directory, name), "x");
     purgeStorageSnapshots(directory, now);
     expect((await fs.readdir(directory)).sort()).toEqual(names.slice(2).sort());
+  });
+
+  test("a purge without a data directory does nothing", async () => {
+    const missing = path.join(await dataDir(), "missing");
+    expect(() => purgeStorageSnapshots(missing)).not.toThrow();
+  });
+
+  test("a directory named like an expired failed database is left alone", async () => {
+    const directory = await dataDir();
+    const stamp = "2026-10-12T00-00-00-000Z";
+    const folder = `change-tracking.sqlite.failed-${stamp}-2.0.0`;
+    await fs.mkdir(path.join(directory, folder));
+    await fs.writeFile(path.join(directory, `orkestrator.sqlite.failed-${stamp}-2.0.0`), "x");
+    purgeStorageSnapshots(directory, Date.parse("2026-10-20T00:00:00.000Z"));
+    expect(await fs.readdir(directory)).toEqual([folder]);
+  });
+
+  test("a failed database that cannot be deleted does not stop the purge", async () => {
+    const directory = await dataDir();
+    const stamp = "2026-10-12T00-00-00-000Z";
+    const [stuck, other] = ["change-tracking", "orkestrator"].map(
+      (name) => `${name}.sqlite.failed-${stamp}-2.0.0`,
+    ) as [string, string];
+    for (const name of [stuck, other]) await fs.writeFile(path.join(directory, name), "x");
+    const rmSync = nodeFs.rmSync;
+    const remove = spyOn(nodeFs, "rmSync").mockImplementation((target, options) => {
+      if (String(target).endsWith(stuck)) throw new Error("EACCES");
+      rmSync(target, options);
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      purgeStorageSnapshots(directory, Date.parse("2026-10-20T00:00:00.000Z"));
+    } finally {
+      remove.mockRestore();
+      warn.mockRestore();
+    }
+    expect(await fs.readdir(directory)).toEqual([stuck]);
   });
 
   test("an unreadable newest snapshot is replaced", async () => {

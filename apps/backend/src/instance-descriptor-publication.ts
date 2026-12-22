@@ -5,11 +5,14 @@ export function createInstanceDescriptorPublication(options: {
   subscribe: (listener: () => void) => () => void;
   snapshot: () => Parameters<typeof publishInstanceDescriptor>[0] | null;
   onError: (error: unknown) => void;
+  /** Awaited once, before the first publication: what must be on disk before readiness is. */
+  beforeFirstPublish?: () => Promise<void>;
   publish?: typeof publishInstanceDescriptor;
 }) {
   let closed = false;
   let writes = Promise.resolve();
   let queued: Promise<void> | null = null;
+  let prepared = false;
   let remove: (() => Promise<void>) | null = null;
   function refresh(): Promise<void> {
     if (closed) return Promise.resolve();
@@ -18,7 +21,12 @@ export function createInstanceDescriptorPublication(options: {
       queued = null;
       if (closed) return;
       const snapshot = options.snapshot();
-      if (snapshot) remove = await (options.publish ?? publishInstanceDescriptor)(snapshot);
+      if (!snapshot) return;
+      if (!prepared) {
+        await options.beforeFirstPublish?.();
+        prepared = true;
+      }
+      remove = await (options.publish ?? publishInstanceDescriptor)(snapshot);
     });
     // One active write and at most one queued snapshot, even during a slow disk write.
     queued = write;

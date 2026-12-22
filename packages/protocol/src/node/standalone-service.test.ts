@@ -15,6 +15,7 @@ import {
   readReleaseManifest,
   readServiceConfig,
   readStartupFailure,
+  recordBackendServed,
   RELEASE_RUNTIME_PATH,
   releaseDirectory,
   runFile,
@@ -66,6 +67,25 @@ function fakeInstall(
     return { stdout: "", stderr: "" };
   };
 }
+
+describe("the record that a backend became ready", () => {
+  test("names the backend and leaves no temporary file", async () => {
+    const layout = standaloneLayout(dataDir);
+    await mkdir(layout.root);
+    await recordBackendServed(dataDir, "1.0.0");
+    await recordBackendServed(dataDir, "2.0.0");
+    expect(await Bun.file(layout.servedMarker).json()).toMatchObject({
+      version: "2.0.0",
+      pid: process.pid,
+    });
+    expect(readdirSync(layout.root)).toEqual([path.basename(layout.servedMarker)]);
+  });
+
+  test("is not written where no service was ever installed", async () => {
+    await recordBackendServed(dataDir, "1.0.0");
+    expect(readdirSync(dataDir)).toEqual([]);
+  });
+});
 
 describe("standalone releases", () => {
   test("installs a release by one rename and reuses a complete one", async () => {

@@ -377,7 +377,8 @@ whose schema did not change is left untouched, with anything the failed boots
 wrote to it. Each is replaced with a copy of the pre-migration snapshot that the
 failed release took before migrating (`<dataDir>/backups/`), so it holds what the
 previous release had left. A database that did not exist before the update is
-set aside, and the previous release creates its own. Nothing else in the data
+set aside, and the previous release creates its own. One that existed before and
+is missing by then is put back from the same snapshot. Nothing else in the data
 directory is restored: `config.json`, transcript files and
 `<dataDir>/change-tracking/` stay as they are.
 
@@ -387,34 +388,55 @@ the failed database stays beside the restored one as
 `<file>.failed-<time>-<version>`, and the service log
 (`<dataDir>/backend/logs/service.log`) and `service status` name the path. The
 launcher keeps the newest two for each database, and the backend deletes them
-after seven days, as it does snapshots. Copy one elsewhere to keep it longer.
+after seven days, as it does snapshots. Both only delete files with a name the
+launcher generates. Copy one elsewhere to keep it longer.
 
 **When nothing is restored.** The launcher never replaces a database that may
 hold newer work:
 - The new release became ready at least once. It is then never rolled back.
-- Something else used the database after the update: the release published
-  readiness just as it stopped, the database files changed between boots, or a
-  periodic snapshot was taken.
+- Something else used the database after the update: a backend became ready
+  without the launcher seeing it in time, the database files changed between
+  boots, or a periodic snapshot was taken.
+- Another process changed the database while the rollback was waiting to replace
+  it.
 - No sound snapshot of the earlier schema was taken during this update, the
-  database cannot be read, or the boots were counted by an older launcher that
-  did not record the schemas.
+  snapshots from before it could not be listed, the database cannot be read, or
+  the boots were counted by an older launcher that did not record the schemas.
+- An install chose another release while the rollback was waiting. The rollback
+  is then dropped, and that release gets the databases as they are.
 
 The launcher then still goes back to the previous release, and says in the log
 that manual recovery is or may be needed, why, and where the snapshots are. A
 restored release that does not start is retried after 2 s, then after twice as
-long each time, up to 5 minutes.
+long each time, up to 5 minutes. The count survives a restart of the launcher.
+When a database is missing and has no usable snapshot, the previous release
+starts with an empty one, so read the log before using that host.
 
 **How it works.** Before the first boot of a release that has never been ready,
 the launcher records each database's schema version and the snapshots present in
-`<dataDir>/backend/database-recovery.json`; readiness deletes that file. A
-rollback is written there and synced before anything changes, every step can be
-repeated, and no release starts until it is done, so a crash or power loss
-resumes it at the next start. The snapshot is checked (`quick_check` and schema
-version), copied and synced under a temporary name, and one rename replaces the
-database, which is therefore never missing or partly copied. Before that rename
+`<dataDir>/backend/database-recovery.json`; readiness deletes that file. A new
+install records them again as long as nothing has migrated since. Every backend
+on a data directory with a service writes
+`<dataDir>/backend/backend-served.json` just before it publishes
+readiness, because `backend-instance.json` is gone once it stops; the launcher
+removes that file when it records the schemas, so finding it later means that a
+backend was ready since.
+
+A rollback is written to `database-recovery.json` and synced before anything
+changes, every step can be repeated, and no release starts until it is done, so
+a crash or power loss resumes it at the next start. The snapshot is checked
+(`quick_check` and schema version), copied and synced under a temporary name,
+and one rename replaces the database, which is therefore never partly copied.
+Before that rename
 the launcher takes the failed database out of WAL mode, which SQLite refuses
-while any other connection is open. If a backend still has it open, or the disk
+while any other connection is open, and compares a hash of its content with the
+one recorded in the decision. If a backend still has it open, or the disk
 is full, the launcher logs that and tries again, waiting longer each time.
+
+**A recovery file that cannot be read stops every start**, because it may hold
+an unfinished rollback. The launcher logs that and keeps trying. If the file is
+damaged, stop the service, compare the databases with the snapshots in
+`<dataDir>/backups/`, then delete `database-recovery.json` and start it again.
 
 **A launcher that is already running keeps its old behaviour.** An update
 copies the new `launcher.js` into place but does not replace the running
@@ -637,7 +659,8 @@ disposable VM or a spare macOS account.
   The check requires a successful restart, a private runtime path and the
   previous runtime recorded for rollback. The broken package migrates no
   database; that rollback is covered by
-  `packages/cli/tests/launcher-database.test.ts`, not by this qualification.
+  `packages/cli/tests/launcher-database.test.ts` and
+  `launcher-database-faults.test.ts`, not by this qualification.
 - **linger**: a service installed from npm in a TTY login session
   (`su - qual` under a pseudo-terminal, a `user`-class session) keeps running,
   with the same backend, after that session ends; a second login finds it

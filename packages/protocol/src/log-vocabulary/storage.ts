@@ -26,6 +26,8 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
       },
       "snapshot.skipped-low-disk":
         "The hourly database snapshot was skipped because the disk lacks room; `retryAt` says when it tries again.",
+      "snapshot.failed-database-purge-failed":
+        "A database kept after a failed service update is past its age limit but could not be deleted; the next purge retries.",
       "snapshot.failed": {
         description:
           "The hourly database snapshot failed; `retryAt` says when it tries again, if known.",

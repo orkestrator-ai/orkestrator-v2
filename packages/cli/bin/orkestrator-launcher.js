@@ -28,6 +28,7 @@
  */
 import { Database } from "bun:sqlite";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -37,6 +38,7 @@ import {
   linkSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   readlinkSync,
   renameSync,
@@ -71,6 +73,7 @@ const layout = {
   stateFile: path.join(root, "launcher-state.json"),
   restartMarker: path.join(root, "restart-requested"),
   recoveryFile: path.join(root, "database-recovery.json"),
+  servedMarker: path.join(root, "backend-served.json"),
   backups: path.join(dataDir, "backups"),
   instance: path.join(dataDir, "backend-instance.json"),
 };
@@ -207,14 +210,23 @@ function growingDelay(failures) {
  *   existed, before that first boot. On a rollback a database
  *   with a newer schema was migrated by the failed release, and a snapshot of
  *   the recorded version that was not there before is its matching copy.
- *   `servedBy` is set once anything may have served the databases since: they
- *   can then hold real work, so they are never replaced.
+ *   `snapshots` is null when they could not be listed. `servedBy` is set once
+ *   anything may have served the databases since: they can then hold real
+ *   work, so they are never replaced.
  * - `mark`: size and modification time of the database files when the last boot
  *   ended, to notice another process writing them between boots.
  * - `pending`: a rollback that has been decided. It is written and synced
  *   before anything changes, every step can be repeated, and no release starts
- *   while it is there, so a crash or power loss resumes it.
+ *   while it is there, so a crash or power loss resumes it. It holds a
+ *   fingerprint of each database it will replace, which is checked again just
+ *   before the replacement.
+ * - `failures`: tries of the rollback that failed in a row, for the delay.
  * - `restored`: the release that was rolled back to, until one is ready.
+ *
+ * `backend-served.json` is written by the backend before it publishes readiness
+ * (`recordBackendServed`), and removed here when a baseline is captured. So it
+ * says that something was ready since, even when nothing saw it: readiness
+ * itself goes away with the backend that published it.
  *
  * It is not part of `launcher-state.json` because other writers of that file
  * keep only the fields they know.
@@ -227,9 +239,48 @@ const DATABASES = [
 ];
 const KEEP_FAILED_COPIES = 2;
 
+const ACTIONS = ["restore", "remove", "manual"];
+
+function validRecovery(value) {
+  const record = (entry) => Boolean(entry) && typeof entry === "object" && !Array.isArray(entry);
+  const names = (list) => Array.isArray(list) && list.every((name) => typeof name === "string");
+  if (!record(value)) return false;
+  const { baseline, pending } = value;
+  if (baseline !== undefined) {
+    if (!record(baseline) || !record(baseline.schemas)) return false;
+    if (baseline.snapshots !== null && !names(baseline.snapshots)) return false;
+  }
+  if (pending === undefined) return true;
+  return (
+    record(pending) &&
+    names([pending.failedVersion, pending.restoredVersion, pending.target, pending.at]) &&
+    Array.isArray(pending.databases) &&
+    pending.databases.every(
+      (plan) =>
+        record(plan) &&
+        DATABASES.some(({ file }) => file === plan.file) &&
+        ACTIONS.includes(plan.action) &&
+        (plan.action === "manual" || typeof plan.failedCopy === "string") &&
+        (plan.action !== "restore" || names(plan.snapshots)),
+    )
+  );
+}
+
+/**
+ * Null only when there is no such file. One that cannot be read may hold an
+ * unfinished rollback, so that throws, and no release may start.
+ */
 function readRecovery() {
-  const value = readJson(layout.recoveryFile);
-  return value && typeof value === "object" ? value : null;
+  let text;
+  try {
+    text = readFileSync(layout.recoveryFile, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  const value = JSON.parse(text);
+  if (!validRecovery(value)) throw new Error("its contents are not valid");
+  return value;
 }
 
 function syncPath(file) {
@@ -269,11 +320,74 @@ function schemaVersion(file) {
   }
 }
 
+/** Throws when the snapshots cannot be listed; no directory means there are none. */
 function snapshotNames() {
   try {
     return readdirSync(layout.backups).filter((name) => name.endsWith(".sqlite"));
-  } catch {
-    return [];
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** The release that recorded being ready since the baseline was captured, or null. */
+function servedSinceBaseline() {
+  if (!existsSync(layout.servedMarker)) return null;
+  const version = readJson(layout.servedMarker)?.version;
+  return typeof version === "string" ? version : "a backend";
+}
+
+/**
+ * Merges what a stopped backend left in its WAL into the database, so that a
+ * process that only reads the database and closes it changes nothing on disk.
+ */
+function mergeWal(target) {
+  const wal = statSync(`${target}-wal`, { throwIfNoEntry: false });
+  if (!wal || wal.size === 0 || !existsSync(target)) return false;
+  const database = new Database(target, { readwrite: true });
+  try {
+    database.exec("PRAGMA busy_timeout = 1000");
+    database.exec("PRAGMA checkpoint_fullfsync = ON");
+    if (database.query("PRAGMA wal_checkpoint(TRUNCATE)").get().busy) {
+      throw new Error("another process is using it");
+    }
+  } finally {
+    database.close();
+  }
+  return true;
+}
+
+/**
+ * Bytes of the database header that change without any change to its content:
+ * the journal mode, the change counter, and the counter and SQLite version of
+ * the last write.
+ */
+const HEADER_BOOKKEEPING = [
+  [18, 20],
+  [24, 28],
+  [92, 100],
+];
+
+/** A hash of the content of an open database file whose WAL has been merged. */
+function fingerprint(descriptor) {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  let position = 0;
+  for (;;) {
+    const read = readSync(descriptor, buffer, 0, buffer.length, position);
+    if (read === 0) return hash.digest("hex");
+    if (position === 0) for (const [from, to] of HEADER_BOOKKEEPING) buffer.fill(0, from, to);
+    hash.update(buffer.subarray(0, read));
+    position += read;
+  }
+}
+
+function fingerprintOf(file) {
+  const descriptor = openSync(file, "r");
+  try {
+    return fingerprint(descriptor);
+  } finally {
+    closeSync(descriptor);
   }
 }
 
@@ -297,7 +411,32 @@ function captureBaseline(version) {
       log(`could not read the schema version of ${file}: ${errorText(error)}`);
     }
   }
-  return { version, at: new Date().toISOString(), schemas, snapshots: snapshotNames() };
+  let snapshots = null;
+  try {
+    snapshots = snapshotNames();
+  } catch (error) {
+    // Unknown is not none: an earlier update's snapshot would pass for this one's.
+    log(`could not list the snapshots in ${layout.backups}: ${errorText(error)}`);
+  }
+  // Durably gone before the new baseline is there, so that what it says is
+  // always about the time since.
+  rmSync(layout.servedMarker, { force: true });
+  syncPath(root);
+  return { version, at: new Date().toISOString(), schemas, snapshots };
+}
+
+/** Whether a database was migrated, or went missing, since `baseline` (or may have been). */
+function changedSince(baseline) {
+  return DATABASES.some(({ file }) => {
+    const before = baseline.schemas[file];
+    if (before === undefined) return true;
+    try {
+      const schema = schemaVersion(path.join(dataDir, file));
+      return schema === null ? before > 0 : schema > (before ?? 0);
+    } catch {
+      return true;
+    }
+  });
 }
 
 /**
@@ -309,16 +448,25 @@ function planDatabases(baseline, failedVersion, at) {
   return DATABASES.flatMap(({ file, prefix }) => {
     const target = path.join(dataDir, file);
     const manual = (reason, needed = false) => [{ file, action: "manual", reason, needed }];
+    const before = baseline?.schemas[file];
     let schema;
     try {
       schema = schemaVersion(target);
     } catch (error) {
       return manual(`it could not be read (${errorText(error)})`);
     }
-    if (schema === null) return [];
-    const before = baseline?.schemas?.[file];
+    // Gone, although the previous release had one.
+    const missing = schema === null && before > 0;
+    if (schema === null && !missing) return [];
     if (before === undefined) return manual("its schema before the update was not recorded");
-    if (schema <= (before ?? 0)) return [];
+    if (!missing && schema <= (before ?? 0)) return [];
+    const state = missing ? "it is missing" : `it has schema ${schema}`;
+    if (!baseline.snapshots) {
+      return manual(
+        `${state} and the snapshots from before the update could not be listed, so the one that matches is not known`,
+        true,
+      );
+    }
     const taken = snapshotNames().filter((name) => !baseline.snapshots.includes(name));
     // Only a backend that has served for a while takes the periodic ones.
     const servedBy =
@@ -326,7 +474,7 @@ function planDatabases(baseline, failedVersion, at) {
       (taken.some((name) => !name.includes("pre-migration-v")) ? "another process" : null);
     if (servedBy) {
       return manual(
-        `it has schema ${schema} and ${servedBy} used it after the update, so it can hold newer work`,
+        `${state} and ${servedBy} used it after the update, so ${missing ? "a snapshot can lack" : "it can hold"} newer work`,
         true,
       );
     }
@@ -335,6 +483,7 @@ function planDatabases(baseline, failedVersion, at) {
       file,
       failedSchema: schema,
       failedCopy: `${target}.failed-${stamp}-${failedVersion}`,
+      ...(missing ? {} : { fingerprint: fingerprintOf(target) }),
     };
     // No file, or one without a schema, before the update: nothing to put back.
     if (!before) return [{ ...plan, action: "remove", schema: 0 }];
@@ -344,6 +493,25 @@ function planDatabases(baseline, failedVersion, at) {
       .reverse();
     return [{ ...plan, action: "restore", schema: before, snapshots }];
   });
+}
+
+/** Decides a rollback. Throws when it cannot be decided yet; nothing has changed then. */
+function decideRollback(recovery, decision) {
+  // The start of the loop found the files as the last boot left them.
+  let mark = recovery?.mark ?? databaseMark();
+  for (const { file } of DATABASES) {
+    const target = path.join(dataDir, file);
+    try {
+      schemaVersion(target);
+    } catch {
+      continue; // Reported for manual recovery below.
+    }
+    if (mergeWal(target)) mark = databaseMark();
+  }
+  const databases = planDatabases(recovery?.baseline, decision.failedVersion, decision.at);
+  // A write while they were fingerprinted would count as the failed release's.
+  if (databaseMark() !== mark) throw new Error("another process is writing to a database");
+  return { ...recovery, version: 1, mark, pending: { ...decision, databases } };
 }
 
 /** Whether `name` is a sound snapshot of schema `version`. */
@@ -367,68 +535,122 @@ function usableSnapshot(name, version) {
  * Runs `swap` while this process alone has the database at `target` open.
  * Leaving WAL mode fails while any other connection exists, and merges the WAL
  * into the file, so what gets set aside is one complete file and no old WAL
- * can be applied to the database that replaces it.
+ * can be applied to the database that replaces it. `swap` gets a function that
+ * returns the fingerprint of that file.
  */
 function withSoleAccess(target, swap) {
-  const database = new Database(target, { readwrite: true });
+  // Opened before SQLite locks the file and closed after it lets go: closing
+  // any descriptor of a file drops all of this process's POSIX locks on it.
+  const descriptor = openSync(target, "r");
   try {
-    database.exec("PRAGMA busy_timeout = 1000");
-    database.exec("PRAGMA checkpoint_fullfsync = ON");
-    const mode = () => database.query("PRAGMA journal_mode").get().journal_mode;
-    database.query("PRAGMA journal_mode = DELETE").get();
-    database.exec("BEGIN EXCLUSIVE");
-    if (mode() !== "delete" || existsSync(`${target}-wal`)) {
-      throw new Error("another process opened it");
+    const database = new Database(target, { readwrite: true });
+    try {
+      database.exec("PRAGMA busy_timeout = 1000");
+      database.exec("PRAGMA checkpoint_fullfsync = ON");
+      const mode = () => database.query("PRAGMA journal_mode").get().journal_mode;
+      database.query("PRAGMA journal_mode = DELETE").get();
+      database.exec("BEGIN EXCLUSIVE");
+      if (mode() !== "delete" || existsSync(`${target}-wal`)) {
+        throw new Error("another process opened it");
+      }
+      rmSync(`${target}-shm`, { force: true });
+      swap(() => fingerprint(descriptor));
+    } finally {
+      database.close();
     }
-    rmSync(`${target}-shm`, { force: true });
-    swap();
   } finally {
-    database.close();
+    closeSync(descriptor);
   }
 }
+
+const inodeOf = (file) => statSync(file, { bigint: true, throwIfNoEntry: false })?.ino;
 
 /** Carries out one planned database. Safe to repeat after stopping anywhere. */
 async function recoverDatabase(plan) {
   const { file, failedCopy } = plan;
   const target = path.join(dataDir, file);
   const staged = `${target}.restoring`;
-  const current = statSync(target, { bigint: true, throwIfNoEntry: false });
-  const kept = statSync(failedCopy, { bigint: true, throwIfNoEntry: false });
+  const current = inodeOf(target);
+  const kept = inodeOf(failedCopy);
+  // A copy that was cut short, or that already has its final name too.
+  rmSync(staged, { force: true });
+  const manual = (reason) => {
+    // Only a second name for the database that stays.
+    if (kept !== undefined && kept === inodeOf(target)) rmSync(failedCopy, { force: true });
+    return { file, outcome: "manual", needed: true, reason };
+  };
+  const changed = () =>
+    manual(
+      "another process changed it while the rollback was waiting to replace it, so it can hold newer work",
+    );
   // Setting the failed database aside only adds a name for it; one rename then
   // replaces `target`. So once both names exist and differ, that has happened.
   const replaced =
-    kept && (plan.action === "remove" ? !current : current && current.ino !== kept.ino);
+    kept !== undefined && current !== kept && (plan.action === "remove" || current !== undefined);
   if (!replaced) {
-    // A copy that was cut short.
-    rmSync(staged, { force: true });
-    if (!kept && (!current || schemaVersion(target) <= plan.schema)) {
+    const schema = current === undefined ? null : schemaVersion(target);
+    const nothingToDo = schema === null ? plan.action === "remove" : schema <= plan.schema;
+    if (kept === undefined && nothingToDo) {
+      // Stopped after putting back a missing one, which leaves no failed copy.
+      const isSnapshot = (name) => {
+        const snapshot = path.join(layout.backups, name);
+        return existsSync(snapshot) && fingerprintOf(snapshot) === fingerprintOf(target);
+      };
+      if (plan.action === "restore" && plan.snapshots.some(isSnapshot)) {
+        log(`${file} is back at schema ${plan.schema}`);
+        return { file, outcome: "restored" };
+      }
       log(`${file} no longer has the newer schema; leaving it as it is`);
       return { file, outcome: "unchanged" };
     }
     if (plan.action === "remove") {
-      withSoleAccess(target, () => renameSync(target, failedCopy));
+      let untouched = false;
+      withSoleAccess(target, (content) => {
+        untouched = content() === plan.fingerprint;
+        if (untouched) renameSync(target, failedCopy);
+      });
+      if (!untouched) return changed();
     } else {
       const snapshot = plan.snapshots.find((name) => usableSnapshot(name, plan.schema));
       if (!snapshot) {
-        return {
-          file,
-          outcome: "manual",
-          needed: true,
-          reason: `it has schema ${plan.failedSchema} and no usable snapshot of schema ${plan.schema} was taken during the update`,
-        };
+        return manual(
+          `${current === undefined ? "it is missing" : `it has schema ${schema}`} and no usable snapshot of schema ${plan.schema} was taken during the update`,
+        );
       }
       log(`restoring ${file} from ${path.join(layout.backups, snapshot)}`);
       await copyFile(path.join(layout.backups, snapshot), staged, constants.COPYFILE_FICLONE);
       chmodSync(staged, 0o600);
       syncPath(staged);
-      withSoleAccess(target, () => {
-        if (!kept) linkSync(target, failedCopy);
+      if (current === undefined) {
+        // SQLite would apply what is left of the missing database to this one.
+        for (const suffix of ["-wal", "-shm", "-journal"]) {
+          rmSync(`${target}${suffix}`, { force: true });
+        }
         syncPath(dataDir);
-        renameSync(staged, target);
-      });
+        // Unlike a rename, this fails when another process has created one.
+        linkSync(staged, target);
+        rmSync(staged, { force: true });
+      } else {
+        let untouched = false;
+        withSoleAccess(target, (content) => {
+          untouched = content() === plan.fingerprint;
+          if (!untouched) return;
+          if (kept === undefined) linkSync(target, failedCopy);
+          syncPath(dataDir);
+          renameSync(staged, target);
+        });
+        if (!untouched) {
+          rmSync(staged, { force: true });
+          return changed();
+        }
+      }
     }
   }
   syncPath(dataDir);
+  if (inodeOf(failedCopy) === undefined) {
+    log(`${file} was missing and is back at schema ${plan.schema}`);
+    return { file, outcome: "restored" };
+  }
   log(
     plan.action === "remove"
       ? `${file} did not exist before the update; the failed database is kept at ${failedCopy}`
@@ -437,12 +659,30 @@ async function recoverDatabase(plan) {
   return { file, outcome: plan.action === "remove" ? "removed" : "restored", failedCopy };
 }
 
-/** Each is as large as the database, and an update can fail again and again. */
-function pruneFailedCopies() {
-  for (const { file } of DATABASES) {
-    const copies = readdirSync(dataDir).filter((name) => name.startsWith(`${file}.failed-`));
-    for (const name of copies.sort().slice(0, -KEEP_FAILED_COPIES)) {
-      rmSync(path.join(dataDir, name), { force: true });
+/** `<database>.failed-<stamp>-<version>`, as {@link planDatabases} names them. */
+const FAILED_COPY =
+  /^(.+\.sqlite)\.failed-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-\d[0-9A-Za-z.+-]*$/;
+const SIDECAR = /-(?:wal|shm|journal)$/;
+
+/**
+ * Each is as large as the database, and an update can fail again and again.
+ * Only looks at the databases this rollback set aside, and never at the copies
+ * it just made (`failedCopies`) or at names the launcher does not generate.
+ */
+function pruneFailedCopies(failedCopies) {
+  const entries = readdirSync(dataDir);
+  for (const failedCopy of failedCopies) {
+    const made = path.basename(failedCopy);
+    const file = FAILED_COPY.exec(made)?.[1];
+    if (!file) continue;
+    const older = entries
+      .filter((name) => FAILED_COPY.exec(name)?.[1] === file && !SIDECAR.test(name))
+      .filter((name) => name !== made)
+      .sort();
+    for (const name of older.slice(0, Math.max(0, older.length - (KEEP_FAILED_COPIES - 1)))) {
+      for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+        rmSync(path.join(dataDir, `${name}${suffix}`), { force: true });
+      }
     }
   }
 }
@@ -457,7 +697,18 @@ function manualRecovery(databases) {
 
 /** Finishes a decided rollback: the databases first, then the release. */
 async function finishRollback(recovery, state) {
-  const { failedVersion, restoredVersion, at, installGeneration } = recovery.pending;
+  const { failedVersion, restoredVersion, at, installGeneration, target } = recovery.pending;
+  const done = { ...recovery, pending: undefined, failures: undefined };
+  const currentVersion = () => path.basename(linked(layout.current) ?? "");
+  // An install may have chosen another release while this was interrupted. The
+  // plan was for going back to `restoredVersion`, so it no longer applies.
+  if (![failedVersion, restoredVersion].includes(currentVersion())) {
+    log(
+      `not finishing the rollback of ${failedVersion}: ${currentVersion()} was installed since, so the databases are left as they are for it`,
+    );
+    writeRecovery(done);
+    return;
+  }
   const databases = [];
   for (const plan of recovery.pending.databases) {
     databases.push(
@@ -467,15 +718,14 @@ async function finishRollback(recovery, state) {
     );
   }
   try {
-    pruneFailedCopies();
+    pruneFailedCopies(databases.flatMap((entry) => entry.failedCopy ?? []));
   } catch (error) {
     log(`could not remove older failed databases: ${errorText(error)}`);
   }
   const manual = manualRecovery(databases);
   if (manual) log(manual);
-  // An install may have chosen another release while this was interrupted.
-  const current = path.basename(linked(layout.current) ?? "");
-  if (current === failedVersion) pointLink(layout.current, recovery.pending.target);
+  const current = currentVersion();
+  if (current === failedVersion) pointLink(layout.current, target);
   if (current === failedVersion || current === restoredVersion) {
     state.bootAttempts[failedVersion] = 0;
     state.rollback = {
@@ -490,16 +740,12 @@ async function finishRollback(recovery, state) {
   // The decision may only go once what it led to is on disk.
   if (existsSync(layout.stateFile)) syncPath(layout.stateFile);
   syncPath(root);
-  recovery.pending = undefined;
-  recovery.restored = restoredVersion;
-  recovery.mark = databaseMark();
-  writeRecovery(recovery);
+  writeRecovery({ ...done, restored: restoredVersion, mark: databaseMark() });
 }
 
 let child = null;
 let stopping = false;
 let failedRestores = 0;
-let failedBoots = { version: null, exits: 0 };
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, () => {
     stopping = true;
@@ -522,6 +768,24 @@ async function waitForReady(pid, version, exited) {
   return false;
 }
 
+/**
+ * Waits longer after each failed try in a row, also across restarts of the
+ * launcher: the count is kept in `recovery` when it can be written.
+ */
+async function waitToRollBack(recovery, problem) {
+  failedRestores = Math.max(failedRestores, Number(recovery?.failures) || 0) + 1;
+  const delay = growingDelay(failedRestores);
+  log(`${problem} Trying again in ${delay} ms`);
+  if (recovery) {
+    try {
+      writeRecovery({ ...recovery, failures: failedRestores });
+    } catch {
+      // A full disk is one reason to be here. This process still counts.
+    }
+  }
+  await sleep(delay);
+}
+
 while (!stopping) {
   const target = linked(layout.current);
   if (!target) {
@@ -535,25 +799,36 @@ while (!stopping) {
   // Self-update replaces the file while this supervisor stays alive.
   const service = readService(version, previousVersion);
   const state = readState(service);
-  let recovery = readRecovery();
+  let recovery;
+  try {
+    recovery = readRecovery();
+  } catch (error) {
+    await waitToRollBack(
+      null,
+      `could not read ${layout.recoveryFile} (${errorText(error)}). It may record an unfinished database restore, so no release starts until it can be read. If it is damaged, compare the databases with the snapshots in ${layout.backups}, then delete it.`,
+    );
+    continue;
+  }
 
   if (recovery?.pending) {
     try {
       await finishRollback(recovery, state);
       failedRestores = 0;
     } catch (error) {
-      failedRestores += 1;
-      const delay = growingDelay(failedRestores);
-      log(
-        `could not finish rolling back ${recovery.pending.failedVersion} (${errorText(error)}). No release starts until its databases are restored: another process may have one open, or the disk may be full. Snapshots are in ${layout.backups}. Trying again in ${delay} ms`,
+      await waitToRollBack(
+        recovery,
+        `could not finish rolling back ${recovery.pending.failedVersion} (${errorText(error)}). No release starts until its databases are restored: another process may have one open, or the disk may be full. Snapshots are in ${layout.backups}.`,
       );
-      await sleep(delay);
     }
     continue;
   }
-  if (recovery?.baseline && recovery.mark && recovery.mark !== databaseMark()) {
-    recovery.baseline.servedBy ??= "another process";
-    writeRecovery(recovery);
+  if (recovery?.baseline && !recovery.baseline.servedBy) {
+    const changed = recovery.mark && recovery.mark !== databaseMark();
+    const servedBy = servedSinceBaseline() ?? (changed ? "another process" : null);
+    if (servedBy) {
+      recovery.baseline.servedBy = servedBy;
+      writeRecovery(recovery);
+    }
   }
 
   if (version !== state.lastReadyVersion) {
@@ -562,23 +837,35 @@ while (!stopping) {
       log(
         `${version} did not start after ${MAX_BOOT_ATTEMPTS} attempts; rolling back to ${previousVersion}`,
       );
-      const at = new Date().toISOString();
-      writeRecovery({
-        ...recovery,
-        pending: {
-          ...(service.installGeneration ? { installGeneration: service.installGeneration } : {}),
-          failedVersion: version,
-          restoredVersion: previousVersion,
-          target: previousTarget,
-          at,
-          databases: planDatabases(recovery?.baseline, version, at),
-        },
-      });
+      try {
+        writeRecovery(
+          decideRollback(recovery, {
+            ...(service.installGeneration ? { installGeneration: service.installGeneration } : {}),
+            failedVersion: version,
+            restoredVersion: previousVersion,
+            target: previousTarget,
+            at: new Date().toISOString(),
+          }),
+        );
+      } catch (error) {
+        await waitToRollBack(
+          recovery,
+          `could not roll back ${version} yet (${errorText(error)}). Snapshots are in ${layout.backups}.`,
+        );
+      }
       continue;
     }
-    // The first boot since a release was last ready: nothing has migrated yet.
-    if (attempts === 1 && !recovery?.baseline) {
-      recovery = { ...recovery, version: 1, baseline: captureBaseline(version) };
+    // The first boot since a release was last ready, or of a new install. As
+    // long as nothing has migrated, what the databases hold now, including any
+    // work done since an earlier attempt, is what a rollback has to return to.
+    if (attempts === 1 && (!recovery?.baseline || !changedSince(recovery.baseline))) {
+      recovery = {
+        ...recovery,
+        version: 1,
+        mark: undefined,
+        failures: undefined,
+        baseline: captureBaseline(version),
+      };
       writeRecovery(recovery);
     }
     state.bootAttempts[version] = attempts;
@@ -626,7 +913,6 @@ while (!stopping) {
     next.bootAttempts = {};
     next.bootFailure = null;
     writeState(next);
-    failedBoots = { version: null, exits: 0 };
     log(`${version} is ready`);
   }
   const { pid } = child;
@@ -647,8 +933,15 @@ while (!stopping) {
   if (recovery) {
     // Ready between two polls, or while it was being stopped, is ready enough
     // to have served someone.
-    if (publishedLate || publishedReadiness(pid, version)) {
+    if (publishedLate || publishedReadiness(pid, version) || servedSinceBaseline()) {
       if (recovery.baseline) recovery.baseline.servedBy ??= version;
+    }
+    for (const { file } of DATABASES) {
+      try {
+        mergeWal(path.join(dataDir, file));
+      } catch (error) {
+        log(`could not merge the WAL of ${file}: ${errorText(error)}`);
+      }
     }
     recovery.mark = databaseMark();
     writeRecovery(recovery);
@@ -659,14 +952,17 @@ while (!stopping) {
     continue;
   }
   log(`${version} exited (code ${code ?? "none"}, signal ${signal ?? "none"})`);
+  // Counted in the state file, so a restarted launcher does not start over.
+  let exits = 1;
   if (!ready) {
-    failedBoots = {
-      version,
-      exits: failedBoots.version === version ? failedBoots.exits + 1 : 1,
-    };
     const next = readState(service);
+    const last = next.bootFailure;
+    if (last?.version === version && last.installGeneration === service.installGeneration) {
+      exits = (Number(last.exits) || 0) + 1;
+    }
     next.bootFailure = {
-      ...failedBoots,
+      version,
+      exits,
       ...(service.installGeneration ? { installGeneration: service.installGeneration } : {}),
       at: new Date().toISOString(),
     };
@@ -675,7 +971,7 @@ while (!stopping) {
   // A restored release has nothing left to fall back to, so it waits longer
   // after each failure instead of repeating the same one every two seconds.
   if (!ready && recovery?.restored === version) {
-    const delay = growingDelay(failedBoots.exits);
+    const delay = growingDelay(exits);
     const manual = manualRecovery(state.rollback?.databases ?? []);
     log(
       `${version} did not start after the rollback${manual ? `; ${manual}` : ""}. Trying again in ${delay} ms`,

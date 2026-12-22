@@ -221,6 +221,12 @@ test("service status names what a rollback did to the databases", async () => {
             needed: true,
             reason: "no usable snapshot",
           },
+          {
+            file: "other.sqlite",
+            outcome: "manual",
+            needed: false,
+            reason: "it could not be read",
+          },
         ],
       },
     }),
@@ -228,5 +234,8 @@ test("service status names what a rollback did to the databases", async () => {
   const result = await box.run(["service", "status", "--data-dir", dataDir]);
   expect(result.code).toBe(0);
   expect(result.out).toContain(`restored by the rollback; the failed database is ${failedCopy}`);
-  expect(result.out).toContain("needs manual recovery if 1.0.0 does not start: no usable snapshot");
+  expect(result.out).toContain("needs manual recovery: no usable snapshot");
+  expect(result.out).toContain(
+    "needs manual recovery if 1.0.0 does not start: it could not be read",
+  );
 });

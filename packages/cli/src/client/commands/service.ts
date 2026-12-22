@@ -746,7 +746,7 @@ export const serviceCommands: CommandSpec[] = [
             database.failedCopy
               ? `${database.outcome} by the rollback; the failed database is ${database.failedCopy}`
               : database.reason
-                ? `needs manual recovery if ${result.rollback!.restoredVersion} does not start: ${database.reason}`
+                ? `${database.needed ? "needs manual recovery" : `needs manual recovery if ${result.rollback!.restoredVersion} does not start`}: ${database.reason}`
                 : database.outcome,
           ]),
         ]),

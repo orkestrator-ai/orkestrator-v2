@@ -15,6 +15,9 @@
  *     launcher-state.json            boot attempts, boot failures, rollback evidence
  *     database-recovery.json         launcher only: what a rollback needs to restore the
  *                                    databases, until a release is ready
+ *     backend-served.json            the last backend that became ready here, written before
+ *                                    it says so; tells the launcher that the databases may
+ *                                    hold work even when it did not see the readiness
  *     restart-requested              the backend exited to be restarted
  *     .activation-lock/              held while an install or update activates
  *     launcher.js                    the launcher, copied from the release
@@ -24,6 +27,7 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readlink,
   rename,
@@ -71,6 +75,7 @@ export interface StandaloneLayout {
   serviceFile: string;
   stateFile: string;
   restartMarker: string;
+  servedMarker: string;
   launcher: string;
   logs: string;
 }
@@ -85,6 +90,7 @@ export function standaloneLayout(dataDir: string): StandaloneLayout {
     serviceFile: path.join(root, "service.json"),
     stateFile: path.join(root, "launcher-state.json"),
     restartMarker: path.join(root, "restart-requested"),
+    servedMarker: path.join(root, "backend-served.json"),
     launcher: path.join(root, "launcher.js"),
     logs: path.join(root, "logs"),
   };
@@ -117,9 +123,10 @@ export interface StandaloneServiceConfig extends ServiceBun {
 export interface RollbackDatabase {
   file: string;
   /**
-   * `restored` from its pre-migration snapshot, `removed` because it did not
-   * exist before the update, `unchanged` when it was already replaced by hand,
-   * or left for `manual` recovery.
+   * `restored` from its pre-migration snapshot (without a `failedCopy` when
+   * the database had gone missing), `removed` because it did not exist before
+   * the update, `unchanged` when it was already replaced by hand, or left for
+   * `manual` recovery.
    */
   outcome: "restored" | "removed" | "unchanged" | "manual";
   /** Where the failed database is kept, when it was replaced. */
@@ -146,7 +153,7 @@ export interface LauncherState {
     installGeneration?: string;
     databases?: RollbackDatabase[];
   } | null;
-  /** Boots of one release that this launcher saw exit before readiness, in a row. */
+  /** Boots of one release that exited before readiness, in a row, across launcher restarts. */
   bootFailure: { version: string; exits: number; at: string; installGeneration?: string } | null;
 }
 
@@ -313,6 +320,37 @@ async function writeAtomically(file: string, contents: string): Promise<void> {
   const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(temporary, contents, { mode: 0o600 });
   await rename(temporary, file);
+}
+
+async function syncPath(target: string): Promise<void> {
+  const handle = await open(target, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Records, on disk before this returns, that a backend is about to publish
+ * readiness for `dataDir`. The instance descriptor cannot say so afterwards,
+ * because a backend removes it when it stops. The launcher never replaces the
+ * databases once this is newer than its baseline. Whoever started the backend
+ * does not matter, so every backend calls it; without a service directory
+ * there is no launcher to tell.
+ */
+export async function recordBackendServed(dataDir: string, version: string): Promise<void> {
+  const layout = standaloneLayout(dataDir);
+  if (!existsSync(layout.root)) return;
+  const temporary = `${layout.servedMarker}.${process.pid}.tmp`;
+  await writeFile(
+    temporary,
+    `${JSON.stringify({ version, pid: process.pid, at: new Date().toISOString() })}\n`,
+    { mode: 0o600 },
+  );
+  await syncPath(temporary);
+  await rename(temporary, layout.servedMarker);
+  await syncPath(layout.root);
 }
 
 /** The version a release link points at, or null. */

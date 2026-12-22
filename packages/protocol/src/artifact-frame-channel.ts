@@ -348,8 +348,11 @@ export function installArtifactFrameRuntime(identity: {
 }) {
   const CHANNEL = "orkestrator-artifact";
   let generation: string | null = null;
+  // Until the host answers, the appearance is the one the page already has: the
+  // injected style's, or what a light preview or PDF put in its place.
+  const initialScheme = window.getComputedStyle?.(document.documentElement)?.colorScheme;
   let theme: { appearance: string; reducedMotion: boolean; tokens: Record<string, string> } = {
-    appearance: "light",
+    appearance: initialScheme === "light" ? "light" : "dark",
     reducedMotion: true,
     tokens: {},
   };
@@ -370,7 +373,11 @@ export function installArtifactFrameRuntime(identity: {
   const reportSize = () => {
     const fields = identityFields();
     if (!fields) return;
-    const height = Math.ceil(document.documentElement.scrollHeight);
+    // `scrollHeight` is never less than the frame's own height, so a page that
+    // shrank is measured by its box; one that overflows its box, by its overflow.
+    const root = document.documentElement;
+    const overflowing = root.scrollHeight > root.clientHeight;
+    const height = Math.ceil(overflowing ? root.scrollHeight : root.getBoundingClientRect().height);
     if (height === pendingHeight) return;
     pendingHeight = height;
     if (sizeTimer) return;

@@ -7,6 +7,10 @@ export const TRANSCRIPT_ARTIFACTS_LOG_AREAS = defineLogAreas({
     events: {
       "announce-failed": "An artifact change could not be announced.",
       "cleanup-failed": "An artifact cleanup failed.",
+      "deletion-retry-failed":
+        "Cleanup could not remove what a deleted environment or coordinator conversation left behind; it tries again on its next pass.",
+      "coordinator-delete-failed":
+        "The artifacts of a removed project's coordinator conversation could not be deleted.",
       "grant-revocation-failed": "A grant could not be revoked.",
       "ledger-listener-failed": "A ledger listener threw.",
       "ledger-read-failed": "The ledger could not be read.",

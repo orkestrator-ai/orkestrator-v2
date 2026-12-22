@@ -15,11 +15,10 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  *   first-party apart, each merged into one chunk. A small chunk joins only
  *   when everything it imports is startup code or another merged chunk, so
  *   loading a merged chunk never pulls in a large on-demand library.
- *
- * - `<chunk>` (a large shared chunk's own name): a small shared chunk that
- *   cannot join those two, because it imports a large on-demand chunk, joins
- *   that large chunk instead. Whatever loads the small one already loads the
- *   large one, so the merge saves a request and pulls in nothing new.
+ * - A small shared chunk left out of those because it imports larger on-demand
+ *   code folds into the chunk it imports ({@link foldedSmallChunks}), when
+ *   that chunk already loads everything else it imports, the merged chunks
+ *   above included, so no view gains a request.
  *
  * - `<chunk>-vendor` (network-bytes ticket 3006): where the default split
  *   put a library in the same on-demand chunk as first-party code (Tiptap
@@ -112,89 +111,117 @@ export function mergeableSmallModules(
   return new Set([...candidates].flatMap((fileName) => byFile.get(fileName)!.moduleIds));
 }
 
+/** The shared chunk a merged small module ends up in, by the groups' priorities. */
+function mergedGroup(id: string, viewer: ReadonlySet<string>): (typeof LAZY_CHUNK_GROUPS)[number] {
+  if (viewer.has(id)) return "image-viewer";
+  return NODE_MODULES.test(id) ? "lazy-small-vendor" : "lazy-small-app";
+}
+
 /**
- * Small shared chunks {@link mergeableSmallModules} leaves out because they
- * import a large on-demand chunk, each merged into that one (the host). Maps
- * the modules of the host and of what joins it to the merged chunk's name.
+ * The small on-demand shared chunks {@link mergeableSmallModules} leaves out
+ * because they import larger on-demand code, folded into a chunk they import.
  *
- * A chunk joins a host only when everything it imports on demand is the host,
- * already merged into it, or loaded by it anyway. So the merged chunk imports
- * nothing the host did not, and no import cycle can appear: every importer of
- * the small chunk already loaded the host through it. Hosts are shared chunks,
- * never an `import()` boundary, nor one that holds a module of `grouped`,
- * which another group already claims.
+ * A chunk folds into an import (its host) only when the host's static closure
+ * already holds everything else on demand it imports. An import merged into a
+ * shared chunk counts as that whole chunk ({@link mergedGroup}), because that is
+ * what a view then downloads. Whatever loads the small chunk loads the host
+ * anyway, and the host gains no import, so no view makes another request and no
+ * cycle can form. A view that loads only the host pays the bytes of every chunk
+ * folded into it, each under the floor. A host is never an entry or an
+ * `import()` target, so every lazy boundary keeps its chunk; when it folds
+ * itself, both go to its own host.
+ *
+ * Maps each folded chunk's file name to its host's.
  */
-export function hostedSmallModules(
+export function foldedSmallChunks(
   reference: StartupReference,
-  small: ReadonlySet<string> = mergeableSmallModules(reference),
-  grouped: ReadonlySet<string> = imageViewerModules(reference),
   floor: number = LAZY_CHUNK_FLOOR,
 ): Map<string, string> {
   const startupModules = new Set([...reference.retained.boot, ...reference.retained.renderer]);
-  const byFile = new Map(reference.chunks.map((chunk) => [chunk.fileName, chunk]));
-  const onDemand = (chunk: ReferenceChunk) =>
-    !chunk.isEntry && !chunk.moduleIds.some((id) => startupModules.has(id) || small.has(id));
-  const shared = reference.chunks.filter(
-    (chunk) => onDemand(chunk) && !chunk.isDynamicEntry && chunk.moduleIds.length > 0,
-  );
-  /** The on-demand chunks a chunk imports that no other group already covers. */
-  const imports = (chunk: ReferenceChunk) =>
-    chunk.imports.filter((file) => {
-      const imported = byFile.get(file);
-      return !imported || onDemand(imported);
-    });
-  const closure = (chunk: ReferenceChunk) => {
-    const reached = new Set<string>();
-    const queue = [...chunk.imports];
-    for (let file = queue.pop(); file; file = queue.pop()) {
-      if (reached.has(file)) continue;
-      reached.add(file);
-      queue.push(...(byFile.get(file)?.imports ?? []));
+  const merged = mergeableSmallModules(reference, floor);
+  const viewer = imageViewerModules(reference);
+  // The chunks a fold must account for: those loaded on demand, either kept as
+  // they are or merged into one of the shared groups.
+  const onDemand = new Map<string, ReferenceChunk>();
+  const groupsOf = new Map<string, Set<string>>();
+  const groupMembers = new Map<string, ReferenceChunk[]>();
+  for (const chunk of reference.chunks) {
+    if (chunk.isEntry || chunk.moduleIds.some((id) => startupModules.has(id))) continue;
+    if (chunk.moduleIds.length === 0 || !chunk.moduleIds.every((id) => merged.has(id))) {
+      onDemand.set(chunk.fileName, chunk);
+      continue;
     }
-    return reached;
-  };
-  const free = shared.filter((chunk) => !chunk.moduleIds.some((id) => grouped.has(id)));
-  const hosts = new Map(
-    free
-      .filter((chunk) => chunk.size >= floor)
-      .map((chunk) => [chunk.fileName, closure(chunk)] as const),
-  );
-  /** Each merged small chunk's host. */
-  const hostOf = new Map<string, string>();
-  const candidates = new Set(free.filter((chunk) => chunk.size < floor));
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const chunk of Array.from(candidates)) {
-      const targets = imports(chunk).map((file) => hostOf.get(file) ?? file);
-      const host = targets.find((file) => {
-        const loaded = hosts.get(file);
-        return loaded && targets.every((other) => other === file || loaded.has(other));
-      });
-      // A chunk its host already imports would close a cycle.
-      if (!host || hosts.get(host)!.has(chunk.fileName)) continue;
-      hostOf.set(chunk.fileName, host);
-      candidates.delete(chunk);
-      changed = true;
+    const groups = new Set(chunk.moduleIds.map((id) => mergedGroup(id, viewer)));
+    groupsOf.set(chunk.fileName, groups);
+    for (const group of groups) {
+      groupMembers.set(group, [...(groupMembers.get(group) ?? []), chunk]);
     }
   }
+  const folds = new Map<string, string>();
+  /** What a chunk imports on demand: file names, and the names of merged groups. */
+  const importsOf = (chunk: ReferenceChunk) =>
+    new Set(
+      chunk.imports.flatMap((file) =>
+        onDemand.has(file) ? [folds.get(file) ?? file] : [...(groupsOf.get(file) ?? [])],
+      ),
+    );
+  const closureOf = (root: string) => {
+    const closure = new Set<string>();
+    const pending = [root];
+    while (pending.length > 0) {
+      const node = pending.pop()!;
+      if (closure.has(node)) continue;
+      closure.add(node);
+      const chunks = groupMembers.get(node) ?? [onDemand.get(node)!];
+      for (const chunk of chunks) pending.push(...importsOf(chunk));
+    }
+    return closure;
+  };
+  const visited = new Set<string>();
+  // Imports first, so a chunk sees where each of its imports ended up.
+  const visit = (fileName: string) => {
+    const chunk = onDemand.get(fileName);
+    if (!chunk || visited.has(fileName)) return;
+    visited.add(fileName);
+    for (const file of chunk.imports) visit(file);
+    if (chunk.isDynamicEntry || chunk.size >= floor || chunk.moduleIds.length === 0) return;
+    const imports = importsOf(chunk);
+    for (const host of imports) {
+      // A merged group is never a host, and neither is a lazy boundary.
+      if (onDemand.get(host)?.isDynamicEntry !== false) continue;
+      const closure = closureOf(host);
+      if (closure.has(fileName) || !imports.isSubsetOf(closure)) continue;
+      folds.set(fileName, host);
+      return;
+    }
+  };
+  for (const fileName of onDemand.keys()) visit(fileName);
+  return folds;
+}
+
+/**
+ * The modules of every host and the chunks folded into it, each mapped to the
+ * host's chunk name. Names are unique per host: two hosts whose files share a
+ * name would otherwise become one chunk.
+ */
+export function foldedChunkNames(reference: StartupReference): Map<string, string> {
+  const byFile = new Map(reference.chunks.map((chunk) => [chunk.fileName, chunk]));
   const names = new Map<string, string>();
-  const taken = new Set<string>(LAZY_CHUNK_GROUPS);
-  const merged = new Map<string, string>();
-  for (const [file, host] of hostOf) {
-    let name = names.get(host);
+  const hostNames = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const [fileName, host] of foldedSmallChunks(reference)) {
+    let name = hostNames.get(host);
     if (!name) {
       const base = chunkName(host);
       name = base;
-      // Two chunks can share a base name; one group name would join them.
-      for (let suffix = 2; taken.has(name); suffix += 1) name = `${base}-${suffix}`;
+      for (let n = 2; taken.has(name); n += 1) name = `${base}-${n}`;
       taken.add(name);
-      names.set(host, name);
-      for (const id of byFile.get(host)!.moduleIds) merged.set(id, name);
+      hostNames.set(host, name);
+      for (const id of byFile.get(host)!.moduleIds) names.set(id, name);
     }
-    for (const id of byFile.get(file)!.moduleIds) merged.set(id, name);
+    for (const id of byFile.get(fileName)!.moduleIds) names.set(id, name);
   }
-  return merged;
+  return names;
 }
 
 const thirdParty = (id: string) => NODE_MODULES.test(id) || id.startsWith("\0");
@@ -263,7 +290,7 @@ export function lazyChunksPlugin(options: {
   let small: ReadonlySet<string> = new Set();
   let libraries: ReadonlyMap<string, string> = new Map();
   let viewer = new Set<string>();
-  let hosted: ReadonlyMap<string, string> = new Map();
+  let folded: ReadonlyMap<string, string> = new Map();
   let planned = false;
   return {
     name: "orkestrator-lazy-chunks",
@@ -272,7 +299,7 @@ export function lazyChunksPlugin(options: {
       small = new Set();
       libraries = new Map();
       viewer = new Set();
-      hosted = new Map();
+      folded = new Map();
       planned = false;
     },
     outputOptions(output) {
@@ -286,7 +313,15 @@ export function lazyChunksPlugin(options: {
           small = mergeableSmallModules(reference);
           libraries = lazyLibraryChunks(reference);
           viewer = imageViewerModules(reference);
-          hosted = hostedSmallModules(reference, small, viewer);
+          const names = foldedChunkNames(reference);
+          // The viewer has a group of its own, so what folds into it joins there.
+          const viewerNames = new Set([...viewer].map((id) => names.get(id)));
+          for (const [id, name] of Array.from(names)) {
+            if (!viewerNames.has(name)) continue;
+            viewer.add(id);
+            names.delete(id);
+          }
+          folded = names;
           planned = true;
         }
         return reference;
@@ -328,11 +363,11 @@ export function lazyChunksPlugin(options: {
               test: (id: string) => !!plan() && libraries.has(id),
             },
             {
-              // Below the library groups, so a host's libraries still move out.
-              name: (id: string) => hosted.get(id) ?? null,
+              // Below the library group: a host's library keeps its own chunk.
+              name: (id: string) => folded.get(id) ?? null,
               priority: 0,
               includeDependenciesRecursively: false,
-              test: (id: string) => !!plan() && hosted.has(id),
+              test: (id: string) => !!plan() && folded.has(id),
             },
           ],
         },

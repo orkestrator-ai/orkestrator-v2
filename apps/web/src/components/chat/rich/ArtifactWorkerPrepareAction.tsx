@@ -53,8 +53,8 @@ export function ArtifactWorkerPrepareAction() {
     >
       <p className="text-muted-foreground">
         {preparation?.outdated
-          ? "Interactive previews need the isolated container worker. The one on this host was prepared by an earlier version of Orkestrator and is out of date; prepare it again."
-          : "Interactive previews need the isolated container worker, which is not installed on this host."}
+          ? "This host is set to check interactive pages in the isolated container worker. Its worker was prepared by an earlier version of Orkestrator and is out of date; prepare it again."
+          : "This host is set to check interactive pages in the isolated container worker, which is not installed."}
         {capabilities?.previewRenderer.interactiveReason
           ? ` ${capabilities.previewRenderer.interactiveReason}.`
           : ""}

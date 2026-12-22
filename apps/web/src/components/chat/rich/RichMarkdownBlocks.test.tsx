@@ -456,7 +456,7 @@ describe("tables", () => {
     expect(
       screen.getByRole("button", { name: "Download CSV for spreadsheets (formulas neutralized)" }),
     ).toBeTruthy();
-    // Rows keep their source order: nothing is sorted.
+    // Rows keep their source order until the reader sorts them.
     const cells = Array.from(document.querySelectorAll("tbody tr td:first-child")).map(
       (cell) => cell.textContent,
     );

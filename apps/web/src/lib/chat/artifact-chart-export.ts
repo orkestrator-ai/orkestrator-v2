@@ -40,10 +40,10 @@ export function chartJsonExport(spec: ChartSpecV1, exactSource?: string): string
   return exactSource ?? `${JSON.stringify(spec, null, 2)}\n`;
 }
 
-/** Bounds for the export sanitizer: a maximum-size chart is ~2 SVG elements per point. */
+/** Bounds for the export sanitizer: a maximum-size chart is ~3 SVG elements per point. */
 const CHART_SVG_EXPORT_LIMITS = {
   maxBytes: 4 * 1024 * 1024,
-  maxElements: CHART_POLICY.maxCartesianPoints * 3 + 2_000,
+  maxElements: CHART_POLICY.maxCartesianPoints * 4 + 2_000,
 };
 
 /**
@@ -61,11 +61,17 @@ export interface ChartInspectItem {
   key: string;
   seriesId: string;
   seriesLabel: string;
+  /** The entity the series belongs to, when the chart is coloured by group. */
+  group?: string;
   /** Category label, x value or slice label. */
   label: string;
   valueText: string;
+  /** The interval around the value, when it has one. */
+  rangeText?: string;
   px: number;
   py: number;
+  /** Lower edge of the mark, for a tooltip that opens below it. */
+  bottom: number;
   slot: number;
   shape: "bar" | "point" | "arc";
   missing: boolean;
@@ -81,21 +87,28 @@ export function formatChartX(spec: ChartSpecV1, x: number): string {
   return String(x);
 }
 
-/** Inspectable marks in source order, for hover, keyboard focus and the focused marker. */
+/** Inspectable marks in display order, for hover, keyboard focus and the focused marker. */
 export function chartInspectItems(spec: ChartSpecV1, scene: ChartScene): ChartInspectItem[] {
   switch (scene.kind) {
     case "bar": {
       if (spec.kind !== "bar") return [];
       const categories = new Map(spec.categories.map((category) => [category.id, category.label]));
-      const series = new Map(spec.series.map((entry) => [entry.id, entry.label]));
+      const series = new Map(spec.series.map((entry) => [entry.id, entry]));
+      const unit = spec.yAxis.unit;
       return scene.bars.map((bar) => ({
         key: `${bar.seriesId}\u0000${bar.categoryId}`,
         seriesId: bar.seriesId,
-        seriesLabel: series.get(bar.seriesId) ?? bar.seriesId,
+        seriesLabel: series.get(bar.seriesId)?.label ?? bar.seriesId,
+        group: series.get(bar.seriesId)?.group,
         label: categories.get(bar.categoryId) ?? bar.categoryId,
-        valueText: formatExactValue(bar.value, spec.yAxis.unit),
+        valueText: formatExactValue(bar.value, unit),
+        rangeText:
+          bar.low === undefined || bar.high === undefined
+            ? undefined
+            : `${formatExactValue(bar.low, unit)} to ${formatExactValue(bar.high, unit)}`,
         px: bar.x + bar.width / 2,
-        py: bar.missing ? scene.baselineY : bar.y,
+        py: bar.y,
+        bottom: bar.y + bar.height,
         slot: bar.slot,
         shape: "bar",
         missing: bar.missing,
@@ -114,6 +127,7 @@ export function chartInspectItems(spec: ChartSpecV1, scene: ChartScene): ChartIn
         valueText: formatExactValue(point.y, spec.yAxis.unit),
         px: point.px,
         py: point.py,
+        bottom: point.py,
         slot: point.slot,
         shape: "point",
         missing: false,
@@ -134,6 +148,7 @@ export function chartInspectItems(spec: ChartSpecV1, scene: ChartScene): ChartIn
             valueText: `${formatExactValue(arc.value, spec.unit)} (${arc.percent.toFixed(1)}%)`,
             px: scene.center.x + radius * Math.sin(angle),
             py: scene.center.y - radius * Math.cos(angle),
+            bottom: scene.center.y - radius * Math.cos(angle),
             slot: arc.slot,
             shape: "arc" as const,
             missing: false,

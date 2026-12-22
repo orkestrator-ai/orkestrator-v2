@@ -27,6 +27,11 @@ import {
 import type { GitMirrorAccess } from "../src/core/project-git-mirror-access";
 import { runCommand } from "../src/core/shell";
 import { StorageService } from "../src/core/storage/service";
+import { GIT_MAINTENANCE_OFF_CONFIG } from "../../../tests/git-maintenance-config";
+
+// Replaces the preload's global config, so it turns background maintenance off
+// itself: the template is copied right after a push (flake 9936).
+const FIXTURE_GIT_CONFIG = `[user]\n\tname = T\n\temail = t@example.com\n${GIT_MAINTENANCE_OFF_CONFIG}`;
 
 export const setupScript = path.join(
   import.meta.dir,
@@ -200,7 +205,7 @@ export function registerGitMirrorFixture(): void {
   beforeAll(async () => {
     template = await fs.mkdtemp(path.join(os.tmpdir(), "ork-project-git-mirror-template-"));
     const config = path.join(template, "gitconfig");
-    await fs.writeFile(config, "[user]\n\tname = T\n\temail = t@example.com\n");
+    await fs.writeFile(config, FIXTURE_GIT_CONFIG);
     const run = (cwd: string, args: string[]): void => {
       const result = spawnSync("git", args, {
         cwd,
@@ -228,10 +233,7 @@ export function registerGitMirrorFixture(): void {
     root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-project-git-mirror-"));
     process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig");
     process.env.GIT_CONFIG_NOSYSTEM = "1";
-    await fs.writeFile(
-      process.env.GIT_CONFIG_GLOBAL,
-      "[user]\n\tname = T\n\temail = t@example.com\n",
-    );
+    await fs.writeFile(process.env.GIT_CONFIG_GLOBAL, FIXTURE_GIT_CONFIG);
     dataDir = path.join(root, "data");
     remote = path.join(root, "remote.git");
     work = path.join(root, "work");

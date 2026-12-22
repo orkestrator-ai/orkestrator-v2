@@ -38,6 +38,7 @@ import { MAX_JSON_PAYLOAD_LENGTH } from "./json-payload";
 import {
   USER_PROMPT_RENDER_CHARACTER_LIMIT,
   isAddressFindingsOpeningPrompt,
+  userPromptCopyText,
   userPromptDisplayText,
   userPromptPresentation,
 } from "./user-prompt-display";
@@ -614,5 +615,88 @@ describe("isAddressFindingsOpeningPrompt", () => {
       ),
     ).toBe(false);
     expect(isAddressFindingsOpeningPrompt("Please also fix the tests.")).toBe(false);
+  });
+});
+
+describe("userPromptPresentation folds @mention references", () => {
+  // The bubble from the report: a project on several machines, mentioned in
+  // the top-level conversation.
+  const projectReference =
+    '@orkestrator-ai/orkestrator-v2 (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
+    JSON.stringify({
+      identity: {
+        projectKey: "github.com/orkestrator-ai/orkestrator-v2",
+        nodeIds: ["node-1", "node-2", "node-3"],
+      },
+      display: {
+        name: "orkestrator-ai/orkestrator-v2",
+        machines: ["Laptop", "Studio", "Build box"],
+      },
+    }) +
+    ")";
+
+  test("shows the mention as typed, without JSON or reference instructions", () => {
+    const source = `Can you ask ${projectReference} to add the ability to rename tabs?`;
+    const { displayText } = userPromptPresentation(source);
+    expect(displayText).toBe(
+      "Can you ask @orkestrator\\-ai\\/orkestrator\\-v2 to add the ability to rename tabs?",
+    );
+    expect(displayText).not.toContain("identity");
+    expect(displayText).not.toContain("node-1");
+  });
+
+  test("folds a project-conversation environment reference", () => {
+    const source =
+      "Check @checkout-fix (Orkestrator environment in this project; environment id: env-1; node id: node-2; branch: fix/checkout) first.";
+    expect(userPromptDisplayText(source)).toBe("Check @checkout\\-fix first.");
+  });
+
+  test("plain consumers and copy get the mention without Markdown escapes", () => {
+    const source = `Ask ${projectReference}.`;
+    expect(userPromptDisplayText(source, undefined, { mentionText: "plain" })).toBe(
+      "Ask @orkestrator-ai/orkestrator-v2.",
+    );
+    expect(userPromptCopyText(source)).toBe("Ask @orkestrator-ai/orkestrator-v2.");
+  });
+
+  test("folds a mention in the user's words beside framed system instructions", () => {
+    const source = `${wrapSystemInstructions("Hidden guidance.")}\n\nAsk ${projectReference}`;
+    expect(userPromptDisplayText(source)).toBe("Ask @orkestrator\\-ai\\/orkestrator\\-v2");
+  });
+
+  test("folds a reference that crosses the display limit", () => {
+    const before = "word ".repeat((USER_PROMPT_RENDER_CHARACTER_LIMIT - 200) / 5);
+    const source = `${before}${projectReference} then rename tabs`;
+    expect(before.length + projectReference.length).toBeGreaterThan(
+      USER_PROMPT_RENDER_CHARACTER_LIMIT,
+    );
+    expect(userPromptDisplayText(source)).toBe(
+      `${before}@orkestrator\\-ai\\/orkestrator\\-v2 then rename tabs`,
+    );
+    // The limit still bounds what is left once the mention is folded.
+    const long = userPromptDisplayText(`${source}${"y".repeat(1_000)}UNIQUE_TAIL`);
+    expect(long).toContain("then rename tabs");
+    expect(long).not.toContain("identity");
+    expect(long).not.toContain("UNIQUE_TAIL");
+    expect(long).toContain("additional characters omitted");
+  });
+
+  test("folds each mention once, so a reference-shaped name stays whole", () => {
+    const name = projectReference.slice(1);
+    const outer =
+      `@${name} (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ` +
+      JSON.stringify({
+        identity: { projectKey: "k", nodeIds: ["n"] },
+        display: { name, machines: ["m"] },
+      }) +
+      ")";
+    expect(userPromptDisplayText(`Ask ${outer}`, undefined, { mentionText: "plain" })).toBe(
+      `Ask @${name}`,
+    );
+  });
+
+  test("leaves a reference quoted in code in full", () => {
+    const source = "```\n" + projectReference + "\n```";
+    expect(userPromptDisplayText(source)).toBe(source);
   });
 });

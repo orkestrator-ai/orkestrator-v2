@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { formatDirectoryReference } from "@orkestrator/protocol/mention-references";
 import {
   listSessionBranches,
   MAX_BRANCH_PROMPT_CHARS,
@@ -109,6 +110,29 @@ describe("listSessionBranches", () => {
     expect(listed.activeEntryId).toBeNull();
     expect(listed.branches.map((branch) => [branch.entryId, branch.prompt])).toEqual([
       [ids[5]!, "first"],
+    ]);
+  });
+
+  test("a prompt that starts with a mention lists the mention, not its reference", () => {
+    const manager = SessionManager.inMemory("/workspace");
+    const root = prompt(manager, "root");
+    const rootReply = respond(manager, "root reply");
+    const reference = formatDirectoryReference(
+      "org/app",
+      "project",
+      {
+        projectKey: "github.com/org/app",
+        nodeIds: ["bk_laptop_node", "bk_studio_node", "bk_build_node"],
+      },
+      { name: "org/app", machines: ["Laptop", "Studio", "Build box"] },
+    );
+    expect(reference.length).toBeGreaterThan(MAX_BRANCH_PROMPT_CHARS);
+    prompt(manager, `${reference} needs\na release`);
+    manager.branch(rootReply);
+    prompt(manager, "other");
+    expect(root).toBeTruthy();
+    expect(listSessionBranches(manager).branches.map((branch) => branch.prompt)).toEqual([
+      "@org/app needs a release",
     ]);
   });
 

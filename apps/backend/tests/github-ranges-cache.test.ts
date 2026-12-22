@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { promises as fs } from "node:fs";
+import { promises as fs, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   GITHUB_RANGES_FETCH_TOKEN_ENV,
@@ -224,6 +224,31 @@ describe("GitHub ranges seed", () => {
     expect(failures).toBe(1);
   });
 
+  test("a request that read the seed before another one refreshed it does not fetch again", async () => {
+    const dir = await tempDir("ork-gh-seed-late-");
+    cleanup.push(dir);
+    const file = githubRangesSeedFile(dir);
+    const now = Date.now();
+    let reads = 0;
+    let calls = 0;
+    const served = await githubRangesSeed(dir, {
+      // The clock is read right after the seed, so the other request's refresh
+      // lands between this one finding no seed and starting its own.
+      now: () => {
+        reads += 1;
+        if (reads === 1) writeFileSync(file, formatGithubRangesSeed(["192.30.252.0/22"], now));
+        return now;
+      },
+      fetcher: async () => {
+        calls += 1;
+        return new Response(META);
+      },
+    });
+    expect(served).toBe(file);
+    expect(calls).toBe(0);
+    expect((await readGithubRangesSeed(file))?.ranges).toEqual(["192.30.252.0/22"]);
+  });
+
   test("fetches anonymously unless the qualification token is set, and sends it only then", async () => {
     const seen: (Record<string, string> | undefined)[] = [];
     const fetcher = async (_url: string, init: { headers?: Record<string, string> }) => {
@@ -340,14 +365,17 @@ describe("GitHub ranges seed", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const started = Promise.withResolvers<void>();
     const held = async () => {
       calls += 1;
+      started.resolve();
       await gate;
       return new Response(META);
     };
     const twoHoursLater = () => mtimeMs + 2 * 60 * 60_000;
     // Answered while GitHub has not answered: the fetch is still held.
     expect(await githubRangesSeed(dir, { fetcher: held, now: twoHoursLater })).toBe(seed);
+    await started.promise;
     expect(calls).toBe(1);
     // A second start meanwhile shares the refresh and does not wait on it either.
     expect(await githubRangesSeed(dir, { fetcher: held, now: twoHoursLater })).toBe(seed);

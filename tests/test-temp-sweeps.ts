@@ -1,4 +1,4 @@
-import { sweepStalePrivateTmpdirs } from "./private-tmpdir";
+import { privateTmpdirRoot, sweepStalePrivateTmpdirs } from "./private-tmpdir";
 import { sweepStaleTempDirs } from "./temp-sweep";
 
 // The stale-directory sweeps of the test isolation preloads, without their
@@ -28,11 +28,15 @@ export function sweepStaleWorktreeDirectories(): string[] {
   return sweepStaleTempDirs({ prefix: WORKTREE_DIRECTORY_PREFIX, maxAgeMs: STALE_AFTER_MS });
 }
 
-/** All three sweeps the preloads run, as the aggregate runner runs them once. */
-export function sweepTestTempDirs(): string[] {
+/**
+ * All three sweeps the preloads run, as the aggregate runner runs them once.
+ * On macOS the private directories' root is shared by every run on the host,
+ * so a test names its own.
+ */
+export function sweepTestTempDirs(privateRoot = privateTmpdirRoot()): string[] {
   return [
     ...sweepStaleGitConfigDirectories(),
     ...sweepStaleWorktreeDirectories(),
-    ...sweepStalePrivateTmpdirs(),
+    ...sweepStalePrivateTmpdirs(privateRoot),
   ];
 }

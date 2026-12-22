@@ -131,6 +131,18 @@ export interface HostUpdateJob {
   restartAt: string | null;
   /** Bounded, content-free reason for `failed`. */
   error: string | null;
+  /**
+   * A portable worker's update helper replaces the container, the backend and
+   * the `ork-worker` command. Absent for an update of the backend only.
+   */
+  helper?: boolean;
+  /**
+   * After a `succeeded` update by the helper: the release of the container and
+   * the `ork-worker` command. `targetVersion` is the backend's, which can be newer.
+   */
+  containerVersion?: string;
+  /** Bounded, content-free remark on a `succeeded` update that left something to do. */
+  note?: string;
   requestedAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -240,6 +252,19 @@ export interface HostImageStatus {
   outdatedEnvironments: Array<{ id: string; name: string; projectId: string }>;
 }
 
+/** A portable worker's container, which its backend cannot replace itself. */
+export interface HostWorkerStatus {
+  /** The release of the image the container runs; null when unreadable. */
+  containerVersion: string | null;
+  /** Older than the running backend or the newest known release. */
+  containerOutdated: boolean;
+  /**
+   * The optional update helper on the Docker host is on and in contact, so an
+   * update started here replaces the container too.
+   */
+  helper: boolean;
+}
+
 /** The pins a newer release brings, from its published `toolchain-pins.json`. */
 export interface HostReleasePins {
   version: string;
@@ -264,6 +289,8 @@ export interface HostMaintenanceSnapshot {
   ghChannel: "pinned" | "latest";
   /** Which Orkestrator releases this host updates to. */
   updateChannel: HostUpdateChannel;
+  /** Only from a portable worker. Absent from older backends. */
+  worker?: HostWorkerStatus;
   /**
    * Live readings, present only in a detailed read (`host.status`,
    * `get_host_maintenance { detail: true }`), never in events.
@@ -307,6 +334,8 @@ export type HostUpdaterReport =
       targetVersion?: string;
       restartAt?: string;
       error?: string;
+      /** In-process executor only: whether the update helper does the work. */
+      helper?: boolean;
     };
 
 export const HOST_MAINTENANCE_LIMITS = Object.freeze({

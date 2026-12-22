@@ -26,6 +26,7 @@ import { clearMediaResolverInflight } from "@/lib/chat/rich-markdown/media-resol
 import { useRichContentViewStore } from "@/stores/richContentViewStore";
 import { useArtifactLiveHostStore } from "@/stores/artifactLiveHostStore";
 import { AgentPlatformContext } from "../NativeMessage.shared";
+import { chooseArtifactAction, openArtifactMenu } from "@/test/artifact-menu";
 import { ArtifactPart } from "./ArtifactPart";
 import { FilePreview } from "./FilePreview";
 import { pdfPreviewSource } from "./PdfFirstPagePreview";
@@ -184,7 +185,7 @@ describe("artifact PDF representation", () => {
           />,
         ),
       );
-      fireEvent.click(await screen.findByRole("button", { name: "Download PDF" }));
+      await chooseArtifactAction("Download PDF");
       await waitFor(() => expect(clicks).toHaveLength(1));
       // The card also reads its capture and displayed document, in no fixed order.
       expect(
@@ -203,7 +204,8 @@ describe("artifact PDF representation", () => {
       // Filename derived from the title on the client, never a path.
       expect(clicks[0]!.download).toBe("Quarterly report v2.pdf");
       // The saved preview stays the print fallback.
-      expect(screen.getByRole("button", { name: "Print saved preview" })).toBeTruthy();
+      await openArtifactMenu();
+      expect(screen.getByRole("menuitem", { name: "Print saved preview" })).toBeTruthy();
     } finally {
       click.mockRestore();
     }
@@ -302,7 +304,7 @@ describe("prepare isolated preview worker", () => {
       await screen.findByRole("button", { name: "Prepare isolated preview worker" }),
     ).toBeTruthy();
     expect(screen.getByText(/prepared by an earlier version of Orkestrator/)).toBeTruthy();
-    expect(screen.queryByText(/which is not installed on this host/) === null).toBe(true);
+    expect(screen.queryByText(/which is not installed/) === null).toBe(true);
   });
 
   test("not offered when interactive previews already have isolation", async () => {
@@ -322,7 +324,7 @@ describe("prepare isolated preview worker", () => {
         />,
       ),
     );
-    await screen.findByRole("button", { name: "Download PDF" });
+    await screen.findByRole("button", { name: "More artifact actions" });
     expect(screen.queryByRole("button", { name: "Prepare isolated preview worker" }) === null).toBe(
       true,
     );

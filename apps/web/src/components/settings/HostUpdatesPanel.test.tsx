@@ -350,3 +350,120 @@ test("describeHostUpdateJob names the machine when given one, else says the host
     expect(describeHostUpdateJob(updateJob, secondsLeft)).toBe(unnamed);
   }
 });
+
+/** A portable worker on 2.43.0-beta, whose newest release is 2.43.1-beta. */
+function workerSnapshot(
+  worker: HostMaintenanceSnapshot["worker"],
+  overrides: Partial<HostMaintenanceSnapshot> = {},
+): HostMaintenanceSnapshot {
+  const base = snapshot({ version: "2.43.0-beta", updateChannel: "beta", worker, ...overrides });
+  return {
+    ...base,
+    updater: {
+      ...base.updater,
+      kind: "standalone",
+      latestVersion: "2.43.1-beta",
+      updateAvailable: base.version !== "2.43.1-beta",
+    },
+  };
+}
+
+test("a worker without the update helper updates only its backend and shows the host commands", async () => {
+  spyOn(backend, "getHostMaintenance").mockResolvedValue(
+    workerSnapshot({ containerVersion: "2.43.0-beta", containerOutdated: true, helper: false }),
+  );
+  const request = spyOn(backend, "requestHostUpdate").mockResolvedValue({
+    job: job(),
+    snapshot: workerSnapshot(undefined, { revision: 2 }),
+  });
+  const writeText = mock(async (_text: string) => undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  render(<UpdatesSettings />);
+  expect(await screen.findByText("The worker container is out of date.")).toBeTruthy();
+  expect(screen.getByText("The backend service itself")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Copy ork-worker update" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("ork-worker update"));
+  expect(screen.getByText("ork-worker helper on")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Install 2.43.1-beta" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Install and restart" }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith({ version: "2.43.1-beta" }));
+});
+
+test("a container that only its host can update leaves nothing to install here", async () => {
+  spyOn(backend, "getHostMaintenance").mockResolvedValue(
+    workerSnapshot(
+      { containerVersion: "2.43.0-beta", containerOutdated: true, helper: false },
+      { version: "2.43.1-beta" },
+    ),
+  );
+  render(<UpdatesSettings />);
+  expect(await screen.findByText("ork-worker update")).toBeTruthy();
+  const button = screen.getByRole("button", { name: "Install update" }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+});
+
+test("with the update helper on, an update names no version and says what it replaces", async () => {
+  spyOn(backend, "getHostMaintenance").mockResolvedValue(
+    workerSnapshot({ containerVersion: "2.43.0-beta", containerOutdated: true, helper: true }),
+  );
+  const request = spyOn(backend, "requestHostUpdate").mockResolvedValue({
+    job: job(),
+    snapshot: workerSnapshot(undefined, { revision: 2 }),
+  });
+  render(<UpdatesSettings />);
+  expect(await screen.findByText("The update helper on the Docker host")).toBeTruthy();
+  expectDomAbsent(screen.queryByTestId("worker-container-notice"));
+  fireEvent.click(screen.getByRole("button", { name: "Install 2.43.1-beta" }));
+  expect(await screen.findByText(/replaces the container, the backend and/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Install and restart" }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith({}));
+});
+
+test("the update helper can bring only the container up to date", async () => {
+  spyOn(backend, "getHostMaintenance").mockResolvedValue(
+    workerSnapshot(
+      { containerVersion: "2.43.0-beta", containerOutdated: true, helper: true },
+      { version: "2.43.1-beta" },
+    ),
+  );
+  render(<UpdatesSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Update worker container" }));
+  expect(await screen.findByText("Update the worker container?")).toBeTruthy();
+});
+
+test("an update by the helper describes the container and what is left to do", () => {
+  const helped = (overrides: Partial<HostUpdateJob>) =>
+    describeHostUpdateJob(
+      job({ helper: true, fromVersion: "2.43.0-beta", targetVersion: "2.43.1-beta", ...overrides }),
+      overrides.state === "awaiting-restart" ? 42 : null,
+      "mini",
+    );
+  expect(helped({ state: "downloading", progressPercent: 0 })).toBe(
+    "The update helper is downloading and checking the new worker…",
+  );
+  expect(helped({ state: "awaiting-restart" })).toBe(
+    "2.43.1-beta is ready. The worker is replaced in 42 s.",
+  );
+  expect(helped({ state: "restarting" })).toContain("Replacing the worker on mini");
+  expect(helped({ state: "succeeded", note: "One thing is left." })).toBe(
+    "Updated the container, backend and ork-worker command from 2.43.0-beta to 2.43.1-beta. One thing is left.",
+  );
+  expect(helped({ state: "succeeded", fromVersion: "2.43.1-beta" })).toBe(
+    "Updated the worker container to 2.43.1-beta.",
+  );
+  // The backend was ahead of the newest image, and stays there.
+  expect(
+    helped({
+      state: "succeeded",
+      fromVersion: "2.43.3-beta",
+      targetVersion: "2.43.3-beta",
+      containerVersion: "2.43.2-beta",
+    }),
+  ).toBe(
+    "Updated the worker container and ork-worker command to 2.43.2-beta. The backend is on 2.43.3-beta.",
+  );
+  expect(helped({ state: "failed", error: "The new worker did not start." })).toBe(
+    "The update failed: The new worker did not start.",
+  );
+  expect(helped({ state: "cancelled" })).toBe("The update was canceled.");
+});

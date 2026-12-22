@@ -1,7 +1,7 @@
 # Transcript row recorded a nested update while cancelling
 
 - **ID:** 10345
-- **Status:** open
+- **Status:** resolved
 - **Test:** `rows hold still whatever else the list is showing`
 - **File:** `e2e/TranscriptListRenders.spec.ts:150`
 
@@ -58,3 +58,40 @@ mise run test:logged -- --name transcript-list-renders -- env -u NODE_ENV bun sc
 
 No profiler trace was captured, so the scheduling component is still
 unidentified.
+
+## Recurrence and root cause (2026-12-22)
+
+On macOS, branch base `3779490eac7c89a1dd2dc3286ebe7d4c6e56aa29` (environment
+links; the branch does not change the transcript list), desktop Chromium saw
+one nested update instead of zero at line 60 from line 166, in the full
+nine-worker component run (2,308 passed, 179 skipped, one failed, 27.7 minutes):
+
+```sh
+ORKESTRATOR_VALIDATION_GRANTED_WORKERS=9 ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=4800000 mise run test:logged -- --name browser -- mise run test:browser
+```
+
+The complete owner then failed the same way **alone with one worker** (16
+passed, 17 skipped, one failed), and 1 of 12 repeats of the test failed, so
+this was not caused by parallel load.
+
+A temporary probe logged every commit of the tab, with a second `Profiler`
+around the turn's elapsed figure (`LiveElapsed`). It ran 100
+running-to-cancelling cycles. In all nine measuring windows that counted a
+nested update, the commit was the elapsed figure's own one-second tick,
+0.0-0.3 ms long. A commit that renders the list takes about 20 ms. It
+happened while running as well as while cancelling. React can label the tick's
+commit `nested-update` when it lands among the test's store writes. The list
+was not rendered, so the product is not at fault: the test counted the whole
+tab, clock included.
+
+**Fix.** The test holds `Date.now` still (`page.clock.setFixedTime`; timers
+still run), so the figure does not change while commits are counted. The
+strict zero stays. It then moves the time once and expects exactly one commit,
+which keeps the check that a tick does not render the tab.
+
+**Verification.** Same machine, load average 32-40:
+
+- 60 of 60 repeats of the test passed (two batches of `--repeat-each=30 --workers=6`).
+- The complete owner passed on both projects with one worker.
+- Holding the tick in the tab's controller instead, as a deliberate break,
+  failed 3 of 3 with three commits instead of one.

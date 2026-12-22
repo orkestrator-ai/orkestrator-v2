@@ -1,5 +1,9 @@
 import type { SessionTitleGenerationPolicy } from "@orkestrator/protocol/session-title-generation";
 import { describe, expect, mock, test } from "bun:test";
+import {
+  formatDirectoryReference,
+  formatProjectEnvironmentReference,
+} from "@orkestrator/protocol/mention-references";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import {
@@ -40,6 +44,24 @@ describe("session title text", () => {
         ]),
       ),
     ).toBeUndefined();
+  });
+
+  test("a generated or fallback title sees each @mention, never its reference", () => {
+    const prompt =
+      "Can you ask " +
+      formatDirectoryReference(
+        "orkestrator-ai/orkestrator-v2",
+        "project",
+        { projectKey: "github.com/orkestrator-ai/orkestrator-v2", nodeIds: ["bk_a", "bk_b"] },
+        { name: "orkestrator-ai/orkestrator-v2", machines: ["Alpha", "Beta"] },
+      ) +
+      " and " +
+      formatProjectEnvironmentReference({ name: "web", id: "env-1", branch: "a" }) +
+      " to add tab renaming?";
+    const expected = "Can you ask @orkestrator-ai/orkestrator-v2 and @web to add tab renaming?";
+    expect(sessionTitleSourceText(prompt)).toBe(expected);
+    expect(firstMessageSessionTitle(prompt)).toBe(expected.slice(0, 80));
+    expect(buildSessionTitlePrompt(sessionTitleSourceText(prompt))).not.toContain("identity");
   });
 
   test("the fallback keeps the first 80 characters", () => {

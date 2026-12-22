@@ -167,12 +167,19 @@ const FLEET_IMPACT: Record<string, { workingAgents: number; terminals: number }>
   bk_rack: { workingAgents: 0, terminals: 0 },
 };
 
+// `?maintenance=<json>`: fields of the other machine's snapshot, for states such
+// as a portable worker's container and an update in progress.
+const maintenanceOverrides = JSON.parse(
+  new URLSearchParams(window.location.search).get("maintenance") ?? "{}",
+) as Record<string, unknown>;
+
 function maintenance(nodeId: string) {
   const job = fleetJobs[nodeId] ?? null;
   return {
     ...snapshot(fleetMode ? (FLEET_VERSIONS[nodeId] ?? "2.25.0") : "2.25.0", "2.26.0"),
     revision: job ? 3 : 2,
     job,
+    ...maintenanceOverrides,
   };
 }
 

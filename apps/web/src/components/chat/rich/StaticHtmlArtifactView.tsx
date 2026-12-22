@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Expand, ExternalLink, RefreshCw, X } from "lucide-react";
+import { Expand } from "lucide-react";
 import { clampArtifactFrameHeight } from "@orkestrator/protocol/artifact-frame-channel";
 import {
   FRAME_CHANNEL_POLICY,
@@ -15,7 +15,6 @@ import {
 } from "@orkestrator/protocol/rich-content-policy";
 import type { ArtifactPublicationView } from "@orkestrator/protocol/transcript-artifact-commands";
 import type { TranscriptArtifactRef } from "@orkestrator/protocol/transcript-artifacts";
-import { openInBrowser } from "@/lib/backend";
 import {
   artifactConversationStatus,
   isArtifactPermissionError,
@@ -32,6 +31,7 @@ import { useRichViewField } from "@/stores/richContentViewStore";
 import { useStaticFrameSlot, type StaticFrameRank } from "@/stores/staticHtmlFrameSlots";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ChatFindActiveContext, StaticDocumentFindContext } from "../chat-find-context";
+import { ArtifactLinkRequest, ArtifactStatusNote } from "./ArtifactNotes";
 import {
   StaticHtmlFrame,
   type StaticFrameEvents,
@@ -93,68 +93,6 @@ function readFailureOf(code: string | undefined): ReadFailure {
     default:
       return "transport";
   }
-}
-
-function StatusNote({
-  children,
-  onRetry,
-  action,
-}: {
-  children: ReactNode;
-  onRetry?: () => void;
-  action?: ReactNode;
-}) {
-  return (
-    <p
-      role="status"
-      data-artifact-static-note="true"
-      className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-    >
-      <span>{children}</span>
-      {onRetry ? (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="inline-flex items-center gap-1 underline"
-        >
-          <RefreshCw aria-hidden="true" className="size-3" /> Retry
-        </button>
-      ) : null}
-      {action}
-    </p>
-  );
-}
-
-function LinkRequest({
-  link,
-  onDismiss,
-}: {
-  link: { href: string; hostname: string; label: string };
-  onDismiss: () => void;
-}) {
-  return (
-    <p
-      data-artifact-link-request="true"
-      className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-    >
-      <span>This report asks to open a link.</span>
-      <button
-        type="button"
-        className="inline-flex items-center gap-1 underline"
-        title={`${link.label ? `${link.label} — ` : ""}${link.href}`}
-        onClick={() => {
-          onDismiss();
-          void openInBrowser(link.href).catch(() => {});
-        }}
-      >
-        <ExternalLink aria-hidden="true" className="size-3" />
-        Open {link.hostname}
-      </button>
-      <button type="button" aria-label="Dismiss link request" onClick={onDismiss}>
-        <X aria-hidden="true" className="size-3" />
-      </button>
-    </p>
-  );
 }
 
 interface MountState {
@@ -409,12 +347,16 @@ export function StaticHtmlArtifactView({
       className="outline-none"
       data-artifact-static-state={state}
     >
-      {link ? <LinkRequest link={link} onDismiss={() => setLink(null)} /> : null}
+      {link ? (
+        <ArtifactLinkRequest what="report" link={link} onDismiss={() => setLink(null)} />
+      ) : null}
       {note ? (
-        <StatusNote onRetry={state === "failed" ? retry : undefined}>{note}</StatusNote>
+        <ArtifactStatusNote onRetry={state === "failed" ? retry : undefined}>
+          {note}
+        </ArtifactStatusNote>
       ) : null}
       {state === "deferred" ? (
-        <StatusNote
+        <ArtifactStatusNote
           action={
             <button
               type="button"
@@ -427,7 +369,7 @@ export function StaticHtmlArtifactView({
         >
           Saved preview: {STATIC_PRESENTATION_POLICY.maxFramesPerWindow} reports are already open in
           this window.
-        </StatusNote>
+        </ArtifactStatusNote>
       ) : null}
       {state === "loading" ? (
         <p aria-live="polite" className="mb-2 text-xs text-muted-foreground">
@@ -459,7 +401,7 @@ export function StaticHtmlArtifactView({
       </div>
       {frameShown && inline.rendered && overflowing ? (
         <div className="mt-2">
-          <StatusNote
+          <ArtifactStatusNote
             action={
               <button
                 type="button"
@@ -472,7 +414,7 @@ export function StaticHtmlArtifactView({
           >
             This report is taller than the {FRAME_CHANNEL_POLICY.maxInlineHeight} px inline limit;
             scroll inside it, or expand it.
-          </StatusNote>
+          </ArtifactStatusNote>
         </div>
       ) : null}
       {expanded ? (
@@ -483,18 +425,20 @@ export function StaticHtmlArtifactView({
               Verified document of revision {artifactRef.revision}. Authored scripts do not run, and
               links open only when you confirm them.
             </DialogDescription>
-            {link ? <LinkRequest link={link} onDismiss={() => setLink(null)} /> : null}
+            {link ? (
+              <ArtifactLinkRequest what="report" link={link} onDismiss={() => setLink(null)} />
+            ) : null}
             {dialog.failure ? (
-              <StatusNote
+              <ArtifactStatusNote
                 onRetry={UNRETRYABLE_FRAME_FAILURES.has(dialog.failure) ? undefined : retry}
               >
                 {FRAME_FAILURE_TEXT[dialog.failure]}
-              </StatusNote>
+              </ArtifactStatusNote>
             ) : null}
             {verified.status === "error" && readFailure ? (
-              <StatusNote onRetry={state === "failed" ? retry : undefined}>
+              <ArtifactStatusNote onRetry={state === "failed" ? retry : undefined}>
                 {READ_FAILURE_TEXT[readFailure]}
-              </StatusNote>
+              </ArtifactStatusNote>
             ) : null}
             <div className="relative h-[75vh] min-h-0 overflow-hidden">
               {ready && dialogGranted && !dialog.failure ? (

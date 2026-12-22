@@ -57,6 +57,23 @@ kept_access() {
   if [ ! -f signin ] || [ ! -f paired ]; then abort 'the sign-in or pairing was lost'; fi
 }
 environments_run() { [ "$(sort inner | tr '\n' ' ')" = 'env-a env-b ' ] || abort 'environments not running'; }
+unlocked() { [ ! -L "$config/lock" ]; }
+# Kill the holder of the lock before or after its Nth Docker call from now on,
+# or its Nth call of the Docker command $3.
+# In one step: a call that read a half-written file would lose the count.
+kill_at() {
+  echo "$1 $2 ${3:-}" >killat.new
+  mv killat.new killat
+}
+# The live processes of group $1.
+alive() { ps -A -o pgid= -o stat= -o args= | awk -v group="$1" '$1 == group && $2 !~ /^Z/'; }
+ended() { [ -z "$(alive "$1")" ]; }
+# Wait until the helper that kill_at chose has ended by itself. Stopping it from
+# here could cut off the call that it may still finish.
+await_killed() {
+  read -r group <killed || abort 'nothing was killed'
+  await ended "${group#-}"
+}
 settled() {
   for leftover in c.ork-worker-previous c.ork-worker-task "$config/update" "$config/environments" \
     "$config/reset" "$config/lock"; do
@@ -69,5 +86,46 @@ settled() {
 sound() {
   [ ! -e shared ] || abort 'two containers shared the volume'
   [ ! -e exposed ] || abort 'a worker started with another SSH setting than the saved one'
+  [ ! -e survived ] || abort 'a killed helper is still running'
   [ ! -e wrongprofile ] || abort 'a worker started with the seccomp policy of another image'
 }
+
+# The update helper. The backend's side: ask for an update, and read how it goes.
+ask() {
+  mkdir -p runtime/helper
+  printf 'update=%s restart=%s\n' "$1" "$2" >runtime/helper/request
+}
+# Wait for the helper, which runs beside this script, for ten seconds.
+await() {
+  tries=0
+  until "$@"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 200 ] || { cat helper-log "$config/helper-request" runtime/helper/status 2>/dev/null || :; abort "waited for: $*"; }
+    /bin/sleep 0.05
+  done
+}
+# The state as the backend reads it inside the worker.
+reported() { [ "$(sed -n 1,2p runtime/helper/status 2>/dev/null | tr '\n' ' ')" = "$1 $2 " ]; }
+reason() { sed -n 4p runtime/helper/status; }
+helper_id() { read -r value _ <c.ork-worker-helper && echo "$value"; }
+# One helper, of the release that is saved, with nothing half done around it.
+one_helper() {
+  [ ! -e c.ork-worker-helper-next ] && [ -f c.ork-worker-helper ] && [ ! -L "$config/lock" ] &&
+    grep -qF " running " c.ork-worker-helper && grep -qF "$(image "$1") " c.ork-worker-helper
+}
+no_helper() {
+  for each in c.ork-worker-helper c.ork-worker-helper-next "$config/helper"; do
+    [ ! -e "$each" ] || abort "$each exists"
+  done
+}
+with_helper() {
+  installed "$1"
+  # Commands of two releases that differ, as in the images.
+  for number in 1 2; do sed "2a\\
+# from image $number" "$command" >"cmd.$(printf '%064d' "$number")"; done
+  cp "cmd.$(printf '%064d' 1)" "$command"
+  "$command" helper on >output 2>&1 || abort 'helper on'
+  await one_helper 1
+  : >calls
+}
+asleep() { /bin/sleep 0.3; }

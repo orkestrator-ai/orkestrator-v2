@@ -1,6 +1,6 @@
 # Portable worker interruptions check exceeds its 60 s budget under load
 
-- **ID:** 10480
+- **ID:** 10506
 - **Status:** open
 - **Test:** `ork-worker works against a fake engine: interruptions`
 - **File:** `tests/unit/portable-worker.integration.test.ts`

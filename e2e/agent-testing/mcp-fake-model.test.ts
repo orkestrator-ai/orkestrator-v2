@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { nativeWebPlatform } from "../../tests/register-dom";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -642,7 +643,9 @@ describe("isolated profile wiring", () => {
         try {
           if (existing) {
             mkdirSync(path.dirname(file), { recursive: true });
-            writeFileSync(file, original, { mode: 0o640 });
+            writeFileSync(file, original);
+            // Not a creation mode: a host umask of 077 would drop the group bit.
+            chmodSync(file, 0o640);
           }
           handle = await startMcpFakeModel(platform, root);
           expect(handle.files).toEqual([path.relative(root, file)]);

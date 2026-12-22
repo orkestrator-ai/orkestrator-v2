@@ -139,7 +139,7 @@ import { hydrateAgentModelCatalogCache } from "@/lib/agent-model-catalog-cache";
 import {
   MODEL_CATALOG_REFRESHED_EVENT,
   modelCatalogRefreshTargetsScope,
-} from "@/components/settings/agent/refresh-model-catalog";
+} from "@/lib/model-catalog-refreshed";
 import { useAgentAccountsChanged } from "@/hooks/useAgentAccountsChanged";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { createLogger, formatLogError } from "@/lib/logger";
@@ -909,13 +909,14 @@ export function CreateEnvironmentDialog({
       return;
     }
     let cancelled = false;
-
-    // Clear data from the previous project/open cycle synchronously. An empty,
-    // rejected, malformed, or late response must not leave another project's
-    // model catalog or preferences visible in this dialog.
-    setOpenCodeCache(null);
-
     const normalizedProjectId = projectId?.trim();
+    // Clear another project's or machine's catalogue synchronously: an empty,
+    // rejected, malformed, or late response must not leave it visible. This
+    // project's own list stays while a background refresh reads it again.
+    setOpenCodeCache((current) =>
+      current?.scope === catalogScope && current.projectId === normalizedProjectId ? current : null,
+    );
+
     if (normalizedProjectId) {
       void nodeBackend
         .getCachedOpenCodeModelCatalog(normalizedProjectId)

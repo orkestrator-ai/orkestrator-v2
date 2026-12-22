@@ -144,6 +144,16 @@ the page, so the first refusal of each kind on a session logs
 browser feature stops working in the desktop app. Previews and the artifact host
 have their own, stricter handlers.
 
+## Artifact pages in the main window
+
+An interactive transcript artifact runs in its row, in the main window: an iframe
+on the backend's separate content origin, whose viewer shell frames the authored
+page in an opaque sandbox with no network
+([Displaying live artifacts](transcript-artifacts-runtime.md#displaying-live-artifacts)).
+A CSP does not cover peer connections, so main sets every main window's WebRTC
+policy to `disable_non_proxied_udp` (`restrictRendererWebRtc`,
+`apps/desktop/electron/window.ts`). The renderer itself uses no WebRTC.
+
 ## webRequest listeners
 
 Main installs its network policy as session `webRequest` listeners: the

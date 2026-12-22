@@ -35,7 +35,7 @@ import { createSessionKey } from "@/lib/utils";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import { installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
 import { GLOBAL_SETTINGS_REQUEST_EVENT } from "@/lib/settings-navigation";
-import { MODEL_CATALOG_REFRESHED_EVENT } from "@/components/settings/agent/refresh-model-catalog";
+import { MODEL_CATALOG_REFRESHED_EVENT } from "@/lib/model-catalog-refreshed";
 import { TerminalProvider } from "@/contexts";
 import { CLAUDE_AUTH_LOGIN_COMMAND, CLAUDE_CONTAINER_AUTH_LOGIN_COMMAND } from "@/lib/claude-auth";
 import { mockToastError, mockToastInfo } from "../../../../../tests/mocks/sonner";
@@ -4197,12 +4197,20 @@ describe("AgentNativeTab", () => {
     await waitFor(() => expect(screen.getByTitle(/Choose model/).textContent).toContain("GPT-5.4"));
     await waitFor(() => expect(getAgentModelCatalogCacheMock).toHaveBeenCalledTimes(1));
 
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-      window.dispatchEvent(new Event(MODEL_CATALOG_REFRESHED_EVENT));
-    });
+    act(() => window.dispatchEvent(new Event("focus")));
     await act(async () => Promise.resolve());
     expect(getNativeAgentModelCatalogMock).toHaveBeenCalledTimes(2);
+
+    // A list already on screen is read again without starting a bridge for it.
+    getNativeAgentModelCatalogMock.mockImplementation(async () => [
+      { id: "openai/gpt-5.4", platform: "opencode", label: "GPT-5.4 renamed" },
+    ]);
+    act(() => window.dispatchEvent(new Event(MODEL_CATALOG_REFRESHED_EVENT)));
+    await waitFor(() =>
+      expect(screen.getByTitle(/Choose model/).textContent).toContain("GPT-5.4 renamed"),
+    );
+    expect(getNativeAgentModelCatalogMock).toHaveBeenCalledTimes(3);
+    expect(getNativeAgentModelCatalogMock.mock.calls[2]).toEqual(["env-1"]);
   });
 
   test("drops attachments the newly selected platform cannot receive", async () => {

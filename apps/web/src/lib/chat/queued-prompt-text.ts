@@ -1,4 +1,5 @@
 import { extractMarkedAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 
 /** An attachment a queued prompt carries, as the queue row shows it. */
 export interface QueuedPromptAttachment {
@@ -9,7 +10,8 @@ export interface QueuedPromptAttachment {
 
 /**
  * What a queued prompt row shows: its text without the marked path-reference
- * block, and the attachments it carries.
+ * block and with each `@` mention's reference folded to the mention, and the
+ * attachments it carries. Editing or sending the item keeps the full text.
  *
  * The block is transport for the agent, not something the user wrote, so the
  * queue hides it exactly as the transcript does
@@ -22,7 +24,7 @@ export function queuedPromptDisplay(
 ): { text: string; attachments: QueuedPromptAttachment[] } {
   const marked = extractMarkedAttachmentReferences(text);
   return {
-    text: marked.prompt,
+    text: foldMentionReferences(marked.prompt),
     attachments:
       attachments && attachments.length > 0
         ? [...attachments]

@@ -392,6 +392,7 @@ describe("two BackendRuntimes in one process (#1525)", () => {
             cache[agent] = { updatedAt: "2026-11-05T00:00:00.000Z", models };
             return cache;
           },
+          announceModelCatalogChanged: () => undefined,
         },
       } as unknown as CommandContext;
       return { context, cache };

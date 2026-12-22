@@ -1,7 +1,7 @@
 # DesignCanvasTab deferred layer selection fails under aggregate load
 
 - **ID:** 10411
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-20 (twice)
 - **Tests:** two `inspecting=true` cases of the same describe block:
   - `DesignCanvasTab > deferred layer selection > a newer hit test wins before or during layer inspection (inspecting=true)`
@@ -41,3 +41,26 @@
   Escape, and both took over a second under load against a few milliseconds
   alone, so a timing window in the test's deferred inspection is plausible.
   Not reproduced; no assertion, timeout or skip changed.
+
+## Resolution (2026-12-22)
+
+- **Root cause:** two races in the test. Happy DOM loads each frame by itself,
+  and `setup()` fired a second `load` by hand. When the automatic one came
+  late, it closed the connection the test had captured, so the pending layer
+  (`c13`) was never settled. Separately, a wait for "any layer row" was
+  satisfied by the other frame's row, so the row the test wanted could still be
+  missing.
+- **Fix:** `setup()` no longer fires the second `load`, and `findLayer` waits
+  for the named row in the named frame.
+- **Reproduced:** yes — with each automatic load delayed by 0 to 200 ms, the
+  old test failed 10 of 24 runs, including the recorded `Received: "c13"` at
+  about 1.05 s. With only the first change it still failed 5 of 42. With both it
+  passed 50 of 50 at ten delays from 0 to 40 ms.
+- **Stress:** `bun --cwd=apps/web test src/components/design/DesignCanvasTab.test.tsx --isolate --parallel=1 --only-failures --rerun-each=8`
+  passed 336 of 336, beside seven other owners' stress runs.
+- **Same race in a neighbour:** `a Layers element on an unready frame clears an
+  older board selection` also fired a second `load`, and cleared only the first
+  of the two connections. It was found in review, not observed failing. With each
+  automatic load delayed at random, the old test failed 7 of 40 runs (up to
+  200 ms) and 9 of 40 (up to 40 ms); it passed 80 of 80 once it stopped firing
+  that load and cleared every connection holding the frame.

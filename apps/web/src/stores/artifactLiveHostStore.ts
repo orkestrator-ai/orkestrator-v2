@@ -4,7 +4,7 @@ import {
 } from "@/lib/chat/rich-content-reset";
 import { create, type StoreApi } from "zustand";
 import { environmentKey, environmentRef, type BackendId } from "@orkestrator/protocol/federation";
-import { artifactErrorInfo } from "@/lib/chat/artifact-requests";
+import { artifactErrorInfo, noteScopedReadFailure } from "@/lib/chat/artifact-requests";
 import type { ArtifactLiveSessionResponse } from "@orkestrator/protocol/transcript-artifact-commands";
 import { FRONTEND_RENDER_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import { clampArtifactFrameHeight } from "@orkestrator/protocol/artifact-frame-channel";
@@ -12,12 +12,14 @@ import { backendApiForScope } from "@/lib/backend/client";
 import {
   closeTranscriptArtifactLiveSession,
   createTranscriptArtifactsApi,
+  listTranscriptArtifactPublications,
   openTranscriptArtifactLiveSession,
 } from "@/lib/backend/transcript-artifacts";
 import type { ByteBudget } from "@/lib/node-scope/byte-budget";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { windowScopeOf } from "@/lib/node-scope/window-scope";
 import { environmentStore, type EnvironmentState } from "@/stores/environmentStore";
+import { useRichContentViewStore } from "@/stores/richContentViewStore";
 import { uiStore, type UIState } from "@/stores/uiStore";
 import { selectionOnScope } from "@/stores/windowSelectionStore";
 
@@ -27,7 +29,9 @@ import { selectionOnScope } from "@/stores/windowSelectionStore";
  * Owned outside the virtualized transcript: rows only render a placeholder
  * and register it as the inline anchor; the host component mounted once at
  * the app root positions one persistent document over it (or in a panel or
- * full screen) without reparenting or reloading it. At most one session is
+ * full screen) without reparenting or reloading it. Where the row can run the
+ * document itself (`InlineInteractiveArtifact`), this host is used only for the
+ * panel and full screen. At most one session is
  * active (`FRONTEND_RENDER_POLICY.liveExecutableHostsPerWindow`); starting
  * another artifact asks for an explicit switch.
  *
@@ -40,7 +44,10 @@ import { selectionOnScope } from "@/stores/windowSelectionStore";
  * scope releases all of it.
  *
  * Stopping ends only this view instance: the backend live-session capability
- * is released, while publications, history and agent work are untouched.
+ * is released, while publications, history and agent work are untouched. For a
+ * page its row can run itself, Stop also leaves the row on its saved preview,
+ * and Show inline sets the row to run it. Both are recorded in the row's view
+ * state, because the row may be virtualized away.
  *
  * `invalidate` disposes the view because its scope is gone (the
  * conversation's environment was deleted, the active environment or backend
@@ -73,6 +80,14 @@ export interface LiveArtifactTarget {
   previewDataUrl?: string;
   /** Initial frame height before the document reports its own. */
   initialHeight?: number;
+  /** Where the view opens (default inline). */
+  placement?: LivePlacement;
+  /**
+   * The transcript row runs this artifact in a frame of its own, so this view
+   * exists only outside the conversation: returning it inline closes it and
+   * sets the row to run the page.
+   */
+  runsInTranscript?: boolean;
 }
 
 /** What a producer asks for; `request` adds the asking scope's `nodeId`. */
@@ -118,7 +133,10 @@ export interface ArtifactLiveHostState {
   ) => "started" | "switch-pending" | "already-active";
   confirmSwitch: () => void;
   cancelSwitch: () => void;
+  /** The reader stopped the page: it does not start again in its row. */
   stop: () => void;
+  /** End the view without a choice by the reader, leaving its row's view as it is. */
+  discard: () => void;
   /** Dispose the active view because its scope is no longer valid. */
   invalidate: (reason: string) => void;
   /** Forget a recorded disposal reason (the user acknowledged it). */
@@ -183,6 +201,7 @@ function liveApi(owner: NodeScope) {
   return backendApiForScope(owner, createTranscriptArtifactsApi, {
     openTranscriptArtifactLiveSession,
     closeTranscriptArtifactLiveSession,
+    listTranscriptArtifactPublications,
   });
 }
 
@@ -282,7 +301,7 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
         target,
         phase: "opening",
         session: null,
-        placement: get().active?.placement ?? "inline",
+        placement: get().active?.placement ?? target.placement ?? "inline",
         frameHeight: clampArtifactFrameHeight(target.initialHeight ?? DEFAULT_LIVE_FRAME_HEIGHT),
         linkRequest: null,
         message: null,
@@ -331,6 +350,8 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
         set({ active: { ...current, session, phase: "loading" } });
       })
       .catch((error: unknown) => {
+        // A confirmed loss of access discards this view with its saved preview.
+        void noteScopedReadFailure(target.scope, error, liveApi(owner));
         const current = get().active;
         if (!current || current.hostId !== hostId) return;
         const info = artifactErrorInfo(error);
@@ -340,6 +361,14 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
             : "The interactive view could not be started.";
         set({ active: { ...current, phase: "error", message } });
       });
+  };
+
+  /** The reader stopped `target`. A row showing the source keeps showing it. */
+  const keepStoppedInRow = (target: LiveArtifactTarget) => {
+    if (!target.runsInTranscript) return;
+    const { entries, update } = useRichContentViewStore.getState();
+    if (entries.get(target.occurrenceKey)?.view === "source") return;
+    update(target.occurrenceKey, { view: "preview" });
   };
 
   /** Releases the active view's session and preview, and a pending target's preview. */
@@ -379,6 +408,7 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
     confirmSwitch: () => {
       const { pendingSwitch, active } = get();
       if (!pendingSwitch) return;
+      if (active) keepStoppedInRow(active.target);
       releaseActive(active);
       set({ active: null });
       start(pendingSwitch, 1);
@@ -388,6 +418,11 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
       set({ pendingSwitch: null });
     },
     stop: () => {
+      const { active } = get();
+      if (active) keepStoppedInRow(active.target);
+      get().discard();
+    },
+    discard: () => {
       const { active, pendingSwitch } = get();
       releaseActive(active);
       releasePreview(pendingSwitch);
@@ -421,6 +456,14 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
     setPlacement: (placement) => {
       const active = get().active;
       if (!active || active.placement === placement) return;
+      if (placement === "inline" && active.target.runsInTranscript) {
+        // Whatever the row showed when the view opened, it was asked for the page.
+        useRichContentViewStore
+          .getState()
+          .update(active.target.occurrenceKey, { view: "document" });
+        get().discard();
+        return;
+      }
       set({ active: { ...active, placement } });
     },
     report: (hostId, patch) => {
@@ -587,7 +630,7 @@ function clearProtectedHost(
   const state = useArtifactLiveHostStore.getState();
   if (state.active && matches(state.active.target)) {
     if (reason) state.invalidate(reason);
-    else state.stop();
+    else state.discard();
     useArtifactLiveHostStore.setState({ ...(reason ? {} : { ended: null }), anchors: new Map() });
   } else if (state.pendingSwitch && matches(state.pendingSwitch)) {
     state.cancelSwitch();

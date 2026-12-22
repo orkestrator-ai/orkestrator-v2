@@ -9,6 +9,7 @@ import { defaultUrlTransform, type UrlTransform } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { PluggableList, Processor } from "unified";
+import { hasEnvironmentLinkScheme } from "@orkestrator/protocol/environment-links";
 import { MARKDOWN_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import { parseLocalFileLinkTarget } from "@/lib/chat/file-url";
 import { remarkRichMarkdown } from "./remark-rich-markdown";
@@ -110,7 +111,13 @@ export function blockMarkdownPlugins(options: {
 }
 
 export const markdownUrlTransform: UrlTransform = (url, key, node) => {
-  if (key === "href" && node.tagName === "a" && parseLocalFileLinkTarget(url)) {
+  if (
+    key === "href" &&
+    node.tagName === "a" &&
+    // An environment link, valid or not: `MarkdownLink` checks it, and shows a
+    // malformed one as plain text.
+    (parseLocalFileLinkTarget(url) || hasEnvironmentLinkScheme(url))
+  ) {
     return url;
   }
 

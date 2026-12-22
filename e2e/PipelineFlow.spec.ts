@@ -249,7 +249,7 @@ test("shows the reviewer fan-out as Multi Review does", async ({ page }) => {
   await expect(page.getByTestId("pipeline-node-error-tooltip")).toContainText(
     "Out of memory while reading the package",
   );
-  await expect(node(page, "Reviewer 1")).toContainText("claude · opus");
+  await expect(node(page, "Reviewer 1")).toContainText("claude · Opus");
   if (isWide(page)) {
     await expect(page.locator('path[data-flow-edge][data-edge-state="active"]')).toHaveCount(1);
   }
@@ -438,7 +438,7 @@ test("an unpublished conflict shows the resolver and the next PR attempt after r
   await expect(page.getByTestId("pipeline-inspector")).toContainText("Transcript of publication.");
   await page.reload();
   await expect(node(page, "PR")).toContainText("Haiku");
-  await expect(node(page, "Resolve conflicts")).toContainText("opus");
+  await expect(node(page, "Resolve conflicts")).toContainText("Opus");
   await expect(node(page, "Resolve conflicts")).toHaveAttribute("data-flow-state", "running");
   await expect(node(page, "PR 2")).toHaveAttribute("data-flow-placeholder", "");
   await expect(node(page, "PR 2")).toContainText("Haiku");
@@ -832,7 +832,7 @@ test("a running node keeps its whole title above its model and its clock", async
   expect(rows.map((row) => row.name)).toEqual(["title", "detail", "runtime"]);
   expect(rows[0]!.text).toBe("Build");
   expect(titleTruncated).toBe(false);
-  expect(rows[1]!.text).toBe("claude · opus · high");
+  expect(rows[1]!.text).toBe("claude · Opus · high");
   expect(rows[2]!.text).toMatch(/^\d+m \d+s · 48k tokensrunning$/);
   // Three rows, top to bottom, inside the node.
   for (const [index, row] of rows.entries()) {
@@ -898,7 +898,7 @@ test("finished and running nodes share one face, and edges meet every node's cen
   const build = await face(page, "Build");
   expect(build.rows.map((row) => [row.name, row.text])).toEqual([
     ["title", "Build"],
-    ["detail", "claude · opus"],
+    ["detail", "claude · Opus"],
     ["runtime", "10m 0s"],
   ]);
   expect(overlapping(await boxes(page))).toBe(0);

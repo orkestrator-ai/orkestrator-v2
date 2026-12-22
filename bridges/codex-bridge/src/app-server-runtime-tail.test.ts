@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { formatDirectoryReference } from "@orkestrator/protocol/mention-references";
 import { MAX_PENDING_EVENTS_PER_TURN, MAX_PENDING_TURNS } from "./app-server-runtime.js";
 import { accountUsageFromLimits } from "./app-server-runtime-base.js";
 import type { EngineEvent } from "./engine/types.js";
@@ -461,6 +462,24 @@ describe("history", () => {
     // Sub-agent children are not conversations the user picks from history.
     expect(ids).not.toContain("child");
     expect(sessions.find((session) => session.id === "native-1")!.title).toBe("Named thread");
+  });
+
+  test("an unnamed thread's preview shows a mention without its reference", async () => {
+    const reference = formatDirectoryReference(
+      "org/app",
+      "project",
+      { projectKey: "github.com/org/app", nodeIds: ["bk_a", "bk_b", "bk_c"] },
+      { name: "org/app", machines: ["Laptop", "Studio", "Build box"] },
+    );
+    const h = await harness({
+      "thread/list": () => ({
+        data: [threadPayload("native-mention", { preview: `Ask ${reference} to rename tabs` })],
+        nextCursor: null,
+      }),
+    });
+
+    const { sessions } = await h.runtime.listSessions();
+    expect(sessions[0]!.title).toBe("Ask @org/app to rename tabs");
   });
 
   test("a thread/list failure still returns rollout history", async () => {

@@ -582,7 +582,7 @@ describe("validation and bounded reads", () => {
       ).operationId,
     );
     for (const overrides of [
-      { chart: { rendererVersion: "native-chart:v2" } },
+      { chart: { rendererVersion: "native-chart:other" } },
       { chart: { policyVersion: "rich-content-policy:v2" } },
       { chart: { themeTokens: () => ({ palette: ["#000"] }) } },
     ]) {

@@ -487,6 +487,7 @@ export function createOpenCodeProviderLogin(
       providerLabel?: string;
       method: number;
       inputs?: Record<string, string>;
+      onSignedIn?: () => void;
     },
   ): OpenCodeProviderLoginProgress {
     const providerId = assertOpenCodeProviderId(input.providerId);
@@ -622,7 +623,10 @@ export function createOpenCodeProviderLogin(
         { private: true },
       )
       .then(
-        () => finish({ state: "succeeded" }),
+        () => {
+          finish({ state: "succeeded" });
+          input.onSignedIn?.();
+        },
         (error: unknown) => {
           const reason = controller.signal.aborted ? controller.signal.reason : error;
           finish({ state: "failed", error: messageOf(reason).slice(0, MAX_ERROR_LENGTH) });

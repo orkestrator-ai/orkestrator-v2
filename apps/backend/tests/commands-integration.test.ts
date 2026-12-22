@@ -17,6 +17,7 @@ import {
 import { createBackendChangeTracking } from "../src/core/change-tracking";
 import { environmentChangeResourceKey } from "@orkestrator/protocol/change-resources";
 import { eventSink } from "../src/core/backend-emit.js";
+import { hostAgentVersion } from "../src/core/host-agent-version.js";
 import { createCommandFixtures } from "./command-fixtures";
 
 const {
@@ -3123,9 +3124,13 @@ exit 1
             id: `${provider}-live-model`,
           }),
         );
-        expect(context.storage.cacheAgentModelCatalog).toHaveBeenCalledWith(provider, [
-          expect.objectContaining({ id: `${provider}-live-model` }),
-        ]);
+        // Saved with the version of this host's agent, so that an upgrade of it
+        // has the list downloaded again.
+        expect(context.storage.cacheAgentModelCatalog).toHaveBeenCalledWith(
+          provider,
+          [expect.objectContaining({ id: `${provider}-live-model` })],
+          { hostVersion: hostAgentVersion(provider) },
+        );
       } finally {
         await commands.get(`stop_local_${provider}_server_cmd`)?.(
           { environmentId: environment.id },
@@ -4123,6 +4128,7 @@ printf '%s' ${JSON.stringify(
       expect(context.storage.cacheAgentModelCatalog).toHaveBeenCalledWith(
         "claude",
         expect.arrayContaining([expect.objectContaining({ id: "claude-opus-5" })]),
+        { hostVersion: hostAgentVersion("claude") },
       );
 
       const updateCount = updates.length;

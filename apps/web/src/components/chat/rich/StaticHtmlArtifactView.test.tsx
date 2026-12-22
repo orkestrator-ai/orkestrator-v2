@@ -53,6 +53,7 @@ import {
   staticFrameSlotStats,
 } from "@/stores/staticHtmlFrameSlots";
 import { parkHost, placeHost } from "@/lib/stable-host";
+import { chooseArtifactView, openArtifactMenu } from "@/test/artifact-menu";
 import { ArtifactPart } from "./ArtifactPart";
 import { cardsShowDocument } from "../static-document-search-index";
 
@@ -406,9 +407,9 @@ describe("StaticHtmlArtifactView", () => {
     const iframe = await awaitFrame(container);
     completeHandshake(iframe);
     expect(iframe.dataset.state).toBe("rendered");
-    fireEvent.click(screen.getByRole("button", { name: "Saved preview" }));
+    await chooseArtifactView("Saved preview");
     await waitFor(() => expect(frameElement(container)).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Document" }));
+    await chooseArtifactView("Document");
     const fresh = await awaitFrame(container);
     expect(fresh).not.toBe(iframe);
     expect(fresh.dataset.state).toBe("rendering");
@@ -529,11 +530,11 @@ describe("StaticHtmlArtifactView", () => {
       report(iframe, generation);
       expect(findMatches("quokka")).toBe(1);
 
-      fireEvent.click(screen.getByRole("button", { name: "Saved preview" }));
+      await chooseArtifactView("Saved preview");
       await waitFor(() => expect(findMatches("quokka")).toBe(0));
       expect(domSegments(container)).toEqual(["A synthetic summary"]);
 
-      fireEvent.click(screen.getByRole("button", { name: "Document" }));
+      await chooseArtifactView("Document");
       const { iframe: fresh, generation: next } = await shownDocument(container);
       report(fresh, next);
       expect(findMatches("quokka")).toBe(1);
@@ -896,11 +897,14 @@ describe("StaticHtmlArtifactView", () => {
   test("the rollback flag keeps the saved preview and removes the document view", async () => {
     flags = { staticPresentation: false };
     const { container } = render(wrap(<ArtifactPart part={PART} />));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Preview" })).toBeTruthy());
     await waitFor(() =>
       expect(container.querySelector('[data-artifact-capture="true"]')).not.toBeNull(),
     );
-    expect(screen.queryByRole("button", { name: "Document" }) === null).toBe(true);
     expect(frameElement(container)).toBeNull();
+    await openArtifactMenu();
+    expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+      "Saved preview",
+      "Source",
+    ]);
   });
 });

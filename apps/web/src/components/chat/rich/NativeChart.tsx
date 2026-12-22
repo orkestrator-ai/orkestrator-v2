@@ -1,4 +1,13 @@
-import { useCallback, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { toast } from "sonner";
 import {
   BarChart3,
@@ -13,7 +22,7 @@ import {
   Table2,
 } from "lucide-react";
 import type { ChartSpecV1 } from "@orkestrator/protocol/chart-spec";
-import { buildChartScene } from "@orkestrator/protocol/chart-scene";
+import { buildChartScene, type ChartLegendEntry } from "@orkestrator/protocol/chart-scene";
 import { writeTextWithHtml } from "@/lib/clipboard-html-write";
 import { writeText } from "@/lib/native/clipboard";
 import { useAppAppearance } from "@/lib/chat/artifact-theme";
@@ -24,6 +33,7 @@ import {
   chartJsonExport,
   chartSvgExport,
   chartVisibleCsvExport,
+  type ChartInspectItem,
 } from "@/lib/chat/artifact-chart-export";
 import { artifactFilename, downloadText } from "@/lib/chat/artifact-download";
 import { useRichViewField, type RichViewChoice } from "@/stores/richContentViewStore";
@@ -37,7 +47,8 @@ import { RichPinRecoveryNotice, useRichViewPin } from "./CodeBlockViewer";
 /**
  * A validated ChartSpecV1 rendered natively: a figure with title, description
  * and summary; a legend whose toggles change only the view; hover/keyboard
- * value inspection with a focused marker; a semantic data view; the exact
+ * value inspection with a focused marker; a row of small multiples that can be
+ * followed across the panels; a semantic data view; the exact
  * source; and exports that always contain the whole dataset (the filtered CSV
  * is a separate, explicitly named action). View choices live in the scoped
  * rich view store, so they survive virtualization and remounts.
@@ -95,7 +106,10 @@ export function NativeChart({ spec, viewKey, source, provenance, extraActions }:
   const [hiddenList, setHiddenList] = useRichViewField(viewKey, "hiddenSeries", NO_HIDDEN);
   const [view, setView] = useRichViewField(viewKey, "view", "preview" as RichViewChoice);
   const [expanded, setExpanded] = useRichViewField(viewKey, "expanded", false);
+  const [selected, setSelected] = useRichViewField(viewKey, "selectedSeries", "");
   const hidden = useMemo(() => new Set(hiddenList), [hiddenList]);
+  // Hiding the followed series would leave every other one dimmed for nothing.
+  const selectedSeriesId = selected && !hidden.has(selected) ? selected : null;
   const sourceText = useMemo(() => chartJsonExport(spec, source), [source, spec]);
   const label = provenanceLabel(provenance);
 
@@ -103,14 +117,19 @@ export function NativeChart({ spec, viewKey, source, provenance, extraActions }:
 
   const resetView = useCallback(() => {
     setHiddenList([]);
+    setSelected("");
     setView("preview");
-  }, [setHiddenList, setView]);
+  }, [setHiddenList, setSelected, setView]);
 
-  const toggleSeries = useCallback(
-    (id: string) => {
+  const selectSeries = useCallback((id: string | null) => setSelected(id ?? ""), [setSelected]);
+
+  const toggleEntry = useCallback(
+    (entry: ChartLegendEntry) => {
       const next = new Set(hiddenList);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      for (const id of entry.seriesIds) {
+        if (entry.hidden) next.delete(id);
+        else next.add(id);
+      }
       setHiddenList(Array.from(next));
     },
     [hiddenList, setHiddenList],
@@ -123,7 +142,7 @@ export function NativeChart({ spec, viewKey, source, provenance, extraActions }:
       <RichToolbarButton
         label="Reset view"
         onClick={resetView}
-        disabled={hiddenList.length === 0 && view === "preview"}
+        disabled={hiddenList.length === 0 && !selected && view === "preview"}
       >
         <RotateCcw aria-hidden="true" />
       </RichToolbarButton>
@@ -244,13 +263,23 @@ export function NativeChart({ spec, viewKey, source, provenance, extraActions }:
           view={view}
           sourceText={sourceText}
           appearance={appearance}
-          onToggleSeries={toggleSeries}
+          selectedSeriesId={selectedSeriesId}
+          onSelectSeries={selectSeries}
+          onToggleEntry={toggleEntry}
           onReset={resetView}
         />
       </RichBlockFrame>
       {expanded ? (
         <Dialog open onOpenChange={(open) => setExpanded(open)}>
-          <DialogContent size="5xl">
+          <DialogContent
+            size="5xl"
+            onEscapeKeyDown={(event) => {
+              // The first Escape stops following a series; the next one closes.
+              if (selectedSeriesId === null) return;
+              event.preventDefault();
+              selectSeries(null);
+            }}
+          >
             <DialogTitle>{spec.title}</DialogTitle>
             <DialogDescription>{label}</DialogDescription>
             <NativeChartBody
@@ -259,10 +288,11 @@ export function NativeChart({ spec, viewKey, source, provenance, extraActions }:
               view={view}
               sourceText={sourceText}
               appearance={appearance}
-              onToggleSeries={toggleSeries}
+              selectedSeriesId={selectedSeriesId}
+              onSelectSeries={selectSeries}
+              onToggleEntry={toggleEntry}
               onReset={resetView}
-              width={960}
-              height={540}
+              expanded
             />
           </DialogContent>
         </Dialog>
@@ -271,33 +301,113 @@ export function NativeChart({ spec, viewKey, source, provenance, extraActions }:
   );
 }
 
+/**
+ * Content width of `ref`, so the chart is laid out for the space it has: text
+ * keeps its size and panels reflow, instead of one drawing scaled to fit.
+ * Null until measured (and without layout, as in tests).
+ */
+function useContentWidth(ref: RefObject<HTMLElement | null>): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => {
+      if (element.clientWidth > 0) setWidth(element.clientWidth);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref]);
+  return width;
+}
+
+/** Plot height in the expanded dialog, short enough to leave its text in view. */
+function expandedHeight(): number {
+  return Math.max(280, Math.min(540, Math.round(window.innerHeight * 0.6)));
+}
+
+/**
+ * The inspected value. Its anchor slides with the mark, from its left edge at
+ * the left of the chart to its right edge at the right, so it is never cut off
+ * by the frame; near the top it opens below the mark.
+ */
+function ChartTooltip({
+  item,
+  sceneWidth,
+  sceneHeight,
+}: {
+  item: ChartInspectItem;
+  sceneWidth: number;
+  sceneHeight: number;
+}) {
+  const across = (item.px / sceneWidth) * 100;
+  const below = item.py < 64;
+  return (
+    <div
+      role="tooltip"
+      data-chart-tooltip="true"
+      className="pointer-events-none absolute z-10 w-max max-w-full rounded border border-border bg-popover px-2 py-1 text-[11px] text-popover-foreground shadow"
+      style={{
+        left: `${across}%`,
+        top: `${((below ? item.bottom : item.py) / sceneHeight) * 100}%`,
+        transform: `translate(-${across}%, ${below ? "10px" : "calc(-100% - 10px)"})`,
+      }}
+    >
+      <div className="font-medium">
+        {item.seriesLabel}
+        {item.group ? (
+          <span className="font-normal text-muted-foreground"> · {item.group}</span>
+        ) : null}
+      </div>
+      <div>
+        {item.label}: {item.valueText}
+      </div>
+      {item.rangeText ? <div className="text-muted-foreground">Range {item.rangeText}</div> : null}
+    </div>
+  );
+}
+
+function announcement(item: ChartInspectItem): string {
+  const group = item.group ? ` (${item.group})` : "";
+  const range = item.rangeText ? `, range ${item.rangeText}` : "";
+  return `${item.seriesLabel}${group}, ${item.label}: ${item.valueText}${range}`;
+}
+
 export function NativeChartBody({
   spec,
   hidden,
   view,
   sourceText,
   appearance,
-  onToggleSeries,
+  selectedSeriesId,
+  onSelectSeries,
+  onToggleEntry,
   onReset,
-  width,
-  height,
+  expanded = false,
 }: {
   spec: ChartSpecV1;
   hidden: ReadonlySet<string>;
   view: RichViewChoice;
   sourceText: string;
   appearance: "light" | "dark";
-  onToggleSeries: (id: string) => void;
+  selectedSeriesId: string | null;
+  onSelectSeries: (id: string | null) => void;
+  onToggleEntry: (entry: ChartLegendEntry) => void;
   onReset: () => void;
-  width?: number;
-  height?: number;
+  /** Shown in the expanded dialog, with more height to use. */
+  expanded?: boolean;
 }) {
   const rawId = useId();
   const uid = `chart-${rawId.replace(/[^A-Za-z0-9_-]/g, "")}`;
   const titleId = `${uid}-title`;
   const descriptionId = `${uid}-desc`;
+  const contentRef = useRef<HTMLDivElement>(null);
+  const width = useContentWidth(contentRef) ?? undefined;
+  const height = expanded ? expandedHeight() : undefined;
   const scene = useMemo(
-    () => buildChartScene(spec, { width, height, hiddenSeriesIds: hidden }),
+    () => buildChartScene(spec, { width, height, hiddenSeriesIds: hidden, legend: "outside" }),
     [height, hidden, spec, width],
   );
   const items = useMemo(() => chartInspectItems(spec, scene), [scene, spec]);
@@ -305,10 +415,15 @@ export function NativeChartBody({
   const focused =
     focusedKey === null ? null : (items.find((item) => item.key === focusedKey) ?? null);
   const allHidden = scene.legend.length > 0 && scene.legend.every((entry) => entry.hidden);
+  const smallMultiples = scene.kind === "bar" && scene.layout === "small-multiples";
   const seriesNoun = spec.kind === "donut" ? "slices" : "series";
+  const legendNoun = scene.legend.some((entry) => entry.seriesIds.length > 1)
+    ? "groups"
+    : seriesNoun;
 
   return (
     <div className="min-w-0 px-3 pb-3 pt-2">
+      <div ref={contentRef} />
       <p id={titleId} className="sr-only">
         {spec.title}
       </p>
@@ -317,19 +432,19 @@ export function NativeChartBody({
       ) : null}
       <div
         role="group"
-        aria-label={`Legend: toggle ${seriesNoun} in this view`}
+        aria-label={`Legend: toggle ${legendNoun} in this view`}
         data-rich-chrome="true"
-        className="mb-2 flex select-none flex-wrap gap-1"
+        className="-ml-1.5 mb-2 flex select-none flex-wrap gap-x-1.5 gap-y-0.5"
       >
         {scene.legend.map((entry) => (
           <button
             key={entry.id}
             type="button"
             aria-pressed={!entry.hidden}
-            onClick={() => onToggleSeries(entry.id)}
-            data-legend-series={entry.id}
+            onClick={() => onToggleEntry(entry)}
+            data-legend-series={entry.seriesIds.join(" ")}
             className={cn(
-              "inline-flex max-w-full items-center gap-1.5 rounded border border-border px-1.5 py-0.5 text-[11px] outline-none focus-hairline",
+              "inline-flex max-w-full items-center gap-1.5 rounded px-1.5 py-0.5 text-[12px] outline-none hover:bg-elevated focus-hairline",
               entry.hidden ? "text-muted-foreground line-through opacity-60" : "text-foreground",
             )}
             title={entry.hidden ? `Show ${entry.label}` : `Hide ${entry.label}`}
@@ -369,34 +484,25 @@ export function NativeChartBody({
             items={items}
             focusedKey={focusedKey}
             onFocusItem={setFocusedKey}
+            selectedSeriesId={smallMultiples ? selectedSeriesId : null}
+            onSelectSeries={smallMultiples ? onSelectSeries : undefined}
             titleId={titleId}
             descriptionId={descriptionId}
           />
           {focused ? (
-            <div
-              role="tooltip"
-              data-chart-tooltip="true"
-              className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+10px)] whitespace-nowrap rounded border border-border bg-popover px-2 py-1 text-[11px] text-popover-foreground shadow"
-              style={{
-                left: `${(focused.px / scene.width) * 100}%`,
-                top: `${(focused.py / scene.height) * 100}%`,
-              }}
-            >
-              <div className="font-medium">{focused.seriesLabel}</div>
-              <div>
-                {focused.label}: {focused.valueText}
-              </div>
-            </div>
+            <ChartTooltip item={focused} sceneWidth={scene.width} sceneHeight={scene.height} />
           ) : null}
         </div>
       )}
       <p aria-live="polite" className="sr-only">
-        {focused ? `${focused.seriesLabel}, ${focused.label}: ${focused.valueText}` : ""}
+        {focused ? announcement(focused) : ""}
       </p>
       <p id={descriptionId} className="mt-1 text-[11px] text-muted-foreground">
         {scene.summary}
         {view === "preview" && items.length > 0
-          ? " Focus the chart and use arrow keys for exact values, or open the data view."
+          ? smallMultiples
+            ? " Select a row to follow it across the panels; Escape clears it."
+            : " Focus the chart and use arrow keys for exact values, or open the data view."
           : ""}
       </p>
       {spec.sourceNotes && spec.sourceNotes.length > 0 ? (

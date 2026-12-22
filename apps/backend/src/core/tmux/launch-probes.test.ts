@@ -26,7 +26,23 @@ type Launch = {
 function fixture(share: boolean) {
   const sessions = new TmuxSessionManager();
   const context = {
-    storage: { getEnvironment: async (id: string) => ({ id }) },
+    storage: {
+      getEnvironment: async (id: string) =>
+        id === "container-own-list"
+          ? {
+              id,
+              environmentType: "containerized",
+              claudeModelCatalog: {
+                models: [{ id: "default", resolvedModel: "claude-opus-5-5" }],
+                fetchedAt: new Date(0).toISOString(),
+              },
+            }
+          : { id },
+      getAgentModelCatalogCache: async () => ({
+        schemaVersion: 1,
+        claude: { models: [{ id: "default", resolvedModel: "claude-opus-5-6" }] },
+      }),
+    },
     runtime: {
       environments: { fence: { beginAgentWork: () => () => {}, assertNotMoving() {} } },
       tmux: { sessions, persistEnvironmentActivity: async () => {} },
@@ -143,6 +159,14 @@ function fixture(share: boolean) {
   return { tab, counts, launches, state, pending };
 }
 
+test("Default names the model of the environment's own Claude list", async () => {
+  const f = fixture(false);
+  await f.tab({ environment: "container-own-list" }).run();
+  await f.tab().run();
+  expect(f.launches[0]).toContain("claude-opus-5-5");
+  expect(f.launches[1]).toContain("claude-opus-5-6");
+});
+
 const probes = (n: number) => ({ which: n, executable: n, version: n, help: n });
 
 test("simultaneous start commands under the environment install lock", async () => {
@@ -183,6 +207,8 @@ test("simultaneous start commands under the environment install lock", async () 
               expect(f.launches[i]).toContain(
                 "--dangerously-skip-permissions " + (i % 2 ? "--resume" : "--session-id"),
               );
+              // Default names the catalogue's model; a resumed session keeps its own.
+              expect(f.launches[i]!.includes("claude-opus-5-6")).toBe(i % 2 === 0);
             }
           }
           if (fail) {

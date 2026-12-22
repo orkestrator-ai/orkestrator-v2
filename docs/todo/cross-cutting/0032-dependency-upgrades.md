@@ -548,6 +548,19 @@ None. The update-manifest key question is decided below.
    - Pros: no context-loss handling to own.
    - Cons: that host has software GL only, so a real GPU was not measured
      and could give a different answer.
+15. **Keep one `d3-selection` and gate nested portals (2026-12-22).**
+   - Options: (a) hold React Flow and Radix at their old versions; (b) take
+     them, with root `overrides` for `d3-selection` 3.0.1 and
+     `d3-transition` 3.0.2 and a shared `AfterParentPortal` gate.
+   - Choice: (b).
+   - Why: `d3-transition` adds `transition()` to the one `d3-selection` copy
+     it imports, so two copies in the lockfile made React Flow's animated pan
+     and zoom throw. Radix's portal 1.3 mounts in its parent's commit, which
+     put an overlay already open inside an opening dialog underneath it.
+   - Pros: both fixes hold whatever the lockfile resolves next, and tests
+     cover them.
+   - Cons: two overrides to revisit when d3 releases, and one wrapper around
+     every shared overlay.
 
 ## Related
 

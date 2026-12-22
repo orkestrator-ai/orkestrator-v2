@@ -195,12 +195,14 @@ call sites.
   nothing selected to host the pane, opens in the browser as before. An initial
   detail-load failure also opens the original link externally once; subsequent
   retries and polling failures do not repeatedly open the browser.
+  Cmd/Ctrl-click and every "Open on GitHub" action always open the browser.
 - **Wrong owner.** When GitHub answers "not found" for a link that names the
   project's repository under another owner (an agent guessed it), the error
   names the project's repository and offers the same number there instead of
   the credentials hint, and the browser is not opened. A different repository
-  name keeps the ordinary error. The link itself is never rewritten.
-  Cmd/Ctrl-click and every "Open on GitHub" action always open the browser.
+  name keeps the ordinary error. While the projects are still loading the
+  browser fallback waits, because the offer may yet apply. The link itself is
+  never rewritten.
 - **Native window.** Opening and closing the pane is renderer state only: the
   desktop main process sees no window focus or blur, no focus, show or raise
   call, no new window or view and no `shell.openExternal`.

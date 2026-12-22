@@ -71,6 +71,7 @@ export function ErrorNotice({
   onRetry,
   retrying,
   action,
+  credentialHint = isCredentialError(message),
   className,
 }: {
   message: string;
@@ -78,9 +79,14 @@ export function ErrorNotice({
   retrying?: boolean;
   /** The likelier way out, shown before Retry. */
   action?: { label: string; onClick: () => void };
+  /**
+   * Whether to point at the GitHub credentials settings. Defaults to what the
+   * message's words suggest; pass it when the message quotes names, which can
+   * contain the same words.
+   */
+  credentialHint?: boolean;
   className?: string;
 }) {
-  const credential = isCredentialError(message);
   return (
     <div
       role="alert"
@@ -93,7 +99,7 @@ export function ErrorNotice({
         <AlertCircle className="mt-0.5 size-4 shrink-0" />
         <div className="min-w-0 flex-1 space-y-1">
           <p className="break-words">{message}</p>
-          {credential && (
+          {credentialHint && (
             <p className="text-xs text-failure/80">
               The pull request viewer uses the GitHub credentials configured in Settings → Version
               control. Add a token there (or enable host GitHub CLI credentials) and retry.

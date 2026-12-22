@@ -194,10 +194,11 @@ export async function dispatchPrompt(
   state: SessionState,
   agent: SDKAgent,
   input: DispatchInput,
+  cwd: string = workingDirectory,
 ): Promise<DispatchHandle> {
   const [repositoryInstructions, repository] = await Promise.all([
-    repositoryInstructionsFor(state),
-    readWorkspaceGitHubRepository(workingDirectory),
+    repositoryInstructionsFor(state, cwd),
+    readWorkspaceGitHubRepository(cwd),
   ]);
   // The agent this send reaches. When the live handle names a different
   // agent than the session records, neither can vouch for the other: send the

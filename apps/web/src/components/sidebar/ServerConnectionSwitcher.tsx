@@ -1,5 +1,9 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ConnectionList, ConnectionSummary } from "@orkestrator/protocol/connections";
+import {
+  connectionDisplayName,
+  type ConnectionList,
+  type ConnectionSummary,
+} from "@orkestrator/protocol/connections";
 import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import {
   ArrowLeftRight,
@@ -210,6 +214,7 @@ export function ServerConnectionSwitcher({ compact = false }: { compact?: boolea
     };
   }, [active, probeConnection]);
 
+  const activeName = active ? connectionDisplayName(active) : null;
   const displayReadiness = (connection: ConnectionSummary): DisplayReadiness =>
     connection.requiresToken ? "needs-token" : (readiness[connection.id] ?? "unchecked");
 
@@ -290,8 +295,8 @@ export function ServerConnectionSwitcher({ compact = false }: { compact?: boolea
               "group flex min-w-0 items-center rounded-md text-left outline-none transition-colors hover:bg-white/[0.045] focus-hairline",
               compact ? "h-9 w-9 justify-center" : "h-6 max-w-[14rem] gap-1.5 px-1.5",
             )}
-            aria-label={`Connected server: ${active?.name ?? "Loading"}`}
-            title={compact ? `Connected server: ${active?.name ?? "Loading"}` : undefined}
+            aria-label={`Connected server: ${activeName ?? "Loading"}`}
+            title={compact ? `Connected server: ${activeName ?? "Loading"}` : undefined}
           >
             <span className="relative flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] bg-zinc-800 ring-1 ring-white/[0.06]">
               <RadioTower className="h-2.5 w-2.5 text-zinc-300" aria-hidden="true" />
@@ -314,7 +319,7 @@ export function ServerConnectionSwitcher({ compact = false }: { compact?: boolea
             {compact ? null : (
               <>
                 <span className="min-w-0 truncate text-xs font-medium text-foreground">
-                  {active?.name ?? "Loading…"}
+                  {activeName ?? "Loading…"}
                 </span>
                 <ChevronDown
                   className="h-3 w-3 shrink-0 text-zinc-500 transition-colors group-hover:text-zinc-300"
@@ -345,13 +350,17 @@ export function ServerConnectionSwitcher({ compact = false }: { compact?: boolea
                 ) : null}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm text-zinc-100">{connection.name}</span>
-                {connection.address && (
+                <span className="block truncate text-sm text-zinc-100">
+                  {connectionDisplayName(connection)}
+                </span>
+                {connection.kind === "local" ? (
+                  <span className="block truncate text-xs text-zinc-500">This device</span>
+                ) : connection.address ? (
                   <span className="block truncate text-xs text-zinc-500">
                     {connection.requiresToken ? "Token required · " : ""}
                     {connection.address}
                   </span>
-                )}
+                ) : null}
               </span>
               <span className="sr-only">
                 , status: {readinessLabel(displayReadiness(connection))}
@@ -383,12 +392,17 @@ export function ServerConnectionSwitcher({ compact = false }: { compact?: boolea
             <DropdownMenuItem
               className="items-start py-2 text-zinc-100"
               onSelect={() =>
-                requestCommandHandover({ name: active.name, connectionId: active.id })
+                requestCommandHandover({
+                  name: connectionDisplayName(active),
+                  connectionId: active.id,
+                })
               }
             >
               <ArrowLeftRight className="mt-0.5 h-4 w-4 text-sky-400" />
               <span className="min-w-0 flex-1">
-                <span className="block truncate">Make {active.name} the command node</span>
+                <span className="block truncate">
+                  Make {connectionDisplayName(active)} the command node
+                </span>
                 <span className="block truncate text-xs text-zinc-500">
                   Controlled by{" "}
                   {leafStatus.controllers.map((controller) => controller.displayName).join(", ")}

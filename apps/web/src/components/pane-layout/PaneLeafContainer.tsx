@@ -321,6 +321,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
               initialPrompt={tab.initialPrompt}
               initialPromptAttachments={tab.initialPromptAttachments}
               isReviewTab={tab.isReviewTab}
+              reviewTestCoverage={tab.reviewTestCoverage}
               hideStructuredOutput={tab.hideStructuredOutput}
               initialAgentPlatform={tab.initialAgentPlatform}
               initialAgentModel={tab.initialAgentModel}

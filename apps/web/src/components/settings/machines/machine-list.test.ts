@@ -378,7 +378,7 @@ test("browser discovery failure retains a self entry even without profile metada
   }
 });
 
-test("nonempty saved nicknames take precedence for self, registered and device-only machines", () => {
+test("a saved nickname never hides the machine's own name", () => {
   const profile = {
     revision: 1,
     displayName: "Canonical",
@@ -386,20 +386,19 @@ test("nonempty saved nicknames take precedence for self, registered and device-o
     updatedAt: "t",
     cached: true,
   };
-  for (const nickname of ["My name", "", "   ", undefined]) {
-    const entries = buildMachineList({
-      status,
-      nodes: nodes(node("build", "Canonical")),
-      connections: list(
-        { ...local, nickname },
-        remote("build", { backendId: "bk_build" as never, profile, nickname }),
-        remote("other", { profile, nickname }),
-      ),
-      selfProfile: profile,
-      workspaceNodeId: null,
-    });
-    expect(entries.map((e) => e.name)).toEqual(Array(3).fill(nickname?.trim() || "Canonical"));
-  }
+  const nickname = "My name";
+  const entries = buildMachineList({
+    status,
+    nodes: nodes(node("build", "Canonical")),
+    connections: list(
+      { ...local, nickname },
+      remote("build", { backendId: "bk_build" as never, profile, nickname }),
+      remote("other", { profile, nickname }),
+    ),
+    selfProfile: profile,
+    workspaceNodeId: null,
+  });
+  expect(entries.map((e) => e.name)).toEqual(Array(3).fill("Canonical"));
 });
 
 test("device-only aliases prefer the saved connection with credentials", () => {

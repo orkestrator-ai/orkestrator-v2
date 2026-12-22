@@ -25,6 +25,7 @@ export default defineConfig({
   globalSetup: path.join(import.meta.dirname, "electron-display-setup.ts"),
   testMatch: [
     "renderer-permissions-electron.spec.ts",
+    "attention-badge-electron.spec.ts",
     "application-menu-electron.spec.ts",
     "electron-main.spec.ts",
     "electron-cleanup.spec.ts",

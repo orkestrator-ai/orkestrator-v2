@@ -38,11 +38,7 @@ const SILENT_LINK_BANNER_BUDGET_MS = 75_000;
 const RECONNECT_BUDGET_MS = 45_000;
 
 type Connections = {
-  connect(input: {
-    address: string;
-    token: string;
-    nickname: string;
-  }): Promise<{ activeConnectionId: string }>;
+  connect(input: { address: string; token: string }): Promise<{ activeConnectionId: string }>;
   list(): Promise<{ connections: Array<{ id: string; transport?: string }> }>;
 };
 
@@ -183,7 +179,7 @@ test("a remote connection shows the banner, pauses reads and recovers, on a rest
         (
           await (
             globalThis as unknown as { orkestrator: { connections: Connections } }
-          ).orkestrator.connections.connect({ address, token, nickname: "Remote" })
+          ).orkestrator.connections.connect({ address, token })
         ).activeConnectionId,
       { address: link.url, token },
     );

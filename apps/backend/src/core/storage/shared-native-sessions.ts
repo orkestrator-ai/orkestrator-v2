@@ -15,6 +15,7 @@ import {
   type PersistedNativeAgentSession,
   type PersistedNativeAgentSignInResend,
 } from "../models.js";
+import { isPersistedWaitingSteers } from "./native-waiting-steers.js";
 import { isNonBlankString, isRecord } from "./shared-core.js";
 
 export const MAX_PERSISTED_NATIVE_AGENT_PENDING_DISPATCH_BYTES = 32 * 1024 * 1024;
@@ -193,6 +194,7 @@ export function isPersistedNativeAgentSession(
             return false;
           }
         })())) &&
+    isPersistedWaitingSteers(value.waitingSteers) &&
     (value.openCodeIncompleteTurnNotice === undefined ||
       (isRecord(value.openCodeIncompleteTurnNotice) &&
         (value.openCodeIncompleteTurnNotice.kind === "failed" ||

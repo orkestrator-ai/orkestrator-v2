@@ -25,8 +25,25 @@ import type {
   PersistedNativeAgentPendingSteer,
   PersistedNativeAgentSession,
   PersistedNativeAgentSignInResend,
+  PersistedNativeAgentWaitingSteer,
   PersistedPromptQueue,
 } from "../models.js";
+import {
+  type WaitingSteerEvidence,
+  parkedWaitingSteer,
+  waitingSteerQueueItem,
+  waitingSteersHaveRoom,
+  withWaitingSteer,
+  withoutSteerDelivery,
+  withoutWaitingSteers,
+} from "./native-waiting-steers.js";
+import {
+  currentUsageLimitStop,
+  nextUsageLimitStopRevision,
+  withoutPendingResume,
+  type UsageLimitStopRecord,
+} from "@orkestrator/protocol/usage-limit-resume";
+import { usageLimitResendRequestId } from "@orkestrator/protocol/agent-account-auto-switch";
 import type { StorageContext } from "./context.js";
 import type { StorageFiles } from "./files.js";
 import type { StorageRepositories } from "./repositories.js";
@@ -114,6 +131,32 @@ export type NativeAgentDispatchOutcome =
       incompleteTurnNotice?: IncompleteTurnNotice | null;
     };
 
+/**
+ * What `admit` answers: control changes to record with the send, nothing, or
+ * `withheld` when its caller decided not to send this request after all.
+ */
+export type NativeAgentAdmission = NativeAgentControlUpdate | "withheld" | undefined;
+
+/**
+ * The session's usage-limit stop once `requestId` is about to be sent. Anything
+ * but the pending resume's own request takes the conversation on, so it cancels
+ * that resume in a write before the provider sees it.
+ */
+function stopBeforeDispatch(
+  session: PersistedNativeAgentSession,
+  requestId: string,
+): Pick<PersistedNativeAgentSession, "usageLimitStop"> | undefined {
+  const stop = currentUsageLimitStop(session);
+  return stop?.state === "scheduled" && requestId !== usageLimitResendRequestId(stop.requestId)
+    ? {
+        usageLimitStop: {
+          ...withoutPendingResume(stop),
+          revision: nextUsageLimitStopRevision(stop),
+        },
+      }
+    : undefined;
+}
+
 /** What one turn may do, where a prompt can override its session's controls. */
 export interface NativeAgentTurnLimits {
   mode?: "plan" | "build";
@@ -141,16 +184,16 @@ export class NativeAgentDeliveries {
       this.files.nativeAgentSessionsFile(),
       (records) => {
         const record = records[key];
-        if (
-          isRecord(record) &&
-          isRecord(record.pendingSteer) &&
-          record.pendingSteer.requestId === requestId
-        ) {
-          const next = { ...record };
-          delete next.pendingSteer;
-          return { ...records, [key]: next };
-        }
-        return records;
+        if (!isRecord(record)) return records;
+        const pending =
+          isRecord(record.pendingSteer) && record.pendingSteer.requestId === requestId;
+        const holds = (steer: unknown) => isRecord(steer) && steer.requestId === requestId;
+        const waiting = Array.isArray(record.waitingSteers) ? record.waitingSteers : [];
+        if (!pending && !waiting.some(holds)) return records;
+        const next = { ...record };
+        if (pending) delete next.pendingSteer;
+        if (waiting.length > 0) next.waitingSteers = waiting.filter((steer) => !holds(steer));
+        return { ...records, [key]: next };
       },
     );
   }
@@ -220,7 +263,7 @@ export class NativeAgentDeliveries {
     ) => Promise<NativeAgentDispatchOutcome>,
     pendingDispatch?: PersistedNativeAgentPendingDispatch,
     /** Runs after deduplication/conflict checks, under the delivery lease, before journaling. */
-    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentControlUpdate | undefined>,
+    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentAdmission>,
   ): Promise<{
     session: PersistedNativeAgentSession;
     dispatched: boolean;
@@ -281,16 +324,21 @@ export class NativeAgentDeliveries {
       if (pendingDispatch && pendingDispatch.requestId !== requestId) {
         throw new Error("Pending native agent dispatch request ID mismatch");
       }
-      const controlUpdate = await admit?.(session);
+      const admission = await admit?.(session);
+      const controlUpdate = admission === "withheld" ? undefined : admission;
       if (controlUpdate) {
         session = nativeAgentSessionWithControls(session, controlUpdate);
         await this.repos.nativeAgentSessions.saveNativeAgentSession(key, session);
         this.repos.nativeAgentSessions.announceNativeAgentRecord(session, "record-dispatch");
       }
 
+      // A request held back is not sent, so it leaves a pending resume alone.
+      const stopChange =
+        admission === "withheld" ? undefined : stopBeforeDispatch(session, requestId);
       if (pendingDispatch || session.pendingDispatch?.mailRefused) {
         session = {
           ...session,
+          ...stopChange,
           // Even a composer retry with the same ID invalidates prior refusal
           // evidence before provider I/O. Its outcome may now be ambiguous.
           pendingDispatch: {
@@ -302,6 +350,12 @@ export class NativeAgentDeliveries {
         // Persist before touching the provider. A crash or lost acknowledgement
         // can then replay this exact request through the same idempotency key.
         await this.repos.nativeAgentSessions.saveNativeAgentSession(key, session);
+      } else if (stopChange) {
+        // A queued prompt is journaled by its queue, not here. Its send can still be
+        // refused or its outcome lost, and the resume must not follow it either way.
+        session = { ...session, ...stopChange, updatedAt: nowIso() };
+        await this.repos.nativeAgentSessions.saveNativeAgentSession(key, session);
+        this.repos.nativeAgentSessions.announceNativeAgentRecord(session, "record-dispatch");
       }
 
       // Keep the cross-process lock until the provider has acknowledged this
@@ -380,6 +434,8 @@ export class NativeAgentDeliveries {
         // has moved on, so sending it later would answer a stale question.
         openCodeIncompleteTurnNotice: undefined,
         signInResend: undefined,
+        // The stop belonged to the turn before this one.
+        usageLimitStop: undefined,
         pendingDispatch: undefined,
         retiredDispatch: undefined,
         ...this.dispatchHistory(session, requestId),
@@ -507,6 +563,41 @@ export class NativeAgentDeliveries {
   }
 
   /**
+   * Change what the session records about the usage limit that stopped
+   * `requestId`, under the session's lease. `update` sees the current record, or
+   * nothing when there is none, and answers the next one, or null to leave it.
+   * Null when nothing was written: the update declined, or that turn is no
+   * longer the conversation's last word.
+   */
+  async updateNativeAgentUsageLimitStop(
+    key: string,
+    requestId: string,
+    update: (
+      stop: UsageLimitStopRecord | undefined,
+      session: PersistedNativeAgentSession,
+    ) => UsageLimitStopRecord | null,
+  ): Promise<UsageLimitStopRecord | null> {
+    return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
+      if (!session || session.dispatchedRequestIds?.at(-1) !== requestId) return null;
+      const current = currentUsageLimitStop(session);
+      const change = update(current, session);
+      if (!change) return null;
+      const next = { ...change, revision: nextUsageLimitStopRevision(current) };
+      const updated: PersistedNativeAgentSession = {
+        ...session,
+        usageLimitStop: next,
+        updatedAt: nowIso(),
+      };
+      // An interrupted turn, or a record for another turn, would never be read back.
+      if (!currentUsageLimitStop(updated)) return null;
+      await this.repos.nativeAgentSessions.saveNativeAgentSession(key, updated);
+      this.repos.nativeAgentSessions.announceNativeAgentRecord(updated, "record-dispatch");
+      return next;
+    });
+  }
+
+  /**
    * Record that a parked dispatch is known to have reached the provider.
    *
    * This is the settled end of the ambiguity the pending record exists to
@@ -541,6 +632,7 @@ export class NativeAgentDeliveries {
         },
         pendingDispatch: undefined,
         retiredDispatch: undefined,
+        usageLimitStop: undefined,
         ...(session.dispatchedRequestIds?.includes(requestId)
           ? {}
           : this.dispatchHistory(session, requestId)),
@@ -629,10 +721,22 @@ export class NativeAgentDeliveries {
       if (!session || session.pendingDispatch?.requestId !== requestId) {
         return false;
       }
+      const stop = currentUsageLimitStop(session);
       const updated: PersistedNativeAgentSession = {
         ...session,
         pendingDispatch: undefined,
         retiredDispatch: { requestId, retiredAt: nowIso() },
+        // The provider refuses this id for good and cannot say whether the turn
+        // ran, so the resume it carried is over too.
+        ...(stop && requestId === usageLimitResendRequestId(stop.requestId)
+          ? {
+              usageLimitStop: {
+                ...withoutPendingResume(stop),
+                state: "unavailable",
+                reason: "send-unknown",
+              },
+            }
+          : {}),
         updatedAt: nowIso(),
       };
       await this.repos.nativeAgentSessions.saveNativeAgentSession(key, updated);
@@ -656,7 +760,7 @@ export class NativeAgentDeliveries {
      * another selection waits for its own turn: steering would leave the
      * running turn on the old selection (coordinator.md, the Orkestrator home section).
      */
-    options: { machineFilter?: readonly string[] } = {},
+    options: { machineFilter?: readonly string[]; interrupt?: boolean } = {},
   ): Promise<PersistedNativeAgentPendingSteer | null> {
     return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
       const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
@@ -749,6 +853,7 @@ export class NativeAgentDeliveries {
                   expectedRunId,
                   state: "prepared",
                   sourceQueue: true,
+                  ...(options.interrupt ? { interrupt: true as const } : {}),
                   createdAt: nowIso(),
                 },
                 value: {
@@ -836,8 +941,19 @@ export class NativeAgentDeliveries {
   private async completePendingSteer(
     session: PersistedNativeAgentSession,
     settlement: "applied" | "restore" | "discard",
+    /** Accepted, but held for the current step: keep what undoing it needs. */
+    waiting = false,
   ): Promise<void> {
     const requestId = session.pendingSteer!.requestId;
+    if (settlement === "applied" && waiting) {
+      // Saved with the settlement intent below, while the queue still holds
+      // the message, so a crash between the two writes loses neither.
+      session = withWaitingSteer(
+        session,
+        session.pendingSteer!,
+        this.steerQueueMessage(session, requestId),
+      );
+    }
     await this.finishQueuedSteer(session, settlement);
     const saved = {
       ...session,
@@ -868,13 +984,187 @@ export class NativeAgentDeliveries {
     this.repos.nativeAgentSessions.announceNativeAgentRecord(saved, "record-dispatch");
   }
 
+  /** Whether `pending` could join the waiting list. */
+  private hasRoomToWait(
+    session: PersistedNativeAgentSession,
+    pending: PersistedNativeAgentPendingSteer,
+  ): boolean {
+    return waitingSteersHaveRoom(
+      session,
+      pending,
+      this.steerQueueMessage({ ...session, pendingSteer: pending }, pending.requestId),
+    );
+  }
+
+  /** The queued message a queue steer reserved, whole. */
+  private steerQueueMessage(session: PersistedNativeAgentSession, requestId: string): unknown {
+    if (!session.pendingSteer?.sourceQueue) return undefined;
+    const queue = this.repos.promptQueues.loadPromptQueue(
+      `${session.agent}\0${session.logicalSessionKey}`,
+    );
+    return queue?.inFlight?.steer && queue.inFlight.requestId === requestId
+      ? queue.inFlight.message
+      : undefined;
+  }
+
+  /**
+   * Act on what the provider said became of accepted steers. A read one is
+   * done. An unread one goes back to the front of the queue and its delivery is
+   * undone, once every steer beside it is decided: returned one by one, a later
+   * steer would end up ahead of an earlier one. An `unknown` one parks for
+   * Retry or Discard, one at a time. Evidence is matched on the attempt it was
+   * read for, so a stale answer never settles a later one.
+   */
+  async settleWaitingNativeAgentSteers(
+    key: string,
+    evidence: readonly WaitingSteerEvidence[],
+  ): Promise<{ settled: boolean; remaining: number }> {
+    return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
+      const waiting = session?.waitingSteers ?? [];
+      if (!session || waiting.length === 0) return { settled: false, remaining: 0 };
+      const settled = new Set<string>();
+      const unread: PersistedNativeAgentWaitingSteer[] = [];
+      let undecided = false;
+      let marked = false;
+      let next = session;
+      for (const steer of waiting) {
+        // Its settlement is still being written; `recoverPromptQueueSteer` finishes it.
+        if (session.pendingSteer?.requestId === steer.requestId) {
+          undecided = true;
+          continue;
+        }
+        const status = steer.unread
+          ? "absent"
+          : evidence.find(
+              (item) =>
+                item.requestId === steer.requestId && item.expectedRunId === steer.expectedRunId,
+            )?.status;
+        if (status === "dispatched") {
+          settled.add(steer.requestId);
+        } else if (status === "absent") {
+          unread.push(steer);
+          marked ||= !steer.unread;
+        } else if (
+          status === "unknown" &&
+          !next.pendingSteer &&
+          !next.pendingDispatch &&
+          (await this.reserveParkedSteerSource(session, steer))
+        ) {
+          settled.add(steer.requestId);
+          next = {
+            ...withoutSteerDelivery(next, steer.requestId),
+            pendingSteer: parkedWaitingSteer(steer),
+          };
+        } else {
+          undecided = true;
+        }
+      }
+      if (undecided) {
+        if (settled.size === 0 && !marked) return { settled: false, remaining: waiting.length };
+        const proven = new Set(unread.map((steer) => steer.requestId));
+        next = {
+          ...next,
+          waitingSteers: waiting.map((steer) =>
+            proven.has(steer.requestId) ? { ...steer, unread: true as const } : steer,
+          ),
+        };
+      } else if (unread.length > 0) {
+        // The queue first: until the session write below, the drain is held by
+        // the waiting record, and a repeat finds the item already there.
+        await this.returnUnreadSteers(session, unread.map(waitingSteerQueueItem));
+        for (const { requestId } of unread) {
+          settled.add(requestId);
+          next = withoutSteerDelivery(next, requestId);
+        }
+      }
+      const saved = { ...withoutWaitingSteers(next, settled), updatedAt: nowIso() };
+      await this.repos.nativeAgentSessions.saveNativeAgentSession(key, saved);
+      for (const requestId of settled) {
+        if (saved.pendingSteer?.requestId === requestId) continue;
+        await this.scrubPendingNativeAgentSteerBackups(key, requestId);
+      }
+      this.repos.nativeAgentSessions.announceNativeAgentRecord(saved, "record-dispatch");
+      return { settled: settled.size > 0, remaining: saved.waitingSteers?.length ?? 0 };
+    });
+  }
+
+  /**
+   * Hold the queue item a parked steer goes back to, as `reservePromptQueueSteer`
+   * does for one taken from the queue: Retry or a proven miss restores it and
+   * Discard drops it. A redirect the user typed has none. False while another
+   * item is in flight; the steer is then parked on a later pass. A crash before
+   * the session write leaves a reservation of a request the session still
+   * counts as delivered, which `recoverPromptQueueSteer` removes.
+   */
+  private async reserveParkedSteerSource(
+    session: PersistedNativeAgentSession,
+    steer: PersistedNativeAgentWaitingSteer,
+  ): Promise<boolean> {
+    if (steer.origin === "user") return true;
+    const queueKey = `${session.agent}\0${session.logicalSessionKey}`;
+    return this.repos.promptQueues.enqueuePromptQueueMutation(async () =>
+      this.repos.promptQueues.updatePromptQueue<boolean>(queueKey, (queue) => {
+        if (queue && (queue.inFlight || queue.environmentId !== session.environmentId))
+          return { result: queue.inFlight?.requestId === steer.requestId };
+        const base =
+          queue ??
+          this.repos.promptQueues.nextPromptQueue(queueKey, session.environmentId, [], undefined);
+        return {
+          result: true,
+          value: {
+            ...base,
+            inFlight: {
+              message: waitingSteerQueueItem(steer),
+              requestId: steer.requestId,
+              reservedAt: nowIso(),
+              steer: true,
+            },
+            updatedAt: nowIso(),
+            revision: base.revision + 1,
+          },
+        };
+      }),
+    );
+  }
+
+  private async returnUnreadSteers(
+    session: PersistedNativeAgentSession,
+    items: readonly unknown[],
+  ): Promise<void> {
+    const queueKey = `${session.agent}\0${session.logicalSessionKey}`;
+    await this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
+      this.repos.promptQueues.updatePromptQueue<void>(queueKey, (queue) => {
+        if (queue && queue.environmentId !== session.environmentId) return { result: undefined };
+        const held = [...(queue?.messages ?? []), queue?.inFlight?.message];
+        const missing = items.filter(
+          (item) =>
+            !held.some((message) => isRecord(message) && isRecord(item) && message.id === item.id),
+        );
+        if (missing.length === 0) return { result: undefined };
+        const messages = [...missing, ...(queue?.messages ?? [])];
+        return {
+          result: undefined,
+          value: queue
+            ? { ...queue, messages, updatedAt: nowIso(), revision: queue.revision + 1 }
+            : this.repos.promptQueues.nextPromptQueue(
+                queueKey,
+                session.environmentId,
+                messages,
+                undefined,
+              ),
+        };
+      });
+    });
+  }
+
   /** The journal read shares dispatch's lock: an absent answer read before a
    * concurrent send must never clear that send's newer ambiguous receipt.
    */
   async reconcileNativeAgentSteer(
     key: string,
     requestId: string,
-    readStatus: () => Promise<"dispatched" | "absent" | "unknown">,
+    readStatus: () => Promise<"dispatched" | "waiting" | "absent" | "unknown">,
   ): Promise<"dispatched" | "absent" | undefined> {
     return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
       const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
@@ -886,8 +1176,15 @@ export class NativeAgentDeliveries {
       }
       const status = await readStatus();
       if (status === "unknown") return undefined;
-      await this.completePendingSteer(session, status === "dispatched" ? "applied" : "restore");
-      return status;
+      // It stays parked until the waiting list can hold it.
+      if (status === "waiting" && !this.hasRoomToWait(session, session.pendingSteer))
+        return undefined;
+      await this.completePendingSteer(
+        session,
+        status === "absent" ? "restore" : "applied",
+        status === "waiting",
+      );
+      return status === "absent" ? "absent" : "dispatched";
     });
   }
 
@@ -993,8 +1290,31 @@ export class NativeAgentDeliveries {
         ) {
           return { outcome: "unknown", requestId: pendingSteer.requestId };
         }
+        // Just reserved from the queue and not sent: the refusal is definite,
+        // and the message goes back to its place. A recovery cannot know that.
+        if (
+          !requirePending &&
+          session.pendingSteer.sourceQueue &&
+          session.pendingSteer.state === "prepared" &&
+          session.waitingSteers?.length &&
+          !this.hasRoomToWait(session, session.pendingSteer)
+        ) {
+          await this.completePendingSteer(session, "restore");
+          return {
+            outcome: "rejected",
+            reason: "steer-capacity-exceeded",
+            requestId: pendingSteer.requestId,
+          };
+        }
       } else {
         if (stillEligible?.() === false) return { outcome: "idle" };
+        if (session.waitingSteers?.length && !this.hasRoomToWait(session, pendingSteer)) {
+          return {
+            outcome: "rejected",
+            reason: "steer-capacity-exceeded",
+            requestId: pendingSteer.requestId,
+          };
+        }
         fresh = true;
         session = {
           ...session,
@@ -1024,6 +1344,15 @@ export class NativeAgentDeliveries {
       ) {
         outcome = { outcome: "unknown", requestId: pendingSteer.requestId };
       }
+      // Room was checked before a new steer was sent; a parked one retried
+      // here can find the list full, and stays parked until it is not.
+      if (
+        outcome.outcome === "applied" &&
+        outcome.reading === "waiting" &&
+        !this.hasRoomToWait(session, pendingSteer)
+      ) {
+        outcome = { outcome: "unknown", requestId: pendingSteer.requestId };
+      }
 
       if (outcome.outcome === "unknown") {
         const updated: PersistedNativeAgentSession = {
@@ -1047,6 +1376,7 @@ export class NativeAgentDeliveries {
       await this.completePendingSteer(
         session,
         outcome.outcome === "applied" ? "applied" : "restore",
+        outcome.outcome === "applied" && outcome.reading === "waiting",
       );
       return outcome;
     });
@@ -1084,7 +1414,7 @@ export class NativeAgentDeliveries {
     key: string,
     requestId: string,
     replacementRequestId: string,
-    readStatus: () => Promise<"dispatched" | "absent" | "unknown">,
+    readStatus: () => Promise<"dispatched" | "waiting" | "absent" | "unknown">,
   ): Promise<
     | { status: "dispatched" }
     | { status: "handoff"; pendingSteer: PersistedNativeAgentPendingSteer }
@@ -1106,9 +1436,10 @@ export class NativeAgentDeliveries {
       if (pending.replacementRequestId)
         return { status: "handoff" as const, pendingSteer: pending };
       const status = await readStatus();
-      if (status === "unknown") return { status: "unknown" as const };
-      if (status === "dispatched") {
-        await this.completePendingSteer(session, "applied");
+      if (status === "unknown" || (status === "waiting" && !this.hasRoomToWait(session, pending)))
+        return { status: "unknown" as const };
+      if (status === "dispatched" || status === "waiting") {
+        await this.completePendingSteer(session, "applied", status === "waiting");
         return { status: "dispatched" as const };
       }
       return {

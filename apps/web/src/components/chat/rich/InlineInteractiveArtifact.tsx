@@ -10,11 +10,21 @@ import type { ArtifactLiveSessionResponse } from "@orkestrator/protocol/transcri
 import type { TranscriptArtifactRef } from "@orkestrator/protocol/transcript-artifacts";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import {
+  readTranscriptArtifactCapabilities,
+  refreshTranscriptArtifactCapabilities,
+} from "@/hooks/useTranscriptArtifactCapabilities";
+import {
   artifactConversationStatus,
   artifactErrorInfo,
   noteScopedReadFailure,
   type ArtifactReadScope,
 } from "@/lib/chat/artifact-requests";
+import { artifactShellLocation } from "@/lib/chat/artifact-frame-session";
+import {
+  useSessionNetworkBlock,
+  type ArtifactNetworkBlock,
+} from "@/lib/chat/artifact-network-block";
+import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { useAppAppearance } from "@/lib/chat/artifact-theme";
 import { createFrameHeightStabilizer } from "@/lib/chat/frame-height-stabilizer";
 import { useRichBlockVisibility, useRichRenderPriority } from "@/lib/chat/rich-render-priority";
@@ -25,7 +35,7 @@ import {
 } from "@/stores/interactiveFrameSlots";
 import { useRichViewField } from "@/stores/richContentViewStore";
 import { cn } from "@/lib/utils";
-import { ArtifactLinkRequest, ArtifactStatusNote } from "./ArtifactNotes";
+import { ArtifactLinkRequest, ArtifactNetworkNote, ArtifactStatusNote } from "./ArtifactNotes";
 import { ArtifactLiveHostFrame } from "./ArtifactLiveHostFrame";
 
 /**
@@ -37,6 +47,12 @@ import { ArtifactLiveHostFrame } from "./ArtifactLiveHostFrame";
  * runs behind the same viewer shell, capability and opaque sandbox as the
  * movable host (`ArtifactLiveHostFrame`); nothing about running it in the row
  * widens what it can do. Leaving the row ends the session.
+ *
+ * Reaching the page starts it only where the browser enforces the page's
+ * network block. Elsewhere the row says the page can use the network and waits
+ * for the reader to run it. What the browser answered before decides only what
+ * the row offers: a page nobody asked for loads once the browser has answered
+ * again, for the session it loads from.
  */
 
 interface LinkAsk {
@@ -54,9 +70,12 @@ interface RunEvents {
   onReleased: () => void;
   /** A layout move is reloading the frame; start again in the new place. */
   onDetaching: () => void;
+  /** The browser enforces the network block for this run's own session. */
+  onConfirmed: () => void;
 }
 
 const START_FAILED = "The interactive view could not be started.";
+const MOVED = "The page moved while it was starting.";
 
 /** Follows focus into a cross-origin frame, which the page sees only as its active element. */
 function useFrameFocus(frame: HTMLIFrameElement | null): boolean {
@@ -98,19 +117,28 @@ function useFrameFocus(frame: HTMLIFrameElement | null): boolean {
 function InteractiveRun({
   artifactRef,
   scope,
+  contentOrigin,
+  accepted,
   attach,
   className,
   events,
 }: {
   artifactRef: TranscriptArtifactRef;
   scope: ArtifactReadScope & { backendId: string };
+  /** Where this backend serves pages, as far as this window knows. */
+  contentOrigin: string;
+  /** The reader runs this page from `contentOrigin` although it can use the network. */
+  accepted: boolean;
   attach: (element: HTMLIFrameElement | null) => void;
   className?: string;
   events: RunEvents;
 }) {
   const backend = useScopeBackend();
   const appearance = useAppAppearance();
+  const { scope: nodeScope } = useScopesWithCommandFallback();
   const [session, setSession] = useState<ArtifactLiveSessionResponse | null>(null);
+  // Fixed for this run: a choice made for one origin never covers another.
+  const [acceptedOrigin] = useState(accepted ? contentOrigin : null);
   const latest = useRef(events);
   useLayoutEffect(() => {
     latest.current = events;
@@ -169,6 +197,32 @@ function InteractiveRun({
     revision,
   ]);
 
+  const shell = session && artifactShellLocation(session, window.location.origin);
+  // Without a usable location the frame loads nothing and says why.
+  const asked = shell !== null && shell.origin !== acceptedOrigin ? shell.origin : null;
+  const block = useSessionNetworkBlock(asked, session?.generation ?? null);
+  const known = useRef(contentOrigin);
+  useLayoutEffect(() => {
+    known.current = contentOrigin;
+  });
+  useEffect(() => {
+    if (asked === null || block === "checking") return;
+    let over = false;
+    if (block === "enforced") latest.current.onConfirmed();
+    // The backend now serves pages from another address (it was restarted). The
+    // rows learn it from the backend: the next page then starts, or asks, there.
+    void (async () => {
+      if (asked !== known.current) await refreshTranscriptArtifactCapabilities(nodeScope);
+      if (over || block === "enforced") return;
+      // Where the address is known the row now shows its note instead of this run.
+      const current = await readTranscriptArtifactCapabilities(nodeScope);
+      if (!over && current?.contentOrigin !== asked) latest.current.onFailure(MOVED);
+    })();
+    return () => {
+      over = true;
+    };
+  }, [asked, block, nodeScope]);
+
   const report = useCallback<Parameters<typeof ArtifactLiveHostFrame>[0]["report"]>((patch) => {
     if (patch.height !== undefined) latest.current.onHeight(patch.height);
     if (patch.linkRequest !== undefined) latest.current.onLink(patch.linkRequest);
@@ -177,13 +231,14 @@ function InteractiveRun({
   }, []);
   const onDetaching = useCallback(() => latest.current.onDetaching(), []);
 
-  if (!session) return null;
+  if (!session || (asked !== null && block !== "enforced")) return null;
   return (
     <ArtifactLiveHostFrame
       session={session}
       title={artifactRef.title}
       appearance={appearance}
       report={report}
+      ownProcess={asked !== null}
       onDetaching={onDetaching}
       attach={attach}
       className={className}
@@ -197,6 +252,12 @@ export function InlineInteractiveArtifact({
   occurrenceKey,
   preview,
   captureHeight,
+  contentOrigin,
+  networkBlock,
+  acceptedAt,
+  onAccept,
+  confirmed,
+  onConfirmed,
   onExpand,
 }: {
   artifactRef: TranscriptArtifactRef;
@@ -205,6 +266,19 @@ export function InlineInteractiveArtifact({
   /** The saved preview, shown until the page is ready and whenever it is not running. */
   preview: ReactNode;
   captureHeight: number | null;
+  /** The backend's content origin, which `networkBlock` describes. */
+  contentOrigin: string;
+  networkBlock: ArtifactNetworkBlock;
+  /** When the reader chose to run this page, from `contentOrigin`, without the block; 0 until then. */
+  acceptedAt: number;
+  onAccept: () => void;
+  /**
+   * The browser enforces the block for the session running here. Kept by the
+   * owner, which offers Stop or Run by it: another page's later answer does not
+   * change what this one was loaded with.
+   */
+  confirmed: boolean;
+  onConfirmed: (confirmed: boolean) => void;
   onExpand: () => void;
 }) {
   const { observe, visibility } = useRichBlockVisibility();
@@ -212,7 +286,9 @@ export function InlineInteractiveArtifact({
   const visible = priority === "visible";
   const [attempt, setAttempt] = useState(0);
   /** When the reader last asked for this page to run; the latest request wins a slot. */
-  const [asked, setAsked] = useState(0);
+  const [turn, setTurn] = useState(0);
+  const asked = Math.max(turn, acceptedAt);
+  const mayRun = networkBlock === "enforced" || acceptedAt > 0 || confirmed;
   const runKey = `${scope.generation}:${artifactRef.publicationId}:${attempt}`;
   const [settled, setSettled] = useState<{ key: string; failure: string } | null>(null);
   const [readyKey, setReadyKey] = useState<string | null>(null);
@@ -224,7 +300,7 @@ export function InlineInteractiveArtifact({
   const failure = settled?.key === runKey ? settled.failure : null;
   const revoked = artifactConversationStatus(scope) === "revoked";
   const rank: FrameRank | null =
-    failure !== null || revoked
+    failure !== null || revoked || !mayRun
       ? null
       : interacting || (asked > 0 && visible)
         ? "interacting"
@@ -232,7 +308,7 @@ export function InlineInteractiveArtifact({
           ? "visible"
           : "held";
   const granted = useInteractiveFrameSlot(occurrenceKey, rank, asked);
-  const running = granted && failure === null && !revoked;
+  const running = granted && failure === null && !revoked && mayRun;
   const ready = running && readyKey === runKey;
 
   const events = useMemo<RunEvents>(() => {
@@ -249,10 +325,12 @@ export function InlineInteractiveArtifact({
       onReleased: () => {
         setReadyKey((key) => (key === runKey ? null : key));
         setLink(null);
+        onConfirmed(false);
       },
+      onConfirmed: () => onConfirmed(true),
       onDetaching: () => setAttempt((value) => value + 1),
     };
-  }, [runKey, setMeasured]);
+  }, [onConfirmed, runKey, setMeasured]);
 
   const height = clampArtifactFrameHeight(measured > 0 ? measured : (captureHeight ?? 0));
   const state = revoked
@@ -263,9 +341,13 @@ export function InlineInteractiveArtifact({
         ? "running"
         : running
           ? "starting"
-          : visible
-            ? "deferred"
-            : "waiting";
+          : !mayRun
+            ? networkBlock === "checking"
+              ? "checking"
+              : "needs-click"
+            : visible
+              ? "deferred"
+              : "waiting";
 
   if (revoked) {
     return (
@@ -291,12 +373,13 @@ export function InlineInteractiveArtifact({
           {failure} Showing the saved preview.
         </ArtifactStatusNote>
       ) : null}
+      {state === "needs-click" ? <ArtifactNetworkNote onRun={onAccept} /> : null}
       {state === "deferred" ? (
         <ArtifactStatusNote
           action={
             <button
               type="button"
-              onClick={() => setAsked(nextInteractiveFrameRequest())}
+              onClick={() => setTurn(nextInteractiveFrameRequest())}
               className="underline"
             >
               Run this one
@@ -317,6 +400,8 @@ export function InlineInteractiveArtifact({
             key={runKey}
             artifactRef={artifactRef}
             scope={scope}
+            contentOrigin={contentOrigin}
+            accepted={acceptedAt > 0}
             attach={setFrame}
             className={cn(!ready && "pointer-events-none absolute inset-0 opacity-0")}
             events={events}

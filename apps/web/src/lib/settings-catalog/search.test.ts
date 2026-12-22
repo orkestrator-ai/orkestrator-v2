@@ -13,6 +13,7 @@ describe("settings search", () => {
   test("finds a setting by its label first", () => {
     expect(ids("scrollback")[0]).toBe("terminal.scrollback");
     expect(ids("Auto-steer")[0]).toBe("general.auto-steer");
+    expect(ids("usage limit resets")[0]).toBe("general.usage-limit-resume");
   });
 
   test("finds settings by curated aliases and says which alias matched", () => {
@@ -24,6 +25,13 @@ describe("settings search", () => {
     expect(proxy.matchedIn).toBe("alias");
     expect(proxy.matchedAlias).toBe("proxy");
   });
+
+  test.each(["test coverage", "strict", "lenient"])(
+    "%p finds the review test coverage setting",
+    (query) => {
+      expect(ids(query)).toContain("review.test-coverage");
+    },
+  );
 
   test("every word has to match, and a phrase in the label ranks first", () => {
     expect(ids("review notifications")).toContain("sounds.desktop-notifications");

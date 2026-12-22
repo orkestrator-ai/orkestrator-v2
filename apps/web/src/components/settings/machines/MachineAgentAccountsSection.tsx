@@ -50,6 +50,9 @@ import { accountOptionLabel } from "./account-option-label";
 import { MachineSection, MachineStatusDot } from "./machine-ui";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
+const LIST_ROW_CLASS = "flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5";
+const LIST_LABEL_CLASS = "w-24 shrink-0 text-sm text-zinc-300";
+
 /** Coalesces a burst of changes on one machine into one read. */
 const REREAD_DEBOUNCE_MS = 250;
 
@@ -104,7 +107,7 @@ function AccountCell({
   platform,
   busy,
   preferredEmail,
-  wide = false,
+  layout = "table",
   onChoose,
   onManage,
 }: {
@@ -112,8 +115,11 @@ function AccountCell({
   platform: AgentAccountPlatform;
   busy: boolean;
   preferredEmail?: string;
-  /** Size to the login's full label, on one line, instead of a capped width. */
-  wide?: boolean;
+  /**
+   * `table` caps the picker's width; `wide` sizes it to the login's full label,
+   * on one line; `list` fills the rest of the row.
+   */
+  layout?: "table" | "wide" | "list";
   onChoose: (accountId: string) => void;
   onManage?: () => void;
 }) {
@@ -133,7 +139,7 @@ function AccountCell({
   const preferred = preferredStatus(machine, platform, preferredEmail);
   const autoSwitch = snapshot.autoSwitch?.[platform];
   return (
-    <div className={cn("flex items-center gap-1.5", !wide && "flex-wrap")}>
+    <div className={cn("flex items-center gap-1.5", layout !== "wide" && "flex-wrap")}>
       <Select
         value={active?.id ?? snapshot.active[platform]}
         onValueChange={(accountId) => {
@@ -143,7 +149,12 @@ function AccountCell({
       >
         <SelectTrigger
           aria-label={`${AGENT_PLATFORM_LABELS[platform]} account on ${machine.name}`}
-          className={cn("h-8 text-xs", wide ? "flex-auto" : "w-full max-w-[15rem]")}
+          className={cn(
+            "h-8 text-xs",
+            layout === "wide" && "flex-auto",
+            layout === "table" && "w-full max-w-[15rem]",
+            layout === "list" && "w-auto min-w-40 flex-1",
+          )}
         >
           <SelectValue />
         </SelectTrigger>
@@ -800,6 +811,8 @@ export function MachineAgentAccountsSection({
     shown.some((machine) => machine.signIns?.[platform]),
   );
   const single = Boolean(nodeId || selfOnly);
+  // One machine in a dialog column: a line per platform instead of a one-row table.
+  const list = single && !wide;
 
   return (
     <MachineSection
@@ -868,7 +881,46 @@ export function MachineAgentAccountsSection({
           {...(onManage ? { onManage } : {})}
         />
       ) : null}
-      {shown.length > 0 && !(byIdentity && !single) ? (
+      {list
+        ? shown.map((machine) => (
+            <dl
+              key={machine.nodeId}
+              data-testid="machine-agent-accounts-row"
+              className="divide-y divide-zinc-800/60 rounded-lg border border-zinc-800"
+            >
+              {AGENT_ACCOUNT_PLATFORMS.map((platform) => (
+                <div key={platform} className={LIST_ROW_CLASS}>
+                  <dt className={LIST_LABEL_CLASS}>{AGENT_PLATFORM_LABELS[platform]}</dt>
+                  {/* Wraps below the label once the picker would get too narrow to read. */}
+                  <dd className="min-w-60 flex-1">
+                    <AccountCell
+                      machine={machine}
+                      platform={platform}
+                      busy={busy.has(`${machine.nodeId}:${platform}`)}
+                      layout="list"
+                      onChoose={(accountId) => void choose(machine, platform, accountId)}
+                      {...(onManage ? { onManage } : {})}
+                    />
+                  </dd>
+                </div>
+              ))}
+              {signInPlatforms.map((platform) => (
+                <div key={platform} className={LIST_ROW_CLASS}>
+                  <dt className={LIST_LABEL_CLASS}>{AGENT_PLATFORM_LABELS[platform]}</dt>
+                  <dd className="flex-auto">
+                    <SignInCell
+                      machine={machine}
+                      platform={platform}
+                      busy={busy.has(`${machine.nodeId}:${platform}`)}
+                      onSignIn={() => manageOn(machine, platform, onManage)}
+                    />
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ))
+        : null}
+      {shown.length > 0 && !list && !(byIdentity && !single) ? (
         <div
           data-testid="machine-agent-accounts-table"
           className={cn(
@@ -922,7 +974,7 @@ export function MachineAgentAccountsSection({
                         {...(single || !preferred[platform]
                           ? {}
                           : { preferredEmail: preferred[platform] })}
-                        wide={wide}
+                        layout={wide ? "wide" : "table"}
                         onChoose={(accountId) => void choose(machine, platform, accountId)}
                         {...(onManage ? { onManage } : {})}
                       />

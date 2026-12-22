@@ -12,7 +12,7 @@ import type { PersistedPaneLayout } from "@/types/paneLayout";
 
 // Each of the modules stubbed below has its own test file. Snapshot the real
 // modules before replacing them and restore in afterAll, so a non-isolated run
-// does not leave those suites testing these fakes (AGENTS.md, Bun mock rules).
+// does not leave those suites testing these fakes (testing guide, Bun mock rules).
 import * as realBuildPipeline from "@/lib/build-pipeline-persistence";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import {

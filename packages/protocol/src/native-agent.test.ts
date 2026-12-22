@@ -155,6 +155,7 @@ describe("native agent capability table", () => {
       compactInstructions: true,
       rewindFiles: true,
       steer: true,
+      interruptAndSend: true,
     });
 
     expect(nativeAgentCapabilities("codex").attachments).toEqual({

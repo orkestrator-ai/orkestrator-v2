@@ -105,8 +105,7 @@ Go to Settings → Machines:
   the same installation, or nothing is saved.
 
 Enter the destination, an optional SSH port, an optional identity file, the
-remote client gateway port, the gateway token and an optional nickname for
-this device.
+remote client gateway port and the gateway token.
 
 The token is stored with OS `safeStorage`. On Linux with the `basic_text`
 backend, or when encryption is unavailable, it is kept for this session only.

@@ -5,7 +5,7 @@
  *   mise run release:version -- 2.23.0-beta
  *
  * Checks that the committed contract manifest is current, writes the
- * top-level `version` of every package manifest (the list in AGENTS.md,
+ * top-level `version` of every package manifest (the list in releasing.md,
  * "Application Version Bumps"), then reinstalls with the pinned Bun so each
  * tracked `bun.lock` records it, proves the lockfiles are current with frozen
  * installs, runs the version drift test, and writes the release's contract

@@ -67,6 +67,8 @@ export interface ClaudeRuntimeTurn {
   /** Handle one frame routed to this turn. A throw ends the runtime. */
   handleMessage(message: SDKMessage): Promise<void>;
   pushSteerInput(message: SDKUserMessage): boolean | "capacity-exceeded";
+  /** Hold the turn open for a steer that is about to be pushed. */
+  reserveSteerInput(uuid: string): boolean | "capacity-exceeded";
   canUseTool: CanUseTool;
   recordBackgroundTaskHook: HookCallback;
   recordPreCompact: HookCallback;

@@ -39,6 +39,19 @@ function client(h: PublicApiHarness, kind: "environment" | "project", targetId: 
 }
 const change = (field: string, before: unknown, after: unknown) => ({ field, before, after });
 
+test("a project's test coverage mode is saved, cleared to the app default, and validated", async () => {
+  const { h, project } = await fixture();
+  const form = client(h, "project", project.id);
+  const mode = async () => (await h.storage.getRepositoryConfig(project.id)).reviewTestCoverage;
+  await expect(
+    form.save("invalid", [change("reviewTestCoverage", null, "none")]),
+  ).rejects.toThrow();
+  await form.save("set", [change("reviewTestCoverage", null, "lenient")]);
+  expect(await mode()).toBe("lenient");
+  await form.save("clear", [change("reviewTestCoverage", "lenient", null)]);
+  expect(await mode()).toBeUndefined();
+});
+
 test("authorized merge stays local to the project and only accepts known modes", async () => {
   const { h, project } = await fixture();
   const other = await h.storage.addProject(createProject(h.root + "/other.git"));

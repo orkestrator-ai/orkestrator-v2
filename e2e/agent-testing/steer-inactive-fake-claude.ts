@@ -13,7 +13,7 @@
  *    queued prompt stays queued) for as long as the spec needs.
  * 2. The steered prompt ("Append exactly <marker> once to
  *    .qa-queued-received") may reach the model anywhere in the conversation:
- *    the bridge sends it with `priority: "now"`, and the CLI places it where
+ *    the bridge sends it with `priority: "next"`, and the CLI places it where
  *    its own version puts mid-turn input. So every user text in the request
  *    is searched, and each delivery is appended once, as a model following
  *    each delivered instruction would. The request carries the whole

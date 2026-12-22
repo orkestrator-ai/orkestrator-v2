@@ -66,8 +66,6 @@ export interface SavedBackend {
   id: string;
   /** Set once an authenticated hello proved the installation identity. */
   verifiedInstallationId?: BackendId;
-  /** Device-local nickname, shown as "on this device". */
-  localAlias?: string;
   /** Hostname-derived fallback name for display before a hello. */
   fallbackName: string;
   routeOrder: RouteId[];
@@ -263,9 +261,6 @@ function parseSavedBackend(value: unknown, index: number): SavedBackend {
     }
     backend.verifiedInstallationId = record.verifiedInstallationId;
   }
-  if (typeof record.localAlias === "string" && record.localAlias) {
-    backend.localAlias = record.localAlias.slice(0, MAX_MACHINE_DISPLAY_NAME_LENGTH);
-  }
   if (typeof record.lastConnectedAt === "string") {
     backend.lastConnectedAt = record.lastConnectedAt.slice(0, 64);
   }
@@ -356,7 +351,7 @@ export function migratedRouteId(connectionId: string): RouteId {
 
 /**
  * Convert the version-1 list. Every address becomes one HTTPS route under a
- * provisional entry that keeps its version-1 ID, nickname, encrypted token
+ * provisional entry that keeps its version-1 ID, encrypted token
  * and last-connected time. Entries are never merged here: identity is only
  * associated later, after an authenticated hello.
  */
@@ -391,7 +386,6 @@ function migrateConnection(connection: StoredDesktopConnection): SavedBackend {
     id: connection.id,
     provisionalColor: defaultMachineColor(connection.id),
     fallbackName: connection.name,
-    ...(connection.nickname ? { localAlias: connection.nickname } : {}),
     routeOrder: [routeId],
     routes: [
       {
@@ -423,7 +417,6 @@ export function legacyDesktopConnections(catalogue: DeviceCatalogue): StoredDesk
       {
         id: backend.id,
         name: backend.fallbackName,
-        ...(backend.localAlias ? { nickname: backend.localAlias } : {}),
         address: route.origin,
         encryptedToken: route.encryptedToken,
         lastConnectedAt: backend.lastConnectedAt ?? route.lastConnectedAt ?? "",

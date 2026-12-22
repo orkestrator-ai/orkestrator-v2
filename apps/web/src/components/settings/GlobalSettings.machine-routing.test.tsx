@@ -235,6 +235,21 @@ for (const machine of ["leaf", "other", null]) {
   });
 }
 
+test("resuming at a usage limit's reset is saved from General", async () => {
+  const save = spyOn(backend, "patchGlobalConfig").mockImplementation(
+    async (patch) => (selected = { ...selected, global: { ...selected.global, ...patch } }),
+  );
+  mount("general", null);
+  const name = "Resume work when a usage limit resets";
+  const toggle = await screen.findByRole("switch", { name });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  await letSwitchSave();
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith({ usageLimitAutoResume: true }, { unset: [], machine: null }),
+  );
+});
+
 for (const inherited of [false, true]) {
   test(`a direct leaf window adopts inherited Auto-steer ${inherited} after one masked save`, async () => {
     appCommandStore(configStore).setState({

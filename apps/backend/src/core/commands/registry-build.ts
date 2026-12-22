@@ -101,8 +101,11 @@ export function registerBuildPipelineCommands(
     }
     return service;
   };
-  registerTicketAdmission(register, attachedController, (launch, ticketOperationId, context) =>
-    launchTicketOnOwner(context, dependencies, launch, ticketOperationId),
+  registerTicketAdmission(
+    register,
+    attachedController,
+    (launch, ticketOperationId, context, reviewTestCoverage) =>
+      launchTicketOnOwner(context, dependencies, launch, ticketOperationId, reviewTestCoverage),
   );
   registerTicketLaunchRelay(register, attachedController);
   register(autoPipelineSourcesCommand, ({ environmentId }, context) =>

@@ -2,12 +2,13 @@ import {
   getGatewayTokenValidationError,
   normalizeGatewayToken,
 } from "@orkestrator/protocol/gateway-token";
-import type { ConnectionList, ConnectionSummary } from "@orkestrator/protocol/connections";
-import {
-  connectionDisplayName,
-  expandTailscaleMachineName,
-  normalizeConnectionNickname,
+import { parseBackendProfile, type BackendProfile } from "@orkestrator/protocol/backend-profile";
+import type {
+  ConnectionList,
+  ConnectionProfileSummary,
+  ConnectionSummary,
 } from "@orkestrator/protocol/connections";
+import { expandTailscaleMachineName } from "@orkestrator/protocol/connections";
 
 const ADDRESS_KEY = "orkestrator.public.backend-address";
 const SESSION_TOKENS_KEY = "orkestrator.public.gateway-tokens";
@@ -30,9 +31,19 @@ export interface SavedConnection {
 interface RecentConnection {
   id: string;
   name: string;
-  nickname?: string;
   address: string;
   lastConnectedAt: string;
+  /** The machine's own name and colour, as it last published them. */
+  profile?: Omit<ConnectionProfileSummary, "cached">;
+}
+
+function storedProfile(value: unknown): RecentConnection["profile"] {
+  try {
+    const { displayName, colorToken, revision } = parseBackendProfile(value);
+    return { displayName, colorToken, revision };
+  } catch {
+    return undefined;
+  }
 }
 
 function connectionId(address: string): string {
@@ -87,14 +98,19 @@ function loadRecentConnections(): RecentConnection[] {
         )
           return [];
         try {
-          const { nickname, ...recent } = entry as RecentConnection;
+          // Only known fields are read: an earlier version could store a
+          // per-browser nickname, and a malformed profile must not reach a view.
+          const recent = entry as RecentConnection;
+          const profile = storedProfile(recent.profile);
           const address = normalizeBackendAddress(recent.address);
           if (recent.id !== connectionId(address)) return [];
           return [
             {
-              ...recent,
-              ...(typeof nickname === "string" && nickname ? { nickname } : {}),
+              id: recent.id,
+              name: recent.name,
               address,
+              lastConnectedAt: recent.lastConnectedAt,
+              ...(profile ? { profile } : {}),
             },
           ];
         } catch {
@@ -169,20 +185,18 @@ export function loadSavedConnection(): SavedConnection {
   };
 }
 
-export function saveConnection(connection: SavedConnection & { nickname?: string }): void {
+export function saveConnection(connection: SavedConnection): void {
   const address = normalizeBackendAddress(connection.address);
   const id = connectionId(address);
   const now = new Date().toISOString();
   const recentConnections = loadRecentConnections();
-  const nickname =
-    normalizeConnectionNickname(connection.nickname) ??
-    recentConnections.find((entry) => entry.id === id)?.nickname;
+  const profile = recentConnections.find((entry) => entry.id === id)?.profile;
   const recent: RecentConnection = {
     id,
     name: new URL(address).hostname,
-    ...(nickname ? { nickname } : {}),
     address,
     lastConnectedAt: now,
+    ...(profile ? { profile } : {}),
   };
   localStorage.setItem(ADDRESS_KEY, address);
   localStorage.setItem(
@@ -195,6 +209,28 @@ export function saveConnection(connection: SavedConnection & { nickname?: string
     ),
   );
   saveSessionTokens({ ...loadSessionTokens(), [id]: connection.token });
+}
+
+/**
+ * Keeps the profile a saved server published, so its own name also labels it
+ * while this browser uses another one. False when nothing changed.
+ */
+export function saveConnectionProfile(address: string, profile: BackendProfile): boolean {
+  const id = connectionId(normalizeBackendAddress(address));
+  const connections = loadRecentConnections();
+  const saved = connections.find((entry) => entry.id === id);
+  if (!saved) return false;
+  const { displayName, colorToken, revision } = profile;
+  if (
+    saved.profile?.displayName === displayName &&
+    saved.profile.colorToken === colorToken &&
+    saved.profile.revision === revision
+  ) {
+    return false;
+  }
+  saved.profile = { displayName, colorToken, revision };
+  localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(connections));
+  return true;
 }
 
 export function forgetConnection(): void {
@@ -223,9 +259,9 @@ export function listBrowserConnections(): ConnectionList {
   return {
     activeConnectionId,
     credentialStorage: "session-only",
-    connections: loadRecentConnections().map<ConnectionSummary>((connection) => ({
+    connections: loadRecentConnections().map<ConnectionSummary>(({ profile, ...connection }) => ({
       ...connection,
-      name: connectionDisplayName(connection),
+      ...(profile ? { profile: { ...profile, cached: true } } : {}),
       kind: "remote",
       active: connection.id === activeConnectionId,
       requiresToken: !tokens[connection.id],
@@ -253,25 +289,6 @@ export function selectBrowserConnection(id: string): ConnectionList {
   if (!loadSessionTokens()[id])
     throw new Error("Enter the gateway token to reconnect to this server.");
   localStorage.setItem(ADDRESS_KEY, connection.address);
-  return listBrowserConnections();
-}
-
-export function renameBrowserConnection(id: string, value: string | null): ConnectionList {
-  const connections = loadRecentConnections();
-  if (!connections.some((entry) => entry.id === id)) {
-    throw new Error("That saved connection no longer exists.");
-  }
-  const nickname = normalizeConnectionNickname(value);
-  localStorage.setItem(
-    CONNECTIONS_KEY,
-    JSON.stringify(
-      connections.map((entry) => {
-        if (entry.id !== id) return entry;
-        const { nickname: _previous, ...recent } = entry;
-        return nickname ? { ...recent, nickname } : recent;
-      }),
-    ),
-  );
   return listBrowserConnections();
 }
 

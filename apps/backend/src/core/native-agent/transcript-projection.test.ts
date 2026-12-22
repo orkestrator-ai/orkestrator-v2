@@ -102,6 +102,7 @@ async function withProjection(
     recordAsyncQuestionAttention: mock(async () => undefined),
     scheduleAmbiguousDispatchSettle: mock(() => undefined),
     scheduleAmbiguousSteerSettle: mock(() => undefined),
+    watchWaitingSteers: mock(() => undefined),
   };
   const projection = new NativeAgentTranscriptProjection(host);
   try {

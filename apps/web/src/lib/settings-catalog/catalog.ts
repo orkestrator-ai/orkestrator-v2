@@ -22,7 +22,7 @@ import {
   type NotificationSoundSettings,
 } from "@orkestrator/protocol/notification-sounds";
 import { platformOwnsSpeed } from "@/lib/agent-launch";
-import { desktopNotificationPermission } from "@/lib/question-desktop-notification";
+import { desktopNotificationPermission } from "@/lib/attention-desktop-notification";
 import { DEFAULT_AGENT_MESSAGING_SETTINGS } from "@orkestrator/protocol/agent-mail";
 import { resolveClaudeBackgroundCommandLimitHours } from "@orkestrator/protocol/claude-background-commands";
 import { DEFAULT_COORDINATOR_PROVIDER_TIER } from "@orkestrator/protocol/coordinator";
@@ -35,6 +35,11 @@ import { resolveLogDetail } from "@orkestrator/protocol/log-policy";
 import { MULTI_REVIEW_DEFAULT_ENGINE } from "@orkestrator/protocol/multi-review";
 import { normalizeOpenCodeModelProviders } from "@orkestrator/protocol/native-agent";
 import { resolveReviewLensPresets } from "@orkestrator/protocol/review-lens";
+import {
+  DEFAULT_REVIEW_TEST_COVERAGE_MODE,
+  REVIEW_TEST_COVERAGE_LABELS,
+  reviewTestCoverageMode,
+} from "@orkestrator/protocol/review-test-coverage";
 import { resolveSessionTitleGenerationPolicy } from "@orkestrator/protocol/session-title-generation";
 import { resolveTerminalLinkDefaultTarget } from "@orkestrator/protocol/terminal-link-target";
 import { DEFAULT_REVIEW_INSTRUCTION } from "@/prompts";
@@ -85,7 +90,9 @@ const sound = (field: keyof NotificationSoundSettings): SettingValueBinding => (
     (global) => normalizeNotificationSoundSettings(global.notificationSounds)[field],
   ),
   field,
-  ...(field === "questionDesktopNotification"
+  ...(field === "questionDesktopNotification" ||
+  field === "failureDesktopNotification" ||
+  field === "finishedDesktopNotification"
     ? {
         readEffective: (value, onWindowMachine) => {
           if (!value || !onWindowMachine) return value;
@@ -282,6 +289,16 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     aliases: ["messages while busy", "queue", "steer", "interrupt", "follow-up"],
     appliesWhen: "immediately",
     value: stored("autoSteer", false, onOff),
+  },
+  {
+    id: "general.usage-limit-resume",
+    section: "general",
+    label: "Resume work when a usage limit resets",
+    description:
+      "Continue a Claude or Codex tab by itself once the usage limit that stopped it resets.",
+    aliases: ["usage limit", "rate limit", "quota", "resume at reset", "automatic resume"],
+    appliesWhen: "immediately",
+    value: stored("usageLimitAutoResume", false, onOff),
   },
   {
     id: "general.preferred-editor",
@@ -635,6 +652,20 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
       "reviewLensPresets",
       (global) => resolveReviewLensPresets(global.reviewLensPresets),
       listOf("preset"),
+    ),
+  },
+  {
+    id: "review.test-coverage",
+    section: "review",
+    label: "Test coverage",
+    description: "How strongly reviews ask for tests: strict or lenient.",
+    aliases: ["strict", "lenient", "missing tests", "coverage gaps", "review tests"],
+    appliesWhen: "new-sessions",
+    value: binding(
+      "reviewTestCoverage",
+      (global) => reviewTestCoverageMode(global.reviewTestCoverage),
+      labelled(REVIEW_TEST_COVERAGE_LABELS),
+      DEFAULT_REVIEW_TEST_COVERAGE_MODE,
     ),
   },
   {
@@ -1251,6 +1282,26 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     appliesWhen: "immediately",
     value: sound("questionDesktopNotification"),
     locate: { ariaLabel: "Agent questions desktop notification" },
+  },
+  {
+    id: "sounds.failure-notifications",
+    section: "sounds",
+    label: "Desktop notifications for agent failures",
+    description: "Show a system notification when an agent fails.",
+    aliases: ["notifications", "alerts", "system notification", "os notification", "error"],
+    appliesWhen: "immediately",
+    value: sound("failureDesktopNotification"),
+    locate: { ariaLabel: "Agent failures desktop notification" },
+  },
+  {
+    id: "sounds.finished-notifications",
+    section: "sounds",
+    label: "Desktop notifications for finished work",
+    description: "Show a system notification when an agent finishes.",
+    aliases: ["notifications", "alerts", "system notification", "os notification", "done"],
+    appliesWhen: "immediately",
+    value: sound("finishedDesktopNotification"),
+    locate: { ariaLabel: "Finished work desktop notification" },
   },
 
   // --- Docker, container ------------------------------------------------------------------

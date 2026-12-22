@@ -300,7 +300,7 @@ test("one Electron renderer holds the command scope and a leaf scope (direct, th
             orkestrator: { connections: { connect(input: object): Promise<unknown> } };
           }
         ).orkestrator;
-        await api.connections.connect({ address, token, nickname: "Scope proof command node" });
+        await api.connections.connect({ address, token });
       },
       { address: command.origin, token: command.secret() },
     );

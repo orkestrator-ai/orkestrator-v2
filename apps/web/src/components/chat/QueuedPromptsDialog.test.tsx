@@ -34,6 +34,29 @@ describe("QueuedPromptsDialog", () => {
     expect(screen.getAllByRole("button", { name: "Steer" }).length).toBe(1);
   });
 
+  test("offers Interrupt and send beside Steer when the agent can be interrupted", async () => {
+    const onInterrupt = mock(() => {});
+    render(
+      <QueuedPromptsDialog
+        open
+        onOpenChange={() => {}}
+        messages={messages}
+        onEdit={() => {}}
+        onMove={() => {}}
+        onRemove={() => {}}
+        onSteer={() => {}}
+        onInterrupt={onInterrupt}
+        canSteer={(item) => item.id === "two"}
+      />,
+    );
+    const buttons = screen.getAllByRole("button", { name: "Interrupt and send" });
+    expect(buttons).toHaveLength(1);
+    await act(async () => {
+      fireEvent.click(buttons[0]!);
+    });
+    expect(onInterrupt).toHaveBeenCalledWith(messages[1]);
+  });
+
   test("shows a queued prompt without its attachment path-reference block", () => {
     const text = buildInitialPromptWithAttachmentReferences("Compare against this", [
       { name: "shot.png", path: "/workspace/shot.png" },

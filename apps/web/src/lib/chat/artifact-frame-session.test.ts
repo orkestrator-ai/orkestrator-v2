@@ -248,7 +248,7 @@ describe("ArtifactFrameSession", () => {
     const content = "http://localhost:47123/a/token";
     expect(
       artifactShellLocation(
-        { contentUrl: content, shellUrl: "http://localhost:47123/s/token" },
+        { generation: "gen-1", contentUrl: content, shellUrl: "http://localhost:47123/s/token" },
         "http://127.0.0.1:4100",
       ),
     ).toEqual({ url: "http://localhost:47123/s/token", origin: "http://localhost:47123" });
@@ -263,16 +263,36 @@ describe("ArtifactFrameSession", () => {
     ]) {
       expect(
         artifactShellLocation(
-          { contentUrl: content, shellUrl: shellUrl as string },
+          { generation: "gen-1", contentUrl: content, shellUrl: shellUrl as string },
           "http://127.0.0.1:4100",
         ),
       ).toBeNull();
     }
     expect(
       artifactShellLocation(
-        { contentUrl: content, shellUrl: "http://localhost:47123/s/token" },
+        { generation: "gen-1", contentUrl: content, shellUrl: "http://localhost:47123/s/token" },
         "http://localhost:47123",
       ),
     ).toBeNull();
+  });
+
+  test("a page's own host name replaces only plain loopback `localhost`", () => {
+    const at = (origin: string, ownProcess: boolean) =>
+      artifactShellLocation(
+        { generation: "Gen_-1x", contentUrl: `${origin}/a/token`, shellUrl: `${origin}/s/token` },
+        "http://app.example:4100",
+        ownProcess,
+      );
+    expect(at("http://localhost:47123", true)).toEqual({
+      url: "http://pgen1x.localhost:47123/s/token",
+      origin: "http://pgen1x.localhost:47123",
+    });
+    for (const [origin, own] of [
+      ["http://localhost:47123", false],
+      ["http://127.0.0.1:47123", true],
+      ["https://localhost:47123", true],
+      ["https://content.example", true],
+    ] as const)
+      expect(at(origin, own)?.origin).toBe(origin);
   });
 });

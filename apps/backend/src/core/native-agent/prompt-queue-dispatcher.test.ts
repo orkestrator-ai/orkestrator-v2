@@ -81,6 +81,7 @@ function harness(overrides: Partial<NativeAgentPromptQueueDispatcherHost> = {}) 
     recordObservedTurnOutcome: async () => undefined,
     settleAmbiguousDispatch: mock(async () => "confirmed" as const),
     settleAmbiguousSteer: mock(async () => "dispatched" as const),
+    wakeWaitingSteers: mock(() => undefined),
     ...overrides,
   };
   return {

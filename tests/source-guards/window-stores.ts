@@ -19,6 +19,7 @@ export interface WindowStore {
 
 export const WINDOW_STORES: readonly WindowStore[] = [
   { store: "active-coordinator-conversation", module: "stores/activeCoordinatorConversationStore" },
+  { store: "alerts-filter", module: "stores/alertsFilterStore" },
   { store: "alerts", module: "stores/alertsStore" },
   { store: "app-dialog", module: "stores/appDialogStore" },
   { store: "artifact-live-host", module: "stores/artifactLiveHostStore" },

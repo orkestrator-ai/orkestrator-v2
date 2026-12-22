@@ -279,7 +279,7 @@ override never lengthens an agent close).
 | `multi-review-service.test.ts` (371) | `-part-1` to `-part-4`; the 2.2 s lease sleep runs on a 3x clock | 12.8 s to 3.5 s |
 | `terminal-history.test.ts` (66) | `-part-1` to `-part-4` | 12.9 s to 4.2-6.2 s |
 | `project-git-mirror.integration.test.ts` (72) | four `.integration` files; the two 5 s copy-guard tests land in different files | 19.7 s to 6.5 s |
-| `content-server.engines.test.ts` (27) | nine files, three lanes per engine; each lane's tests are written once in `content-server.engines-lane-<n>-test-support.ts` | 29.3 s to 10.3 s (chromium part) |
+| `content-server.engines.test.ts` (27) | nine files, three lanes per engine (twelve and four since the network-block lane was added); each lane's tests are written once in `content-server.engines-lane-<n>-test-support.ts` | 29.3 s to 10.3 s (chromium part) |
 | `AgentNativeTab.test.tsx` (390) | three files plus a support module | longest piece 12-15 s to 5.1 s |
 
 The test-name multisets match the originals for multi-review, terminal history,

@@ -479,6 +479,8 @@ describe("GlobalSettings defaults section", () => {
             coordinatorReport: false,
             agentQuestion: false,
             questionDesktopNotification: true,
+            failureDesktopNotification: true,
+            finishedDesktopNotification: false,
           },
         },
       },
@@ -500,6 +502,8 @@ describe("GlobalSettings defaults section", () => {
       coordinatorReport: false,
       agentQuestion: false,
       questionDesktopNotification: true,
+      failureDesktopNotification: true,
+      finishedDesktopNotification: false,
     });
   });
 

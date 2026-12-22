@@ -21,7 +21,9 @@ export function localConnectionSummary(
 ): ConnectionSummary {
   return {
     id: LOCAL_CONNECTION_ID,
-    name: "Local",
+    // Window titles and the Window menu show this, so it is the machine's own
+    // name, as the switcher shows it, once the backend has answered.
+    name: hello?.profile.displayName || "Local",
     address: null,
     kind: "local",
     active: activeConnectionId === LOCAL_CONNECTION_ID,
@@ -78,7 +80,7 @@ export function backendConnectionSummary(input: {
       : {
           // No canonical profile yet (unverified or older backend): the
           // colour persisted with this device's entry, labelled as cached.
-          displayName: backend.localAlias || backend.fallbackName,
+          displayName: backend.fallbackName,
           colorToken: backend.provisionalColor ?? defaultMachineColor(backend.id),
           revision: 0,
           cached: true,
@@ -105,8 +107,7 @@ export function backendConnectionSummary(input: {
     status?.identity ?? (backend.verifiedInstallationId ? "verified" : "provisional");
   return {
     id: backend.id,
-    name: backend.localAlias || backend.fallbackName,
-    ...(backend.localAlias ? { nickname: backend.localAlias } : {}),
+    name: profile.displayName || backend.fallbackName,
     address: backendAddress(backend),
     kind: "remote",
     active: activeConnectionId === backend.id,

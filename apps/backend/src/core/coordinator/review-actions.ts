@@ -22,6 +22,7 @@ import {
   type StartMultiReviewCustomAddressFindingsInput,
   type StartMultiReviewInput,
 } from "@orkestrator/protocol/multi-review";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import type { Environment, PersistedMultiReviewWorkflow } from "../models.js";
 import {
   asNonBlankString,
@@ -120,6 +121,8 @@ export async function startMultiReviewAt(
   service: NonNullable<CommandContext["multiReviews"]>,
   start: StartMultiReviewInput,
   reservedId: string,
+  /** The command node project's mode; else this node's settings decide. */
+  reviewTestCoverage?: ReviewTestCoverageMode,
 ): Promise<{ saved: PersistedMultiReviewWorkflow | null; reused: boolean }> {
   // Preflight before any provider work. The second check at publication
   // catches a tab added, an environment stopped, or a generation changed
@@ -128,7 +131,7 @@ export async function startMultiReviewAt(
   let saved: PersistedMultiReviewWorkflow | null = null;
   let reused = false;
   try {
-    await service.start(start, reservedId);
+    await service.start(start, reservedId, ...(reviewTestCoverage ? [reviewTestCoverage] : []));
   } catch (error) {
     // A save may have succeeded before a later launch stage failed. Only
     // positive durable evidence permits recovery; never start another ID.

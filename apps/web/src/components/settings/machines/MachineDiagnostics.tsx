@@ -152,13 +152,20 @@ export function MachineDiagnostics({ nodeId }: { nodeId: string }) {
     <MachineSection
       title="Logs and diagnostics"
       description="Read a redacted snapshot from this machine."
+      action={
+        !data && !loading ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0 gap-1.5"
+            onClick={() => void read()}
+          >
+            <FileText className="size-3.5" />
+            {failed ? "Try again" : "View logs"}
+          </Button>
+        ) : null
+      }
     >
-      {!data && !loading && (
-        <Button size="sm" variant="outline" onClick={() => void read()}>
-          <FileText className="size-3.5" />
-          {failed ? "Try again" : "View logs"}
-        </Button>
-      )}
       {loading && !data && (
         <div role="status" aria-label="Loading diagnostics" className="space-y-2">
           <Skeleton className="h-12 w-full" />

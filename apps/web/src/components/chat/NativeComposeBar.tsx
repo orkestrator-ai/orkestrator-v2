@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { ArrowUp, FileText, Loader2, MessageSquareText, Square, X } from "lucide-react";
+import { ArrowUp, FileText, Loader2, MessageSquareText, Square, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -12,6 +12,8 @@ import {
   type MentionableInputRef,
 } from "@/components/chat/MentionableInput";
 import {
+  INTERRUPT_AND_SEND_LABEL,
+  INTERRUPT_AND_SEND_TITLE,
   QueuedPromptStack,
   type NativeComposeQueuedPrompt,
   type NativeComposeQueueState,
@@ -95,6 +97,11 @@ export interface NativeComposeBarProps {
   sendDisabled?: boolean;
   sendTitle?: string;
   onSend: () => void | Promise<void>;
+  /**
+   * Stop the running step and send this next, beside a Send that would
+   * otherwise wait for the step. Absent when the draft or the turn cannot.
+   */
+  onInterruptAndSend?: () => void | Promise<void>;
   footer?: ReactNode;
 }
 
@@ -138,6 +145,7 @@ export function NativeComposeBar({
   sendDisabled = false,
   sendTitle,
   onSend,
+  onInterruptAndSend,
   footer,
 }: NativeComposeBarProps) {
   const isMobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
@@ -424,6 +432,21 @@ export function NativeComposeBar({
                   title="Send the review follow-up prompt"
                 >
                   Address all
+                </Button>
+              ) : null}
+
+              {onInterruptAndSend ? (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="secondary"
+                  className="h-7 w-7 rounded-lg"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void onInterruptAndSend()}
+                  title={INTERRUPT_AND_SEND_TITLE}
+                  aria-label={INTERRUPT_AND_SEND_LABEL}
+                >
+                  <Zap className="h-4 w-4" aria-hidden="true" />
                 </Button>
               ) : null}
 

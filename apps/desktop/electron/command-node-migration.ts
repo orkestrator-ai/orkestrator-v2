@@ -67,7 +67,7 @@ export function savedMachineImportEntry({ backend, token }: SavedMachineExport):
       : undefined;
   return {
     importedFrom: backend.id,
-    fallbackName: (backend.localAlias ?? backend.fallbackName).slice(0, 64) || "Machine",
+    fallbackName: backend.fallbackName.slice(0, 64) || "Machine",
     ...(verified ? { verifiedNodeId: verified } : {}),
     routes: backend.routes.map((route) =>
       route.kind === "https"

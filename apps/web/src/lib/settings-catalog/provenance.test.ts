@@ -135,6 +135,8 @@ describe("presentSetting", () => {
         prMerged: true,
         coordinatorReport: true,
         questionDesktopNotification: true,
+        failureDesktopNotification: true,
+        finishedDesktopNotification: false,
       },
     });
     const layers: SettingSourcesLayers = {

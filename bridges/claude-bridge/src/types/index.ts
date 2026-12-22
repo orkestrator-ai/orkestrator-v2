@@ -2,6 +2,7 @@ import type {
   NativeAgentInterruption,
   NativeAgentMcpServer,
   NativeAgentNoticeCode,
+  NativeAgentSteerReading,
 } from "@orkestrator/protocol/native-agent";
 // Type definitions for Claude Bridge Server
 import type { RecentlyRevisedRows } from "@orkestrator/protocol/node/revised-rows";
@@ -87,10 +88,9 @@ export function isHandledSdkMessageType(type: unknown): boolean {
 const KNOWN_INTERNAL_SDK_MESSAGE_TYPES: ReadonlySet<string> = new Set([
   // The fate of a uuid-stamped inbound message: queued, started, then
   // completed / cancelled / discarded / refused. The CLI emits it for every
-  // prompt and steer because the bridge stamps each with a client uuid. The
-  // bridge already learns the same outcomes from the turn's result (which
-  // echoes that uuid) and its own interrupt and teardown paths; `refused`
-  // applies only to cross-session peer messages, which this bridge never sends.
+  // prompt and steer because the bridge stamps each with a client uuid. Only a
+  // steer's is read (`claude-steer-delivery.ts`): it says when the model read
+  // it. A prompt's outcome comes from its result, which echoes that uuid.
   "command_lifecycle",
 ]);
 
@@ -471,7 +471,25 @@ export interface NormalizedMessage {
 }
 
 export interface ClaudeQueryControl {
-  interrupt?: () => Promise<{ still_queued: string[]; cancelled?: string[] } | undefined>;
+  /**
+   * `cancelQueued` also withdraws the messages the CLI has not read yet, and
+   * names them in `cancelled`. The SDK's runtime takes it, its declarations do
+   * not; the CLI advertises it as `interrupt_cancel_queued_v1`.
+   */
+  interrupt?: (options?: {
+    cancelQueued?: boolean;
+  }) => Promise<{ still_queued: string[]; cancelled?: string[] } | undefined>;
+  /**
+   * Hold the running turn open for a steer that is about to be pushed, so an
+   * interrupt sent first cannot settle the turn between the two.
+   */
+  reserveInput?: (uuid: string) => boolean | "capacity-exceeded";
+  /**
+   * Take back one message the CLI has not read. True when it did, and a
+   * `cancelled` lifecycle frame then follows. In the SDK's runtime, not in its
+   * declarations.
+   */
+  cancelAsyncMessage?: (uuid: string) => Promise<boolean>;
   pushInput?: (
     message: import("@anthropic-ai/claude-agent-sdk").SDKUserMessage,
   ) => boolean | "capacity-exceeded";
@@ -997,6 +1015,11 @@ export interface SessionState {
    */
   steerJournal?: Map<string, ClaudeSteerJournalEntry>;
   /**
+   * Steers handed to the running CLI that the model has not read yet, by
+   * `steerInputUuid`. Process state: `claude-steer-delivery.ts` owns it.
+   */
+  waitingSteers?: Map<string, ClaudeWaitingSteer>;
+  /**
    * Close the pre-steer assistant row so later deltas start a fresh message
    * below the steered instruction, matching Codex and Pi.
    */
@@ -1005,10 +1028,30 @@ export interface SessionState {
 
 export interface ClaudeSteerJournalEntry {
   requestId: string;
+  /** The uuid the CLI was given, when not the request id. See `steerInputUuid`. */
+  inputUuid?: string;
   inputDigest: string;
   expectedRunId: string;
   state: "prepared" | "dispatched" | "absent" | "unknown" | "capacity-exceeded";
   createdAt: number;
+  /**
+   * Whether the model has read a dispatched steer. Absent on an entry from a
+   * bridge that did not track it, whose steers were read at once.
+   */
+  reading?: NativeAgentSteerReading;
+  /** The rollout's size when the steer was handed over: its record lies past it. */
+  rolloutOffset?: number;
+  /** "Interrupt and send": the CLI confirmed that it stopped the running step. */
+  interrupted?: true;
+}
+
+export interface ClaudeWaitingSteer {
+  requestId: string;
+  text: string;
+  /** The process that holds it. Nothing else can deliver it. */
+  runtime: import("../services/session-manager-runtime.js").ClaudeRuntime | undefined;
+  /** Text the user did not write. The CLI names it in no result. */
+  relayed?: true;
 }
 
 export interface SessionRateLimitWindow {

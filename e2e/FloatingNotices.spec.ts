@@ -50,6 +50,35 @@ test("without room beside the column, pills open the card and give focus back", 
   await expect(pill).toBeFocused();
 });
 
+for (const width of [1600, 1250, 1000]) {
+  test(`a panel-wide warning and a conversation's mail stack at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "desktop-width panes");
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/floating-notices?scene=coordinator-panel");
+    const warning = page.getByRole("status", { name: "Work records nearly full", exact: true });
+    await expect(warning).toContainText("Coordinator work records are nearly full.");
+    // A card with room beside the column, a pill without.
+    const mail = page
+      .getByRole("region", { name: "Agent mail" })
+      .or(page.getByRole("button", { name: /^Agent mail:/ }));
+    const actions = page.getByRole("button", { name: /actions/i }).first();
+    await expect(mail).toBeVisible();
+    await expect(actions).toBeVisible();
+    await expect(async () => {
+      const [top, middle, bottom] = await Promise.all(
+        [warning, mail, actions].map(async (item) => (await item.boundingBox())!),
+      );
+      expect(middle!.y).toBeGreaterThanOrEqual(top!.y + top!.height);
+      expect(bottom!.y).toBeGreaterThanOrEqual(middle!.y + middle!.height);
+    }).toPass({ timeout: 5_000 });
+    await page.screenshot({
+      path: `output/visual-previews/coordinator-notices-stacked-${width}.png`,
+    });
+  });
+}
+
 test("on a phone the notices are pills in the corner", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile-chromium", "a phone-width pane");
   await page.goto("/floating-notices?scene=coordinator");

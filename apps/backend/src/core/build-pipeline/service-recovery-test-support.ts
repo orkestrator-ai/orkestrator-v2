@@ -2,6 +2,7 @@
  * The scripted provider and service set-up shared by the build pipeline recovery
  * and user-message suites.
  */
+import type { ProviderSteerDispatchStatus } from "../agent-provider-contract.js";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -130,6 +131,8 @@ export class ScriptedProvider implements BuildPipelineProvider {
   /** Steering is on by default; a test turns it off to model a bridge that cannot. */
   steerQualified = true;
   steerOutcome: NativeAgentSessionActionOutcome = { outcome: "applied" };
+  /** What became of a steer, by its text; `waiting` when a test says nothing. */
+  readonly steerReadings = new Map<string, ProviderSteerDispatchStatus>();
   readonly steers: Array<{
     sessionId: string;
     text: string;
@@ -162,6 +165,11 @@ export class ScriptedProvider implements BuildPipelineProvider {
       expectedRunId: action.expectedRunId!,
     });
     return this.steerOutcome;
+  }
+
+  async steerStatus(_sessionId: string, requestId: string): Promise<ProviderSteerDispatchStatus> {
+    const text = this.steers.find((steer) => steer.requestId === requestId)?.text;
+    return this.steerReadings.get(text ?? "") ?? "waiting";
   }
 
   registerSession(sessionId: string): void {

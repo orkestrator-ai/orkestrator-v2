@@ -59,10 +59,21 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
       "usage-limit.notice-failed": "A usage-limit stop's outcome could not be read for its notice.",
       "usage-limit.resend-failed":
         "Resending after a usage limit failed. An unknown send stays in the journal.",
+      "usage-limit.resumed": "A turn a usage limit stopped was continued after the reset.",
+      "usage-limit.resume-refused":
+        "Continuing a turn after its usage limit reset was refused. Nothing was sent; it is retried a few times.",
+      "usage-limit.resume-failed":
+        "Checking or continuing a stopped turn failed; the next look retries. Error class only.",
+      "usage-limit.resume-check-failed":
+        "Looking over the pending resumes failed; the next look retries. Error class only.",
+      "usage-limit.resume-load-failed":
+        "The resumes an earlier process left pending could not be read; a later look retries. Error class only.",
       "title.strategy-failed":
         "A session title strategy failed, so the next is tried. Content-free: the error can quote the prompt.",
       "steer.qualification-failed":
         "A bridge's steer qualification failed or answered non-OK, so steering is not offered. Agent and status code or error class only.",
+      "steer.reading-unavailable":
+        "Whether the agent has read an accepted steer could not be asked; it is asked again. Identifiers and error class only.",
       "steer.capability-cleared":
         "A projection cleared `actions.steer` because its bridge did not qualify. Identifiers and turn status only.",
       "queue.turn-not-running":

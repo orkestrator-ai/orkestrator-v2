@@ -22,8 +22,10 @@ collaborators that own it privately, and the service wires them together.
 | `NativeAgentGoalService` | `native-agent/goal-service.ts` | An index of sessions with a running goal, per-session advance tasks, running checks. All durable goal state is on the session record; see [goals.md](goals.md). |
 | `NativeAgentHandoffs` | `native-agent/handoffs.ts` | No state. "Continue in…": the full source-transcript read `create_agent_handoff` builds from, and the pending handoff a dispatch carries. |
 | `NativeAgentSignInResends` | `native-agent/sign-in-resend.ts` | A bounded in-memory copy of each session's last accepted plain Claude prompt. The durable hold is on the session record; see [agent-accounts.md](agent-accounts.md). |
+| `NativeAgentUsageLimitResumes` | `native-agent/usage-limit-resume.ts` | When to look again at each tab a usage limit stopped, and the one timer for it. What the user set is on the session record; see [agent-accounts.md](agent-accounts.md#resuming-at-the-reset). |
 | `NativeAgentSessionOperations` | `native-agent/session-operations.ts` | No state. The session controls that are not a dispatch: Stop and its abort ladder (taking the dispatcher's mutation intent and turn-interrupt fences), background-task stop, suggested prompts, the resume list, resume and closing the session it replaced, fork, session and MCP actions, sign-in, composer controls and interaction answers. |
 | `NativeAgentPromptDispatch` | `native-agent/prompt-dispatch.ts` | No state. Prompt dispatch: the intent path and its one bounded recovery retry, the at-most-once prompt path (`dispatchAdmittedPrompt`, which holds the storage lease across provider I/O), command planning, the parked-dispatch and parked-steer settles, retry and discard, prompt readiness, and steer (the persisted-steer dispatch it shares with the prompt queue). It is the one place the dispatch fence and lease order is written down; see [Dispatch fence order](#dispatch-fence-order). |
+| `NativeAgentWaitingSteers` | `native-agent/waiting-steers.ts` | One watch per session with an accepted, unread steer: its timer, read count and consecutive `unknown` answers. The steers themselves are on the session record; see [Steers the agent has not read yet](#steers-the-agent-has-not-read-yet). |
 | `NativeAgentMailInjection` | `native-agent/mail-injection.ts` | No state. Agent mail delivered into a session: the presence gate, idle-turn injection, Deliver now's steer into a running turn, and the two reconciliations. It reaches dispatch only through `NativeAgentPromptDispatch`'s entry points, so it takes no fence or lease itself. |
 
 `native-agent/queue-message.ts` holds the pure `queue*` readers for one
@@ -167,7 +169,8 @@ always reaches the current method, and a circular need (the reconciler
 dispatching the startup prompt, the dispatcher settling a parked dispatch, the
 projection scheduling that settle) is a callback rather than an abstract
 method. The service constructs, in order: catalogues, the observation broker,
-the provider registry, turn recovery, the projection, the prompt-queue
+the provider registry, turn recovery, the usage-limit resend and
+resumes, the projection, the prompt-queue
 dispatcher, the launch reconciler, the goal service, the interaction tracker,
 the session operations, the handoffs, the sign-in resends, then the prompt
 dispatch and mail injection. A callback that names a later collaborator only
@@ -238,7 +241,7 @@ Retry that loses a race with another client's Retry or Discard answers
 `rejected` and sends nothing. A queued steer returns to its original slot on
 a miss; when that item was the queue's failed head, the same Retry also
 retries that failure, so the head can run. Delivery or discard clears only
-that item's queue error. While any steer is parked, the queue drain holds
+that item's queue error. While any steer is parked or waiting, the queue drain holds
 instead of sending (dispatch would refuse every prompt), and Retry, Discard
 or the steer settling wakes it.
 
@@ -293,6 +296,62 @@ prompt go out once, before the later one.
 catalogue reads, drains progressive reads and display tails, waits for every
 tracked scan, then loops until launch tasks, queue drains and recovery tasks are
 all gone before shutting the provider registry down and clearing caches.
+
+## Steers the agent has not read yet
+
+Claude reads a steer at its next step, so its bridge can accept one long
+before the model sees it. The provider reports that as `reading: "waiting"` on
+the action outcome. Every other provider's accepted steer counts as read, as
+before.
+
+The accept is journaled at once, and the steer also joins `waitingSteers` on
+the session record (`storage/native-waiting-steers.ts`), with the queue item it
+came from. Both projections publish it, so a tab that was switched away from or
+reloaded shows the same list; the renderer holds no copy of its own. A session
+keeps at most 20 waiting steers and 4 MiB of their text; past that a steer is
+refused before anything is sent, and one steered from the queue keeps its place
+there. A parked steer that turns out to be waiting stays parked until the list
+has room.
+
+`NativeAgentWaitingSteers` asks the provider what became of each one:
+
+| Answer | What happens |
+| --- | --- |
+| `waiting` | Asked again, after 0.5 s growing to 3 s; every 15 s while the environment is stopped or the provider cannot be reached. |
+| read | Removed. The bridge adds the transcript row. |
+| `absent` (proven unread) | Returned to the front of the queue, in the order sent. It is marked `unread` and waits until every steer beside it is decided, so two decided in different reads cannot swap. The queue is written before the record is removed, and the item keeps its id, so a crash between the two leaves one copy. |
+| `unknown`, three times in a row | Parked as `pendingSteer`, for Retry or Discard, with where it came from (a queue item, agent mail, a turn-bound steer). It is never sent again without that click. Retry asks the provider first; when nothing answers for it and its run is over, the text goes out as a new turn, or back to the queue it came from. |
+
+An unread steer's delivery is undone as well: the request that was the turn's
+own before it becomes the last dispatched one again, and takes over a usage-limit
+stop recorded under the steer, without its pending resume. A steer typed as `/steer`
+returns as a literal prompt, one that was bound to its turn included.
+
+The queue drain holds while a steer waits. Draining then could put a later
+message ahead of one that is about to come back.
+
+**Interrupt and send** is the same steer with `interrupt: true`. It is offered
+as `capabilities.actions.interruptAndSend`, which is set for Claude and
+withdrawn when the running bridge does not support it
+(`native-agent/steer-support.ts`). A session that cannot do it refuses the
+request; it is never downgraded to a plain steer. Agent mail never asks for it.
+The urgent message goes ahead of steers already waiting, which return to the
+queue. The outcome carries `interrupted: true` only when the CLI confirmed that
+it stopped the step.
+
+Build pipeline and review workers have no session record. Each owner of their
+messages follows an unread steer itself, with the same three answers:
+
+- **A user's steer into a pipeline** stays in `pendingUserSteers`, marked
+  `waiting`, and the supervisor asks about it on each pass
+  (`build-pipeline/user-steers.ts`; see
+  [build-pipeline-view.md](build-pipeline-view.md)).
+- **Agent mail to a pipeline or Multi Review worker** stays `verifying` in the
+  mail store, and the drain asks about it (see
+  [agent-messaging.md](agent-messaging.md)).
+
+"Interrupt and send" is not offered in the pipeline message box yet (to-do
+[8395](../todo/coordinator-and-multi-review/8395-worker-steer-unread-at-stop.md)).
 
 ## Resume and the tab that holds a conversation
 

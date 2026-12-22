@@ -113,12 +113,17 @@ range. As with any message, scrolling far enough away ends the selection.
 
 ## Interactive HTML artifacts
 
-An interactive artifact starts by itself when you scroll to it. Its verified
+In the desktop app and in Chromium browsers that can block a page's network, an
+interactive artifact starts by itself when you scroll to it. In a browser that
+cannot, such as Safari or Firefox, it waits for you to press **Run** and says
+why: a page could use WebRTC there to contact other computers. Its verified
 preview image shows until it is ready, and again if it cannot run. The running
 artifact:
 
-- runs in an isolated sandbox with no network access, no access to your
-  files, the conversation, the agent or Orkestrator's APIs;
+- runs in an isolated sandbox with no access to your files, the conversation,
+  the agent or Orkestrator's APIs;
+- cannot load anything from the network, and where the browser can block it,
+  cannot open any connection at all;
 - can ask to open a link — Orkestrator shows the destination host and opens
   it only when you click;
 - grows with its content up to 1,600 px, then scrolls inside its frame and

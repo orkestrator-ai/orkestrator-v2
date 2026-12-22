@@ -1444,6 +1444,27 @@ describe("useNativeAgentSession progressive view", () => {
     expect(result.current.projection?.retiredDispatch).toBeUndefined();
   });
 
+  test("carries a usage-limit stop from session state and drops it once state omits it", async () => {
+    const usageLimitStop = {
+      requestId: "request-1",
+      state: "scheduled" as const,
+      resetsAt: "2026-12-22T15:00:00.000Z",
+      stoppedAt: "2026-12-22T12:00:00.000Z",
+    };
+    transcriptUpdates = [() => transcriptSnapshot("transcript-1", [message("m1")])];
+    stateUpdates = [() => stateSnapshot("state-1", { usageLimitStop })];
+    const { result } = renderSession();
+    await waitFor(() => expect(result.current.sessionStateAvailability).toBe("current"));
+    expect(result.current.projection?.usageLimitStop).toEqual(usageLimitStop);
+
+    transcriptUpdates = [];
+    stateUpdates = [() => stateSnapshot("state-2")];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.projection?.usageLimitStop).toBeUndefined();
+  });
+
   test("clears cached agent tasks when a fresh snapshot omits backgroundTasks", async () => {
     const backgroundTasks = [
       {

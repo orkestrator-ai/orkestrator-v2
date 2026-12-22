@@ -93,6 +93,10 @@ import {
 import { REVIEW_FANOUT_MAX_FINAL_USAGE_POLLS } from "@orkestrator/protocol/review-fanout";
 import { multiReviewDuplicateReviewerCount } from "@orkestrator/protocol/multi-review-launch";
 import { reviewLensField } from "@orkestrator/protocol/review-lens";
+import {
+  resolveReviewTestCoverageMode,
+  type ReviewTestCoverageMode,
+} from "@orkestrator/protocol/review-test-coverage";
 import type { AgentModel, NativeAgentToolDetails } from "@orkestrator/protocol/native-agent";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import {
@@ -1363,6 +1367,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   async start(
     input: StartMultiReviewInput,
     reservedWorkflowId?: string,
+    /** The mode of the project a command node started this review for; else this node's settings. */
+    requestedTestCoverage?: ReviewTestCoverageMode,
   ): Promise<MultiReviewWorkflow> {
     if (!isStartMultiReviewInput(input)) throw new Error("Invalid multi review start request");
     // Reviews deliver structured results, which Antigravity has not been
@@ -1422,6 +1428,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       autoAddressFindings: input.autoAddressFindings ?? false,
       ...(input.autoPr ? { autoPr: true } : {}),
       ...(input.reviewInstruction ? { reviewInstruction: input.reviewInstruction } : {}),
+      // Taken once: every reviewer, retry and consolidation reads the record.
+      ...((requestedTestCoverage ?? resolveReviewTestCoverageMode(config.global, repository)) ===
+      "lenient"
+        ? { reviewTestCoverage: "lenient" as const }
+        : {}),
       // A reviewer's lens is the text the launcher copied in; the record keeps
       // it, so editing the preset it came from never changes this review.
       reviewers: reviewers.map(({ lens, ...selection }) => ({
@@ -4259,6 +4270,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       },
       targetBranch: workflow.targetBranch,
       reviewInstruction: workflow.reviewInstruction,
+      testCoverage: workflow.reviewTestCoverage,
       label: "Multi Review",
       environmentId: workflow.environmentId,
       sessionKeyFor: (reviewer) =>
@@ -4342,6 +4354,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
               createPackagedMultiReviewerPrompt({
                 reviewPackage: workflow.reviewPackage!,
                 reviewInstruction: workflow.reviewInstruction,
+                testCoverage: workflow.reviewTestCoverage,
                 reviewerNumber: index + 1,
                 reviewerCount: count,
                 lens: reviewer.lens,
@@ -4903,6 +4916,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
               !workflow.reviewPackage && workflow.reviewSnapshotStale === true,
             reviewPackage: workflow.reviewPackage,
             reports: consolidationReports(workflow.reviewers),
+            testCoverage: workflow.reviewTestCoverage,
             validationPlan: workflow.validationRun?.plan,
             // Only the result tool's slot fills the scope lists in; a
             // provider-enforced schema still takes the full report.

@@ -10,7 +10,7 @@ revisions behind the Files panel, and the coordinator
 view. This note defines which ordering each consumer may rely on, the
 additive wire contract for revisioned snapshots, and
 the client helper every such view uses to stay bounded while it converges.
-The invariants in `AGENTS.md` ("Efficiency and Transport Invariants") apply
+The invariants in `AGENTS.md` ("Background Work and Transport Invariants") apply
 unchanged; nothing here relaxes them.
 
 ## Sequences — which consumer observes which ordering

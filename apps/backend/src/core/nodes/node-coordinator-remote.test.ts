@@ -149,6 +149,34 @@ describe("NodeCoordinatorRemote", () => {
     });
   });
 
+  test("says work is gone only when the node answers that it has no such record", async () => {
+    const gone = (
+      answers: Record<string, unknown | Error>,
+      kind: "environment" | "build-pipeline" | "multi-review" = "environment",
+    ) => remote(answers).access.workGone("bk_leaf", { kind, id: "id-1" });
+
+    expect(await gone({ get_environment: null })).toBe(true);
+    expect(await gone({ get_environment: { id: "id-1" } })).toBe(false);
+    // No answer, a failure and an unexpected shape are never evidence.
+    expect(await gone({ get_environment: "unknown" })).toBe("unavailable");
+    expect(await gone({ get_environment: new Error("offline") })).toBe("unavailable");
+    expect(await gone({ get_environment: undefined })).toBe(false);
+
+    for (const [kind, command] of [
+      ["build-pipeline", "get_build_pipeline"],
+      ["multi-review", "get_multi_review_workflow"],
+    ] as const) {
+      const row = { environmentId: "env-1", snapshot: { phase: "complete" } };
+      expect(await gone({ [command]: null }, kind)).toBe(true);
+      expect(await gone({ [command]: new Error("offline") }, kind)).toBe("unavailable");
+      expect(await gone({ [command]: row, get_environment: null }, kind)).toBe(true);
+      expect(await gone({ [command]: row, get_environment: { id: "env-1" } }, kind)).toBe(false);
+      expect(await gone({ [command]: row, get_environment: "unknown" }, kind)).toBe("unavailable");
+      // A workflow that names no environment is still there.
+      expect(await gone({ [command]: { snapshot: {} }, get_environment: null }, kind)).toBe(false);
+    }
+  });
+
   test("maps lifecycle states and treats a missing node answer as unavailable", async () => {
     expect(
       await remote({ get_environment: null }).access.workerState("bk_leaf", "e1", "t"),
@@ -219,5 +247,31 @@ describe("bridgeRemoteCoordinatorEvents", () => {
     expect(workflows).toEqual(["bk_leaf/build-pipeline/p1"]);
     emit({ resource: "environment", id: "e1" });
     expect(due).toHaveLength(1);
+  });
+
+  test("forwards deletions at once, and only deletions", () => {
+    let listener: ((event: string, payload: unknown, nodeId: string) => void) | null = null;
+    const deleted: string[] = [];
+    bridgeRemoteCoordinatorEvents({
+      onNodeEvent: (next) => {
+        listener = next;
+        return () => undefined;
+      },
+      settleRemoteWorker: async () => undefined,
+      noteRemoteWorkflowChange: () => undefined,
+      noteRemoteWorkDeleted: (nodeId, work) => deleted.push(`${nodeId}/${work.kind}/${work.id}`),
+      timers: { setTimeout: () => undefined },
+    });
+    const emit = (payload: unknown) => listener!(RESOURCE_CHANGED_EVENT, payload, "bk_leaf");
+
+    for (const resource of ["environment", "build-pipeline", "multi-review", "kanban"]) {
+      emit({ resource, id: "saved" });
+      emit({ resource, id: "gone", deleted: true });
+    }
+    expect(deleted).toEqual([
+      "bk_leaf/environment/gone",
+      "bk_leaf/build-pipeline/gone",
+      "bk_leaf/multi-review/gone",
+    ]);
   });
 });

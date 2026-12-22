@@ -23,6 +23,7 @@ import {
   stageSession,
   workerAddress,
 } from "./pipeline-worker-mail-test-support.js";
+import { makeMailChecksDue } from "../storage/test-support.js";
 import type { BuildPipelineContext } from "./context.js";
 import { readPipelineWorkerTranscript } from "./worker-transcript.js";
 import { pipelineWorkerTabForResultKey } from "./pipeline-worker-identity.js";
@@ -830,6 +831,130 @@ test.each(["complete", "failed"] as const)(
     });
   },
 );
+
+/** Mail steered into the build worker's turn, which holds it unread. */
+async function steerUnread(h: Harness) {
+  const { build, pipeline } = await runningBuild(h);
+  h.provider.reading = "waiting";
+  h.provider.recoveredSteer = "waiting";
+  const main = await h.world.main();
+  const sent = await h.world.delegate(main, worker(h.environmentId, build), "Course change.", {
+    deliverNow: true,
+  });
+  const read = () => h.world.storage.getAgentMailMessage(h.environmentId, sent.toTabId, sent.id);
+  const notices = async () =>
+    (await h.world.storage.getAgentMailMailbox(main.environmentId, main.tabId)).messages.filter(
+      (item) => item.notice?.state === "mail-expired",
+    );
+  /** The next check of an unread steer is due now. */
+  const drain = async () => {
+    await makeMailChecksDue(h.world.storage);
+    await h.world.mail.drainInjects();
+  };
+  return { build, pipeline, sent, read, notices, drain };
+}
+
+describe("mail steered into a worker's turn that has not read it", () => {
+  test("is delivered once the worker reads it, however long its step takes", async () => {
+    const h = await harness();
+    const { sent, read, drain } = await steerUnread(h);
+    expect(sent.deliverNow).toBe("verifying");
+    expect(sent.deliverNowNote).toContain("finishes its current step first");
+    // Far more checks than an unanswered dispatch is allowed.
+    for (let check = 0; check < 12; check += 1) await drain();
+    expect(await read()).toMatchObject({
+      placement: "pending-inject",
+      placementReason: "verifying",
+    });
+    h.provider.recoveredSteer = "dispatched";
+    await drain();
+    expect(await read()).toMatchObject({ placement: "injected", injectedVia: "steer" });
+    expect(h.provider.steers).toHaveLength(1);
+  });
+
+  test("becomes the worker's next turn when the turn stops without it", async () => {
+    const h = await harness();
+    const { build, read } = await steerUnread(h);
+    h.provider.recoveredSteer = "absent";
+    // No wait for the next check: the pipeline would have moved on by then.
+    const turn = await endWorkerTurn(h.world.storage, h.ctx(), build);
+    expect(turn.started).toBe(true);
+    expect(turn.sent).toHaveLength(1);
+    expect(turn.sent[0]).toContain("Course change.");
+    expect(await read()).toMatchObject({ placement: "injected" });
+    expect((await read()).injectedVia).toBeUndefined();
+    expect(h.provider.steers).toHaveLength(1);
+  });
+
+  test("is not sent again at the turn end while its fate is unknown", async () => {
+    const h = await harness();
+    const { build, read } = await steerUnread(h);
+    h.provider.recoveredSteer = "unknown";
+    const turn = await endWorkerTurn(h.world.storage, h.ctx(), build);
+    expect(turn.started).toBe(false);
+    expect(await read()).toMatchObject({
+      placement: "pending-inject",
+      placementReason: "verifying",
+    });
+  });
+
+  test.each([
+    ["dispatched", "injected", 0],
+    ["absent", "expired", 1],
+  ] as const)(
+    "a worker that ended before it was accounted for settles it as %s",
+    async (answer, placement, told) => {
+      const h = await harness();
+      const { pipeline, read, notices, drain } = await steerUnread(h);
+      pipeline.phase = "failed";
+      await h.save(pipeline);
+      // The mailbox is closed, and nothing is claimed about the mail yet.
+      expect((await read()).placement).toBe("pending-inject");
+      expect(await notices()).toHaveLength(0);
+      h.provider.recoveredSteer = answer;
+      await drain();
+      expect((await read()).placement).toBe(placement);
+      expect(await notices()).toHaveLength(told);
+      expect(h.provider.steers).toHaveLength(1);
+    },
+  );
+
+  test("is still followed after a backend restart during a check", async () => {
+    const h = await harness();
+    const { sent, read, drain } = await steerUnread(h);
+    // The process stopped between claiming the check and recording its answer.
+    const inbox = await h.world.storage.getAgentMailMailbox(h.environmentId, sent.toTabId);
+    const { mailboxId, incarnationId } = inbox.descriptor;
+    expect(
+      await h.world.storage.beginAgentMailInject(
+        mailboxId,
+        sent.id,
+        incarnationId,
+        h.provider.steers[0]!.requestId,
+        { verifyNow: true },
+      ),
+    ).not.toBeNull();
+    await h.world.restart();
+    expect(await read()).toMatchObject({
+      placement: "pending-inject",
+      placementReason: "verifying",
+    });
+    h.provider.recoveredSteer = "dispatched";
+    await drain();
+    expect(await read()).toMatchObject({ placement: "injected", injectedVia: "steer" });
+  });
+
+  test("a stopped environment is not asked, and the wait for it is bounded", async () => {
+    const h = await harness();
+    const { read, drain } = await steerUnread(h);
+    await h.world.storage.updateEnvironment(h.environmentId, { status: "stopped" });
+    for (let check = 0; check < 9; check += 1) await drain();
+    expect(await read()).toMatchObject({
+      placement: "inject_failed",
+      placementReason: "ambiguous",
+    });
+  });
+});
 
 test.each(["applied", "rejected"] as const)(
   "steer %s settles across terminal directory sync",

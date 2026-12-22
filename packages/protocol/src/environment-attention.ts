@@ -8,14 +8,15 @@ import type { EnvironmentUnreadReason } from "./contract/domains/environments/mo
  * question, or a terminal-hosted agent finished). A client marking an
  * environment unread is not attention and raises nothing. Clients use it for
  * presentation only (the "agent stopped" and "agent question" sounds, the
- * question desktop notification); the environment snapshot stays
- * authoritative for the badge itself.
+ * desktop notifications); the environment snapshot stays authoritative for the
+ * badge itself.
  *
- * One exception to "one per badge edge": a badge already lit for a reason that
- * needs no input (the agent finished or failed) raises again when an agent
- * then asks a question or waits on the user, because that is the event the
- * user must not miss. A newly recorded credential request raises independently
- * of the badge edge, since its approval card can be on a background tab.
+ * Exceptions to "one per badge edge", for events the user must not miss: a
+ * badge already lit for a reason that needs no input (the agent finished or
+ * failed) raises again when an agent then asks a question or waits on the
+ * user, and every recorded agent failure raises, whatever the badge already
+ * shows. A newly recorded credential request also raises independently of the
+ * badge edge, since its approval card can be on a background tab.
  *
  * Each event has a unique `attentionId`, so a client that receives it twice
  * (a replayed stream, a reconnect) acts on it once. Events raised while a
@@ -50,6 +51,11 @@ export function isInputNeededAttentionReason(
   return (INPUT_NEEDED_ATTENTION_REASONS as readonly unknown[]).includes(value);
 }
 
+/** Reasons that mean an agent, in a chat or a terminal, ended its work normally. */
+export function isFinishedAttentionReason(value: unknown): boolean {
+  return value === "agent_finished" || value === "terminal_finished";
+}
+
 function unreadReasonPriority(reason: EnvironmentUnreadReason): number {
   if (isInputNeededAttentionReason(reason)) return 2;
   return reason === "agent_failed" ? 1 : 0;
@@ -77,6 +83,8 @@ export interface EnvironmentAttentionEvent {
   reason: EnvironmentAttentionReason;
   occurredAt: string;
   credentialRequest?: boolean;
+  /** The tab it happened in, when its session is known. Absent from older backends. */
+  tabId?: string;
 }
 
 export function isEnvironmentAttentionReason(value: unknown): value is EnvironmentAttentionReason {
@@ -95,6 +103,8 @@ export function isEnvironmentAttentionEvent(value: unknown): value is Environmen
     isId(event.projectId) &&
     isEnvironmentAttentionReason(event.reason) &&
     (event.credentialRequest === undefined || typeof event.credentialRequest === "boolean") &&
+    (event.tabId === undefined ||
+      (typeof event.tabId === "string" && event.tabId.length > 0 && event.tabId.length <= 2_048)) &&
     typeof event.occurredAt === "string" &&
     event.occurredAt.length <= 64
   );

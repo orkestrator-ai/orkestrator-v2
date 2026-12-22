@@ -5,6 +5,22 @@ and the Linux build on a Linux (Arch/Omarchy) machine. Both upload to one GitHub
 release on `orkestrator-ai/orkestrator-v2`, which serves the website download
 links and the in-app updater.
 
+## Rules for an agent cutting a release
+
+An agent cutting a release runs both desktop builds itself and does not hand
+either to the maintainer: `mise run release:desktop` on a Mac, and the Linux
+build from the same Mac with `mise run release:linux -- build`, which runs it
+on the configured Linux builder over SSH. Check the builder first with
+`mise run release:linux -- check`, and pass any sign-in link it prints to the
+user at once.
+
+The npm package is published by GitHub, not from a workstation: run
+`mise run release:publish` (no `--npm-local`). It dispatches the "Publish npm
+package" workflow, whose `npm-publish` deployment needs a maintainer's
+approval on GitHub; pass the run address to the user as soon as it reports
+`waiting`. `--npm-local` is a fallback for when GitHub Actions is down, used
+only when the user asks for it.
+
 ## Pending release note: other machines' workspaces open in the window
 
 Include this note in the next release containing plan items 6001 and 6002:
@@ -64,7 +80,8 @@ Updates → Channel**, then updates as usual.
    ```
 
    It first checks that the contract manifest is current (`contract:check`'s
-   drift check), then writes every manifest listed in `AGENTS.md`, regenerates
+   drift check), then writes every manifest listed under
+   [Application Version Bumps](#application-version-bumps), regenerates
    and verifies both lockfiles with the pinned Bun, runs the version drift
    test, and writes the release's contract snapshot
    (`packages/protocol/contracts/releases/<version>.json` and any new
@@ -333,6 +350,47 @@ To rehearse a build without uploading or needing the tag, run
 `mise run release:desktop -- --no-publish`. Artifacts land in `release/`.
 The local signed `package:release` task also sets `--publish never`, including
 when a GitHub token is available.
+
+## Application Version Bumps
+
+Bump the Orkestrator version with `mise run release:version -- <version>`
+(`scripts/set-version.ts`). It sets the top-level `version` field in all of
+these package manifests, then regenerates and verifies the lockfiles as
+described in
+[Updating Bun and lockfiles](upgrade-agents.md#updating-bun-and-lockfiles):
+
+- `package.json`
+- `apps/backend/package.json`
+- `apps/desktop/package.json`
+- `apps/web/package.json`
+- `apps/web-public/package.json`
+- `bridges/acp-bridge/package.json`
+- `bridges/cursor-bridge/package.json`
+- `bridges/claude-bridge/package.json`
+- `bridges/codex-bridge/package.json`
+- `bridges/pi-bridge/package.json`
+- `packages/cli/package.json`
+- `packages/protocol/package.json`
+- `packages/toolchain/package.json`
+
+It also refuses to start when the contract manifest has drifted, and writes
+the release's contract snapshot under `packages/protocol/contracts/releases/`
+(see [version-compatibility.md](../architecture/version-compatibility.md), "The
+manifest, the ratchet and CI"); commit it with the bump.
+
+A new versioned manifest must be added to this list and to
+`VERSIONED_MANIFESTS` in that script; `tests/unit/release/set-version.test.ts`
+fails until both name it. To check a bump by hand:
+
+```bash
+rg -n '"version"\s*:' --glob 'package.json' --glob '!node_modules/**'
+```
+
+A bump made by hand must then follow
+[Updating Bun and lockfiles](upgrade-agents.md#updating-bun-and-lockfiles). A
+version-only bump still changes the workspace metadata in the root `bun.lock`; leaving the old values
+there causes a later non-frozen `bun install` to dirty an otherwise clean build
+worktree.
 
 ## Website release summaries
 

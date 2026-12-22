@@ -2,7 +2,7 @@ import { type FormEvent, useState } from "react";
 import { ArrowDown, ArrowUp, Globe, Loader2, Plus, Terminal, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
-  normalizeConnectionNickname,
+  connectionDisplayName,
   type ConnectionList,
   type ConnectionSummary,
 } from "@orkestrator/protocol/connections";
@@ -66,7 +66,6 @@ export function DeviceConnectionSection({
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [token, setToken] = useState("");
-  const [nickname, setNickname] = useState(connection.nickname ?? "");
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [review, setReview] = useState<HostKeyReview | null>(null);
   const [httpsOpen, setHttpsOpen] = useState(false);
@@ -140,23 +139,11 @@ export function DeviceConnectionSection({
           : await api.updateToken(connection.id, token.trim()),
       );
       setToken("");
-      toast.success("Saved the token on this device", { description: connection.name });
+      toast.success("Saved the token on this device", {
+        description: connectionDisplayName(connection),
+      });
     } catch (error) {
       setTokenError(errorText(error));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const saveNickname = async () => {
-    if (!api.rename) return;
-    setBusy("nickname");
-    try {
-      const normalized = normalizeConnectionNickname(nickname) ?? null;
-      publishConnections(await api.rename(connection.id, normalized));
-      toast.success("Saved the name on this device");
-    } catch (error) {
-      toast.error("Could not save the name", { description: errorText(error) });
     } finally {
       setBusy(null);
     }
@@ -183,7 +170,7 @@ export function DeviceConnectionSection({
       }
       publishConnections(list);
       setForgetting(false);
-      toast.success("Forgot it on this device", { description: connection.name });
+      toast.success("Forgot it on this device", { description: connectionDisplayName(connection) });
     } catch (error) {
       toast.error("Could not forget it", { description: errorText(error) });
     } finally {
@@ -212,31 +199,6 @@ export function DeviceConnectionSection({
         ) : null
       }
     >
-      {connection.kind === "remote" && api.rename ? (
-        <div className="flex items-end gap-2">
-          <div className="flex-1 space-y-1.5">
-            <Label htmlFor={`device-nickname-${connection.id}`}>Name on this device</Label>
-            <Input
-              id={`device-nickname-${connection.id}`}
-              value={nickname}
-              onChange={(event) => setNickname(event.target.value)}
-              placeholder="Uses the machine's own name"
-              disabled={disabled}
-              className="h-8"
-            />
-          </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={disabled || nickname === (connection.nickname ?? "")}
-            onClick={() => void saveNickname()}
-          >
-            Save
-          </Button>
-        </div>
-      ) : null}
-
       {connection.kind === "remote" ? (
         <>
           <div className="space-y-2">
@@ -429,7 +391,7 @@ export function DeviceConnectionSection({
               <Switch
                 checked={connection.autoConnect}
                 disabled={disabled}
-                aria-label={`Connect ${connection.name} automatically`}
+                aria-label={`Connect ${connectionDisplayName(connection)} automatically`}
                 onCheckedChange={(value) =>
                   void routeAction("auto-connect", () => api.setAutoConnect?.(connection.id, value))
                 }
@@ -498,7 +460,9 @@ export function DeviceConnectionSection({
       >
         <AlertDialogContent className={Z_FULLSCREEN_DIALOG} overlayClassName={Z_FULLSCREEN_DIALOG}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Forget {connection.name} on this device?</AlertDialogTitle>
+            <AlertDialogTitle>
+              Forget {connectionDisplayName(connection)} on this device?
+            </AlertDialogTitle>
             <AlertDialogDescription>
               Its addresses and saved token are removed from this device only. This does not stop
               the machine&apos;s backend or agents, delete any of its data, or remove it from the
@@ -558,7 +522,7 @@ function AddHttpsRouteDialog({
       setAddress("");
       setToken("");
       onOpenChange(false);
-      toast.success("Added an address", { description: connection.name });
+      toast.success("Added an address", { description: connectionDisplayName(connection) });
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -575,7 +539,7 @@ function AddHttpsRouteDialog({
       >
         <form onSubmit={(event) => void submit(event)} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>Add an HTTPS address to {connection.name}</DialogTitle>
+            <DialogTitle>Add an HTTPS address to {connectionDisplayName(connection)}</DialogTitle>
             <DialogDescription>
               Used only if it proves to be the same installation.
             </DialogDescription>

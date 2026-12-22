@@ -7,6 +7,7 @@ import {
   MessageSquareText,
   RotateCcw,
   X,
+  Zap,
 } from "lucide-react";
 import { webAnnotationQueueOrigin } from "@orkestrator/protocol/web-annotations";
 import {
@@ -17,6 +18,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  INTERRUPT_AND_SEND_LABEL,
+  INTERRUPT_AND_SEND_TITLE,
+} from "@/components/chat/QueuedPromptStack";
 import { queuedPromptDisplay } from "@/lib/chat/queued-prompt-text";
 import { describePromptQueueActionError } from "@/lib/prompt-queue-errors";
 
@@ -55,6 +60,8 @@ interface QueuedPromptsDialogProps<TQueued extends { id: string; text: string }>
    * instead of after it. Absent when there is no live turn to steer.
    */
   onSteer?: (message: TQueued) => void | Promise<void>;
+  /** Stop the running step and send the entry next. Absent when the agent cannot. */
+  onInterrupt?: (message: TQueued) => void | Promise<void>;
   /**
    * Whether an entry can be steered. Steering carries text only, so an entry
    * with attachments steers only when its text names them by path.
@@ -85,6 +92,7 @@ export function QueuedPromptsDialog<TQueued extends { id: string; text: string }
   onMove,
   onRemove,
   onSteer,
+  onInterrupt,
   canSteer,
   dispatchError,
   onRetryDispatch,
@@ -278,11 +286,30 @@ export function QueuedPromptsDialog<TQueued extends { id: string; text: string }
                                 }}
                                 disabled={pendingAction !== null}
                                 aria-busy={pendingAction === `steer:${message.id}`}
-                                title="Send this prompt into the running turn now"
+                                title="Send this prompt into the running turn"
                                 className="ml-auto inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted disabled:cursor-wait disabled:opacity-60"
                               >
                                 <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
                                 {pendingAction === `steer:${message.id}` ? "Steering…" : "Steer"}
+                              </button>
+                            ) : null}
+                            {steerable && onInterrupt ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void runAction(`interrupt:${message.id}`, () =>
+                                    onInterrupt(message),
+                                  );
+                                }}
+                                disabled={pendingAction !== null}
+                                aria-busy={pendingAction === `interrupt:${message.id}`}
+                                title={INTERRUPT_AND_SEND_TITLE}
+                                className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted disabled:cursor-wait disabled:opacity-60"
+                              >
+                                <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                                {pendingAction === `interrupt:${message.id}`
+                                  ? "Interrupting…"
+                                  : INTERRUPT_AND_SEND_LABEL}
                               </button>
                             ) : null}
                           </div>

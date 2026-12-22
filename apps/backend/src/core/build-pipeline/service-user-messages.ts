@@ -10,6 +10,7 @@ import {
   type BuildPipeline,
   type PipelineQueuedSteerDelivery,
   type PipelineSession,
+  type PipelineUserSteer,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   nativeAgentSteerRejectionMessage,
@@ -31,6 +32,7 @@ import {
   sessionForCurrentPhase,
 } from "./service-helpers.js";
 import type { BuildPipelineSupervisor } from "./service-supervisor.js";
+import { heldUserMessageCount, waitingUserSteers } from "./user-steers.js";
 
 const log = createLogger("build-pipeline");
 
@@ -45,6 +47,8 @@ export function userMessageDueDuringBackgroundWork(
   return (
     Boolean(pipeline.pendingUserMessages?.length) &&
     !pipeline.pendingPromptAttempt &&
+    // Sent earlier, and read by the turn that background work starts or returned.
+    waitingUserSteers(pipeline).length === 0 &&
     // A retry replaces this session, and the message waits for it on an idle turn too.
     !pipeline.reviewRetryRequested &&
     (session.backgroundMessageRetryAt === undefined ||
@@ -150,10 +154,19 @@ function userMessageRejection(pipeline: BuildPipeline): Error | undefined {
   return undefined;
 }
 
+/** Why no more steers can be kept, if they cannot. */
+function steerCapacityRejection(pipeline: BuildPipeline): Error | undefined {
+  return (pipeline.pendingUserSteers?.length ?? 0) >= MAX_PIPELINE_USER_MESSAGES
+    ? new Error(
+        "Too many unread or unconfirmed steering instructions. Wait for the agent to read them, or check the retained instructions, before steering more.",
+      )
+    : undefined;
+}
+
 /** Appends to the durable queue; an error means the queue is full and nothing was added. */
 function enqueueUserMessage(pipeline: BuildPipeline, text: string): Error | undefined {
   const queue = pipeline.pendingUserMessages ?? [];
-  if (queue.length >= MAX_PIPELINE_USER_MESSAGES) {
+  if (heldUserMessageCount(pipeline) >= MAX_PIPELINE_USER_MESSAGES) {
     return new Error(`Only ${MAX_PIPELINE_USER_MESSAGES} queued messages are allowed`);
   }
   pipeline.pendingUserMessages = [
@@ -177,13 +190,14 @@ function removeUserMessage(pipeline: BuildPipeline, messageId: string): boolean 
 }
 
 /**
- * What became of an attempt to steer the running turn. `not-sent`, `no-turn` and
+ * What became of an attempt to steer the running turn. `steered` with `waiting`:
+ * the turn holds it, but the agent has not read it yet. `not-sent`, `no-turn` and
  * `refused` are definite: nothing reached the agent, and `no-turn` says that is
  * because the turn is over. `unconfirmed` may have, so the text is not safe to
  * deliver a second time.
  */
 type LiveSteerResult =
-  | { kind: "steered" }
+  | { kind: "steered"; waiting?: NonNullable<PipelineUserSteer["waiting"]> }
   | { kind: "not-sent" }
   | { kind: "no-turn" }
   | { kind: "refused"; error: Error }
@@ -233,7 +247,8 @@ export class BuildPipelineUserMessages {
    * cannot steer — the instruction is queued exactly as a message would be, and
    * `delivery` says so. A steer the bridge refuses, or whose delivery cannot be
    * confirmed, is an error rather than a queue entry: the first was not sent and
-   * the second may have been, so neither is safe to deliver a second time.
+   * the second may have been, so neither is safe to deliver a second time. One the
+   * turn holds unread is kept until the agent reads it, and queued if it never does.
    */
   async steerMessage(
     pipelineId: string,
@@ -243,11 +258,12 @@ export class BuildPipelineUserMessages {
     let rejection: Error | undefined;
     let delivery: "steered" | "queued" = "queued";
     const pipeline = await this.ctx.mutate(pipelineId, async (candidate) => {
-      rejection = userMessageRejection(candidate);
+      rejection = userMessageRejection(candidate) ?? steerCapacityRejection(candidate);
       if (rejection) return;
+      const requestId = randomUUID();
       let result: LiveSteerResult;
       try {
-        result = await this.steerLiveTurn(candidate, trimmed);
+        result = await this.steerLiveTurn(candidate, trimmed, requestId);
       } catch (error) {
         rejection = error instanceof Error ? error : new Error(String(error));
         return;
@@ -255,6 +271,18 @@ export class BuildPipelineUserMessages {
       switch (result.kind) {
         case "steered":
           delivery = "steered";
+          if (result.waiting) {
+            candidate.pendingUserSteers = [
+              ...(candidate.pendingUserSteers ?? []),
+              {
+                id: randomUUID(),
+                text: trimmed,
+                createdAt: new Date().toISOString(),
+                requestId,
+                waiting: result.waiting,
+              },
+            ];
+          }
           return;
         case "not-sent":
         case "no-turn":
@@ -277,7 +305,8 @@ export class BuildPipelineUserMessages {
    *
    * Runs inside the pipeline lock, so the message cannot be dispatched as the
    * next turn while it is being steered. Anything that definitely did not reach
-   * the agent leaves it queued, in its place. A delivery that cannot be confirmed
+   * the agent leaves it queued, in its place, and one the agent never reads
+   * returns to the queue (`user-steers.ts`). A delivery that cannot be confirmed
    * takes it out, because the queue would otherwise deliver it a second time.
    */
   async steerQueuedMessage(
@@ -297,14 +326,8 @@ export class BuildPipelineUserMessages {
         delivery = "gone";
         return;
       }
-      rejection = userMessageRejection(candidate);
+      rejection = userMessageRejection(candidate) ?? steerCapacityRejection(candidate);
       if (rejection) return;
-      if ((candidate.pendingUserSteers?.length ?? 0) >= MAX_PIPELINE_USER_MESSAGES) {
-        rejection = new Error(
-          "Too many unconfirmed steering instructions. Check the retained instructions before steering more.",
-        );
-        return;
-      }
       // Publish the transfer before any external delivery. An interrupted attempt
       // remains inspectable, but cannot become a normal queued prompt on recovery.
       const originalQueue = candidate.pendingUserMessages!;
@@ -321,7 +344,12 @@ export class BuildPipelineUserMessages {
       if (session && preparesReviewPackage(phase)) discardPreparationResult(session);
       await this.ctx.save(candidate, candidate.backendRevision);
       const result = await this.steerLiveTurn(candidate, message.text, requestId);
-      if (result.kind !== "unconfirmed") {
+      if (result.kind === "steered" && result.waiting) {
+        const { waiting } = result;
+        candidate.pendingUserSteers = candidate.pendingUserSteers.map((entry) =>
+          entry.requestId === requestId ? { ...entry, waiting } : entry,
+        );
+      } else if (result.kind !== "unconfirmed") {
         candidate.pendingUserSteers = candidate.pendingUserSteers.filter(
           (entry) => entry.requestId !== requestId,
         );
@@ -378,7 +406,7 @@ export class BuildPipelineUserMessages {
   private async steerLiveTurn(
     pipeline: BuildPipeline,
     text: string,
-    requestId = randomUUID(),
+    requestId: string,
   ): Promise<LiveSteerResult> {
     const phase = resumablePhase(pipeline.phase);
     const session = sessionForCurrentPhase(pipeline);
@@ -425,7 +453,9 @@ export class BuildPipelineUserMessages {
     switch (outcome.outcome) {
       case "applied":
         if (preparesReviewPackage(phase)) discardPreparationResult(session);
-        return { kind: "steered" };
+        return outcome.reading === "waiting"
+          ? { kind: "steered", waiting: { sessionId: session.sdkSessionId, runId: active.runId } }
+          : { kind: "steered" };
       case "rejected":
         return { kind: "refused", error: new Error(nativeAgentSteerRejectionMessage(outcome)) };
       case "unknown":

@@ -105,6 +105,7 @@ function pane(conversation: CoordinatorConversation) {
     <CoordinatorConversationPane
       conversation={conversation}
       paneFocused
+      hostsPanelNotices
       projectId="project-1"
       snapshot={snapshot}
       availablePlatforms={["codex"]}

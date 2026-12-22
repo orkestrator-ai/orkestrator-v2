@@ -434,12 +434,18 @@ export const CONTRACT_SCENARIOS = [
     async run(bridge) {
       const id = await bridge.createSession();
       const requestId = unseenId("never-steered");
-      expect(
-        await bridge.request(
-          "GET",
-          `/session/${encode(id)}/steer/dispatch?requestId=${encode(requestId)}`,
-        ),
-      ).toEqual({ status: 200, body: { dispatch: "unknown" } });
+      const { status, body } = await bridge.request(
+        "GET",
+        `/session/${encode(id)}/steer/dispatch?requestId=${encode(requestId)}`,
+      );
+      expect(status).toBe(200);
+      // A bridge that can tell whether the model read a steer also reports
+      // `reading`, which claims no more about an unknown one than `dispatch`.
+      const { interrupt: _interrupt, ...answer } = body as Record<string, unknown>;
+      expect(answer).toEqual({
+        dispatch: "unknown",
+        ...("reading" in answer ? { reading: "unknown" } : {}),
+      });
     },
   },
   {

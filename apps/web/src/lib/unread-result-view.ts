@@ -1,3 +1,4 @@
+import { isFinishedAttentionReason } from "@orkestrator/protocol/environment-attention";
 import { useEffect } from "react";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -13,7 +14,7 @@ export interface UnreadResultRead {
 const views = new WeakMap<NodeScope, WritableSignal<ReadonlyMap<string, UnreadResultRead>>>();
 
 export function isUnreadFinishReason(reason: unknown): boolean {
-  return reason === "agent_finished" || reason === "terminal_finished";
+  return isFinishedAttentionReason(reason);
 }
 
 /** The newest matching unread session that still has a tab in the restored layout. */

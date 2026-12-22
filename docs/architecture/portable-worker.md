@@ -175,6 +175,44 @@ and pairing.** Those releases kept both in memory only, and the update says so
 before it starts. An image from before full updates can still be installed by
 an update, but then only the container changes.
 
+### What is stored on the volume
+
+| Path in `/home/bun` | Content |
+| --- | --- |
+| `.ork-worker/tailscale/` | The Tailscale device identity, its sign-in and its HTTPS certificate |
+| `.ork-worker/gateway-auth.json` | The pairing token that command nodes use |
+| `.ork-worker/paired` | A SHA-256 hash that notes the token was redeemed |
+
+Only the worker's own user can read these files, and neither secret appears in
+logs, `ork-worker` output, `ork-worker doctor` or Docker metadata.
+
+**A copy or backup of the `ork-worker-home` volume is a copy of the worker's
+access.** Whoever has it can join your tailnet as this worker and control the
+worker with its token, in addition to the projects and provider logins it
+holds. Protect backups like a credential, and never run two workers from
+copies of one volume. If a copy may have leaked, [reset access](#reset-access)
+and remove the device in the Tailscale admin console.
+
+At each start the worker checks both. A file that is damaged, a link, owned by
+someone else or readable by others is not used. It is removed, the worker
+still starts, and `ork-worker` asks for a new sign-in or pairing, whichever is
+affected. If the volume cannot hold the files safely, they last until the next
+restart only. A sign-in is also removed when Tailscale itself twice exits on it
+or answers without its key. If Tailscale only gives no answer, for example on a
+busy host, the sign-in stays and the start goes on.
+
+### Reset access
+
+`ork-worker reset` asks for confirmation (`--yes` skips the question), signs
+the device out of Tailscale if it is online, and removes the saved sign-in and
+the pairing token. The old token stops working. Projects, settings and provider
+sign-ins stay. In a terminal it then signs in and pairs again. Because it
+restarts the worker, it interrupts running agents and terminals. An interrupted
+reset is finished by the next `ork-worker` run, before the worker starts.
+
+The device can stay listed in your tailnet. Remove it under **Machines** in the
+Tailscale admin console.
+
 ## Update helper
 
 A worker cannot replace its own container: it has no access to the host's
@@ -228,19 +266,33 @@ is changed.
    line to its private runtime directory: `update=<job id> restart=no`.
 2. The helper runs `worker-helper` in the worker through `docker exec` every
    few seconds and reads that line. The worker has no way to reach the helper.
-   Anything but `update=<id> restart=no|yes`, at most 200 bytes, is ignored,
-   so a request **cannot name a version, an image or a command**.
+   A file that is anything but the one line `update=<id> restart=no|yes`, at
+   most 200 bytes, is ignored, so a request **cannot name a version, an image
+   or a command**.
 3. The helper reads the machine's update channel, picks and pulls the release
    as `ork-worker update` does, checks it and probes it under the saved sandbox
-   and limits. The worker keeps running. It reports `ready` with the version,
-   `current`, or `failed` with the reason.
+   and limits. The worker keeps running. It keeps the digest of that image in
+   its private directory and reports `ready` with the version, `current`, or
+   `failed` with the reason. One download may take 30 minutes and one sandbox
+   check 15. The backend waits an hour in total.
 4. The backend applies the choice between updating now and waiting until idle,
    including its time limit, then counts down 60 seconds. Canceling up to here
-   replaces nothing. Then it writes the same line with `restart=yes`.
+   replaces nothing: it withdraws the request, and a helper that is still
+   preparing stops within seconds and frees the lock. Then the backend writes
+   the same line with `restart=yes`.
 5. The helper runs the [full update](#full-update) to the digest that it
-   prepared, once per request. If it fails, the previous worker comes back.
+   prepared, once per request. It does not look at the channel's tags again, so
+   a release published during the wait is left for the next update. If the image
+   is gone, or the worker has moved past it meanwhile, the request fails and
+   nothing is replaced. If the update fails, the previous worker comes back.
 6. The backend that is running afterwards reads the outcome from the helper
    and settles the job, so Settings shows the result or the failure's reason.
+   A backend that was already newer than the image stays, and Settings names
+   both releases.
+
+If the worker restarts by itself after step 4 but before the helper has read
+that line, the line is lost with the runtime directory. The backend that comes
+up withdraws the request and fails the job, and nothing is replaced.
 
 A worker that asks again and again cannot keep itself restarting. The helper
 prepares at most one request every 30 seconds. After a restart it refuses
@@ -261,7 +313,8 @@ each names itself in it. A process ID means nothing on the other side, so:
 
 A helper that is killed during an update continues from the
 [saved record](#full-update) when Docker restarts it, and so does the next
-`ork-worker` run on the host.
+`ork-worker` run on the host. Either way the job counts as done only once the
+`ork-worker` command is updated too.
 
 The helper starts again with Docker (`--restart unless-stopped`). It never
 starts a worker that is stopped: after `ork-worker stop` it waits. The one
@@ -276,44 +329,6 @@ the old helper and takes its name. If the new release's trial fails, the old
 helper stays. If any step is interrupted, whichever helper runs, or the next
 `ork-worker` run on the host, finishes it. `ork-worker update` on the host
 replaces the helper too.
-
-### What is stored on the volume
-
-| Path in `/home/bun` | Content |
-| --- | --- |
-| `.ork-worker/tailscale/` | The Tailscale device identity, its sign-in and its HTTPS certificate |
-| `.ork-worker/gateway-auth.json` | The pairing token that command nodes use |
-| `.ork-worker/paired` | A SHA-256 hash that notes the token was redeemed |
-
-Only the worker's own user can read these files, and neither secret appears in
-logs, `ork-worker` output, `ork-worker doctor` or Docker metadata.
-
-**A copy or backup of the `ork-worker-home` volume is a copy of the worker's
-access.** Whoever has it can join your tailnet as this worker and control the
-worker with its token, in addition to the projects and provider logins it
-holds. Protect backups like a credential, and never run two workers from
-copies of one volume. If a copy may have leaked, [reset access](#reset-access)
-and remove the device in the Tailscale admin console.
-
-At each start the worker checks both. A file that is damaged, a link, owned by
-someone else or readable by others is not used. It is removed, the worker
-still starts, and `ork-worker` asks for a new sign-in or pairing, whichever is
-affected. If the volume cannot hold the files safely, they last until the next
-restart only. A sign-in is also removed when Tailscale itself twice exits on it
-or answers without its key. If Tailscale only gives no answer, for example on a
-busy host, the sign-in stays and the start goes on.
-
-### Reset access
-
-`ork-worker reset` asks for confirmation (`--yes` skips the question), signs
-the device out of Tailscale if it is online, and removes the saved sign-in and
-the pairing token. The old token stops working. Projects, settings and provider
-sign-ins stay. In a terminal it then signs in and pairs again. Because it
-restarts the worker, it interrupts running agents and terminals. An interrupted
-reset is finished by the next `ork-worker` run, before the worker starts.
-
-The device can stay listed in your tailnet. Remove it under **Machines** in the
-Tailscale admin console.
 
 ## Worker limits
 
@@ -853,14 +868,15 @@ To exercise the installer, terminal prompts, relaunch, diagnostics, the
 `ork-worker ssh` switch and status query, `worker-login` argument handling,
 full updates and reset against a fake Docker client and fake Tailscale, run
 `mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`
-(append `setup`, `updates`, `failures`, `interruptions`, `helper` or
-`helper-interruptions` for one part). It also kills `ork-worker` around
+(append `setup`, `updates`, `failures`, `interruptions`, `helper`,
+`helper-releases` or `helper-interruptions` for one part). It also kills `ork-worker` around
 every Docker call of an update (also in relaxed mode), a limits change and a
 reset, and checks that the next run recovers to one worker with the command and
 seccomp policy of its image, and that no start had another SSH setting than the
 saved one. The helper parts cover its settings, hostile requests, the lock
-against the host command, stop and restart, its own replacement, and a kill
-around every Docker call of an update that it runs.
+against the host command, stop and restart, its own replacement, which release
+it installs, withdrawn and hanging preparations, and a kill around every Docker
+call of an update that it runs.
 
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.

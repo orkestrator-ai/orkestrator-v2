@@ -18,12 +18,20 @@ fi
 [[ $# == 6 && $1 =~ ^[0-9]{1,3}$ ]] || exit 2
 mkdir -p "$directory"
 staged=$(mktemp "$directory/.status.XXXXXXXX")
-trap 'rm -f "$staged"' EXIT
+copy=$(mktemp "$directory/.asked.XXXXXXXX")
+trap 'rm -f "$staged" "$copy"' EXIT
 printf '%s\n' "$3" "$4" "$5" "$6" >"$staged"
 mv -f "$staged" "$directory/status"
 deadline=$((SECONDS + $1))
 while :; do
-  asked=$(head -c 200 "$directory/request" 2>/dev/null) || asked=
+  asked=
+  # Judge the bytes themselves. A shell string has lost its trailing newlines,
+  # so a longer file could pass for the valid line it begins with.
+  if [[ -f $directory/request ]] && head -c 201 "$directory/request" >"$copy" 2>/dev/null &&
+    [[ $(wc -c <"$copy") -le 200 && $(wc -l <"$copy") -eq 1 ]]; then
+    IFS= read -r asked <"$copy" || asked=
+    printf '%s\n' "$asked" | cmp -s - "$copy" || asked=
+  fi
   if [[ -n $asked && $asked != "$2" ]]; then
     printf '%s\n' "$asked"
     exit 0

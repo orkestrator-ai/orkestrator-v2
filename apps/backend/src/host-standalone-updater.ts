@@ -90,7 +90,12 @@ export interface StandaloneUpdaterOptions {
   /** On a portable worker: the way to its optional update helper. */
   helper?: UpdateHelperLink;
   /** Test hooks for how the helper's report is polled. */
-  helperTiming?: { pollMs?: number; lostContactMs?: number };
+  helperTiming?: {
+    pollMs?: number;
+    lostContactMs?: number;
+    prepareMs?: number;
+    beginMs?: number;
+  };
   bunHost?: BunHost;
 }
 

@@ -136,6 +136,11 @@ export interface HostUpdateJob {
    * the `ork-worker` command. Absent for an update of the backend only.
    */
   helper?: boolean;
+  /**
+   * After a `succeeded` update by the helper: the release of the container and
+   * the `ork-worker` command. `targetVersion` is the backend's, which can be newer.
+   */
+  containerVersion?: string;
   /** Bounded, content-free remark on a `succeeded` update that left something to do. */
   note?: string;
   requestedAt: string;

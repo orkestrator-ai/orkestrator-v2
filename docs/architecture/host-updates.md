@@ -485,6 +485,10 @@ whether the container is older than the backend.
   with a `note` if something minor is left to do, or `failed` with the reason
   the previous worker was restored. If the helper is silent for three minutes,
   the job is settled from the running version, as for any interrupted restart.
+  A helper that answers but never begins fails the job too: after seven minutes,
+  or after three once the worker has restarted. Preparation has an hour.
+  `targetVersion` is then the backend that runs, and `containerVersion` the
+  release of the container and command, which can be older.
 - **A named release.** The helper chooses the release itself. If a request
   names another one (`--release`, or "Keep machines on this machine's version"
   when a newer release is out), the backend updates itself alone as before.

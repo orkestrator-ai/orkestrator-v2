@@ -12,6 +12,8 @@
 # The update helper really runs, as a process group whose ID is in p.<id>.
 # endpoint is this host's Docker endpoint and sockets lists the paths a
 # container can mount a usable socket from (default /var/run/docker.sock).
+# hangpull and hangprobe hold a download or a sandbox check for as long as they
+# exist, and timelimit makes the time limit of a download pass at once.
 set -eu
 cd "$HOME"
 # Kill ork-worker, like a lost session or a power cut, before or after a call.
@@ -225,13 +227,17 @@ case "$1" in
     if [ -f suffixed ]; then version=20.10.24+dfsg1; else version=29.0.1; fi
     echo "$version linux arm64 runc [\"name=seccomp,profile=builtin\",\"name=rootless\",\"secret-canary\"] Docker Desktop" ;;
   pull)
+    while [ -f hangpull ]; do /bin/sleep 0.05; done
     if [ -f unavailable ]; then echo 'denied secret-canary' >&2; exit 1; fi
     if [ -f bootstrap ] && [ "${2##*:}" = release ]; then echo 'manifest unknown'; exit 1; fi
     if [ -f "none.${2##*:}" ]; then echo 'manifest unknown'; exit 1; fi
     if [ -f "t.${2##*:}" ]; then echo "Digest: sha256:$(cat "t.${2##*:}")"; exit 0; fi
     if [ "${2##*:}" = 2.42.1-beta ] && [ -f bootstrap-sha ]; then echo "Digest: sha256:$(cat bootstrap-sha)"; exit 0; fi
     echo "Digest: sha256:$(cat sha)" ;;
-  image) [ "$2" = inspect ] ;;
+  image)
+    [ "$2" = inspect ] || exit 1
+    # noimage names a digest that is not on this host.
+    if [ -f noimage ]; then case $* in *"$(cat noimage)"*) exit 1 ;; esac; fi ;;
   context) cat endpoint 2>/dev/null || echo unix:///var/run/docker.sock ;;
   ps)
     case $4 in id=*) if by_id "${4#id=}" >/dev/null; then echo "${4#id=}"; fi; exit 0 ;; esac
@@ -323,6 +329,7 @@ case "$1" in
           case $arg in type=volume,src=*) scratch=${arg#type=volume,src=}; scratch=${scratch%%,*} ;; esac
         done
         [ -f "v.${scratch:-none}" ] || { echo 'probe without its scratch volume'; exit 1; }
+        while [ -f hangprobe ]; do /bin/sleep 0.05; done
         if [ -f candidatefail ]; then
           case $* in *"sha256:$(cat candidatefail) "*) echo 'Probe timed out.' >&2; exit 1 ;; esac
         fi

@@ -451,6 +451,17 @@ test("an update by the helper describes the container and what is left to do", (
   expect(helped({ state: "succeeded", fromVersion: "2.43.1-beta" })).toBe(
     "Updated the worker container to 2.43.1-beta.",
   );
+  // The backend was ahead of the newest image, and stays there.
+  expect(
+    helped({
+      state: "succeeded",
+      fromVersion: "2.43.3-beta",
+      targetVersion: "2.43.3-beta",
+      containerVersion: "2.43.2-beta",
+    }),
+  ).toBe(
+    "Updated the worker container and ork-worker command to 2.43.2-beta. The backend is on 2.43.3-beta.",
+  );
   expect(helped({ state: "failed", error: "The new worker did not start." })).toBe(
     "The update failed: The new worker did not start.",
   );

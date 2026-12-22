@@ -19,6 +19,7 @@ export const SEED = "/opt/seed";
 /** The helper reports at least every 25 seconds, except while it is replaced. */
 const STATUS_MAX_AGE_MS = 90_000;
 const STATUS_MAX_BYTES = 4096;
+const REQUEST_MAX_BYTES = 200;
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 const STATES = [
@@ -47,8 +48,8 @@ export interface UpdateHelperLink {
   status(): HelperStatus | null;
   /** Asks for an update. With `restart`, the worker may be replaced now. */
   ask(id: string, restart: boolean): void;
-  /** Withdraws whatever was asked. */
-  clear(): void;
+  /** Withdraws what was asked: only this request when `id` is given. */
+  clear(id?: string): void;
   /** For the maintenance snapshot. */
   reading(): { containerVersion: string | null; helper: boolean };
 }
@@ -88,6 +89,17 @@ export function createUpdateHelperLink(
     };
   }
 
+  /** The ID that the request file asks for now. */
+  function requested(): string | null {
+    try {
+      const file = lstatSync(requestFile);
+      if (!file.isFile() || file.size > REQUEST_MAX_BYTES) return null;
+      return /^update=(\S+) /.exec(readFileSync(requestFile, "utf8"))?.[1] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   return {
     status,
     ask(id, restart) {
@@ -97,7 +109,8 @@ export function createUpdateHelperLink(
       writeFileSync(staged, `update=${id} restart=${restart ? "yes" : "no"}\n`, { mode: 0o600 });
       renameSync(staged, requestFile);
     },
-    clear() {
+    clear(id) {
+      if (id !== undefined && requested() !== id) return;
       rmSync(requestFile, { force: true });
     },
     reading: () => ({ containerVersion, helper: status() !== null }),

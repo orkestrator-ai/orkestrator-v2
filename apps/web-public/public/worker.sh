@@ -67,6 +67,12 @@ me=
 work=
 self=
 scratch_dir=${TMPDIR:-/tmp}
+# While the helper only prepares: this file appears once the worker no longer
+# asks for the update.
+withdrawn_file=
+if [ "$helping" = yes ]; then withdrawn_file=${ORK_WORKER_WITHDRAWN:-}; fi
+bounded_run=no
+refresh_tried=no
 helper_flag=
 helper_done=no
 resuming=no
@@ -74,6 +80,7 @@ request_id=
 request_state=
 request_version=
 request_message=
+request_digest=
 recovered=
 replacement_logs=
 channel=
@@ -87,12 +94,38 @@ if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then interactive=yes; fi
 
 say() { printf '%s\n' "$*"; }
 quiet() { docker "$@" >/dev/null 2>&1; }
-# Nothing in the worker may hold the helper up for good.
+# Nothing in the worker, the registry or a sandbox check may hold the helper
+# up for good. Nobody watches it, and it holds the lock meanwhile.
 if [ "$helping" = yes ]; then
   docker() {
-    if [ "$1" = exec ]; then timeout 2400 docker "$@"; else command docker "$@"; fi
+    case $1 in
+      exec) timeout 2400 docker "$@" ;;
+      pull) limited 1800 "$@" ;;
+      run) if [ "$bounded_run" = yes ]; then limited 900 "$@"; else command docker "$@"; fi ;;
+      *) command docker "$@" ;;
+    esac
   }
 fi
+# One Docker call that ends after $1 seconds, or once the update that it
+# prepares is withdrawn.
+limited() {
+  limit=$1
+  shift
+  if [ -z "$withdrawn_file" ]; then
+    timeout -k 10 "$limit" docker "$@"
+    return
+  fi
+  timeout -k 10 "$limit" docker "$@" &
+  call=$!
+  { until [ -e "$withdrawn_file" ]; do sleep 1; done; kill "$call"; } >/dev/null 2>&1 &
+  watcher=$!
+  wait "$call"
+  limited_status=$?
+  kill "$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  return "$limited_status"
+}
+withdrawn() { [ -n "$withdrawn_file" ] && [ -e "$withdrawn_file" ]; }
 
 # Classify, never echo, even errors from Docker and lines with familiar prefixes.
 classify() {
@@ -260,6 +293,7 @@ fail() {
   if [ "$probing" = yes ]; then save_probes; fi
   # A failed replacement may have staged new values without committing them.
   if [ -n "$owner" ] && [ -f "$config/settings" ]; then load_settings || :; fi
+  if withdrawn; then set -- 'The update was withdrawn while it was being prepared.'; fi
   if [ "$helping" = yes ]; then helper_failed "$1"; fi
   diagnostics "$1" >&2
   exit 1
@@ -337,7 +371,7 @@ take_lock() {
   waited=0
   until acquire "$lock"; do
     # Nobody watches the helper, so it waits for a run on the host to finish.
-    if [ "$helping" = yes ] && [ "$waited" -lt 60 ]; then
+    if [ "$helping" = yes ] && [ "$waited" -lt 60 ] && ! withdrawn; then
       waited=$((waited + 1))
       sleep 5
       continue
@@ -428,6 +462,7 @@ capture() {
 pull_tag() {
   if ! capture docker pull "$repo:$1"; then
     reason=$(classify "$output")
+    case $(cat "$work/status") in 124|137) reason=timeout ;; esac
     return 1
   fi
   resolved=$(printf '%s\n' "$output" | awk '/^Digest: sha256:/ {print $2}')
@@ -648,10 +683,18 @@ probe() {
   quiet volume create --label "$label=probe" "$scratch" ||
     fail 'Could not create a scratch volume for the sandbox check.'
   passed=no
-  if capture run_worker probe --rm --network none --mount "type=volume,src=$scratch,dst=/home/bun" &&
+  bounded_before=$bounded_run
+  bounded_run=yes
+  # The helper can cut this check off, and then has to find its container.
+  set --
+  if [ "$helping" = yes ]; then set -- --name "$scratch"; fi
+  if capture run_worker probe --rm "$@" --network none --mount "type=volume,src=$scratch,dst=/home/bun" &&
     printf '%s\n' "$output" | grep -qxF 'Private engine ran an isolated container.'; then
     passed=yes
   fi
+  bounded_run=$bounded_before
+  # A client that was cut off leaves its container running.
+  if [ "$passed" = no ] && [ "$helping" = yes ]; then quiet rm -f "$scratch" || :; fi
   quiet volume rm "$scratch" || :
   if [ "$passed" = yes ]; then
     result=passed
@@ -659,6 +702,7 @@ probe() {
     return 0
   fi
   result=failed-$(classify "$output")
+  case $(cat "$work/status") in 124|137) result='failed-timeout' ;; esac
   return 1
 }
 
@@ -1021,6 +1065,27 @@ choose_release() {
   fi
 }
 
+# The release that the helper prepared and reported, by digest. The tags can
+# name another one since, which nobody checked or agreed to.
+use_prepared() {
+  if ! valid_digest "$request_digest" || ! quiet image inspect "$repo@$request_digest"; then
+    fail 'The prepared worker image is no longer available. Start the update again.'
+  fi
+  ensure_image
+  read_release "$digest" || fail 'Could not read the release of the current worker image.'
+  current_version=$release_version
+  current_full=$full_updates
+  read_channel
+  resolved=$request_digest
+  [ "$resolved" != "$digest" ] || return 0
+  read_release "$resolved" || fail 'Could not read the release of the prepared worker image.'
+  if newer "$current_version" "$release_version"; then
+    fail "The worker container already runs $current_version. It is never downgraded."
+  fi
+  allowed "$release_version" ||
+    fail "This update channel no longer accepts $release_version. Start the update again."
+}
+
 # Bring the container, the backend and this command to one release. Each part
 # is compared on its own, so a run that finds one of them behind updates it.
 update() {
@@ -1028,7 +1093,7 @@ update() {
     quiet unpause "$id" || fail 'Docker could not resume the paused worker.'
     inspect_worker
   fi
-  choose_release
+  if [ "$helping" = yes ]; then use_prepared; else choose_release; fi
   if [ "$resolved" = "$digest" ]; then
     launch
     [ "$full_updates" = yes ] || return 0
@@ -1605,22 +1670,26 @@ no_request() {
   request_state=
   request_version=
   request_message=
+  request_digest=
 }
 
-# The last request the helper worked on: "id state version note".
+# The last request the helper worked on: "id state version digest note". The
+# digest is the image that it prepared, which the worker is never told.
 read_request() {
   no_request
   [ -f "$config/helper-request" ] || return 0
-  read -r request_id request_state request_version request_message <"$config/helper-request" || :
+  read -r request_id request_state request_version request_digest request_message \
+    <"$config/helper-request" || :
   case $request_id in *[!a-zA-Z0-9_-]*) no_request ;; esac
 }
 
 write_request() {
+  if [ "$1" != "$request_id" ]; then request_digest=; fi
   request_id=$1
   request_state=$2
   request_version=${3:--}
   request_message=${4-}
-  printf '%s %s %s %s\n' "$1" "$2" "$request_version" "$request_message" >"$config/.helper-request.$$" &&
+  printf '%s %s %s %s %s\n' "$1" "$2" "$request_version" "${request_digest:--}" "$request_message" >"$config/.helper-request.$$" &&
     mv -f "$config/.helper-request.$$" "$config/helper-request"
 }
 
@@ -1634,6 +1703,17 @@ helper_failed() {
   fi
 }
 
+# The new worker runs. Its command is part of the update, and is still owed for
+# as long as the refresh note exists.
+finish_request() {
+  if [ -f "$config/refresh" ]; then
+    write_request "$request_id" failed "$request_version" \
+      'The new worker runs, but the ork-worker command could not be updated. Run ork-worker update on the Docker host.'
+  else
+    write_request "$request_id" succeeded "$request_version" "${1-}"
+  fi
+}
+
 # A run on the host holds the lock, so no helper is at work on this any more.
 settle_request() {
   read_request
@@ -1641,7 +1721,10 @@ settle_request() {
     preparing:*|updating:|updating:restored)
       write_request "$request_id" failed "$request_version" \
         'The update was interrupted, and an ork-worker run on the Docker host took over.' ;;
-    updating:finished|finishing:*) write_request "$request_id" succeeded "$request_version" ;;
+    updating:finished|finishing:*)
+      retry_refresh
+      refresh_tried=yes
+      finish_request ;;
   esac
 }
 
@@ -1686,12 +1769,18 @@ restart_wait() {
 }
 
 # Run one step in a process of its own and keep answering the worker, which
-# can be replaced meanwhile. The step takes the lock itself.
+# can be replaced meanwhile. The step takes the lock itself. A preparation is
+# only worth the lock while the worker still asks for it.
 helper_step() {
-  rm -f "$scratch_dir/ork-worker-done"
-  { sh "$0" "$@"; : >"$scratch_dir/ork-worker-done"; } &
+  finished=$scratch_dir/ork-worker-done.$$
+  unwanted=$scratch_dir/ork-worker-withdrawn.$$
+  rm -f "$finished" "$unwanted"
+  silent=0
+  watched=
+  if [ "$1" = helper-prepare ]; then watched=$unwanted; fi
+  { ORK_WORKER_WITHDRAWN=$watched sh "$0" "$@"; : >"$finished"; } &
   step=$!
-  while [ ! -e "$scratch_dir/ork-worker-done" ] && kill -0 "$step" 2>/dev/null; do
+  while [ ! -e "$finished" ] && kill -0 "$step" 2>/dev/null; do
     if [ "$1" != helper-takeover ]; then
       read_request
       if [ "$#" -gt 1 ] && [ "$request_id" != "$2" ]; then
@@ -1699,13 +1788,39 @@ helper_step() {
         request_id=$2
         request_state=preparing
       fi
-      exchange 2 "$served" || :
+      if [ -n "$watched" ]; then watch_request "$2"; else exchange 2 "$served" || :; fi
     fi
     pause 2
   done
   wait "$step"
+  rm -f "$finished" "$unwanted"
   release_leftover
   read_request
+}
+
+# Another request counts at once. No answer can also be a failed exchange, so
+# only a second one in a row from a running worker counts as withdrawn.
+watch_request() {
+  exchange 0 || :
+  if [ -n "$asked" ]; then
+    silent=0
+    [ "$asked_id" = "$1" ] || : >"$unwanted"
+  elif [ "$state" = running ]; then
+    silent=$((silent + 1))
+    [ "$silent" -lt 2 ] || : >"$unwanted"
+  fi
+}
+
+# The same, asked by the step itself before it calls its update ready.
+still_asked() {
+  for _ in 1 2; do
+    if exchange 0; then
+      [ "$asked_id" = "$1" ]
+      return
+    fi
+    pause 1
+  done
+  return 1
 }
 
 # The host cannot tell a lock that a killed step left from one in use.
@@ -1825,6 +1940,8 @@ take_over() {
 # Everything of an update that leaves the running worker alone.
 prepare_update() {
   request_id=$1
+  # Every container of this step is a short check that removes itself.
+  bounded_run=yes
   inspect_worker
   if [ "$state" != running ] || [ -z "$id" ]; then fail 'The worker is not running.'; fi
   write_request "$1" preparing || fail 'Could not record the request.'
@@ -1851,6 +1968,8 @@ prepare_update() {
     write_request "$1" current "$release_version"
     return
   fi
+  if withdrawn || ! still_asked "$1"; then fail 'The update was withdrawn while it was being prepared.'; fi
+  request_digest=$resolved
   write_request "$1" ready "$release_version"
 }
 
@@ -1873,11 +1992,8 @@ end_helper_update() {
   elif [ "$recovered" != finished ] && [ "$request_state" != finishing ]; then
     write_request "$request_id" failed "$request_version" \
       'The update was interrupted. The previous worker runs again.'
-  elif [ -f "$config/refresh" ]; then
-    write_request "$request_id" failed "$request_version" \
-      'The new worker runs, but the ork-worker command could not be updated.'
   else
-    write_request "$request_id" succeeded "$request_version" "$incomplete"
+    finish_request "$incomplete"
   fi
 }
 
@@ -1989,7 +2105,7 @@ main() {
       write_request "$request_id" updating "$request_version"
     fi
     # An update refreshes the command itself, last.
-    if [ "$action" != update ]; then retry_refresh; fi
+    if [ "$action" != update ] && [ "$refresh_tried" = no ]; then retry_refresh; fi
   fi
   inspect_worker
   if [ "$state" != missing ] && [ -z "$id" ]; then

@@ -103,7 +103,8 @@ export interface HostMaintenanceReaders {
 
 /** How an update that the worker's update helper carries out ended. */
 export type HelperUpdateOutcome =
-  { state: "succeeded"; version: string; note?: string } | { state: "failed"; error: string };
+  | { state: "succeeded"; version: string; containerVersion?: string; note?: string }
+  | { state: "failed"; error: string };
 
 /** Evidence the standalone launcher leaves when it rolled a release back. */
 export interface HostRollbackEvidence {
@@ -136,6 +137,9 @@ function normalizeJob(value: unknown): HostUpdateJob | null {
     restartAt: stringOrNull(value.restartAt),
     error: stringOrNull(value.error),
     ...(value.helper === true ? { helper: true } : {}),
+    ...(typeof value.containerVersion === "string"
+      ? { containerVersion: value.containerVersion }
+      : {}),
     ...(typeof value.note === "string" ? { note: value.note } : {}),
     requestedAt: value.requestedAt,
     updatedAt: stringOrNull(value.updatedAt) ?? value.requestedAt,
@@ -447,11 +451,12 @@ export class HostMaintenanceService {
     } else {
       settle({
         state: "failed",
-        error: job.helper
-          ? "The update helper stopped before it reported a result. Run ork-worker doctor on the Docker host."
-          : job.state === "restarting"
-            ? "The app restarted without installing the update"
-            : "The app restarted before the update was installed",
+        error:
+          job.state !== "restarting"
+            ? "The app restarted before the update was installed"
+            : job.helper
+              ? "The update helper stopped before it reported a result. Run ork-worker doctor on the Docker host."
+              : "The app restarted without installing the update",
       });
     }
   }
@@ -476,6 +481,7 @@ export class HostMaintenanceService {
           ? {
               targetVersion: outcome.version,
               error: null,
+              ...(outcome.containerVersion ? { containerVersion: outcome.containerVersion } : {}),
               ...(outcome.note ? { note: bounded(outcome.note) } : {}),
             }
           : { error: bounded(outcome.error) }),

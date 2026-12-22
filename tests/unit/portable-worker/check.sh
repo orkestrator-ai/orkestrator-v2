@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run from the repository root. No real client, daemon, network or shell rc.
-# With `setup`, `updates`, `failures`, `interruptions`, `helper` or
-# `helper-interruptions`, run only that part.
+# With `setup`, `updates`, `failures`, `interruptions`, `helper`,
+# `helper-releases` or `helper-interruptions`, run only that part.
 # The default is all of them.
 set -eu
 fixture=$(mktemp -d)
@@ -52,9 +52,17 @@ if [ ! -f signed-in ]; then
   touch signed-in
 fi
 TAILSCALE
+# Limits are far away, except that a file named timelimit ends a hung download.
 cat >"$bin/timeout" <<'TIMEOUT'
 #!/bin/sh
+if [ "$1" = -k ]; then shift 2; fi
 shift
+if [ -f timelimit ] && [ "$2" = pull ]; then
+  "$@" &
+  /bin/sleep 0.2
+  kill "$!"
+  exit 124
+fi
 exec "$@"
 TIMEOUT
 # Waits end at once. Only the update helper polls, so it needs a short one.
@@ -75,7 +83,7 @@ printf '#!/bin/sh\necho worker-pair >>ts-calls\n' >"$bin/worker-pair"
 chmod +x "$bin"/*
 # Keep even the missing-Docker test isolated from system binaries in PATH.
 # jq runs the launcher's real in-worker SSH status filter.
-for tool in awk bash cat chmod cmp cp find grep head id jq ln mkdir mktemp mv readlink rm rmdir sed seq sh sort stat tail touch tr uname; do
+for tool in awk bash cat chmod cmp cp find grep head id jq ln mkdir mktemp mv readlink rm rmdir sed seq sh sort stat tail touch tr uname wc; do
   tool_path=$(command -v "$tool") || { echo "FAILED: the fixture needs $tool on PATH"; exit 1; }
   ln -s "$tool_path" "$bin/$tool"
 done
@@ -125,7 +133,7 @@ no_scratch() {
 fresh() {
   stop_helpers
   rm -rf runtime
-  rm -f serve.* badhelper.* nexthelper helper-log helperfail nohelper otherengine endpoint sockets clock check-command
+  rm -f serve.* badhelper.* nexthelper helper-log helperfail nohelper otherengine endpoint sockets clock check-command hangpull hangprobe timelimit noimage
   rm -rf .config .local .zshrc .bashrc .bash_profile .profile
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
     unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh \
@@ -210,11 +218,15 @@ if [ "$part" = helper ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/helper-checks.sh
   . "$checks/helper-checks.sh"
 fi
+if [ "$part" = helper-releases ] || [ "$part" = all ]; then
+  # shellcheck source=tests/unit/portable-worker/helper-release-checks.sh
+  . "$checks/helper-release-checks.sh"
+fi
 if [ "$part" = helper-interruptions ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/helper-interruption-checks.sh
   . "$checks/helper-interruption-checks.sh"
 fi
-case $part in updates|failures|interruptions|helper|helper-interruptions) exit 0 ;; esac
+case $part in updates|failures|interruptions|helper|helper-releases|helper-interruptions) exit 0 ;; esac
 
 fresh
 mv "$bin/docker" "$bin/disabled"

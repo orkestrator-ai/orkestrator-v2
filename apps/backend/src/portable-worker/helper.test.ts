@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -76,6 +78,52 @@ test("a request and the helper's report pass through the worker's own files", ()
 
   exchange("off");
   expect(link.status()).toBeNull();
+});
+
+test("a request is judged by its bytes, not by the line that is left of it", () => {
+  const directory = path.join(runtime, "helper");
+  const request = path.join(directory, "request");
+  const line = "update=one restart=yes";
+  const asked = (content: string) => {
+    writeFileSync(request, content);
+    return exchange("0", "-", "one", "ready", "2.43.1-beta", "").output;
+  };
+  mkdirSync(directory);
+  expect(asked(`${line}\n`)).toBe(`${line}\n`);
+  // 200 bytes of it are the valid line and newlines, which a shell string drops.
+  expect(asked(`${line}${"\n".repeat(200 - line.length)}version=9\n`)).toBe("");
+  for (const bad of [
+    `${line}${"\n".repeat(400)}`,
+    `${line}\n\n`,
+    line,
+    `${line}\nversion=9`,
+    `${line}\0\n`,
+    `${line}${" ".repeat(200)}\n`,
+    "",
+  ]) {
+    expect(asked(bad)).toBe("");
+  }
+  rmSync(request);
+  mkdirSync(request);
+  expect(exchange("0", "-", "one", "ready", "2.43.1-beta", "")).toEqual({
+    exitCode: 0,
+    output: "",
+  });
+  expect(readdirSync(directory).sort()).toEqual(["request", "status"]);
+});
+
+test("a request is withdrawn only by the job that it names", () => {
+  const link = createUpdateHelperLink({ runtime, seed });
+  const request = path.join(runtime, "helper", "request");
+  link.ask("two", false);
+  link.clear("one");
+  expect(readFileSync(request, "utf8")).toBe("update=two restart=no\n");
+  link.clear("two");
+  expect(existsSync(request)).toBe(false);
+  link.clear("two");
+  link.ask("three", true);
+  link.clear();
+  expect(existsSync(request)).toBe(false);
 });
 
 test("an exchange before the worker booted leaves the runtime directory to its entrypoint", () => {

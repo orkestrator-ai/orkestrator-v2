@@ -180,6 +180,19 @@ await reported again failed
 case $(reason) in *'Try again in 4 min, or run ork-worker update'*) ;; *) abort "backoff: $(reason)" ;; esac
 lacks calls 'pull '
 lacks calls 'stop '
+# A valid line that is padded to the size limit and goes on after it. The
+# worker's side cuts it there, so only its real size tells them apart.
+with_helper 2.43.0-beta
+publish release 2 '2.43.1-beta full'
+ask pad no
+await reported pad ready
+: >calls
+line='update=pad restart=yes'
+{ echo "$line"; head -c $((199 - ${#line})) /dev/zero | tr '\0' '\n'; echo version=9; } >runtime/helper/request
+asleep
+lacks calls 'stop '
+reported pad ready || abort 'a padded request was served'
+on_release 1 2.43.0-beta
 echo 'ok - malformed, oversized, repeated and rapid requests run nothing but the standard update'
 
 with_helper 2.43.0-beta

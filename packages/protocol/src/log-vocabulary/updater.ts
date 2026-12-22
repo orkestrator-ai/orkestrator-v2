@@ -15,6 +15,8 @@ export const UPDATER_LOG_AREAS = defineLogAreas({
         "One line from electron-updater. Error-event echoes and differential-download fallbacks are warnings. Debug output, including the differential download plan, is off by default.",
       "helper-update.settled":
         "An update by a worker's update helper finished, failed or went silent.",
+      "helper-update.withdraw-failed":
+        "The request file for a worker's update helper could not be removed.",
       "library.file-close-failed": "electron-updater failed to close a differential-download file.",
       "remote.check-failed": "A check a remote client requested failed.",
       "remote.installing": "Installing an update for a remote client.",

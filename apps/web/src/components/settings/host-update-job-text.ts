@@ -63,10 +63,13 @@ function describeHelperUpdateJob(
     case "restarting":
       return `Replacing the worker on ${host ?? "the host"} to install ${job.targetVersion}. This page reconnects when it is back.`;
     case "succeeded": {
-      const done =
-        job.targetVersion === job.fromVersion
-          ? `Updated the worker container to ${job.targetVersion}.`
-          : `Updated the container, backend and ork-worker command from ${job.fromVersion} to ${job.targetVersion}.`;
+      const container = job.containerVersion ?? job.targetVersion;
+      let done = `Updated the container, backend and ork-worker command from ${job.fromVersion} to ${job.targetVersion}.`;
+      if (container !== job.targetVersion) {
+        done = `Updated the worker container and ork-worker command to ${container}. The backend is on ${job.targetVersion}.`;
+      } else if (job.targetVersion === job.fromVersion) {
+        done = `Updated the worker container to ${container}.`;
+      }
       return job.note ? `${done} ${job.note}` : done;
     }
     default:

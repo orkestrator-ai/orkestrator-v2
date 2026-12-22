@@ -100,10 +100,12 @@ const ON_DEMAND_MODULES = [
   "stores/index.ts",
   "hooks/index.ts",
   // Contract domains first paint never calls; their bindings load them on the first call.
+  "../../../packages/protocol/src/contract/domains/coordinator/index.ts",
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
   "../../../packages/protocol/src/contract/domains/files/index.ts",
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
+  "../../../packages/protocol/src/contract/domains/pull-requests/index.ts",
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/ticket-sync/index.ts",
   "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
@@ -225,6 +227,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * bytes, over the byte budget. Moving the mail carrier's wording, which only
  * the backend writes, into `agent-mail-carrier.ts` left 884 modules and
  * 7,644,410 bytes, under the unchanged budget.
+ * Main at 27af89592 measured 888 modules and 7,698,348 bytes, over the byte
+ * budget. Loading the coordinator and pull-request contract domains with their
+ * first call, as the other feature domains do, left 872 modules and 7,553,872
+ * bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

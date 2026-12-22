@@ -117,7 +117,7 @@ function subagentParts(records: readonly SubagentRecord[], createdAt: string): N
     // User records carry the tool results the tracker folds into each call;
     // their text is the parent's prompt to the subagent, already on the call.
     const parsed = parseMessageContent(record, tracker, undefined, undefined, undefined, createdAt);
-    markProgressNotes(lastBlocks, record, parsed.orderedParts);
+    markProgressNotes(lastBlocks, record, parsed);
     if (record.type === "assistant") ordered.push(...parsed.orderedParts);
   }
   return buildMessageParts(ordered, tracker).slice(-MAX_REHYDRATED_PARTS_PER_CALL);

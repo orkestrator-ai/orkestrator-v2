@@ -172,6 +172,44 @@ describe("rehydrateSubagentParts", () => {
     expect(MAX_REHYDRATED_PARTS_PER_CALL).toBe(MAX_SUBAGENT_PARTS_PER_CALL);
   });
 
+  test("restores only adjacent progress notes under the originating subagent call", async () => {
+    const messages = rootTranscript();
+    const parent = "toolu_agent";
+    const thinking = (value: string) => ({ type: "thinking", thinking: value });
+    await rehydrateSubagentParts(
+      {
+        listSubagents: async () => ["agent-1"],
+        getSubagentMessages: async () => [
+          assistant(
+            "first",
+            [thinking("first"), { type: "redacted_thinking", data: "opaque" }],
+            parent,
+            "msg",
+          ),
+          assistant("second", [thinking("second")], parent, "msg"),
+          assistant("note", [thinking("Progress")], parent, "msg"),
+          assistant("other", [thinking("next response")], parent, "other"),
+        ],
+      },
+      "sdk-1",
+      "/workspace",
+      messages,
+    );
+    const row = messages.find((message) =>
+      message.parts.some((part) => part.toolUseId === parent),
+    )!;
+    expect(
+      row.parts
+        .filter((part) => part.parentTaskUseId === parent)
+        .map((part) => [part.type, part.content, part.summarized]),
+    ).toEqual([
+      ["thinking", "first", undefined],
+      ["thinking", "second", undefined],
+      ["text", "Progress", true],
+      ["thinking", "next response", undefined],
+    ]);
+  });
+
   test("puts a subagent's steps back inside the row holding its call", async () => {
     const messages = rootTranscript();
     const getSubagentMessages = mock(async () => subagent("toolu_agent", "sub"));

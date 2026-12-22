@@ -41,3 +41,23 @@ test("a progress note reads as text outside the collapsed tool activity", async 
   await expect(section.getByText("The warning is a limit on the Coordinator's")).toBeVisible();
   await expect(section.getByText("Note shortened by the provider")).toBeVisible();
 });
+
+test("JSON progress notes keep their disclosure when toggled and reloaded", async ({ page }) => {
+  await page.goto("/native-message-spacing");
+  const note = page.getByTestId("summary-json");
+  const label = "Note shortened by the provider";
+  const trigger = note.getByRole("button", { name: /JSON payload/ });
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(note.getByText(label)).toBeVisible();
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(note.getByText("Raw JSON")).toBeVisible();
+  await expect(note.getByText(label)).toBeVisible();
+  const original = page.getByTestId("original-json");
+  await original.getByRole("button", { name: /JSON payload/ }).click();
+  await expect(original.getByText("Raw JSON")).toBeVisible();
+  await expect(original.getByText(label)).toHaveCount(0);
+  await page.reload();
+  await expect(note.getByText(label)).toBeVisible();
+});

@@ -69,6 +69,34 @@ test("a remote shell call keeps no typed or printed text, live or reloaded", () 
   expect(JSON.stringify(tracker.getTools())).not.toContain("marker");
 });
 
+test("malformed thinking cannot abort replay or replace an answer", () => {
+  for (const value of [42, {}, [], null, undefined]) {
+    const { messages } = normalizePersistedSessionMessages([
+      {
+        type: "assistant",
+        uuid: "row",
+        session_id: "s",
+        parent_tool_use_id: null,
+        message: {
+          id: "msg",
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "first" },
+            { type: "thinking", ...(value === undefined ? {} : { thinking: value }) },
+            { type: "text", text: "Answer" },
+          ],
+        },
+      },
+    ]);
+    expect(messages[0]?.content).toBe("Answer");
+    expect(messages[0]?.parts.map((part) => [part.type, part.content, part.summarized])).toEqual([
+      ["thinking", "first", undefined],
+      ["thinking", "", undefined],
+      ["text", "Answer", undefined],
+    ]);
+  }
+});
+
 test("a replayed progress note is summarized text, as it is live", () => {
   const record = (uuid: string, id: string, block: unknown, parent: string | null = null) => ({
     type: "assistant" as const,

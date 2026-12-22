@@ -6,7 +6,11 @@ import type {
   SSEEvent,
 } from "../types/index.js";
 import { eventEmitter } from "./event-emitter.js";
-import type { OrderedPartEntry } from "./session-manager-messages.js";
+import {
+  normalizePersistedSessionMessages,
+  parseMessageContent,
+  type OrderedPartEntry,
+} from "./session-manager-messages.js";
 import {
   MAX_SUBAGENT_PARTS_PER_CALL,
   MAX_TRACKED_STREAM_ROWS,
@@ -219,6 +223,67 @@ describe("createPromptStreamState", () => {
       "message.patched",
       "message.patched",
     ]);
+  });
+
+  test("streaming, finalization and replay agree across unrendered block gaps", () => {
+    const session = bareSession();
+    const stream = streamFor(session);
+    const id = "msg_gap";
+    const blocks = [
+      { type: "thinking", thinking: "first" },
+      { type: "redacted_thinking", data: "opaque" },
+      { type: "thinking", thinking: "second" },
+      { type: "thinking", thinking: "note" },
+    ];
+    const expected = [
+      ["thinking", "first", undefined],
+      ["thinking", "second", undefined],
+      ["text", "note", true],
+    ];
+    const parts = (messages: NormalizedMessage[]) =>
+      messages.flatMap((message) =>
+        message.parts.map((part) => [part.type, part.content, part.summarized]),
+      );
+    stream.applyPartialAssistantMessage(messageStart(id));
+    blocks.forEach((content_block, index) => {
+      stream.applyPartialAssistantMessage({
+        type: "stream_event",
+        event: { type: "content_block_start", index, content_block },
+      });
+    });
+    stream.flushStreamedAssistantMessage();
+    expect(parts(session.messages)).toEqual(expected);
+
+    const record = (content: typeof blocks, index: number) => ({
+      type: "assistant" as const,
+      session_id: session.id,
+      uuid: "block-" + index,
+      parent_tool_use_id: null,
+      message: { id, role: "assistant", content },
+    });
+    for (const [index, block] of blocks.entries()) {
+      const { orderedParts, contentBlockCount } = parseMessageContent(record([block], index));
+      stream.applyAssistantRecord({
+        apiMessageId: id,
+        isRoot: true,
+        orderedParts,
+        contentBlockCount,
+      });
+    }
+    expect(parts(session.messages)).toEqual(expected);
+
+    // A separator can be inside a record, at either end, or on its own.
+    for (const groups of [
+      [blocks],
+      blocks.map((block) => [block]),
+      [blocks.slice(0, 1), blocks.slice(1)],
+      [blocks.slice(0, 2), blocks.slice(2)],
+      [blocks.slice(0, 3), blocks.slice(3)],
+    ]) {
+      expect(parts(normalizePersistedSessionMessages(groups.map(record)).messages)).toEqual(
+        expected,
+      );
+    }
   });
 
   test("shows a progress note as summarized text, streamed and finalized", () => {

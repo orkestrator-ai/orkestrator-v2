@@ -54,6 +54,26 @@ export function NativeMessageSpacingFixture() {
           <NativeMessage key={message.id} assistantLabel="Claude" message={message} />
         ))}
       </section>
+      {["summary-json", "original-json"].map((id) => (
+        <section key={id} data-testid={id}>
+          <NativeMessage
+            assistantLabel="Claude"
+            message={{
+              id,
+              role: "assistant",
+              content: "",
+              createdAt: "2026-10-28T12:00:00Z",
+              parts: [
+                {
+                  type: "text",
+                  content: JSON.stringify({ status: "Complete", records: 2000 }),
+                  summarized: id === "summary-json",
+                },
+              ],
+            }}
+          />
+        </section>
+      ))}
       <section data-testid="question-column" className="flex">
         <div className="min-w-0 flex-1">
           <NativeMessage

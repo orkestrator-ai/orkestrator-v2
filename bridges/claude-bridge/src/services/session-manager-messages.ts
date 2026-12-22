@@ -236,17 +236,28 @@ export function isProgressNote(
 export function markProgressNotes(
   lastBlocks: Map<string, OrderedPartEntry | undefined>,
   record: { type: string; message?: unknown },
-  orderedParts: readonly OrderedPartEntry[],
+  {
+    orderedParts,
+    contentBlockCount,
+  }: Pick<ReturnType<typeof parseMessageContent>, "orderedParts" | "contentBlockCount">,
 ): void {
   if (record.type !== "assistant") return;
   const id = (record.message as { id?: unknown } | null | undefined)?.id;
   let previous = typeof id === "string" ? lastBlocks.get(id) : undefined;
+  // A skipped SDK block (e.g. redacted thinking) can also be the first
+  // or last block of a multi-block record. Only contiguous offsets pair.
+  let expectedOffset = 0;
   for (const entry of orderedParts) {
-    if (isProgressNote(previous, entry)) entry.progressNote = true;
+    if (entry.blockOffset === expectedOffset && isProgressNote(previous, entry)) {
+      entry.progressNote = true;
+    }
+    expectedOffset = entry.blockOffset === undefined ? -1 : entry.blockOffset + 1;
     previous = entry;
   }
   // A block with no part of its own still separates its neighbours.
-  if (typeof id === "string") lastBlocks.set(id, orderedParts.at(-1));
+  if (typeof id === "string" && contentBlockCount > 0) {
+    lastBlocks.set(id, expectedOffset === contentBlockCount ? previous : undefined);
+  }
 }
 
 /**
@@ -1046,7 +1057,7 @@ export function parseMessageContent(
         blockOffset,
       });
     } else if (block.type === "thinking") {
-      const thinkingContent = block.thinking || "";
+      const thinkingContent = typeof block.thinking === "string" ? block.thinking : "";
       thinkingParts.push({
         type: "thinking",
         content: thinkingContent,
@@ -1864,7 +1875,7 @@ export function normalizePersistedSessionMessages(
     if (result.content.trim() || result.orderedParts.length > 0 || notices.length > 0) {
       lastSubagentNoticeSource = emitSubagentNotice ? subagentNoticeSource : undefined;
     }
-    markProgressNotes(lastBlocks, raw, result.orderedParts);
+    markProgressNotes(lastBlocks, raw, result);
     parsed.push({
       raw,
       content: result.content,

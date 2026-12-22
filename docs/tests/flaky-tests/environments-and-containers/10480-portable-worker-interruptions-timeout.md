@@ -21,6 +21,9 @@ then passed beside a few focused suites: 4 pass, 1 skip, 109.5 s. The part run
 directly (`sh tests/unit/portable-worker/check.sh interruptions`) passed twice,
 in 32.8 s and 32.0 s.
 
+A second `mise run test:full` on the same host and base, later that day, timed
+out the same case at 60,153 ms with the same group counts.
+
 ## Hypothesis
 
 Load, not a hang. The part runs ten scenarios at once, each killing and

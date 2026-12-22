@@ -220,6 +220,8 @@ test("expanded tool ranges converge under real socket backpressure across repeat
     view.close();
     stack.viewers.splice(stack.viewers.indexOf(view), 1);
     stack.writers.delete(view);
+    // The gateway drops the view when it sees the socket close, in real time.
+    await stack.settle();
     await stack.advance(500);
     expect(stack.push!.metrics()).toMatchObject({
       connections: 0,

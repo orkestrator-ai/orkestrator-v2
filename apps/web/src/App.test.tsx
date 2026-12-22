@@ -1885,9 +1885,12 @@ describe("App Docker availability", () => {
   });
 
   test.each([
-    { nickname: "Studio", displayName: "Studio" },
-    { nickname: undefined, displayName: "gateway-host" },
-  ])("describes the remote startup wait using $displayName", async ({ nickname, displayName }) => {
+    {
+      profile: { displayName: "Studio", colorToken: "teal", revision: 1, cached: true },
+      displayName: "Studio",
+    },
+    { profile: undefined, displayName: "gateway-host" },
+  ])("describes the remote startup wait using $displayName", async ({ profile, displayName }) => {
     const originalOrkestrator = window.orkestrator;
     let releaseDocker: (value: { available: boolean; reason: null }) => void = () => undefined;
     mockCheckDocker.mockImplementation(
@@ -1903,7 +1906,7 @@ describe("App Docker availability", () => {
             {
               id: "remote-1",
               name: "gateway-host",
-              nickname,
+              ...(profile ? { profile } : {}),
               address: "https://gateway.example",
               kind: "remote",
               active: true,

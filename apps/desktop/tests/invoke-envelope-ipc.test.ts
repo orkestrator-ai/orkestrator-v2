@@ -129,7 +129,6 @@ function rendererOver(client: BackendHttpClient, { electronErrors = false } = {}
     probeConnection: unused as never,
     connectToRemote: unused as never,
     updateConnectionToken: unused as never,
-    renameConnection: unused as never,
     useConnection: unused as never,
     previewCommandHandover: unused as never,
     handOverCommandNode: unused as never,

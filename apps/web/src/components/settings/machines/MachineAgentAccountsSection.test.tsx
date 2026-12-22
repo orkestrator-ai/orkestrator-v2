@@ -191,13 +191,17 @@ describe("MachineAgentAccountsSection", () => {
     ).toContain("Host login");
   });
 
-  test("a machine's own dialog shows only that machine", async () => {
+  test("a machine's own dialog lists only that machine, a line per platform", async () => {
     await act(async () => {
       render(<MachineAgentAccountsSection nodeId="node-leaf" />);
     });
     const rows = await screen.findAllByTestId("machine-agent-accounts-row");
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.textContent).toContain("MBP3");
+    expect(screen.getByRole("combobox", { name: "Claude Code account on MBP3" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Codex account on MBP3" })).toBeTruthy();
+    expect(screen.getAllByRole("term").map((term) => term.textContent)).toContain("Claude Code");
+    // A one-row table would scroll sideways in the dialog's column.
+    expectDomAbsent(screen.queryByTestId("machine-agent-accounts-table"), "accounts table");
   });
 
   test("wide lets the table grow past the page to its container's width", async () => {
@@ -216,7 +220,7 @@ describe("MachineAgentAccountsSection", () => {
 
   test("without wide the table stays within the page", async () => {
     await act(async () => {
-      render(<MachineAgentAccountsSection nodeId="node-leaf" />);
+      render(<MachineAgentAccountsSection />);
     });
     await screen.findAllByTestId("machine-agent-accounts-row");
     expect(screen.getByTestId("machine-agent-accounts-table").className).not.toContain("w-max");

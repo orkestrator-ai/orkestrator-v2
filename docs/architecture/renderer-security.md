@@ -291,10 +291,11 @@ backend serves in a `WKWebView`. What it guarantees, and must keep:
   Machines forms whose token is for this device alone (Add machine saved on
   this device only over HTTPS, Save on this device, Add an HTTPS address and
   the saved server's Replace token) call `connectInNativeEditor` (action
-  `connect-in-editor`) instead of showing a token field. It takes only an
-  address and a nickname, opens the editor with that address and an empty
-  token, names the server whose page asked, and saves without leaving the
-  current server (`ConnectionModel.requestConnectionInEditor`). It answers
+  `connect-in-editor`) instead of showing a token field. The page sends
+  only an address (the app also accepts a nickname from older pages). It opens
+  the editor with that address and an empty token, names the server whose page
+  asked, and saves without leaving the current server
+  (`ConnectionModel.requestConnectionInEditor`). It answers
   the page once: with the saved list when the user saves, and with a refusal
   when the editor is cancelled or swiped away, when it is already open (for
   the user or another request), when a consent alert is up, or when the page

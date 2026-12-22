@@ -1387,15 +1387,6 @@ function registerIpc(): void {
       publishConnectionLists();
       return list;
     },
-    renameConnection: async (connectionId, nickname, event) => {
-      try {
-        return await manager().rename(connectionId, nickname, controlScopeForEvent(event));
-      } finally {
-        // A durable rename survives the requesting window closing during its save.
-        refreshConnectionTitles();
-        publishConnectionLists();
-      }
-    },
     previewCommandHandover: (targetConnectionId, event) =>
       previewCommandHandover(commandHandoverDeps(event), targetConnectionId),
     handOverCommandNode: async (input, event) => {

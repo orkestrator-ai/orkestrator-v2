@@ -106,7 +106,7 @@ const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 test.use({ trace: "off" });
 
 type Connections = {
-  connect(input: { address: string; token: string; nickname?: string }): Promise<{
+  connect(input: { address: string; token: string }): Promise<{
     activeConnectionId: string | null;
   }>;
 };
@@ -179,7 +179,7 @@ async function connectWindow(
     ({ address, token }) =>
       (
         globalThis as unknown as { orkestrator: { connections: Connections } }
-      ).orkestrator.connections.connect({ address, token, nickname: "Pairing" }),
+      ).orkestrator.connections.connect({ address, token }),
     { address: backend.origin, token: backend.token },
   );
   expect(active.activeConnectionId).toBeTruthy();
@@ -212,7 +212,7 @@ async function connectAndProve(
     ({ address, token }) =>
       (
         globalThis as unknown as { orkestrator: { connections: Connections } }
-      ).orkestrator.connections.connect({ address, token, nickname: "Pairing" }),
+      ).orkestrator.connections.connect({ address, token }),
     { address: backend.origin, token: backend.token },
   );
   expect(active.activeConnectionId).toBeTruthy();

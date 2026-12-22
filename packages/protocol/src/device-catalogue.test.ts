@@ -18,7 +18,6 @@ const legacy: StoredDesktopConnections = {
     {
       id: "c1",
       name: "mini.tailnet.ts.net",
-      nickname: "Mac mini",
       address: "https://mini.tailnet.ts.net",
       encryptedToken: "ZW5j",
       lastConnectedAt: "2026-10-01T00:00:00.000Z",
@@ -69,14 +68,14 @@ describe("SSH route validation", () => {
 });
 
 describe("catalogue migration", () => {
-  test("MG-01: each address becomes a provisional entry that keeps its ID, alias and encrypted token", () => {
+  test("MG-01: each address becomes a provisional entry that keeps its ID and encrypted token", () => {
     const catalogue = migrateDesktopConnections(legacy, "2026-10-21T00:00:00.000Z");
     expect(catalogue.version).toBe(2);
     expect(catalogue.migratedFromVersion).toBe(1);
     expect(catalogue.activeConnectionId).toBe("c2");
     expect(catalogue.backends.map((backend) => backend.id)).toEqual(["c1", "c2"]);
     const [mini] = catalogue.backends;
-    expect(mini!.localAlias).toBe("Mac mini");
+    expect(mini!.fallbackName).toBe("mini.tailnet.ts.net");
     expect(mini!.verifiedInstallationId).toBeUndefined();
     expect(mini!.routes).toEqual([
       {
@@ -132,11 +131,19 @@ describe("catalogue migration", () => {
     };
     const legacyView = legacyDesktopConnections(catalogue);
     expect(legacyView.connections.map((connection) => connection.id)).toEqual(["c1", "c2"]);
-    expect(legacyView.connections[0]!.nickname).toBe("Mac mini");
   });
 });
 
 describe("catalogue parsing", () => {
+  test("drops the per-device nickname an earlier version saved", () => {
+    const catalogue = migrateDesktopConnections(legacy);
+    const parsed = parseDeviceCatalogue({
+      ...catalogue,
+      backends: catalogue.backends.map((backend) => ({ ...backend, localAlias: "Mac mini" })),
+    });
+    expect(parsed).toEqual(catalogue);
+  });
+
   test("repairs route order and rejects duplicates and unknown versions", () => {
     const catalogue = migrateDesktopConnections(legacy);
     const entry = catalogue.backends[0]!;

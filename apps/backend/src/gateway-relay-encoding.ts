@@ -24,6 +24,7 @@ import {
   negotiateEncoding,
   prepareCompressedBody,
   responseCompressionContexts,
+  staticEncodingQuality,
   writePreparedBodyHead,
   type GatewayMetricsStore,
 } from "./gateway-support-core.js";
@@ -95,6 +96,19 @@ export function createRelayClientEncoder(
         (streaming && negotiated.mode !== "on") ||
         (coding !== "gzip" && coding !== "br") ||
         negotiateEncoding(negotiated.acceptEncoding, [coding, "identity"]) !== coding
+      ) {
+        return false;
+      }
+      mergeVary(headers, true);
+      return true;
+    },
+    passThroughUndecodable(coding, headers) {
+      const negotiated = context();
+      if (
+        !negotiated ||
+        !coding
+          .split(",")
+          .every((name) => staticEncodingQuality(negotiated.acceptEncoding, name.trim()) > 0)
       ) {
         return false;
       }

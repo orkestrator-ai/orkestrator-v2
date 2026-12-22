@@ -187,6 +187,12 @@ export interface RelayClientEncoder {
    * body with no declared length, which a gateway may be set to never code.
    */
   passThrough(coding: string, headers: Record<string, string>, streaming: boolean): boolean;
+  /**
+   * The same for a body the relay cannot decode (part of one, or a coding
+   * unknown here), which can only go on as it is: every coding in `coding`
+   * has to be one the client named or covered with `*`.
+   */
+  passThroughUndecodable(coding: string, headers: Record<string, string>): boolean;
   /** Marks negotiable responses with Vary and returns whether the client wants coding. */
   negotiateBody(contentType: string | null, headers: Record<string, string>): boolean;
   /** Reserves room for a held body. The returned release is idempotent. */
@@ -766,11 +772,24 @@ export async function relayHttp(
   if (encoder && keepCoding && upstream.body) {
     const coding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
     if (coding !== "" && coding !== "identity") {
+      // Part of a coded body cannot be decoded on its own.
       const decode = upstream.status === 206 ? undefined : CONTENT_DECODERS.get(coding);
-      // Part of a coded body, or a coding unknown here, can only go on labelled.
       const streaming = upstream.headers.get("content-length") === null;
-      if (encoder.passThrough(coding, headers, streaming) || !decode) {
+      if (
+        encoder.passThrough(coding, headers, streaming) ||
+        (!decode && encoder.passThroughUndecodable(coding, headers))
+      ) {
         await relayCodedBody(response, upstream, coding, headers, abort);
+        return true;
+      }
+      if (!decode) {
+        relayUpstreamFailed(response);
+        await upstream.body.cancel().catch(() => undefined);
+        if (!response.destroyed) {
+          json(response, 502, {
+            error: "The node answered in an encoding this client cannot read.",
+          });
+        }
         return true;
       }
       upstream = decodedResponse(upstream, decode);
@@ -829,9 +848,33 @@ function decodedResponse(upstream: Response, decode: () => Duplex): Response {
 }
 
 /**
+ * Copies a body of declared length under the idle limits a held one has. A
+ * leaf that stops sending aborts the upstream; a client that stops reading
+ * loses its response, which aborts it too. False when either happened.
+ */
+async function pumpDeclaredBody(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  response: ServerResponse,
+  abort: AbortController,
+): Promise<boolean> {
+  for (;;) {
+    const idle = setTimeout(() => {
+      relayUpstreamFailed(response);
+      abort.abort();
+    }, RELAY_BODY_IDLE_TIMEOUT_MS);
+    idle.unref?.();
+    const { done, value } = await reader.read().finally(() => clearTimeout(idle));
+    if (abort.signal.aborted) return false;
+    if (done) return true;
+    if (!(await writeHeldRelayBytes(response, value))) return false;
+  }
+}
+
+/**
  * The leaf's coded body as it came: no decode, no second encode and nothing
  * held. A coded event stream arrives sync-flushed per frame, so each chunk is
- * written on as it is read.
+ * written on as it is read. Only a body with a declared length has idle
+ * limits: a stream may be quiet for as long as it likes.
  */
 async function relayCodedBody(
   response: ServerResponse,
@@ -847,8 +890,14 @@ async function relayCodedBody(
   relayPiped(response, coding);
   const sink = openIdentityEventStream(response, upstream.status, headers);
   const reader = upstream.body!.getReader();
+  const streaming =
+    length === null || mediaType(upstream.headers.get("content-type")) === "text/event-stream";
   try {
-    if (await pump(reader, sink, abort.signal)) sink.end();
+    const whole = streaming
+      ? await pump(reader, sink, abort.signal)
+      : await pumpDeclaredBody(reader, response, abort);
+    if (whole) sink.end();
+    else sink.destroy();
   } catch {
     // The head is out: only a dropped connection says the body is incomplete.
     sink.destroy();

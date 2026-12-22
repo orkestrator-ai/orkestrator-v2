@@ -290,8 +290,16 @@ and sends the leaf's bytes with the leaf's `content-encoding` and
 `content-length`. It does so only for a coding the client accepts. Any other
 known coding (gzip, deflate, br, zstd) is decoded first and the body then
 follows the rules below, so a client never receives a coding it did not ask
-for. A coded stream passes through only in mode `on`, and holds none of the
-command node's streaming slots.
+for. Part of a coded body (a `206`) and a coding the relay does not know cannot
+be decoded: they pass through to a client that names every coding used, and
+any other client gets a 502. A coded stream passes through only in mode `on`,
+and holds none of the command node's streaming slots.
+
+A passed-through body with a declared length has the limits of a held one: the
+relay drops the connection when the leaf sends nothing for 30 seconds or a
+write to the client takes that long. The head is already sent, so the client
+sees a short body rather than a 502. Event streams and bodies without a length
+have no such limit.
 
 For a body the leaf sent uncoded, a compressible response without a declared
 length streams immediately,
@@ -442,7 +450,8 @@ the extension; past that a new socket opens uncompressed and counts in
 `compressedOpen` is the gauge. Modes `off` and `body` and the control listener
 never negotiate it. Browsers offer it themselves; Electron main's client
 offers it through `connectPreviewWebSocket({ inflate: true })` and inflates
-under the same payload bound. A client or proxy that drops the offer, or an
+under the same payload bound. It allows a deflated message an eighth more bytes
+on the wire, because data that does not compress grows slightly. A client or proxy that drops the offer, or an
 older peer on either side, keeps uncompressed frames, and a relayed socket
 carries the leaf's agreement through untouched. The framed-byte metrics count
 messages before compression.

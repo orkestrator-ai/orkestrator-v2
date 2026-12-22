@@ -290,6 +290,46 @@ describe("relayed buffered responses (G-1)", () => {
     }
   });
 
+  test("a coded body the relay cannot decode reaches only a client that takes the coding", async () => {
+    const coded = brotliCompressSync(LARGE);
+    let answer: { status: number; coding: string; body: Buffer };
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(answer.status, {
+        "content-type": "application/json",
+        "content-encoding": answer.coding,
+        "content-length": answer.body.byteLength,
+        ...(answer.status === 206
+          ? { "content-range": `bytes 0-${answer.body.byteLength - 1}/${coded.byteLength}` }
+          : {}),
+      });
+      response.end(answer.body);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const cases = [
+      // Part of a coded body has no decoding of its own.
+      [{ status: 206, coding: "br", body: coded.subarray(0, 40) }, "gzip, br"],
+      [{ status: 206, coding: "zstd", body: Buffer.from("part") }, "gzip, zstd"],
+      // Codings this relay does not know, one of them two layers.
+      [{ status: 200, coding: "x-custom", body: Buffer.from("opaque") }, "gzip, x-custom"],
+      [{ status: 200, coding: "gzip, br", body: Buffer.from("stacked") }, "gzip, br"],
+    ] as const;
+    for (const [next, accepting] of cases) {
+      answer = next;
+      const refused = await relayedInvoke(info.url, info.token, "gzip");
+      expect(refused.status).toBe(502);
+      expect(refused.headers["content-encoding"]).toBeUndefined();
+      expect(refused.headers["content-range"]).toBeUndefined();
+      expect(refused.json()).toEqual({
+        error: "The node answered in an encoding this client cannot read.",
+      });
+      const accepted = await relayedInvoke(info.url, info.token, accepting);
+      expect(accepted.status).toBe(next.status);
+      expect(accepted.headers["content-encoding"]).toBe(next.coding);
+      expect(accepted.headers.vary).toContain("Accept-Encoding");
+      expect(accepted.rawBody.equals(next.body)).toBe(true);
+    }
+  });
+
   test("a corrupt coded body is never relayed as if it were whole", async () => {
     let truncate = false;
     const leaf = await fakeLeaf((_request, response) => {
@@ -811,6 +851,22 @@ describe("relayed invoke bodies (G-6)", () => {
   });
 });
 
+/**
+ * The record of a slow relay. The gateway writes it when its response
+ * finishes, which can be after the client has read the whole reply. It writes
+ * one a minute for each command, so a test that wants a record relays a command
+ * no other test in this file does: on a loaded host any of them may be slow.
+ */
+async function slowRelay(
+  records: () => ReadonlyArray<{ event: string; fields?: Record<string, unknown> }>,
+  outcome: string,
+) {
+  const find = () =>
+    records().find((r) => r.event === "relay.slow" && r.fields?.outcome === outcome)?.fields;
+  await waitUntil(() => find() !== undefined, `no ${outcome} relay was recorded`);
+  return find();
+}
+
 test("a slow relayed read joins the leaf timing without logging arguments or body", async () => {
   const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
   const { activeRead } = await import("@orkestrator/protocol/node/open-timing");
@@ -851,12 +907,12 @@ test("a slow relayed read joins the leaf timing without logging arguments or bod
     );
     expect(reply.status).toBe(200);
     expect(JSON.parse(decoded(reply)).result.private).toBe("sensitive-result");
+    const relay = await slowRelay(() => logs.records(), "answered");
     const owner = logs.records().find((r) => r.event === "read.slow");
     expect(owner?.fields).toMatchObject({ openId, command: "get_pane_layout", providerMs: 40 });
-    const relay = logs.records().find((r) => r.event === "relay.slow");
     // The leaf coded it, and the relay sent those bytes on: no slot was asked for.
-    expect(relay?.fields).toMatchObject({ openId, mode: "pipe", coding: "gzip" });
-    expect(relay?.fields?.noSlot).toBeUndefined();
+    expect(relay).toMatchObject({ openId, mode: "pipe", coding: "gzip" });
+    expect(relay?.noSlot).toBeUndefined();
     expect(logs.lines.join("")).not.toContain("sensitive-");
   } finally {
     logs.restore();
@@ -897,10 +953,15 @@ test("an identity relay and a failed leaf report what they observed, not default
   const logs = captureLogs();
   try {
     // A client that asks for identity goes through the plain pipe.
-    const piped = await relayedInvoke(info.url, info.token, "identity");
+    const piped = await relayedInvoke(
+      info.url,
+      info.token,
+      "identity",
+      JSON.stringify({ command: "get_environment", args: {} }),
+    );
     expect(piped.status).toBe(200);
-    const pipe = logs.records().find((r) => r.event === "relay.slow")?.fields;
-    expect(pipe).toMatchObject({ command: "get_projects", mode: "pipe", coding: "identity" });
+    const pipe = await slowRelay(() => logs.records(), "answered");
+    expect(pipe).toMatchObject({ command: "get_environment", mode: "pipe", coding: "identity" });
     expect(pipe?.bufferMs).toBeUndefined();
     expect(pipe?.bufferedBytes).toBeUndefined();
     expect(pipe?.upstreamMs as number).toBeGreaterThanOrEqual(150);
@@ -913,9 +974,7 @@ test("an identity relay and a failed leaf report what they observed, not default
       JSON.stringify({ command: "get_environments", args: {} }),
     );
     expect(failed.status).toBe(502);
-    const failure = logs
-      .records()
-      .find((r) => r.event === "relay.slow" && r.fields?.outcome === "upstream-failed")?.fields;
+    const failure = await slowRelay(() => logs.records(), "upstream-failed");
     expect(failure?.upstreamMs as number).toBeGreaterThanOrEqual(180);
     expect(failure?.writeMs as number).toBeLessThan(100);
     expect(failure?.coding).toBeUndefined();

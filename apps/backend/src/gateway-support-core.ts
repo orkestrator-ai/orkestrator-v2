@@ -1799,10 +1799,7 @@ export function etagForStaticVariant(
   return `W/"${Math.floor(sourceMtimeMs).toString(16)}-${sourceSize.toString(16)}-${encoding}-${Math.floor(variantMtimeMs).toString(16)}-${variantSize.toString(16)}"`;
 }
 
-export function staticEncodingQuality(
-  acceptEncoding: string | null,
-  encoding: StaticContentEncoding,
-): number {
+export function staticEncodingQuality(acceptEncoding: string | null, encoding: string): number {
   if (!acceptEncoding) return encoding === "identity" ? 1 : 0;
   let specific: number | null = null;
   let wildcard: number | null = null;

@@ -1,8 +1,11 @@
 /**
- * Removes backend-only evidence frames from the text shown in a user bubble.
+ * Removes backend-only evidence frames from the text shown in a user bubble,
+ * and folds each `@` mention's reference back to the mention the user typed.
  *
  * The provider must still receive and retain the complete prompt. This helper
- * is presentation-only: copy actions continue to use the original source.
+ * is presentation-only: copy actions use the original source with only the
+ * mention references folded (`userPromptCopyText`), and edit and resend use it
+ * unchanged, so the agent can still resolve every mention.
  */
 import {
   COORDINATOR_DELEGATION_FRAME_CLOSE,
@@ -30,6 +33,7 @@ import {
   MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION,
   MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION,
 } from "@orkestrator/protocol/multi-review";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { parseJsonPayload, type JsonPayload } from "./json-payload";
 
 export interface UserPromptPresentation {
@@ -233,6 +237,12 @@ export interface UserPromptPresentationOptions {
    * frame there is something the user quoted, never a producer's preamble.
    */
   continuation?: boolean;
+  /**
+   * How a folded mention is written. `displayText` is Markdown everywhere it
+   * is rendered or searched, so a name is escaped by default; a consumer that
+   * shows the text verbatim asks for `plain`.
+   */
+  mentionText?: "markdown" | "plain";
 }
 
 interface PromptDisplaySource {
@@ -381,7 +391,13 @@ export function userPromptPresentation(
   );
   const finish = (presentation: UserPromptPresentation): UserPromptPresentation => {
     const withFindings = attachAddressFindings(displaySource, presentation);
-    return showDelegationNotice ? withCoordinatorDelegationNotice(withFindings) : withFindings;
+    const folded = {
+      ...withFindings,
+      displayText: foldMentionReferences(withFindings.displayText, {
+        markdown: options.mentionText !== "plain",
+      }),
+    };
+    return showDelegationNotice ? withCoordinatorDelegationNotice(folded) : folded;
   };
   const customAddressFindings = customAddressFindingsPresentation(displaySource);
   if (customAddressFindings !== null) return finish(customAddressFindings);
@@ -414,4 +430,13 @@ export function userPromptDisplayText(
   options: UserPromptPresentationOptions = {},
 ): string {
   return userPromptPresentation(source, promptPresentation, options).displayText;
+}
+
+/**
+ * What copying a user message gives: the source exactly as sent, except that
+ * each mention reference is folded to the mention the user typed. Edit and
+ * resend keep the full reference so the agent can still resolve it.
+ */
+export function userPromptCopyText(source: string): string {
+  return foldMentionReferences(source);
 }

@@ -8,7 +8,7 @@ import { richMarkdownComponents } from "@/components/chat/rich/RichMarkdownBlock
 import { MediaScopeContext } from "@/components/chat/rich/MediaBlock";
 import { useStreamingDisplayText } from "@/lib/chat/rich-markdown/streaming-text";
 import { JsonPayloadPart } from "@/components/chat/JsonPayloadPart";
-import { userPromptPresentation } from "@/lib/chat/user-prompt-display";
+import { userPromptCopyText, userPromptPresentation } from "@/lib/chat/user-prompt-display";
 import type { UserPromptPresentationKind } from "@orkestrator/protocol/review-evidence-frames";
 import { MessageCopyButton } from "@/components/chat/MessageCopyButton";
 import { parseJsonPayload } from "@/lib/chat/json-payload";
@@ -805,6 +805,12 @@ export const TextPart = memo(function TextPart({
   const mediaScope = useMemo(() => ({ containerId }), [containerId]);
   const evidencePayload = promptEvidence ? null : presentedPrompt.evidencePayload;
   const displayContent = presentedPrompt.displayText;
+  // A user prompt copies with its mentions folded, as it reads; the rest of
+  // the source is copied exactly.
+  const copyContent = useMemo(
+    () => (truncateUserPrompt ? userPromptCopyText(content) : content),
+    [content, truncateUserPrompt],
+  );
   // Only a user prompt can be folded, and only its first lines matter: count
   // up to the fold rather than splitting the whole text on every update (U-4).
   const shouldTruncate = useMemo(
@@ -832,7 +838,7 @@ export const TextPart = memo(function TextPart({
         </div>
         {showCopy ? (
           <MessageCopyButton
-            content={content}
+            content={copyContent}
             wrapperClassName="opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
           />
         ) : null}
@@ -885,7 +891,7 @@ export const TextPart = memo(function TextPart({
       ) : null}
       {showCopy ? (
         <MessageCopyButton
-          content={content}
+          content={copyContent}
           wrapperClassName="opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
         />
       ) : null}

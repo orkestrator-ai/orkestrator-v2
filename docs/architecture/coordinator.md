@@ -2053,6 +2053,15 @@ environment store and existing federation summaries
 (`useEnvironmentMentionSearch`, `lib/chat/environment-mentions.ts`). Native
 serialization uses `serializeMentionsForLLM`.
 
+The agent receives these references in full, but the user's own message shows
+only the mention, as typed (`@org/app`, `@checkout-fix`). The bubble, transcript
+search, the prompt list, the queue, copy and session titles fold each reference
+when they show it (`foldMentionReferences` in
+`packages/protocol/src/mention-references.ts`, which also writes every form), so
+messages sent earlier read cleanly too. Editing or resending keeps the full
+reference. The fold accepts only the exact forms above, with the name matching
+the mention, and never inside Markdown code; anything else is shown in full.
+
 ## Attachments
 
 Pasted images and other prompt attachments are staged under application data, in

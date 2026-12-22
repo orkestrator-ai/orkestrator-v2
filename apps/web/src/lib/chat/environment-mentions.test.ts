@@ -11,6 +11,7 @@ import {
   searchEnvironmentMentions,
   withEnvironmentMentions,
 } from "./environment-mentions";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import type { FileCandidate } from "@/types";
 
 function environment(
@@ -127,6 +128,48 @@ describe("describeEnvironmentMention", () => {
     expect(describeEnvironmentMention({ id: "env-2", name: "docs" })).toBe(
       "@docs (Orkestrator environment in this project; environment id: env-2)",
     );
+  });
+
+  test("every form a mention is sent in folds back to the mention for display", () => {
+    const targets = [
+      { id: "env-1", name: "web-app", branch: "feat/x" },
+      { id: "env-2", name: "docs" },
+      { id: "env-3", name: "remote", nodeId: "bk_b", nodeName: "Beta", branch: "main" },
+      {
+        id: "env-4",
+        name: 'odd "name" (x)',
+        nodeId: "bk_b",
+        nodeName: "Beta)",
+        branch: "b",
+        project: { key: "github.com/org/app", name: "org/app" },
+        status: "unconfirmed" as const,
+      },
+      {
+        id: "env-5",
+        name: "outside",
+        nodeId: "bk_c",
+        project: { key: "github.com/org/app", name: "org/app" },
+        status: "outside-view" as const,
+      },
+    ];
+    for (const target of targets) {
+      expect(foldMentionReferences(`Ask ${describeEnvironmentMention(target)}.`)).toBe(
+        `Ask @${target.name}.`,
+      );
+    }
+    expect(
+      foldMentionReferences(
+        describeProjectMention({
+          key: "github.com/org/app",
+          name: "org/app",
+          machines: [
+            { nodeId: "bk_a", name: "Alpha" },
+            { nodeId: "bk_b", name: "Beta (old)" },
+          ],
+          status: "outside-view",
+        }),
+      ),
+    ).toBe("@org/app");
   });
 });
 

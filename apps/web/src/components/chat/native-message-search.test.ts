@@ -47,7 +47,24 @@ describe("markdownToAgentSearchText", () => {
   });
 });
 
+const MENTION_REFERENCE =
+  '@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
+  '{"identity":{"projectKey":"github.com/org/app","nodeIds":["bk_a","bk_b"]},' +
+  '"display":{"name":"org/app","machines":["Alpha","Beta"]}})';
+
 describe("getNativeMessageSearchText", () => {
+  test("indexes a mention as the user typed it, without its reference", () => {
+    const source = `Ask ${MENTION_REFERENCE} and @web (Orkestrator environment in this project; environment id: env-1; branch: a/b) to look.`;
+    const text = getNativeMessageSearchText({
+      id: "user-mention",
+      role: "user",
+      content: source,
+      createdAt: "2025-01-01T00:00:00.000Z",
+      parts: [{ type: "text", content: source }],
+    });
+    expect(text).toBe("Ask @org/app and @web to look.");
+  });
+
   test("indexes the trusted delegated prompt without its hidden metadata", () => {
     const source = createCoordinatorDelegatedPrompt(
       {

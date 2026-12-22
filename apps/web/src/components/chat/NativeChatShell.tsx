@@ -77,7 +77,8 @@ function recentText(messages: readonly NativeMessageType[]): PreviewRow[] {
       if (!source) continue;
       const text =
         message.role === "user"
-          ? userPromptPresentation(source, message.promptPresentation).displayText
+          ? userPromptPresentation(source, message.promptPresentation, { mentionText: "plain" })
+              .displayText
           : source;
       if (text.trim())
         rows.push({

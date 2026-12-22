@@ -52,7 +52,10 @@ calls them (`apps/backend/src/core/http-bridge/provider*.ts`,
   bridge predates the route" and fails the environment; if 404 also meant "session
   gone" it would delete a live session mapping against an older bridge. For the
   same reason the claude bridge answers a failed existence probe `idle`, never
-  `missing` — an error is not evidence of deletion.
+  `missing` — an error is not evidence of deletion. Every HTTP bridge's
+  `POST /sessions/activity` batch route answers each id from the exact same
+  no-touch read (never omitting one: an unreadable id is `unavailable`), and
+  only a 404/405 on that route means "older bridge".
 - `GET /session/:id/dispatch?requestId=` answers `dispatched` **only** on an
   explicit positive from that bridge's own dispatch journal. It answers `lost`
   **only** where the prompt route would refuse the id with 410
@@ -298,6 +301,19 @@ once newer rows push it out of the live tail.
   revision. A block that cannot be read ends paging with `complete: false`,
   never with `complete: true`. See
   [Earlier blocks](../docs/architecture/native-transcripts.md#history-pages-and-cursors).
+
+- **Transcript v2 reads share one source and answer in band.** Every HTTP
+  bridge serves `GET /session/:id/transcript?version=2` (summaries with detail
+  locators, `@orkestrator/protocol/node/bridge-transcript-summary`) plus
+  `/transcript/detail` and `/transcript/page`, all built from one per-bridge
+  read source via `bridge-transcript-routes`. Detail/page answer an unknown
+  session 200 `missing`/`expired`, never 404; absent `version` stays v1.
+  The summary route's 404 must mean the session does not exist: load a
+  persisted session that is not resident before answering, as `/messages`
+  does (Claude materializes it). The backend relies on it: its `/messages`
+  fallback for older Claude bridges retired on 2026-11-15, so a 404 there is
+  read as a missing session
+  ([version-compatibility.md](../docs/architecture/version-compatibility.md#retired)).
 
 ## Tab close and conversation retention
 

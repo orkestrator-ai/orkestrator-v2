@@ -2,7 +2,7 @@
 
 `AGENTS.md` is the agent source of truth. The root file holds repository-wide
 rules and an index of area-specific instruction files (`bridges/AGENTS.md`,
-`bridges/<bridge>/AGENTS.md`, `docker/AGENTS.md`), each paired with a
+`bridges/<bridge>/AGENTS.md`, `docker/AGENTS.md`, `apps/web/AGENTS.md`), each paired with a
 `CLAUDE.md` that imports it. This file is the living catalog of `docs/` only:
 what each folder is for, and which document to open. Do not copy invariants
 from any `AGENTS.md` here.
@@ -20,6 +20,7 @@ Refreshed 2026-10-15 against `main` at `2459b05c`.
 | [`number-claims/`](number-claims/README.md) | One file per to-do or flake number, so two branches that take the same number conflict in Git. |
 | [`upstream-issues/`](#upstream-issues) | Ready-to-paste reports Orkestrator wants filed with another project (a bug or feature request to Bun, Moby, Claude Code, Pi, xAI and so on), one file per report. [`upstream-issues/0000-index.md`](upstream-issues/0000-index.md) lists them with their status. Only the user files them. |
 | [`todo/`](#todo) | All outstanding work in numbered files, grouped into folders by area. [`todo/0000-index.md`](todo/0000-index.md) points to each folder's index, which ranks its files by criticality. Pick work from here. |
+| [Root AGENTS.md split](reports/2026-12-22-agents-md-split.md) | 2026-12-22 record of where each section removed from the root `AGENTS.md` went and which rules were corrected, against `27af89592`. Delete once the split has been reviewed and merged. |
 | [Event hooks](reports/2026-12-22-event-hooks.md) | 2026-12-22 investigation against `9c4813aef`: which event reactions are hard-wired today, whether hooks should replace mail for pull request notices, 40 places hooks could help, and a proposed design. The user chose a general feature on 2026-12-22; retain until it has a plan. |
 | [CI sweep through 7da8e2f](reports/2026-12-16-ci-sweep.md) | PR and main job evidence for the December 16 sweep. Retain through review of the CI fixes. |
 | [Repository efficiency review](reports/2026-12-12-repository-efficiency.md) | 2026-12-12 review against `81d6da004`. Measured costs, ranked improvements and regression checks across runtime, storage, rendering and builds. |
@@ -140,7 +141,7 @@ deleted once their behaviour is in a living doc; git history keeps them. The
 | [source-hint-emitter.md](development/source-hint-emitter.md) | The Babel plugin a project copies to emit web annotation source hints in development builds, and how to add it to Vite. The plugin text is run by a test. |
 | [cli-testing.md](development/cli-testing.md) | Driving a `dev:test` profile with the `orkestrator` CLI: setup from a worktree, scripting output, recipes, UI rehydration checks. Contract stays in `public-cli.md`. |
 | [effect-usage.md](development/effect-usage.md) | Where Effect (`effect` 4.1.2) is used, where it is deliberately not, and why. |
-| [upgrade-agents.md](development/upgrade-agents.md) | SDK/CLI bump runbook. Pins are test-enforced. "Other dependencies" covers non-agent packages, runtimes and image tools. |
+| [upgrade-agents.md](development/upgrade-agents.md) | SDK/CLI bump runbook, and updating Bun and lockfiles. Pins are test-enforced. "Other dependencies" covers non-agent packages, runtimes and image tools. |
 | [credentials-and-models.md](development/credentials-and-models.md) | Credential and catalogue inventory. |
 | [test-logs.md](development/test-logs.md) | Diagnostic-bounds rationale. Operator commands stay in `testing-guide.md`. |
 | [test-wait-review.md](development/test-wait-review.md) | Measured review of where slow tests wait (wall versus CPU per file), the changes made to remove or overlap those waits, and what was deliberately left alone. |
@@ -148,7 +149,9 @@ deleted once their behaviour is in a living doc; git history keeps them. The
 | [node-scopes.md](development/node-scopes.md) | Per-node stores, services and workspaces: `defineScopedStore` and the strict `scopedStoreHook` (no statics, no provider-less fallback), imperative sites, scoped services and change handlers, a node's workspace in the window's tree, tests with `renderInNodeScope` and `renderInAppCommandScope`, the window-store registry and the guards (`lib-backend-command-default`, `workspace-command-bound-call`). |
 | [linting.md](development/linting.md) | `bun fmt`/oxlint/`bun check` configuration, exclusions, severity policy and disable-directive rules. |
 | [backend-domain-folders.md](development/backend-domain-folders.md) | The backend's `core/` domain folders: layout, moving files into one with `scripts/move-backend-modules.ts` and the hand fixes it needs, how an `index.ts` surface and its lint exceptions are chosen, the type-level import cycle method and measurements, the decisions of 0012's last move (from to-do 0012, retired 2026-11-26), and which root groups became folders (`graph/`, `linear/`, `host-model-catalog/`) and which stay at the root (from to-do 8324, retired 2026-12-06). |
-| [releasing.md](development/releasing.md) | Cutting a desktop release, CI secrets, artifact names, how the in-app updater decides to run, Linux/Omarchy notes. |
+| [git-workflow.md](development/git-workflow.md) | Merging `main` into a branch, the merge drivers to register first, and checking for conflicts before a pull request. |
+| [visual-previews.md](development/visual-previews.md) | How an agent renders, saves and embeds the image of a visual change in its reply. |
+| [releasing.md](development/releasing.md) | Rules for an agent cutting a release, version bumps, cutting a desktop release, CI secrets, artifact names, how the in-app updater decides to run, Linux/Omarchy notes. |
 | [container-qualification.md](development/container-qualification.md) | Real-Docker qualification: C01–C30 scenario matrix, live suites and how to run them, platform dimensions, benchmark harness and regression targets; the signal-confirmed container state signal run on a firewalled Linux Engine host (from to-dos 0020 and 7080, retired 2026-11-17). |
 | [preview-two-machine-runbook.md](development/preview-two-machine-runbook.md) | Two-machine tailnet run for service previews: `scripts/preview-latency-baseline.ts` (route baselines, client decoy, userspace throttle, diagnostics watch, slow reader), whole-link throttling, loss and reconnect, publication, cleanup, what to record. Thresholds are not set yet. Gate: [0042-service-preview-rollout.md](todo/previews-and-annotations/0042-service-preview-rollout.md). |
 | [efficiency-harness.md](development/efficiency-harness.md) | Running `efficiency:baseline`: options, workloads a–j, counting method and limitations. |
@@ -299,10 +302,10 @@ A remaining action that requires one of these is human-only, whatever its
 status line says. For example, arranging a Windows host or a manual run on a
 rootful Docker node can require the user. A task that only waits for a
 release or a configured automated run is `blocked` regardless of the runner's
-host requirements. The root `AGENTS.md` turns these reasons into the
-[human-only checklist](../AGENTS.md#human-only-checklist) every sorting pass
-applies to each open task, with a sweep for missed items. Its
-[scope rule](../AGENTS.md#stay-inside-the-tickets-scope) covers standing
+host requirements. The [human-only checklist](#human-only-checklist) turns
+these reasons into lines every sorting pass applies to each open task, with a
+sweep for missed items. The
+[scope rule](#stay-inside-the-tickets-scope) covers standing
 changes required by the ticket or authorized task edits, and rank renumbering
 after an authorized change to the index rows.
 
@@ -441,7 +444,7 @@ a count is needed, compute it from the rows instead, for example
 - Two open pull requests can each pick the same next number and each pass CI
   (`mise run number:next -- todo` makes that rare). Their index rows do not
   conflict once the merge drivers are registered (`mise run git:merge-drivers`;
-  root `AGENTS.md`, "Merging `main` into a branch"), but the claim file each
+  [git-workflow.md](development/git-workflow.md#merging-main-into-a-branch)), but the claim file each
   adds under `number-claims/todo/` does, so the
   second cannot merge until it renumbers (`tests/unit/number-claims.test.ts`
   requires a claim for every number from 7500). If a clash still reaches
@@ -453,3 +456,105 @@ Live-provider and platform runs that need a login, real hardware or two
 machines are the most common open gate. They are batched, with every other
 human-only item, in the
 [manual-test checklist](todo/manual-test/7568-manual-test-checklist.md).
+
+### Sorting to-dos
+
+These rules apply to every pass that sorts, classifies or audits to-dos under
+`docs/todo/` (moving human-only work to the manual-test checklist, setting
+Status and Needs you) and to every worker acting on a to-do. The folder, status
+and checklist rules are in the sections above; this one adds the checklist each
+pass applies and limits what a pass may change.
+
+#### Human-only checklist
+
+Read each open task's full Problem, Context, Investigation and Decisions and
+the file's Current state. Include each **Needs verification** item or open
+question that names a run. Classify the action that remains. If it only waits
+for a release, a configured CI or other automated run, a recurrence or a date,
+it is `blocked` regardless of the runner's host requirements. Apply every line
+below to any remaining work, including arranging or performing a manual run.
+One yes makes that work human-only regardless of its status line.
+
+1. **An OS or architecture the fleet lacks.** Windows (including Git for
+   Windows and WSL), arm64 Linux or an arm64-only image run, an Intel Mac or
+   another macOS version than the nodes run, a physical iOS device, a signed
+   or notarised build.
+2. **More than one machine.** Two real machines, a command node and a leaf,
+   SSH between hosts, a tailnet, or federation across hosts. Two `dev:test`
+   profiles on one host are agent work.
+3. **Privileged host or daemon setup.** Rootful Docker, or a host where the
+   rootful daemon may be used; Docker Desktop; root or `sudo` on a node;
+   installing system packages there (`passt`, `vpnkit`, Xvfb); kernel,
+   `sysctl` or AppArmor settings; firewall or network changes on a node; real
+   DNS or certificates.
+4. **The OS credential store.** Creating, reading, unlocking or deleting a
+   macOS Keychain item (`security`, the login keychain), the Linux secret
+   service, or answering a keychain or macOS privacy prompt.
+5. **A real display or desktop session.** Setting up a display, window
+   manager or desktop session on a node; a physical monitor, several displays
+   or HiDPI scaling; a native window, menu, Dock, tray, notification or
+   clipboard check a person has to look at. Running headless Chromium,
+   headless Electron or a display already installed for agents (see
+   [Electron specs and their display](development/agent-testing.md#electron-specs-and-their-display))
+   is agent work.
+6. **Physical access.** Sleep and wake, closing a lid, power loss or reboot of
+   a node, unplugging a cable or switching networks, a USB device, or a person
+   speaking, listening or watching.
+7. **Real accounts or money.** A real or billed provider login, paid model
+   turns, or the user's GitHub, npm, Apple or other accounts.
+8. **The user's real install or data.** The production app, its data
+   directory, stores, logs or Keychain items, or the state of the user's own
+   machines.
+9. **A decision or outward action reserved to the user.** Wording such as
+   "user's decision", "product call", "scope call", "needs approval" or
+   "maintainer action"; publishing, cutting a release, deploying the site,
+   GitHub settings or rulesets, filing an upstream report, or destructive
+   cleanup on nodes.
+
+Work an agent can start and finish in an isolated worktree on one headless
+Linux node (rootless Docker) or a macOS node, with loopback fake models,
+throwaway profiles, headless browsers or the iOS simulator, is agent work.
+
+Before finishing a pass:
+
+- **Never leave a task unclassified.** Each open task in scope ends up agent
+  work, `blocked`, or human-only. A task that meets a line only in part is
+  split as [Human-only work](#human-only-work) describes. When
+  you cannot tell, treat it as human-only and say in the checklist item which
+  line it met.
+- **Sweep for missed items.** Search the files in scope for terms that point
+  to a human requirement, for example
+  `rg -n -i '\b(windows|wsl|arm64|aarch64|intel mac|physical ios device|signed build|two (real )?machines|tailnet|rootful|docker desktop|sudo|apparmor|sysctl|keychain|secret service|display setup|(set up|setting up|configure) (a |the )?display|window manager|physical monitor|desktop session|physical access|paid model turns|billed provider login|user.s (decision|real install|real data)|maintainer action|needs approval|cut a release|file an upstream report)\b' docs/todo/<area>/`.
+  Review the matches in context and group them by open task. Report each
+  candidate task once, with the checklist item it moved to or a one-line
+  reason it stayed. Skip matches that refer only to closed work or background
+  context. The full checklist still applies to every open task in scope.
+
+#### Stay inside the ticket's scope
+
+- **Change a to-do's standing only when the ticket or your own edit requires
+  it.** Change Status, Needs you, Criticality or rank, or retire, merge,
+  renumber or move a file, only when the ticket names that file and that
+  change or when an authorized edit to the file's tasks requires it under
+  [Maintaining the folders](#maintaining-the-folders). Finishing or
+  moving the last open task can require retirement. Narrowing or unblocking a
+  task, including by recording verification evidence, can change Status and
+  Needs you. A change to the most serious remaining work can require a new
+  rating.
+- **Renumber ranks after an authorized index change.** An in-scope row
+  insertion, removal or move authorizes renumbering the affected folder index
+  to `1..n` in the resulting row order. Any further change to relative order
+  or Criticality needs its own authorization under the scope rule.
+- **Never act on your own judgement of a file's state.** Do not retire a
+  file, mark a task done or obsolete, or re-rate a file because it looks
+  finished, stale or less important. Report the evidence (a merged pull
+  request, a commit, a check you ran) as a finding and leave the file as it
+  is, unless the ticket asks you to act on it.
+- **Report every change to a file's standing.** Report mechanical rank shifts
+  once per affected index and name the authorized row change that caused them.
+  For all other changes to Status, Needs you, Criticality, rank or existence,
+  list each affected file and the ticket line or authorized task edit that
+  directly required it. Cite a recorded result when it changes who can act.
+  A verifier treats an unreported change or a change without an authorized
+  cause as out of scope.
+

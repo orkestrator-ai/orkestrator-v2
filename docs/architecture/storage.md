@@ -31,6 +31,29 @@ namespace), their per-file lock files and five-deep backup ladders.
 | `apps/backend/src/core/storage/test-support.ts` | Test helpers: seed, read and inspect stores |
 | `apps/backend/src/core/storage/writer-guards-test-support.ts` | The writer guard's static analysis; its tests are `storage/writer-guards.test.ts` (the facade's stores), `storage/writer-guards-raw.test.ts` (raw `StorageDatabase` writers) and `storage/writer-guards-analysis.test.ts` (fixtures for the analysis itself) |
 
+## Storage rules
+
+Rules for any change to stored state. The sections below give the reasons.
+
+- Never hold a SQLite transaction across an `await`; `bun:sqlite` blocks the
+  event loop while it waits for a lock. Use `updateStore` (or `updateStoreRow`
+  for one row) for a synchronous read-modify-write, `serialize` (a lease,
+  usually through the owning repository's `enqueue*Mutation`) for one that
+  awaits, and `atomically` to commit several stores together. Under a per-key
+  lease, write only that key's row.
+- Give each store one kind of writer: `saveJson`/`saveSensitiveJson`/
+  `deleteStore` awaited inside the store's lease, or `updateStore`/
+  `updateStoreRow`, never both. `storage/writer-guards.test.ts` enforces it.
+- `StorageService` is a facade over per-store repositories sharing one
+  `StorageContext`; add store code to the owning repository and expose it
+  through that repository's area type (`KanbanStorage`, a `Pick` reached as
+  `storage.kanban`) or, for repositories without one yet, a forwarder on the
+  facade, never a base class ([Code layout](#code-layout)).
+- An older record shape is upgraded once by a migration
+  (`storage/record-upgrades.ts`), not by a reader on every load.
+- Tests seed and inspect stores through `storage/test-support.ts`, never by
+  writing JSON into a data directory.
+
 ## Code layout
 
 The storage layer is the `apps/backend/src/core/storage/` folder. Backend code
@@ -199,6 +222,8 @@ a primitive or a repository helper the facade does not expose use
 
 ## What stays a file
 
+Beside `orkestrator.sqlite`, the data directory holds:
+
 - `config.json` and `agent-platforms.json`. The Electron main process and the
   toolchain installer read them, and on first run write them, before the
   backend starts. Those run under Node, which has no `bun:sqlite`. They keep
@@ -217,10 +242,11 @@ a primitive or a repository helper the facade does not expose use
   a second per terminal, which would churn the database and compete for its
   single write lock.
 - MCP management state (`mcp-management/`).
+- `toolchains/`: versioned, hash-verified Codex, OpenCode, Claude Code and other
+  managed agent executables, shared by local environments.
 - Blobs: build-pipeline transcript chunks (`build-pipeline-transcripts/chunks/`,
   immutable and content-addressed), web-annotation images
-  (`web-annotations/<env>/assets/`), Kanban images, terminal buffers, logs,
-  toolchains.
+  (`web-annotations/<env>/assets/`), Kanban images, terminal buffers, logs.
 
 ### Engines on the database
 

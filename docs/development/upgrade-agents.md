@@ -4552,11 +4552,56 @@ newer toolchains and provider-created session data are not themselves rolled
 back; verify that a session created by the newer release can still be resumed if
 downgrade compatibility matters.
 
+## Updating Bun and lockfiles
+
+When bumping the Bun runtime, changing a dependency, or changing package
+metadata that Bun records (including a workspace package's `version`),
+regenerate lockfiles with the Bun version pinned by `mise.toml`. Do not hand-edit
+`bun.lock`, and do not omit a lockfile change just because no dependency version
+changed.
+
+Regenerate every tracked lockfile from the directory that owns it. The root
+install does not replace the standalone Claude bridge lockfile:
+
+```bash
+mise exec -- bun install
+mise exec -- bun install --cwd bridges/claude-bridge
+```
+
+Review the lockfile diff, then prove both files are current by repeating the
+installs in frozen mode and running the drift test:
+
+```bash
+git diff -- bun.lock bridges/claude-bridge/bun.lock
+mise exec -- bun install --frozen-lockfile
+mise exec -- bun install --cwd bridges/claude-bridge --frozen-lockfile
+mise exec -- bun test tests/unit/version-drift.test.ts
+```
+
+If another standalone `bun.lock` that installs in place is added later, add its
+owning directory to both command lists and to the lockfile coverage in
+`tests/unit/version-drift.test.ts`.
+
+The lockfiles under `packages/cli/bridge-runtimes/<bridge>/` and
+`packages/cli/release-runtime/` are packaging inputs. Never run `bun install`
+in those directories, and never plan it as validation: each bridge
+manifest names a patch that is not in its directory (packaging copies it in), so
+the install always fails. Regenerate them with
+`bun packages/cli/scripts/lock-bridge-runtimes.ts`;
+`packages/cli/tests/cli.test.ts` checks them.
+
+`docker/artifact-preview-worker/package-lock.json` is the one npm lockfile: the
+worker image runs Node and installs with `npm ci`. When the backend's
+`playwright-core` pin changes, update that directory's `package.json` and
+regenerate the lockfile with the base image's own npm (`npm install
+--package-lock-only --ignore-scripts` in a container of the worker image); the
+drift test checks the manifest, lockfile, backend pin and base-image tag agree.
+
 ## Other dependencies
 
 Everything that is not an agent SDK or CLI (renderer and backend libraries,
 Electron, Bun, Docker image tools, CI actions) follows the same lockfile rules
-(AGENTS.md, *Updating Bun and lockfiles*) plus these. Outstanding upgrades are
+([Updating Bun and lockfiles](#updating-bun-and-lockfiles)) plus these. Outstanding upgrades are
 tracked in [`docs/todo/cross-cutting/0032-dependency-upgrades.md`](../todo/cross-cutting/0032-dependency-upgrades.md).
 
 Finding what is outdated: `mise exec -- bun outdated --filter='*'` and

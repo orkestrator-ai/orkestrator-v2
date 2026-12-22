@@ -30,3 +30,20 @@ default 1 s timeout. A busy host can take longer than that to transpile and
 evaluate the graph. Awaiting `import("@/components/layout/shell-features")`
 inside `act` after the placeholder assertion would keep the cold check and
 remove the timer. Reproduce it under `scripts/test-under-contention.ts` first.
+
+## Recurrence (2026-12-22)
+
+First recorded on its branch as case 10545, and folded in here when that branch
+merged the base that added this case. The number 10545 stays claimed.
+
+- **Branch and base:** `agents-md-split-5dde1314e957-r1` at `34ca40a90`, base
+  `fd9782517ab8948af506a540c270fd9ab6b5a181`. The branch changes no files panel
+  code.
+- **Command:** `mise run test:files -- ./apps/web/src/components/layout/shell-lazy-features.test.tsx`
+  on Linux (12 CPUs) with a load average of about 27 from other work.
+- **Failure:** the `waitFor` at line 48 gave up after 1206.85 ms with the
+  loading placeholder still shown. 5 of 6 cases passed.
+- **Isolated rerun:** the same command passed on the next two runs, and the
+  file passed once beside three other files.
+- **Recurrence check:** `open`.
+- **Next evidence:** the import's duration when the wait gives up.

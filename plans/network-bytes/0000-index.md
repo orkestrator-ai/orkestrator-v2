@@ -23,7 +23,7 @@ This board turns [`docs/reports/2026-12-11-network-bytes-review.md`](../../docs/
 - **Dropping a finding.** If a re-check shows a finding is wrong or already fixed, set the ticket to `dropped` with a dated reason in Notes. Do not delete the file.
 - **Never tick partial work.** Work outside a ticket's scope gets a new ticket with the next free ID in its phase.
 - **Measure where the ticket says so.** The repository's rule is in [efficiency-harness.md](../../docs/development/efficiency-harness.md#rules-for-efficiency-changes): a small fix whose mechanism is plain ships without a measurement; a new wire form or transport gets a baseline first. Phase 1 needs none. Phase 2 and 3 tickets name theirs in the first work boxes.
-- **Validation.** Follow `AGENTS.md` ("Choosing validation for a change"). Each ticket lists the scenario suites its area adds.
+- **Validation.** Follow the testing guide ("Choosing validation for a change"). Each ticket lists the scenario suites its area adds.
 - **Paid provider calls.** No ticket's tests may make them. Where behaviour can only be judged on a real model, the ticket says so under *Needs live evidence or user approval*: ask the user first.
 
 ## Phases

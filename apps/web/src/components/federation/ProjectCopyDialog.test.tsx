@@ -533,7 +533,7 @@ describe("portable worker GitHub access that was saved earlier", () => {
     saveSync?: string;
     approval?: { state: string; resolved: Array<Record<string, unknown>> };
   }) {
-    const { clock } = installFakeReadCoordinator();
+    const environment = installFakeReadCoordinator();
     let read = 0;
     let copy = 0;
     invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
@@ -566,49 +566,64 @@ describe("portable worker GitHub access that was saved earlier", () => {
     );
     await screen.findByLabelText("Location on Build box");
     fireEvent.click(screen.getByRole("button", { name: approval ? "Approve and copy" : "Copy" }));
-    return clock;
+    return environment;
   }
 
-  const tick = (clock: { advance: (ms: number) => Promise<unknown> }) =>
-    act(async () => {
+  /**
+   * Advances past one access poll. The poll starts in an effect that can run
+   * after the waiting text is on screen; advancing before then would schedule
+   * it past the only tick, and it would never run (flake 10523).
+   */
+  const tick = async ({ clock, coordinator }: ReturnType<typeof installFakeReadCoordinator>) => {
+    await waitFor(() =>
+      expect(
+        coordinator
+          .getDiagnostics()
+          .entries.some(
+            ({ id, timerDueAt }) => id.includes("project-copy-github") && timerDueAt !== null,
+          ),
+      ).toBe(true),
+    );
+    await act(async () => {
       await clock.advance(2000);
     });
+  };
 
   test("a grant still syncing resumes its wait without writing it again", async () => {
-    const clock = await start({
+    const environment = await start({
       reads: [trusted("pending"), trusted("pending"), trusted("synced")],
     });
     await screen.findByText(/Waiting for this worker/);
     expect(calls("set_worker_github_access")).toHaveLength(0);
     expect(calls("copy_project_to_node")).toHaveLength(0);
-    await tick(clock);
+    await tick(environment);
     expect(calls("copy_project_to_node")).toHaveLength(0);
-    await tick(clock);
+    await tick(environment);
     await waitFor(() => expect(calls("copy_project_to_node")).toHaveLength(1));
     expect(calls("set_worker_github_access")).toHaveLength(0);
   });
 
   test("a failed status read keeps waiting and the copy starts once the grant syncs", async () => {
-    const clock = await start({
+    const environment = await start({
       reads: [trusted("pending"), new Error("connection reset"), trusted("synced")],
     });
     await screen.findByText(/Waiting for this worker/);
-    await tick(clock);
+    await tick(environment);
     await screen.findByText(/Could not check this worker’s sync/);
     expect(screen.queryByText(/Sync failed/) === null).toBe(true);
     expect(screen.queryByText("Trust host and copy") === null).toBe(true);
-    await tick(clock);
+    await tick(environment);
     await waitFor(() => expect(calls("copy_project_to_node")).toHaveLength(1));
     expect(calls("set_worker_github_access")).toHaveLength(0);
   });
 
   test("a failed status read followed by a revocation never copies", async () => {
-    const clock = await start({
+    const environment = await start({
       reads: [trusted("pending"), new Error("connection reset"), { ...worker }],
     });
     await screen.findByText(/Waiting for this worker/);
-    await tick(clock);
-    await tick(clock);
+    await tick(environment);
+    await tick(environment);
     await screen.findByText(/GitHub access changed/);
     expect(calls("copy_project_to_node")).toHaveLength(0);
     expect(calls("set_worker_github_access")).toHaveLength(0);
@@ -647,7 +662,7 @@ describe("portable worker GitHub access that was saved earlier", () => {
   });
 
   test("Try again waits for a grant that has not synced, then retries the copy", async () => {
-    const clock = await start({
+    const environment = await start({
       reads: [trusted("failed"), trusted("pending"), trusted("synced")],
       copies: [failedClone, record("cloning")],
     });
@@ -658,7 +673,7 @@ describe("portable worker GitHub access that was saved earlier", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText(/Waiting for this worker/);
     expect(calls("copy_project_to_node")).toHaveLength(1);
-    await tick(clock);
+    await tick(environment);
     await waitFor(() => expect(calls("copy_project_to_node")).toHaveLength(2));
     expect(calls("set_worker_github_access")).toHaveLength(0);
   });

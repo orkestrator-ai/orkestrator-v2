@@ -4692,7 +4692,7 @@ describe("AgentInfoButton backend-owned steering", () => {
   function seedProjection(
     tabId = TAB_ID,
     phase: NativeAgentSessionProjection["turn"]["phase"] = "running",
-    platform: "codex" | "pi" = "codex",
+    platform: "codex" | "pi" | "claude" = "codex",
   ) {
     const key = createSessionKey(ENVIRONMENT_ID, tabId);
     appCommandStore(nativeAgentProjectionStore)
@@ -4785,6 +4785,35 @@ describe("AgentInfoButton backend-owned steering", () => {
     expect((call[1] as { action: object }).action).not.toHaveProperty("requestId");
     await waitFor(() => expect(input.value).toBe(""));
     expect(mockToastSuccess).toHaveBeenCalledWith("Sent to the active turn");
+  });
+
+  test("offers Interrupt and send for Claude only, and passes it on", async () => {
+    seedRunningCodex();
+    const codex = renderInAppCommandScope(<AgentInfoButton activeTab={codexTab()} />);
+    open();
+    expect(screen.queryByRole("button", { name: "Interrupt and send" }) === null).toBe(true);
+    codex.unmount();
+
+    seedProjection(TAB_ID, "running", "claude");
+    steerOutcome({ outcome: "applied" });
+    renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);
+    open();
+    fireEvent.change(screen.getByPlaceholderText("Correct or redirect Claude Code"), {
+      target: { value: "use the new schema" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Interrupt and send" }));
+    await waitFor(() =>
+      expect(mockToastSuccess).toHaveBeenCalledWith(
+        "Interrupted Claude Code. It reads your message next.",
+      ),
+    );
+    const call = nativeInvokeMock.mock.calls.find(
+      ([command]) => command === "perform_native_agent_session_action",
+    );
+    expect(call?.[1]).toMatchObject({
+      agent: "claude",
+      action: { kind: "steer", text: "use the new schema", interrupt: true },
+    });
   });
 
   test("binds the steer to the turn the box shows (to-do 8107 (retired))", async () => {

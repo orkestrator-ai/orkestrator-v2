@@ -590,6 +590,8 @@ export function createWorkflowsApi(client: BackendClient) {
     agent: NativeAgentClientPlatform;
     logicalSessionKey: string;
     messageId: string;
+    /** Stop the running step first (`capabilities.actions.interruptAndSend`). */
+    interrupt?: boolean;
   }): Promise<NativeAgentSessionActionOutcome | null> {
     return asWebModel(native().steer_native_agent_queued_prompt(input));
   }

@@ -337,3 +337,25 @@ describe("directSteerNotice", () => {
     });
   });
 });
+
+describe("a steer that waits for the current step", () => {
+  const waiting = { outcome: "applied", reading: "waiting" } as const;
+
+  test("is not reported as already read", () => {
+    const message = "Claude will read your message after its current step";
+    expect(autoSteerNotice(waiting, "Claude")).toEqual({ tone: "success", message });
+    expect(directSteerNotice(waiting, "Claude")).toEqual({ tone: "success", message });
+  });
+
+  test("an interrupting one says the step was stopped", () => {
+    const message = "Interrupted Claude. It reads your message next.";
+    expect(autoSteerNotice(waiting, "Claude", true)?.message).toBe(message);
+    expect(directSteerNotice(waiting, "Claude", undefined, true).message).toBe(message);
+  });
+
+  test("an interrupting one that missed its turn says where it went", () => {
+    expect(
+      directSteerNotice({ deliveredAs: "queued" }, "Claude", undefined, true).message,
+    ).toContain("queued as the next turn");
+  });
+});

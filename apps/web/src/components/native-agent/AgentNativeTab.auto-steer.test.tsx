@@ -43,6 +43,8 @@ const realPaneLayoutPersistenceSnapshot = { ...realPaneLayoutPersistence };
 const realNativeComposeBarPasteSnapshot = { ...realNativeComposeBarPaste };
 
 let providerSteers = true;
+/** What the projection adds for one test: queue rows, waiting steers, a phase. */
+let projectionExtras: Partial<NativeAgentSessionProjection<NativeMessage>> = {};
 
 function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<NativeMessage> {
   return {
@@ -70,7 +72,7 @@ function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<Nativ
       slashCommands: true,
       backgroundTasks: false,
       composer: { provider: true, model: true, reasoning: true, speed: true, mode: true },
-      actions: { steer: providerSteers },
+      actions: { steer: providerSteers, interruptAndSend: agent === "claude" },
     },
     slashCommandCatalogue: { status: "ready", revision: 1, enhanced: true },
     slashCommands: [
@@ -91,6 +93,7 @@ function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<Nativ
     ],
     revision: 1,
     generation: "generation-1",
+    ...projectionExtras,
   } as NativeAgentSessionProjection<NativeMessage>;
 }
 
@@ -246,6 +249,7 @@ afterEach(() => {
   refreshError = false;
   steerOutcome = { outcome: "applied" };
   providerSteers = true;
+  projectionExtras = {};
   resetSonnerMocks();
   appCommandStore(configStore).getState().setConfig(configSnapshot);
   steerNativeAgentQueuedPromptMock.mockClear();
@@ -525,4 +529,160 @@ test("an unknown auto-steer rehydrates backend recovery without restoring or res
   expect(steerNativeAgentQueuedPromptMock).toHaveBeenCalledTimes(1);
   expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
   expect(draftText(tabId) ?? "").toBe("");
+});
+
+describe("AgentNativeTab interrupt and send", () => {
+  const interruptButton = () => screen.queryByRole("button", { name: "Interrupt and send" });
+  const queued = [{ id: "queued-1", text: "use the new schema" }];
+
+  async function renderTab(
+    tabId: string,
+    platform: NativeAgentTabData["platform"],
+    text = "stop and read this",
+  ) {
+    appCommandStore(nativeComposeStore)
+      .getState()
+      .updateDraft(createSessionKey("env-1", tabId), { text });
+    const view = renderInAppCommandScope(
+      <AgentNativeTab tabId={tabId} data={identity(platform)} isActive />,
+    );
+    await screen.findByRole("textbox");
+    await waitFor(() => expect(sessionProjectionMock).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    return view;
+  }
+
+  test("a message that would auto-steer can interrupt Claude instead", async () => {
+    setAutoSteer(true);
+    steerOutcome = { outcome: "applied", reading: "waiting" };
+    await renderTab("tab-interrupt", "claude");
+    await act(async () => {
+      fireEvent.click(interruptButton()!);
+    });
+    await waitFor(() => expect(steerNativeAgentQueuedPromptMock).toHaveBeenCalledTimes(1));
+    expect(steerNativeAgentQueuedPromptMock.mock.calls[0]![0]).toMatchObject({
+      messageId: enqueuedId(),
+      interrupt: true,
+    });
+    await waitFor(() =>
+      expect(mockToastSuccess.mock.calls.map((call) => call[0])).toContain(
+        "Interrupted Claude. It reads your message next.",
+      ),
+    );
+  });
+
+  test("a plain send to Claude steers without interrupting", async () => {
+    setAutoSteer(true);
+    steerOutcome = { outcome: "applied", reading: "waiting" };
+    await renderTab("tab-no-interrupt", "claude");
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    });
+    await waitFor(() => expect(steerNativeAgentQueuedPromptMock).toHaveBeenCalledTimes(1));
+    expect(steerNativeAgentQueuedPromptMock.mock.calls[0]![0]).not.toHaveProperty("interrupt");
+    await waitFor(() =>
+      expect(mockToastSuccess.mock.calls.map((call) => call[0])).toContain(
+        "Claude will read your message after its current step",
+      ),
+    );
+  });
+
+  test("a typed /steer can interrupt", async () => {
+    setAutoSteer(false);
+    await renderTab("tab-interrupt-command", "claude", "/steer use the new schema");
+    await act(async () => {
+      fireEvent.click(interruptButton()!);
+    });
+    await waitFor(() => expect(performNativeAgentSessionActionMock).toHaveBeenCalledTimes(1));
+    const [input] = performNativeAgentSessionActionMock.mock.calls[0] as unknown as [
+      { action: unknown },
+    ];
+    expect(input.action).toMatchObject({
+      kind: "steer",
+      text: "use the new schema",
+      interrupt: true,
+    });
+  });
+
+  test("with Auto-steer off, only the queue row offers it", async () => {
+    setAutoSteer(false);
+    projectionExtras = { queue: { items: queued } as never };
+    await renderTab("tab-interrupt-row", "claude");
+    expect(interruptButton() === null).toBe(true);
+    await act(async () => {
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Interrupt and send queued prompt 1 of 1/ }),
+      );
+    });
+    await waitFor(() => expect(steerNativeAgentQueuedPromptMock).toHaveBeenCalledTimes(1));
+    expect(steerNativeAgentQueuedPromptMock.mock.calls[0]![0]).toMatchObject({
+      messageId: "queued-1",
+      interrupt: true,
+    });
+  });
+
+  test.each([
+    ["another agent", "cursor", "running"],
+    ["no running turn", "claude", "idle"],
+  ] as const)("is not offered with %s", async (_name, platform, phase) => {
+    setAutoSteer(true);
+    projectionExtras = { queue: { items: queued } as never, turn: { phase } };
+    await renderTab(`tab-interrupt-${platform}-${phase}`, platform);
+    await screen.findByText("use the new schema");
+    expect(screen.queryAllByRole("button", { name: /Interrupt and send/ })).toHaveLength(0);
+  });
+
+  test("a waiting message survives a remount and leaves once it is read", async () => {
+    projectionExtras = {
+      waitingSteers: [
+        { requestId: "steer-1", text: "check the logs", createdAt: "2026-12-22T12:00:00Z" },
+      ],
+    };
+    const first = await renderTab("tab-waiting", "claude", "");
+    expect((await screen.findByTestId("compose-waiting-message")).textContent).toContain(
+      "Waiting for Claude's current step",
+    );
+    first.unmount();
+    await renderTab("tab-waiting", "claude", "");
+    expect(await screen.findByTestId("compose-waiting-message")).toBeTruthy();
+
+    const sessionKey = createSessionKey("env-1", "tab-waiting");
+    await act(async () => {
+      const store = appCommandStore(nativeAgentProjectionStore).getState();
+      const { waitingSteers: _read, ...current } = store.projections.get(sessionKey)!;
+      projectionExtras = {};
+      store.setProjection(sessionKey, { ...current, revision: current.revision + 1 });
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("compose-waiting-message") === null).toBe(true),
+    );
+  });
+
+  test("a waiting message is not repeated beside its transcript row", async () => {
+    projectionExtras = {
+      waitingSteers: [
+        { requestId: "steer-1", text: "check the logs", createdAt: "2026-12-22T12:00:00Z" },
+        { requestId: "steer-2", text: "then the docs", createdAt: "2026-12-22T12:00:01Z" },
+      ],
+      messages: [
+        {
+          id: "steer:steer-1",
+          role: "user",
+          content: "check the logs",
+          parts: [{ type: "text", content: "check the logs" }],
+          createdAt: "2026-12-22T12:00:00Z",
+          timestamp: "2026-12-22T12:00:00Z",
+        } as never,
+      ],
+    };
+    await renderTab("tab-waiting-read", "claude", "");
+    // The transcript and the session state arrive in separate reads.
+    await waitFor(() =>
+      expect(
+        screen.getAllByTestId("compose-waiting-message").map((row) => row.textContent),
+      ).toEqual([expect.stringContaining("then the docs")]),
+    );
+  });
 });

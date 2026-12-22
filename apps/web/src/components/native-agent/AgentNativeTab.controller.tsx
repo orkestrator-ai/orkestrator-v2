@@ -203,6 +203,7 @@ import { queuedPromptControlRestore, transferredDraftControls } from "./queued-p
 import {
   autoSteerNotice,
   attachmentsSteerByPath,
+  deliveredSteerMessage,
   queuedPromptSteerable,
   directSteerNotice,
   recoveredSteerNotice,
@@ -1996,6 +1997,9 @@ export function SharedNativeAgentController({
   // Auto-steer needs what a queued prompt's Steer button needs.
   const steerAvailable =
     isRunning && !recoverableDispatch && projection?.capabilities?.actions?.steer === true;
+  // "Interrupt and send", beside each steer control. Claude only for now.
+  const interruptAvailable =
+    steerAvailable && projection?.capabilities?.actions?.interruptAndSend === true;
   const autoSteerEnabled = config.global.autoSteer === true;
   // Everything that locks sending except this tab's own submission, which
   // the composer handles itself (a Send pressed meanwhile is held).
@@ -2032,11 +2036,11 @@ export function SharedNativeAgentController({
   // Auto-steer, run after the queued message is safely stored and the
   // composer released: it waits on the provider, the user does not (FB-2).
   const steerQueuedMessage = useCallback(
-    async (messageId: string) => {
+    async (messageId: string, interrupt = false) => {
       try {
-        const outcome = await steerQueued(messageId);
+        const outcome = await steerQueued(messageId, { interrupt });
         rememberSteerRefusal(messageId, steerRefusalNote(outcome, label));
-        const notice = autoSteerNotice(outcome, label);
+        const notice = autoSteerNotice(outcome, label, interrupt);
         if (notice?.tone === "success") toast.success(notice.message);
         else if (notice) toast.info(notice.message);
       } catch (error) {
@@ -2515,6 +2519,8 @@ export function SharedNativeAgentController({
         openingPrompt?: CoordinatorOpeningPrompt;
         /** Sent from the composer, which is cleared and reopened at Send. */
         composer?: boolean;
+        /** "Interrupt and send": if this steers, stop the running step first. */
+        interrupt?: boolean;
       },
     ): Promise<boolean> => {
       if (queueEditPendingRef.current) return false;
@@ -2546,6 +2552,7 @@ export function SharedNativeAgentController({
             platform,
             sessionId: projection?.sessionId ?? data.sessionId,
             behindSend: true,
+            ...(submitOptions.interrupt ? { interrupt: true } : {}),
           },
         });
         return false;
@@ -2862,12 +2869,13 @@ export function SharedNativeAgentController({
               submittedAttachments.map(({ name, path }) => ({ name, path })),
             ),
             ...(expectedRunId ? { expectedRunId } : {}),
+            ...(submitOptions?.interrupt ? { interrupt: true } : {}),
           });
           if (outcome.outcome === "applied") {
             // Also a steer that missed its turn: the backend sent it as a new
             // turn or queued it (`deliveredAs`), so there is nothing to resend.
             clearSent();
-            const notice = directSteerNotice(outcome, label);
+            const notice = directSteerNotice(outcome, label, undefined, submitOptions?.interrupt);
             if (notice.tone === "success") toast.success(notice.message);
             else toast.info(notice.message);
             return true;
@@ -2967,6 +2975,7 @@ export function SharedNativeAgentController({
             ...(requestId ? { requestId } : {}),
             ...(modeOverride ? { modeOverride } : {}),
             literal,
+            ...(submitOptions?.interrupt ? { interrupt: true } : {}),
             draftText: draft.text,
             heldAt: Date.now(),
             platform,
@@ -3218,7 +3227,7 @@ export function SharedNativeAgentController({
             );
           }
           // Steering waits on the provider; the composer does not wait for it.
-          if (autoSteer) void steerQueuedMessage(queueItemId);
+          if (autoSteer) void steerQueuedMessage(queueItemId, submitOptions?.interrupt);
           return true;
         }
         const outcome = await send(prompt, options);
@@ -3238,7 +3247,9 @@ export function SharedNativeAgentController({
             // make it look delivered, even if the queue drains immediately.
             removeSubmittedRow();
             toast.info("Message queued");
-            if (autoSteer) void steerQueuedMessage(outcome.requestId);
+            if (autoSteer) {
+              void steerQueuedMessage(outcome.requestId, submitOptions?.interrupt);
+            }
           }
           // The transcript echo may already have cleared this prompt, and a
           // dispatch can take long enough for the next one to be typed since.
@@ -3386,7 +3397,7 @@ export function SharedNativeAgentController({
   }, [submit]);
 
   const sendFromComposer = useCallback(
-    (text: string, options?: { literal: true }) => {
+    (text: string, options?: { literal?: true; interrupt?: true }) => {
       void submit(text, undefined, false, undefined, {
         ...options,
         preflight: true,
@@ -4166,6 +4177,7 @@ export function SharedNativeAgentController({
         if (cancelled || !isCurrent()) return;
         void submit(heldSubmit.text, heldSubmit.requestId, false, heldSubmit.modeOverride, {
           literal: heldSubmit.literal,
+          ...(heldSubmit.interrupt ? { interrupt: true } : {}),
           preflight: true,
           composer: true,
         });
@@ -4772,6 +4784,18 @@ export function SharedNativeAgentController({
       ? [{ id: item.id, text: item.text, note: "Adding to queue…" }]
       : [],
   );
+  // Accepted steers the agent has not read. The backend owns the list, so it
+  // is right after a tab switch or reload; one whose transcript row is already
+  // here has been read, whatever the last state read said.
+  const waitingSteerRows = (projection?.waitingSteers ?? [])
+    .filter(
+      (steer) => !projection?.messages.some((message) => message.id === `steer:${steer.requestId}`),
+    )
+    .map((steer) => ({
+      id: steer.requestId,
+      text: steer.text,
+      note: `Waiting for ${label}'s current step`,
+    }));
   const composerSendState = {
     sendingHeld,
     sendingHeldReason,
@@ -4783,6 +4807,7 @@ export function SharedNativeAgentController({
     capabilities: projection?.capabilities,
     autoSteerEnabled,
     steerAvailable,
+    interruptAvailable,
     isReadOnlyCoordinator,
     pendingHandoff: Boolean(handoff.pendingHistory),
   };
@@ -5131,10 +5156,10 @@ export function SharedNativeAgentController({
   // The same gate the composer applies to a typed `/steer`.
   const steerQueuedPrompt =
     isRunning && !recoverableDispatch && projection?.capabilities?.actions?.steer
-      ? async (message: { id: string }) => {
+      ? async (message: { id: string }, interrupt = false) => {
           let outcome;
           try {
-            outcome = await steerQueued(message.id);
+            outcome = await steerQueued(message.id, { interrupt });
           } catch (error) {
             throw new PromptQueueActionError(
               `Could not steer the running turn: ${
@@ -5150,7 +5175,9 @@ export function SharedNativeAgentController({
           }
           if (outcome.outcome === "applied") {
             rememberSteerRefusal(message.id, undefined);
-            toast.success(`Sent to the active ${label} turn`);
+            toast.success(
+              deliveredSteerMessage(outcome, label, `Sent to the active ${label} turn`, interrupt),
+            );
             return;
           }
           // Delivery is unconfirmed: the recovery card under the
@@ -5168,6 +5195,10 @@ export function SharedNativeAgentController({
                 : `${label} finished the turn before the prompt arrived, so the prompt is still queued.`,
           );
         }
+      : undefined;
+  const interruptWithQueuedPrompt =
+    steerQueuedPrompt && interruptAvailable
+      ? (message: { id: string }) => steerQueuedPrompt(message, true)
       : undefined;
   // The strips above the composer report a failed queue action as a toast.
   const runInlineQueueAction = async (action: () => Promise<unknown>) => {
@@ -5774,7 +5805,10 @@ export function SharedNativeAgentController({
           )}
           onAddressAll={() => switchPlanToBuild(undefined, true)}
           queue={
-            projection?.queue || queuedPromptEditing.editor || provisionalQueueRows.length > 0
+            projection?.queue ||
+            queuedPromptEditing.editor ||
+            provisionalQueueRows.length > 0 ||
+            waitingSteerRows.length > 0
               ? {
                   // A blocked goal turn has no row of its own, but its error and
                   // Retry must still show.
@@ -5786,6 +5820,7 @@ export function SharedNativeAgentController({
                     : null,
                   onOpen: () => setQueueDialogOpen(true),
                   editor: queuedPromptEditing.editor,
+                  waiting: waitingSteerRows,
                   items: [
                     ...queuedMessages.map((message) => {
                       // Annotation requests are frozen briefs, and removing one
@@ -5805,6 +5840,10 @@ export function SharedNativeAgentController({
                         onSteer:
                           steerQueuedPrompt && canSteerQueuedPrompt(message)
                             ? () => runInlineQueueAction(() => steerQueuedPrompt(message))
+                            : undefined,
+                        onInterrupt:
+                          interruptWithQueuedPrompt && canSteerQueuedPrompt(message)
+                            ? () => runInlineQueueAction(() => interruptWithQueuedPrompt(message))
                             : undefined,
                         onEdit:
                           inline && editState !== "local"
@@ -5862,7 +5901,8 @@ export function SharedNativeAgentController({
                   onRemove={async (messageId) => {
                     await removeQueued(messageId);
                   }}
-                  onSteer={steerQueuedPrompt}
+                  onSteer={steerQueuedPrompt ? (message) => steerQueuedPrompt(message) : undefined}
+                  onInterrupt={interruptWithQueuedPrompt}
                   canSteer={canSteerQueuedPrompt}
                   renderMeta={(message) => {
                     const queued = message as Record<string, unknown>;

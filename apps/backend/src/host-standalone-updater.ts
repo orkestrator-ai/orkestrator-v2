@@ -34,6 +34,8 @@ import {
 } from "@orkestrator/protocol/node/standalone-service";
 import { abortableSleep } from "./core/abortable-timing.js";
 import type { HostMaintenanceService } from "./core/host-maintenance.js";
+import { createHelperUpdater } from "./host-helper-update.js";
+import type { UpdateHelperLink } from "./portable-worker/helper.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("updater");
@@ -55,6 +57,9 @@ const log = createLogger("updater");
  * shuts this backend down. The launcher starts the new release; if it never becomes ready
  * the launcher rolls back, and the restored backend reports the job failed
  * from the launcher's evidence.
+ *
+ * On a portable worker whose optional update helper is on, the helper does
+ * this instead and replaces the container too (`host-helper-update.ts`).
  */
 
 type JobReport = Extract<HostUpdaterReport, { type: "job" }>;
@@ -82,6 +87,10 @@ export interface StandaloneUpdaterOptions {
   restartDelayMs?: number;
   idlePollMs?: number;
   portable?: boolean;
+  /** On a portable worker: the way to its optional update helper. */
+  helper?: UpdateHelperLink;
+  /** Test hooks for how the helper's report is polled. */
+  helperTiming?: { pollMs?: number; lostContactMs?: number };
   bunHost?: BunHost;
 }
 
@@ -98,6 +107,18 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
   const running = new Map<string, AbortController>();
   let timers: Array<ReturnType<typeof setTimeout>> = [];
   let unsubscribe: (() => void) | null = null;
+
+  const helper = options.helper
+    ? createHelperUpdater({
+        service,
+        link: options.helper,
+        now,
+        awaitRestart,
+        ...options.helperTiming,
+      })
+    : null;
+  /** Follows a job that an earlier backend process handed to the helper. */
+  let following: AbortController | null = null;
 
   let channel = service.updateChannel();
   let channelGeneration = 0;
@@ -168,14 +189,41 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
     }
   }
 
+  /** Waits for idle when asked, then counts down. False once the job is canceled. */
+  async function awaitRestart(
+    job: HostUpdateJob,
+    target: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const report = (patch: Omit<JobReport, "type" | "jobId">) =>
+      service.report({ type: "job", jobId: job.id, ...patch });
+    if (job.drain === "when-idle") {
+      report({ state: "waiting-for-idle", targetVersion: target });
+      await waitForIdle(job, signal);
+      if (signal.aborted) return false;
+    }
+    const restartAt = now() + restartDelayMs;
+    report({
+      state: "awaiting-restart",
+      targetVersion: target,
+      restartAt: new Date(restartAt).toISOString(),
+    });
+    // Nobody sits at a standalone backend: the countdown is the window in
+    // which a remote client may still cancel.
+    await abortableSleep(Math.max(0, restartAt - now()), signal);
+    return !signal.aborted;
+  }
+
   async function runJob(job: HostUpdateJob, signal: AbortSignal): Promise<void> {
     const report = (patch: Omit<JobReport, "type" | "jobId">) =>
       service.report({ type: "job", jobId: job.id, ...patch });
     try {
+      if (helper?.available() && (await helper.run(job, signal))) return;
       const config = readServiceConfig(layout);
       if (!config) throw new Error(`${layout.serviceFile} is missing; reinstall the service`);
       const currentAtStart = linkedVersion(layout.current);
-      report({ state: "downloading", progressPercent: 0 });
+      // Also takes a job back that the helper would have given another release.
+      report({ state: "downloading", progressPercent: 0, ...(helper ? { helper: false } : {}) });
       const selectedChannel = service.updateChannel();
       const target = job.requestedVersion ?? (await latestVersion(selectedChannel));
       const targetChannel = hostUpdateChannelOfVersion(target);
@@ -230,21 +278,7 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
         signal,
       });
       if (signal.aborted) return;
-      if (job.drain === "when-idle") {
-        report({ state: "waiting-for-idle", targetVersion: target });
-        await waitForIdle(job, signal);
-        if (signal.aborted) return;
-      }
-      const restartAt = now() + restartDelayMs;
-      report({
-        state: "awaiting-restart",
-        targetVersion: target,
-        restartAt: new Date(restartAt).toISOString(),
-      });
-      // Nobody sits at a standalone backend: the countdown is the window in
-      // which a remote client may still cancel.
-      await abortableSleep(Math.max(0, restartAt - now()), signal);
-      if (signal.aborted) return;
+      if (!(await awaitRestart(job, target, signal))) return;
       const recorded = report({ state: "restarting" });
       if (recorded.job?.id !== job.id || recorded.job.state !== "restarting") return;
       await withActivationLock(layout, async () => {
@@ -313,6 +347,11 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
   return {
     start(): void {
       if (unsubscribe) return;
+      if (helper) {
+        following = new AbortController();
+        helper.resume(service.snapshot().job, following.signal);
+        helper.start();
+      }
       unsubscribe = service.subscribe(reconcile);
       reconcile(service.snapshot());
       const initial = setTimeout(() => void check(), INITIAL_CHECK_DELAY_MS);
@@ -326,6 +365,8 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
       unsubscribe = null;
       for (const timer of timers) clearTimeout(timer);
       timers = [];
+      helper?.stop();
+      following?.abort();
       for (const controller of running.values()) controller.abort();
     },
     check,

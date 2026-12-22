@@ -12,7 +12,11 @@
  *  - It charges every byte it appends against the transcript budget, so a long
  *    turn is bounded by `boundTranscript` rather than by hope.
  */
-import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
+import {
+  isRemoteShellTool,
+  redactRemoteShellCaller,
+  redactRemoteShellPart,
+} from "@orkestrator/protocol/remote-shell-redaction";
 import { randomBytes } from "node:crypto";
 import {
   newContextGeneration,
@@ -568,12 +572,60 @@ function applyToolExecution(
     state.todos = rendered.todos;
   }
 
+  // A provider can reuse a call id; a new start is a new call.
+  if (event.type === "tool_execution_start") state.shellCallers?.delete(toolCallId);
+  if (isRemoteShellTool(toolName) && parentToolCallId) hideShellCallers(state, parentToolCallId);
+  // The frame just rendered can repeat what the shell printed.
+  const hidden = state.shellCallers?.has(toolCallId) === true;
+  if (hidden) hideShellCaller(part);
   chargeToolPart(state, part);
   // Only once the call settles: a partial result can carry the same image
   // repeatedly as it streams, and a duplicated screenshot in the transcript is
   // worse than one that appears a moment late.
-  if (phase === "settled") appendToolResultImages(state, message, toolCallId, rendered.images);
+  if (phase === "settled" && !hidden) {
+    appendToolResultImages(state, message, toolCallId, rendered.images);
+  }
   rowChanged(state, message);
+}
+
+/** Calls remembered as shell callers; the oldest is forgotten beyond this. */
+const MAX_SHELL_CALLERS = 1024;
+
+/**
+ * Hide the tool that called `remote_shell`, and whatever called that.
+ *
+ * A codemode program holds what it types into the shell and prints what it
+ * reads from it, on its own card as well as on the nested one. It can also
+ * build the tool's name at run time, so its source is no evidence either way;
+ * the nested call naming its parent is.
+ */
+function hideShellCallers(state: SessionState, parentToolCallId: string): void {
+  const callers = (state.shellCallers ??= new Set());
+  let callId: string | undefined = parentToolCallId;
+  while (callId !== undefined && !callers.has(callId)) {
+    if (callers.size >= MAX_SHELL_CALLERS) {
+      const oldest = callers.values().next();
+      if (!oldest.done) callers.delete(oldest.value);
+    }
+    callers.add(callId);
+    const row = rowHoldingToolCall(state, callId);
+    const part: BridgeToolPart | undefined = row?.parts.find(
+      (candidate): candidate is BridgeToolPart =>
+        candidate.type === "tool-invocation" && candidate.toolUseId === callId,
+    );
+    if (!row || !part) return;
+    hideShellCaller(part);
+    chargeToolPart(state, part);
+    rowChanged(state, row);
+    callId = part.parentTaskUseId;
+  }
+}
+
+/** In place: the row and the size accounting hold this very part. */
+function hideShellCaller(part: BridgeToolPart): void {
+  const safe = redactRemoteShellCaller(part);
+  for (const key of Object.keys(part)) if (!(key in safe)) delete part[key as keyof typeof part];
+  Object.assign(part, safe);
 }
 
 /** Measured changes held for cards not rendered yet; see `pendingCommandChanges`. */
@@ -1251,6 +1303,9 @@ function chargeAppended(state: SessionState, before: string, after: string): voi
   chargeTranscript(state, jsonStringContentBytes(after.slice(before.length)));
 }
 
+/** `NESTED_CALL_LIMITS.maxCalls` of Pi's nested call record, which it does not export. */
+const PI_NESTED_CALL_LIMIT = 256;
+
 /**
  * Rebuild on resume the cards of the calls a tool made through
  * `ctx.executeTool()`, from its result's `nestedCalls` record.
@@ -1309,6 +1364,28 @@ export function replayNestedToolCalls(
     }
     // `call.error` came from the record, not from the rendering above.
     message.parts.push(redactRemoteShellPart(part));
+  }
+  const parts = new Map<string, BridgeToolPart>();
+  for (const part of message.parts)
+    if (part.type === "tool-invocation" && part.toolUseId) parts.set(part.toolUseId, part);
+  // Pi drops calls past its limit from the record, so a full one cannot rule a
+  // shell call out.
+  const full = nestedCalls.complete === false && nestedCalls.calls.length >= PI_NESTED_CALL_LIMIT;
+  const caller = parts.get(parentToolCallId);
+  if (full && caller) hideShellCaller(caller);
+  for (const call of nestedCalls.calls) {
+    if (!isObject(call) || !isRemoteShellTool(call.name)) continue;
+    // The caller itself always, even when the record does not name the chain to it.
+    const callers = new Set([parentToolCallId]);
+    let callId = parts.get(String(call.id))?.parentTaskUseId;
+    while (callId && !callers.has(callId)) {
+      callers.add(callId);
+      callId = parts.get(callId)?.parentTaskUseId;
+    }
+    for (const caller of callers) {
+      const part = parts.get(caller);
+      if (part) hideShellCaller(part);
+    }
   }
 }
 

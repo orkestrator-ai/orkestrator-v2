@@ -578,6 +578,12 @@ export interface SessionState {
    * from the transcript simply fails the lookup.
    */
   toolCallRows?: Map<string, string>;
+  /**
+   * Calls seen to call `remote_shell` through `ctx.executeTool()`, by tool call
+   * id. Every later frame of one is shown without its content. Runtime-only
+   * and bounded.
+   */
+  shellCallers?: Set<string>;
   /** Transient identities awaiting Pi's append; converted to stable ids next frame. */
   historyMessages?: Map<string, object>;
   /** Bounded live row -> Pi entry ids; persisted across detach and bridge restart. */

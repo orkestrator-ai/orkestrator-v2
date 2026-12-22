@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   isRemoteShellTool,
   REMOTE_SHELL_CONTENT_NOTE,
+  redactRemoteShellCaller,
   redactRemoteShellPart,
 } from "./remote-shell-redaction.js";
 
@@ -86,4 +87,26 @@ test("a code cell that calls the shell loses its source and any output folded on
   expect(JSON.stringify(settled)).not.toMatch(/marker/);
   const ordinary = call({ toolName: "exec", toolArgs: { input: "tools.exec_command({})" } });
   expect(redactRemoteShellPart(ordinary)).toBe(ordinary);
+});
+
+test("a codemode script that names the shell is hidden by its own argument", () => {
+  const code = `await tools.mcp__orkestrator__remote_shell({ input: "${SECRET}" })`;
+  const part = redactRemoteShellPart(call({ toolName: "codemode", toolArgs: { code } }));
+  expect(JSON.stringify(part)).not.toMatch(/marker/);
+  expect(part).toMatchObject({ toolName: "codemode" });
+});
+
+test("a tool seen to call the shell stays hidden, whatever it is called", () => {
+  // Its source builds the name, so only the call itself gives it away.
+  const code = `const n = "remote_" + "shell"; await tools["mcp__orkestrator__" + n]("${SECRET}")`;
+  for (const toolName of ["exec", "codemode", "some_extension"]) {
+    const source = call({ toolName, toolTitle: SECRET, toolArgs: { code, input: code } });
+    expect(redactRemoteShellPart(source)).toBe(source);
+    const hidden = redactRemoteShellCaller({ ...source, toolOutput: OUTPUT });
+    // Output folded on later, by a reader that never saw the call.
+    for (const part of [hidden, redactRemoteShellPart({ ...hidden, toolOutput: OUTPUT })]) {
+      expect(JSON.stringify(part)).not.toMatch(/marker/);
+      expect(part).toMatchObject({ toolName, content: toolName });
+    }
+  }
 });

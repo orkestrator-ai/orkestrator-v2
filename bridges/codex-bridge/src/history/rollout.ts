@@ -11,7 +11,10 @@
  * disk, so full reads cost ~5.3GB of retained heap against a 1.6GB Codex home.
  * Full reads are reserved for hydrating one specific thread.
  */
-import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
+import {
+  redactRemoteShellCaller,
+  redactRemoteShellPart,
+} from "@orkestrator/protocol/remote-shell-redaction";
 import { createHash } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -46,6 +49,7 @@ import {
 } from "../sessions/typed-prompts.js";
 import { stripPlanModePreamble } from "../prompts/slash-commands.js";
 import { cellOutputText, codeModeCellOutcome } from "../sessions/refused-cell-tail.js";
+import { isShellCallRecord, ShellCells } from "../shell-cells.js";
 import {
   codeModeMcpCalleeKey,
   codeModeMcpCallees,
@@ -1535,6 +1539,7 @@ async function replayPersistedRollout(
   };
 
   const openCells = new Map<string, CodeModeCell>();
+  const shellCells = new ShellCells<{ message: NormalizedMessage; partIndex: number }>();
   /** Parts a settled cell gave up; removed once no part index is held any more. */
   const droppedParts = new Set<NormalizedPart>();
   const messagesWithDroppedParts = new Set<NormalizedMessage>();
@@ -1694,6 +1699,11 @@ async function replayPersistedRollout(
       if (direct.partIndexes.length === 1) direct.message.parts[direct.partIndexes[0]!] = part;
       return;
     }
+    if (isShellCallRecord(item))
+      for (const slot of shellCells.called())
+        slot.message.parts[slot.partIndex] = redactRemoteShellCaller(
+          slot.message.parts[slot.partIndex]!,
+        );
     const callee = codeModeMcpCalleeKey(String(fields.server), String(fields.tool));
     const open = [...openCells.values()];
     const naming = open.filter((cell) => cell.callees.has(callee));
@@ -1799,6 +1809,7 @@ async function replayPersistedRollout(
     const recordTurnId = readTurnId(record.payload);
     if (recordTurnId && recordTurnId !== currentTurnId) {
       settleOpenCells();
+      shellCells.turnEnded();
       commandSettlement.reset();
       currentTurnId = recordTurnId;
       compactionCheckpointRendered = false;
@@ -1911,6 +1922,7 @@ async function replayPersistedRollout(
       }
       if (payload.type === "custom_tool_call" && payload.name === "exec" && callId) {
         openCodeModeCell(callId, assistantMessage, firstPartIndex, payload.input);
+        shellCells.opened(callId, { message: assistantMessage, partIndex: firstPartIndex });
       }
       return;
     }
@@ -1921,16 +1933,25 @@ async function replayPersistedRollout(
       // output bearing it must not reach back and rewrite an earlier turn's part.
       const target = callId ? toolPartsByCallId.get(callId) : undefined;
       if (callId) toolPartsByCallId.delete(callId);
+      const outputText = cellOutputText(payload.output);
       if (target) {
         for (const partIndex of target.partIndexes) {
           const existing = target.message.parts[partIndex]!;
-          target.message.parts[partIndex] = applyTranscriptToolOutput(
+          const part = applyTranscriptToolOutput(
             existing,
             payload.output,
             persistedOutputState(payload.type, existing, payload.output),
           );
+          target.message.parts[partIndex] = shellCells.waited(
+            existing.toolName,
+            existing.toolArgs,
+            outputText,
+          )
+            ? redactRemoteShellCaller(part)
+            : part;
         }
       }
+      if (callId) shellCells.answered(callId, outputText);
       const cell = callId ? openCells.get(callId) : undefined;
       if (cell && payload.type === "custom_tool_call_output") {
         settleCodeModeCell(cell, payload.output);

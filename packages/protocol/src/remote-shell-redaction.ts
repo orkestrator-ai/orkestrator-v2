@@ -18,12 +18,19 @@ export const REDACTED_SHELL_TEXT = "[redacted]";
 export const REMOTE_SHELL_CONTENT_NOTE = "Shell content is not kept in the transcript.";
 
 /**
- * What replaces the source of a code cell that calls the tool. It still names
- * the call, so output folded onto the cell later is recognised and dropped.
+ * What replaces the arguments of a tool that made a shell call itself. The
+ * part stays recognisable by it, whatever the tool is called, so output folded
+ * onto it later is dropped too.
  */
-const REDACTED_SHELL_CODE = "[remote_shell(…) call redacted]";
-/** Tools whose argument is a program that can call other tools (Codex code mode). */
-const CODE_CELL_TOOLS = new Set(["exec"]);
+export const REDACTED_SHELL_CODE = "[remote_shell(…) call redacted]";
+/**
+ * Tools whose argument is a program that can call other tools (Codex code mode,
+ * Pi codemode), and the argument that holds it.
+ */
+const CODE_CELL_TOOLS = new Map([
+  ["exec", "input"],
+  ["codemode", "code"],
+]);
 const CODE_CALL = /orkestrator\w*remote_shell\b|\bremote_shell["'`\]]*\s*\(/;
 
 const ACTIONS = ["list", "request", "read", "write", "interrupt", "close"];
@@ -79,25 +86,40 @@ export function redactRemoteShellArgs(args: unknown): Record<string, string> {
   return safe;
 }
 
-function callsShellFromCode(toolName: unknown, args: unknown): boolean {
-  const code =
-    typeof toolName === "string" &&
-    CODE_CELL_TOOLS.has(toolName) &&
-    args &&
-    typeof args === "object"
-      ? (args as Record<string, unknown>).input
-      : undefined;
+function madeShellCall(toolName: unknown, args: unknown): boolean {
+  if (!args || typeof args !== "object") return false;
+  const values = args as Record<string, unknown>;
+  if (values.input === REDACTED_SHELL_CODE) return true;
+  const key = typeof toolName === "string" ? CODE_CELL_TOOLS.get(toolName) : undefined;
+  const code = key === undefined ? undefined : values[key];
   return typeof code === "string" && CODE_CALL.test(code);
 }
 
 /**
- * `part` itself unless it is a remote shell call, or a code cell that makes
- * one; then a copy without its content. Safe to apply again.
+ * `part` itself unless it is a remote shell call, or a tool that made one;
+ * then a copy without its content. Safe to apply again.
+ *
+ * A calling tool is recognised by its source when that names the call. A
+ * program can build the name at run time, so whoever sees the call itself also
+ * hides its caller with `redactRemoteShellCaller`.
  */
 export function redactRemoteShellPart<T extends object>(part: T): T {
   const source = part as Record<string, unknown>;
-  const cell = callsShellFromCode(source.toolName, source.toolArgs);
-  if (!cell && !isRemoteShellTool(source.toolName, source)) return part;
+  const shell = isRemoteShellTool(source.toolName, source);
+  const caller = !shell && madeShellCall(source.toolName, source.toolArgs);
+  return shell || caller ? strip(part, caller) : part;
+}
+
+/**
+ * A copy of a tool call that was seen to call the shell, without its content.
+ * Its arguments and output can repeat what was typed and printed.
+ */
+export function redactRemoteShellCaller<T extends object>(part: T): T {
+  return strip(part, !isRemoteShellTool((part as Record<string, unknown>).toolName, part));
+}
+
+function strip<T extends object>(part: T, caller: boolean): T {
+  const source = part as Record<string, unknown>;
   const safe: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(source))
     if (
@@ -106,13 +128,13 @@ export function redactRemoteShellPart<T extends object>(part: T): T {
       (typeof value === "string" && SAFE_STRINGS.has(key))
     )
       safe[key] = value;
-  safe.content = cell ? source.toolName : REMOTE_SHELL_TOOL;
+  safe.content = caller ? source.toolName : REMOTE_SHELL_TOOL;
   if (
     typeof source.toolTitle === "string" &&
     /^(?:[\w-]+(?:[:./] ?|_+))?remote_shell$/.test(source.toolTitle)
   )
     safe.toolTitle = source.toolTitle;
-  if (cell) safe.toolArgs = { input: REDACTED_SHELL_CODE };
+  if (caller) safe.toolArgs = { input: REDACTED_SHELL_CODE };
   else if (source.toolArgs !== undefined) safe.toolArgs = redactRemoteShellArgs(source.toolArgs);
   if (source.toolState === "failure" || source.toolError !== undefined)
     safe.toolError = REMOTE_SHELL_CONTENT_NOTE;

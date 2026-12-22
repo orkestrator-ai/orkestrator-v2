@@ -1935,6 +1935,7 @@ export function resetRenderedHistory(state: SessionState): void {
   state.toolInputs.clear();
   state.pendingCommandChanges?.clear();
   state.toolCallRows?.clear();
+  state.shellCallers?.clear();
   state.historyMessages?.clear();
   state.historyEntries?.clear();
   state.pendingHistoryPromptId = undefined;

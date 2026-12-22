@@ -1,7 +1,7 @@
 # ProjectCopyDialog "Try again" case times out under aggregate load
 
 - **ID:** 10523
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-22
 - **Test:** `portable worker GitHub access that was saved earlier > Try again waits for a grant that has not synced, then retries the copy`
 - **File:** `apps/web/src/components/federation/ProjectCopyDialog.test.tsx:649`
@@ -45,3 +45,20 @@
 - **Isolated rerun:** the aggregate runner's one-file rerun of the unchanged
   owner passed (`PASSED ALONE … ProjectCopyDialog.test.tsx (5.7s)`).
 - **Recurrence check:** `open`.
+
+## Resolution (2026-12-22)
+
+- **Root cause:** `ProjectCopyGitHub` starts its 1,500 ms access poll in an
+  effect. React can commit the "Waiting for this worker" text before that
+  effect runs, and the test advanced its fake clock as soon as the text
+  appeared. The poll was then scheduled from the already advanced time, past
+  the test's only tick, so it never read and the copy never retried. The
+  product was right; only the test raced.
+- **Fix:** the test's `tick` helper waits until the read coordinator has the
+  `project-copy-github` poll scheduled before it advances the clock. Every case
+  in the group that ticks uses it.
+- **Reproduced:** `yes — bun scripts/test-under-contention.ts --core 10 --burners 4 -- bun test --cwd apps/web <owner> -t "Try again waits" --rerun-each=5`
+  failed 3 of 5 before the fix with the recorded symptom (one copy call where
+  two were expected, 30 s).
+- **Stress:** `mise run test:logged -- --name flake-10523 -- bun scripts/test-under-contention.ts --core 11 --burners 4 -- bun test --cwd apps/web ./src/components/federation/ProjectCopyDialog.test.tsx -t "Try again waits" --rerun-each=20`
+  passed 20 of 20.

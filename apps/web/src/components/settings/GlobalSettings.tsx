@@ -1,3 +1,4 @@
+import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 import * as backend from "@/lib/backend";
@@ -134,6 +135,7 @@ export function storedCoreFields(global: GlobalConfig): CoreFieldsSnapshot {
     autoMergeRequireChecks: global.autoMergeRequireChecks ?? true,
     orkestratorHomeAccess: global.orkestratorHomeAccess ?? true,
     autoSteer: global.autoSteer ?? false,
+    usageLimitAutoResume: global.usageLimitAutoResume ?? false,
     defaultProjectsDirectory: global.defaultProjectsDirectory ?? "",
     useHostClaudeCredentials: global.useHostClaudeCredentials ?? true,
     preferredEditor: global.preferredEditor ?? "vscode",
@@ -177,6 +179,7 @@ export function storedCoreFields(global: GlobalConfig): CoreFieldsSnapshot {
     reviewInstruction: getSavedReviewInstruction(global.reviewInstruction),
     reviewLensPresets: resolveReviewLensPresets(global.reviewLensPresets),
     multiReviewEngine: global.multiReviewEngine ?? MULTI_REVIEW_DEFAULT_ENGINE,
+    reviewTestCoverage: reviewTestCoverageMode(global.reviewTestCoverage),
     addressFindingsRepairsPreExisting: savedAddressFindingsRepair(global),
   };
 }
@@ -236,6 +239,7 @@ export function globalFormSignature(global: GlobalConfig): string {
     global.autoMergeRequireChecks ?? true,
     global.orkestratorHomeAccess ?? true,
     global.autoSteer ?? false,
+    global.usageLimitAutoResume ?? false,
     global.defaultProjectsDirectory ?? "",
     global.useHostClaudeCredentials ?? true,
     global.allowedDomains ?? [],
@@ -329,6 +333,9 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     global.orkestratorHomeAccess ?? true,
   );
   const [autoSteer, setAutoSteer] = useState(global.autoSteer ?? false);
+  const [usageLimitAutoResume, setUsageLimitAutoResume] = useState(
+    global.usageLimitAutoResume ?? false,
+  );
   const [defaultProjectsDirectory, setDefaultProjectsDirectory] = useState(
     global.defaultProjectsDirectory ?? "",
   );
@@ -426,6 +433,9 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   const [multiReviewEngine, setMultiReviewEngine] = useState<MultiReviewEngine>(
     global.multiReviewEngine ?? MULTI_REVIEW_DEFAULT_ENGINE,
   );
+  const [reviewTestCoverage, setReviewTestCoverage] = useState(
+    reviewTestCoverageMode(global.reviewTestCoverage),
+  );
   const [addressFindingsRepairsPreExisting, setAddressFindingsRepairsPreExisting] = useState(
     savedAddressFindingsRepair(global),
   );
@@ -504,6 +514,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     sync(setAutoMergeRequireChecks, (global) => global.autoMergeRequireChecks ?? true);
     sync(setOrkestratorHomeAccess, (global) => global.orkestratorHomeAccess ?? true);
     sync(setAutoSteer, (global) => global.autoSteer ?? false);
+    sync(setUsageLimitAutoResume, (global) => global.usageLimitAutoResume ?? false);
     sync(setDefaultProjectsDirectory, (global) => global.defaultProjectsDirectory ?? "");
     sync(setUseHostClaudeCredentials, (global) => global.useHostClaudeCredentials ?? true);
     sync(setAllowedDomains, (global) => (global.allowedDomains || []).join("\n"));
@@ -589,6 +600,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     sync(setReviewInstruction, (global) => getSavedReviewInstruction(global.reviewInstruction));
     sync(setReviewLensPresets, (global) => resolveReviewLensPresets(global.reviewLensPresets));
     sync(setMultiReviewEngine, (global) => global.multiReviewEngine ?? MULTI_REVIEW_DEFAULT_ENGINE);
+    sync(setReviewTestCoverage, (global) => reviewTestCoverageMode(global.reviewTestCoverage));
     sync(
       setAddressFindingsRepairsPreExisting,
       savedAddressFindingsRepair,
@@ -744,6 +756,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       autoMergeRequireChecks,
       orkestratorHomeAccess,
       autoSteer,
+      usageLimitAutoResume,
       defaultProjectsDirectory: defaultProjectsDirectory.trim(),
       useHostClaudeCredentials,
       preferredEditor,
@@ -779,6 +792,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       reviewInstruction,
       reviewLensPresets,
       multiReviewEngine,
+      reviewTestCoverage,
       addressFindingsRepairsPreExisting:
         addressFindingsRepairSupported && addressFindingsRepairsPreExisting,
     }),
@@ -791,6 +805,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       autoMergeRequireChecks,
       orkestratorHomeAccess,
       autoSteer,
+      usageLimitAutoResume,
       defaultProjectsDirectory,
       useHostClaudeCredentials,
       preferredEditor,
@@ -824,6 +839,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       reviewInstruction,
       reviewLensPresets,
       multiReviewEngine,
+      reviewTestCoverage,
       addressFindingsRepairSupported,
       addressFindingsRepairsPreExisting,
     ],
@@ -942,6 +958,16 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       // rejected edit. Keep a newer edit made while this request was in flight.
       setAutoSteer((current) =>
         current === autoSteer ? (newConfig.global.autoSteer ?? false) : current,
+      );
+      setUsageLimitAutoResume((current) =>
+        current === usageLimitAutoResume
+          ? (newConfig.global.usageLimitAutoResume ?? false)
+          : current,
+      );
+      setReviewTestCoverage((current) =>
+        current === reviewTestCoverage
+          ? reviewTestCoverageMode(newConfig.global.reviewTestCoverage)
+          : current,
       );
       setAddressFindingsRepairsPreExisting((current) =>
         current === addressFindingsRepairsPreExisting
@@ -1166,7 +1192,9 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     orkestratorHomeAccess,
     setOrkestratorHomeAccess,
     autoSteer,
+    usageLimitAutoResume,
     setAutoSteer,
+    setUsageLimitAutoResume,
     defaultProjectsDirectory,
     setDefaultProjectsDirectory,
     defaultProjectsDirectoryValidationError,
@@ -1242,6 +1270,8 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     setReviewLensPresets,
     multiReviewEngine,
     setMultiReviewEngine,
+    reviewTestCoverage,
+    setReviewTestCoverage,
     addressFindingsRepairsPreExisting,
     setAddressFindingsRepairsPreExisting,
     webClientStatus,

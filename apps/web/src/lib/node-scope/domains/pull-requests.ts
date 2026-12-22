@@ -8,15 +8,16 @@
  * `lib/backend/github-pull-requests.ts`, `lib/backend/config-integrations.ts`
  * and `lib/backend/files-sessions.ts` call it.
  */
-import {
-  pullRequestsClient,
-  type PullRequestsApi,
-} from "@orkestrator/protocol/contract/domains/pull-requests";
+import type { PullRequestsApi } from "@orkestrator/protocol/contract/domains/pull-requests";
 import type { BackendClient } from "@/lib/backend/client";
-import { domainApi } from "./domain-api";
+import { lazyDomainApi } from "./lazy-domain-api";
 
 export type { PullRequestsApi } from "@orkestrator/protocol/contract/domains/pull-requests";
 
+// The shell needs only this binding; the contract loads with the first call.
+const loadClient = async () =>
+  (await import("@orkestrator/protocol/contract/domains/pull-requests")).pullRequestsClient;
+
 export function pullRequests(client: BackendClient): PullRequestsApi {
-  return domainApi(client, pullRequestsClient);
+  return lazyDomainApi(client, loadClient);
 }

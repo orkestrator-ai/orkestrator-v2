@@ -12,6 +12,8 @@ Status: Living — `apps/backend/src/core/agent-accounts*.ts`,
 `apps/backend/src/core/agent-sign-ins.ts`,
 `apps/backend/src/core/agent-accounts/auto-switch.ts`,
 `apps/backend/src/core/native-agent/usage-limit-resend.ts`,
+`apps/backend/src/core/native-agent/usage-limit-resume.ts`,
+`packages/protocol/src/usage-limit-resume.ts`,
 `packages/protocol/src/agent-account-auto-switch.ts`,
 `packages/protocol/src/agent-account-shared-usage.ts`,
 `apps/backend/src/core/agent-accounts/usage-sharing.ts`,
@@ -1108,7 +1110,9 @@ on the signed-in account with room whose general weekly limit resets soonest. It
 moves on when that limit or the account's 5-hour limit runs out, comes back when
 the 5-hour limit resets, and resends the work either stopped. So each account is
 used up in the order its week ends, and allowance is not lost to a reset. A tick
-per account says whether that account takes part. These are the only two providers
+per account says whether that account takes part. Work that no account can continue
+now can wait for the limit's own reset instead, with or without this tick; see
+[Resuming at the reset](#resuming-at-the-reset). These are the only two providers
 with accounts to switch between: Grok, Pi, OpenCode and Cursor hold one login per
 machine. The backend
 does all of it (`agent-accounts/auto-switch.ts`; the rule is pure, in
@@ -1235,9 +1239,11 @@ Four things can move it:
   [After a refusal](#after-a-refusal).
 - **A tick changing**, here or from the command node.
 
-With every included account out, nothing moves: work stops at the limit and
-nothing resumes by itself, including when an account later resets, though the machine
-still moves to the account that resets so the next prompt runs. Grok, Pi, OpenCode and
+With every included account out, nothing moves and work stops at the limit. A Claude
+or Codex tab then continues at the reset only when the user asked for it there or
+turned the setting on ([Resuming at the reset](#resuming-at-the-reset)); nothing else
+resumes by itself. The machine still moves to the account that resets, so the next
+prompt runs. Grok, Pi, OpenCode and
 Cursor have no accounts and are never involved. An isolated container
 keeps its own login, so a stop inside one is not this machine's to act on.
 
@@ -1451,9 +1457,9 @@ left until it shows up in use.
   `unknown` and `pending` are never guessed at, and everything is checked again
   inside the session's mutation fence, so a prompt or Stop landing meanwhile wins.
   A queued prompt waits behind the resend instead of being parked on the old error,
-  for at most 45 minutes. A stop from before a backend restart stays stopped:
-  a first observation is not an edge, which is also what keeps an old stop from
-  resuming when an account resets.
+  for at most 45 minutes. A stop from before a backend restart is never resent: a
+  first observation is not an edge. A turn this leaves stopped is handed on, and may
+  be offered a resume; see [Resuming at the reset](#resuming-at-the-reset).
 - **A native resend's mode** is the one its turn ran in
   (`PersistedNativeAgentSession.lastDispatchedTurn`), not the session's controls. A
   prompt can state its own mode without changing them, so reading the controls sent
@@ -1471,7 +1477,8 @@ left until it shows up in use.
 - **The bound.** At most `MAX_USAGE_LIMIT_RESENDS` (3) per stopped turn, and each
   needs a fresh reading to confirm another account used up. An account that refuses
   for any other reason stays stopped, whichever limit it was. A failed send is left
-  as it stopped; there is no retry.
+  as it stopped; there is no retry. A native tab's resume at the reset counts against
+  the same bound.
 
 A workflow's continuation keeps its turn's mode without any of this, because each
 owner resends with its stage's own options: a read-only reviewer stays `dontAsk`.
@@ -1480,6 +1487,93 @@ A goal's turn is resent like any other, and the goal itself stays paused until t
 user resumes it. A public CLI run still settles `failed` on the stopped request,
 because its completion is request-specific. Coordinator conversations, feature
 planning, the goal verifier and graph describe sessions are not resent.
+
+### Resuming at the reset
+
+A native Claude or Codex tab that a usage limit stopped, and that no other account
+continues, can continue when the limit resets. The tab shows when that is and a
+**Resume at reset** button. With **Resume work when a usage limit resets** on
+(Settings → General, `usageLimitAutoResume`, off by default) the resume is set without
+a click. While one is pending, the tab says when it will resume and offers **Cancel**.
+Tabs of other agents, terminal tabs, coordinator conversations, pipelines and Multi
+Review are not covered.
+
+`NativeAgentUsageLimitResumes` (`native-agent/usage-limit-resume.ts`) does all of it in
+the backend, so no window has to be open. The rules it shares with the card are in
+`@orkestrator/protocol/usage-limit-resume`.
+
+**The record.** `usageLimitStop` on the native agent session holds the stopped request,
+its reset and one of four states. It counts only while that request is still the last
+one sent in the conversation, so nothing has to clean it up. Every change raises its
+`revision`. Cancelling brings back the content the record had before, so the tab
+compares revisions, not content, to tell whether its session's state is newer than the
+answer to its own click.
+
+| State | The tab shows |
+| --- | --- |
+| `available` | The reset and **Resume at reset**, or **Resume now** once it has passed |
+| `scheduled` | When it resumes and **Cancel**; `waitingFor` says what holds it once it is due |
+| `ask` | It was set but not sent (over a day late, or refused five times), and **Resume now** |
+| `unavailable` | Why there is no offer |
+
+The tab reads it with the rest of the session's state and changes it with
+`set_native_agent_usage_limit_resume` (`schedule`, `now` or `cancel`). It is hidden
+while a send is unresolved, because that card already asks what to do.
+
+**Which reset.** The account the turn ran on is read afresh. Its general weekly or
+5-hour limit has to be used up, and the reset is the one the provider names; with both
+used up, the later one. A reset is never worked out from the length of a limit. So
+there is no offer, and the tab says why, when the provider names no reset, when both
+limits have room (another limit stopped the turn, such as a model's own), when a
+container signs in by itself, or when usage cannot be read. An unreadable account is
+read again for ten minutes first. A recent reading is reused only when it showed the
+account at its limit. One that showed room can predate the stop, so usage is read again.
+
+**At the reset** (and 30 seconds, because providers publish it a little early):
+
+1. The account the next turn would run on is read again. If it is still at a limit,
+   nothing is sent and the resume moves to the new reset. If it cannot be read, the
+   resume waits and looks again. If the turn would be paid for, it is not sent.
+   Storage's lease on the conversation then covers one more check: the login the
+   environment would send with has to be the one that was read. If it moved in between,
+   nothing is sent and the new login is read.
+2. The work continues with the resend's own message and request id
+   (`usage-limit-resend:<n>:<root>`), in the same conversation and in the mode its turn
+   ran in. So a switch and a reset can never both continue one turn, and both count
+   towards the limit of three.
+3. Tabs of one provider go one at a time, 20 seconds apart, counted from the send and
+   not from when its usage read began.
+
+**At most once.** Storage records the request id before the provider sees it. After a
+crash in between, that send is parked, and nothing here sends while one is parked: the
+provider's own journal settles it, or the user does with Retry or Discard. A send the
+provider lost track of is never repeated.
+
+**What cancels it.** Any other request in the conversation, in a write made before the
+provider sees it: the user's message, sent or queued, but also agent mail or a goal's
+turn. A message the provider then refuses has still cancelled it, and the offer comes
+back. A message Orkestrator itself holds back was not sent and cancels nothing. Stop
+cancels it too, up to the moment the send leaves. Turning the setting off drops what the
+setting set, within a minute, and keeps what the user set by hand. The setting is also
+read again right before a resume it set is sent; while it cannot be read, that resume
+waits.
+
+**An account switch.** A switch that continues the turn wins, because it is asked first
+and uses the same id. When the machine moves by itself later, each pending resume of
+that provider is looked at once, and continues there if that account has room.
+Otherwise it keeps its reset, also when the provider refuses that early send, which does
+not count as one of the five tries. A manual switch does not start one early; at the reset
+the account then active is the one read.
+
+**Restarts.** Pending resumes are loaded at startup. One whose reset passed less than
+24 hours ago is sent, after ten seconds. A later one asks. If they cannot be loaded, the
+load is tried again, less often each time, until it succeeds. A stop this backend did not
+see happen is only offered, whatever the setting says. That includes one recorded as
+unreadable less than ten minutes before: it is read again for the rest of that time.
+
+The service calls `start()` once and `stop()` on shutdown. Its one timer runs only
+while something is waiting and never sleeps longer than a minute, so a machine that was
+asleep catches up.
 
 ### Proving the resend without a billed turn
 

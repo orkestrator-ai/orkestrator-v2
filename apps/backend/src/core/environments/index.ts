@@ -14,7 +14,8 @@
 // docs/architecture/environment-isolation.md), per-environment data
 // directories (`state-paths.ts`), process usage (`process-usage.ts`), the
 // in-environment agent-skills scanner (`agent-skills.ts`), generated names
-// (`name.ts`) and start failure remedies (`start-remedy.ts`). The environment
+// (`name.ts`), start failure remedies (`start-remedy.ts`) and what agents have
+// left with the user (`pending-requests.ts`). The environment
 // command handlers (`commands/environment*.ts`,
 // `commands/registry-environments.ts`), `project-home-environment.ts` and the
 // storage layer's `storage/environment-*.ts` stay with their own groups.
@@ -77,6 +78,11 @@ export {
   type EnvironmentSetupSession,
   type EnvironmentSetupStartResult,
 } from "./operations.js";
+export {
+  openAgentCards,
+  pendingCredentialRequests,
+  PendingUserRequestTracker,
+} from "./pending-requests.js";
 export { environmentPortBlockAvailable } from "./port-probe.js";
 export { BackendRestartingError, EnvironmentMutationFence } from "./replacement-fence.js";
 export { startFailureRemedy } from "./start-remedy.js";

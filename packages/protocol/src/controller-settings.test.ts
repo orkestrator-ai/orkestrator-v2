@@ -22,6 +22,9 @@ describe("controller settings snapshots", () => {
   test("hands Auto-steer down, including an explicit off", () => {
     expect(parseInheritedGlobalSettings({ autoSteer: true })).toEqual({ autoSteer: true });
     expect(parseInheritedGlobalSettings({ autoSteer: false })).toEqual({ autoSteer: false });
+    expect(parseInheritedGlobalSettings({ usageLimitAutoResume: true })).toEqual({
+      usageLimitAutoResume: true,
+    });
   });
 
   test("bounds serialized UTF-8 bytes, including the JSON envelope", () => {

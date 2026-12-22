@@ -20,6 +20,7 @@
  * Browser-safe.
  */
 import { TICKET_PRIORITIES } from "../../../ticket-priority.js";
+import { REVIEW_TEST_COVERAGE_MODES } from "../../../review-test-coverage.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { OperationStatusSchema } from "../../operation-status.js";
@@ -316,6 +317,12 @@ export const launchTicketBuildCommand = defineCommand({
   args: Schema.Struct({
     ...ticketLaunch,
     nodeId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    /**
+     * The test coverage mode of the project the ticket was opened in, sent
+     * when another machine runs the build. Not critical: a node that predates
+     * it drops it and reviews in strict mode.
+     */
+    reviewTestCoverage: Schema.optionalKey(Schema.Literals(REVIEW_TEST_COVERAGE_MODES)),
   }),
   result: BuildPipelineSchema,
   critical: [
@@ -343,7 +350,12 @@ export const executeTicketBuildCommand = defineCommand({
   since: 3,
   access: "internal",
   read: false,
-  args: Schema.Struct({ ...destination, source: Schema.String, launch: TicketLaunchSchema }),
+  args: Schema.Struct({
+    ...destination,
+    source: Schema.String,
+    launch: TicketLaunchSchema,
+    reviewTestCoverage: Schema.optionalKey(Schema.Literals(REVIEW_TEST_COVERAGE_MODES)),
+  }),
   result: Schema.NullOr(BuildPipelineSchema),
   critical: ["controllerId", "ownerId", "operationId", "source", "launch"],
 });

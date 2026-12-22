@@ -6,7 +6,9 @@ import { AlertsView } from "@/components/files-panel/AlertsView";
 import { FilesPanelHeader } from "@/components/files-panel/FilesPanelHeader";
 import { listen } from "@/lib/native/events";
 import { interactionFocusStore } from "@/lib/native-interaction-navigation";
+import { portalStore } from "@/lib/portal/portal-store";
 import { onGlobalSettingsRequest } from "@/lib/settings-navigation";
+import { useAlertsFilterStore } from "@/stores/alertsFilterStore";
 import { useAlertsStore } from "@/stores/alertsStore";
 import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores/environmentStore";
@@ -80,8 +82,10 @@ afterEach(() => {
   cleanup();
   uninstallDesktopFake();
   useRemoteWorkspaceStore.getState().showLocal();
-  useAlertsStore.setState({ rows: [], unread: 0, ready: false });
+  useAlertsStore.setState(useAlertsStore.getInitialState(), true);
   useAlertsStore.persist.clearStorage();
+  useAlertsFilterStore.setState(useAlertsFilterStore.getInitialState(), true);
+  useAlertsFilterStore.persist.clearStorage();
 });
 
 test("the title count opens Alerts without reading, and an inactive environment resolves while the panel is closed", () => {
@@ -94,7 +98,7 @@ test("the title count opens Alerts without reading, and an inactive environment 
   );
   expect(screen.getByRole("button", { name: "Alerts" }).textContent).toBe("");
   update({ status: "error" });
-  const trigger = screen.getByRole("button", { name: "Alerts, 1 unread" });
+  const trigger = screen.getByRole("button", { name: "Alerts, 1 needs you" });
   fireEvent.click(within(trigger).getByText("1"));
   expect(useFilesPanelChromeStore.getState().isOpen).toBe(true);
   expect(appCommandStore(filesPanelStore).getState().activeTab).toBe("alerts");
@@ -103,13 +107,13 @@ test("the title count opens Alerts without reading, and an inactive environment 
     expect(tab.querySelector("svg") !== null).toBe(true);
     expect(tab.getAttribute("aria-selected")).toBe(String(name === "Alerts"));
   }
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
   update({ status: "running" });
   expect(alerts().rows[0]).toMatchObject({ read: true, active: false });
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
   update({ status: "error" });
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
 });
 
 test("a waiting tab stays unread with the bell cleared, and clicking requests interaction focus after hydration", async () => {
@@ -152,10 +156,10 @@ test("a waiting tab stays unread with the bell cleared, and clicking requests in
   );
   update({ ...failed, agentActivityState: "working", hasWaitingNativeTab: true });
   await screen.findByText("Question awaiting an answer");
-  expect(alerts().unread).toBe(2);
+  expect(alerts().counts["needs-you"]).toBe(2);
   update({ hasUnreadWork: false });
-  expect(alerts().unread).toBe(1);
-  const unread = screen.getByRole("region", { name: "Unread" });
+  expect(alerts().counts["needs-you"]).toBe(1);
+  const unread = screen.getByRole("region", { name: "Needs you" });
   fireEvent.click(within(unread).getByRole("button"));
   expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe(environmentId);
   expect(appCommandStore(interactionFocusStore).getState().target).toMatchObject({
@@ -180,7 +184,9 @@ test("a waiting tab stays unread with the bell cleared, and clicking requests in
     }),
   );
   expect(panes.getState().findPaneWithTab("worker", environmentId)?.activeTabId).toBe("worker");
-  expect(alerts().unread).toBe(0);
+  // Opened, but not answered: it still needs the user.
+  expect(alerts().rows.find((row) => row.active)).toMatchObject({ read: true });
+  expect(alerts().counts["needs-you"]).toBe(1);
   expect(alerts().rows).toHaveLength(2);
   update({ hasWaitingNativeTab: false });
   expect(alerts().rows.every((row) => !row.active)).toBe(true);
@@ -201,7 +207,7 @@ test("a remote error opens its own tab despite identical local ids, and right-cl
   );
   update(failed);
   const remote = await screen.findByText(/Build machine · app · feature/);
-  expect(alerts().unread).toBe(2);
+  expect(alerts().counts["needs-you"]).toBe(2);
   fireEvent.contextMenu(screen.getByText("Local · environment"));
   expect(screen.getAllByText("Agent turn failed")).toHaveLength(1);
   fireEvent.click(remote);
@@ -209,7 +215,7 @@ test("a remote error opens its own tab despite identical local ids, and right-cl
     environmentId,
     tabId: "worker",
   });
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
 });
 
 test("signed-out named accounts link to their provider's settings and resolve on a successful read", async () => {
@@ -247,7 +253,7 @@ test("signed-out named accounts link to their provider's settings and resolve on
     );
     fireEvent.click(await screen.findByText(/Claude Code · Work/));
     expect(calls).toEqual([["claude", null]]);
-    expect(alerts().unread).toBe(0);
+    expect(alerts().counts["needs-you"]).toBe(0);
     signedIn = true;
     await refocus();
     await waitFor(() => expect(alerts().rows[0]?.active).toBe(false));
@@ -258,10 +264,10 @@ test("signed-out named accounts link to their provider's settings and resolve on
     await act(async () => {
       listener![1]({ payload: { platform: "claude" } });
     });
-    await waitFor(() => expect(alerts().unread).toBe(1));
+    await waitFor(() => expect(alerts().counts["needs-you"]).toBe(1));
     signedIn = true;
     await refocus();
-    await waitFor(() => expect(alerts().unread).toBe(0));
+    await waitFor(() => expect(alerts().counts["needs-you"]).toBe(0));
     expect(alerts().rows).toHaveLength(2);
   } finally {
     stop();
@@ -271,19 +277,19 @@ test("signed-out named accounts link to their provider's settings and resolve on
 test("a restart settles a tab failure even when its unread marker survives until the next turn", () => {
   renderInAppCommandScope(<AlertObserver />);
   update(failed);
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   update({ status: "stopped" });
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
   update({ status: "running" });
   expect(alerts().rows).toHaveLength(1);
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
   update({
     unreadSessionEntries: [
       { ...failed.unreadSessionEntries[0]!, activityAt: "2026-11-15T09:00:00Z" },
     ],
   });
   expect(alerts().rows).toHaveLength(2);
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
 });
 
 test("a leaf's enabled providers and account settings belong to that leaf, including after a failed read", async () => {
@@ -325,10 +331,10 @@ test("a leaf's enabled providers and account settings belong to that leaf, inclu
       </FederationProvider>,
     );
     const row = await screen.findByText(/Build machine · Pi · Host account/);
-    expect(alerts().unread).toBe(1);
+    expect(alerts().counts["needs-you"]).toBe(1);
     status = "offline";
     await refocus(() => waitFor(() => expect(failedReads).toBe(1)));
-    expect(alerts().unread).toBe(1);
+    expect(alerts().counts["needs-you"]).toBe(1);
     fireEvent.click(row);
     expect(calls).toEqual([["pi", "bk_leaf"]]);
     status = "signed-in";
@@ -388,15 +394,15 @@ test("a tmux prompt is an alert while a sibling works, and each prompt is its ow
   await screen.findByText("Waiting for your input");
   await waitFor(() => expect(unreadRows().map(tabOf)).toEqual(["tmux-a"]));
   const first = alerts().rows[0]!.id;
-  act(() => alerts().remove(first));
+  act(() => alerts().markRead(first));
   // A second prompt beside the first: the aggregate does not change.
   update({ waitingTmuxTabs: [a, b] });
   expect(alerts().rows.filter((row) => row.active)).toHaveLength(2);
   expect(unreadRows().map(tabOf)).toEqual(["tmux-b"]);
-  // The sibling stops working; the dismissal of the first prompt stands.
+  // The sibling stops working; the first prompt stays opened and unanswered.
   update({ agentActivityState: "waiting" });
   expect(alerts().rows.find((row) => row.id === first)).toMatchObject({
-    removed: true,
+    read: true,
     active: true,
   });
   // The first prompt is answered.
@@ -406,11 +412,13 @@ test("a tmux prompt is an alert while a sibling works, and each prompt is its ow
   // A new prompt on the same tab is a new request.
   update({ waitingTmuxTabs: [{ ...b, since: "2026-12-18T10:05:00Z" }] });
   expect(alerts().rows.filter((row) => row.active)).toHaveLength(1);
-  expect(alerts().unread).toBe(1);
-  fireEvent.click(within(screen.getByRole("region", { name: "Unread" })).getByRole("button"));
+  expect(alerts().counts["needs-you"]).toBe(1);
+  fireEvent.click(within(screen.getByRole("region", { name: "Needs you" })).getByRole("button"));
   expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe(environmentId);
-  expect(alerts().unread).toBe(0);
+  expect(unreadRows()).toHaveLength(0);
+  expect(alerts().counts["needs-you"]).toBe(1);
   update({ waitingTmuxTabs: [], agentActivityState: "idle" });
+  expect(alerts().counts["needs-you"]).toBe(0);
   expect(alerts().rows.every((row) => !row.active)).toBe(true);
 });
 
@@ -467,14 +475,14 @@ test("failures no tab owns are told apart by the owner's time, and the environme
     unreadEnvironmentReason: "agent_failed",
     unreadEnvironmentFailureAt: "2026-12-18T10:00:00Z",
   });
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   act(() => alerts().remove(alerts().rows[0]!.id));
   update({ agentActivityState: "working" });
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
   update({ unreadEnvironmentFailureAt: "2026-12-18T11:00:00Z" });
-  expect(alerts().unread).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(1);
   update({ lifecycleError: "private" });
-  expect(alerts().unread).toBe(2);
+  expect(alerts().counts["needs-you"]).toBe(2);
   expect(
     alerts()
       .rows.filter((row) => row.active && !row.removed)
@@ -519,7 +527,7 @@ test("a machine removed from the roster retires its alerts, but an unread roster
     </FederationProvider>,
   );
   await waitFor(() => expect(alerts().rows[0]).toMatchObject({ active: false }));
-  expect(alerts().unread).toBe(0);
+  expect(alerts().counts["needs-you"]).toBe(0);
   const saved = localStorage.getItem(useAlertsStore.persist.getOptions().name!)!;
   expect(saved).toContain('"active":false');
 });
@@ -569,7 +577,7 @@ test("switching away from a signed-out host keeps its alert and its dismissal", 
   });
   try {
     renderInAppCommandScope(<AlertObserver />);
-    await waitFor(() => expect(alerts().unread).toBe(1));
+    await waitFor(() => expect(alerts().counts["needs-you"]).toBe(1));
     await flush();
     const host = alerts().rows[0]!;
     const changed = async () => {
@@ -593,7 +601,7 @@ test("switching away from a signed-out host keeps its alert and its dismissal", 
       active: true,
       removed: true,
     });
-    expect(alerts().unread).toBe(0);
+    expect(alerts().counts["needs-you"]).toBe(0);
   } finally {
     act(() => config.setState({ config: original }));
   }
@@ -633,13 +641,17 @@ test("a failed first environment read is shown with a retry instead of loading f
     envs.getState().markInitialProjectReadFailed(projectId);
   });
   renderInAppCommandScope(
-    <>
+    <FederationProvider>
       <AlertObserver />
       <AlertsView />
-    </>,
+    </FederationProvider>,
   );
+  // Accounts are still being read here, so look at a kind that is not.
+  fireEvent.click(screen.getByRole("button", { name: /^Questions/ }));
   const notice = await screen.findByRole("alert");
   expect(notice.textContent).toContain("Could not read environments for Local");
+  await screen.findByText("Some alerts could not be checked");
+  expect(screen.queryByText("No open questions") === null).toBe(true);
   expect(screen.queryByRole("status", { name: "Loading alerts" }) === null).toBe(true);
   expect(within(notice).getByRole("button", { name: "Retry" })).toBeDefined();
   act(() => {
@@ -649,8 +661,380 @@ test("a failed first environment read is shown with a retry instead of loading f
         [clientEnvironmentFixture({ status: "running" }) as Environment],
         [projectId],
       );
-    alerts().setReady();
   });
   expect(screen.queryByRole("alert") === null).toBe(true);
-  expect(screen.getByText("No alerts")).toBeDefined();
+  expect(screen.getByText("No open questions")).toBeDefined();
+});
+
+test("finished work is listed under Finished only, opens its tab and goes once viewed", async () => {
+  installDesktopFake({ list: connectionList([]), datasets: {} });
+  renderInAppCommandScope(
+    <>
+      <AlertObserver />
+      <AlertsButton />
+      <AlertsView />
+    </>,
+  );
+  update({
+    hasUnreadWork: true,
+    unreadReason: "agent_finished",
+    unreadSessionEntries: [
+      {
+        sessionKey: "env-env-1:worker",
+        reason: "agent_finished",
+        activityAt: "2026-12-18T10:00:00Z",
+      },
+    ],
+  });
+  expect(alerts().counts).toMatchObject({ "needs-you": 0, finished: 1 });
+  expect(screen.getByRole("button", { name: "Alerts" }).textContent).toBe("");
+  expect(screen.queryByText("Agent finished") === null).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Finished 1" }));
+  const panes = appCommandStore(paneLayoutStore);
+  act(() =>
+    panes.getState().finishHydration(environmentId, {
+      root: {
+        kind: "leaf",
+        id: "pane",
+        tabs: [
+          { type: "agent-native", id: "other" },
+          { type: "agent-native", id: "worker" },
+        ],
+        activeTabId: "other",
+      },
+      activePaneId: "pane",
+      containerId: null,
+    }),
+  );
+  fireEvent.click(screen.getByText("Agent finished"));
+  expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe(environmentId);
+  expect(panes.getState().findPaneWithTab("worker", environmentId)?.activeTabId).toBe("worker");
+  update({ hasUnreadWork: false, unreadReason: undefined, unreadSessionEntries: undefined });
+  expect(alerts().rows).toHaveLength(0);
+});
+
+test("an unavailable machine keeps its last known alerts, still counted and marked", async () => {
+  const dataset = sharedIdDataset("idle");
+  Object.assign(dataset.environments[projectId]![0]!, failed);
+  installDesktopFake({
+    list: connectionList([remoteConnection("leaf", "Build machine", "teal")]),
+    datasets: { leaf: dataset },
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <AlertObserver />
+      <AlertsView />
+    </FederationProvider>,
+  );
+  await screen.findByText(/Build machine · app · feature/);
+  expect(screen.queryByText("Machine unavailable") === null).toBe(true);
+  act(() =>
+    portalStore.store.setState((state) => ({
+      nodes: state.nodes.map((node) => ({
+        ...node,
+        available: false,
+        view: { ...node.view, connection: { ...node.view.connection, state: "unavailable" } },
+      })),
+    })),
+  );
+  expect(screen.getByText("Machine unavailable")).toBeDefined();
+  expect(screen.getByRole("note").textContent).toContain("Build machine is unavailable");
+  expect(alerts().counts["needs-you"]).toBe(1);
+});
+
+test("a failed account read is named and retried, and never reads as no accounts", async () => {
+  let fail = true;
+  installDesktopFake({
+    list: connectionList([]),
+    datasets: {},
+    respondPortal: (command) => {
+      if (command === "list_agent_accounts")
+        return fail ? Promise.reject(new Error("offline")) : { accounts: [], capabilities: {} };
+      if (command === "get_agent_sign_in_status") return { state: "signed-in" };
+      return undefined;
+    },
+  });
+  appCommandStore(configStore).setState({ hasLoaded: true });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <AlertObserver />
+      <AlertsView />
+    </FederationProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Accounts/ }));
+  const notice = await screen.findByRole("alert");
+  expect(notice.textContent).toContain("Could not check every account on this machine");
+  expect(screen.queryByText("No accounts need signing in") === null).toBe(true);
+  fail = false;
+  fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
+  await screen.findByText("No accounts need signing in");
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+const pendingRequests = [
+  {
+    id: "credential-1",
+    kind: "credential" as const,
+    tabId: "worker",
+    since: "2026-12-18T10:00:00Z",
+  },
+  { id: "card-1", kind: "card" as const, tabId: "worker", since: "2026-12-18T10:01:00Z" },
+  { id: "shell-1", kind: "shell" as const, tabId: "terminal", since: "2026-12-18T10:02:00Z" },
+];
+const openTitles = () =>
+  alerts()
+    .rows.filter((row) => row.active)
+    .map((row) => row.title)
+    .sort();
+
+test("a request nobody's agent state shows is listed until its owner settles it", async () => {
+  installDesktopFake({ list: connectionList([]), datasets: {} });
+  renderInAppCommandScope(<AlertObserver />);
+  // The environment is idle: nothing else says anyone waits.
+  update({ agentActivityState: "idle", pendingUserRequests: pendingRequests });
+  expect(openTitles()).toEqual([
+    "Card awaiting your answer",
+    "Command waiting for you",
+    "Credential request",
+  ]);
+  expect(alerts().counts).toMatchObject({ "needs-you": 3, questions: 3 });
+  // Opening one is not answering it.
+  act(() => alerts().markRead(alerts().rows[0]!.id));
+  expect(alerts().counts["needs-you"]).toBe(3);
+  update({ pendingUserRequests: pendingRequests.slice(1) });
+  expect(openTitles()).toEqual(["Card awaiting your answer", "Command waiting for you"]);
+  update({ pendingUserRequests: undefined });
+  expect(alerts().counts["needs-you"]).toBe(0);
+});
+
+test("a request and an agent's own question in one environment are both listed", async () => {
+  installDesktopFake({
+    list: connectionList([]),
+    datasets: {},
+    respondPortal: (command) =>
+      command === "get_agent_registry"
+        ? registry([{ tabId: "worker", interactionId: "q" }])
+        : undefined,
+  });
+  renderInAppCommandScope(<AlertObserver />);
+  update({ agentActivityState: "waiting", pendingUserRequests: pendingRequests.slice(0, 1) });
+  await waitFor(() =>
+    expect(openTitles()).toEqual(["Credential request", "Question awaiting an answer"]),
+  );
+  update({ agentActivityState: "working" });
+  expect(openTitles()).toEqual(["Credential request"]);
+});
+
+test("setup approval keeps asking after its row was read, and is no failure", () => {
+  installDesktopFake({ list: connectionList([]), datasets: {} });
+  renderInAppCommandScope(<AlertObserver />);
+  update({
+    status: "running",
+    setupPhase: "failed",
+    setupApprovalRequired: true,
+    setupCompletedAt: "2026-12-18T10:00:00Z",
+  });
+  expect(openTitles()).toEqual(["Setup commands need approval"]);
+  expect(alerts().counts).toMatchObject({ "needs-you": 1, questions: 1, failures: 0 });
+  act(() => {
+    alerts().markRead(alerts().rows[0]!.id);
+    alerts().remove(alerts().rows[0]!.id);
+  });
+  expect(alerts().counts["needs-you"]).toBe(1);
+  update({ setupPhase: "ready", setupApprovalRequired: undefined });
+  expect(alerts().counts["needs-you"]).toBe(0);
+});
+
+/** The pane over a command node, with everything it needs answered unless `respond` says otherwise. */
+function renderPane(
+  respond: (command: string, args: Record<string, unknown>) => unknown,
+  machines: Parameters<typeof installDesktopFake>[0] = { list: connectionList([]), datasets: {} },
+) {
+  const fake = installDesktopFake({
+    ...machines,
+    respondPortal: (command, args) => {
+      const answer = respond(command, args);
+      if (answer !== undefined) return answer;
+      if (command === "list_agent_accounts") return { accounts: [], capabilities: {} };
+      if (command === "get_agent_sign_in_status") return { state: "signed-in" };
+      return undefined;
+    },
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <AlertObserver />
+      <AlertsView />
+    </FederationProvider>,
+  );
+  return fake;
+}
+const offline = () => Promise.reject(new Error("offline"));
+const show = (name: string) =>
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+const retryNow = async () => {
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+  });
+  await flush();
+};
+
+test("Retry reads the project list again when it was what failed, and then its environments", async () => {
+  let fail = true;
+  const projects = appCommandStore(projectStore);
+  act(() => {
+    projects.setState({ projects: [], hasLoaded: false, error: "offline", isLoading: false });
+    envs.getState().setEnvironments([], []);
+  });
+  renderPane((command) => {
+    if (command === "get_projects") return fail ? offline() : [{ id: projectId, name: "Local" }];
+    return command === "get_environment_snapshots" ? [] : undefined;
+  });
+  show("Questions");
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("this machine"));
+  expect(screen.queryByText("No open questions") === null).toBe(true);
+  await retryNow();
+  // Still failing: still said, never an empty list.
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("this machine"));
+  fail = false;
+  await retryNow();
+  // No sidebar is mounted here to load the environments of a project it learns of.
+  await screen.findByText("No open questions");
+  expect(projects.getState().hasLoaded).toBe(true);
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("Retry reads a project's environments again when they were what failed", async () => {
+  let fail = true;
+  act(() => {
+    envs.getState().setEnvironments([], []);
+    envs.getState().markInitialProjectReadFailed(projectId);
+  });
+  renderPane((command) =>
+    command === "get_environment_snapshots" ? (fail ? offline() : []) : undefined,
+  );
+  show("Questions");
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("for Local"));
+  await retryNow();
+  expect(screen.getByRole("alert").textContent).toContain("for Local");
+  fail = false;
+  await retryNow();
+  await screen.findByText("No open questions");
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("Retry reads the machine roster again when it was what failed", async () => {
+  let fail = true;
+  renderPane((command) => (command === "get_node_summaries" && fail ? offline() : undefined));
+  show("Questions");
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("other machines"));
+  fail = false;
+  await retryNow();
+  await screen.findByText("No open questions");
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("settings that could not be read fail the account check, and Retry reads them", async () => {
+  const config = appCommandStore(configStore);
+  const original = config.getState().config;
+  config.setState({ hasLoaded: false, error: "The settings could not be loaded" });
+  try {
+    renderPane((command) =>
+      command === "get_config"
+        ? { ...original, global: { ...original.global, enabledAgentPlatforms: [] } }
+        : undefined,
+    );
+    show("Accounts");
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Could not check every account on this machine",
+    );
+    expect(screen.queryByRole("status", { name: "Loading alerts" }) === null).toBe(true);
+    await retryNow();
+    await screen.findByText("No accounts need signing in");
+    expect(config.getState().hasLoaded).toBe(true);
+  } finally {
+    act(() => config.setState({ config: original, error: null }));
+  }
+});
+
+test("a sign-in check that could not tell is a failed check, except where a key may be anywhere", async () => {
+  const config = appCommandStore(configStore);
+  const original = config.getState().config;
+  const enable = (...enabledAgentPlatforms: ("antigravity" | "pi" | "opencode")[]) =>
+    config.setState({
+      hasLoaded: true,
+      error: null,
+      config: { ...original, global: { ...original.global, enabledAgentPlatforms } },
+    });
+  enable("pi", "opencode");
+  let state = "unknown";
+  try {
+    renderPane((command) => (command === "get_agent_sign_in_status" ? { state } : undefined));
+    show("Accounts");
+    await screen.findByText("No accounts need signing in");
+    act(() => enable("antigravity"));
+    expect((await screen.findByRole("alert")).textContent).toContain("this machine");
+    expect(screen.queryByText("No accounts need signing in") === null).toBe(true);
+    state = "signed-in";
+    await retryNow();
+    await screen.findByText("No accounts need signing in");
+  } finally {
+    act(() => config.setState({ config: original }));
+  }
+});
+
+test("a machine that listed only some environments never reads as nothing waiting", async () => {
+  renderPane(() => undefined, {
+    list: connectionList([remoteConnection("leaf", "Build machine", "teal")]),
+    datasets: { leaf: sharedIdDataset("idle") },
+  });
+  show("Questions");
+  await screen.findByText("No open questions");
+  act(() =>
+    portalStore.store.setState((state) => ({
+      nodes: state.nodes.map((node) => ({ ...node, truncated: true })),
+    })),
+  );
+  expect(screen.queryByText("No open questions") === null).toBe(true);
+  expect(screen.getByText(/Build machine has more environments/)).toBeDefined();
+});
+
+test("a machine that comes back has its accounts read again before the list may look clear", async () => {
+  let hold: Promise<unknown> | null = null;
+  let release: () => void = () => undefined;
+  const config = appCommandStore(configStore);
+  config.setState({ hasLoaded: true, error: null });
+  // The leaf's settings are read over the command node's.
+  const settings = { global: { enabledAgentPlatforms: [] }, repositories: {} };
+  renderPane((command) => (command === "get_config" ? settings : undefined), {
+    list: connectionList([remoteConnection("leaf", "Build machine", "teal")]),
+    datasets: { leaf: sharedIdDataset("idle") },
+    respond: ({ command }) => {
+      if (command === "get_config") return settings;
+      if (command === "list_agent_accounts") return hold ?? { accounts: [] };
+      return undefined;
+    },
+  });
+  show("Accounts");
+  await screen.findByText("No accounts need signing in");
+  const connection = (state: "connected" | "unavailable") =>
+    act(() =>
+      portalStore.store.setState((held) => ({
+        nodes: held.nodes.map((node) => ({
+          ...node,
+          available: state === "connected",
+          view: { ...node.view, connection: { ...node.view.connection, state } },
+        })),
+      })),
+    );
+  connection("unavailable");
+  hold = new Promise((resolve) => {
+    release = () => resolve({ accounts: [] });
+  });
+  connection("connected");
+  await flush();
+  // The read from before the disconnect says nothing about now.
+  expect(screen.queryByText("No accounts need signing in") === null).toBe(true);
+  expect(screen.getByRole("status", { name: "Loading alerts" })).toBeDefined();
+  await act(async () => release());
+  await screen.findByText("No accounts need signing in");
 });

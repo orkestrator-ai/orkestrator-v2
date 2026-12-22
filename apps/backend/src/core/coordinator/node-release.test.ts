@@ -4,12 +4,14 @@
  * is simulated (`FakeRemote`).
  */
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { resetLogger } from "@orkestrator/protocol/logger";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
 
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import type { CoordinatorRemoteAccess, RemoteWorkerState } from "./remote.js";
 import { selectCoordinatorWorkflowsToClear } from "./workflow-retention.js";
-import { seedStore } from "../storage/test-support.js";
+import { hasStore, seedStore, seedUnreadableStore } from "../storage/test-support.js";
 import { MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS } from "./workflow-retention.js";
 import { NODE_OFFLINE_NOTICE_MS, CoordinatorNodeReleases } from "./node-release.js";
 import { WorkerTabCloseAdmission } from "../worker-tab-close-admission.js";
@@ -50,7 +52,7 @@ class FakeRemote implements CoordinatorRemoteAccess {
     return "Build box";
   }
 
-  async registeredNodeIds(): Promise<ReadonlySet<string>> {
+  async registeredNodeIds(): Promise<ReadonlySet<string> | null> {
     if (!this.registered) throw new Error("registry unavailable");
     return this.registered;
   }
@@ -242,17 +244,37 @@ test("a portable worker never reads the command registry during delegation sweep
   }
 });
 
+/** What `NodeService.registeredNodeIds` answers for the world's stored registry. */
+async function storedNodeIds(world: MailWorld): Promise<Set<string> | null> {
+  const registry = await world.storage.nodes.getNodeRegistryStrict();
+  return registry && new Set(registry.nodes.map((node) => node.nodeId));
+}
+
+test("a missing registry releases nothing, and is reported while a record names a node", async () => {
+  const { world, remote, main } = await remoteWorld();
+  remote.registeredNodeIds = () => storedNodeIds(world);
+  expect(hasStore(`${world.root}/data`, "node-registry.json")).toBe(false);
+  // Earlier tests already logged this event; its throttle window is process-wide.
+  resetLogger();
+  const logs = captureLogs();
+  try {
+    await world.coordinator.reconcileWorkerDelegations();
+    expect(logs.records().map((entry) => entry.event)).toContain("node-release.reconcile-failed");
+  } finally {
+    logs.restore();
+  }
+  expect((await record(world, "remote-delegation"))?.nodeRelease).toBeUndefined();
+  expect((await record(world, "remote-delegation"))?.delegation?.state).toBe("running");
+  await world.deliver();
+  expect(world.received(main)).toHaveLength(0);
+});
+
 test("partial and unsupported registries never close open work", async () => {
   const { world, remote, main } = await remoteWorld();
-  remote.registeredNodeIds = async () => {
-    const registry = await world.storage.nodes.getNodeRegistry(true);
-    return new Set(registry.nodes.map((node) => node.nodeId));
-  };
-  for (const value of [
-    { version: 2, nodes: [] },
-    { version: 1, nodes: [{}] },
-  ]) {
-    seedStore(`${world.root}/data`, "node-registry.json", value);
+  remote.registeredNodeIds = () => storedNodeIds(world);
+  for (const value of [{ version: 2, nodes: [] }, { version: 1, nodes: [{}] }, "unreadable"]) {
+    if (value === "unreadable") seedUnreadableStore(`${world.root}/data`, "node-registry.json");
+    else seedStore(`${world.root}/data`, "node-registry.json", value);
     await world.coordinator.reconcileWorkerDelegations();
     expect((await record(world, "remote-delegation"))?.nodeRelease).toBeUndefined();
     expect((await record(world, "remote-delegation"))?.delegation?.state).toBe("running");

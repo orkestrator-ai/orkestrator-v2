@@ -7,6 +7,7 @@ import type {
 } from "@orkestrator/protocol/coordinator-web-research";
 import type { LogDetail } from "@orkestrator/protocol/log-policy";
 import type { MultiReviewEngine } from "@orkestrator/protocol/multi-review";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   isShippedReviewLensPresetList,
   type ReviewLensPreset,
@@ -37,6 +38,7 @@ export interface CoreFieldsSnapshot {
   autoMergeRequireChecks: boolean;
   orkestratorHomeAccess: boolean;
   autoSteer: boolean;
+  usageLimitAutoResume: boolean;
   defaultProjectsDirectory: string;
   useHostClaudeCredentials: boolean;
   preferredEditor: PreferredEditor;
@@ -71,6 +73,8 @@ export interface CoreFieldsSnapshot {
   reviewLensPresets: ReviewLensPreset[];
   /** Which runtime runs new Multi Reviews (item 301); absent is bespoke. */
   multiReviewEngine: MultiReviewEngine;
+  /** How strongly reviews ask for tests; absent is strict. */
+  reviewTestCoverage: ReviewTestCoverageMode;
   /**
    * Address Findings also repairs pre-existing base-branch failures. Stored
    * as `true` or `false` once changed: the backend reports its effective value
@@ -163,6 +167,7 @@ const STORED_AS_IS = [
   "logDetailKeepRaised",
   "webClientEnabled",
   "multiReviewEngine",
+  "reviewTestCoverage",
   "addressFindingsRepairsPreExisting",
 ] as const satisfies readonly (keyof CoreFieldsSnapshot & keyof GlobalConfig)[];
 
@@ -175,6 +180,7 @@ const ABSENT_WHEN: {
 } = {
   sshAgentSocketPath: (value) => value === "",
   autoSteer: (value) => value === false,
+  usageLimitAutoResume: (value) => value === false,
   defaultProjectsDirectory: (value) => value === "",
   claudeBackgroundCommandLimitHours: (value) =>
     value === DEFAULT_CLAUDE_BACKGROUND_COMMAND_LIMIT_HOURS,

@@ -44,6 +44,7 @@ import { NativeResumeSessionFixture } from "./NativeResumeSessionFixture";
 import { PiLaunchDefaultsFixture } from "./PiLaunchDefaultsFixture";
 import { AgentAccountStatusFixture } from "./AgentAccountStatusFixture";
 import { EnvironmentStatusMarkerFixture } from "./EnvironmentStatusMarkerFixture";
+import { AlertsPaneFixture, installAlertsPaneFixture } from "./AlertsPaneFixture";
 import { EnvironmentAttentionFixture } from "./EnvironmentAttentionFixture";
 import { RepositoryEnvironmentListFixture } from "../../apps/web/src/test/RepositoryEnvironmentListFixture";
 import { ProjectSearchMachinesFixture } from "../../apps/web/src/test/ProjectSearchMachinesFixture";
@@ -2328,6 +2329,7 @@ function fixtureForPath() {
   if (window.location.pathname === "/environment-status-marker")
     return <EnvironmentStatusMarkerFixture />;
   if (window.location.pathname === "/environment-attention") return <EnvironmentAttentionFixture />;
+  if (window.location.pathname === "/alerts-pane") return <AlertsPaneFixture />;
   if (window.location.pathname === "/remote-environment-rows")
     return <RemoteEnvironmentRowsFixture />;
   if (window.location.pathname === "/agent-account-status") return <AgentAccountStatusFixture />;
@@ -2687,6 +2689,7 @@ if (window.location.pathname === "/annotation-component-groups")
   installAnnotationComponentGroupsFixture();
 if (window.location.pathname === "/files-empty-space") installFilesEmptySpaceFixture();
 if (window.location.pathname === "/file-sync") installFileSyncFixture();
+if (window.location.pathname === "/alerts-pane") installAlertsPaneFixture();
 if (window.location.pathname === "/change-tracking") installChangeTrackingFixture();
 if (window.location.pathname === "/status-readability") installStatusReadabilityFixture();
 if (window.location.pathname === "/ticket-views") installTicketViewsFixture();

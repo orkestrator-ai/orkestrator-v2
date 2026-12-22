@@ -3,6 +3,7 @@ import type { CoordinatorOpeningPrompt } from "./startup-prompt-preview";
 import type { NativeAgentResumeIntent } from "@/lib/native-agent-resume-requests";
 import type { ReactNode } from "react";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   nativeAgentCapabilities,
   type NativeAgentCapabilities,
@@ -28,6 +29,8 @@ export interface AgentNativeTabProps {
   claimCoordinatorOpeningPrompt?: (requestId: string) => boolean;
   onCoordinatorOpeningPromptSettled?: (requestId: string, error?: string) => void;
   isReviewTab?: boolean;
+  /** The mode a single review started with; shown above the composer. */
+  reviewTestCoverage?: ReviewTestCoverageMode;
   hideStructuredOutput?: boolean;
   initialAgentPlatform?: AgentPlatform;
   initialAgentModel?: string;

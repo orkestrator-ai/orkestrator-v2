@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AGENT_ACCOUNTS_CHANGED_EVENT,
   AGENT_PLATFORM_LABELS,
@@ -9,26 +9,36 @@ import {
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import {
+  environmentAttentionItems,
+  type AttentionTab,
+  type EnvironmentAttentionItems,
+} from "@orkestrator/protocol/attention-list";
+import {
   toNodeEnvironmentSummary,
   type NodeEnvironmentSummary,
+  type UserRequestSummary,
 } from "@orkestrator/protocol/node-summaries";
 import { LOCAL_AGENT_SUMMARY_SOURCE } from "@/components/environments/EnvironmentAgentSummary";
 import { useAgentRegistryRead } from "@/components/environments/useAgentRegistryRead";
 import { useRemoteMachineViews } from "@/components/federation/useMachineViews";
 import { usePortalState } from "@/components/federation/FederationProvider";
+import { useEnvironmentActions } from "@/hooks/useEnvironments";
+import { loadProjectsFromBackend } from "@/hooks/useProjects";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { nodeAgentSummarySource } from "@/lib/federation/node-environment-reads";
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { useNodeScope } from "@/lib/node-scope/providers";
+import { portalStore } from "@/lib/portal/portal-store";
 import {
   subscribeAlertsAcrossWindows,
   useAlertsStore,
   type AlertErrorCause,
   type AlertSource,
+  type UnavailableMachine,
   type WindowAlert,
 } from "@/stores/alertsStore";
-import { useEnvironmentStore } from "@/stores/environmentStore";
-import { useProjectStore } from "@/stores/projectStore";
+import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
+import { projectStore, useProjectStore } from "@/stores/projectStore";
 import { useConfigStore } from "@/stores/configStore";
 
 interface Owner {
@@ -43,10 +53,24 @@ interface Owner {
  */
 export const ACCOUNT_FOCUS_REFRESH_MS = 60_000;
 
-function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () => void }) {
+/** How a machine's last read of its account sign-ins went. */
+type AccountRead = "read" | "failed";
+/** null once nobody reads the machine any more, so a later read starts afresh. */
+type OnAccountRead = (nodeId: BackendId | null, read: AccountRead | null) => void;
+
+/**
+ * Platforms whose `unknown` is a complete answer: a key may be in a place
+ * their credential store does not show (`agent-sign-in-status.ts`). From any
+ * other platform it means the check itself did not work.
+ */
+const UNPROVABLE_SIGN_IN: ReadonlySet<AgentPlatform> = new Set(["pi", "opencode"]);
+
+function AccountObserver({ nodeId, machine, onRead }: Owner & { onRead: OnAccountRead }) {
+  const retry = useAlertsStore((state) => state.retryRevision);
   const api = useScopeBackend();
   const enabled = useConfigStore((state) => state.config.global.enabledAgentPlatforms);
   const loaded = useConfigStore((state) => state.hasLoaded);
+  useEffect(() => () => onRead(nodeId, null), [nodeId, onRead]);
   useEffect(() => {
     if (!loaded) return;
     // A leaf can have a different set of installed platforms. Keep just the
@@ -85,6 +109,8 @@ function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () =>
         if (config?.global)
           platforms = normalizeAgentPlatforms(config.global.enabledAgentPlatforms);
       }
+      // Without its platforms, only the machine's named logins can be checked.
+      let failed = !platforms;
       const selected = platforms;
       const accounts = api.listAgentAccounts(target);
       const readPlatform = async (platform: AgentPlatform) => {
@@ -106,6 +132,7 @@ function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () =>
           if (host && host.signedIn === false && selected?.includes(platform)) {
             // Settings also knows about logins supplied via the environment.
             const status = await api.getAgentSignInStatus(platform, target).catch(() => undefined);
+            if (!status || status.state === "unknown") failed = true;
             if (status && ["signed-out", "needs-auth", "expired"].includes(status.state))
               missing.push(host);
             else if (status?.state !== "signed-in") return update(platform, missing, host.id);
@@ -116,6 +143,7 @@ function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () =>
         if (!selected) return;
         if (!selected.includes(platform)) return update(platform, []);
         const status = await api.getAgentSignInStatus(platform, target);
+        if (status.state === "unknown" && !UNPROVABLE_SIGN_IN.has(platform)) failed = true;
         if (status.state === "signed-in") update(platform, []);
         if (["signed-out", "needs-auth", "expired"].includes(status.state)) {
           update(platform, [{ id: "host", label: status.account?.label ?? "Host account" }]);
@@ -123,8 +151,9 @@ function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () =>
       };
       // A failed status read is not evidence of sign-in or sign-out, and
       // should not prevent a different provider's update reaching the list.
-      await Promise.allSettled(AGENT_PLATFORMS.map(readPlatform));
-      if (valid()) onReady?.();
+      const reads = await Promise.allSettled(AGENT_PLATFORMS.map(readPlatform));
+      if (reads.some((read) => read.status === "rejected")) failed = true;
+      if (valid()) onRead(nodeId, failed ? "failed" : "read");
     };
     const resync = () => {
       if (nodeId) platforms = undefined;
@@ -157,7 +186,7 @@ function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () =>
       stop();
       window.removeEventListener("focus", onFocus);
     };
-  }, [api, enabled, loaded, nodeId, machine, onReady]);
+  }, [api, enabled, loaded, nodeId, machine, onRead, retry]);
   return null;
 }
 
@@ -168,12 +197,14 @@ interface Issue extends Owner {
 
 function sourceFor(
   { environment, project, nodeId, machine }: Issue,
-  kind: "error" | "question",
+  kind: "error" | "question" | "finished",
   title: string,
   details: {
     tabId?: string;
     interactionId?: string;
+    request?: string;
     failureAt?: string;
+    finishedAt?: string;
     cause?: AlertErrorCause;
     provisional?: true;
     since?: number;
@@ -193,54 +224,73 @@ function sourceFor(
       tabId: details.tabId,
       interactionId: details.interactionId,
       failureAt: details.failureAt,
+      ...(details.request ? { request: details.request } : {}),
+      ...(details.finishedAt ? { finishedAt: details.finishedAt } : {}),
       ...(details.cause ? { cause: details.cause } : {}),
       ...(details.provisional ? { provisional: true as const } : {}),
     },
   };
 }
 
-function errors(issue: Issue): AlertSource[] {
-  const env = issue.environment;
+interface ObservedIssue extends Issue {
+  /** What the environment's summary says needs attention. */
+  items: EnvironmentAttentionItems;
+}
+
+const since = ({ at }: AttentionTab) => Date.parse(at ?? "");
+
+/** What is asked, never by whom or for what: the request's own card says that. */
+const REQUEST_TITLES: Record<UserRequestSummary["kind"], string> = {
+  credential: "Credential request",
+  card: "Card awaiting your answer",
+  shell: "Command waiting for you",
+  "setup-approval": "Setup commands need approval",
+};
+
+/** Everything the summary itself settles: all but an agent's wait, which the registry details. */
+function summarySources(issue: ObservedIssue): AlertSource[] {
+  const { problem, failedTurns, failedTurnsSettled, requests, finished } = issue.items;
   const result: AlertSource[] = [];
   // The environment's own failure and a failed agent turn are separate
   // alerts: dismissing one never hides the other.
-  if (env.status === "error" || env.lifecycleFailed || env.deleteFailure)
+  if (problem)
     result.push(
       sourceFor(
         issue,
         "error",
-        env.deleteFailure ? "Environment deletion failed" : "Environment error",
-        { cause: env.deleteFailure ? "deletion" : "environment" },
+        problem === "deletion" ? "Environment deletion failed" : "Environment error",
+        { cause: problem },
       ),
     );
-  const failed = env.alertTabs?.filter((tab) => tab.reason === "agent_failed");
-  if (failed?.length || env.unreadReason === "agent_failed") {
-    // A session's unread marker can outlast a restart. Keep its occurrence
-    // matched until the marker clears or another turn replaces it. A failure
-    // no tab owns carries the owner's time for it, so a later one is new.
-    for (const tab of failed?.length ? failed : [undefined]) {
-      const failureAt = tab ? tab.activityAt : env.environmentFailureAt;
-      result.push({
-        ...sourceFor(issue, "error", "Agent turn failed", {
-          tabId: tab?.tabId,
-          failureAt,
-          cause: "turn",
-          since: Date.parse(failureAt ?? ""),
-        }),
-        settled: env.status !== "running",
-      });
-    }
-  }
+  // A session's unread marker can outlast a restart. Keep its occurrence
+  // matched until the marker clears or another turn replaces it.
+  for (const turn of failedTurns)
+    result.push({
+      ...sourceFor(issue, "error", "Agent turn failed", {
+        tabId: turn.tabId,
+        failureAt: turn.at,
+        cause: "turn",
+        since: since(turn),
+      }),
+      settled: failedTurnsSettled,
+    });
+  for (const request of requests)
+    result.push(
+      sourceFor(issue, "question", REQUEST_TITLES[request.kind], {
+        tabId: request.tabId,
+        request: request.id,
+        since: Date.parse(request.since ?? ""),
+      }),
+    );
+  for (const work of finished)
+    result.push(
+      sourceFor(issue, "finished", "Agent finished", {
+        tabId: work.tabId,
+        finishedAt: work.at,
+        since: since(work),
+      }),
+    );
   return result;
-}
-
-function waiting(env: NodeEnvironmentSummary) {
-  return (
-    env.status === "running" &&
-    (env.activity === "waiting" ||
-      env.hasWaitingNativeTab === true ||
-      (env.waitingTmuxTabs?.length ?? 0) > 0)
-  );
 }
 
 /** Read only while the owner reports a wait. Registry reads are event-driven,
@@ -260,6 +310,7 @@ function QuestionObserver({ issue }: { issue: Issue }) {
     const owns = (row: WindowAlert) =>
       row.nodeId === nodeId &&
       row.target.kind === "question" &&
+      !row.target.request &&
       row.target.environmentId === environmentId;
     // The owner names each waiting tmux tab and when its prompt appeared, so
     // a replaced prompt is a new alert. The registry names native requests.
@@ -320,14 +371,19 @@ function EnvironmentObserver({
   issues: Issue[];
   complete: boolean;
 }) {
-  const pending = issues.filter((issue) => waiting(issue.environment));
+  const observed = useMemo(
+    () =>
+      issues.map((issue) => ({ ...issue, items: environmentAttentionItems(issue.environment) })),
+    [issues],
+  );
+  const pending = observed.filter((issue) => issue.items.waiting);
   useEffect(() => {
     const active = new Set(
-      issues
-        .filter((issue) => waiting(issue.environment))
+      observed
+        .filter((issue) => issue.items.waiting)
         .map((issue) => issue.environment.ref.environmentId),
     );
-    const known = new Set(issues.map((issue) => issue.environment.ref.environmentId));
+    const known = new Set(observed.map((issue) => issue.environment.ref.environmentId));
     useAlertsStore
       .getState()
       .reconcile(
@@ -335,11 +391,130 @@ function EnvironmentObserver({
           row.nodeId === nodeId &&
           row.target.kind !== "account" &&
           (complete || known.has(row.target.environmentId)) &&
-          (row.target.kind === "error" || !active.has(row.target.environmentId)),
-        issues.flatMap(errors),
+          (row.target.kind !== "question" ||
+            !!row.target.request ||
+            !active.has(row.target.environmentId)),
+        observed.flatMap(summarySources),
       );
-  }, [nodeId, issues, complete]);
+  }, [nodeId, observed, complete]);
   return pending.map((issue) => <QuestionObserver key={issue.environment.key} issue={issue} />);
+}
+
+/**
+ * What has and has not been read, for the pane: an empty list means "nothing
+ * waits" only once every source answered.
+ */
+function useAttentionReads(
+  accountReads: Readonly<Record<string, AccountRead>>,
+  nodes: ReturnType<typeof useRemoteMachineViews>,
+): void {
+  const scope = useNodeScope();
+  const api = useScopeBackend();
+  const configFailed = useConfigStore((state) => !state.hasLoaded && state.error !== null);
+  const setConfig = useConfigStore((state) => state.setConfig);
+  const projects = useProjectStore((state) => state.projects);
+  const projectsLoaded = useProjectStore((state) => state.hasLoaded);
+  const projectsFailed = useProjectStore((state) => !state.hasLoaded && state.error !== null);
+  const authoritative = useEnvironmentStore((state) => state.authoritativeProjectIds);
+  const failedIds = useEnvironmentStore((state) => state.failedInitialProjectIds);
+  const portalLoaded = usePortalState((state) => state.loaded);
+  // `loaded` is also set by a read that failed.
+  const portalFailed = usePortalState(
+    (state) => state.loaded && !state.rosterKnown && !state.unsupported,
+  );
+  const reads = useMemo(() => {
+    const environments = {
+      loading: !portalLoaded,
+      failed: [] as string[],
+      partial: [] as string[],
+    };
+    const accounts = { loading: !portalLoaded, failed: [] as string[] };
+    const unavailable: UnavailableMachine[] = [];
+    if (projectsFailed) environments.failed.push("this machine");
+    else if (!projectsLoaded) environments.loading = true;
+    for (const project of projects) {
+      if (failedIds.has(project.id)) environments.failed.push(project.name);
+      else if (!authoritative.has(project.id)) environments.loading = true;
+    }
+    if (portalFailed) {
+      environments.failed.push("other machines");
+      accounts.failed.push("other machines");
+    }
+    const account = (nodeId: BackendId | null, name: string) => {
+      // No account can be checked before the platforms in use are known.
+      const read = configFailed ? "failed" : accountReads[nodeId ?? ""];
+      if (!read) accounts.loading = true;
+      else if (read === "failed") accounts.failed.push(name);
+    };
+    account(null, "this machine");
+    for (const node of nodes) {
+      const starting =
+        node.transport === "connecting" ||
+        node.transport === "authenticating" ||
+        (node.transport === "connected" && node.freshness === "initializing");
+      if (starting && node.loadedAt === null) {
+        environments.loading = true;
+        accounts.loading = true;
+      } else if (
+        node.transport !== "connected" ||
+        node.freshness === "stale" ||
+        node.freshness === "degraded"
+      )
+        unavailable.push({
+          nodeId: node.backendId,
+          name: node.name,
+          disabled: node.transport === "disabled",
+        });
+      if (node.truncated) environments.partial.push(node.name);
+      if (node.transport === "connected") account(node.backendId, node.name);
+    }
+    return { environments, accounts, unavailable };
+  }, [
+    accountReads,
+    configFailed,
+    nodes,
+    projects,
+    projectsLoaded,
+    projectsFailed,
+    authoritative,
+    failedIds,
+    portalLoaded,
+    portalFailed,
+  ]);
+  useEffect(() => useAlertsStore.getState().setReads(reads), [reads]);
+
+  // Accounts are read again by their own observers, on the same revision.
+  const retry = useAlertsStore((state) => state.retryRevision);
+  const handled = useRef(retry);
+  const { loadEnvironments } = useEnvironmentActions({ listenForRenameEvents: false });
+  useEffect(() => {
+    if (handled.current === retry) return;
+    handled.current = retry;
+    if (configFailed) void api.getConfig().then(setConfig, () => undefined);
+    // The sidebar loads a new project's environments, but only while it is mounted.
+    if (projectsFailed)
+      void loadProjectsFromBackend(scope).then(() => {
+        const { authoritativeProjectIds } = scope.store(environmentStore).getState();
+        for (const { id } of scope.store(projectStore).getState().projects)
+          if (!authoritativeProjectIds.has(id))
+            void loadEnvironments(id, { silent: true, reconcileStatus: false });
+      });
+    for (const project of projects)
+      if (failedIds.has(project.id))
+        void loadEnvironments(project.id, { silent: true, reconcileStatus: false });
+    if (portalFailed) void portalStore.refresh().catch(() => undefined);
+  }, [
+    retry,
+    api,
+    scope,
+    configFailed,
+    setConfig,
+    projects,
+    projectsFailed,
+    failedIds,
+    loadEnvironments,
+    portalFailed,
+  ]);
 }
 
 /** One window subscription, independent of selection, filters, drawer and panel. */
@@ -350,13 +525,17 @@ export function AlertObserver() {
   const environments = useEnvironmentStore((state) => state.environments);
   const authoritative = useEnvironmentStore((state) => state.authoritativeProjectIds);
   const nodes = useRemoteMachineViews();
-  const portalLoaded = usePortalState((state) => state.loaded);
-  const [accountsReady, setAccountsReady] = useState(false);
-  const onReady = useCallback(() => setAccountsReady(true), []);
+  const [accountReads, setAccountReads] = useState<Readonly<Record<string, AccountRead>>>({});
+  const onRead = useCallback<OnAccountRead>((nodeId, read) => {
+    const key = nodeId ?? "";
+    setAccountReads((held) => {
+      if ((held[key] ?? null) === read) return held;
+      const { [key]: _replaced, ...others } = held;
+      return read ? { ...others, [key]: read } : others;
+    });
+  }, []);
+  useAttentionReads(accountReads, nodes);
   const complete = loaded && projects.every((project) => authoritative.has(project.id));
-  useEffect(() => {
-    if (complete && accountsReady && portalLoaded) useAlertsStore.getState().setReady();
-  }, [complete, accountsReady, portalLoaded]);
   useEffect(() => subscribeAlertsAcrossWindows(), []);
   // A machine removed from the roster has no observer left to resolve its
   // alerts. A disconnected one is still listed (unavailable) and keeps them.
@@ -382,18 +561,24 @@ export function AlertObserver() {
   }, [scope, projects, environments, authoritative]);
   return (
     <>
-      <AccountObserver nodeId={null} onReady={onReady} />
+      <AccountObserver nodeId={null} onRead={onRead} />
       <EnvironmentObserver nodeId={null} issues={local} complete={complete} />
       {nodes
         .filter((node) => node.transport === "connected")
         .map((node) => (
-          <RemoteObserver key={node.backendId} node={node} />
+          <RemoteObserver key={node.backendId} node={node} onRead={onRead} />
         ))}
     </>
   );
 }
 
-function RemoteObserver({ node }: { node: ReturnType<typeof useRemoteMachineViews>[number] }) {
+function RemoteObserver({
+  node,
+  onRead,
+}: {
+  node: ReturnType<typeof useRemoteMachineViews>[number];
+  onRead: OnAccountRead;
+}) {
   const issues = useMemo(
     () =>
       node.projects.flatMap((project) =>
@@ -408,7 +593,7 @@ function RemoteObserver({ node }: { node: ReturnType<typeof useRemoteMachineView
   );
   return (
     <>
-      <AccountObserver nodeId={node.backendId} machine={node.name} />
+      <AccountObserver nodeId={node.backendId} machine={node.name} onRead={onRead} />
       {node.freshness === "current" && (
         <EnvironmentObserver nodeId={node.backendId} issues={issues} complete={!node.truncated} />
       )}

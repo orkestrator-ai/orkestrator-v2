@@ -61,8 +61,8 @@ export class TmuxRuntime {
   /** Per-container claude-tmux hook doorbells (`hook-signal.ts`). */
   readonly hookSignals: TmuxHookSignalManager;
   private readonly activityWrites = new Map<string, Promise<void>>();
-  /** Environments with a Stop hook whose activity write has not landed yet. */
-  private readonly finishedTurns = new Set<string>();
+  /** Tabs with a Stop hook that is not recorded yet, by environment. */
+  private readonly finishedTurns = new Map<string, Set<string>>();
   /** Environments that went idle from `working` with no hook to say how the turn ended. */
   private readonly unexplainedEnds = new Set<string>();
   /** First time each orphaned tmux session was seen without a managed tab. */
@@ -104,9 +104,15 @@ export class TmuxRuntime {
    * "completed". Every other idle edge (a stopped or dead tab, an interrupt, a
    * session re-attached after a restart) says nothing about how the turn ended.
    */
-  noteTurnFinished(context: CommandContext, environmentId: string): Promise<void> {
-    this.finishedTurns.add(environmentId);
+  noteTurnFinished(context: CommandContext, environmentId: string, tabId: string): Promise<void> {
+    this.addFinishedTurn(environmentId, tabId);
     return this.persistEnvironmentActivity(context, environmentId);
+  }
+
+  private addFinishedTurn(environmentId: string, tabId: string): void {
+    const tabs = this.finishedTurns.get(environmentId);
+    if (tabs) tabs.add(tabId);
+    else this.finishedTurns.set(environmentId, new Set([tabId]));
   }
 
   /**
@@ -166,43 +172,47 @@ export class TmuxRuntime {
           await storage.setEnvironmentWaitingTmuxTabs(environmentId, waitingTabs);
         }
         const persisted = environment?.agentActivitySources?.["claude-tmux"];
-        const finished = this.finishedTurns.delete(environmentId);
-        // Another tab can keep this source working after a proven Stop. Its
-        // eventual quiet end must not swallow this tab's successful turn.
-        if (finished && state === "working") {
-          await storage.recordEnvironmentSessionCompletion?.(
-            environmentId,
-            new Date().toISOString(),
-          );
-        }
-        if (persisted?.state === state) {
-          // The Stop of a turn that ended while the backend was away, drained
-          // after the re-attach already wrote idle: there is no edge left.
-          if (finished && state !== "working" && this.unexplainedEnds.delete(environmentId)) {
+        const finished = Array.from(this.finishedTurns.get(environmentId) ?? []);
+        this.finishedTurns.delete(environmentId);
+        // Each proven Stop is recorded for its own tab, so opening it goes to
+        // that tab and viewing the tab reads it. A sibling's work or its later
+        // quiet end cannot swallow it. A Stop with no edge behind it (the
+        // source was already idle, and this process saw why) proves nothing new.
+        const rings =
+          finished.length > 0 &&
+          (state === "working" ||
+            persisted?.state === "working" ||
+            this.unexplainedEnds.has(environmentId));
+        try {
+          if (persisted?.state !== state) {
+            await storage.setEnvironmentAgentActivity!(
+              environmentId,
+              state,
+              new Date().toISOString(),
+              "claude-tmux",
+              undefined,
+              false,
+              { completionOutcome: "none" },
+            );
+            // Kept until the Stop is recorded, so a failed record still rings.
+            if (state === "working") this.unexplainedEnds.delete(environmentId);
+            else if (persisted?.state === "working") this.unexplainedEnds.add(environmentId);
+          }
+          if (!finished.length) return;
+          while (rings && finished.length) {
             await storage.recordEnvironmentSessionCompletion?.(
               environmentId,
               new Date().toISOString(),
+              "agent_finished",
+              undefined,
+              `env-${environmentId}:${finished[0]}`,
             );
+            finished.shift();
           }
-          return;
-        }
-        if (state === "working") this.unexplainedEnds.delete(environmentId);
-        else if (persisted?.state === "working" && !finished) {
-          this.unexplainedEnds.add(environmentId);
-        }
-        try {
-          await storage.setEnvironmentAgentActivity!(
-            environmentId,
-            state,
-            new Date().toISOString(),
-            "claude-tmux",
-            undefined,
-            false,
-            { completionOutcome: finished ? undefined : "none" },
-          );
+          this.unexplainedEnds.delete(environmentId);
         } catch (error) {
           // The next observation reconciles this source; it must still ring.
-          if (finished) this.finishedTurns.add(environmentId);
+          for (const tabId of finished) this.addFinishedTurn(environmentId, tabId);
           throw error;
         }
       });

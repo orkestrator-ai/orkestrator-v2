@@ -9,6 +9,7 @@ import type { BackendId, RouteId } from "@orkestrator/protocol/federation";
 import { LeafControllerSettings } from "../nodes/node-controller-settings.js";
 import { StorageService } from "./service.js";
 import { StorageContext } from "./context.js";
+import { seedStore, seedUnreadableStore } from "./test-support.js";
 
 const record: NodeRecord = {
   nodeId: "bk_leaf" as never,
@@ -57,10 +58,33 @@ describe("RG-01/RG-02 command-node stores", () => {
         },
         result: undefined,
       }));
-      await expect(storage.nodes.getNodeRegistry(true)).rejects.toThrow("Incomplete node registry");
+      await expect(storage.nodes.getNodeRegistryStrict()).rejects.toThrow(
+        "Incomplete node registry",
+      );
       expect((await storage.nodes.getNodeRegistry()).nodes.map((node) => node.nodeId)).toEqual([
         "bk_leaf" as never,
       ]);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a strict read tells a registry never written from an empty or damaged one", async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "ork-nodes-"));
+    try {
+      const storage = new StorageService(dataDir);
+      expect(await storage.nodes.getNodeRegistryStrict()).toBeNull();
+      await storage.nodes.mutateNodeRegistry((current) => ({ next: current, result: undefined }));
+      expect((await storage.nodes.getNodeRegistryStrict())?.nodes).toEqual([]);
+      for (const stored of [null, [], { version: 2, nodes: [] }]) {
+        seedStore(dataDir, "node-registry.json", stored);
+        await expect(storage.nodes.getNodeRegistryStrict()).rejects.toThrow(
+          "Unsupported node registry",
+        );
+      }
+      seedUnreadableStore(dataDir, "node-registry.json");
+      await expect(storage.nodes.getNodeRegistryStrict()).rejects.toThrow("is unreadable");
+      expect((await storage.nodes.getNodeRegistry()).nodes).toEqual([]);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }

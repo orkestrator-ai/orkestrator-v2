@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION } from "@orkestrator/protocol/multi-review";
+import { LENIENT_TEST_COVERAGE_STEPS } from "@orkestrator/protocol/review-test-coverage";
 import {
   REVIEW_MAX_CONTEXT_BYTES,
   REVIEW_MAX_CONTEXT_LIST_ENTRIES,
@@ -348,6 +349,20 @@ describe("build pipeline prompts", () => {
     expect(prompt).toContain(
       "report the not-ready verdict value defined by the required output format",
     );
+  });
+
+  test("reviewPrompt reviews in the mode the pipeline recorded", () => {
+    const strict = reviewPrompt(pipeline(), "", "main");
+    const recorded = (mode: "strict" | "lenient") =>
+      reviewPrompt(
+        { ...pipeline(), iteration: 1, reviewTestCoverage: { iteration: 1, mode } },
+        "",
+        "main",
+      );
+
+    expect(strict).not.toContain(LENIENT_TEST_COVERAGE_STEPS);
+    expect(recorded("strict")).toBe(reviewPrompt({ ...pipeline(), iteration: 1 }, "", "main"));
+    expect(recorded("lenient")).toContain(LENIENT_TEST_COVERAGE_STEPS);
   });
 
   test("reviewPrompt permits validation outputs but forbids source edits", () => {

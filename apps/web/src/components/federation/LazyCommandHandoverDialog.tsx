@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { onCommandHandoverRequest, type HandoverTarget } from "@/lib/command-handover";
@@ -8,32 +8,33 @@ const CommandHandoverDialog = lazyWithPreload(
 );
 
 /**
- * The command node handover, loaded on its first request rather than with the
- * shell. The request is held here, so one made before the code has arrived is
- * not lost; cancelling the loading overlay drops it before anything is read
- * or changed.
+ * The command handover dialog, loaded on its first request rather than with
+ * the shell. This wrapper listens for the request, so one made before the
+ * dialog's code arrives is kept. The code is in the shell features' chunk,
+ * which the idle list already warms. Each request gets a fresh dialog.
  */
 export function LazyCommandHandoverDialog() {
-  const [request, setRequest] = useState<{ id: number; target: HandoverTarget } | null>(null);
+  const [request, setRequest] = useState<{ id: number; target: HandoverTarget | null }>({
+    id: 0,
+    target: null,
+  });
   useEffect(
-    () =>
-      onCommandHandoverRequest((target) =>
-        setRequest((current) => ({ id: (current?.id ?? 0) + 1, target })),
-      ),
+    () => onCommandHandoverRequest((target) => setRequest(({ id }) => ({ id: id + 1, target }))),
     [],
   );
-  const close = useCallback(() => setRequest(null), []);
+  const { id, target } = request;
+  // A dialog replaced by a newer request must not close that one.
+  const close = () =>
+    setRequest((current) => (current.id === id ? { ...current, target: null } : current));
   return (
     <LazyDialogSlot
       nested
       isLoading={CommandHandoverDialog.isLoading}
       onCancel={close}
-      open={request !== null}
+      open={target !== null}
       label="Loading the command node change…"
     >
-      {request ? (
-        <CommandHandoverDialog key={request.id} target={request.target} onClose={close} />
-      ) : null}
+      {target ? <CommandHandoverDialog key={id} target={target} onClose={close} /> : null}
     </LazyDialogSlot>
   );
 }

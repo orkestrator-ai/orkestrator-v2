@@ -9,7 +9,11 @@ import {
 } from "./product-commands.js";
 import { RichInteractionService, type FollowupDelivery } from "./service.js";
 
-export { RichInteractionError, RichInteractionService } from "./service.js";
+export {
+  RichInteractionError,
+  RichInteractionService,
+  type RichInteractionView,
+} from "./service.js";
 export { RichInteractionStore } from "./store.js";
 export { RICH_INTERACTION_STORE_LAYOUTS } from "./layout.js";
 export type { GraphCardExpectation } from "./product-commands.js";

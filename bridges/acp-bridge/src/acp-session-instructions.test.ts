@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import { runCommand } from "@orkestrator/protocol/node/command-capture";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import {
   loadAcpProviderConfig,
@@ -41,6 +45,24 @@ describe("sessionInstructions", () => {
     expect(await sessionInstructions(policy({ projectResources: true }), workspace)).toBe(
       agentSystemInstructions(),
     );
+  });
+
+  test("a GitHub checkout is named after the shared instructions", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "acp-origin-"));
+    try {
+      await runCommand("git", ["init", "--quiet"], { cwd: checkout });
+      await runCommand("git", ["remote", "add", "origin", "git@github.com:acme/widget.git"], {
+        cwd: checkout,
+      });
+      expect(await sessionInstructions(policy({}), checkout)).toBe(
+        `${agentSystemInstructions()}\n\n${gitHubRepositoryInstruction({ owner: "acme", name: "widget" })}`,
+      );
+      expect(
+        await sessionInstructions(policy({ id: "coordinator-read-only" }), checkout),
+      ).toBeUndefined();
+    } finally {
+      await rm(checkout, { recursive: true, force: true });
+    }
   });
 
   test("a read-only coordinator excludes repository instructions", async () => {

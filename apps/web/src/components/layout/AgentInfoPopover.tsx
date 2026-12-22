@@ -26,6 +26,7 @@ import {
   Share2,
   Square,
   X,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -79,6 +80,10 @@ import { AgentInfoCapabilitiesSection } from "./AgentInfoCapabilitiesSection";
 import { SignInExpiry } from "@/components/native-agent/SignInExpiry";
 import { SessionBranchPicker } from "@/components/native-agent/SessionBranchPicker";
 import { directSteerNotice } from "@/components/native-agent/auto-steer";
+import {
+  INTERRUPT_AND_SEND_LABEL,
+  INTERRUPT_AND_SEND_TITLE,
+} from "@/components/chat/QueuedPromptStack";
 import { AgentInfoAccountSection } from "./AgentInfoAccountSection";
 import { AGENT_INFO_POPOVER_ID } from "./AgentInfoTrigger";
 import { SystemUsagePanel } from "./SystemUsagePanel";
@@ -889,6 +894,57 @@ export function AgentInfoPopover({
     }
   };
 
+  const sendSteer = (interrupt: boolean) => {
+    if (!activeSession || !neutralProjection) return;
+    void runAction("steer", async ({ isCurrent, sessionIdentity: actionIdentity }) => {
+      const text = steerText.trim();
+      // The turn this box shows (to-do 8107 (retired)).
+      const expectedRunId = neutralProjection.turn.runId;
+      const outcome = await backendForScope(nodeScope).performNativeAgentSessionAction({
+        environmentId: activeSession.environmentId,
+        agent: activeSession.provider,
+        logicalSessionKey: activeSession.sessionKey,
+        action: {
+          kind: "steer",
+          text,
+          ...(expectedRunId ? { expectedRunId } : {}),
+          ...(interrupt ? { interrupt: true } : {}),
+        },
+      });
+      if (outcome.outcome === "unknown") {
+        throw new Error(
+          "Delivery is unconfirmed. Resolve the backend recovery card in the chat tab before sending another instruction.",
+        );
+      }
+      // Only a backend that predates delivering a
+      // missed steer still answers these two.
+      if (outcome.outcome === "mismatch") {
+        throw new Error("The active turn changed before delivery.");
+      }
+      if (outcome.outcome === "idle") {
+        throw new Error("There is no active turn to steer.");
+      }
+      if (outcome.outcome === "rejected") {
+        throw new Error(nativeAgentSteerRejectionMessage(outcome));
+      }
+      // Delivered, perhaps as a new or queued turn
+      // because it missed this one: nothing to resend.
+      const notice = directSteerNotice(
+        outcome,
+        AGENT_PLATFORM_LABELS[activeSession.provider],
+        "the active turn",
+      );
+      if (isCurrent()) {
+        setSteerState({
+          sessionIdentity: actionIdentity,
+          value: "",
+        });
+        if (notice.tone === "success") toast.success(notice.message);
+        else toast.info(notice.message);
+      }
+    });
+  };
+
   const forkCurrent = () =>
     runAction("fork", async ({ isCurrent }) => {
       if (!activeSession || !currentSessionId) return;
@@ -1551,67 +1607,31 @@ export function AgentInfoPopover({
                       size="sm"
                       className="h-8"
                       disabled={!steerText.trim() || busyAction !== null}
-                      onClick={() =>
-                        void runAction(
-                          "steer",
-                          async ({ isCurrent, sessionIdentity: actionIdentity }) => {
-                            const text = steerText.trim();
-                            // The turn this box shows (to-do 8107 (retired)).
-                            const expectedRunId = neutralProjection.turn.runId;
-                            const outcome = await backendForScope(
-                              nodeScope,
-                            ).performNativeAgentSessionAction({
-                              environmentId: activeSession.environmentId,
-                              agent: activeSession.provider,
-                              logicalSessionKey: activeSession.sessionKey,
-                              action: {
-                                kind: "steer",
-                                text,
-                                ...(expectedRunId ? { expectedRunId } : {}),
-                              },
-                            });
-                            if (outcome.outcome === "unknown") {
-                              throw new Error(
-                                "Delivery is unconfirmed. Resolve the backend recovery card in the chat tab before sending another instruction.",
-                              );
-                            }
-                            // Only a backend that predates delivering a
-                            // missed steer still answers these two.
-                            if (outcome.outcome === "mismatch") {
-                              throw new Error("The active turn changed before delivery.");
-                            }
-                            if (outcome.outcome === "idle") {
-                              throw new Error("There is no active turn to steer.");
-                            }
-                            if (outcome.outcome === "rejected") {
-                              throw new Error(nativeAgentSteerRejectionMessage(outcome));
-                            }
-                            // Delivered, perhaps as a new or queued turn
-                            // because it missed this one: nothing to resend.
-                            const notice = directSteerNotice(
-                              outcome,
-                              AGENT_PLATFORM_LABELS[activeSession.provider],
-                              "the active turn",
-                            );
-                            if (isCurrent()) {
-                              setSteerState({
-                                sessionIdentity: actionIdentity,
-                                value: "",
-                              });
-                              if (notice.tone === "success") toast.success(notice.message);
-                              else toast.info(notice.message);
-                            }
-                          },
-                        )
-                      }
+                      onClick={() => sendSteer(false)}
                     >
                       Send now
                     </Button>
                   </div>
+                  {neutralProjection.capabilities.actions.interruptAndSend ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-8"
+                      disabled={!steerText.trim() || busyAction !== null}
+                      title={INTERRUPT_AND_SEND_TITLE}
+                      onClick={() => sendSteer(true)}
+                    >
+                      <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                      {INTERRUPT_AND_SEND_LABEL}
+                    </Button>
+                  ) : null}
                   <p className="text-[10px] leading-relaxed text-muted-foreground">
                     Sends directly to the current {AGENT_PLATFORM_LABELS[activeSession.provider]}{" "}
-                    turn, or as the next turn if that one has ended. Regular compose messages still
-                    queue.
+                    turn, or as the next turn if that one has ended.{" "}
+                    {neutralProjection.capabilities.actions.interruptAndSend
+                      ? "Send now waits for the current step to finish. "
+                      : null}
+                    Regular compose messages still queue.
                   </p>
                 </div>
               ) : null}

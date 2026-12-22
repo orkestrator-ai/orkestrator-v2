@@ -17,6 +17,9 @@
  * delegates to a worker. What a coordinator can show in its own conversation
  * is in its fixed rules instead (`coordinator-context.ts`).
  *
+ * The GitHub repository the session works in is one line after the general
+ * block (`gitHubRepositoryInstruction`), because it differs per project.
+ *
  * The repository's own AGENTS.md is a third block. Every provider reads it,
  * coordinators included: natively where the provider loads it (OpenCode, Pi,
  * and the others when the session turns project resources on), otherwise
@@ -24,6 +27,8 @@
  * block. Loading it never trusts the checkout's executable configuration
  * (hooks, MCP servers, settings), which stays behind project resources.
  */
+
+import type { GitHubRepositoryRef } from "./github-repository.js";
 
 /**
  * Tool reads also appear in the transcript. Keep scratch images in the
@@ -114,6 +119,21 @@ export function agentSystemInstructions(providerSpecific: readonly string[] = []
   return [...GENERAL_AGENT_INSTRUCTIONS, ...providerSpecific]
     .filter((line) => line.trim().length > 0)
     .join("\n\n");
+}
+
+/**
+ * Names the GitHub repository a session works in. Without it an agent that
+ * links a pull request it only knows by number has to guess the owner, and
+ * guesses it from the Git user name or the home directory: a link to
+ * `<user>/<repo>` opens as "not found". Accepts nothing for a checkout with no
+ * GitHub remote, so a caller can pass what it read.
+ */
+export function gitHubRepositoryInstruction(
+  repository: GitHubRepositoryRef | null | undefined,
+): string | undefined {
+  if (!repository) return undefined;
+  const name = `${repository.owner}/${repository.name}`;
+  return `The project's GitHub repository is ${name} (https://github.com/${name}). When you link to one of its pull requests, issues, commits or files, use that owner and name, or copy the URL a tool returned. Never infer the owner from a user name, a Git author or a path: Orkestrator opens a pull request link exactly as you write it.`;
 }
 
 /** The repository instruction file every provider reads. */

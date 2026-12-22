@@ -217,6 +217,7 @@ function harness(
     settleArtifactTurn: () => undefined,
     tabMailFor: async () => undefined,
     notifyPromptQueueChanged: () => undefined,
+    wakeWaitingSteers: () => undefined,
     ...input.host,
   };
   return { dispatch: new NativeAgentPromptDispatch(host), events, turns, provider };

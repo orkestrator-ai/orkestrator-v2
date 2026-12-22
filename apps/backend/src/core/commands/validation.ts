@@ -637,6 +637,7 @@ export function asNativeAgentSessionAction(value: unknown): NativeAgentSessionAc
       return {
         kind,
         text: asNonBlankString(raw.text, "action.text"),
+        ...(raw.interrupt === true ? { interrupt: true } : {}),
         ...(onMissedTurn ? { onMissedTurn } : {}),
         ...(turnRequestId ? { turnRequestId } : {}),
         ...(expectedRunId ? { expectedRunId } : {}),

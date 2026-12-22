@@ -3101,6 +3101,8 @@ describe("NativeAgentService", () => {
       expect(sent).toContain(`Commit: ${"a".repeat(40)}`);
       // The project by name and checkout, not only its id.
       expect(sent).toContain(`Project: remote at ${checkout} (id ${project.id})\n`);
+      // The repository its saved Git URL names, so links are not guessed.
+      expect(sent).toContain("GitHub repository: acme/remote.");
       // A project coordinator keeps its node directives; only home drops them.
       expect(sent).toContain("Nodes: project node directives.");
       // Nothing is open, so nothing is said about open work.

@@ -12,6 +12,7 @@ import { COORDINATOR_ACTION_GUIDANCE } from "./coordinator-actions.js";
  * prompt cache keeps the stable part in front of them.
  */
 import { COORDINATOR_AGENTS_MD_RULE } from "./agents-md-orkestrator.js";
+import type { GitHubRepositoryRef } from "./github-repository.js";
 import {
   COORDINATOR_REQUEST_ID_RULE,
   COORDINATOR_ASYNC_CONTRACT,
@@ -127,7 +128,13 @@ export type CoordinatorContextDelegation =
   | { kind: "unavailable"; messagingEnabled: boolean };
 
 export interface CoordinatorContextInput {
-  project: { id: string; name?: string | null; checkoutPath?: string | null };
+  project: {
+    id: string;
+    name?: string | null;
+    checkoutPath?: string | null;
+    /** The repository the project's Git URL names, when it is on GitHub. */
+    gitHubRepository?: GitHubRepositoryRef | null;
+  };
   coordinatorId: string;
   repository: {
     contextRevision: number;
@@ -144,6 +151,17 @@ export interface CoordinatorContextInput {
 }
 
 function projectLine(project: CoordinatorContextInput["project"]): string {
+  const repository = project.gitHubRepository;
+  // Sent every turn, so shorter than a worker's `gitHubRepositoryInstruction`.
+  return (
+    projectNameLine(project) +
+    (repository
+      ? `GitHub repository: ${repository.owner}/${repository.name}. Use this owner and name in links, or a URL a tool returned.\n`
+      : "")
+  );
+}
+
+function projectNameLine(project: CoordinatorContextInput["project"]): string {
   const name = project.name?.trim() ? bounded(project.name, MAX_LABEL_LENGTH) : "";
   const path = project.checkoutPath?.trim() ? bounded(project.checkoutPath, MAX_PATH_LENGTH) : "";
   if (!name && !path) return `Project: ${project.id}\n`;

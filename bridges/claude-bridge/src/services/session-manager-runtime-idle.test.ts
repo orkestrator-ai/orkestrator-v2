@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { runCommand } from "@orkestrator/protocol/node/command-capture";
 import type { SDKUserMessage, Options } from "@anthropic-ai/claude-agent-sdk";
 
 import {
@@ -166,6 +167,35 @@ describe("a warm Claude CLI between turns", () => {
       }
     });
   }
+
+  test("a changed origin neither relaunches nor refuses a prompt on a warm CLI", async () => {
+    controlIdleWindow();
+    const workspace = await mkdtemp(join(tmpdir(), "claude-warm-origin-"));
+    const previous = process.env.CWD;
+    process.env.CWD = workspace;
+    try {
+      const git = (...args: string[]) => runCommand("git", args, { cwd: workspace });
+      await git("init", "--quiet");
+      await git("remote", "add", "origin", "git@github.com:acme/widget.git");
+      const { session, call, input } = await idleAfterOneTurn("warm origin");
+      expect((call.options.systemPrompt as { append: string }).append).toContain("acme/widget");
+      const runtime = session.claudeRuntime;
+
+      await git("remote", "set-url", "origin", "git@github.com:acme/renamed.git");
+      const second = sendPrompt(session.id, "continue");
+      const next = await input.next();
+      expect(next.done).toBe(false);
+      call.push({ type: "result", subtype: "success" });
+      await second;
+      expect(session.status).toBe("idle");
+      expect(session.claudeRuntime).toBe(runtime!);
+      expect(pendingCalls).toHaveLength(0);
+    } finally {
+      if (previous === undefined) delete process.env.CWD;
+      else process.env.CWD = previous;
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
 
   for (const policy of [undefined, "pipeline"] as const) {
     test(`an automated Resolve blocks both plan tools only for its turn on a shared CLI (policy: ${policy ?? "none"})`, async () => {

@@ -430,7 +430,7 @@ allowed again.
 
 ### Workflow record limit and cleanup
 
-Every project shares one list of at most 2,000 workflow associations
+Every project shares one list of at most 3,000 workflow associations
 (`MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS`,
 `apps/backend/src/core/coordinator/workflow-retention.ts`). Launches,
 delegations, review and pipeline runs, graph runs, pull-request follows and
@@ -458,9 +458,9 @@ A record is never removed while something still reads it as live:
 - a review that a live pull-request follow points at (`reviewAssociationId`);
 - an environment's launch record (it carries `baseCommit`, which makes the
   coordinator the worker's creator for mail routing and puts the worker's
-  sign-in prompts in the panel) while that environment exists, and every
-  remote (`nodeId`) launch record, since whether a remote environment still
-  exists is not known locally. A record whose node was released (see
+  sign-in prompts in the panel) while that environment exists. A remote
+  (`nodeId`) one is kept until its node says the environment is gone (see
+  "Remote work that is gone" below). A record whose node was released (see
   [Work on a node that leaves](#work-on-a-node-that-leaves)) counts as local
   work whose environment is gone, so it becomes clearable after its replay
   window;
@@ -473,10 +473,31 @@ A record is never removed while something still reads it as live:
   timestamp remain protected because their expiry cannot be established.
 
 If nothing can be removed, the write is refused with an error saying that all
-2,000 records are still in use and that deleting finished worker environments
+3,000 records are still in use and that deleting finished worker environments
 or letting running work finish frees room. Unknown remote state and legacy
 aliases can still consume capacity; cleanup never assumes that an unreachable
 remote resource has stopped.
+
+**Remote work that is gone.** Cleanup cannot read another node's records, so
+the sweep asks for it (`CoordinatorRemoteGone`, `coordinator/remote-gone.ts`).
+Once the store holds 1,500 records, each sweep asks about at most 16 pieces of
+remote work older than the 24-hour replay window, longest-unasked first, and
+asks about the same work again after an hour. When a node announces that it
+deleted an environment, review or pipeline, the next sweep asks about that work
+first, whatever its cooldown (`noteDeleted`). A deleted environment also ends
+the cooldown of every review and pipeline on that node, because the record here
+does not name the environment it ran in. The event is only a hint: a missed one
+costs the hour, and the node is still asked before anything is marked. If the
+answers cannot be saved, the next sweep asks again. A worker launch, or a pipeline
+that created its environment, is gone when its node has no such environment. A
+review, or a pipeline in an existing environment, is gone when its node has no
+such workflow or no longer has the environment it ran in. The record then gets
+`remoteGoneAt`, and retention treats it as local work whose resource is gone:
+every other protection above still applies. Only the node's explicit "no such
+record" counts (`workGone`). An offline node or a failed read changes nothing,
+and one failure skips that node for the rest of the sweep. So deleting a
+finished worker frees its records on whichever node it ran. The field is
+additive: an older backend ignores it and keeps the record.
 
 **Why the limit is shared, not per project.** Every project's records live in
 one store that is rewritten whole on each change, so the store's total size is
@@ -490,12 +511,12 @@ costs a coordinator its wake, `send_message` says so in its `warning`
 
 **`workflowStore` on the snapshot.** `ok`, `near-limit` or `full`
 (`getCoordinatorWorkflowStoreState`), from how many records cleanup could not
-clear. `near-limit` starts at `COORDINATOR_WORKFLOW_NEAR_LIMIT`, 1,800 records
+clear. `near-limit` starts at `COORDINATOR_WORKFLOW_NEAR_LIMIT`, 2,800 records
 in use: from there a cleanup at the limit frees less than one batch of 200, so
 new work is refused within fewer than 200 launches unless something finishes
 or is deleted. Below it a cleanup at the limit always frees a whole batch and
 nobody needs to act. `full` is every record in use, the state in which the
-store refuses. Below 1,800 records in total the answer is `ok` with no further
+store refuses. Below 2,800 records in total the answer is `ok` with no further
 reads; above it the clearable records are counted with cleanup's own rules,
 and the answer is reused for a minute while the store is unchanged. The
 coordinator panel renders `CoordinatorWorkflowStoreBanner` through
@@ -2558,9 +2579,18 @@ Conversation-specific mail, startup failures, provider notices and the agent's
 own waiting prompts use an independent `FloatingNoticeLayer` anchored inside
 that conversation pane. Each pane measures its own transcript gutter; a hidden
 mobile pane therefore also hides its notices and their live regions. Panel-wide
-notices (pause, action errors, workflow capacity and worker prompts) use the area
-stack, which is collapsible and makes no assumption about a shared transcript
-column across splits. Stacks and cards scroll within the measured pane height,
+notices (pause, action errors, workflow capacity and worker prompts) belong to the
+area, not to a conversation. They show in the stack of the conversation in the
+area's top right corner (`hostsOuterNotices`; the active pane in the mobile
+switcher), above or below that conversation's own notices by severity, so
+neither covers the other. They sit beside its transcript column when its own
+cards do. Without room there they stay open over the content, as the area's
+width allows, and can be folded. While that corner holds no conversation they
+use the area's own anchor. The stack belongs to the pane, not to the
+conversation in front, so switching tabs keeps the same notice elements. When
+another pane takes the corner (a mobile pane switch, a split or a move) the
+notices are recreated there, and stay out of the live regions until what they
+say changes. Stacks and cards scroll within the measured pane height,
 and pills stay within the pane width. Collapsed status and alert notices retain
 live summaries; opening a card returns announcements to its full content.
 
@@ -3451,7 +3481,8 @@ every round. There is no pane tab for any of them; the mailbox is the worker.
   request id is kept on the session (`mailDeliveries`) so a claim interrupted
   by a restart is reconciled against it. `deliverNow` steers into the running
   turn through the pipeline (`BuildPipelineWorkerMail.steer`, under the
-  pipeline lock) and reports `steered`; an agent that cannot steer reports
+  pipeline lock) and reports `steered`, or `verifying` while Claude has yet to
+  read it; an agent that cannot steer reports
   `unsupported, queued`; a worker between turns reports `queued until idle`.
   Fan-out reviewers and consolidation claim their own queued mail before
   accepting a result. Each mail turn rotates the result key and preserves the
@@ -3560,7 +3591,7 @@ does) and returns `deliverNow` with a `deliverNowNote`
 | `delivered` | The worker was idle, so it went out as a new turn. |
 | `queued until idle` | The steer did not happen (refused, too large, busy gate); it is delivered when the turn ends. |
 | `unsupported, queued` | The agent cannot take mail mid-turn (a tmux agent, which also gets the `steer-unsupported` hold note, or a provider without `steer`); delivered when the turn ends. |
-| `verifying` | The steer was handed off without an answer. It is checked against the steer journal and never offered twice. |
+| `verifying` | The steer was handed off without an answer, or a pipeline or review worker has not read it yet. It is checked against the steer journal and never offered twice; unread when the turn ends, it becomes the worker's next turn, or expires if the worker has ended. |
 | `not queued` | The message was bounced, stored, held by a budget, or blocked by paused messaging or an unavailable environment; the note names the reason. |
 
 The result includes the post-drain placement, reason and injection provenance.

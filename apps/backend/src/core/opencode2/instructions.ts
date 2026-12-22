@@ -14,7 +14,11 @@
  * Best-effort: a server that refuses the experimental route still runs the
  * session, without the instructions, and nothing is retried.
  */
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import type { GitHubRepositoryRef } from "@orkestrator/protocol/github-repository";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import type { OpenCode2Client } from "./client.js";
@@ -23,14 +27,22 @@ const log = createLogger("native-agent.opencode2");
 
 export const OPENCODE2_INSTRUCTIONS_KEY = "orkestrator";
 
-/** Attach the shared instructions to `sessionId`, unless its policy is a read-only coordinator's. */
+/** The repository an environment's project names, read when a session is created or resumed. */
+export type OpenCode2GitHubRepositoryReader = () => Promise<GitHubRepositoryRef | null>;
+
+/**
+ * Attach the shared instructions, and the GitHub repository's name when there
+ * is one, to `sessionId`, unless its policy is a read-only coordinator's.
+ */
 export async function attachOpenCode2Instructions(
   client: Pick<OpenCode2Client, "api">,
   sessionId: string,
   policy?: Pick<NativeAgentExecutionPolicy, "id">,
+  gitHubRepository?: OpenCode2GitHubRepositoryReader,
 ): Promise<void> {
   if (policy?.id === "coordinator-read-only") return;
-  const value = agentSystemInstructions();
+  const repository = await gitHubRepository?.().catch(() => null);
+  const value = agentSystemInstructions([gitHubRepositoryInstruction(repository) ?? ""]);
   if (!value) return;
   await client
     .api(

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:aea194f5fe468aea4e34a3072bebf9466c969a0469d8071b215f3d6c266af53d",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "interrupt": {
+          "type": "boolean"
+        },
+        "logicalSessionKey": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        }
+      },
+      "required": ["agent", "environmentId", "logicalSessionKey", "messageId"],
+      "type": "object"
+    }
+  }
+}

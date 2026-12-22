@@ -50,7 +50,7 @@ It then does the following:
 2. Converts each saved address into one machine with one HTTPS route
    `https-<v1 id>`. The machine keeps the version-1 `id`, so window
    partitions keyed by connection ID stay valid. `name` becomes
-   `fallbackName`, `nickname` becomes `localAlias`, and `lastConnectedAt` is
+   `fallbackName`, a `nickname` is dropped, and `lastConnectedAt` is
    kept. Routes are enabled and the machine is `autoConnect: true`.
 3. Copies `encryptedToken` **verbatim**. Tokens are never decrypted or
    re-serialized, and stay in OS `safeStorage`.
@@ -89,7 +89,7 @@ Edge cases:
 - **An older desktop** after a downgrade reads the version-1 list in Local's
   `config.json`. The new client never writes to that list after migrating, so
   the older client sees machines exactly as they were at migration. It does
-  not see machines, routes, nicknames or token changes made later. SSH-only
+  not see machines, routes or token changes made later. SSH-only
   machines are never representable to an older client, and are not
   down-converted to an unusable HTTP address. The two formats live in
   different files, so the clients never overwrite each other.

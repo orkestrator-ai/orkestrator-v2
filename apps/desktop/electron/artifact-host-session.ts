@@ -230,7 +230,9 @@ export class ArtifactHostSession {
   private unresponsive = false;
   private pumping = false;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
-  private heartbeatSentAt: number | null = null;
+  private heartbeatPending = false;
+  /** Consecutive intervals since the frame last answered. */
+  private heartbeatMisses = 0;
   private frameHangReported = false;
   // One-shot authorizations: each document is admitted exactly once.
   private shellRequestAdmitted = false;
@@ -851,39 +853,38 @@ export class ArtifactHostSession {
    * Electron's `unresponsive` covers only the shell's renderer. The opaque
    * artifact frame usually runs in its own process, so a loop after
    * readiness is detected by a trivial probe evaluated in that frame. The
-   * probe carries no data either way; its result is ignored.
+   * probe carries no data either way; its result is ignored. A frame whose
+   * process the browser ended rejects the probe or is missing, which counts
+   * as silence too: nothing else reports it. Counted in intervals rather than
+   * elapsed time, so a sleeping computer is not mistaken for a hang.
    */
   private startHeartbeat(): void {
     if (this.heartbeat !== null) return;
     const interval = this.options.heartbeatIntervalMs ?? ARTIFACT_HOST_HEARTBEAT_INTERVAL_MS;
     const timeout = this.options.heartbeatTimeoutMs ?? ARTIFACT_HOST_HEARTBEAT_TIMEOUT_MS;
-    const now = () => Date.now();
     this.heartbeat = setInterval(() => {
       if (this.state !== "open") return;
-      if (this.heartbeatSentAt !== null) {
-        if (!this.frameHangReported && now() - this.heartbeatSentAt >= timeout) {
-          this.frameHangReported = true;
-          this.unresponsive = true;
-          this.options.emit({ hostId: this.hostId, type: "unresponsive" });
-        }
-        return;
+      if (!this.frameHangReported && this.heartbeatMisses * interval >= timeout) {
+        this.frameHangReported = true;
+        this.unresponsive = true;
+        this.options.emit({ hostId: this.hostId, type: "unresponsive" });
       }
+      this.heartbeatMisses += 1;
+      if (this.heartbeatPending) return;
       const frame = this.contentFrame();
       if (!frame) return;
-      const sentAt = now();
-      this.heartbeatSentAt = sentAt;
+      this.heartbeatPending = true;
       void frame.executeJavaScript("0", false).then(
         () => {
-          if (this.heartbeatSentAt !== sentAt) return;
-          this.heartbeatSentAt = null;
+          this.heartbeatPending = false;
+          this.heartbeatMisses = 0;
           if (this.frameHangReported) {
             this.frameHangReported = false;
             this.unresponsive = false;
           }
         },
         () => {
-          // A detached frame is handled by the navigation and pump guards.
-          if (this.heartbeatSentAt === sentAt) this.heartbeatSentAt = null;
+          this.heartbeatPending = false;
         },
       );
     }, interval);

@@ -507,6 +507,7 @@ test("the opening brief dispatches once the inactive environment is ready, with 
     recordObservedTurnOutcome: async () => undefined,
     settleAmbiguousDispatch: async () => "confirmed",
     settleAmbiguousSteer: async () => "dispatched",
+    wakeWaitingSteers: () => undefined,
   });
   await dispatcher.drainPromptQueueForSession(identity);
   expect(dispatchPrompt).not.toHaveBeenCalled();

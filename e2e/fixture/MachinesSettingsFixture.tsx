@@ -60,6 +60,13 @@ const connections: ConnectionList = {
   ],
 };
 
+// `?machine=node` or `?machine=worker`: the other machine answers with accounts
+// and diagnostics, so its settings hold every section its kind can have.
+// `&unsaved` leaves it out of this device's list.
+const machineMode = new URLSearchParams(window.location.search).get("machine");
+const workerMode = machineMode === "worker";
+const unsavedMode = new URLSearchParams(window.location.search).has("unsaved");
+
 const deskNode = {
   nodeId: "bk_desk",
   enabled: true,
@@ -72,10 +79,23 @@ const deskNode = {
   routeOrder: ["https"],
   hasCredential: true,
   attachment: { status: "attached" },
-  connection: { state: "connected", epoch: 1, activeRouteId: "https", activeRouteKind: "https" },
+  connection: {
+    state: "connected",
+    epoch: 1,
+    activeRouteId: "https",
+    activeRouteKind: "https",
+    ...(machineMode ? { remoteMode: "leaf" } : {}),
+  },
   addedAt: "2026-10-21T00:00:00.000Z",
   lastConnectedAt: "2026-10-21T12:00:00.000Z",
   source: "portal",
+  ...(workerMode
+    ? {
+        portableWorker: true,
+        workerGitHub: { source: "command", containers: true },
+        workerGitHubSync: "synced",
+      }
+    : {}),
 };
 
 // `?fleet`: a command node with several machines, for ordering and the CPU readings.
@@ -277,11 +297,32 @@ function routed(command: string, nodeId: string, args?: Record<string, unknown>)
     return maintenance(nodeId);
   if (command === "request_host_update") return requestUpdate(nodeId, args);
   if (command === "get_host_restart_impact") return restartImpact(nodeId);
+  if (machineMode) {
+    if (command === "get_node_diagnostics") return machineDiagnostics;
+    if (command === "list_agent_accounts") return hostAccounts();
+    if (command === "read_host_agent_sign_ins") return hostSignIns();
+  }
   if (command === "get_backend_profile") {
     return { revision: 2, displayName: deskNode.displayName, colorToken: "teal", updatedAt: "t" };
   }
   return { ok: true };
 }
+
+const machineDiagnostics = {
+  capturedAt: "2026-12-17T12:00:00Z",
+  version: "2.25.0",
+  buildCommit: null,
+  uptimeSeconds: 93_784,
+  freeMemoryBytes: 12 * 1024 ** 3,
+  freeDiskBytes: 210 * 1024 ** 3,
+  logs: Array.from(
+    { length: 30 },
+    (_, index) =>
+      `2026-12-17T11:${String(index + 10)}:00.000Z info  environments: environment ready after setup step ${index + 1}, waiting for the next request`,
+  ),
+  truncated: false,
+  failures: [],
+};
 
 function hostAccounts() {
   return {
@@ -413,7 +454,19 @@ function installMachinesFixture() {
                       snapshot: hostAccounts(),
                       signIns: hostSignIns(),
                     }))
-                  : []),
+                  : machineMode
+                    ? [
+                        {
+                          nodeId: deskNode.nodeId,
+                          name: deskNode.displayName,
+                          colorToken: deskNode.colorToken,
+                          self: false,
+                          state: "ok",
+                          snapshot: hostAccounts(),
+                          signIns: hostSignIns(),
+                        },
+                      ]
+                    : []),
               ],
             };
           // The overview re-reads a machine once its event subscription is in place.
@@ -441,7 +494,7 @@ function installMachinesFixture() {
     },
     connections: {
       list: async () =>
-        fleetMode
+        fleetMode || unsavedMode
           ? { ...connections, connections: connections.connections.slice(0, 1) }
           : connections,
       probe: async () => true,
@@ -449,7 +502,6 @@ function installMachinesFixture() {
         localStorage.setItem("machines-fixture-connect", JSON.stringify(input));
         return connections;
       },
-      rename: async () => connections,
       updateToken: async () => connections,
       use: async () => connections,
       forget: async () => connections,
@@ -516,7 +568,7 @@ export function MachinesSettingsFixture() {
       </FederationProvider>
     );
   }
-  if (new URLSearchParams(window.location.search).has("accountLayout")) {
+  if (machineMode || new URLSearchParams(window.location.search).has("accountLayout")) {
     return (
       <FullscreenSettingsLayout
         open

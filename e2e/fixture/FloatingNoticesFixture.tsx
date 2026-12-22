@@ -12,8 +12,13 @@ import {
   type CoordinatorPaneLayout,
 } from "../../apps/web/src/lib/coordinator-pane-layout";
 import { AgentMailBanner } from "../../apps/web/src/components/agent-mail/AgentMailBanner";
+import {
+  CHAT_COLUMN_SHIFT_CLASS,
+  useChatColumnShiftStyle,
+} from "../../apps/web/src/components/chat/chat-column-shift";
 import { HumanPromptBanner } from "../../apps/web/src/components/chat/HumanPromptBanner";
 import { NativeMessage } from "../../apps/web/src/components/chat/NativeMessage";
+import { CoordinatorActionsPanel } from "../../apps/web/src/components/projects/CoordinatorActionsPanel";
 import {
   CoordinatorBanner,
   CoordinatorWorkflowStoreBanner,
@@ -25,6 +30,7 @@ import {
   AGENT_TAB_NOTICE_POSITION,
   FLOATING_NOTICE_ACTION,
   FloatingNotice,
+  FloatingNoticeAnchor,
   FloatingNoticeLayer,
   TRANSCRIPT_COLUMN_REM,
 } from "../../apps/web/src/components/ui/floating-notice";
@@ -162,8 +168,13 @@ const transcript: Message[] = [
 ];
 
 function Transcript() {
+  // The real chat column moves left the same way when a panel docks beside it.
+  const columnShift = useChatColumnShiftStyle();
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div
+      className={`min-h-0 flex-1 overflow-y-auto ${CHAT_COLUMN_SHIFT_CLASS}`}
+      style={columnShift}
+    >
       <div
         data-testid="transcript-column"
         className="mx-auto w-full max-w-[56rem] space-y-4 px-2 py-6 sm:w-[min(calc(100%_-_2rem),56rem)]"
@@ -239,6 +250,42 @@ function CoordinatorScene() {
   );
 }
 
+/** The Coordinator page's layers: a panel-wide notice over one conversation with its own. */
+function CoordinatorPanelScene() {
+  const [seeded] = useState(() => {
+    seedMail();
+    return true;
+  });
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <FloatingNoticeLayer anchor={false}>
+        <CoordinatorWorkflowStoreBanner state="near-limit" />
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <FloatingNoticeAnchor className="top-12 right-3" />
+          <TabBar title="Coordinator" />
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <FloatingNoticeLayer independent hostsOuterNotices columnRem={TRANSCRIPT_COLUMN_REM}>
+              {seeded ? <AgentMailBanner environmentId={ENVIRONMENT} tabId={TAB} /> : null}
+              <CoordinatorActionsPanel
+                cards={Array.from({ length: 3 }, (_, index) => ({
+                  id: `question-${index}`,
+                  anchorId: `question-${index}`,
+                  index,
+                  kind: "question" as const,
+                  title: `Follow-up question ${index + 1}`,
+                  done: false,
+                }))}
+                onNavigate={() => undefined}
+              />
+              <Transcript />
+            </FloatingNoticeLayer>
+          </div>
+        </div>
+      </FloatingNoticeLayer>
+    </div>
+  );
+}
+
 const coordinatorSnapshot: CoordinatorSnapshot = {
   workspace: {
     version: 1,
@@ -306,7 +353,7 @@ function CoordinatorSplitScene() {
               {id}
             </button>
           )}
-          renderContent={(pane, focused) => (
+          renderContent={(pane, focused, isTopRight) => (
             <CoordinatorConversationPane
               conversation={{
                 id: pane.activeConversationId!,
@@ -320,6 +367,7 @@ function CoordinatorSplitScene() {
                 startupError: `${pane.activeConversationId} failed to start`,
               }}
               paneFocused={focused}
+              hostsPanelNotices={isTopRight}
               projectId="project-1"
               snapshot={coordinatorSnapshot}
               availablePlatforms={[]}
@@ -498,6 +546,8 @@ export function FloatingNoticesFixture() {
         <LiveAnnouncementsScene />
       ) : scene === "coordinator-split" ? (
         <CoordinatorSplitScene />
+      ) : scene === "coordinator-panel" ? (
+        <CoordinatorPanelScene />
       ) : scene === "short" ? (
         <ConstrainedScene />
       ) : scene === "narrow" ? (

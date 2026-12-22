@@ -327,7 +327,11 @@ export function usePipelineMessageComposer({
     recoverFailedText,
     recoveredTexts: Array.from(
       new Set([
-        ...(pipeline.pendingUserSteers ?? []).map((entry) => entry.text),
+        // One the agent has yet to read is still on its way, so it is not offered
+        // for sending again.
+        ...(pipeline.pendingUserSteers ?? [])
+          .filter((entry) => !entry.waiting)
+          .map((entry) => entry.text),
         ...recoveredTexts,
       ]),
     ),

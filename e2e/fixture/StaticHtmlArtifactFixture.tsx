@@ -6,7 +6,7 @@
  * `interactive` (how many interactive cards follow), `live` (the content origin
  * they run from; the spec exposes `__openLiveSession`), `tamper=1` (a stored document
  * that does not match its receipt), `presentation=off` (the rollback control),
- * `theme=light`. The application itself ships dark only, so the light theme here
+ * `host=1` (mount the movable live host, for full screen), `theme=light`. The application itself ships dark only, so the light theme here
  * sets the root tokens a light theme would.
  */
 import { useState } from "react";
@@ -20,6 +20,7 @@ import {
 } from "@orkestrator/protocol/testing/static-html-fixtures";
 import { artifactPartContent } from "@orkestrator/protocol/transcript-artifacts";
 import { ArtifactPart } from "../../apps/web/src/components/chat/rich/ArtifactPart";
+import { LazyArtifactLiveHost } from "../../apps/web/src/components/chat/rich/LazyArtifactLiveHost";
 import type { NativeArtifactPart } from "../../apps/web/src/lib/chat/native-message-types";
 import {
   RichMessageContext,
@@ -295,6 +296,7 @@ export function StaticHtmlArtifactFixture() {
           );
         })}
       </RichTranscriptScopeContext.Provider>
+      {query.get("host") === "1" ? <LazyArtifactLiveHost /> : null}
     </main>
   );
 }

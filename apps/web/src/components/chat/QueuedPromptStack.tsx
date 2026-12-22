@@ -12,12 +12,14 @@ import {
 } from "react";
 import {
   AlertCircle,
+  Clock,
   CornerDownRight,
   ImageIcon,
   LockOpen,
   Paperclip,
   Pencil,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { queuedPromptDisplay, type QueuedPromptAttachment } from "@/lib/chat/queued-prompt-text";
 import type { QueuedPromptEditState } from "@/lib/prompt-queue-edit";
@@ -43,6 +45,11 @@ export interface NativeComposeQueuedPrompt {
    */
   onSteer?: () => void | Promise<void>;
   /**
+   * Stop the running step and send this prompt next. Absent when the agent
+   * cannot, or when this prompt cannot be steered.
+   */
+  onInterrupt?: () => void | Promise<void>;
+  /**
    * Edit this prompt: in place where the surface supports it, otherwise by
    * loading it back into the composer. Absent when it cannot be edited here.
    */
@@ -58,6 +65,16 @@ export interface NativeComposeQueuedPrompt {
   onRemove?: () => void | Promise<void>;
 }
 
+/** A message the agent has accepted and will read after its current step. */
+export interface NativeComposeWaitingMessage {
+  id: string;
+  text: string;
+  note: string;
+}
+
+export const INTERRUPT_AND_SEND_LABEL = "Interrupt and send";
+export const INTERRUPT_AND_SEND_TITLE = "Stop the current step and send this next";
+
 export interface NativeComposeQueueState {
   length: number;
   error?: { message: string } | null;
@@ -67,6 +84,8 @@ export interface NativeComposeQueueState {
   items: readonly NativeComposeQueuedPrompt[];
   /** The in-place editor for the prompt this client is editing, shown above the list. */
   editor?: ReactNode;
+  /** Sent into the running turn and not read yet, oldest first. Not in the queue. */
+  waiting?: readonly NativeComposeWaitingMessage[];
 }
 
 export interface QueuedPromptStackHandle {
@@ -74,10 +93,11 @@ export interface QueuedPromptStackHandle {
   enter: () => boolean;
 }
 
-type QueuedPromptAction = "steer" | "edit" | "release" | "remove";
+type QueuedPromptAction = "steer" | "interrupt" | "edit" | "release" | "remove";
 
 const ACTION_KEYS = {
   steer: "onSteer",
+  interrupt: "onInterrupt",
   edit: "onEdit",
   release: "onRelease",
   remove: "onRemove",
@@ -97,7 +117,9 @@ const EDIT_TITLES: Record<QueuedPromptEditState | "none", string> = {
 };
 
 function hasActions(item: NativeComposeQueuedPrompt): boolean {
-  return Boolean(item.onSteer || item.onEdit || item.onRelease || item.onRemove);
+  return Boolean(
+    item.onSteer || item.onInterrupt || item.onEdit || item.onRelease || item.onRemove,
+  );
 }
 
 /** A keyboard-started action whose prompt may leave the queue, taking focus with it. */
@@ -264,6 +286,7 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
       items.map((item) => [
         item.id,
         !!item.onSteer,
+        !!item.onInterrupt,
         !!item.onEdit,
         !!item.onRelease,
         !!item.onRemove,
@@ -327,7 +350,8 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
       }
     };
 
-    if (length === 0 && !queue.editor) return null;
+    const waiting = queue.waiting ?? [];
+    if (length === 0 && !queue.editor && waiting.length === 0) return null;
     const actionClass =
       "shrink-0 rounded text-muted-foreground outline-none transition-colors focus-hairline focus-hairline-outset aria-disabled:cursor-wait aria-disabled:opacity-50";
     return (
@@ -452,7 +476,7 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
                     aria-busy={pending}
                     aria-label={`Steer queued prompt ${position}: ${labelPreview(preview)}`}
                     aria-describedby={hintId}
-                    title="Send this prompt into the running turn now"
+                    title="Send this prompt into the running turn"
                     className={cn(
                       actionClass,
                       "flex items-center gap-1 px-0.5 hover:text-foreground",
@@ -460,6 +484,25 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
                   >
                     <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
                     Steer
+                  </button>
+                ) : null}
+                {item.onInterrupt ? (
+                  <button
+                    type="button"
+                    tabIndex={tabIndex}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => void run(item, "interrupt")}
+                    aria-disabled={pending || undefined}
+                    aria-busy={pending}
+                    aria-label={`${INTERRUPT_AND_SEND_LABEL} queued prompt ${position}: ${labelPreview(preview)}`}
+                    title={INTERRUPT_AND_SEND_TITLE}
+                    className={cn(
+                      actionClass,
+                      "flex items-center gap-1 px-0.5 hover:text-foreground",
+                    )}
+                  >
+                    <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">{INTERRUPT_AND_SEND_LABEL}</span>
                   </button>
                 ) : null}
                 {item.onEdit ? (
@@ -511,6 +554,47 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
             );
           })}
         </ul>
+        {waiting.length > 0 ? (
+          <ul
+            aria-label="Messages waiting to be read"
+            className={cn(
+              "max-h-28 overflow-y-auto pb-0.5",
+              (length > 0 || queue.editor) && "border-t border-border/40",
+            )}
+          >
+            {waiting.map((message) => {
+              const display = queuedPromptDisplay(message.text);
+              return (
+                <li
+                  key={message.id}
+                  data-testid="compose-waiting-message"
+                  className="flex min-w-0 items-center gap-2 px-3 py-1"
+                >
+                  <Clock
+                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {display.text ? (
+                        <span
+                          className="min-w-0 truncate text-muted-foreground"
+                          title={display.text}
+                        >
+                          {display.text}
+                        </span>
+                      ) : null}
+                      <QueuedPromptAttachments attachments={display.attachments} />
+                    </span>
+                    <span role="status" className="truncate text-[11px] text-muted-foreground/80">
+                      {message.note}
+                    </span>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
       </div>
     );
   },

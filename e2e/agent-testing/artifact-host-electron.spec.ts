@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { measureHostNetworkBlock } from "./artifact-host-network-block";
 import { closeElectronWithin } from "./design-electron-cleanup";
 import { expect, test } from "./electron-fixtures";
 import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
@@ -520,6 +521,29 @@ test("Run interactive opens a sandboxed host view that relays readiness, size an
       .toBe(true);
     const hostPids = Array.from(new Set(view.framePids));
     await expect.poll(() => hostPids.filter(processAlive), { timeout: 10_000 }).toEqual([]);
+
+    await test.step("a hosted page cannot reach the network over WebRTC", async () => {
+      // Six pages, one at a time: three without the block, then three with it.
+      test.setTimeout(240_000);
+      const report = await measureHostNetworkBlock(app, window, contentServer!);
+      test.info().annotations.push({ type: "network-block", description: JSON.stringify(report) });
+      const nothing = { stunUdp: 0, turnTcp: 0, turnTls: 0 };
+      const contained = { document: nothing, child: nothing, nested: nothing };
+      expect(report.withoutBlock, "the host's own proxy").toEqual(contained);
+      expect(report.withBlock, "the proxy and the block").toEqual(contained);
+      // The page itself keeps running; one that adds a frame is ended, and the
+      // host says so instead of leaving a blank panel.
+      // Exact, so a page that failed to load cannot pass for one that was stopped.
+      const tried = { ready: true, ended: null, attempted: true };
+      const stopped = {
+        ready: expect.any(Boolean),
+        ended: "navigation-blocked: nested-frame-navigation",
+        attempted: false,
+      };
+      const runs = { document: tried, child: stopped, nested: stopped };
+      expect(report.openRuns, "without the block").toEqual(runs);
+      expect(report.blockedRuns, "with the block").toEqual(runs);
+    });
 
     // The application window and its renderer survive.
     expect(processAlive(rendererPid)).toBe(true);

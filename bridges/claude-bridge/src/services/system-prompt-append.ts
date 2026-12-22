@@ -1,4 +1,8 @@
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import type { GitHubRepositoryRef } from "@orkestrator/protocol/github-repository";
 import { backgroundCommandInstruction } from "./background-commands.js";
 
 /** Claude Code's Edit and Write tools refuse a file this conversation has not read. */
@@ -28,11 +32,16 @@ const CHART_SKILL_INSTRUCTION =
 
 /**
  * What a writable Claude session appends to the `claude_code` preset: the
- * instructions every provider receives, then Claude's own.
+ * instructions every provider receives, the GitHub repository's name, then
+ * Claude's own.
  */
-export function claudeSystemPromptAppend(env: NodeJS.ProcessEnv): string {
+export function claudeSystemPromptAppend(
+  env: NodeJS.ProcessEnv,
+  repository?: GitHubRepositoryRef,
+): string {
   return agentSystemInstructions([
-    // Directly after the general block's document rule, which it refines.
+    gitHubRepositoryInstruction(repository) ?? "",
+    // Refines the general block's document rule.
     CLAUDE_DOCS_INSTRUCTION,
     CHART_SKILL_INSTRUCTION,
     READ_BEFORE_EDIT_INSTRUCTION,

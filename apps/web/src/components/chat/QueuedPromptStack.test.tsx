@@ -482,3 +482,54 @@ describe("QueuedPromptStack without a queue manager", () => {
     ).toBe("Steer queued prompt 1 of 3: Compare against this");
   });
 });
+
+describe("QueuedPromptStack interrupt and waiting messages", () => {
+  test("offers Interrupt and send beside Steer only where the row has it", () => {
+    const onInterrupt = mock(() => {});
+    render(
+      <QueuedPromptStack
+        queue={{
+          length: 2,
+          items: [
+            { id: "q1", text: "Use the new schema", onSteer: () => {}, onInterrupt },
+            { id: "q2", text: "Then update the docs", onSteer: () => {} },
+          ],
+        }}
+        onExit={() => {}}
+      />,
+    );
+    const buttons = screen.getAllByRole("button", { name: /^Interrupt and send/ });
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.getAttribute("aria-label")).toBe(
+      "Interrupt and send queued prompt 1 of 2: Use the new schema",
+    );
+    fireEvent.click(buttons[0]!);
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  test("lists messages waiting to be read without counting them as queued", () => {
+    const waiting = [
+      { id: "w1", text: "Check the logs", note: "Waiting for Claude's current step" },
+    ];
+    const { rerender } = render(
+      <QueuedPromptStack queue={{ length: 0, items: [], waiting }} onExit={() => {}} />,
+    );
+    const row = screen.getByTestId("compose-waiting-message");
+    expect(row.textContent).toContain("Check the logs");
+    expect(row.textContent).toContain("Waiting for Claude's current step");
+    expect(row.querySelector("button") === null).toBe(true);
+    expect(screen.queryByText(/queued$/) === null).toBe(true);
+
+    rerender(
+      <QueuedPromptStack
+        queue={{ length: 1, items: [{ id: "q1", text: "Next" }], waiting }}
+        onExit={() => {}}
+      />,
+    );
+    expect(screen.getByText("1 queued")).toBeTruthy();
+    expect(screen.getAllByTestId("compose-waiting-message")).toHaveLength(1);
+
+    rerender(<QueuedPromptStack queue={{ length: 0, items: [] }} onExit={() => {}} />);
+    expect(screen.queryByTestId("compose-queue-strip") === null).toBe(true);
+  });
+});

@@ -21,6 +21,10 @@
  *   disposes the frame with a `shell-disposed` message, and the presentation
  *   channel still works through the relay.
  *
+ * Lane 4 covers the network block (`Connection-Allowlist`), which only Chromium 153+ enforces:
+ * WebRTC from the page, a child frame and a nested frame, with and without it, the
+ * probe that tells a viewer which it has, and the shell's liveness report.
+ *
  * Every adversarial probe first runs as a deliberately unrestricted control
  * (the same bytes served without the policy, same-origin with the parent and
  * unsandboxed) to show the sink or observer would see the prohibited event.
@@ -91,6 +95,17 @@ export const ENGINES: EngineSpec[] = [
   { name: "webkit", type: webkit, executablePath: installed(webkit) },
 ];
 
+/**
+ * Whether `version` is known to enforce `Connection-Allowlist`, and to tell the
+ * probe about it: Chromium 153 and later (measured on 153, 156, 159, 160 and
+ * 161). The Chromium found on a machine may be older, and no Firefox or WebKit
+ * does; there a test may only check that the probe never claims a block that
+ * did not hold.
+ */
+export function knownToEnforceNetworkBlock(engine: EngineSpec, version: unknown): boolean {
+  return engine.name === "chromium" && Number.parseInt(String(version), 10) >= 153;
+}
+
 /* ----------------------------- local servers ----------------------------- */
 
 export function listen(server: Server): Promise<string> {
@@ -146,6 +161,8 @@ export interface Fixture {
   generation: string;
   /** The same bytes, for the unrestricted control. */
   bytes: Uint8Array;
+  /** The policy the bytes were prepared with, for a control without the network block. */
+  policy: string;
 }
 
 /**
@@ -156,7 +173,7 @@ export interface Fixture {
  */
 export class ParentApp {
   origin = "";
-  private readonly controls = new Map<string, Uint8Array>();
+  private readonly controls = new Map<string, { bytes: Uint8Array; policy?: string }>();
   private readonly server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://parent.invalid");
     if (url.pathname === "/validator.js") {
@@ -166,8 +183,11 @@ export class ParentApp {
     }
     const control = this.controls.get(url.pathname);
     if (control) {
-      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      response.end(control);
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        ...(control.policy ? { "content-security-policy": control.policy } : {}),
+      });
+      response.end(control.bytes);
       return;
     }
     if (url.pathname !== "/page") {
@@ -229,7 +249,17 @@ export class ParentApp {
 
   /** Serve `bytes` unrestricted at `/control/<name>` (same origin as the page). */
   control(name: string, bytes: Uint8Array): string {
-    this.controls.set(`/control/${name}`, bytes);
+    this.controls.set(`/control/${name}`, { bytes });
+    return `${this.origin}/control/${name}`;
+  }
+
+  /**
+   * Serve a fixture's bytes with its own Content Security Policy but without
+   * the content server's network-block header: the page as it was before that
+   * header existed. Shows what the header adds to the policy.
+   */
+  controlWithoutNetworkBlock(name: string, fixture: Pick<Fixture, "bytes" | "policy">): string {
+    this.controls.set(`/control/${name}`, { bytes: fixture.bytes, policy: fixture.policy });
     return `${this.origin}/control/${name}`;
   }
 
@@ -624,7 +654,12 @@ export function enginesNamed(name: EngineSpec["name"]): EngineSpec[] {
  * and stops them afterwards. `onDecoyRequest` counts a request that reaches the decoy
  * capability (another document on the content origin); the part owns that count.
  */
-export function registerEngineFixtures(engineName: string, onDecoyRequest: () => void): void {
+export function registerEngineFixtures(
+  engineName: string,
+  onDecoyRequest: () => void,
+  /** Fixtures only one lane needs, by name; built once the lane's own servers are up. */
+  extraFixtures: () => Promise<Record<string, { html: string }>> = async () => ({}),
+): void {
   const anyEngine = ENGINES.some((engine) => engine.name === engineName && engine.executablePath);
 
   beforeAll(async () => {
@@ -680,6 +715,7 @@ export function registerEngineFixtures(engineName: string, onDecoyRequest: () =>
       hash: { html: doc("<p>hash</p>", EVAL_SCRIPT), inject: INJECTED },
       channel: { html: doc("<p>channel</p>", channelScript("art_engchan01")) },
       shellNavigation: { html: doc("", SHELL_NAVIGATION_SCRIPT) },
+      ...(await extraFixtures()),
     };
     let index = 0;
     for (const [name, source] of Object.entries(sources)) {
@@ -712,6 +748,7 @@ export function registerEngineFixtures(engineName: string, onDecoyRequest: () =>
         shellUrl: capability.shellUrl,
         generation: capability.generation,
         bytes,
+        policy: prepared.prepared.contentSecurityPolicy,
       });
     }
   });
@@ -740,10 +777,14 @@ export function registerEngineFixtures(engineName: string, onDecoyRequest: () =>
 export function useEngineBrowser(
   engine: EngineSpec,
   resetDecoyRequests: () => void,
+  firefoxUserPrefs: Record<string, boolean> = {},
 ): {
   open: (url: string) => Promise<Page>;
   resetObservations: () => Promise<void>;
-  openIsolated: (url: string) => Promise<{ context: BrowserContext; page: Page }>;
+  openIsolated: (
+    url: string,
+    init?: () => void,
+  ) => Promise<{ context: BrowserContext; page: Page }>;
   closeIsolated: () => Promise<void>;
   results: Record<string, unknown>;
 } {
@@ -764,7 +805,7 @@ export function useEngineBrowser(
       // document's, so the policy cannot govern it; switch it off instead of
       // ignoring sink hits.
       ...(engine.name === "firefox"
-        ? { firefoxUserPrefs: { "browser.chrome.site_icons": false } }
+        ? { firefoxUserPrefs: { "browser.chrome.site_icons": false, ...firefoxUserPrefs } }
         : {}),
     });
     results.version = browser.version();
@@ -800,11 +841,16 @@ export function useEngineBrowser(
 
   /**
    * A page in a context of its own, so several attempts can be observed at
-   * once: each has its own windows (popups) and activation.
+   * once: each has its own windows (popups) and activation. `init` runs first
+   * in every frame.
    */
-  async function openIsolated(url: string): Promise<{ context: BrowserContext; page: Page }> {
+  async function openIsolated(
+    url: string,
+    init?: () => void,
+  ): Promise<{ context: BrowserContext; page: Page }> {
     const own = await browser!.newContext();
     isolated.push(own);
+    if (init) await own.addInitScript(init);
     const page = await own.newPage();
     await page.goto(url);
     return { context: own, page };

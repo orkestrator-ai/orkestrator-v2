@@ -1269,6 +1269,8 @@ export class OrkestratorBackend {
         this.coordinators.statusWakes.noteRemoteWorkflowChange(nodeId, kind, id),
       noteRemotePullRequestChange: (nodeId, environmentId) =>
         this.coordinators.statusWakes.notePullRequestChange(environmentId, nodeId),
+      noteRemoteWorkDeleted: (nodeId, work) =>
+        this.coordinators.statusWakes.noteRemoteWorkDeleted(nodeId, work),
     });
     // Per-turn transcript-artifact bookkeeping, shared by native turns and the
     // workflows that drive providers directly (workflows/artifact-turns.ts).

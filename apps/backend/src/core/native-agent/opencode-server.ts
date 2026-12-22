@@ -12,20 +12,23 @@ import {
   nativeAgentCapabilities,
   normalizeOpenCodeModelProviders,
 } from "@orkestrator/protocol/native-agent";
+import { gitHubRepositoryOf } from "@orkestrator/protocol/github-repository";
 import type { NativeAgentServiceOptions } from "./service-shared.js";
 import type {
   OpenCodeEnvironmentDependencies,
   OpenCode2WorkerMailbox,
 } from "../opencode2/index.js";
 
-type ConfigReader = {
+type ServerStorage = {
   loadConfig?: () => Promise<{ global: { openCodeModelProviders?: unknown } }>;
+  getEnvironment?: (environmentId: string) => Promise<{ projectId: string } | null>;
+  getProject?: (projectId: string) => Promise<{ gitUrl: string } | null>;
 };
 
 /** The server dependencies of one environment's OpenCode provider, or undefined without a host. */
 export function openCodeEnvironmentDependencies(
   host: NativeAgentServiceOptions["openCodeServer"],
-  storage: ConfigReader,
+  storage: ServerStorage,
   environmentId: string,
   options: { workerMailbox?: OpenCode2WorkerMailbox } = {},
 ): OpenCodeEnvironmentDependencies | undefined {
@@ -37,6 +40,12 @@ export function openCodeEnvironmentDependencies(
       normalizeOpenCodeModelProviders(
         storage.loadConfig ? (await storage.loadConfig()).global.openCodeModelProviders : undefined,
       ),
+    // The project's saved URL: the backend cannot read a container's checkout.
+    gitHubRepository: async () => {
+      const environment = await storage.getEnvironment?.(environmentId);
+      const project = environment ? await storage.getProject?.(environment.projectId) : null;
+      return gitHubRepositoryOf(project?.gitUrl);
+    },
     ...(options.workerMailbox ? { workerMailbox: options.workerMailbox } : {}),
   };
 }
@@ -44,7 +53,7 @@ export function openCodeEnvironmentDependencies(
 /** A workflow provider's server dependencies for one environment. */
 export function openCodeWorkflowDependencies(
   host: NativeAgentServiceOptions["openCodeServer"],
-  storage: ConfigReader,
+  storage: ServerStorage,
   environmentId: string,
   workflow: { workerMailbox?: OpenCode2WorkerMailbox } = {},
 ): OpenCodeEnvironmentDependencies | undefined {

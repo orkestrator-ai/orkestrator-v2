@@ -11,6 +11,7 @@ import {
   revealCoordinatorConversation,
   sanitizeCoordinatorPaneLayout,
   splitCoordinatorPaneAtEdge,
+  topRightCoordinatorLeaf,
   type CoordinatorPaneLayout,
 } from "./coordinator-pane-layout";
 
@@ -52,6 +53,22 @@ describe("coordinator pane layout", () => {
     const top = splitCoordinatorPaneAtEdge(layout, paneId, "top", "side-2", paneId);
     expect(top.root.kind === "split" && top.root.direction).toBe("vertical");
     expect(leafIds(top)).toEqual([["side-2"], ["main", "side-1"]]);
+  });
+
+  test("the top right group is the right one of a row and the upper one of a column", () => {
+    const layout = single();
+    const paneId = layout.activePaneId;
+    const topRight = (value: CoordinatorPaneLayout) =>
+      topRightCoordinatorLeaf(value.root).conversationIds;
+    expect(topRight(layout)).toEqual(ids);
+
+    const right = splitCoordinatorPaneAtEdge(layout, paneId, "right", "side-1", paneId);
+    expect(topRight(right)).toEqual(["side-1"]);
+    const below = splitCoordinatorPaneAtEdge(layout, paneId, "bottom", "side-1", paneId);
+    expect(topRight(below)).toEqual(["main", "side-2"]);
+    // Nested: main on the left, side-2 above side-1 on the right.
+    const nested = splitCoordinatorPaneAtEdge(right, right.activePaneId, "top", "side-2", paneId);
+    expect(topRight(nested)).toEqual(["side-2"]);
   });
 
   test("a lone tab cannot be split off its own group", () => {

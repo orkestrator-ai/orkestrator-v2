@@ -9,6 +9,7 @@ import {
   lastAssistantText,
   prReadingFrom,
   type RemotePullRequestReading,
+  type RemoteWork,
   type RemoteWorkerState,
   type RemoteWorkflowRecord,
   waitingBlocker,
@@ -243,6 +244,30 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
     };
   }
 
+  async workGone(nodeId: string, work: RemoteWork): Promise<boolean | "unavailable"> {
+    let environmentId: unknown = work.id;
+    if (work.kind !== "environment") {
+      const workflow = await read<unknown>(
+        this.deps,
+        nodeId,
+        work.kind === "build-pipeline" ? "get_build_pipeline" : "get_multi_review_workflow",
+        work.kind === "build-pipeline" ? { pipelineId: work.id } : { workflowId: work.id },
+      );
+      if (workflow === "unavailable") return "unavailable";
+      if (workflow === null) return true;
+      if (!isRecord(workflow)) return false;
+      environmentId =
+        workflow.environmentId ??
+        (isRecord(workflow.snapshot) ? workflow.snapshot.environmentId : undefined);
+    }
+    if (typeof environmentId !== "string" || !environmentId) return false;
+    const environment = await read<unknown>(this.deps, nodeId, "get_environment", {
+      environmentId,
+    });
+    // Only an explicit null is "no such environment"; any other shape is not evidence.
+    return environment === "unavailable" ? "unavailable" : environment === null;
+  }
+
   registeredNodeIds(): Promise<ReadonlySet<string> | null> {
     if (!this.deps.registeredNodeIds) return Promise.reject(new Error("Node registry unavailable"));
     return this.deps.registeredNodeIds();
@@ -271,6 +296,8 @@ export function bridgeRemoteCoordinatorEvents(input: {
   ): void;
   /** An environment's record or PR monitor health changed there (followed pull requests). */
   noteRemotePullRequestChange?(nodeId: string, environmentId: string): void;
+  /** An environment, review or pipeline was deleted there, so its records may be clearable. */
+  noteRemoteWorkDeleted?(nodeId: string, work: RemoteWork): void;
   timers?: {
     setTimeout(callback: () => void, ms: number): unknown;
   };
@@ -282,6 +309,8 @@ export function bridgeRemoteCoordinatorEvents(input: {
     const change = payload as Partial<ResourceChange>;
     if (typeof change.id !== "string") return;
     if (change.resource === "multi-review" || change.resource === "build-pipeline") {
+      if (change.deleted === true)
+        input.noteRemoteWorkDeleted?.(nodeId, { kind: change.resource, id: change.id });
       input.noteRemoteWorkflowChange(nodeId, change.resource, change.id);
       return;
     }
@@ -290,6 +319,8 @@ export function bridgeRemoteCoordinatorEvents(input: {
       return;
     }
     if (change.resource !== "environment") return;
+    if (change.deleted === true)
+      input.noteRemoteWorkDeleted?.(nodeId, { kind: "environment", id: change.id });
     input.noteRemotePullRequestChange?.(nodeId, change.id);
     const key = `${nodeId}\0${change.id}`;
     if (pending.has(key)) return;

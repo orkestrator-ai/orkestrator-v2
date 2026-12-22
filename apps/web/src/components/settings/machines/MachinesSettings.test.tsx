@@ -226,7 +226,6 @@ function installDesktop(list: ConnectionList = desktopList) {
     updateToken: mock(async (_id: string, _token: string) => list),
     use: mock(async (_id: string) => list),
     forget: mock(async (_id: string) => list),
-    rename: mock(async (_id: string, _name: string | null) => list),
     setFeatures: mock(async (_features: Record<string, boolean>) => list),
     openWindow: mock(async (_connectionId: string) => undefined),
   };
@@ -571,7 +570,6 @@ describe("Add machine", () => {
       address: "https://new.tailnet.ts.net",
       token: "tok-1",
       select: false,
-      nickname: "New box",
     });
     await waitFor(() => expectDomAbsent(screen.queryByRole("dialog"), "add machine dialog"));
   });
@@ -632,6 +630,40 @@ describe("Machine settings", () => {
     fireEvent.click(within(row(name)).getByRole("button", { name: `Settings for ${name}` }));
     return screen.findByTestId("machine-settings");
   }
+
+  /** Each column's section headings, in reading order. */
+  const columns = () =>
+    screen.getAllByTestId("machine-settings-column").map((column) =>
+      within(column)
+        .getAllByRole("heading", { level: 4 })
+        .map((heading) => heading.textContent),
+    );
+
+  test("splits a machine's sections over two columns that fit its kind", async () => {
+    install({ nodes: [{ ...BUILD, portableWorker: true }, ZED] });
+    installDesktop();
+    await renderPage();
+
+    await openSettings("Build box");
+    expect(columns()).toEqual([
+      ["Name and color", "Status", "GitHub access", "Logs and diagnostics"],
+      ["Agent accounts", "Address and connection", "On this device"],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    await openSettings("Zed");
+    expect(columns()).toEqual([
+      ["Name and color", "Status", "Agent accounts"],
+      ["Address and connection", "On this device"],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    await openSettings("Desk");
+    expect(columns()).toEqual([
+      ["Name and color", "Status", "Command node"],
+      ["Agent accounts", "On this device"],
+    ]);
+  });
 
   test("a copy failure opens the requested worker’s GitHub controls", async () => {
     install({ nodes: [{ ...BUILD, portableWorker: true }, ZED] });
@@ -1153,57 +1185,19 @@ test("native WKWebView switching lets its connection bridge navigate without rel
   expect(reload).not.toHaveBeenCalled();
 });
 
-test("saved nicknames rename, persist on remount and clear back to the shared profile", async () => {
+test("a machine has one name: the device section offers none of its own", async () => {
   install();
-  let saved: ConnectionList = {
+  installDesktop({
     ...desktopList,
     connections: desktopList.connections.map((c) =>
-      c.id === "build"
-        ? {
-            ...c,
-            profile: {
-              revision: 1,
-              displayName: "Build box",
-              colorToken: "teal",
-              updatedAt: "t",
-              cached: true,
-            },
-          }
-        : c,
+      c.id === "build" ? { ...c, name: "My builder", nickname: "My builder" } : c,
     ),
-  };
-  const connections = installDesktop(saved);
-  connections.list.mockImplementation(async () => saved);
-  connections.rename.mockImplementation(async (id, nickname) => {
-    saved = {
-      ...saved,
-      connections: saved.connections.map((c) =>
-        c.id === id ? { ...c, nickname: nickname ?? undefined } : c,
-      ),
-    };
-    return saved;
   });
   await renderPage();
-  let settings = await deviceSettings();
-  fireEvent.change(settings.getByLabelText("Name on this device"), {
-    target: { value: "My builder" },
-  });
-  fireEvent.click(settings.getByRole("button", { name: "Save" }));
-  await screen.findByRole("dialog", { name: "My builder" });
-  expect(connections.rename).toHaveBeenCalledWith("build", "My builder");
-  cleanup();
-  await renderPage();
-  expect(row("My builder")).toBeTruthy();
-  settings = await deviceSettings("My builder");
-  // Shared-profile editing still uses the canonical name.
+  expect(row("Build box").textContent).not.toContain("My builder");
+  const settings = await deviceSettings();
+  expectDomAbsent(settings.queryByLabelText("Name on this device"), "device name field");
   expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Build box");
-  fireEvent.change(settings.getByLabelText("Name on this device"), { target: { value: "" } });
-  fireEvent.click(settings.getByRole("button", { name: "Save" }));
-  await screen.findByRole("dialog", { name: "Build box" });
-  expect(connections.rename).toHaveBeenLastCalledWith("build", null);
-  cleanup();
-  await renderPage();
-  expect(row("Build box")).toBeTruthy();
 });
 
 test("failed connection mutations report errors and leave retry controls usable", async () => {
@@ -1211,7 +1205,6 @@ test("failed connection mutations report errors and leave retry controls usable"
   const connections = installDesktop();
   connections.use.mockRejectedValueOnce(new Error("switch failed"));
   connections.forget.mockRejectedValueOnce(new Error("forget failed"));
-  connections.rename.mockRejectedValueOnce(new Error("rename failed"));
   const reload = spyOn(window.location, "reload").mockImplementation(() => {});
   await renderPage();
   const settings = await deviceSettings();
@@ -1224,15 +1217,6 @@ test("failed connection mutations report errors and leave retry controls usable"
   expect(
     (settings.getByRole("button", { name: "Connect this window" }) as HTMLButtonElement).disabled,
   ).toBe(false);
-  fireEvent.change(settings.getByLabelText("Name on this device"), {
-    target: { value: "Nickname" },
-  });
-  fireEvent.click(settings.getByRole("button", { name: "Save" }));
-  await waitFor(() =>
-    expect(mockToastError).toHaveBeenCalledWith("Could not save the name", {
-      description: "rename failed",
-    }),
-  );
   fireEvent.click(settings.getByRole("button", { name: "Forget on this device" }));
   const confirm = within(await screen.findByRole("alertdialog"));
   fireEvent.click(confirm.getByRole("button", { name: "Forget on this device" }));

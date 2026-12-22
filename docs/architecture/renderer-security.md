@@ -148,11 +148,24 @@ have their own, stricter handlers.
 
 An interactive transcript artifact runs in its row, in the main window: an iframe
 on the backend's separate content origin, whose viewer shell frames the authored
-page in an opaque sandbox with no network
+page in an opaque sandbox
 ([Displaying live artifacts](transcript-artifacts-runtime.md#displaying-live-artifacts)).
-A CSP does not cover peer connections, so main sets every main window's WebRTC
-policy to `disable_non_proxied_udp` (`restrictRendererWebRtc`,
-`apps/desktop/electron/window.ts`). The renderer itself uses no WebRTC.
+
+The page's CSP refuses every connection a CSP can name. It cannot name a peer
+connection, so the page's own response also carries `Connection-Allowlist: ()`,
+which the app's Chromium enforces for the page and the frames it creates
+([The network block](transcript-artifacts-runtime.md#the-network-block)). It is
+a header on the page, not a setting of the window or its session, so remote images in
+replies, remote terminals and browser tabs are unaffected.
+
+As a second layer main sets every main window's WebRTC policy to
+`disable_non_proxied_udp` (`restrictRendererWebRtc`,
+`apps/desktop/electron/window.ts`). On its own that is not enough: it stops UDP, and a
+page could still reach a TURN server over TCP or TLS. The renderer itself uses no
+WebRTC.
+
+An Electron upgrade must keep `mise run test:package:security` green: it proves the
+block in the packaged window, with a control that does get out.
 
 ## webRequest listeners
 
@@ -278,10 +291,11 @@ backend serves in a `WKWebView`. What it guarantees, and must keep:
   Machines forms whose token is for this device alone (Add machine saved on
   this device only over HTTPS, Save on this device, Add an HTTPS address and
   the saved server's Replace token) call `connectInNativeEditor` (action
-  `connect-in-editor`) instead of showing a token field. It takes only an
-  address and a nickname, opens the editor with that address and an empty
-  token, names the server whose page asked, and saves without leaving the
-  current server (`ConnectionModel.requestConnectionInEditor`). It answers
+  `connect-in-editor`) instead of showing a token field. The page sends
+  only an address (the app also accepts a nickname from older pages). It opens
+  the editor with that address and an empty token, names the server whose page
+  asked, and saves without leaving the current server
+  (`ConnectionModel.requestConnectionInEditor`). It answers
   the page once: with the saved list when the user saves, and with a refusal
   when the editor is cancelled or swiped away, when it is already open (for
   the user or another request), when a consent alert is up, or when the page

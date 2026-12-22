@@ -9,6 +9,7 @@ import { PROCESS_INTERACTIVE_REFUSAL } from "./preview-runner.js";
 import {
   DEFAULT_PREVIEW_WORKER_IMAGE,
   createTranscriptArtifactRuntime,
+  previewIsolationSettings,
   resolveWorkerImage,
 } from "./runtime.js";
 
@@ -154,6 +155,65 @@ describe("transcript artifact runtime factory", () => {
     } finally {
       await Promise.all([refused.close(), allowed.close()]);
     }
+  });
+
+  test("an unrecognised isolation setting takes the stricter behaviour and is named at start", async () => {
+    const warnings: string[] = [];
+    const logger = { info: () => {}, warn: (message: string) => void warnings.push(message) };
+    const runtime = await createTranscriptArtifactRuntime({
+      dataDir: "/tmp/unused",
+      env: {
+        ...NO_DOCKER,
+        ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION: "contianer-SECRET",
+        ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE: "flase-SECRET",
+      },
+      logger: logger as never,
+    });
+    try {
+      // `auto` would have fallen back to a host process here: there is no Docker.
+      expect(runtime.config.isolation).toBe("container");
+      expect(runtime.config.interactiveIsolation).not.toBe("process");
+    } finally {
+      await runtime.close();
+    }
+    for (const name of [
+      "ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION",
+      "ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE",
+    ])
+      expect(
+        warnings.filter((warning) => warning.includes(`${name} is not a recognised value`)),
+      ).toHaveLength(1);
+    expect(warnings.join()).not.toContain("SECRET");
+  });
+
+  test("recognised isolation settings, in any case and blank, warn about nothing", () => {
+    const read = (isolation?: string, allow?: string) => {
+      const warnings: string[] = [];
+      const settings = previewIsolationSettings(
+        {
+          ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION: isolation,
+          ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE: allow,
+        },
+        (warning) => warnings.push(warning),
+      );
+      return { ...settings, warnings: warnings.length };
+    };
+    expect(read()).toEqual({
+      isolationSetting: "auto",
+      allowProcessInteractive: true,
+      warnings: 0,
+    });
+    expect(read(" ", " ")).toEqual(read());
+    for (const value of ["auto", "container", "process", "disabled"] as const)
+      expect(read(` ${value.toUpperCase()} `)).toEqual({ ...read(), isolationSetting: value });
+    for (const value of ["1", "true", "YES", "on"]) expect(read(undefined, value)).toEqual(read());
+    for (const value of ["0", "false", "NO", "off"])
+      expect(read(undefined, value)).toEqual({ ...read(), allowProcessInteractive: false });
+    expect(read("proces", "nope")).toEqual({
+      isolationSetting: "container",
+      allowProcessInteractive: false,
+      warnings: 2,
+    });
   });
 
   test("disabled mode never starts work", async () => {

@@ -286,7 +286,7 @@ export class NativeAgentUsageLimitResumes {
           if (stop.state === "unavailable") {
             throw new Error("This turn cannot be resumed. Send a message to continue.");
           }
-          if (session.pendingDispatch || session.pendingSteer) {
+          if (session.pendingDispatch || session.pendingSteer || session.waitingSteers?.length) {
             throw new Error("A message to this tab is still being confirmed.");
           }
           const now = this.host.now();
@@ -612,7 +612,8 @@ export class NativeAgentUsageLimitResumes {
       if (!early) await this.wait(key, stop, "environment");
       return later(now + HELD_RETRY_MS);
     }
-    if (this.busy(session)) return later(now + HELD_RETRY_MS);
+    // A steer that proves unread goes back to the queue and is sent before any resume.
+    if (this.busy(session) || session.waitingSteers?.length) return later(now + HELD_RETRY_MS);
     const platform = session.agent;
     if (!isAgentAccountPlatform(platform)) {
       this.forget(key, entry);
@@ -731,6 +732,7 @@ export class NativeAgentUsageLimitResumes {
           current.requestId !== stop.requestId ||
           locked.pendingDispatch ||
           locked.pendingSteer ||
+          locked.waitingSteers?.length ||
           this.busy(locked)
         ) {
           return { dispatch: false };

@@ -6,10 +6,11 @@ import type {
   NodeStatus,
   NodeView,
 } from "@orkestrator/protocol/command-nodes";
-import type {
-  ConnectionList,
-  ConnectionRouteSummary,
-  ConnectionSummary,
+import {
+  connectionDisplayName,
+  type ConnectionList,
+  type ConnectionRouteSummary,
+  type ConnectionSummary,
 } from "@orkestrator/protocol/connections";
 import type { HostMaintenanceSnapshot } from "@orkestrator/protocol/host-maintenance";
 import { inMachineOrder } from "@/lib/federation/sidebar-layout";
@@ -229,11 +230,8 @@ export function buildMachineList(input: MachineListInput): MachineEntry[] {
       role: "self",
       nodeId: selfId ?? selfConnection?.backendId ?? null,
       name:
-        selfConnection?.nickname?.trim() ||
-        (selfProfile?.displayName ??
-          selfConnection?.profile?.displayName ??
-          selfConnection?.name ??
-          "This machine"),
+        selfProfile?.displayName ??
+        (selfConnection ? connectionDisplayName(selfConnection) : "This machine"),
       colorToken: selfProfile?.colorToken ?? selfConnection?.profile?.colorToken,
       address: selfConnection
         ? (connectionAddress(selfConnection) ??
@@ -275,7 +273,7 @@ export function buildMachineList(input: MachineListInput): MachineEntry[] {
       key: `node:${node.nodeId}`,
       role: "node",
       nodeId: node.nodeId,
-      name: connection?.nickname?.trim() || node.displayName,
+      name: node.displayName,
       colorToken: node.colorToken,
       address: route ? nodeRouteAddress(route) : null,
       via: route ? nodeRouteVia(route) : "No route",
@@ -304,7 +302,7 @@ export function buildMachineList(input: MachineListInput): MachineEntry[] {
       key: `device:${connection.id}`,
       role: "device",
       nodeId: connection.backendId ?? null,
-      name: connection.nickname?.trim() || connection.profile?.displayName || connection.name,
+      name: connectionDisplayName(connection),
       colorToken: connection.profile?.colorToken,
       address:
         connectionAddress(connection) ?? (connection.kind === "local" ? "This device" : null),

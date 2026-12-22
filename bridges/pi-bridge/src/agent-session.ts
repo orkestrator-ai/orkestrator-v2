@@ -19,7 +19,12 @@ import {
   noteContextRewritten,
 } from "@orkestrator/protocol/context-generation";
 import { existsSync, statSync } from "node:fs";
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import type { GitHubRepositoryRef } from "@orkestrator/protocol/github-repository";
+import { readWorkspaceGitHubRepository } from "@orkestrator/protocol/node/workspace-github-repository";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { assertExecutionPolicyNotWidened } from "@orkestrator/protocol/execution-policy-narrowing";
@@ -611,13 +616,19 @@ export async function reconcileCapabilitySkills(state: SessionState): Promise<vo
 
 /**
  * What Orkestrator appends to Pi's system prompt: the instructions every
- * provider receives (not for a read-only coordinator, as on the other
- * providers), then the connected MCP servers' own instructions.
+ * provider receives and the GitHub repository's name (not for a read-only
+ * coordinator, as on the other providers), then the connected MCP servers' own instructions.
  */
-export function piAppendedInstructions(state: SessionState): string[] {
+export function piAppendedInstructions(
+  state: SessionState,
+  repository?: GitHubRepositoryRef,
+): string[] {
   const mcp = piMcpInstructions(state);
+  const repositoryLine = gitHubRepositoryInstruction(repository);
   return [
-    ...(state.policy?.id === "coordinator-read-only" ? [] : [agentSystemInstructions()]),
+    ...(state.policy?.id === "coordinator-read-only"
+      ? []
+      : [agentSystemInstructions(), ...(repositoryLine ? [repositoryLine] : [])]),
     ...(mcp ? [mcp] : []),
   ];
 }
@@ -638,6 +649,7 @@ export async function createPiSessionServices(
       projectTrusted: loaderPolicy.projectTrusted,
     });
   excludeConfiguredPackages(settingsManager);
+  const repository = await readWorkspaceGitHubRepository(options.cwd);
   const services = await createAgentSessionServices({
     ...options,
     settingsManager,
@@ -657,7 +669,7 @@ export async function createPiSessionServices(
       // Kept after any `APPEND_SYSTEM.md` Pi discovers, which passing
       // `appendSystemPrompt` itself would switch off. Re-run on every reload,
       // after `preparePiMcp`, so it sees this attach's MCP connections.
-      appendSystemPromptOverride: (base) => [...base, ...piAppendedInstructions(state)],
+      appendSystemPromptOverride: (base) => [...base, ...piAppendedInstructions(state, repository)],
       extensionFactories: [
         { name: "orkestrator", factory: approvalExtension(state) },
         { name: "orkestrator-mcp", factory: piMcpExtension(state) },

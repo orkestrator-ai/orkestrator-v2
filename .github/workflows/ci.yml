@@ -327,6 +327,12 @@ jobs:
         env: *component-fixture
         run: mise run test:logged -- --name inspector-transcript-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/InspectorTranscriptHide.spec.ts --workers=1
 
+      # Chromium enforces the pages' network block and starts them by itself;
+      # WebKit does not, so there each page has to wait for the reader.
+      - name: Test interactive artifacts in their transcript row
+        env: *component-fixture
+        run: mise run test:logged -- --name interactive-artifact-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/InteractiveArtifact.spec.ts --workers=1
+
       - name: Test interaction timing probe fixtures
         if: ${{ matrix.browser == 'chromium' }}
         run: mise run test:logged -- --name interaction-probe -- bunx playwright test --config e2e/agent-testing/playwright.interaction-probe.config.ts

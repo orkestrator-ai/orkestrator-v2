@@ -103,6 +103,14 @@ describe("buildCoordinatorContext", () => {
     expect(block).not.toContain(COORDINATOR_MESSAGING_OFF_NOTE);
   });
 
+  test("names the project's GitHub repository when it has one", () => {
+    const project = { id: "project-1", gitHubRepository: { owner: "acme", name: "widget" } };
+    expect(buildCoordinatorContext(input({ project }))).toContain(
+      "GitHub repository: acme/widget.",
+    );
+    expect(buildCoordinatorContext(input())).not.toContain("GitHub repository:");
+  });
+
   test("request ids are new per action, and retired tools are not named", () => {
     const block = buildCoordinatorContext(input());
     // "Reuse requestId on retry" alone let a fresh main pick an earlier conversation's id.

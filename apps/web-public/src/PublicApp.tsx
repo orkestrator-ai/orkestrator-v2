@@ -14,13 +14,13 @@ import {
   loadSavedConnection,
   normalizeBackendAddress,
   probeBrowserConnection,
-  renameBrowserConnection,
   saveConnection,
   selectBrowserConnection,
   updateSavedToken,
   updateBrowserConnectionToken,
   type SavedConnection,
 } from "./connection";
+import { followConnectionProfile } from "./connection-profile";
 
 interface ActiveConnection extends SavedConnection {
   address: string;
@@ -34,11 +34,9 @@ const browserConnections: NonNullable<Window["orkestrator"]>["connections"] = {
     saveConnection({
       address: normalizedAddress,
       token: input.token.trim(),
-      nickname: input.nickname,
     });
     return listBrowserConnections();
   },
-  rename: async (connectionId, nickname) => renameBrowserConnection(connectionId, nickname),
   use: async (connectionId) => selectBrowserConnection(connectionId),
   updateToken: updateBrowserConnectionToken,
   forget: async (connectionId) => forgetBrowserConnection(connectionId),
@@ -99,6 +97,12 @@ export function PublicApp() {
       }
     }
   };
+
+  const activeAddress = activeConnection?.address;
+  useEffect(() => {
+    const gateway = window.orkestrator;
+    return activeAddress && gateway ? followConnectionProfile(gateway, activeAddress) : undefined;
+  }, [activeAddress]);
 
   useEffect(() => {
     if (autoConnectStarted.current) return;

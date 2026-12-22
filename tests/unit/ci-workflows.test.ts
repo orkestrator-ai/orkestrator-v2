@@ -239,6 +239,7 @@ describe("CI workflow contracts", () => {
       "e2e/PipelineFlow.spec.ts e2e/GraphRunFlow.spec.ts --grep 'overview.*scroll position' --workers=1",
       "e2e/GraphRunFlow.spec.ts --grep 'restores keyboard actions' --workers=1",
       "e2e/InspectorTranscriptHide.spec.ts --workers=1",
+      "e2e/InteractiveArtifact.spec.ts --workers=1",
     ]);
     for (const step of components) {
       expect(step.env).toEqual({

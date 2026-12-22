@@ -142,16 +142,8 @@ export function registerFederationIpc(deps: FederationIpcDependencies): void {
 
   handle("orkestrator:connections:connect-ssh", (event, value) => {
     const input = record(value, "SSH route details");
-    const {
-      destination,
-      sshPort,
-      identityFile,
-      remoteGatewayPort,
-      token,
-      nickname,
-      connectionId,
-      select,
-    } = input;
+    const { destination, sshPort, identityFile, remoteGatewayPort, token, connectionId, select } =
+      input;
     if (typeof destination !== "string" || typeof token !== "string") {
       throw new Error("Expected an SSH destination and gateway token");
     }
@@ -174,9 +166,6 @@ export function registerFederationIpc(deps: FederationIpcDependencies): void {
           : { sshPort: Number(sshPort) }),
         ...(optionalString(identityFile, "the identity file")
           ? { identityFile: optionalString(identityFile, "the identity file")! }
-          : {}),
-        ...(optionalString(nickname, "the nickname")
-          ? { nickname: optionalString(nickname, "the nickname")! }
           : {}),
         ...(optionalString(connectionId, "the connection ID")
           ? { connectionId: optionalString(connectionId, "the connection ID")! }

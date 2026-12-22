@@ -1558,6 +1558,11 @@ setting set, within a minute, and keeps what the user set by hand. The setting i
 read again right before a resume it set is sent; while it cannot be read, that resume
 waits.
 
+**A steer Claude had not read.** While one waits
+([native-agent-service.md](native-agent-service.md)), no resume is sent or set. If it was
+read, the resume goes on. If it was not, it returns to the queue as a message of its own,
+which cancels the resume; the offer moves to the turn the steer had joined.
+
 **An account switch.** A switch that continues the turn wins, because it is asked first
 and uses the same id. When the machine moves by itself later, each pending resume of
 that provider is looked at once, and continues there if that account has room.

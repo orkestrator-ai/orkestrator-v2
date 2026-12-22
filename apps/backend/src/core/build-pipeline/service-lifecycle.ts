@@ -124,6 +124,7 @@ import {
   type CoordinatorRestartedStep,
   type RestartTarget,
 } from "./restart-targets.js";
+import { retainWaitingUserSteers, settleWaitingUserSteers } from "./user-steers.js";
 
 const log = createLogger("build-pipeline");
 
@@ -142,6 +143,7 @@ function clearStageControlState(candidate: BuildPipeline): void {
   delete candidate.activePromptContext;
   delete candidate.pendingInteractionResolution;
   delete candidate.pendingUserMessages;
+  retainWaitingUserSteers(candidate);
   delete candidate.reviewRetryRequested;
   delete candidate.stageRetryRequested;
   delete candidate.interactionRetryRequested;
@@ -771,6 +773,8 @@ export class BuildPipelineLifecycle {
           settlePipelineSessionActivity(session);
           session.status = "idle";
           session.completedAt ??= new Date().toISOString();
+          // The stop dropped what the agent had not read: queue it for the resume.
+          await settleWaitingUserSteers(pipeline, session, provider);
         } catch (error) {
           abortErrors = [error];
         }
@@ -1982,6 +1986,7 @@ export class BuildPipelineLifecycle {
       delete pipeline.pendingPromptAttempt;
       delete pipeline.activePromptContext;
       delete pipeline.pendingUserMessages;
+      retainWaitingUserSteers(pipeline);
       delete pipeline.reviewRetryRequested;
       delete pipeline.stageRetryRequested;
       delete pipeline.interactionRetryRequested;

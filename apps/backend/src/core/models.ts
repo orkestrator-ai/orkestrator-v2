@@ -295,6 +295,7 @@ export type {
   NativeAgentSessionBackendTitle,
   PersistedNativeAgentPendingDispatch,
   PersistedNativeAgentPendingSteer,
+  PersistedNativeAgentWaitingSteer,
   PersistedNativeAgentRetiredDispatch,
   PersistedNativeAgentSession,
   PersistedNativeAgentSignInResend,

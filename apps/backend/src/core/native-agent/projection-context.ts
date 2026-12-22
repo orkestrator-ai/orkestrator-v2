@@ -25,6 +25,7 @@ import {
   normalizeNativeAgentSelectionPricing,
 } from "@orkestrator/protocol/native-agent";
 import type { NativeAgentCatalogCache } from "./catalog-cache.js";
+import type { NativeAgentWaitingSteer } from "@orkestrator/protocol/native-agent";
 import type { PermissionRuleEnforcer } from "../permission-rules/index.js";
 import { sameEncoding } from "./projection-encoding.js";
 import { goalPublicView, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
@@ -254,12 +255,28 @@ export interface NativeAgentTranscriptProjectionHost {
     requestId: string,
     provider: NativeAgentRuntimeProvider,
   ): void;
+  /** Follow this session's accepted but unread steers until each is settled. */
+  watchWaitingSteers(session: PersistedNativeAgentSession): void;
   /**
    * Orkestrator's permission rules (todo 0723 (retired)): answers the pending requests a
    * rule covers before any card is built, and offers "Approve and remember"
    * on the rest. Absent in tests that do not wire it.
    */
   permissionRules?: PermissionRuleEnforcer;
+}
+
+/** The steers the agent has not read yet, for a view. Both projection builders use it. */
+export function waitingSteersProjectionField(
+  session: Pick<PersistedNativeAgentSession, "waitingSteers">,
+): { waitingSteers?: NativeAgentWaitingSteer[] } {
+  if (!session.waitingSteers?.length) return {};
+  return {
+    waitingSteers: session.waitingSteers.map(({ requestId, text, createdAt }) => ({
+      requestId,
+      text,
+      createdAt,
+    })),
+  };
 }
 
 /** The goal a view shows. The session record is the only place it lives. */

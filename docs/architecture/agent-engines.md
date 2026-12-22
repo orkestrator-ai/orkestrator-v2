@@ -494,6 +494,8 @@ bridges keep running. Backend stores are rows in `orkestrator.sqlite`
 | Logical tab → provider session mapping | Backend `native-agent-sessions` store | Kept | Kept |
 | Tab teardown intent | Backend `environments` store, `tabTeardownIntents` | Kept | Kept; replayed by `reconcile_tab_teardowns` |
 | Parked prompt or steer with an unknown outcome | `pendingDispatch` on the native session record (`storage/native-deliveries.ts`), with retry and discard controls | Kept; a prompt the restarted bridge reports `lost` is retired without a click | Kept |
+| Steer Claude has accepted but not read | `waitingSteers` on the native session record (`storage/native-waiting-steers.ts`); the bridge's steer journal holds its reading | Kept; read if the rollout shows it, otherwise parked for Retry or Discard | Kept; the reads resume |
+| Steer a pipeline or review worker has accepted but not read | A user's in the pipeline snapshot's `pendingUserSteers`; agent mail in the mail store, as `verifying` | Kept; read if the rollout shows it, otherwise kept to check (mail fails as ambiguous) | Kept; the reads resume |
 | Last retired dispatch (content-free `requestId`, `retiredAt`) | `retiredDispatch` on the native session record, projected as `retiredDispatch` plus a warning notice | Kept | Kept; replaced by the next one, cleared by the next accepted dispatch, hidden after 24 hours |
 | Compose draft (text, attachments, metadata) | Backend `compose-drafts` store; the renderer copy is a cache | Kept | Kept |
 | Cursor session identity, prompt and steer journals, steer fence, rendered transcript | `CURSOR_BRIDGE_STATE_DIR/state.json` | Kept; unfinished prompts reload as `ambiguous`, transcripts may be shed with an explicit truncation base | Unaffected |
@@ -533,6 +535,15 @@ Those rules include one line on visuals, which a coordinator makes itself
 ([Visuals](coordinator.md#visuals)). Claude also gets a line telling it to load
 its bundled `dataviz` skill before drawing a chart, on every session including a
 coordinator's, because only Claude Code ships it.
+
+One line after the general block names the project's GitHub repository
+(`gitHubRepositoryInstruction`), so an agent that knows a pull request only by
+number does not guess the owner in its link. The bridges read it from the
+workspace's `origin` on each session start, resume or prompt
+(`readWorkspaceGitHubRepository`: owner and name only, never the URL). The
+backend writes OpenCode's instructions and cannot read a container's checkout,
+so it uses the project's saved Git URL, as does the line in a coordinator's
+context block. A checkout with no github.com remote gets no line.
 
 | Provider | Channel | Where |
 | --- | --- | --- |
@@ -767,6 +778,12 @@ including one that finished on its own while the stop was in flight: a
 `TaskCompleted` or `SubagentStop` hook carries no status, so it defers to the
 `task_notification` that follows, which waits for the continuation.
 `steer-missed-live.spec.ts` checks it on the real CLI (todo 0005 task 10).
+
+A steer waits for Claude's current step instead of cutting it short, and a
+foreground command that has run for about three seconds is moved to the
+background so the steer is read without waiting for it. "Interrupt and send"
+stops the step and goes ahead of steers still waiting. What the CLI does in each case is recorded; see
+[Steering waits for the current step](claude-steering.md#steering-waits-for-the-current-step).
 
 Background shell commands are bounded. Since Claude Code 2.1.285 an Agent SDK
 session stops a `run_in_background` command at its `timeout` (30 minutes by

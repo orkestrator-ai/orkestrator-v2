@@ -26,7 +26,7 @@ export type WorkflowRecordSeed = number | "near-limit" | "full";
  * import, so the launcher does not load backend modules;
  * `workflow-records.test.ts` pins it to the backend constant.
  */
-export const MAX_SEEDED_WORKFLOW_RECORDS = 2_000;
+export const MAX_SEEDED_WORKFLOW_RECORDS = 3_000;
 
 /**
  * A count is written without a sign or leading zeros, the same rule the

@@ -172,6 +172,8 @@ export interface TurnState {
    */
   awaitingContinuation: boolean;
   latestSteerUuid: string | undefined;
+  /** The steer the running step was interrupted for, until that step's result. */
+  interruptingSteerUuid: string | undefined;
   receivedResult: boolean;
   /**
    * Unlike `receivedResult`, never reset: a task notification re-arms the turn
@@ -312,6 +314,7 @@ export function createTurnState(
     releasedTurnStartedAt: undefined,
     awaitingContinuation: false,
     latestSteerUuid: undefined,
+    interruptingSteerUuid: undefined,
     receivedResult: false,
     receivedPromptResult: false,
     settlingResult: false,

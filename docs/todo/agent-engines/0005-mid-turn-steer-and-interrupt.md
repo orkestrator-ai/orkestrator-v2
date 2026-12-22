@@ -885,7 +885,10 @@ steer must have reached the agent exactly once.
 - **Claude's model.** Options: (a) the profile's real Claude CLI and bridge
   on a scripted loopback Anthropic endpoint; (b) a fake Claude bridge. Chose
   (a), as the warm-CLI run (task 8) did: the CLI's own handling of a
-  `priority: "now"` steer is part of what is proved. The script
+  steer is part of what is proved (sent with `priority: "now"` then, and with
+  `"next"` since ork-1139; see
+  [Steering waits for the current step](../../architecture/claude-steering.md#steering-waits-for-the-current-step)).
+  The script
   (`steer-inactive-fake-claude.ts`) writes the ready file, keeps the turn
   running with short `sleep` calls, and appends the steer's marker once per
   delivery, looking for the steer in every user text of the request because

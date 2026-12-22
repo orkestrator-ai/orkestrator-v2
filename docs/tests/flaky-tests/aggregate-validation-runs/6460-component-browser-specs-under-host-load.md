@@ -412,3 +412,26 @@ reported this case open.
 - The branch changes the portable worker and its update settings, no
   CloseRetention or design canvas code. No assertion, deadline, retry or skip
   changed.
+
+## Recurrence (2026-12-22) during top-level status question review preparation
+
+On `orchestrator-status-185135234269-r1` at `1164d5b49`, merge base
+`342943630cdf80e24f81c208692818612b19fbcd`,
+`mise run flaky:recurrence -- 6460 --base 342943630cdf80e24f81c208692818612b19fbcd --registry-ref origin/main`
+reported this case open.
+
+- Review preparation's `cd '.' && mise run test:browser` on Linux ended with
+  2,339 passed, 179 skipped, one flaky and one failed (57.5 minutes). Desktop
+  `closing a Pi tab keeps the conversation; resume restores it and the next
+  prompt continues it` (`e2e/CloseRetention.spec.ts:327`) failed on both
+  attempts (34.9 s and 37.5 s) at line 400 with the same strict mode violation:
+  `getByText` for the restored answer matched two elements. Desktop `a Cursor
+  transcript shed from persistence comes back truncated after a bridge restart,
+  on the same conversation` (`:834`) failed at line 855 (26.3 s) and passed on
+  Playwright's retry (22.3 s).
+- Both unchanged cases then passed alone with one worker and no retries
+  (23.2 s together), on that branch with its review fixes:
+  `mise run test:logged -- --name retention-pi --show-output -- env -u NODE_ENV bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts -g "closing a Pi tab keeps|a Cursor transcript shed" --project=desktop-chromium --workers=1 --retries=0`.
+- The branch changes the top-level Orkestrator's waiting list and status
+  questions, no CloseRetention code. No assertion, deadline, retry or skip
+  changed.

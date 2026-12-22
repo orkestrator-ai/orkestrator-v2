@@ -117,6 +117,21 @@ describe("addEnvironmentLinks", () => {
       },
     ],
     [
+      "get_usage_limits, where a row can name no tab",
+      {
+        limitedTabs: [
+          { environmentId: "a", tabId: "one" },
+          { environmentId: "a", tabId: null },
+          { environmentId: "b", tabId: "two", nodeId: LEAF },
+        ],
+      },
+      {
+        "limitedTabs.0.environmentLink": link(SELF, "a", "one"),
+        "limitedTabs.1.environmentLink": link(SELF, "a"),
+        "limitedTabs.2.environmentLink": link(LEAF, "b", "two"),
+      },
+    ],
+    [
       "a graph run, whose nodeId fields name graph steps",
       { run: { environmentId: "a" }, waitingFor: [{ nodeId: "approve", environmentId: "x" }] },
       { "run.environmentLink": link(SELF, "a") },
@@ -204,12 +219,19 @@ describe("environmentLinkFinisher", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  test("an unreadable identity leaves links out and is read again next time", async () => {
+  test.each<[string, () => unknown]>([
+    [
+      "that cannot be read",
+      () => {
+        throw new Error("not ready");
+      },
+    ],
+    ["not known yet", () => ({ mode: "command" })],
+    ["reported empty", () => ({ mode: "command", nodeId: "" })],
+    ["with no status at all", () => null],
+  ])("an identity %s leaves links out and is read again next time", async (_name, answer) => {
     let fail = true;
-    const { finish: done } = finish(async () => {
-      if (fail) throw new Error("not ready");
-      return { nodeId: SELF };
-    });
+    const { finish: done } = finish(async () => (fail ? answer() : { nodeId: SELF }));
     const result = toolResult({ environmentId: "a" });
     expect(await done(result, {})).toEqual(result);
     fail = false;

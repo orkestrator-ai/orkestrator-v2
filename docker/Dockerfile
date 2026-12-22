@@ -89,7 +89,8 @@ ENV TZ="$TZ"
 # ca-certificates are not present in the bun base image (the node base bundled
 # them) and are needed by the tool installers below. util-linux (setpriv) is
 # Essential in Debian and already present; it is named so the privilege drop's
-# dependency is explicit and stays in this one apt layer.
+# dependency is explicit and stays in this one apt layer. libatomic1 is a shared
+# library the official Node.js 26 binary links against and the base image lacks.
 RUN apt-get update && apt-get install -y --no-install-recommends \
   ca-certificates \
   curl \
@@ -120,6 +121,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   inotify-tools \
   locales \
   util-linux \
+  libatomic1 \
   && apt-get clean && rm -rf /var/lib/apt/lists/* \
   && sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen
 

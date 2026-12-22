@@ -11,6 +11,7 @@ import {
   coordinatorRuntimeId,
   type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
+import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import {
@@ -22,6 +23,7 @@ import {
 import { runWithTimeout } from "../abortable-timing.js";
 import type { Environment } from "../models.js";
 import { nativeTabsOfLayout } from "../public-api/index.js";
+import { openAgentCards, pendingCredentialRequests } from "../environments/index.js";
 import type { CommandContext } from "./context.js";
 
 /**
@@ -128,7 +130,7 @@ interface Session {
 const failedTurnId = (environmentId: string) => `failed:${environmentId}`;
 
 class Collector {
-  readonly items: Item[] = [];
+  items: Item[] = [];
   readonly unreadable = new Map<string, Set<string>>();
 
   constructor(private readonly context: CommandContext) {}
@@ -219,8 +221,7 @@ class Collector {
   /** Cards and credential requests an agent raised, for one environment or conversation. */
   raised(projectId: string, environmentId: string, where: Partial<Item>): void {
     const now = Date.now();
-    for (const request of this.context.credentials?.tabSnapshot({ environmentId }).requests ?? []) {
-      if (request.state !== "pending" || request.expiresAt <= now) continue;
+    for (const request of pendingCredentialRequests(this.context, environmentId, now))
       this.add({
         projectId,
         ...where,
@@ -230,20 +231,7 @@ class Collector {
         since: time(request.createdAt),
         blocking: true,
       });
-    }
-    for (const card of this.context.richInteractions?.listForConversation(
-      environmentId,
-      undefined,
-    ) ?? []) {
-      const { request } = card;
-      if (
-        request.origin !== "agent" ||
-        request.state !== "open" ||
-        request.submissions > 0 ||
-        !request.actions.length ||
-        (request.expiresAt && Date.parse(request.expiresAt) <= now)
-      )
-        continue;
+    for (const { request } of openAgentCards(this.context, environmentId, now))
       this.add({
         projectId,
         ...where,
@@ -253,7 +241,6 @@ class Collector {
         since: time(request.createdAt),
         blocking: false,
       });
-    }
   }
 
   async environment(environment: Environment, sessions: Session[]): Promise<void> {
@@ -303,7 +290,7 @@ class Collector {
     for (const { tabId, at } of attention?.failedTurnsSettled ? [] : (attention?.failedTurns ?? []))
       this.add({
         ...base,
-        id: tabId ? `failed:${environmentId}:${tabId}` : failedTurnId(environmentId),
+        id: tabId ? `${failedTurnId(environmentId)}:${tabId}` : failedTurnId(environmentId),
         ...(tabId ? { tabId } : {}),
         kind: "error",
         title: "An agent's turn failed",
@@ -405,9 +392,17 @@ class Collector {
         continue;
       const paused = snapshot.phase === "paused" && snapshot.pauseCause === "supervisor";
       if (!paused && snapshot.phase !== "failed") continue;
-      // The build's end also marks its environment; the build says what failed.
-      const marker = this.items.findIndex((item) => item.id === failedTurnId(environment.id));
-      if (marker >= 0) this.items.splice(marker, 1);
+      // One failure, one item: the build says what failed. Its own workers' turns
+      // go, and the environment's marker when a build recorded it. A pause
+      // records none, so whatever marker it finds is another agent's failure.
+      const same = new Set<string>();
+      for (const { sessionKey } of snapshot.sessions ?? []) {
+        same.add(`${failedTurnId(environment.id)}:${sessionKey}`);
+        same.add(`${failedTurnId(environment.id)}:${pipelineWorkerTabId(sessionKey)}`);
+      }
+      if (!paused && environment.unreadEnvironmentFailureSource === "build-pipeline")
+        same.add(failedTurnId(environment.id));
+      this.items = this.items.filter((item) => !same.has(item.id));
       this.add({
         id: `pipeline:${record.id}`,
         projectId,

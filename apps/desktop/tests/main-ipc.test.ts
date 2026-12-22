@@ -156,7 +156,11 @@ function createHarness(
   const setRendererDebugLogging = mock((event: { sender?: { id: number } }, enabled: boolean) => {
     options.debugTools?.reportSender(event, enabled, options.lookupRenderer ?? (() => undefined));
   });
-  const attentionBadge = { report: mock(() => undefined), claim: mock(() => false) };
+  const attentionBadge = {
+    report: mock(() => undefined),
+    claim: mock(() => false),
+    share: mock(() => undefined),
+  };
   const browserPreviewState = {
     tabId: "browser-1",
     url: "http://localhost:3000/",
@@ -593,12 +597,14 @@ describe("main IPC registration", () => {
     await expect(
       harness.invoke("orkestrator:window:claim-notification", "attention-1", "env-key"),
     ).resolves.toBe(false);
-    for (const channel of ["report-attention", "claim-notification"])
+    await harness.invoke("orkestrator:window:share-attention-decisions", []);
+    for (const channel of ["report-attention", "claim-notification", "share-attention-decisions"])
       await expect(
         harness.invokeFrom("https://evil.example/", `orkestrator:window:${channel}`, report),
       ).rejects.toThrow("untrusted renderer");
     expect(harness.attentionBadge.report).toHaveBeenCalledTimes(1);
     expect(harness.attentionBadge.claim).toHaveBeenCalledTimes(1);
+    expect(harness.attentionBadge.share).toHaveBeenCalledTimes(1);
   });
 
   test("validates zoom factors and reports a missing main window", async () => {

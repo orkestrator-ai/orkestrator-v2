@@ -29,6 +29,7 @@ test("an environment with nothing to say has no items", () => {
     failedTurns: [],
     failedTurnsSettled: false,
     waiting: false,
+    requests: [],
     finished: [],
   });
 });
@@ -44,6 +45,7 @@ test("each tab is a failure or finished work, never both, and a question is a wa
     failedTurns: [{ tabId: "a", at }],
     failedTurnsSettled: false,
     waiting: true,
+    requests: [],
     finished: [{ tabId: "b", at }],
   });
 });
@@ -60,6 +62,58 @@ test("work no tab owns is still listed, a failure by the time its owner recorded
   expect(items({ hasUnreadWork: true, unreadReason: "terminal_finished" }).finished).toEqual([{}]);
   // The environment's own reason covers its tabs, not a further finish.
   expect(items(unread(["a", "agent_finished"])).finished).toEqual([{ tabId: "a", at }]);
+});
+
+test("work no tab owns stands beside the tabs' own, whatever reason the badge shows", () => {
+  const later = "2026-12-22T11:00:00Z";
+  const failure = {
+    unreadEnvironmentReason: "agent_failed",
+    unreadEnvironmentFailureAt: later,
+  };
+  // A sibling's failure does not stand for it, and a question does not outrank it away.
+  expect(items({ ...unread(["a", "agent_failed"]), ...failure }).failedTurns).toEqual([
+    { tabId: "a", at },
+    { at: later },
+  ]);
+  expect(items({ ...unread(["a", "agent_question"]), ...failure }).failedTurns).toEqual([
+    { at: later },
+  ]);
+  expect(
+    items({
+      ...unread(["a", "agent_finished"]),
+      unreadEnvironmentReason: "terminal_finished",
+      unreadEnvironmentFinishedAt: later,
+    }).finished,
+  ).toEqual([{ tabId: "a", at }, { at: later }]);
+});
+
+test("a request stays until it is answered, and setup held for approval is not a failure", () => {
+  const request = (kind: string) => ({ id: kind, kind, tabId: "a", since: at });
+  const pendingUserRequests = [request("credential"), request("card"), request("shell")];
+  expect(items({ pendingUserRequests })).toMatchObject({
+    waiting: false,
+    requests: pendingUserRequests,
+  });
+  // A shell prompt's process ended with the environment.
+  expect(
+    items({ pendingUserRequests, status: "stopped" }).requests.map(({ kind }) => kind),
+  ).toEqual(["credential", "card"]);
+  // Read or not, it needs the user until the owner says it is approved.
+  const held = {
+    setupPhase: "failed",
+    setupApprovalRequired: true,
+    setupCompletedAt: at,
+    lifecycleError: "Setup commands need approval",
+    hasUnreadWork: false,
+  };
+  expect(items(held)).toMatchObject({
+    problem: null,
+    requests: [{ kind: "setup-approval", since: at }],
+  });
+  expect(items({ ...held, setupApprovalRequired: false })).toMatchObject({
+    problem: "environment",
+    requests: [],
+  });
 });
 
 test("a stop settles a failed turn and ends a wait, and the environment's own error stands", () => {

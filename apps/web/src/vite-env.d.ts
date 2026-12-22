@@ -300,7 +300,13 @@ interface Window {
        */
       reportAttention?(report: { environments: string[]; viewing: string | null }): Promise<void>;
       /** Electron only: whether this window, of all open ones, shows a notification. */
-      claimNotification?(attentionId: string, environment: string | null): Promise<boolean>;
+      claimNotification?(attentionId: string, environment: string): Promise<boolean>;
+      /** Electron only: the alerts the user settled here, for the app's other windows. */
+      shareAttentionDecisions?(decisions: { key: string; removed: boolean }[]): Promise<void>;
+      /** Electron only: those of the other windows, now and on each change. Returns its stop. */
+      onAttentionDecisions?(
+        listener: (decisions: { key: string; removed: boolean }[]) => void,
+      ): () => void;
     };
     /** Electron only: the sandboxed live host for interactive transcript artifacts. */
     artifactHost?: import("@orkestrator/protocol/artifact-host-ipc").ArtifactHostApi;

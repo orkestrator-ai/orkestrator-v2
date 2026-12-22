@@ -24,7 +24,9 @@ export function cancelPendingAlertNavigation(): void {
 }
 
 function tabKnown(row: WindowAlert) {
-  return row.target.kind !== "question" || (!!row.target.tabId && !row.target.provisional);
+  const { target } = row;
+  // The owner says which tab a request is on, or that it is on none.
+  return target.kind !== "question" || !!target.request || (!!target.tabId && !target.provisional);
 }
 
 /**
@@ -86,13 +88,15 @@ function openAlert(row: WindowAlert): boolean {
     tabId: tabKnown(row) ? target.tabId : undefined,
     interactionId: target.interactionId,
     home: target.home,
-    finished: target.kind === "finished",
     title: row.title,
   });
   return true;
 }
 
-/** Opens an environment at the tab that needs the user, on whichever machine it is. */
+/**
+ * Opens an environment at the tab that needs the user, on whichever machine it
+ * is. Work no tab owns opens the environment alone: any tab would be a guess.
+ */
 export function openAttentionWork(work: {
   /** null is this window's own node. */
   nodeId: BackendId | null;
@@ -101,21 +105,16 @@ export function openAttentionWork(work: {
   tabId?: string;
   interactionId?: string;
   home?: boolean;
-  /** With no tab named, finished work is found in the owner's own layout. */
-  finished: boolean;
   title: string;
 }): void {
   const { nodeId, projectId, environmentId, tabId } = work;
-  const workTarget: WorkspaceWorkTarget =
-    work.finished && !tabId
-      ? { type: "unread-result", projectId, environmentId }
-      : {
-          type: "worker-tab",
-          projectId,
-          environmentId,
-          tabId,
-          interactionId: work.interactionId,
-        };
+  const workTarget: WorkspaceWorkTarget = {
+    type: "worker-tab",
+    projectId,
+    environmentId,
+    tabId,
+    interactionId: work.interactionId,
+  };
   openMachineWorkspace({
     connectionId: nodeId ?? "",
     projectId,
@@ -124,8 +123,7 @@ export function openAttentionWork(work: {
     boardTab: work.home ? "home" : undefined,
     workTarget,
   });
-  if (!nodeId && (tabId || workTarget.type === "unread-result"))
-    openCoordinatorWorkTarget(workTarget);
+  if (!nodeId && tabId) openCoordinatorWorkTarget(workTarget);
 }
 
 /** A click on an alert: opens it, and marks it read once it could be opened. */

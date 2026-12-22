@@ -25,10 +25,11 @@ import { isPrMergeability } from "@orkestrator/protocol/pr-merge-readiness";
 import { parseEnvironmentDiffBaseOverride } from "@orkestrator/protocol/diff-stats";
 import {
   isEnvironmentAttentionReason,
+  isFinishedAttentionReason,
   isInputNeededAttentionReason,
   preferredUnreadReason,
 } from "@orkestrator/protocol/environment-attention";
-import { isEnvironmentDeletionStep } from "@orkestrator/protocol/node-summaries";
+import { MAX_USER_REQUESTS, isEnvironmentDeletionStep } from "@orkestrator/protocol/node-summaries";
 import type { AgentActivityCompletionOutcome, EnvironmentUnreadReason } from "../models.js";
 import {
   AGENT_ACTIVITY_MAX_FUTURE_SKEW_MS,
@@ -425,7 +426,11 @@ function writeUnreadWork(
   }
   if (environmentReason) environment.unreadEnvironmentReason = environmentReason;
   else delete environment.unreadEnvironmentReason;
-  if (environmentReason !== "agent_failed") delete environment.unreadEnvironmentFailureAt;
+  if (environmentReason !== "agent_failed") {
+    delete environment.unreadEnvironmentFailureAt;
+    delete environment.unreadEnvironmentFailureSource;
+  }
+  if (!isFinishedAttentionReason(environmentReason)) delete environment.unreadEnvironmentFinishedAt;
   if (overflow) environment.unreadSessionOverflow = true;
   else delete environment.unreadSessionOverflow;
   const reason = preferredUnreadReason(environmentReason, sessions, overflow);
@@ -437,6 +442,7 @@ function attributeUnreadWork(
   environment: Environment,
   reason: EnvironmentUnreadReason,
   sessionKey?: string,
+  source?: "build-pipeline",
 ): void {
   const sessions = unreadSessions(environment);
   const environmentReason = unreadEnvironmentReason(environment);
@@ -449,10 +455,14 @@ function attributeUnreadWork(
         ? environmentReason
         : reason;
     writeUnreadWork(environment, sessions, next, overflow);
-    // Each recorded failure is its own occurrence; a retained one keeps its time.
+    // Each recorded one is its own occurrence; a retained failure keeps its time.
+    const recordedAt = environment.lastActivityAt ?? new Date().toISOString();
     if (reason === "agent_failed") {
-      environment.unreadEnvironmentFailureAt =
-        environment.lastActivityAt ?? new Date().toISOString();
+      environment.unreadEnvironmentFailureAt = recordedAt;
+      if (source) environment.unreadEnvironmentFailureSource = source;
+      else delete environment.unreadEnvironmentFailureSource;
+    } else if (isFinishedAttentionReason(next)) {
+      environment.unreadEnvironmentFinishedAt = recordedAt;
     }
     return;
   }
@@ -2365,7 +2375,13 @@ export class ProjectsRepository {
       }
       const unreadBefore = environment.hasUnreadWork === true;
       const reasonBefore = environment.unreadReason;
-      if (failedEnd) attributeUnreadWork(environment, "agent_failed");
+      if (failedEnd)
+        attributeUnreadWork(
+          environment,
+          "agent_failed",
+          undefined,
+          source === "build-pipeline" ? source : undefined,
+        );
       else if (completionTransition) {
         attributeUnreadWork(
           environment,
@@ -2537,6 +2553,33 @@ export class ProjectsRepository {
   }
 
   /**
+   * Record what an environment's agents and commands have left with the user
+   * (`environments/pending-requests.ts`), so its summary says so on every
+   * machine. Announces only a change.
+   */
+  async setEnvironmentPendingUserRequests(
+    environmentId: string,
+    requests: NonNullable<Environment["pendingUserRequests"]>,
+  ): Promise<Environment | undefined> {
+    const next = requests
+      .map(({ id, kind, tabId, since }) => ({ id, kind, ...(tabId ? { tabId } : {}), since }))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .slice(0, MAX_USER_REQUESTS);
+    return this.enqueueEnvironmentMutation(async () => {
+      const environment = await this.getEnvironment(environmentId);
+      if (!environment) return undefined;
+      if (JSON.stringify(environment.pendingUserRequests ?? []) === JSON.stringify(next)) {
+        return environment;
+      }
+      if (next.length) environment.pendingUserRequests = next;
+      else delete environment.pendingUserRequests;
+      this.saveEnvironment(environment);
+      this.context.changes.announce("environment", environmentId, environment.projectId);
+      return environment;
+    });
+  }
+
+  /**
    * Persist one backend-observed session completion independently of the
    * environment-wide activity aggregate. Several native tabs can share the
    * `native-agent` source, so one tab may complete while a sibling keeps that
@@ -2592,7 +2635,12 @@ export class ProjectsRepository {
       ).toISOString();
       const unreadBefore = environment.hasUnreadWork === true;
       const reasonBefore = environment.unreadReason;
-      attributeUnreadWork(environment, reason, sessionKey);
+      attributeUnreadWork(
+        environment,
+        reason,
+        sessionKey,
+        completionKey?.startsWith("build-pipeline:") ? "build-pipeline" : undefined,
+      );
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       // Every failure is its own event, even under a badge that is already lit.

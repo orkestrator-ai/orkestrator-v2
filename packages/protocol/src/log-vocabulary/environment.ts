@@ -4,6 +4,8 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
   environment: {
     description: "Environment naming, setup, status, moves, deletion and cleanup afterwards.",
     events: {
+      "pending-requests.sync-failed":
+        "What an environment has left with the user (credential requests, cards, shell prompts) could not be stored on its record; it is retried.",
       "cleanup.sessions-failed":
         "Session metadata cleanup failed during environment deletion; deletion continues.",
       "cleanup.branch-kept":

@@ -36,8 +36,9 @@ export function useRemoteNodeAttention(
 }
 
 /**
- * How a desktop notification names another node's environment: from that
- * node's summary, which every tier has.
+ * How a desktop notification names another node's environment: by its project
+ * and its own name, from that node's summary, which every tier has. Never by
+ * its machine: a notification is shown outside the app and names no host.
  */
 export function remoteAttentionTarget(
   nodeId: string,
@@ -52,8 +53,7 @@ export function remoteAttentionTarget(
   const environmentName = environment?.isProjectHome ? "Project home" : environment?.name;
   return {
     nodeId: nodeId as BackendId,
-    label:
-      [node?.view.displayName, project?.name, environmentName].filter(Boolean).join(" · ") || null,
+    label: [project?.name, environmentName].filter(Boolean).join(" · ") || null,
     home: environment?.isProjectHome === true,
   };
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   COORDINATOR_WAKE_ATTENTION_EVENT,
   ENVIRONMENT_ATTENTION_EVENT,
@@ -41,6 +41,8 @@ import {
 
 /** Attention ids remembered so a re-delivered event never sounds twice. */
 export const ATTENTION_DEDUPE_LIMIT = 256;
+/** Events held until the settings that decide about them are read; the oldest go first. */
+export const HELD_ATTENTION_LIMIT = 32;
 /** Several environments finishing together are one cue. */
 export const ATTENTION_COALESCE_MS = 500;
 
@@ -82,6 +84,12 @@ function claimCue(last: { current: LastCue }, kind: NotificationSoundKind): bool
   return true;
 }
 
+/** The user's settings are known, or could not be read and the defaults stand. */
+function settingsKnown(): boolean {
+  const { hasLoaded, error } = appCommandScope().store(configStore).getState();
+  return hasLoaded || error !== null;
+}
+
 /** The window's sound settings: those of the node it is connected to. */
 function soundSettings() {
   return normalizeNotificationSoundSettings(
@@ -91,7 +99,13 @@ function soundSettings() {
 
 type AttentionInput = Pick<
   EnvironmentAttentionEvent,
-  "attentionId" | "environmentId" | "projectId" | "reason" | "tabId" | "credentialRequest"
+  | "attentionId"
+  | "environmentId"
+  | "projectId"
+  | "reason"
+  | "tabId"
+  | "occurredAt"
+  | "credentialRequest"
 >;
 
 interface AttentionContext {
@@ -116,20 +130,19 @@ function cue(lastCue: { current: LastCue }, kind: NotificationSoundKind): Promis
  */
 function notify(input: AttentionInput, context: AttentionContext, playback: Promise<boolean>) {
   const { nodeId, windowScope } = context;
-  const { attentionId, environmentId, projectId, reason, tabId } = input;
+  const { attentionId, environmentId, projectId, reason, tabId, occurredAt } = input;
   void playback.then(async (silent) => {
     const key = environmentKey({
       backendId: (nodeId as BackendId | undefined) ?? commandNodeKeyId(windowScope),
       environmentId,
     });
-    // A credential card can be on a tab nobody sees, even in the focused environment.
-    if (!(await claimAttentionNotification(attentionId, input.credentialRequest ? null : key)))
-      return;
+    if (!(await claimAttentionNotification(attentionId, key))) return;
     showAttentionDesktopNotification({
       environmentId,
       projectId,
       reason,
       tabId,
+      occurredAt,
       silent,
       ...(nodeId ? { remote: remoteAttentionTarget(nodeId, projectId, environmentId) } : {}),
     });
@@ -142,8 +155,9 @@ function notify(input: AttentionInput, context: AttentionContext, playback: Prom
  *
  * An agent blocked on the user gets the "agent question" cue and a desktop
  * notification, each behind its own setting, unless its environment is on
- * screen in the focused window. Credential cards may be on hidden tabs, so
- * they alert even there.
+ * screen in the focused window. A credential card may be on a hidden tab, so
+ * its cue plays even there; the desktop notification never does, in any
+ * window, because the app is already in front of the user.
  *
  * An agent that failed or finished gets the "agent stopped" cue unless its
  * environment is on screen, and a desktop notification behind the setting for
@@ -160,7 +174,7 @@ function alertAttention(input: AttentionInput, context: AttentionContext): void 
   if (isInputNeededAttentionReason(reason)) {
     if (viewed && !input.credentialRequest) return;
     if (settings.agentQuestion) playback = cue(lastCue, "agent-question");
-    if (settings.questionDesktopNotification) notify(input, context, playback);
+    if (settings.questionDesktopNotification && !viewed) notify(input, context, playback);
     return;
   }
   if (!onScreen && settings.agentStopped) playback = cue(lastCue, "agent-stopped");
@@ -237,14 +251,28 @@ export function useNotificationSoundService(): void {
   useEffect(() => {
     visibleEnvironmentRef.current = visibleEnvironmentId;
   }, [visibleEnvironmentId]);
+  // An event can arrive before the settings do. It waits for them, and what is
+  // on screen is judged when it is delivered.
+  const heldRef = useRef<(() => void)[]>([]);
+  const deliver = useCallback((alert: () => void) => {
+    if (settingsKnown()) return alert();
+    heldRef.current.push(alert);
+    if (heldRef.current.length > HELD_ATTENTION_LIMIT) heldRef.current.shift();
+  }, []);
+  const known = useConfigStore((state) => state.hasLoaded || state.error !== null);
+  useEffect(() => {
+    if (known) for (const alert of heldRef.current.splice(0)) alert();
+  }, [known]);
   // Only the node the window shows can have its environment on screen.
   useRemoteNodeAttention((nodeId, event) =>
-    alertAttention(event, {
-      windowScope: windowScopeRef.current,
-      visibleEnvironmentId: shownEnvironmentOn(windowScopeRef.current, nodeId),
-      lastCue: lastCueRef,
-      nodeId,
-    }),
+    deliver(() =>
+      alertAttention(event, {
+        windowScope: windowScopeRef.current,
+        visibleEnvironmentId: shownEnvironmentOn(windowScopeRef.current, nodeId),
+        lastCue: lastCueRef,
+        nodeId,
+      }),
+    ),
   );
   useEffect(() => startAttentionReports(windowScope), [windowScope]);
 
@@ -255,11 +283,40 @@ export function useNotificationSoundService(): void {
     void listen<unknown>(ENVIRONMENT_ATTENTION_EVENT, (event) => {
       // The payload crosses a process boundary; validate rather than trust.
       if (!isEnvironmentAttentionEvent(event.payload)) return;
-      if (!seen.add(event.payload.attentionId)) return;
-      alertAttention(event.payload, {
-        windowScope: windowScopeRef.current,
-        visibleEnvironmentId: visibleEnvironmentRef.current,
-        lastCue: lastCueRef,
+      const attention = event.payload;
+      if (!seen.add(attention.attentionId)) return;
+      deliver(() =>
+        alertAttention(attention, {
+          windowScope: windowScopeRef.current,
+          visibleEnvironmentId: visibleEnvironmentRef.current,
+          lastCue: lastCueRef,
+        }),
+      );
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, [deliver]);
+
+  useEffect(() => {
+    let disposed = false;
+    let stop: UnlistenFn | null = null;
+    const seen = new BoundedKeySet(ATTENTION_DEDUPE_LIMIT);
+    void listen<unknown>(COORDINATOR_WAKE_ATTENTION_EVENT, (event) => {
+      if (!isCoordinatorWakeAttentionEvent(event.payload)) return;
+      const { attentionId, projectId } = event.payload;
+      if (!seen.add(attentionId)) return;
+      deliver(() => {
+        if (coordinatorOnScreen(windowScopeRef.current, commandNodeIdRef.current, projectId))
+          return;
+        if (!soundSettings().coordinatorReport) return;
+        void cue(lastCueRef, "coordinator-report");
       });
     })
       .then((unlisten) => {
@@ -271,33 +328,7 @@ export function useNotificationSoundService(): void {
       disposed = true;
       stop?.();
     };
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    let stop: UnlistenFn | null = null;
-    const seen = new BoundedKeySet(ATTENTION_DEDUPE_LIMIT);
-    void listen<unknown>(COORDINATOR_WAKE_ATTENTION_EVENT, (event) => {
-      if (!isCoordinatorWakeAttentionEvent(event.payload)) return;
-      const { attentionId, projectId } = event.payload;
-      if (
-        !seen.add(attentionId) ||
-        coordinatorOnScreen(windowScopeRef.current, commandNodeIdRef.current, projectId)
-      )
-        return;
-      if (!soundSettings().coordinatorReport) return;
-      void cue(lastCueRef, "coordinator-report");
-    })
-      .then((unlisten) => {
-        if (disposed) unlisten();
-        else stop = unlisten;
-      })
-      .catch(() => undefined);
-    return () => {
-      disposed = true;
-      stop?.();
-    };
-  }, []);
+  }, [deliver]);
 
   useEffect(() => {
     if (

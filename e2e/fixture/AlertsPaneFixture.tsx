@@ -22,6 +22,7 @@ function work(
   environment: string,
   minutes: number,
   machine?: string,
+  request?: string,
 ): AlertSource {
   return {
     nodeId: machine ? leaf : null,
@@ -36,7 +37,8 @@ function work(
       tabId: "agent",
       // The owner's identity for the occurrence, as real alerts carry, so a
       // second visit in one browser profile finds the same alerts again.
-      ...(kind === "question" ? { interactionId: `${environment}-request` } : {}),
+      ...(request ? { request } : {}),
+      ...(kind === "question" && !request ? { interactionId: `${environment}-request` } : {}),
       ...(kind === "error" ? { cause: "turn" as const, failureAt: `${environment}-failure` } : {}),
       ...(kind === "finished" ? { finishedAt: `${environment}-result` } : {}),
     },
@@ -45,7 +47,7 @@ function work(
 
 const SOURCES: AlertSource[] = [
   work("question", "Question awaiting an answer", "webapp", "sign-in-flow", 3),
-  work("question", "Waiting for your input", "webapp", "deps-upgrade", 8),
+  work("question", "Credential request", "webapp", "deps-upgrade", 8, undefined, "credential"),
   work("question", "Question awaiting an answer", "api", "rate-limits", 14, "Mac mini"),
   work("error", "Agent turn failed", "webapp", "flaky-ci", 21),
   work("error", "Agent turn failed", "api", "search-index", 32, "Mac mini"),
@@ -62,17 +64,23 @@ const SOURCES: AlertSource[] = [
 ];
 
 const read = { loading: false, failed: [] };
+const everyEnvironment = { ...read, partial: [] };
 const READS: Record<string, AttentionReads> = {
-  full: { environments: read, accounts: read, unavailable: [] },
-  empty: { environments: read, accounts: read, unavailable: [] },
+  full: { environments: everyEnvironment, accounts: read, unavailable: [] },
+  empty: { environments: everyEnvironment, accounts: read, unavailable: [] },
   loading: UNREAD_ATTENTION,
   failed: {
-    environments: { loading: false, failed: ["webapp"] },
+    environments: { loading: false, failed: ["webapp"], partial: [] },
     accounts: { loading: false, failed: ["this machine"] },
     unavailable: [],
   },
+  partial: {
+    environments: { ...read, partial: ["Mac mini"] },
+    accounts: read,
+    unavailable: [],
+  },
   unavailable: {
-    environments: read,
+    environments: everyEnvironment,
     accounts: read,
     unavailable: [{ nodeId: leaf, name: "Mac mini", disabled: false }],
   },

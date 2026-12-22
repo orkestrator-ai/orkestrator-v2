@@ -28,6 +28,12 @@ export interface AlertSource {
         home?: boolean;
         /** The owner's id for this request; a new id on the same tab is a new alert. */
         interactionId?: string;
+        /**
+         * A request left with the user apart from any agent's state (a
+         * credential, a card, a shell prompt, setup approval), by the owner's
+         * id for it. Its summary says when it is settled, never the registry.
+         */
+        request?: string;
         /** The owner's time for this failure; a new time is a new alert. */
         failureAt?: string;
         /** The owner's time for this finished work; a new time is new work. */
@@ -73,13 +79,16 @@ export interface UnavailableMachine {
 
 /** What the observer has read, so an empty list is never mistaken for "nothing waits". */
 export interface AttentionReads {
-  environments: AttentionRead;
+  environments: AttentionRead & {
+    /** Machines that listed only some of their environments. */
+    partial: string[];
+  };
   accounts: AttentionRead;
   unavailable: UnavailableMachine[];
 }
 
 export const UNREAD_ATTENTION: AttentionReads = {
-  environments: { loading: true, failed: [] },
+  environments: { loading: true, failed: [], partial: [] },
   accounts: { loading: true, failed: [] },
   unavailable: [],
 };
@@ -98,14 +107,27 @@ interface AlertState {
   remove: (id: string) => void;
   /** Merge another window's saved decisions into this one (see {@link subscribeAlertsAcrossWindows}). */
   mergeSaved: (rows: unknown) => void;
+  /** Take what the user settled in the desktop app's other windows (see {@link alertDecisions}). */
+  applyDecisions: (decisions: ReadonlyMap<string, boolean>, machineOf: MachineOf) => void;
 }
+
+/** A row's machine by its real id, which every window knows it by. */
+export type MachineOf = (nodeId: BackendId | null) => BackendId;
 
 function slot(source: AlertSource) {
   const t = source.target;
   return JSON.stringify(
     t.kind === "account"
       ? [source.nodeId, t.platform, t.accountId]
-      : [source.nodeId, t.projectId, t.environmentId, t.kind, t.tabId, t.cause ?? null],
+      : [
+          source.nodeId,
+          t.projectId,
+          t.environmentId,
+          t.kind,
+          t.tabId,
+          t.cause ?? null,
+          ...(t.request ? [t.request] : []),
+        ],
   );
 }
 
@@ -114,7 +136,7 @@ function identity(source: AlertSource): string | undefined {
   const t = source.target;
   if (t.kind === "account") return undefined;
   if (t.kind === "finished") return t.finishedAt;
-  return t.kind === "question" ? t.interactionId : t.failureAt;
+  return t.kind === "question" ? (t.request ?? t.interactionId) : t.failureAt;
 }
 
 function sameOccurrence(previous: AlertSource, next: AlertSource) {
@@ -140,7 +162,11 @@ function occurrenceTime(source: AlertSource, fallback: number) {
 
 /** A question whose tab is unknown or only guessed matches any question of its environment. */
 function locating(row: AlertSource) {
-  return row.target.kind === "question" && (!row.target.tabId || row.target.provisional === true);
+  return (
+    row.target.kind === "question" &&
+    !row.target.request &&
+    (!row.target.tabId || row.target.provisional === true)
+  );
 }
 
 function validRow(row: WindowAlert): boolean {
@@ -165,7 +191,7 @@ function validRow(row: WindowAlert): boolean {
     (t?.kind === "question" || t?.kind === "error" || t?.kind === "finished") &&
     typeof t.environmentId === "string" &&
     typeof t.projectId === "string" &&
-    [t.tabId, t.interactionId, t.failureAt, t.finishedAt].every(
+    [t.tabId, t.interactionId, t.request, t.failureAt, t.finishedAt].every(
       (value) => value === undefined || typeof value === "string",
     ) &&
     (t.cause === undefined || ["environment", "deletion", "turn"].includes(t.cause)) &&
@@ -182,12 +208,15 @@ function validRows(rows: unknown): WindowAlert[] | undefined {
 // A resolved dismissal of an identified occurrence is kept as a bounded
 // tombstone, so the same occurrence reported again stays dismissed.
 // Finished work leaves no history: once viewed it is no longer listed.
+// A question cannot be dismissed while someone waits on it: hiding it would
+// clear the app icon while the agent is still stopped.
 const HISTORY_LIMIT = 500;
 const TOMBSTONE_LIMIT = 200;
 function snapshot(rows: WindowAlert[]) {
   let history = 0;
   let tombstones = 0;
   const kept = rows
+    .map((row) => (row.removed && !removable(row) ? { ...row, removed: false } : row))
     .sort((a, b) => b.at - a.at)
     .filter((row) => {
       if (row.active) return true;
@@ -195,6 +224,11 @@ function snapshot(rows: WindowAlert[]) {
       return identity(row) !== undefined && ++tombstones <= TOMBSTONE_LIMIT;
     });
   return { rows: kept, counts: countAttention(kept) };
+}
+
+/** Whether the user may take the row off the list: anything but a question still asked. */
+export function removable(row: WindowAlert): boolean {
+  return row.target.kind !== "question" || !row.active;
 }
 
 function retire(row: WindowAlert): WindowAlert {
@@ -221,6 +255,36 @@ function mergeKey(row: WindowAlert): string | undefined {
   const id = identity(row);
   if (id !== undefined) return JSON.stringify([slot(row), id]);
   return row.active ? JSON.stringify([slot(row), null]) : undefined;
+}
+
+/** A row's occurrence, named alike by every window of the desktop app. */
+function decisionKey(row: WindowAlert, machineOf: MachineOf): string {
+  return JSON.stringify([
+    slot({ ...row, nodeId: machineOf(row.nodeId) } as AlertSource),
+    identity(row) ?? null,
+  ]);
+}
+
+/**
+ * What the user settled here that is still raised, for the desktop app's other
+ * windows: each has its own storage, so none sees another's. Questions are left
+ * out, because only an answer settles one. So is a row without the owner's
+ * identity on a machine in `lastKnown`: it may have been raised anew since.
+ */
+export function alertDecisions(
+  rows: readonly WindowAlert[],
+  machineOf: MachineOf,
+  lastKnown: ReadonlySet<BackendId | null>,
+): { key: string; removed: boolean }[] {
+  return rows
+    .filter(
+      (row) =>
+        row.active &&
+        (userRead(row) || row.removed) &&
+        row.target.kind !== "question" &&
+        (identity(row) !== undefined || !lastKnown.has(row.nodeId)),
+    )
+    .map((row) => ({ key: decisionKey(row, machineOf), removed: row.removed }));
 }
 
 export const ALERTS_STORAGE_KEY = windowStorageKey("window-alerts-v1");
@@ -287,6 +351,7 @@ export const useAlertsStore = create<AlertState>()(
               (candidate) =>
                 candidate.nodeId === row.nodeId &&
                 candidate.target.kind === "question" &&
+                !candidate.target.request &&
                 row.target.kind === "question" &&
                 candidate.target.environmentId === row.target.environmentId,
             );
@@ -336,7 +401,9 @@ export const useAlertsStore = create<AlertState>()(
       remove(id) {
         set(
           snapshot(
-            get().rows.map((row) => (row.id === id ? { ...row, removed: true, read: true } : row)),
+            get().rows.map((row) =>
+              row.id === id && removable(row) ? { ...row, removed: true, read: true } : row,
+            ),
           ),
         );
       },
@@ -374,6 +441,18 @@ export const useAlertsStore = create<AlertState>()(
         const history = Array.from(byKey.values()).filter((row) => !row.active && !ids.has(row.id));
         if (!changed && !history.length) return;
         set(snapshot([...rows, ...history]));
+      },
+      applyDecisions(decisions, machineOf) {
+        if (!decisions.size) return;
+        let changed = false;
+        const rows = get().rows.map((row) => {
+          if (!row.active || row.target.kind === "question") return row;
+          const removed = decisions.get(decisionKey(row, machineOf));
+          if (removed === undefined || (row.read && (row.removed || !removed))) return row;
+          changed = true;
+          return { ...row, read: true, removed: row.removed || removed };
+        });
+        if (changed) set(snapshot(rows));
       },
     }),
     {

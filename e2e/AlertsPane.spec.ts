@@ -100,6 +100,24 @@ test("a machine that went away keeps its rows, marked, and an opened question st
   await shot(page, "opened", testInfo.project.name);
 });
 
+test("a machine that listed only some environments is named and never reads as all clear", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/alerts-pane?state=partial");
+  await expect(page.getByText(/Mac mini has more environments/)).toBeVisible();
+  await expect(page.getByText("Nothing needs you", { exact: true })).toHaveCount(0);
+  await shot(page, "partial", testInfo.project.name);
+});
+
+test("an open question cannot be cleared from the list, a failure can", async ({ page }) => {
+  await page.goto("/alerts-pane");
+  await page.getByText("Credential request").click({ button: "right" });
+  await expect(page.getByText("Credential request")).toBeVisible();
+  await page.getByText("webapp · flaky-ci").click({ button: "right" });
+  await expect(page.getByText("webapp · flaky-ci")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Alerts, 5 need you" })).toBeVisible();
+});
+
 test("the filters stay whole and reachable in the narrowest panel", async ({ page }, testInfo) => {
   await page.goto("/alerts-pane?width=240");
   const panel = (await page.getByTestId("alerts-panel").boundingBox())!;

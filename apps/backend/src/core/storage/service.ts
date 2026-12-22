@@ -711,6 +711,13 @@ export class StorageService {
     return this.repos.projects.setEnvironmentWaitingTmuxTabs(environmentId, tabs);
   }
 
+  setEnvironmentPendingUserRequests(
+    environmentId: string,
+    requests: NonNullable<Environment["pendingUserRequests"]>,
+  ): Promise<Environment | undefined> {
+    return this.repos.projects.setEnvironmentPendingUserRequests(environmentId, requests);
+  }
+
   recordEnvironmentSessionCompletion(
     environmentId: string,
     occurredAt: string,

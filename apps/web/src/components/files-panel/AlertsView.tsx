@@ -21,7 +21,7 @@ import {
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { cn } from "@/lib/utils";
 import { useAlertsFilterStore } from "@/stores/alertsFilterStore";
-import { useAlertsStore, type WindowAlert } from "@/stores/alertsStore";
+import { removable, useAlertsStore, type WindowAlert } from "@/stores/alertsStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 
 /** What each filter is called, and what it says when it has nothing. */
@@ -59,7 +59,9 @@ function AlertRow({
 }) {
   const now = useMinuteClock();
   const Icon = icons[row.target.kind];
-  const remove = () => useAlertsStore.getState().remove(row.id);
+  // A question is listed until it is answered: dismissing it would only hide who waits.
+  const canRemove = removable(row);
+  const remove = () => canRemove && useAlertsStore.getState().remove(row.id);
   const context = [row.machine, row.subtitle].filter(Boolean).join(" · ");
   const timestamp = new Date(row.at);
   // Finished work is news, not a request: it is never in the colour of one.
@@ -72,7 +74,7 @@ function AlertRow({
     <button
       type="button"
       className="focus-hairline flex w-full items-start gap-2.5 rounded-lg px-2 py-2.5 text-left hover:bg-white/5"
-      title={`${context} — ${row.title}\n${timestamp.toLocaleString()}\nRight-click to remove`}
+      title={`${context} — ${row.title}\n${timestamp.toLocaleString()}\n${canRemove ? "Right-click to remove" : "Listed until it is answered"}`}
       onClick={() => {
         if (mobile) useFilesPanelChromeStore.getState().closePanel();
         activateAlert(row);
@@ -124,10 +126,12 @@ function named(names: string[], plural: string) {
 function ReadNotices({
   failedEnvironments,
   failedAccounts,
+  partial,
   unavailable,
 }: {
   failedEnvironments: string[];
   failedAccounts: string[];
+  partial: string[];
   unavailable: string[];
 }) {
   const failed = failedEnvironments.length > 0 || failedAccounts.length > 0;
@@ -155,6 +159,15 @@ function ReadNotices({
             Retry
           </Button>
         </div>
+      )}
+      {partial.length > 0 && (
+        <p
+          role="note"
+          className="mx-2 mt-3 rounded-lg border border-border/70 px-3 py-2.5 text-xs text-muted-foreground"
+        >
+          {named(partial, "machines")} {partial.length === 1 ? "has" : "have"} more environments
+          than are read here. Some alerts may be missing.
+        </p>
       )}
       {unavailable.length > 0 && (
         <p
@@ -220,6 +233,7 @@ export function AlertsView() {
   const loading = !!environments?.loading || !!accounts?.loading;
   const failedEnvironments = environments?.failed ?? [];
   const failedAccounts = accounts?.failed ?? [];
+  const partial = environments?.partial ?? [];
   const incomplete = failedEnvironments.length > 0 || failedAccounts.length > 0;
   const unavailable = new Set<string | null>(reads.unavailable.map(({ nodeId }) => nodeId));
   // A machine the user switched off is mentioned only where it has something listed.
@@ -241,6 +255,7 @@ export function AlertsView() {
         <ReadNotices
           failedEnvironments={failedEnvironments}
           failedAccounts={failedAccounts}
+          partial={partial}
           unavailable={missing.map(({ name }) => name)}
         />
         {visible.length === 0 && loading && (
@@ -252,12 +267,14 @@ export function AlertsView() {
         )}
         {visible.length === 0 && !loading && (
           <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-muted-foreground">
-            {incomplete || missing.length > 0 ? (
+            {incomplete || partial.length > 0 || missing.length > 0 ? (
               <>
                 <CircleHelp className="size-7 opacity-50" aria-hidden />
                 {incomplete
                   ? "Some alerts could not be checked"
-                  : `${empty} on the machines that are connected`}
+                  : partial.length > 0
+                    ? `${empty} in the environments that were read`
+                    : `${empty} on the machines that are connected`}
               </>
             ) : (
               <>

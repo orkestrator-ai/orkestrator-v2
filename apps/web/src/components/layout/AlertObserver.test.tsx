@@ -394,15 +394,15 @@ test("a tmux prompt is an alert while a sibling works, and each prompt is its ow
   await screen.findByText("Waiting for your input");
   await waitFor(() => expect(unreadRows().map(tabOf)).toEqual(["tmux-a"]));
   const first = alerts().rows[0]!.id;
-  act(() => alerts().remove(first));
+  act(() => alerts().markRead(first));
   // A second prompt beside the first: the aggregate does not change.
   update({ waitingTmuxTabs: [a, b] });
   expect(alerts().rows.filter((row) => row.active)).toHaveLength(2);
   expect(unreadRows().map(tabOf)).toEqual(["tmux-b"]);
-  // The sibling stops working; the dismissal of the first prompt stands.
+  // The sibling stops working; the first prompt stays opened and unanswered.
   update({ agentActivityState: "waiting" });
   expect(alerts().rows.find((row) => row.id === first)).toMatchObject({
-    removed: true,
+    read: true,
     active: true,
   });
   // The first prompt is answered.
@@ -769,4 +769,272 @@ test("a failed account read is named and retried, and never reads as no accounts
   fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
   await screen.findByText("No accounts need signing in");
   expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+const pendingRequests = [
+  {
+    id: "credential-1",
+    kind: "credential" as const,
+    tabId: "worker",
+    since: "2026-12-18T10:00:00Z",
+  },
+  { id: "card-1", kind: "card" as const, tabId: "worker", since: "2026-12-18T10:01:00Z" },
+  { id: "shell-1", kind: "shell" as const, tabId: "terminal", since: "2026-12-18T10:02:00Z" },
+];
+const openTitles = () =>
+  alerts()
+    .rows.filter((row) => row.active)
+    .map((row) => row.title)
+    .sort();
+
+test("a request nobody's agent state shows is listed until its owner settles it", async () => {
+  installDesktopFake({ list: connectionList([]), datasets: {} });
+  renderInAppCommandScope(<AlertObserver />);
+  // The environment is idle: nothing else says anyone waits.
+  update({ agentActivityState: "idle", pendingUserRequests: pendingRequests });
+  expect(openTitles()).toEqual([
+    "Card awaiting your answer",
+    "Command waiting for you",
+    "Credential request",
+  ]);
+  expect(alerts().counts).toMatchObject({ "needs-you": 3, questions: 3 });
+  // Opening one is not answering it.
+  act(() => alerts().markRead(alerts().rows[0]!.id));
+  expect(alerts().counts["needs-you"]).toBe(3);
+  update({ pendingUserRequests: pendingRequests.slice(1) });
+  expect(openTitles()).toEqual(["Card awaiting your answer", "Command waiting for you"]);
+  update({ pendingUserRequests: undefined });
+  expect(alerts().counts["needs-you"]).toBe(0);
+});
+
+test("a request and an agent's own question in one environment are both listed", async () => {
+  installDesktopFake({
+    list: connectionList([]),
+    datasets: {},
+    respondPortal: (command) =>
+      command === "get_agent_registry"
+        ? registry([{ tabId: "worker", interactionId: "q" }])
+        : undefined,
+  });
+  renderInAppCommandScope(<AlertObserver />);
+  update({ agentActivityState: "waiting", pendingUserRequests: pendingRequests.slice(0, 1) });
+  await waitFor(() =>
+    expect(openTitles()).toEqual(["Credential request", "Question awaiting an answer"]),
+  );
+  update({ agentActivityState: "working" });
+  expect(openTitles()).toEqual(["Credential request"]);
+});
+
+test("setup approval keeps asking after its row was read, and is no failure", () => {
+  installDesktopFake({ list: connectionList([]), datasets: {} });
+  renderInAppCommandScope(<AlertObserver />);
+  update({
+    status: "running",
+    setupPhase: "failed",
+    setupApprovalRequired: true,
+    setupCompletedAt: "2026-12-18T10:00:00Z",
+  });
+  expect(openTitles()).toEqual(["Setup commands need approval"]);
+  expect(alerts().counts).toMatchObject({ "needs-you": 1, questions: 1, failures: 0 });
+  act(() => {
+    alerts().markRead(alerts().rows[0]!.id);
+    alerts().remove(alerts().rows[0]!.id);
+  });
+  expect(alerts().counts["needs-you"]).toBe(1);
+  update({ setupPhase: "ready", setupApprovalRequired: undefined });
+  expect(alerts().counts["needs-you"]).toBe(0);
+});
+
+/** The pane over a command node, with everything it needs answered unless `respond` says otherwise. */
+function renderPane(
+  respond: (command: string, args: Record<string, unknown>) => unknown,
+  machines: Parameters<typeof installDesktopFake>[0] = { list: connectionList([]), datasets: {} },
+) {
+  const fake = installDesktopFake({
+    ...machines,
+    respondPortal: (command, args) => {
+      const answer = respond(command, args);
+      if (answer !== undefined) return answer;
+      if (command === "list_agent_accounts") return { accounts: [], capabilities: {} };
+      if (command === "get_agent_sign_in_status") return { state: "signed-in" };
+      return undefined;
+    },
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <AlertObserver />
+      <AlertsView />
+    </FederationProvider>,
+  );
+  return fake;
+}
+const offline = () => Promise.reject(new Error("offline"));
+const show = (name: string) =>
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+const retryNow = async () => {
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+  });
+  await flush();
+};
+
+test("Retry reads the project list again when it was what failed, and then its environments", async () => {
+  let fail = true;
+  const projects = appCommandStore(projectStore);
+  act(() => {
+    projects.setState({ projects: [], hasLoaded: false, error: "offline", isLoading: false });
+    envs.getState().setEnvironments([], []);
+  });
+  renderPane((command) => {
+    if (command === "get_projects") return fail ? offline() : [{ id: projectId, name: "Local" }];
+    return command === "get_environment_snapshots" ? [] : undefined;
+  });
+  show("Questions");
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("this machine"));
+  expect(screen.queryByText("No open questions") === null).toBe(true);
+  await retryNow();
+  // Still failing: still said, never an empty list.
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("this machine"));
+  fail = false;
+  await retryNow();
+  // No sidebar is mounted here to load the environments of a project it learns of.
+  await screen.findByText("No open questions");
+  expect(projects.getState().hasLoaded).toBe(true);
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("Retry reads a project's environments again when they were what failed", async () => {
+  let fail = true;
+  act(() => {
+    envs.getState().setEnvironments([], []);
+    envs.getState().markInitialProjectReadFailed(projectId);
+  });
+  renderPane((command) =>
+    command === "get_environment_snapshots" ? (fail ? offline() : []) : undefined,
+  );
+  show("Questions");
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("for Local"));
+  await retryNow();
+  expect(screen.getByRole("alert").textContent).toContain("for Local");
+  fail = false;
+  await retryNow();
+  await screen.findByText("No open questions");
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("Retry reads the machine roster again when it was what failed", async () => {
+  let fail = true;
+  renderPane((command) => (command === "get_node_summaries" && fail ? offline() : undefined));
+  show("Questions");
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("other machines"));
+  fail = false;
+  await retryNow();
+  await screen.findByText("No open questions");
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("settings that could not be read fail the account check, and Retry reads them", async () => {
+  const config = appCommandStore(configStore);
+  const original = config.getState().config;
+  config.setState({ hasLoaded: false, error: "The settings could not be loaded" });
+  try {
+    renderPane((command) =>
+      command === "get_config"
+        ? { ...original, global: { ...original.global, enabledAgentPlatforms: [] } }
+        : undefined,
+    );
+    show("Accounts");
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Could not check every account on this machine",
+    );
+    expect(screen.queryByRole("status", { name: "Loading alerts" }) === null).toBe(true);
+    await retryNow();
+    await screen.findByText("No accounts need signing in");
+    expect(config.getState().hasLoaded).toBe(true);
+  } finally {
+    act(() => config.setState({ config: original, error: null }));
+  }
+});
+
+test("a sign-in check that could not tell is a failed check, except where a key may be anywhere", async () => {
+  const config = appCommandStore(configStore);
+  const original = config.getState().config;
+  const enable = (...enabledAgentPlatforms: ("antigravity" | "pi" | "opencode")[]) =>
+    config.setState({
+      hasLoaded: true,
+      error: null,
+      config: { ...original, global: { ...original.global, enabledAgentPlatforms } },
+    });
+  enable("pi", "opencode");
+  let state = "unknown";
+  try {
+    renderPane((command) => (command === "get_agent_sign_in_status" ? { state } : undefined));
+    show("Accounts");
+    await screen.findByText("No accounts need signing in");
+    act(() => enable("antigravity"));
+    expect((await screen.findByRole("alert")).textContent).toContain("this machine");
+    expect(screen.queryByText("No accounts need signing in") === null).toBe(true);
+    state = "signed-in";
+    await retryNow();
+    await screen.findByText("No accounts need signing in");
+  } finally {
+    act(() => config.setState({ config: original }));
+  }
+});
+
+test("a machine that listed only some environments never reads as nothing waiting", async () => {
+  renderPane(() => undefined, {
+    list: connectionList([remoteConnection("leaf", "Build machine", "teal")]),
+    datasets: { leaf: sharedIdDataset("idle") },
+  });
+  show("Questions");
+  await screen.findByText("No open questions");
+  act(() =>
+    portalStore.store.setState((state) => ({
+      nodes: state.nodes.map((node) => ({ ...node, truncated: true })),
+    })),
+  );
+  expect(screen.queryByText("No open questions") === null).toBe(true);
+  expect(screen.getByText(/Build machine has more environments/)).toBeDefined();
+});
+
+test("a machine that comes back has its accounts read again before the list may look clear", async () => {
+  let hold: Promise<unknown> | null = null;
+  let release: () => void = () => undefined;
+  const config = appCommandStore(configStore);
+  config.setState({ hasLoaded: true, error: null });
+  // The leaf's settings are read over the command node's.
+  const settings = { global: { enabledAgentPlatforms: [] }, repositories: {} };
+  renderPane((command) => (command === "get_config" ? settings : undefined), {
+    list: connectionList([remoteConnection("leaf", "Build machine", "teal")]),
+    datasets: { leaf: sharedIdDataset("idle") },
+    respond: ({ command }) => {
+      if (command === "get_config") return settings;
+      if (command === "list_agent_accounts") return hold ?? { accounts: [] };
+      return undefined;
+    },
+  });
+  show("Accounts");
+  await screen.findByText("No accounts need signing in");
+  const connection = (state: "connected" | "unavailable") =>
+    act(() =>
+      portalStore.store.setState((held) => ({
+        nodes: held.nodes.map((node) => ({
+          ...node,
+          available: state === "connected",
+          view: { ...node.view, connection: { ...node.view.connection, state } },
+        })),
+      })),
+    );
+  connection("unavailable");
+  hold = new Promise((resolve) => {
+    release = () => resolve({ accounts: [] });
+  });
+  connection("connected");
+  await flush();
+  // The read from before the disconnect says nothing about now.
+  expect(screen.queryByText("No accounts need signing in") === null).toBe(true);
+  expect(screen.getByRole("status", { name: "Loading alerts" })).toBeDefined();
+  await act(async () => release());
+  await screen.findByText("No accounts need signing in");
 });

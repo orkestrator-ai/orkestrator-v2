@@ -22,8 +22,13 @@ export function windowCapture(): (() => Promise<string>) | null {
   return capturer ? () => capturer.captureWindow() : null;
 }
 
-/** The desktop app's attention calls; both are absent in a browser tab and in an older shell. */
+/** The desktop app's attention calls; each is absent in a browser tab and in an older shell. */
 export function windowAttention() {
   const host = desktopApi()?.window;
-  return { report: host?.reportAttention, claimNotification: host?.claimNotification };
+  return {
+    report: host?.reportAttention,
+    claimNotification: host?.claimNotification,
+    shareDecisions: host?.shareAttentionDecisions,
+    onDecisions: host?.onAttentionDecisions,
+  };
 }

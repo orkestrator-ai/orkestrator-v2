@@ -290,6 +290,7 @@ function ConnectedApp() {
   const zoomOut = useUIChromeStore((state) => state.zoomOut);
   const resetZoom = useUIChromeStore((state) => state.resetZoom);
   const setConfig = useConfigStore((state) => state.setConfig);
+  const setConfigError = useConfigStore((state) => state.setError);
   const [dockerAvailable, setDockerAvailable] = useState<boolean | null>(null);
   const [dockerUnavailableReason, setDockerUnavailableReason] =
     useState<DockerUnavailableReason | null>(null);
@@ -720,8 +721,10 @@ function ConnectedApp() {
       })
       .catch((error) => {
         log.error("config.load-failed", { error: formatLogError(error) });
+        // What waits for the settings can say so, and offer another try.
+        setConfigError("The settings could not be loaded");
       });
-  }, [setConfig]);
+  }, [setConfig, setConfigError]);
 
   // Handle retrying Docker check
   const handleRetryDockerCheck = async () => {

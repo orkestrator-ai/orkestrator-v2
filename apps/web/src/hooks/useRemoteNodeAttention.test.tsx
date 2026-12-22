@@ -122,6 +122,7 @@ beforeEach(() => {
   playConfiguredNotificationSound.mockResolvedValue(true);
   primeNotificationSounds.mockReset();
   primeNotificationSounds.mockResolvedValue(true);
+  appCommandStore(configStore).setState({ hasLoaded: true, error: null });
   appCommandStore(configStore)
     .getState()
     .updateGlobalConfig({
@@ -244,14 +245,14 @@ describe("through the notification sound service", () => {
     expect(playConfiguredNotificationSound).toHaveBeenCalledWith("agent-stopped");
   });
 
-  test("a question sounds and shows a notification naming the node, which opens it in the window", async () => {
+  test("a question sounds and shows a notification without the machine name, which opens it in the window", async () => {
     await mounted();
     deliver("bk_leaf", attention("q1", "agent_question"));
     await flush();
     expect(playConfiguredNotificationSound).toHaveBeenCalledWith("agent-question");
     expect(shown).toHaveLength(1);
     expect(shown[0]!.title).toBe("Agent asked a question");
-    expect(shown[0]!.options.body).toBe("Leaf · Shop · checkout: waiting for your answer.");
+    expect(shown[0]!.options.body).toBe("Shop · checkout: waiting for your answer.");
     expect(shown[0]!.options.tag).toBe("orkestrator-question:bk_leaf:leaf-env");
     expect(shown[0]!.options.silent).toBe(true);
     act(() => shown[0]!.listeners.get("click")!());

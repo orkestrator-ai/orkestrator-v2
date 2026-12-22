@@ -12,7 +12,7 @@ import {
 } from "./attention-desktop-notification";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { portalStore } from "@/lib/portal/portal-store";
-import { useAlertsStore } from "@/stores/alertsStore";
+import { useAlertsStore, type AlertSource } from "@/stores/alertsStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
 
@@ -53,6 +53,7 @@ const question = {
   environmentId: "env-1",
   projectId: "project-1",
   reason: "agent_question" as const,
+  occurredAt: "2026-12-20T10:00:00.000Z",
   silent: true,
 };
 
@@ -102,6 +103,7 @@ describe("failure and finished desktop notifications", () => {
         containerId: null,
       });
   const failure = { ...question, reason: "agent_failed" as const };
+  const leaf = "bk_leaf" as BackendId;
 
   test("name only the project and environment, apart from an unanswered question", () => {
     showAttentionDesktopNotification(question);
@@ -123,41 +125,83 @@ describe("failure and finished desktop notifications", () => {
     );
   });
 
-  test("an event that names no tab opens the one the alerts list has", () => {
+  const earlier = "2026-12-20T09:00:00.000Z";
+  const listed = (
+    kind: "error" | "finished",
+    tabId: string | undefined,
+    at: string,
+    nodeId: BackendId | null = null,
+  ): AlertSource => ({
+    nodeId,
+    title: "Agent",
+    subtitle: "webapp · fix-login",
+    target: {
+      kind,
+      projectId: "project-1",
+      environmentId: "env-1",
+      tabId,
+      ...(kind === "error" ? { failureAt: at, cause: "turn" as const } : { finishedAt: at }),
+    },
+  });
+  const list = (...sources: AlertSource[]) =>
+    useAlertsStore.getState().reconcile(() => true, sources);
+  const activeTab = () => panes().getState().findPaneWithTab("failed-tab", "env-1")?.activeTabId;
+
+  test("an event that names no tab opens the one listed with its own time", () => {
     layout();
-    useAlertsStore.getState().reconcile(
-      () => false,
-      [
-        {
-          nodeId: null,
-          title: "Agent turn failed",
-          subtitle: "webapp · fix-login",
-          target: {
-            kind: "error",
-            projectId: "project-1",
-            environmentId: "env-1",
-            tabId: "failed-tab",
-            cause: "turn",
-          },
-        },
-      ],
-    );
+    list(listed("error", "failed-tab", failure.occurredAt));
     showAttentionDesktopNotification(failure);
     shown[0]!.listeners.get("click")!();
-    expect(panes().getState().findPaneWithTab("failed-tab", "env-1")?.activeTabId).toBe(
-      "failed-tab",
+    expect(activeTab()).toBe("failed-tab");
+  });
+
+  test("a sibling's failure, or a summary not yet caught up, opens the environment and no tab", () => {
+    layout();
+    list(listed("error", "failed-tab", earlier));
+    showAttentionDesktopNotification(failure);
+    shown[0]!.listeners.get("click")!();
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-1");
+    expect(activeTab()).toBe("other");
+    // The summary arrives before the next click on the same event.
+    list(listed("error", "failed-tab", earlier), listed("error", "failed-tab", failure.occurredAt));
+    showAttentionDesktopNotification(failure);
+    shown[1]!.listeners.get("click")!();
+    expect(activeTab()).toBe("failed-tab");
+  });
+
+  test("a finish no tab owns opens its environment, here and on another machine", () => {
+    layout();
+    const done = { ...question, reason: "agent_finished" as const };
+    list(
+      listed("finished", "failed-tab", earlier),
+      listed("finished", undefined, done.occurredAt),
+      listed("finished", "failed-tab", earlier, leaf),
     );
+    showAttentionDesktopNotification(done);
+    shown[0]!.listeners.get("click")!();
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-1");
+    expect(activeTab()).toBe("other");
+
+    portalStore.store.setState({ selfId: "bk_self" as BackendId });
+    showAttentionDesktopNotification({
+      ...done,
+      remote: { nodeId: leaf, label: "webapp · fix-login", home: false },
+    });
+    shown[1]!.listeners.get("click")!();
+    const target = useRemoteWorkspaceStore.getState().requests["bk_leaf"]?.request.workTarget;
+    expect(target).toMatchObject({ type: "worker-tab", environmentId: "env-1" });
+    expect(target).not.toHaveProperty("tabId", "failed-tab");
   });
 
   test("another machine's failure opens there, at its tab", () => {
     showAttentionDesktopNotification({
       ...failure,
       tabId: "failed-tab",
-      remote: { nodeId: "bk_leaf" as BackendId, label: "Mini · webapp · fix-login", home: false },
+      remote: { nodeId: "bk_leaf" as BackendId, label: "webapp · fix-login", home: false },
     });
     expect(shown[0]).toMatchObject({
       options: {
-        body: "Mini · webapp · fix-login",
+        body: "webapp · fix-login",
         tag: "orkestrator-failure:bk_leaf:env-1",
       },
     });

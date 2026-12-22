@@ -18,7 +18,7 @@ import { AlertsView } from "./AlertsView";
 import { AlertsButton } from "./LazyFilesPanel";
 
 const ALL_READ = {
-  environments: { loading: false, failed: [] },
+  environments: { loading: false, failed: [], partial: [] },
   accounts: { loading: false, failed: [] },
   unavailable: [],
 };
@@ -196,7 +196,7 @@ test("an empty filter names its kind, and loading or failed reads never look emp
     expect(screen.getByRole("status", { name: "Loading alerts" })).toBeDefined();
     act(() =>
       alerts().setReads({
-        environments: { loading: false, failed: ["app"] },
+        environments: { loading: false, failed: ["app"], partial: [] },
         accounts: { loading: false, failed: ["this machine"] },
         unavailable: [],
       }),
@@ -215,4 +215,32 @@ test("an account read that failed is not a doubt about questions", () => {
   choose("Questions");
   expect(screen.getByText("No open questions")).toBeDefined();
   expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("a machine that listed only some environments is named, and nothing reads as all clear", () => {
+  setMobileViewport(false);
+  act(() => {
+    alerts().remove(alerts().rows[0]!.id);
+    alerts().setReads({
+      ...ALL_READ,
+      environments: { loading: false, failed: [], partial: ["Build machine"] },
+    });
+  });
+  renderInAppCommandScope(<AlertsView />);
+  expect(screen.queryByText("Nothing needs you") === null).toBe(true);
+  expect(screen.getByText(/Build machine/)).toBeDefined();
+  // Which accounts are signed in does not depend on the environments listed.
+  choose("Accounts");
+  expect(screen.getByText("No accounts need signing in")).toBeDefined();
+});
+
+test("an open question has no way off the list but an answer", () => {
+  setMobileViewport(false);
+  alerts().reconcile(() => false, [source("question", "a")]);
+  renderInAppCommandScope(<AlertsView />);
+  fireEvent.contextMenu(screen.getByText("Question awaiting an answer"));
+  expect(screen.getByText("Question awaiting an answer")).toBeDefined();
+  fireEvent.contextMenu(screen.getByText("Agent turn failed"));
+  expect(screen.queryByText("Agent turn failed") === null).toBe(true);
+  expect(alerts().counts["needs-you"]).toBe(1);
 });

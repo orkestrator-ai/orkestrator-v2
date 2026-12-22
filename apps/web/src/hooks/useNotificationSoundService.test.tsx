@@ -30,7 +30,8 @@ mock.module("@/lib/notification-sounds", () => ({
   primeNotificationSounds,
 }));
 
-const { useNotificationSoundService } = await import("./useNotificationSoundService");
+const { HELD_ATTENTION_LIMIT, useNotificationSoundService } =
+  await import("./useNotificationSoundService");
 const { __testing: desktopNotifications } = await import("@/lib/attention-desktop-notification");
 
 interface ShownNotification {
@@ -78,6 +79,7 @@ beforeEach(() => {
   primeNotificationSounds.mockResolvedValue(true);
   appCommandStore(environmentStore).setState({ environments: [] });
   appCommandStore(uiStore).setState({ selectedEnvironmentId: null });
+  appCommandStore(configStore).setState({ hasLoaded: true, error: null });
   appCommandStore(configStore)
     .getState()
     .updateGlobalConfig({
@@ -347,7 +349,7 @@ describe("from the backend's attention events", () => {
       expect(shownNotifications).toHaveLength(1);
     });
 
-    test("alerts for a credential card that may be on a hidden tab in the focused environment", async () => {
+    test("a credential card in the focused environment sounds, as its tab may be hidden, but never notifies", async () => {
       appCommandStore(uiStore).setState({ selectedEnvironmentId: "worker" });
       focus(true);
       await mounted();
@@ -355,9 +357,44 @@ describe("from the backend's attention events", () => {
       const event = { ...question("worker", "credential-1"), credentialRequest: true };
       deliver(event);
       deliver(event);
-      await waitFor(() => expect(shownNotifications).toHaveLength(1));
+      await act(async () => {});
       expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
       expect(playConfiguredNotificationSound).toHaveBeenCalledWith("agent-question");
+      expect(shownNotifications).toHaveLength(0);
+
+      focus(false);
+      deliver({ ...event, attentionId: "credential-2" });
+      await waitFor(() => expect(shownNotifications).toHaveLength(1));
+    });
+
+    test("a credential card is claimed for its environment, so a window viewing it elsewhere keeps it quiet", async () => {
+      const original = window.orkestrator;
+      const claims: unknown[][] = [];
+      window.orkestrator = {
+        ...original,
+        window: {
+          ...original?.window,
+          // As the desktop app answers when another focused window shows it.
+          claimNotification: async (...args: unknown[]) => {
+            claims.push(args);
+            return false;
+          },
+        },
+      } as typeof window.orkestrator;
+      try {
+        focus(false);
+        await mounted();
+        deliver({ ...question("worker", "credential-1"), credentialRequest: true });
+        await waitFor(() => expect(claims).toHaveLength(1));
+        await act(async () => {});
+        expect(claims[0]).toEqual([
+          "credential-1",
+          environmentKey({ backendId: commandNodeId(), environmentId: "worker" }),
+        ]);
+        expect(shownNotifications).toHaveLength(0);
+      } finally {
+        window.orkestrator = original;
+      }
     });
 
     test("is not swallowed by a stop cue that just played", async () => {
@@ -421,6 +458,51 @@ describe("from the backend's attention events", () => {
           title: "Agent finished",
           options: { tag: "orkestrator-finished:worker" },
         });
+      });
+
+      test("a finish turned on notifies while another tab of the environment is already unread", async () => {
+        settings({ finishedDesktopNotification: true });
+        appCommandStore(environmentStore).setState({ environments: [environment("worker", true)] });
+        await mounted();
+        deliver(stopped("worker", "done-1", "agent_finished", "first"));
+        await waitFor(() => expect(shownNotifications).toHaveLength(1));
+        deliver(stopped("worker", "done-2", "agent_finished", "second"));
+        await waitFor(() => expect(shownNotifications).toHaveLength(2));
+      });
+
+      test("an event that arrives before the settings waits for them", async () => {
+        const config = appCommandStore(configStore);
+        settings({
+          agentStopped: false,
+          failureDesktopNotification: false,
+          finishedDesktopNotification: true,
+        });
+        const saved = config.getState().config;
+        // A window just opened: defaults in place, the saved settings not read yet.
+        settings({});
+        config.setState({ hasLoaded: false, error: null });
+        await mounted();
+        deliver(stopped("worker", "failed-1", "agent_failed"));
+        deliver(stopped("worker", "done-1", "agent_finished"));
+        await act(async () => {});
+        expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
+        expect(shownNotifications).toHaveLength(0);
+        act(() => config.setState({ config: saved, hasLoaded: true }));
+        await waitFor(() => expect(shownNotifications).toHaveLength(1));
+        expect(shownNotifications[0]!.title).toBe("Agent finished");
+        expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
+      });
+
+      test("settings that cannot be read leave the defaults, and at most the newest events held", async () => {
+        const config = appCommandStore(configStore);
+        config.setState({ hasLoaded: false, error: null });
+        await mounted();
+        for (let index = 0; index < HELD_ATTENTION_LIMIT + 5; index++)
+          deliver(stopped(`worker-${index}`, `failed-${index}`, "agent_failed"));
+        expect(shownNotifications).toHaveLength(0);
+        act(() => config.setState({ error: "The settings could not be loaded" }));
+        await waitFor(() => expect(shownNotifications).toHaveLength(HELD_ATTENTION_LIMIT));
+        expect(shownNotifications[0]!.options.tag).toBe("orkestrator-failure:worker-5");
       });
 
       test("stays quiet for the environment being looked at, and speaks once the window is behind", async () => {

@@ -1,3 +1,5 @@
+import { ATTENTION_CHANNELS } from "./attention-ipc.js";
+
 /**
  * The number on the app icon: how many environments wait on the user, over
  * every window (docs/architecture/federation.md, "The alerts pane, the title
@@ -11,6 +13,10 @@
  * It also settles which window shows a desktop notification, because each has
  * its own storage partition and cannot see the others: one per event, and none
  * for an environment a focused window is showing.
+ *
+ * And it carries what the user settled in one window (an alert read or
+ * dismissed) to the others, for the same reason: a window left showing it as
+ * new would keep the badge lit.
  */
 export interface AttentionReport {
   /** Keys (`environmentKey`) of the environments that need the user. */
@@ -19,16 +25,28 @@ export interface AttentionReport {
   viewing: string | null;
 }
 
+/** An alert the user read or dismissed, by a key every window gives it alike. */
+export interface AttentionDecision {
+  key: string;
+  removed: boolean;
+}
+
 export interface AttentionWindowContents {
   readonly id: number;
   isDestroyed(): boolean;
+  send(channel: string, decisions: AttentionDecision[]): void;
   once(event: "destroyed", listener: () => void): unknown;
 }
 
 type SenderEvent = { sender?: { id: number } };
 
 const MAX_KEY_LENGTH = 2048;
-const MAX_REPORTED = 5_000;
+/**
+ * As many as a window can list: 500 projects of 500 environments. A window
+ * past it reports that many (`MAX_REPORTED_ENVIRONMENTS` in the renderer).
+ */
+const MAX_REPORTED = 250_000;
+const MAX_DECISIONS = 5_000;
 /** Notified events remembered, so two windows never show one twice. */
 const MAX_CLAIMS = 512;
 
@@ -48,8 +66,22 @@ export function parseAttentionReport(value: unknown): AttentionReport {
   return { environments, viewing };
 }
 
+function parseDecisions(value: unknown): AttentionDecision[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_DECISIONS ||
+    !value.every((entry) => isKey(entry?.key) && typeof entry.removed === "boolean")
+  )
+    throw new Error("Expected the alerts the user has settled");
+  return value.map(({ key, removed }: AttentionDecision) => ({ key, removed }));
+}
+
 export class AttentionBadge {
   private readonly windows = new Map<number, AttentionReport>();
+  /** What each window's user settled, while its alert is still raised there. */
+  private readonly decisions = new Map<number, AttentionDecision[]>();
+  /** What each window was last told of the others' decisions. */
+  private readonly told = new Map<number, string>();
   private readonly watched = new Set<number>();
   private readonly claimed = new Set<string>();
   private shown = 0;
@@ -66,31 +98,69 @@ export class AttentionBadge {
 
   report(event: SenderEvent, value: unknown): void {
     const report = parseAttentionReport(value);
-    const contents = event.sender && this.options.lookup(event.sender.id);
-    if (!contents || contents.isDestroyed()) return;
+    const contents = this.sender(event);
+    if (!contents) return;
     this.windows.set(contents.id, report);
-    if (!this.watched.has(contents.id)) {
-      this.watched.add(contents.id);
-      contents.once("destroyed", () => {
-        this.watched.delete(contents.id);
-        this.windows.delete(contents.id);
-        this.refresh();
-      });
-    }
     this.refresh();
   }
 
   /**
-   * Whether the asking window should show this event's notification. The first
-   * to ask does. `environment` is null for one worth showing even over its own
-   * environment (a request on a tab the user may not see).
+   * Takes everything the sending window has settled, replacing what it said
+   * before, and tells every open window what the others have. A window that
+   * opens later hears it in answer to its own first call.
+   */
+  share(event: SenderEvent, value: unknown): void {
+    const decisions = parseDecisions(value);
+    const contents = this.sender(event);
+    if (!contents) return;
+    this.decisions.set(contents.id, decisions);
+    // The sender may have just reloaded, so what it was told before is no guide.
+    this.told.delete(contents.id);
+    for (const id of this.decisions.keys()) this.tell(id);
+  }
+
+  private tell(id: number): void {
+    const contents = this.options.lookup(id);
+    if (!contents || contents.isDestroyed()) return;
+    const others = new Map<string, boolean>();
+    for (const [other, decisions] of this.decisions)
+      if (other !== id)
+        for (const { key, removed } of decisions)
+          others.set(key, removed || others.get(key) === true);
+    const union = Array.from(others, ([key, removed]) => ({ key, removed }));
+    const serialized = JSON.stringify(union);
+    if (serialized === (this.told.get(id) ?? "[]")) return;
+    this.told.set(id, serialized);
+    contents.send(ATTENTION_CHANNELS.decisions, union);
+  }
+
+  /** The sending window, forgotten once it closes. */
+  private sender(event: SenderEvent): AttentionWindowContents | undefined {
+    const contents = event.sender && this.options.lookup(event.sender.id);
+    if (!contents || contents.isDestroyed()) return undefined;
+    const { id } = contents;
+    if (!this.watched.has(id)) {
+      this.watched.add(id);
+      contents.once("destroyed", () => {
+        this.watched.delete(id);
+        this.windows.delete(id);
+        this.decisions.delete(id);
+        this.told.delete(id);
+        this.refresh();
+      });
+    }
+    return contents;
+  }
+
+  /**
+   * Whether the asking window should show this event's notification: the first
+   * to ask does, unless a focused window shows its environment.
    */
   claim(attentionId: unknown, environment: unknown): boolean {
-    if (!isKey(attentionId) || (environment !== null && !isKey(environment)))
+    if (!isKey(attentionId) || !isKey(environment))
       throw new Error("Expected an attention event to claim");
     if (this.claimed.has(attentionId)) return false;
-    if (environment !== null)
-      for (const { viewing } of this.windows.values()) if (viewing === environment) return false;
+    for (const { viewing } of this.windows.values()) if (viewing === environment) return false;
     this.claimed.add(attentionId);
     if (this.claimed.size > MAX_CLAIMS) this.claimed.delete(this.claimed.values().next().value!);
     return true;

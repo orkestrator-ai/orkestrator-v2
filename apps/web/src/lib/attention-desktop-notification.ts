@@ -91,7 +91,7 @@ function environmentLabel(environmentId: string, projectId: string): string | nu
 
 export interface AttentionNotification extends Pick<
   EnvironmentAttentionEvent,
-  "environmentId" | "projectId" | "reason" | "tabId"
+  "environmentId" | "projectId" | "reason" | "tabId" | "occurredAt"
 > {
   /** True when the app plays its own cue, so the OS need not add one. */
   silent: boolean;
@@ -101,7 +101,8 @@ export interface AttentionNotification extends Pick<
 
 /**
  * The tab a notification without one is about, as the alerts list knows it: a
- * node that predates `tabId` on its events still reports the tab in its summary.
+ * node that predates `tabId` on its events still reports the tab in its
+ * summary, with the event's own time. Another time is another agent's work.
  */
 function listedTab(input: AttentionNotification): string | undefined {
   if (isInputNeededAttentionReason(input.reason)) return undefined;
@@ -113,6 +114,7 @@ function listedTab(input: AttentionNotification): string | undefined {
       owner === nodeId &&
       target.kind === kind &&
       target.environmentId === input.environmentId &&
+      (target.failureAt ?? target.finishedAt) === input.occurredAt &&
       target.tabId
     )
       return target.tabId;
@@ -137,7 +139,6 @@ function openNotified(input: AttentionNotification, label: string | null): void 
     environmentId,
     tabId: input.tabId ?? listedTab(input),
     home,
-    finished: isFinishedAttentionReason(input.reason),
     title: label ?? (remote ? "Machine" : "Environment"),
   });
 }

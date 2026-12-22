@@ -330,7 +330,7 @@ describe("what waits on the user on one machine", () => {
         }),
         // Stopped since: only the unread marker is left.
         failed("stopped", { status: "stopped" }),
-        failed("built"),
+        failed("built", { unreadEnvironmentFailureSource: "build-pipeline" }),
       ],
       pipelines: [
         {
@@ -349,6 +349,54 @@ describe("what waits on the user on one machine", () => {
       ["failed:tabbed:one", "one", at(3)],
       ["pipeline:p1", undefined, at(4)],
     ]);
+  });
+
+  test("a build stands for its own failure and never for another agent's", async () => {
+    const failed = (id: string, extra: Record<string, unknown> = {}) =>
+      environment(id, {
+        hasUnreadWork: true,
+        unreadReason: "agent_failed",
+        unreadEnvironmentReason: "agent_failed",
+        unreadEnvironmentFailureAt: at(5),
+        ...extra,
+      });
+    const run = (environmentId: string, snapshot: Record<string, unknown>) => ({
+      record: {
+        id: environmentId,
+        environmentId,
+        updatedAt: at(1),
+        snapshot: { taskTitle: environmentId, sessions: [], ...snapshot },
+      },
+    });
+    const { read } = world({
+      environments: [
+        failed("paused"),
+        failed("older"),
+        failed("worker", {
+          unreadEnvironmentReason: undefined,
+          unreadSessionEntries: ["pipeline-worker:s1", "s2", "chat"].map((tab) => ({
+            sessionKey: `env-worker:${tab}`,
+            reason: "agent_failed",
+            activityAt: at(5),
+          })),
+        }),
+      ],
+      pipelines: [
+        run("paused", { phase: "paused", pauseCause: "supervisor" }),
+        run("older", { phase: "failed" }),
+        run("worker", { phase: "failed", sessions: [{ sessionKey: "s1" }, { sessionKey: "s2" }] }),
+      ],
+    });
+    const answer = await read();
+    expect(answer.items.map(({ id }) => id)).toEqual([
+      "pipeline:older",
+      "pipeline:paused",
+      "pipeline:worker",
+      "failed:older",
+      "failed:paused",
+      "failed:worker:chat",
+    ]);
+    expect(answer.projects[0]).toMatchObject({ count: 6 });
   });
 
   test("a build is listed once, only while its newest run needs the user", async () => {

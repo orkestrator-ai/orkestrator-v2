@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  alertDecisions,
+  removable,
   subscribeAlertsAcrossWindows,
   useAlertsStore,
   type AlertSource,
@@ -54,9 +56,50 @@ test("an answer resolves a question and a different request on the same tab star
   expect(alerts().rows.every((row) => row.read && !row.active)).toBe(true);
 });
 
+test("a question still asked cannot be removed, here, by another window or from storage", async () => {
+  sync(question("a", "q"), failure("t1", "a"));
+  const open = alerts().rows.find((row) => row.target.kind === "question")!;
+  expect(removable(open)).toBe(false);
+  alerts().remove(open.id);
+  expect(alerts().counts).toMatchObject({ "needs-you": 2, questions: 1 });
+  alerts().mergeSaved([{ ...open, id: "other", removed: true, read: true }]);
+  expect(alerts().counts.questions).toBe(1);
+  // A dismissal saved by an earlier version no longer hides it either.
+  const saved = { state: { rows: [{ ...open, removed: true, read: true }] }, version: 0 };
+  useAlertsStore.setState(useAlertsStore.getInitialState(), true);
+  localStorage.setItem(useAlertsStore.persist.getOptions().name!, JSON.stringify(saved));
+  await useAlertsStore.persist.rehydrate();
+  sync(question("a", "q"));
+  expect(alerts().rows.filter((row) => !row.removed)).toHaveLength(1);
+  expect(alerts().counts.questions).toBe(1);
+  // Once answered it is history, and can be cleared like any other.
+  sync();
+  alerts().remove(alerts().rows[0]!.id);
+  expect(alerts().rows.filter((row) => !row.removed)).toHaveLength(0);
+});
+
+test("requests on one tab are alerts of their own, whatever the agent's wait does", () => {
+  const request = (id: string, tabId?: string): AlertSource => ({
+    ...question(tabId),
+    title: "Credential request",
+    target: { kind: "question", projectId: "p", environmentId: "e", tabId, request: id },
+  });
+  sync(request("credential-1", "a"), request("credential-2", "a"), request("setup"), question());
+  expect(alerts().counts.questions).toBe(4);
+  // The wait finds its own tab without taking a request's row.
+  sync(request("credential-1", "a"), request("credential-2", "a"), question("a", "q"));
+  expect(alerts().counts.questions).toBe(3);
+  sync(request("credential-2", "a"));
+  expect(
+    alerts()
+      .rows.filter((row) => row.active)
+      .map((row) => row.target),
+  ).toEqual([request("credential-2", "a").target]);
+});
+
 test("read and removed decisions survive rehydration without hiding a new occurrence", async () => {
   const leaf = { ...question("a", "q"), nodeId: "bk_leaf" as BackendId, machine: "Leaf" };
-  const local = question("a", "q");
+  const local = failure("t1", "a");
   sync(local, leaf);
   expect(alerts().counts["needs-you"]).toBe(2);
   alerts().remove(alerts().rows.find((row) => row.nodeId === null)!.id);
@@ -70,20 +113,20 @@ test("read and removed decisions survive rehydration without hiding a new occurr
   expect(alerts().rows.filter((row) => !row.removed)).toHaveLength(1);
   expect(alerts().rows.find((row) => !row.removed)).toMatchObject({ machine: "Leaf", read: true });
   expect(alerts().counts["needs-you"]).toBe(1);
-  sync(question("a", "new"), leaf);
+  sync(failure("t2", "a"), leaf);
   expect(alerts().counts["needs-you"]).toBe(2);
   // The resolved dismissal stays only as a hidden tombstone.
   expect(alerts().rows.filter((row) => !row.removed)).toHaveLength(2);
 });
 
-test("a dismissal while locating the tab also dismisses the identified request", () => {
+test("a click while locating the tab also reads the identified request", () => {
   sync(question());
-  alerts().remove(alerts().rows[0]!.id);
+  alerts().markRead(alerts().rows[0]!.id);
   sync(question("a", "first"), question("b", "second"));
-  expect(alerts().counts["needs-you"]).toBe(1);
+  expect(alerts().counts["needs-you"]).toBe(2);
   expect(
     alerts()
-      .rows.filter((row) => !row.removed)
+      .rows.filter((row) => !row.read)
       .map((row) => row.target),
   ).toEqual([question("b", "second").target]);
 });
@@ -172,7 +215,7 @@ test("a placeholder cannot take another row's request", () => {
 test("another window's dismissal survives this window's later write", () => {
   const stop = subscribeAlertsAcrossWindows();
   try {
-    sync(question("a", "q"));
+    sync(failure("q", "a"));
     const key = useAlertsStore.persist.getOptions().name!;
     // The other window holds its own copy, with its own row id, and removes it.
     const other = {
@@ -185,12 +228,10 @@ test("another window's dismissal survives this window's later write", () => {
     expect(alerts().counts["needs-you"]).toBe(0);
     expect(alerts().rows[0]).toMatchObject({ removed: true });
     // An unrelated alert here persists the whole list, the removal included.
-    sync(question("a", "q"), question("b", "r"));
+    sync(failure("q", "a"), failure("r", "b"));
     const saved = JSON.parse(localStorage.getItem(key)!) as { state: { rows: WindowAlert[] } };
     expect(
-      saved.state.rows.find(
-        (row) => row.target.kind !== "account" && row.target.interactionId === "q",
-      ),
+      saved.state.rows.find((row) => row.target.kind !== "account" && row.target.failureAt === "q"),
     ).toMatchObject({
       removed: true,
     });
@@ -234,4 +275,61 @@ test("dismissed finished work stays dismissed until something else finishes", as
   expect(alerts().counts.finished).toBe(0);
   sync(finished("a", "2"));
   expect(alerts().counts.finished).toBe(1);
+});
+
+test("work no tab owns that finishes later is new after an earlier one was dismissed", () => {
+  sync(finished(undefined, "1"));
+  alerts().remove(alerts().rows[0]!.id);
+  sync(finished(undefined, "1"));
+  expect(alerts().counts.finished).toBe(0);
+  sync(finished(undefined, "2"));
+  expect(alerts().counts.finished).toBe(1);
+});
+
+const self = "bk_self" as BackendId;
+const leafId = "bk_leaf" as BackendId;
+/** The window whose command node is this machine, and one that reaches it as a leaf. */
+const here = (nodeId: BackendId | null) => nodeId ?? self;
+const elsewhere = (nodeId: BackendId | null) => nodeId ?? leafId;
+const settle = (decisions: { key: string; removed: boolean }[], machineOf = here) =>
+  alerts().applyDecisions(new Map(decisions.map(({ key, removed }) => [key, removed])), machineOf);
+
+test("a failure settled in one desktop window is settled in another, however each reaches its machine", () => {
+  sync(failure("t1", "a"), failure("t1", "b"), question("a", "q"), finished("a", "1"));
+  const row = (tabId: string) =>
+    alerts().rows.find(({ target }) => target.kind === "error" && target.tabId === tabId)!;
+  alerts().markRead(row("a").id);
+  alerts().remove(row("b").id);
+  for (const { id, target } of alerts().rows) if (target.kind === "question") alerts().markRead(id);
+  const decisions = alertDecisions(alerts().rows, here, new Set());
+  // Opening a question settles nothing, so it is not shared.
+  expect(decisions.map(({ removed }) => removed).sort()).toEqual([false, true]);
+
+  // The other window has its own storage and names that machine as a leaf.
+  useAlertsStore.setState(useAlertsStore.getInitialState(), true);
+  const remote = (source: AlertSource) => ({ ...source, nodeId: self });
+  sync(remote(failure("t1", "a")), remote(failure("t1", "b")), failure("t1", "a"));
+  settle(decisions, elsewhere);
+  expect(alerts().counts["needs-you"]).toBe(1);
+  expect(row("b")).toMatchObject({ removed: true, read: true });
+  // The window's own machine is another one, and a later failure is a new one.
+  sync(remote(failure("t2", "a")), remote(failure("t1", "b")), failure("t1", "a"));
+  settle(decisions, elsewhere);
+  expect(alerts().counts["needs-you"]).toBe(2);
+  const before = alerts().rows;
+  settle(decisions, elsewhere);
+  expect(alerts().rows).toBe(before);
+});
+
+test("a decision about something that carries no time is not shared from a machine out of reach", () => {
+  const account: AlertSource = {
+    nodeId: leafId,
+    title: "Sign in again",
+    subtitle: "Codex · Work",
+    target: { kind: "account", platform: "codex", accountId: "work" },
+  };
+  sync(account);
+  alerts().markRead(alerts().rows[0]!.id);
+  expect(alertDecisions(alerts().rows, here, new Set())).toHaveLength(1);
+  expect(alertDecisions(alerts().rows, here, new Set([leafId]))).toEqual([]);
 });

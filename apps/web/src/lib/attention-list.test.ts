@@ -73,7 +73,7 @@ test("a question counts until answered, a failure until read, and finished work 
 
 test("a cleared row is listed and counted nowhere", () => {
   const rows = [
-    row("question", "e", { removed: true, read: true }),
+    row("error", "e", { removed: true, read: true }),
     row("finished", "e", { removed: true, read: true }),
   ];
   expect(rowsForFilter(rows, "needs-you")).toEqual([]);

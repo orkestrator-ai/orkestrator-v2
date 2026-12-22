@@ -10,6 +10,7 @@
 # volume), exposed (SSH other than the saved choice) or wrongprofile (a seccomp
 # policy of another image).
 # The update helper really runs, as a process group whose ID is in p.<id>.
+# survived names a helper that could not be killed.
 # endpoint is this host's Docker endpoint and sockets lists the paths a
 # container can mount a usable socket from (default /var/run/docker.sock).
 # hangpull and hangprobe hold a download or a sandbox check for as long as they
@@ -20,26 +21,35 @@ cd "$HOME"
 # A read changes nothing, so a kill after it repeats the one before it.
 kill_here() {
   [ -f killat ] && [ -L .config/ork-worker/lock ] || return 1
-  # The helper also reads and reports beside the run that holds the lock.
+  # The helper also reads and reports beside the step that holds the lock. Only
+  # a step has this variable set. Two calls that count at once would lose count.
   if [ -n "${HELPER_ID:-}" ]; then
+    [ -n "${ORK_WORKER_WITHDRAWN+set}" ] || return 1
     case "$*" in container*|*' worker-helper '*) return 1 ;; esac
     case $(readlink .config/ork-worker/lock) in "helper.$HELPER_ID."*) ;; *) return 1 ;; esac
   fi
   read -r left when <killat
   case $when:$1 in after:--version|after:info|after:image|after:container|after:ps|after:logs) return 1 ;; esac
 }
+# Without a signal name, dash takes no -- and would kill nothing.
+kill_holder() {
+  kill -s KILL -- "$1" || { echo "$1" >>survived; exit 1; }
+  # The group of a helper includes this very process.
+  case $1 in -*) echo "$1" >>survived; exit 1 ;; esac
+}
 if kill_here "$@"; then
-  echo "$((left - 1)) $when" >killat
+  echo "$((left - 1)) $when" >killat.new
+  mv killat.new killat
   if [ "$left" = 1 ]; then
     rm killat
     # The lock names its holder as "<pid>.<nonce>". A helper dies as a whole.
     holder=$(readlink .config/ork-worker/lock)
     holder=${holder%%.*}
     if [ "$holder" = helper ]; then holder=-$(cat "p.$HELPER_ID"); fi
-    if [ "$when" = before ]; then kill -9 -- "$holder"; exit 1; fi
+    if [ "$when" = before ]; then kill_holder "$holder"; exit 1; fi
     status=0
     "$0" "$@" || status=$?
-    kill -9 -- "$holder"
+    kill_holder "$holder"
     exit "$status"
   fi
 fi
@@ -106,15 +116,33 @@ image_command() {
 serve() {
   read -r _ _ _ image _ <"$(by_id "$1")"
   image_command "$image" >"serve.$1"
-  # Job control gives the background job a process group of its own.
-  set -m
-  HELPER_ID=$1 ORK_WORKER_HELPER=1 sh "serve.$1" helper-serve </dev/null >>helper-log 2>&1 &
-  echo "$!" >"p.$1"
-  set +m
+  # A process group of its own, so that the helper can be killed as a whole.
+  # Not with set -m: without a terminal dash has no job control. The helper
+  # saves its group itself, before this call returns and also if this call is
+  # killed: the pipe closes once the helper runs.
+  HELPER_ID=$1 ORK_WORKER_HELPER=1 perl -e '
+    my $file = shift;
+    pipe(my $running, my $starting) or die "pipe: $!";
+    defined(my $child = fork) or die "fork: $!";
+    if ($child) {
+      close $starting;
+      <$running>;
+      exit(-f $file ? 0 : 1);
+    }
+    setpgrp(0, 0) or die "setpgrp: $!";
+    my $group;
+    open($group, ">", "new.$file") && print($group "$$\n") && close($group) &&
+      rename("new.$file", $file) or die "$file: $!";
+    open(STDIN, "<", "/dev/null") && open(STDOUT, ">>", "helper-log") &&
+      open(STDERR, ">&", \*STDOUT) or die "helper-log: $!";
+    # Of the step that started it, a container inherits nothing.
+    delete $ENV{ORK_WORKER_WITHDRAWN};
+    exec @ARGV or die "exec: $!";
+  ' "p.$1" sh "serve.$1" helper-serve
 }
 kill_helper() {
   [ -f "p.$1" ] || return 0
-  kill -9 -- "-$(cat "p.$1")" 2>/dev/null || :
+  stop-group "$(cat "p.$1")" || { echo "$1" >>survived; exit 1; }
   rm -f "p.$1"
 }
 in_worker() {

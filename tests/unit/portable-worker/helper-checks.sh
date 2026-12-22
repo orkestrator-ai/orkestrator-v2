@@ -21,6 +21,28 @@ if sh "$installer" helper on >output 2>&1; then abort 'helper before setup'; fi
 has output 'Run ork-worker to set up this host first.'
 echo 'ok - without helper on, no run creates, asks or answers a helper'
 
+# The checks below kill the helper. Killed means all of it, in every shell, and
+# a helper that lives on fails them.
+# This part names the socket in Docker calls on purpose.
+# shellcheck disable=SC2034 # Read by safe in check.sh.
+names_socket=yes
+with_helper 2.43.0-beta
+group=$(cat "p.$(helper_id)")
+alive() { ps -A -o pgid= -o stat= -o args= | awk -v group="$group" '$1 == group && $2 !~ /^Z/'; }
+alive >output
+has output helper-serve
+docker crash "$(helper_id)"
+alive >output
+[ ! -s output ] || abort 'a killed helper still runs'
+mkdir blind
+# No process can have this ID.
+printf '#!/bin/sh\necho 99999999 S 1\n' >blind/ps
+chmod +x blind/ps
+if PATH="$HOME/blind:$PATH" stop-group 99999999 >output 2>&1; then abort 'a surviving group passed as stopped'; fi
+has output 'FAILED: process group 99999999 could not be stopped'
+rm -r blind
+echo 'ok - a killed helper stops with everything it started'
+
 # Every refusal says why and leaves no trace.
 refused() {
   expected=$1
@@ -33,9 +55,6 @@ refused() {
   if [ -L "$command" ] || ! cmp -s "$command" command.before; then abort 'a refusal changed the command'; fi
   lacks calls helper-serve
 }
-# This part names the socket in Docker calls on purpose.
-# shellcheck disable=SC2034 # Read by safe in check.sh.
-names_socket=yes
 installed 2.43.0-beta
 for endpoint in tcp://192.0.2.1:2376 ssh://host npipe:////./pipe/docker; do
   echo "$endpoint" >endpoint
@@ -156,7 +175,7 @@ for bad in 'update=x restart=no version=9' 'update=x' 'update=x restart=maybe' '
   asleep
   lacks calls 'pull '
 done
-[ ! -e owned ] && [ ! -e "$config/helper-request" ] || abort 'a malformed request had an effect'
+if [ -e owned ] || [ -e "$config/helper-request" ]; then abort 'a malformed request had an effect'; fi
 ask real no
 await reported real ready
 [ "$(sed -n 3p runtime/helper/status)" = 2.43.1 ] || abort 'another release than the channel offers'
@@ -307,7 +326,7 @@ echo 'ok - the helper survives a restart, starts no stopped worker and turns off
 with_helper 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 serving=$(helper_id)
-echo '3 before' >killat
+kill_at 3 before
 ask one no
 killed() { [ ! -f killat ]; }
 await killed

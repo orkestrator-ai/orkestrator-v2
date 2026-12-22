@@ -883,7 +883,10 @@ To exercise the installer, terminal prompts, relaunch, diagnostics, the
 full updates and reset against a fake Docker client and fake Tailscale, run
 `mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`
 (append `setup`, `updates`, `failures`, `interruptions`, `helper`,
-`helper-releases` or `helper-interruptions` for one part). It also kills `ork-worker` around
+`helper-releases` or `helper-interruptions` for one part, and then `dash` or
+`bash` to run it under this shell instead of `/bin/sh`). The test suite runs
+every part that kills processes under both shells and without a terminal: `sh`
+is dash on Debian, Ubuntu and in the worker image. It also kills `ork-worker` around
 every Docker call of an update (also in relaxed mode), a limits change and a
 reset, and checks that the next run recovers to one worker with the command and
 seccomp policy of its image, and that no start had another SSH setting than the

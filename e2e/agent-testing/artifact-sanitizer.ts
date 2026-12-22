@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { filesUnder, writeZipArchive } from "../../scripts/zip-archive";
 
 /** Also matches the `__Host-` name the gateway issues over HTTPS. */
 const GATEWAY_COOKIE = "orkestrator_gateway_auth";
@@ -118,11 +119,7 @@ async function sanitizeTraceArchive(
     if (unzip.status !== 0) throw new Error("Unable to unpack an agent-test trace for redaction");
     const errors = await sanitizeArtifactTree(unpacked, secrets, false);
     if (errors[0]) throw errors[0];
-    const zip = spawnSync("zip", ["-q", "-r", replacement, "."], {
-      cwd: unpacked,
-      encoding: "utf8",
-    });
-    if (zip.status !== 0) throw new Error("Unable to repack a redacted agent-test trace");
+    await writeZipArchive(replacement, unpacked, await filesUnder(unpacked));
     await rename(replacement, archivePath);
   } catch (error) {
     // The redacted replacement could not be installed, so the archive still on

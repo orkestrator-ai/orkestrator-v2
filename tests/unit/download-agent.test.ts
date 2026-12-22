@@ -27,6 +27,7 @@ import {
   promotePaths,
 } from "../../scripts/download-agent";
 import { hashBundleIntegrity } from "../../scripts/verify-toolchain-artifacts";
+import { writeZipArchive } from "../../scripts/zip-archive";
 
 const AGENT_NAMES = Object.keys(PINNED_TOOLCHAIN_VERSIONS);
 
@@ -60,12 +61,7 @@ async function makeZip(root: string, entryPath: string, contents: string): Promi
   const staging = path.join(root, "zip-src");
   await Bun.write(path.join(staging, entryPath), contents);
   const archivePath = path.join(root, "fixture.zip");
-  const zip = Bun.spawn(["zip", "-q", "-X", archivePath, entryPath], {
-    cwd: staging,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  expect(await zip.exited).toBe(0);
+  await writeZipArchive(archivePath, staging, [entryPath]);
   return archivePath;
 }
 

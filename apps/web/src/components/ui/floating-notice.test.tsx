@@ -269,6 +269,70 @@ describe("FloatingNotice", () => {
     ).toBe(false);
   });
 
+  describe("an independent layer hosting the outer layer's notices", () => {
+    const panel = (hosting: "first" | "second" | null) => (
+      <FloatingNoticeLayer anchor={false}>
+        <FloatingNotice label="Panel" summary="panel" tone="warning" />
+        <section data-testid="area">
+          <FloatingNoticeAnchor />
+          {(["first", "second"] as const).map((id) => (
+            <section key={id} data-testid={id}>
+              <FloatingNoticeLayer
+                independent
+                hostsOuterNotices={hosting === id}
+                columnRem={TRANSCRIPT_COLUMN_REM}
+              >
+                {id === "first" ? notice() : null}
+              </FloatingNoticeLayer>
+            </section>
+          ))}
+        </section>
+      </FloatingNoticeLayer>
+    );
+    const stackOf = (element: HTMLElement) => element.closest("[data-floating-notice-stack]");
+
+    test("stacks both in one column, beside the transcript", () => {
+      paneWidth = 1600;
+      render(panel("first"));
+      const outer = screen.getByRole("region", { name: "Panel" });
+      const own = screen.getByRole("region", { name: "Agent mail" });
+      expect(stackOf(outer) === stackOf(own)).toBe(true);
+      expect(screen.getByTestId("first").contains(outer)).toBe(true);
+      expect(outer.style.width).toBe(own.style.width);
+      expect(screen.queryByRole("button", { name: "Minimize Panel" }) === null).toBe(true);
+    });
+
+    test("keeps the outer notice open over a pane with no room beside its column", () => {
+      paneWidth = 800;
+      render(panel("first"));
+      const outer = screen.getByRole("region", { name: "Panel" });
+      const pill = screen.getByRole("button", { name: /^Agent mail:/ });
+      expect(stackOf(outer) === stackOf(pill)).toBe(true);
+      expect(screen.getByRole("button", { name: "Minimize Panel" })).toBeTruthy();
+    });
+
+    test("folds the outer notice into a pill in a pane too narrow for a card", () => {
+      paneWidth = 200;
+      render(panel("first"));
+      expect(screen.getByRole("button", { name: "Panel: panel" })).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Panel" }) === null).toBe(true);
+    });
+
+    test("follows the hosting pane, and returns to its own anchor without one", () => {
+      paneWidth = 1600;
+      const { rerender } = render(panel("first"));
+      const holds = (id: string) =>
+        screen.getByTestId(id).contains(screen.getByRole("region", { name: "Panel" }));
+      expect(holds("first")).toBe(true);
+      rerender(panel("second"));
+      expect(holds("second")).toBe(true);
+      rerender(panel(null));
+      expect([holds("area"), holds("first"), holds("second")]).toEqual([true, false, false]);
+      rerender(panel("first"));
+      expect(holds("first")).toBe(true);
+    });
+  });
+
   test.each(["status", "alert"] as const)(
     "announces inserted and updated collapsed %s summaries",
     (role) => {

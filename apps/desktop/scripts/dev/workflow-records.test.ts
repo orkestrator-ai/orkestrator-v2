@@ -50,20 +50,20 @@ describe("--seed-workflow-records", () => {
     expect(parseAgentTestArguments(["--seed-workflow-records", "full"]).seedWorkflowRecords).toBe(
       "full",
     );
-    expect(parseAgentTestArguments(["--seed-workflow-records", "1850"]).seedWorkflowRecords).toBe(
-      1850,
+    expect(parseAgentTestArguments(["--seed-workflow-records", "2850"]).seedWorkflowRecords).toBe(
+      2850,
     );
-    expect(parseAgentTestArguments(["--seed-workflow-records", "2000"]).seedWorkflowRecords).toBe(
-      2000,
+    expect(parseAgentTestArguments(["--seed-workflow-records", "3000"]).seedWorkflowRecords).toBe(
+      3000,
     );
-    for (const value of ["0", "-3", "1.5", "nearly", "1e3", "0012", "+5", "2001", "5000"]) {
+    for (const value of ["0", "-3", "1.5", "nearly", "1e3", "0012", "+5", "3001", "5000"]) {
       expect(() => parseWorkflowRecordSeed(value)).toThrow(
-        "--seed-workflow-records accepts a count from 1 to 2000, near-limit or full",
+        "--seed-workflow-records accepts a count from 1 to 3000, near-limit or full",
       );
     }
     // A count above the store's limit fails at parsing, before any build.
-    expect(() => parseAgentTestArguments(["--seed-workflow-records", "2001"])).toThrow(
-      "accepts a count from 1 to 2000",
+    expect(() => parseAgentTestArguments(["--seed-workflow-records", "3001"])).toThrow(
+      "accepts a count from 1 to 3000",
     );
     expect(() => parseAgentTestArguments(["--seed-workflow-records"])).toThrow(
       "Missing value for --seed-workflow-records",
@@ -76,7 +76,7 @@ describe("--seed-workflow-records", () => {
 
   test("caps a count at the store's own limit and parses counts as the backend script does", () => {
     expect(MAX_SEEDED_WORKFLOW_RECORDS).toBe(MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS);
-    for (const value of ["1", "12", "0012", "0", "+5", "1.5", "1e3", "2000", "2001", "lots"]) {
+    for (const value of ["1", "12", "0012", "0", "+5", "1.5", "1e3", "3000", "3001", "lots"]) {
       const launcher = (() => {
         try {
           return parseWorkflowRecordSeed(value);
@@ -109,10 +109,10 @@ describe("--seed-workflow-records", () => {
           output: `storage noise\n${resultLine({
             projectId: "p",
             coordinatorId: "c",
-            added: 1800,
-            inUse: 1800,
+            added: 2800,
+            inUse: 2800,
             stale: 0,
-            storeRecords: 1800,
+            storeRecords: 2800,
           })}\n`,
         };
       },
@@ -133,26 +133,26 @@ describe("--seed-workflow-records", () => {
     expect(seeded).toEqual({
       projectId: "p",
       coordinatorId: "c",
-      added: 1800,
-      inUse: 1800,
+      added: 2800,
+      inUse: 2800,
       stale: 0,
       // The result line above carries no `refused`; a missing count reads as none.
       refused: 0,
-      storeRecords: 1800,
+      storeRecords: 2800,
     });
     expect(logged.join("")).toContain("storage noise");
     expect(formatSeededWorkflowRecords(seeded, seededWorkflowCheckout(profile))).toBe(
-      "Seeded coordinator workflow records: 1800 in use (1800 new), 1800 in the store; " +
+      "Seeded coordinator workflow records: 2800 in use (2800 new), 2800 in the store; " +
         "open the coordinator of /profile/fixtures/seeded-workflows",
     );
     expect(
       formatSeededWorkflowRecords(
-        { ...seeded, added: 1970, inUse: 1970, refused: 30, storeRecords: 2000 },
+        { ...seeded, added: 2970, inUse: 2970, refused: 30, storeRecords: 3000 },
         seededWorkflowCheckout(profile),
       ),
     ).toBe(
-      "Seeded coordinator workflow records: 1970 in use (1970 new) " +
-        "(30 refused: the store is full of records in use), 2000 in the store; " +
+      "Seeded coordinator workflow records: 2970 in use (2970 new) " +
+        "(30 refused: the store is full of records in use), 3000 in the store; " +
         "open the coordinator of /profile/fixtures/seeded-workflows",
     );
   });
@@ -314,11 +314,11 @@ describe("--seed-workflow-records", () => {
     const seeded = {
       projectId: "p",
       coordinatorId: "c",
-      added: 1800,
-      inUse: 1800,
+      added: 2800,
+      inUse: 2800,
       stale: 0,
       refused: 0,
-      storeRecords: 1800,
+      storeRecords: 2800,
     };
     const { profile, order, printed, error } = await startSeeded(async () => ({
       code: 0,

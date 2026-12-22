@@ -541,6 +541,7 @@ describe("CoordinatorPanel", () => {
         ...snapshot,
         workspace: { ...snapshot.workspace, conversations: [conversation] },
         ...(!available ? { providerAvailability: {} } : {}),
+        workflowStore: "near-limit",
       };
       const environmentId = coordinatorRuntimeId(snapshot.workspace.id, conversation.id);
       const mailboxId = `${environmentId}\0${conversation.tabId}`;
@@ -615,6 +616,11 @@ describe("CoordinatorPanel", () => {
               : "2 messages in inbox · enable a qualified agent in Settings",
           ),
         ).toBeTruthy();
+        // The panel-wide warning shares the conversation's stack instead of covering it.
+        const stackOf = (label: string) =>
+          screen.getByLabelText(label).closest("[data-floating-notice-stack]");
+        expect(stackOf("Agent mail")).toBeTruthy();
+        expect(stackOf("Work records nearly full") === stackOf("Agent mail")).toBe(true);
       } finally {
         appCommandStore(agentMailStore).setState(appCommandStore(agentMailStore).getInitialState());
       }

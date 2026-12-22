@@ -22,3 +22,16 @@
   clock moves, no second read happens.
 - **Next step:** delay the event subscription in a copy of the owner to
   reproduce it, then wait for the poll to be armed before advancing.
+
+## Recurrence, 2026-12-22
+
+- **Branch and base:** `stacked-work-warnings-4285cbab6bce-r1`, uncommitted
+  work on base `fd9782517`. It changes Coordinator notices and workflow
+  cleanup, not this component or its test. `flaky:recurrence` verdict: open.
+- **Command:** `mise run test` on beelink (16-core x64 Linux), load average
+  about 39 from other work just before it started.
+- **Failure:** the same assertion, `expect(before).toBeGreaterThan(1)` received
+  `1` (39.40 ms).
+- **Suite counts:** web 18,532 tests across 1,330 files: 18,521 passed, 10
+  skipped, 1 failed.
+- **Isolated rerun:** the runner's one-file rerun passed (8 passed, 402 ms).

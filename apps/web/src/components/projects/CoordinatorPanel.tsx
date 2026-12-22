@@ -478,7 +478,8 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
           onPause={() => setPaused(true)}
         />
 
-        {/* Panel-wide notices use a collapsible stack; conversations own their stacks. */}
+        {/* Conversations own their stacks. Panel-wide notices join the stack of the
+            conversation in the top right corner, where they would cover it. */}
         <FloatingNoticeLayer anchor={false}>
           {actionAlert ? (
             <CoordinatorActionAlert
@@ -548,7 +549,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
           <CoordinatorWorkerPrompts snapshot={snapshot} />
 
           <div className="relative min-h-0 min-w-0 flex-1">
-            {/* The area has no shared transcript gutter when conversations split. */}
+            {/* Where panel-wide notices go while no conversation is in that corner. */}
             <FloatingNoticeAnchor className="top-12 right-3" />
             {layout ? (
               <CoordinatorPaneTree
@@ -616,7 +617,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                     <span className="max-sm:sr-only">{newConversationLabel}</span>
                   </Button>
                 )}
-                renderContent={(pane, paneFocused) => {
+                renderContent={(pane, paneFocused, isTopRight) => {
                   const conversationId = pane.activeConversationId;
                   return (
                     <CoordinatorConversationPane
@@ -624,6 +625,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                         conversationId ? conversationById.get(conversationId) : undefined
                       }
                       paneFocused={paneFocused}
+                      hostsPanelNotices={isTopRight}
                       projectId={projectId}
                       snapshot={snapshot}
                       availablePlatforms={availablePlatforms}

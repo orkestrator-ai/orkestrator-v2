@@ -39,6 +39,8 @@ interface CoordinatorConversationPaneProps {
   /** The group's front conversation; none when nothing is open. */
   conversation: CoordinatorConversation | undefined;
   paneFocused: boolean;
+  /** Whether this pane's notice stack also shows the panel-wide notices. */
+  hostsPanelNotices: boolean;
   projectId: string;
   snapshot: CoordinatorSnapshot;
   availablePlatforms: AgentPlatform[];
@@ -116,6 +118,7 @@ const EMPTY_PLATFORMS_ACTION = (
 export function CoordinatorConversationPane({
   conversation,
   paneFocused,
+  hostsPanelNotices,
   projectId,
   snapshot,
   availablePlatforms,
@@ -232,7 +235,11 @@ export function CoordinatorConversationPane({
         </div>
       ) : null}
       {/* Conversation notices stay inside this pane, including when it is hidden. */}
-      <FloatingNoticeLayer independent columnRem={TRANSCRIPT_COLUMN_REM}>
+      <FloatingNoticeLayer
+        independent
+        hostsOuterNotices={hostsPanelNotices}
+        columnRem={TRANSCRIPT_COLUMN_REM}
+      >
         {conversation.startupError ? (
           <CoordinatorStartupFailure
             title={conversation.title}

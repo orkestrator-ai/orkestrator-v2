@@ -9,6 +9,7 @@ import {
   lastAssistantText,
   prReadingFrom,
   type RemotePullRequestReading,
+  type RemoteWork,
   type RemoteWorkerState,
   type RemoteWorkflowRecord,
   waitingBlocker,
@@ -241,6 +242,30 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
         ? { deleting: true }
         : {}),
     };
+  }
+
+  async workGone(nodeId: string, work: RemoteWork): Promise<boolean | "unavailable"> {
+    let environmentId: unknown = work.id;
+    if (work.kind !== "environment") {
+      const workflow = await read<unknown>(
+        this.deps,
+        nodeId,
+        work.kind === "build-pipeline" ? "get_build_pipeline" : "get_multi_review_workflow",
+        work.kind === "build-pipeline" ? { pipelineId: work.id } : { workflowId: work.id },
+      );
+      if (workflow === "unavailable") return "unavailable";
+      if (workflow === null) return true;
+      if (!isRecord(workflow)) return false;
+      environmentId =
+        workflow.environmentId ??
+        (isRecord(workflow.snapshot) ? workflow.snapshot.environmentId : undefined);
+    }
+    if (typeof environmentId !== "string" || !environmentId) return false;
+    const environment = await read<unknown>(this.deps, nodeId, "get_environment", {
+      environmentId,
+    });
+    // Only an explicit null is "no such environment"; any other shape is not evidence.
+    return environment === "unavailable" ? "unavailable" : environment === null;
   }
 
   registeredNodeIds(): Promise<ReadonlySet<string>> {

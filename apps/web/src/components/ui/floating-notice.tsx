@@ -22,6 +22,8 @@ import { cn } from "@/lib/utils";
  * anywhere beneath it portals into that layer's stack, so notices from
  * different components share one corner instead of overlapping. A layer
  * beneath another layer joins the outer stack unless it owns an independent pane.
+ * An independent pane in the outer stack's corner can host that stack's notices
+ * (`hostsOuterNotices`), so the two do not cover each other.
  * A notice with no layer above it renders in place, as a plain card.
  */
 
@@ -141,14 +143,31 @@ interface LayerContext {
   columnShift: { cardRem: number; shiftRem: number } | null;
   /** Moves the column left to make room beside it until the returned release runs. */
   claimColumnShift: () => () => void;
+  /** The layer beneath this one that shows this layer's notices in its stack. */
+  host: LayerContext | null;
+  setHost: (update: (current: LayerContext | null) => LayerContext | null) => void;
 }
 
-/** The layout a layer's notices use, with the column shifted when it is. */
+/**
+ * The layout a layer's notices use, with the column shifted when it is. Hosted
+ * notices sit beside the host's column when its own do. Without room there they
+ * keep the placement of their own, wider area, in a card that fits the host.
+ */
 function layerLayout(layer: LayerContext | null): {
   placement: FloatingNoticePlacement;
   cardRem: number;
 } {
   if (!layer) return { placement: "beside", cardRem: CARD_MAX_REM };
+  if (layer.host) {
+    const hosted = layerLayout(layer.host);
+    if (hosted.placement === "beside") return hosted;
+    const own = floatingNoticeLayout(layer.state.widthRem, layer.state.columnRem);
+    const opens = own.placement !== "pill" && hosted.cardRem >= CARD_MIN_REM;
+    return {
+      placement: opens ? "over" : "pill",
+      cardRem: Math.min(own.cardRem, hosted.cardRem),
+    };
+  }
   if (layer.columnShift) return { placement: "beside", cardRem: layer.columnShift.cardRem };
   return floatingNoticeLayout(layer.state.widthRem, layer.state.columnRem);
 }
@@ -171,6 +190,7 @@ const FloatingNoticeClaimContext = createContext<(() => () => void) | null>(null
 export function FloatingNoticeLayer({
   anchor = true,
   independent = false,
+  hostsOuterNotices = false,
   columnRem,
   anchorClassName,
   children,
@@ -178,6 +198,11 @@ export function FloatingNoticeLayer({
   anchor?: boolean;
   /** Own a pane-local stack even inside another layer. */
   independent?: boolean;
+  /**
+   * Show the outer layer's notices in this independent stack too. For the one
+   * pane whose corner the outer stack would otherwise cover.
+   */
+  hostsOuterNotices?: boolean;
   /** Width of the pane's centred content column, when it has one. */
   columnRem?: number;
   /** Where the stack sits; see `FloatingNoticeAnchor`. */
@@ -187,7 +212,12 @@ export function FloatingNoticeLayer({
   const parent = useContext(FloatingNoticeContext);
   if (parent && !independent) return <>{children}</>;
   return (
-    <FloatingNoticeRoot anchor={anchor} columnRem={columnRem} anchorClassName={anchorClassName}>
+    <FloatingNoticeRoot
+      anchor={anchor}
+      columnRem={columnRem}
+      anchorClassName={anchorClassName}
+      setOuterHost={hostsOuterNotices ? parent?.setHost : undefined}
+    >
       {children}
     </FloatingNoticeRoot>
   );
@@ -219,15 +249,19 @@ function FloatingNoticeRoot({
   anchor,
   columnRem,
   anchorClassName,
+  setOuterHost,
   children,
 }: {
   anchor: boolean;
   columnRem?: number;
   anchorClassName?: string;
+  /** The outer layer's `setHost`, when this layer hosts its notices. */
+  setOuterHost?: LayerContext["setHost"];
   children?: ReactNode;
 }) {
   const [state, setState] = useState<LayerState>({ container: null, widthRem: 0 });
   const [claims, setClaims] = useState(0);
+  const [host, setHost] = useState<LayerContext | null>(null);
   const claimColumnShift = useCallback(() => {
     setClaims((count) => count + 1);
     let released = false;
@@ -243,9 +277,17 @@ function FloatingNoticeRoot({
       setAnchor: setState,
       columnShift: claims > 0 ? shiftedColumnLayout(state.widthRem, state.columnRem) : null,
       claimColumnShift,
+      host,
+      setHost,
     }),
-    [state, claims, claimColumnShift],
+    [state, claims, claimColumnShift, host],
   );
+  useEffect(() => {
+    if (!setOuterHost) return;
+    setOuterHost(() => value);
+    // Another pane may have taken over already; only withdraw this one.
+    return () => setOuterHost((current) => (current === value ? null : current));
+  }, [setOuterHost, value]);
   return (
     <FloatingNoticePresenceContext.Provider value={true}>
       <FloatingNoticeClaimContext.Provider value={claimColumnShift}>
@@ -503,8 +545,9 @@ export function FloatingNotice({
   if (!layer) return notice;
   // Inside a layer whose anchor has not mounted yet: render nothing rather
   // than in place, so the notice does not remount when the anchor arrives.
-  if (!layer.state.container) return null;
-  return createPortal(notice, layer.state.container);
+  const { container } = (layer.host ?? layer).state;
+  if (!container) return null;
+  return createPortal(notice, container);
 }
 
 /** The small buttons notice cards use, so every card's actions line up. */

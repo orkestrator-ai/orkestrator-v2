@@ -925,7 +925,7 @@ The Electron Playwright config starts its own app and does not use this guard.
 The coordinator panel says when the workflow records every project's
 coordinator shares are nearly full or full
 ([coordinator.md, "Workflow record limit and cleanup"](../architecture/coordinator.md#workflow-record-limit-and-cleanup)).
-No ordinary fixture gets near the 2,000-record limit, so `dev:test` can seed
+No ordinary fixture gets near the 3,000-record limit, so `dev:test` can seed
 records that are still in use:
 
 ```bash
@@ -934,8 +934,8 @@ ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile workflow-sto
   --seed-workflow-records near-limit
 ```
 
-The value is a count from 1 to 2,000 (no sign or leading zeros), `near-limit`
-(1,800, where the banner first shows) or `full` (2,000, where new launches are
+The value is a count from 1 to 3,000 (no sign or leading zeros), `near-limit`
+(2,800, where the banner first shows) or `full` (3,000, where new launches are
 refused); anything else fails at argument parsing, before any build.
 `dev:test` only; `dev` rejects it. After the bridge build and before Electron starts, the launcher runs
 `apps/backend/scripts/seed-coordinator-workflows.ts` against the profile's
@@ -963,7 +963,7 @@ seeded record goes in the way any launch's does: the store clears the oldest
 finished records, whichever project they belong to, and never one still in
 use. When only records in use are left before the requested count is reached,
 seeding stops there with the store full and the summary names how many were
-refused, so `full` on a profile with other live work seeds fewer than 2,000.
+refused, so `full` on a profile with other live work seeds fewer than 3,000.
 
 ### A production renderer: `--production-renderer`
 

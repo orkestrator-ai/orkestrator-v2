@@ -110,11 +110,24 @@ function renderTree(layout: CoordinatorPaneLayout, onFocusPane = mock((_paneId: 
         </SortableCoordinatorTab>
       )}
       renderStripActions={() => <button type="button">New</button>}
-      renderContent={(pane) => <button type="button">Content {pane.id}</button>}
+      renderContent={(pane, _isFocused, isTopRight) => (
+        <button type="button" data-top-right={isTopRight}>
+          Content {pane.id}
+        </button>
+      )}
     />,
   );
   return onFocusPane;
 }
+
+test("tells only the group in the top right corner that it is there", () => {
+  const layout = twoGroups();
+  renderTree(layout);
+  const [left, right] = collectCoordinatorLeaves(layout.root);
+  const mark = (id: string) =>
+    screen.getByRole("button", { name: `Content ${id}` }).getAttribute("data-top-right");
+  expect([mark(left!.id), mark(right!.id)]).toEqual(["false", "true"]);
+});
 
 test("each group is a labelled tab list whose panel is labelled by its front tab", () => {
   const layout = twoGroups();

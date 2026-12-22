@@ -3,6 +3,8 @@ import { usageLimitResendPrompt } from "./agent-account-auto-switch.js";
 import type { PlanUsageSnapshot } from "./plan-usage.js";
 import {
   currentUsageLimitStop,
+  newerUsageLimitStop,
+  nextUsageLimitStopRevision,
   parseUsageLimitStopView,
   USAGE_LIMIT_RESUME_GRACE_MS,
   USAGE_LIMIT_RESUME_MAX_LATE_MS,
@@ -72,6 +74,30 @@ describe("a stored stop", () => {
     expect(
       parseUsageLimitStopView({ ...scheduled, reason: "new-reason", waitingFor: "new-wait" }),
     ).toMatchObject({ state: "scheduled" });
+  });
+
+  test("keeps its revision, and drops one that is not a count", () => {
+    expect(parseUsageLimitStopView({ ...scheduled, revision: 3 })?.revision).toBe(3);
+    for (const revision of [0, -1, 1.5, "3", Number.NaN, null]) {
+      const view = parseUsageLimitStopView({ ...scheduled, revision });
+      expect(view).toMatchObject({ state: "scheduled" });
+      expect(view).not.toHaveProperty("revision");
+    }
+  });
+
+  test("each change gets the next revision, also after a record that had none", () => {
+    expect(nextUsageLimitStopRevision(undefined)).toBe(1);
+    expect(nextUsageLimitStopRevision(scheduled)).toBe(1);
+    expect(nextUsageLimitStopRevision({ ...scheduled, revision: 4 })).toBe(5);
+  });
+
+  test("the view stored last is the newer one; the first stands when neither is", () => {
+    const older = { ...scheduled, revision: 1 };
+    const newer = { ...scheduled, state: "available" as const, revision: 2 };
+    expect(newerUsageLimitStop(older, newer)).toBe(newer);
+    expect(newerUsageLimitStop(newer, older)).toBe(newer);
+    expect(newerUsageLimitStop(older, { ...newer, revision: 1 })).toBe(older);
+    expect(newerUsageLimitStop(scheduled, older)).toBe(older);
   });
 
   test("counts only while its turn is the conversation's last word", () => {

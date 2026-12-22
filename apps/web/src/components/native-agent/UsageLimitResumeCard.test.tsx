@@ -16,6 +16,7 @@ function stop(overrides: Partial<UsageLimitStopView> = {}): UsageLimitStopView {
     state: "available",
     resetsAt: new Date(NOW + 3 * HOUR).toISOString(),
     stoppedAt: new Date(NOW).toISOString(),
+    revision: 1,
     ...overrides,
   };
 }
@@ -102,7 +103,7 @@ describe("what the card says", () => {
 describe("the card", () => {
   test("sends the choice and shows the answer at once", async () => {
     const onAction = mock(async (_requestId: string, _action: UsageLimitResumeAction) =>
-      stop({ state: "scheduled" }),
+      stop({ state: "scheduled", revision: 2 }),
     );
     render(<UsageLimitResumeCard stop={stop()} onAction={onAction} now={NOW} />);
     fireEvent.click(screen.getByRole("button", { name: "Resume at reset" }));
@@ -111,18 +112,52 @@ describe("the card", () => {
   });
 
   test("the session's own state wins once it arrives", async () => {
-    const onAction = async () => stop({ state: "scheduled" });
+    const onAction = async () => stop({ state: "scheduled", revision: 2 });
     const view = render(<UsageLimitResumeCard stop={stop()} onAction={onAction} now={NOW} />);
     fireEvent.click(screen.getByRole("button", { name: "Resume at reset" }));
     await screen.findByRole("button", { name: "Cancel" });
     view.rerender(
       <UsageLimitResumeCard
-        stop={stop({ state: "ask", reason: "not-sent" })}
+        stop={stop({ state: "ask", reason: "not-sent", revision: 3 })}
         onAction={onAction}
         now={NOW}
       />,
     );
     expect(screen.getByText("This work was not resumed")).toBeTruthy();
+  });
+
+  test.each([
+    ["after this window saw it pending", true],
+    ["before this window saw it pending", false],
+  ])("a resume cancelled elsewhere %s shows as cancelled", async (_name, sawPending) => {
+    const onAction = async () => stop({ state: "scheduled", revision: 2 });
+    const card = (current: UsageLimitStopView) => (
+      <UsageLimitResumeCard stop={current} onAction={onAction} now={NOW} />
+    );
+    const view = render(card(stop()));
+    fireEvent.click(screen.getByRole("button", { name: "Resume at reset" }));
+    await screen.findByRole("button", { name: "Cancel" });
+    if (sawPending) view.rerender(card(stop({ state: "scheduled", revision: 2 })));
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    // Cancelling brings back the content the record had before it was set.
+    view.rerender(card(stop({ revision: 3 })));
+    expect(screen.getByRole("button", { name: "Resume at reset" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Cancel" }) === null).toBe(true);
+  });
+
+  test("an answer that arrives after a newer state does not replace it", async () => {
+    const answer = Promise.withResolvers<UsageLimitStopView | null>();
+    const onAction = () => answer.promise;
+    const view = render(<UsageLimitResumeCard stop={stop()} onAction={onAction} now={NOW} />);
+    fireEvent.click(screen.getByRole("button", { name: "Resume at reset" }));
+    view.rerender(
+      <UsageLimitResumeCard stop={stop({ revision: 3 })} onAction={onAction} now={NOW} />,
+    );
+    await act(async () => answer.resolve(stop({ state: "scheduled", revision: 2 })));
+    expect(screen.getByRole("button", { name: "Resume at reset" })).toHaveProperty(
+      "disabled",
+      false,
+    );
   });
 
   test("a second press while the first is on its way does nothing", async () => {
@@ -135,7 +170,7 @@ describe("the card", () => {
     fireEvent.click(button);
     fireEvent.click(button);
     expect(onAction).toHaveBeenCalledTimes(1);
-    await act(async () => answer(stop({ state: "scheduled" })));
+    await act(async () => answer(stop({ state: "scheduled", revision: 2 })));
   });
 
   test("a refusal is shown and the choice stays", async () => {

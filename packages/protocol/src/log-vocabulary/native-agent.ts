@@ -67,7 +67,7 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
       "usage-limit.resume-check-failed":
         "Looking over the pending resumes failed; the next look retries. Error class only.",
       "usage-limit.resume-load-failed":
-        "The resumes an earlier process left pending could not be read at startup.",
+        "The resumes an earlier process left pending could not be read; a later look retries. Error class only.",
       "title.strategy-failed":
         "A session title strategy failed, so the next is tried. Content-free: the error can quote the prompt.",
       "steer.qualification-failed":

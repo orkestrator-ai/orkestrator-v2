@@ -31,7 +31,7 @@ import {
   usageLimitResendRequestId,
   type UsageLimitStopVerdict,
 } from "@orkestrator/protocol/agent-account-auto-switch";
-import type { SessionLimitReading } from "../agent-accounts/index.js";
+import type { NextTurnLimitReading, SessionLimitReading } from "../agent-accounts/index.js";
 import { usageLimitFailure, type TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import { isAgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
 import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
@@ -107,7 +107,12 @@ export interface UsageLimitStops {
     turnStartedAt?: string;
   }): Promise<SessionLimitReading>;
   /** Whether the session's next turn has room, read afresh. Absent in narrow doubles. */
-  nextTurnLimit?(platform: "claude" | "codex", environmentId: string): Promise<SessionLimitReading>;
+  nextTurnLimit?(
+    platform: "claude" | "codex",
+    environmentId: string,
+  ): Promise<NextTurnLimitReading>;
+  /** The login the session's bridge sends on right now. Absent in narrow doubles. */
+  sendingLogin?(platform: "claude" | "codex", environmentId: string): Promise<string | undefined>;
 }
 
 export interface NativeAgentUsageLimitResendDependencies {

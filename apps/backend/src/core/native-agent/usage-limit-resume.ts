@@ -20,7 +20,9 @@
  *   once more just before the send.
  *
  * The account is read afresh just before sending. A limit that is still used up
- * moves the resume to its new reset; nothing is sent.
+ * moves the resume to its new reset; nothing is sent. The reading counts only for
+ * the login it was taken on: under the lease, the bridge that would receive the
+ * prompt has to run on that login, or the check starts again.
  */
 import {
   MAX_USAGE_LIMIT_RESENDS,
@@ -58,6 +60,7 @@ import {
   type PromptDispatchPreparation,
   type StorageService,
 } from "./service-shared.js";
+import type { NextTurnLimitReading } from "../agent-accounts/index.js";
 import { continuesAfterUsageLimit, type UsageLimitStops } from "./usage-limit-resend.js";
 
 const log = createLogger("native-agent");
@@ -91,7 +94,7 @@ export interface NativeAgentUsageLimitResumesHost {
     | "readNativeAgentSessionsSnapshot"
     | "updateNativeAgentUsageLimitStop"
   >;
-  stops(): Pick<UsageLimitStops, "stoppedTurnLimit" | "nextTurnLimit"> | undefined;
+  stops(): Pick<UsageLimitStops, "stoppedTurnLimit" | "nextTurnLimit" | "sendingLogin"> | undefined;
   /** The global setting: set a resume without waiting for a click. */
   automatic(): Promise<boolean>;
   now(): number;
@@ -142,19 +145,43 @@ export class NativeAgentUsageLimitResumes {
   private readonly background = new Set<Promise<void>>();
   /** Sessions whose resume the user is cancelling, checked just before a send. */
   private readonly withdrawn = new Map<string, number>();
+  /** The earliest the provider's next resume may be checked and sent. */
   private readonly nextSlot = new Map<AgentAccountPlatform, number>();
+  /** Providers whose usage is being checked for a resume, or whose resume is being sent. */
+  private readonly admitting = new Set<AgentAccountPlatform>();
+  /** When the durable resumes are read again, after a read of them failed. */
+  private loadAt: number | undefined;
+  private loadFailures = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private started = false;
   private stopped = false;
 
   constructor(private readonly host: NativeAgentUsageLimitResumesHost) {}
 
-  /** Load the resumes an earlier process left pending, then keep looking. */
+  /** Load what an earlier process left pending, then keep looking. Never rejects. */
   async start(): Promise<void> {
     if (this.started || this.stopped) return;
     this.started = true;
+    await this.load();
+    this.arm();
+  }
+
+  /** A read that fails is tried again from the timer: tabs still show these resumes as set. */
+  private async load(): Promise<void> {
+    this.loadAt = undefined;
+    let sessions: readonly PersistedNativeAgentSession[];
+    try {
+      sessions = await this.host.storage.readNativeAgentSessionsSnapshot();
+    } catch (error) {
+      this.loadAt = this.host.now() + this.backoff(this.loadFailures++);
+      log.warn("usage-limit.resume-load-failed", {
+        error: formatLogError(error, { message: false }),
+      });
+      return;
+    }
+    if (this.stopped) return;
     const now = this.host.now();
-    for (const session of await this.host.storage.readNativeAgentSessionsSnapshot()) {
+    for (const session of sessions) {
       const stop = currentUsageLimitStop(session);
       if (stop?.state === "scheduled" && !this.pending.has(session.key)) {
         this.watch(
@@ -162,9 +189,33 @@ export class NativeAgentUsageLimitResumes {
           stop,
           usageLimitResumeIsLate(stop, now) ? now : now + START_DELAY_MS,
         );
+      } else if (stop?.reason === "usage-unreadable") {
+        this.reopen(session, stop, now);
       }
     }
-    this.arm();
+  }
+
+  /** The earlier process was still reading this stop's usage: finish the time it had. */
+  private reopen(
+    session: PersistedNativeAgentSession,
+    stop: UsageLimitStopRecord,
+    now: number,
+  ): void {
+    const since = Date.parse(stop.stoppedAt);
+    if (
+      now - since >= USAGE_LIMIT_RESET_READ_MS ||
+      !continuesAfterUsageLimit(session) ||
+      this.open.has(session.key) ||
+      this.open.size >= MAX_TRACKED
+    ) {
+      return;
+    }
+    this.open.set(session.key, {
+      requestId: stop.requestId,
+      restored: true,
+      since,
+      nextAt: now + START_DELAY_MS,
+    });
   }
 
   /** Nothing is read or sent after this. Pending resumes stay on their records. */
@@ -344,7 +395,7 @@ export class NativeAgentUsageLimitResumes {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     if (!this.started || this.stopped) return;
-    let next = Number.POSITIVE_INFINITY;
+    let next = this.loadAt ?? Number.POSITIVE_INFINITY;
     for (const [key, entry] of [...this.open, ...this.pending]) {
       if (!this.tasks.has(key)) next = Math.min(next, entry.nextAt);
     }
@@ -358,6 +409,9 @@ export class NativeAgentUsageLimitResumes {
   runDue(): void {
     if (this.stopped) return;
     const now = this.host.now();
+    if (this.loadAt !== undefined && this.loadAt <= now) {
+      this.track(this.load().then(() => this.arm()));
+    }
     if (Array.from(this.pending.values()).some((entry) => entry.automatic)) {
       this.track(this.dropAutomaticWhenOff());
     }
@@ -389,11 +443,28 @@ export class NativeAgentUsageLimitResumes {
     this.tasks.set(key, task);
   }
 
-  /** Turning the setting off drops what it set. What the user set stays. */
+  /**
+   * Turning the setting off drops what it set. What the user set stays. This only
+   * keeps the tabs current: a send asks for the setting itself (`settingOn`).
+   */
   private async dropAutomaticWhenOff(): Promise<void> {
     if (await this.host.automatic()) return;
     for (const [key, entry] of Array.from(this.pending)) {
-      if (entry.automatic) await this.cancel(key, entry.requestId);
+      if (entry.automatic && this.pending.get(key) === entry) {
+        await this.cancel(key, entry.requestId);
+      }
+    }
+  }
+
+  /** The automatic setting now; undefined when it cannot be read, which allows no send. */
+  private async settingOn(): Promise<boolean | undefined> {
+    try {
+      return await this.host.automatic();
+    } catch (error) {
+      log.warn("usage-limit.resume-check-failed", {
+        error: formatLogError(error, { message: false }),
+      });
+      return undefined;
     }
   }
 
@@ -547,13 +618,45 @@ export class NativeAgentUsageLimitResumes {
       this.forget(key, entry);
       return;
     }
+    if (stop.automatic) {
+      const on = await this.settingOn();
+      if (on === false) return this.cancel(key, entry.requestId);
+      if (on === undefined) return later(this.host.now() + HELD_RETRY_MS);
+    }
+    // One at a time per provider, from the usage check to the end of the send, so
+    // checks that take different times cannot end in two sends together.
     const slot = this.nextSlot.get(platform) ?? 0;
-    if (now < slot) return later(slot);
-    this.nextSlot.set(platform, now + USAGE_LIMIT_RESUME_SPACING_MS);
+    if (this.host.now() < slot) return later(slot);
+    if (this.admitting.has(platform)) {
+      return later(this.host.now() + USAGE_LIMIT_RESUME_SPACING_MS);
+    }
+    this.admitting.add(platform);
+    this.takeSlot(platform);
+    try {
+      await this.checkAndSend(key, entry, session, stop, platform, later);
+    } finally {
+      this.admitting.delete(platform);
+    }
+  }
 
-    const limit = (await this.host.stops()?.nextTurnLimit?.(platform, session.environmentId)) ?? {
-      status: "unreadable" as const,
-    };
+  private takeSlot(platform: AgentAccountPlatform): void {
+    this.nextSlot.set(platform, this.host.now() + USAGE_LIMIT_RESUME_SPACING_MS);
+  }
+
+  /** The account's room, read now, and then the send it allows. */
+  private async checkAndSend(
+    key: string,
+    entry: PendingResume,
+    session: PersistedNativeAgentSession,
+    stop: UsageLimitStopRecord,
+    platform: AgentAccountPlatform,
+    later: (at: number) => void,
+  ): Promise<void> {
+    const { early } = entry;
+    const limit: NextTurnLimitReading = (await this.host
+      .stops()
+      ?.nextTurnLimit?.(platform, session.environmentId)) ?? { status: "unreadable" };
+    const now = this.host.now();
     if (limit.status !== "room") {
       // Before the reset, anything but room leaves the resume as it was set.
       entry.early = false;
@@ -575,7 +678,7 @@ export class NativeAgentUsageLimitResumes {
       return later(now + this.backoff(entry.failures++));
     }
     entry.failures = 0;
-    await this.send(key, entry, session, stop);
+    await this.send(key, entry, session, stop, platform, limit.login);
   }
 
   private busy(session: PersistedNativeAgentSession): boolean {
@@ -592,6 +695,9 @@ export class NativeAgentUsageLimitResumes {
     entry: PendingResume,
     session: PersistedNativeAgentSession,
     stop: UsageLimitStopRecord,
+    platform: AgentAccountPlatform,
+    /** The login whose room was just read. Absent in narrow doubles. */
+    login: string | undefined,
   ): Promise<void> {
     const requestId = usageLimitResendRequestId(stop.requestId);
     const turn = session.lastDispatchedTurn;
@@ -600,6 +706,7 @@ export class NativeAgentUsageLimitResumes {
       return;
     }
     const allowed = () => !this.stopped && !this.withdrawn.has(key);
+    let loginChanged = false;
     const outcome = await this.host.dispatch(
       {
         environmentId: session.environmentId,
@@ -632,7 +739,22 @@ export class NativeAgentUsageLimitResumes {
           `${locked.agent}\0${locked.logicalSessionKey}`,
         );
         if (queue && !queue.dispatchError && queue.inFlight) return { dispatch: false };
-        return { dispatch: true, stillEligible: allowed };
+        // Asked again here because the usage read and a bridge start took time.
+        if (current.automatic && (await this.settingOn()) !== true) return { dispatch: false };
+        if (login !== undefined) {
+          const sending = await this.sendingLogin(platform, locked.environmentId);
+          loginChanged = sending !== login;
+          if (loginChanged) return { dispatch: false };
+        }
+        return {
+          dispatch: true,
+          stillEligible: () => {
+            if (!allowed()) return false;
+            // The provider gets it now, so the next tab's wait counts from here.
+            this.takeSlot(platform);
+            return true;
+          },
+        };
       },
     );
     // A withdrawn preparation also reads as accepted, so the journal decides.
@@ -652,7 +774,8 @@ export class NativeAgentUsageLimitResumes {
     }
     // Parked, withdrawn or held: the next look reads what the record says.
     if (outcome.outcome !== "rejected") {
-      entry.nextAt = this.host.now() + HELD_RETRY_MS;
+      // The room that was read belongs to another login: read the new one's.
+      entry.nextAt = this.host.now() + (loginChanged ? 0 : HELD_RETRY_MS);
       return;
     }
     log.warn("usage-limit.resume-refused", {
@@ -660,11 +783,35 @@ export class NativeAgentUsageLimitResumes {
       environmentId: session.environmentId,
       attempt: entry.sendFailures + 1,
     });
+    // Before the reset this was only a chance to continue sooner. It costs none of
+    // the attempts, and the reset that was set still stands.
+    if (entry.early) {
+      entry.early = false;
+      if (usageLimitResumeDueAt(stop) > this.host.now()) {
+        entry.nextAt = usageLimitResumeDueAt(stop);
+        return;
+      }
+    }
     if (++entry.sendFailures >= USAGE_LIMIT_RESUME_SEND_ATTEMPTS) {
       await this.finish(key, entry, stop, "ask", "not-sent");
       return;
     }
     entry.nextAt = this.host.now() + this.backoff(entry.sendFailures - 1);
+  }
+
+  /** The login the bridge that takes this prompt runs on; undefined when it cannot be told. */
+  private async sendingLogin(
+    platform: AgentAccountPlatform,
+    environmentId: string,
+  ): Promise<string | undefined> {
+    try {
+      return await this.host.stops()?.sendingLogin?.(platform, environmentId);
+    } catch (error) {
+      log.warn("usage-limit.resume-check-failed", {
+        error: formatLogError(error, { message: false }),
+      });
+      return undefined;
+    }
   }
 
   private forget(key: string, entry: PendingResume): void {

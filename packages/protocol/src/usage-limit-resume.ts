@@ -74,6 +74,11 @@ export interface UsageLimitStopView {
   /** Set by the automatic setting rather than by a click. */
   automatic?: boolean;
   waitingFor?: UsageLimitResumeWait;
+  /**
+   * Counts the changes to this record. Cancelling restores the content the record
+   * had before, so only this tells a client that holds an answer which is newer.
+   */
+  revision?: number;
 }
 
 export interface UsageLimitStopRecord extends UsageLimitStopView {
@@ -113,7 +118,20 @@ export function parseUsageLimitStopView(value: unknown): UsageLimitStopView | un
     ...(isTime(entry.setAt) ? { setAt: entry.setAt } : {}),
     ...(entry.automatic === true ? { automatic: true } : {}),
     ...(oneOf(USAGE_LIMIT_RESUME_WAITS, entry.waitingFor) ? { waitingFor: entry.waitingFor } : {}),
+    ...(Number.isSafeInteger(entry.revision) && (entry.revision as number) > 0
+      ? { revision: entry.revision as number }
+      : {}),
   };
+}
+
+/** The revision a change to `stop` is stored under. */
+export function nextUsageLimitStopRevision(stop: UsageLimitStopView | undefined): number {
+  return (stop?.revision ?? 0) + 1;
+}
+
+/** Of two views of one stopped turn, the one stored last; the first when they are equal. */
+export function newerUsageLimitStop<T extends UsageLimitStopView>(first: T, second: T): T {
+  return (second.revision ?? 0) > (first.revision ?? 0) ? second : first;
 }
 
 /** The parts of a native agent session a stop record is judged against. */

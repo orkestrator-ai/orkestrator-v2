@@ -38,6 +38,7 @@ function stopView(overrides: Partial<UsageLimitStopView> = {}): UsageLimitStopVi
     state: "available",
     resetsAt: new Date(Date.now() + 3 * HOUR).toISOString(),
     stoppedAt: new Date().toISOString(),
+    revision: 1,
     ...overrides,
   };
 }
@@ -84,7 +85,7 @@ const sessionProjectionMock = mock(async (input: { agent: AgentPlatform }) =>
 );
 const resumeMock = mock(
   async (_input: Parameters<typeof realBackend.setNativeAgentUsageLimitResume>[0]) =>
-    stopView({ state: "scheduled" }) as UsageLimitStopView | null,
+    stopView({ state: "scheduled", revision: 2 }) as UsageLimitStopView | null,
 );
 
 mock.module("@/hooks/useNativeComposeBarPaste", () => ({
@@ -208,7 +209,7 @@ describe("a tab a usage limit stopped", () => {
 
   test("opened while a resume is pending, it says when and can cancel it", async () => {
     projectionOverrides = { usageLimitStop: stopView({ state: "scheduled" }) };
-    resumeMock.mockImplementationOnce(async () => stopView());
+    resumeMock.mockImplementationOnce(async () => stopView({ revision: 2 }));
     await renderTab("tab-limit-pending");
     expect(await screen.findByText(/^Resumes at /)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

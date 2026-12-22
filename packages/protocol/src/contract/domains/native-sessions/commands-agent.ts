@@ -264,7 +264,7 @@ export const getNativeAgentSignInResendCommand = defineCommand({
 export const setNativeAgentUsageLimitResumeCommand = defineCommand({
   domain: nativeSessionsDomain,
   name: "set_native_agent_usage_limit_resume",
-  since: 1,
+  since: 9,
   access: "workspace",
   read: false,
   args: Schema.Struct({ ...sessionKey, requestId: Schema.String, action: Schema.String }),

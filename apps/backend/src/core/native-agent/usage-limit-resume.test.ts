@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { NativeAgentDispatchOutcome } from "@orkestrator/protocol/native-agent";
 import {
   USAGE_LIMIT_RESUME_GRACE_MS,
   type UsageLimitStopView,
 } from "@orkestrator/protocol/usage-limit-resume";
-import type { SessionLimitReading } from "../agent-accounts/index.js";
+import type { NextTurnLimitReading, SessionLimitReading } from "../agent-accounts/index.js";
 import type { PersistedNativeAgentSession } from "../models.js";
 import type { StorageService } from "../storage/service.js";
 import { withTemporaryStorage } from "../storage/test-support.js";
@@ -43,7 +43,12 @@ class Bench {
   /** What the account the turn stopped on says. */
   stopped: SessionLimitReading = { status: "limited", resetsAt: RESET };
   /** What the account the next turn would run on says. */
-  next: SessionLimitReading = { status: "room" };
+  next: NextTurnLimitReading = { status: "room" };
+  /** Replaced by tests that hold or fail one of the reads. */
+  readNext: () => Promise<NextTurnLimitReading> = async () => this.next;
+  readSetting: () => Promise<boolean> = async () => this.automatic;
+  /** The login of the bridge a send would go to. */
+  sendingLogin: string | undefined;
   outcome: { outcome: string; error?: string } = { outcome: "failed", error: LIMIT };
   observed: { providerSessionId: string; state: "idle" | "working" } | undefined;
   send: Send = "accept";
@@ -52,6 +57,8 @@ class Bench {
   readonly attempts: DispatchNativeAgentPromptInput[] = [];
   /** What the provider was really handed. */
   readonly delivered: string[] = [];
+  /** When each of those was handed over. */
+  readonly deliveredAt: number[] = [];
   readonly nextReads: number[] = [];
   resumes: NativeAgentUsageLimitResumes;
 
@@ -66,10 +73,11 @@ class Bench {
         stoppedTurnLimit: async () => this.stopped,
         nextTurnLimit: async () => {
           this.nextReads.push(this.now);
-          return this.next;
+          return this.readNext();
         },
+        sendingLogin: async () => this.sendingLogin,
       }),
-      automatic: async () => this.automatic,
+      automatic: () => this.readSetting(),
       now: () => this.now,
       requestOutcome: async () => this.outcome,
       observedActivity: () => this.observed,
@@ -101,13 +109,14 @@ class Bench {
           }
           if (this.send === "refuse") return { dispatched: false };
           this.delivered.push(input.requestId);
+          this.deliveredAt.push(this.now);
           if (this.send !== "accept") throw new Error("connection lost");
           return { dispatched: true, ...(input.mode ? { mode: input.mode } : {}) };
         },
         { requestId: input.requestId, prompt: input.prompt, createdAt: this.iso() } as never,
         async (session) => {
           preparation = await prepare(session, {} as never);
-          return undefined;
+          return preparation.dispatch ? undefined : "withheld";
         },
       );
     } catch {
@@ -133,6 +142,12 @@ class Bench {
       if (tasks.length === 0) return;
       await Promise.all(tasks);
     }
+  }
+
+  /** Look at what is due at `time`, without waiting for it: a read is being held. */
+  begin(time: number): void {
+    this.now = time;
+    this.resumes.runDue();
   }
 
   async at(time: number): Promise<void> {
@@ -197,6 +212,11 @@ class Bench {
   async record(tab = "tab-1"): Promise<UsageLimitStopView | undefined> {
     return (await this.session(tab)).usageLimitStop as UsageLimitStopView | undefined;
   }
+}
+
+async function until(done: () => boolean): Promise<void> {
+  for (let look = 0; look < 1_000 && !done(); look += 1) await Bun.sleep(1);
+  expect(done()).toBe(true);
 }
 
 function logicalKey(tab: string): string {
@@ -505,6 +525,78 @@ describe("resuming at the reset", () => {
   });
 });
 
+describe("checks that take different times", () => {
+  test("never end in two sends together", async () => {
+    await withBench(
+      async (bench) => {
+        for (const tab of ["tab-1", "tab-2"]) await bench.schedule(tab);
+        const reads = [
+          Promise.withResolvers<NextTurnLimitReading>(),
+          Promise.withResolvers<NextTurnLimitReading>(),
+        ];
+        bench.readNext = () => reads[bench.nextReads.length - 1]!.promise;
+        bench.begin(DUE);
+        await until(() => bench.nextReads.length === 1);
+        // The first read is still out when the second tab's turn comes.
+        bench.begin(DUE + USAGE_LIMIT_RESUME_SPACING_MS);
+        await Bun.sleep(20);
+        bench.now = DUE + USAGE_LIMIT_RESUME_SPACING_MS + 1_000;
+        for (const read of reads) read.resolve({ status: "room" });
+        await bench.settle();
+        expect(bench.delivered).toHaveLength(1);
+        for (let step = 1; step <= 6; step += 1) {
+          await bench.at(bench.now + USAGE_LIMIT_RESUME_SPACING_MS / 2);
+        }
+        expect(bench.deliveredAt).toHaveLength(2);
+        expect(bench.deliveredAt[1]! - bench.deliveredAt[0]!).toBeGreaterThanOrEqual(
+          USAGE_LIMIT_RESUME_SPACING_MS,
+        );
+        // The second tab's room was read after the first tab had been sent.
+        expect(bench.nextReads[1]).toBeGreaterThan(bench.deliveredAt[0]!);
+      },
+      { tabs: ["tab-1", "tab-2"] },
+    );
+  });
+});
+
+describe("a request that is not the resume's own", () => {
+  test.each(["refused", "lost"] as const)(
+    "a queued prompt whose send is %s has cancelled the resume",
+    async (result) => {
+      await withBench(async (bench) => {
+        await bench.schedule();
+        // The queue journals its own item, so this records no pending dispatch.
+        const send = bench.storage.dispatchNativeAgentPromptOnce(KEY, "queued-1", async () => {
+          expect(await bench.record()).toMatchObject({ state: "available" });
+          if (result === "refused") return { dispatched: false };
+          throw new Error("connection lost");
+        });
+        if (result === "lost") await expect(send).rejects.toThrow("connection lost");
+        else await send;
+        expect(await bench.record()).toMatchObject({ state: "available", resetsAt: RESET_ISO });
+        await bench.at(DUE);
+        expect(bench.attempts).toEqual([]);
+      });
+    },
+  );
+
+  test("one that is held back before it is sent leaves the resume as it was", async () => {
+    await withBench(async (bench) => {
+      await bench.schedule();
+      await bench.storage.dispatchNativeAgentPromptOnce(
+        KEY,
+        "queued-1",
+        async () => ({ dispatched: false }),
+        undefined,
+        async () => "withheld",
+      );
+      expect(await bench.record()).toMatchObject({ state: "scheduled" });
+      await bench.at(DUE);
+      expect(bench.delivered).toEqual([RESEND]);
+    });
+  });
+});
+
 describe("an account switch and a pending resume", () => {
   test("work the switch continued is not sent again at the reset", async () => {
     await withBench(async (bench) => {
@@ -545,6 +637,61 @@ describe("an account switch and a pending resume", () => {
     });
   });
 
+  test("sends refused before the reset cost nothing, and the reset still resumes", async () => {
+    await withBench(async (bench) => {
+      await bench.schedule();
+      bench.send = "refuse";
+      for (let move = 1; move <= USAGE_LIMIT_RESUME_SEND_ATTEMPTS + 1; move += 1) {
+        bench.now = NOW + move * 10 * 60_000;
+        bench.resumes.accountMoved("claude");
+        await bench.settle();
+        // One try per move: nothing retries before the reset.
+        await bench.at(bench.now + 5 * 60_000);
+        expect(bench.attempts).toHaveLength(move);
+      }
+      expect(await bench.record()).toMatchObject({ state: "scheduled", resetsAt: RESET_ISO });
+      bench.send = "accept";
+      await bench.at(DUE);
+      expect(bench.nextReads.at(-1)).toBe(DUE);
+      expect(bench.delivered).toEqual([RESEND]);
+    });
+  });
+
+  test("room read on one login never sends on another", async () => {
+    await withBench(async (bench) => {
+      await bench.schedule();
+      const read = Promise.withResolvers<NextTurnLimitReading>();
+      bench.readNext = () => read.promise;
+      bench.begin(DUE);
+      await until(() => bench.nextReads.length === 1);
+      // While A's usage is read, the machine moves to B, whose use would be paid for.
+      bench.sendingLogin = "B";
+      read.resolve({ status: "room", login: "A" });
+      await bench.settle();
+      expect(bench.attempts).toHaveLength(1);
+      expect(bench.delivered).toEqual([]);
+      expect(await bench.record()).toMatchObject({ state: "scheduled" });
+
+      bench.readNext = async () => ({ status: "would-pay", login: "B" });
+      await bench.at(DUE + USAGE_LIMIT_RESUME_SPACING_MS);
+      expect(bench.delivered).toEqual([]);
+      expect(await bench.record()).toMatchObject({ state: "unavailable", reason: "would-pay" });
+    });
+  });
+
+  test("once the login that sends is the one that was read, it goes", async () => {
+    await withBench(async (bench) => {
+      await bench.schedule();
+      bench.next = { status: "room", login: "A" };
+      // Which login the bridge runs on cannot be told: that is no permission.
+      await bench.at(DUE);
+      expect(bench.delivered).toEqual([]);
+      bench.sendingLogin = "A";
+      await bench.at(DUE + USAGE_LIMIT_RESUME_SPACING_MS);
+      expect(bench.delivered).toEqual([RESEND]);
+    });
+  });
+
   test("the other provider's move changes nothing", async () => {
     await withBench(async (bench) => {
       await bench.schedule();
@@ -563,6 +710,75 @@ describe("restarts and lateness", () => {
       expect(bench.attempts).toEqual([]);
       await bench.at(DUE);
       expect(bench.delivered).toEqual([RESEND]);
+    });
+  });
+
+  test("a failed read of the pending resumes is tried again without a restart", async () => {
+    await withBench(async (bench) => {
+      await bench.schedule();
+      const read = spyOn(bench.storage, "readNativeAgentSessionsSnapshot");
+      try {
+        read.mockImplementationOnce(async () => {
+          throw new Error("database is locked");
+        });
+        await bench.restart(NOW + HOUR);
+        expect(read).toHaveBeenCalledTimes(1);
+        await bench.at(NOW + HOUR + 60_000);
+        expect(read).toHaveBeenCalledTimes(2);
+        await bench.at(DUE);
+        expect(bench.delivered).toEqual([RESEND]);
+        await bench.at(DUE + HOUR);
+        expect(read).toHaveBeenCalledTimes(2);
+      } finally {
+        read.mockRestore();
+      }
+    });
+  });
+
+  test("a read that finishes after the owner stopped it sets nothing going", async () => {
+    await withBench(async (bench) => {
+      await bench.schedule();
+      bench.resumes.stop();
+      bench.resumes = bench.create();
+      const held = Promise.withResolvers<PersistedNativeAgentSession[]>();
+      const read = spyOn(bench.storage, "readNativeAgentSessionsSnapshot").mockImplementation(
+        () => held.promise,
+      );
+      try {
+        const starting = bench.resumes.start();
+        bench.resumes.stop();
+        held.resolve([await bench.session()]);
+        await starting;
+        await bench.at(DUE);
+        expect(bench.nextReads).toEqual([]);
+      } finally {
+        read.mockRestore();
+      }
+    });
+  });
+
+  test("usage that was unreadable before a restart is read again after it, then offered", async () => {
+    await withBench(async (bench) => {
+      bench.automatic = true;
+      bench.stopped = { status: "unreadable" };
+      await bench.stop();
+      expect(await bench.record()).toMatchObject({ reason: "usage-unreadable" });
+      bench.stopped = { status: "limited", resetsAt: RESET };
+      await bench.restart(NOW + 2 * 60_000);
+      // Offered, never set: this process did not see it stop.
+      const record = await bench.record();
+      expect(record).toMatchObject({ state: "available", resetsAt: RESET_ISO });
+      expect(record?.reason).toBeUndefined();
+    });
+  });
+
+  test("a restart does not extend the time an unreadable stop is read for", async () => {
+    await withBench(async (bench) => {
+      bench.stopped = { status: "unreadable" };
+      await bench.stop();
+      bench.stopped = { status: "limited", resetsAt: RESET };
+      await bench.restart(NOW + USAGE_LIMIT_RESET_READ_MS);
+      expect(await bench.record()).toMatchObject({ reason: "usage-unreadable" });
     });
   });
 
@@ -765,6 +981,62 @@ describe("the automatic setting", () => {
       await bench.at(DUE);
       expect(bench.attempts).toEqual([]);
       expect(await bench.record()).toMatchObject({ state: "available" });
+    });
+  });
+
+  test.each(["off", "unreadable"] as const)(
+    "a setting that turns out to be %s once the reset is due sends nothing",
+    async (answer) => {
+      await withBench(async (bench) => {
+        bench.automatic = true;
+        await bench.stop();
+        const setting = Promise.withResolvers<boolean>();
+        let asked = 0;
+        bench.readSetting = () => {
+          asked += 1;
+          return setting.promise;
+        };
+        bench.begin(DUE);
+        await until(() => asked >= 2);
+        expect(bench.nextReads).toEqual([]);
+        if (answer === "off") setting.resolve(false);
+        else setting.reject(new Error("config is locked"));
+        await bench.settle();
+        expect(bench.attempts).toEqual([]);
+        expect(await bench.record()).toMatchObject({
+          state: answer === "off" ? "available" : "scheduled",
+        });
+        // Once it can be read, and says on, what was only waiting goes.
+        bench.readSetting = async () => true;
+        await bench.at(DUE + 60_000);
+        expect(bench.delivered).toEqual(answer === "off" ? [] : [RESEND]);
+      });
+    },
+  );
+
+  test("turned off while the account is read, nothing is sent", async () => {
+    await withBench(async (bench) => {
+      bench.automatic = true;
+      await bench.stop();
+      bench.readNext = async () => {
+        bench.automatic = false;
+        return { status: "room" };
+      };
+      await bench.at(DUE);
+      expect(bench.delivered).toEqual([]);
+      await bench.at(DUE + 60_000);
+      expect(await bench.record()).toMatchObject({ state: "available" });
+    });
+  });
+
+  test("what the user set does not depend on it, readable or not", async () => {
+    await withBench(async (bench) => {
+      await bench.schedule();
+      bench.readSetting = async () => {
+        throw new Error("config is locked");
+      };
+      await bench.at(DUE);
+      expect(bench.delivered).toEqual([RESEND]);
     });
   });
 

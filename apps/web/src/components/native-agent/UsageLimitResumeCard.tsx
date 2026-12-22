@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { CalendarClock, Loader2, Play, TimerOff, TimerReset } from "lucide-react";
 import { MAX_USAGE_LIMIT_RESENDS } from "@orkestrator/protocol/agent-account-auto-switch";
-import type {
-  UsageLimitResumeAction,
-  UsageLimitStopReason,
-  UsageLimitStopView,
+import {
+  newerUsageLimitStop,
+  type UsageLimitResumeAction,
+  type UsageLimitStopReason,
+  type UsageLimitStopView,
 } from "@orkestrator/protocol/usage-limit-resume";
 import { Button } from "@/components/ui/button";
 import { formatResetTime } from "@/lib/provider-failure";
@@ -153,12 +154,12 @@ export function UsageLimitResumeCard({
   /** Fixed for tests and previews. */
   now?: number;
 }) {
-  // The answer stands in until the session's own state arrives and differs.
-  const [answer, setAnswer] = useState<{ to: string; stop: UsageLimitStopView } | null>(null);
+  // The answer stands in until the session's own state is as new. Compared by
+  // revision: cancelling elsewhere brings back exactly the content it answered.
+  const [answer, setAnswer] = useState<UsageLimitStopView | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const identity = JSON.stringify(stop);
-  const shown = answer?.to === identity ? answer.stop : stop;
+  const shown = answer ? newerUsageLimitStop(stop, answer) : stop;
   const clock = useNowAtReset(shown.resetsAt);
   const { title, body, action } = usageLimitCardContent(shown, fixedNow ?? clock);
   const Icon =
@@ -174,8 +175,8 @@ export function UsageLimitResumeCard({
     setError(null);
     onAction(shown.requestId, kind)
       .then(
-        (next) => {
-          if (next) setAnswer({ to: identity, stop: next });
+        (stored) => {
+          if (stored) setAnswer(stored);
         },
         (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
       )

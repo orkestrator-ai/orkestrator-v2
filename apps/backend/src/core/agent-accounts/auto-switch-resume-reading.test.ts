@@ -86,6 +86,19 @@ describe("the limit that stopped a turn", () => {
     expect(h.reads).toHaveLength(1);
   });
 
+  test("is not explained by room read just before the turn stopped", async () => {
+    const h = harness(onFirst);
+    h.state.usedPercent = 97;
+    expect(await h.switcher.nextTurnLimit("claude", "env-1")).toMatchObject({ status: "room" });
+    h.state.now += 60_000;
+    h.state.usedPercent = 100;
+    expect(await h.switcher.stoppedTurnLimit(stopped)).toEqual({
+      status: "limited",
+      resetsAt: NOW + 9 * HOUR,
+    });
+    expect(h.reads).toHaveLength(2);
+  });
+
   test("is unknown when usage cannot be read, and on a container's own sign-in", async () => {
     const h = harness(onFirst);
     h.state.fails = true;
@@ -100,8 +113,8 @@ describe("the room of the next turn", () => {
     const h = harness(onFirst);
     await h.switcher.stoppedTurnLimit(stopped);
     h.state.usedPercent = 5;
-    expect(await h.switcher.nextTurnLimit("claude", "env-1")).toEqual({ status: "room" });
-    expect(await h.switcher.nextTurnLimit("claude", "env-1")).toEqual({ status: "room" });
+    expect(await h.switcher.nextTurnLimit("claude", "env-1")).toMatchObject({ status: "room" });
+    expect(await h.switcher.nextTurnLimit("claude", "env-1")).toMatchObject({ status: "room" });
     expect(h.reads).toHaveLength(3);
     expect(h.reads.every((read) => read.force)).toBe(true);
   });
@@ -109,6 +122,39 @@ describe("the room of the next turn", () => {
   test("is unreadable rather than room when the read fails", async () => {
     const h = harness(onFirst);
     h.state.fails = true;
-    expect(await h.switcher.nextTurnLimit("claude", "env-1")).toEqual({ status: "unreadable" });
+    expect(await h.switcher.nextTurnLimit("claude", "env-1")).toMatchObject({
+      status: "unreadable",
+    });
+  });
+
+  test("names the login it was read on, which a switch during the read does not change", async () => {
+    const h = harness(onFirst);
+    h.state.usedPercent = 5;
+    const read = h.switcher.nextTurnLimit("claude", "env-1");
+    // The bridge has been replaced by the time the reading is in.
+    h.state.session = { ...onFirst, account: account("second") };
+    const { login } = await read;
+    expect(login).toBeString();
+    expect(await h.switcher.sendingLogin("claude", "env-1")).not.toBe(login);
+    h.state.session = onFirst;
+    expect(await h.switcher.sendingLogin("claude", "env-1")).toBe(login);
+  });
+
+  test("a bridge still up on the account left sends on that one", async () => {
+    const h = harness({ ...onFirst, pendingActive: account("second") });
+    h.state.usedPercent = 5;
+    // The next turn is expected on the new account, but this bridge was not replaced.
+    const { login } = await h.switcher.nextTurnLimit("claude", "env-1");
+    expect(h.reads.map((entry) => entry.accountId)).toEqual(["second"]);
+    expect(await h.switcher.sendingLogin("claude", "env-1")).not.toBe(login);
+    h.state.session = { ...onFirst, running: false, pendingActive: account("second") };
+    expect(await h.switcher.sendingLogin("claude", "env-1")).toBe(login);
+  });
+
+  test("a login that cannot be told is no login", async () => {
+    const h = harness(null);
+    expect(await h.switcher.sendingLogin("claude", "env-1")).toBeUndefined();
+    h.state.session = { platform: "claude", source: "container", running: true } as never;
+    expect(await h.switcher.sendingLogin("claude", "env-1")).toBeUndefined();
   });
 });

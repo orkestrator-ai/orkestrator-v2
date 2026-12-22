@@ -1504,7 +1504,10 @@ the backend, so no window has to be open. The rules it shares with the card are 
 
 **The record.** `usageLimitStop` on the native agent session holds the stopped request,
 its reset and one of four states. It counts only while that request is still the last
-one sent in the conversation, so nothing has to clean it up.
+one sent in the conversation, so nothing has to clean it up. Every change raises its
+`revision`. Cancelling brings back the content the record had before, so the tab
+compares revisions, not content, to tell whether its session's state is newer than the
+answer to its own click.
 
 | State | The tab shows |
 | --- | --- |
@@ -1523,39 +1526,50 @@ used up, the later one. A reset is never worked out from the length of a limit. 
 there is no offer, and the tab says why, when the provider names no reset, when both
 limits have room (another limit stopped the turn, such as a model's own), when a
 container signs in by itself, or when usage cannot be read. An unreadable account is
-read again for ten minutes first.
+read again for ten minutes first. A recent reading is reused only when it showed the
+account at its limit. One that showed room can predate the stop, so usage is read again.
 
 **At the reset** (and 30 seconds, because providers publish it a little early):
 
 1. The account the next turn would run on is read again. If it is still at a limit,
    nothing is sent and the resume moves to the new reset. If it cannot be read, the
    resume waits and looks again. If the turn would be paid for, it is not sent.
+   Storage's lease on the conversation then covers one more check: the login the
+   environment would send with has to be the one that was read. If it moved in between,
+   nothing is sent and the new login is read.
 2. The work continues with the resend's own message and request id
    (`usage-limit-resend:<n>:<root>`), in the same conversation and in the mode its turn
    ran in. So a switch and a reset can never both continue one turn, and both count
    towards the limit of three.
-3. Tabs of one provider go 20 seconds apart.
+3. Tabs of one provider go one at a time, 20 seconds apart, counted from the send and
+   not from when its usage read began.
 
 **At most once.** Storage records the request id before the provider sees it. After a
 crash in between, that send is parked, and nothing here sends while one is parked: the
 provider's own journal settles it, or the user does with Retry or Discard. A send the
 provider lost track of is never repeated.
 
-**What cancels it.** Any other request in the conversation, in the same write that
-records it: the user's message, but also agent mail or a goal's turn. A message the
-provider then refuses has still cancelled it, and the offer comes back. Stop cancels it
-too, up to the moment the send leaves. Turning the setting off drops what the setting
-set, within a minute, and keeps what the user set by hand.
+**What cancels it.** Any other request in the conversation, in a write made before the
+provider sees it: the user's message, sent or queued, but also agent mail or a goal's
+turn. A message the provider then refuses has still cancelled it, and the offer comes
+back. A message Orkestrator itself holds back was not sent and cancels nothing. Stop
+cancels it too, up to the moment the send leaves. Turning the setting off drops what the
+setting set, within a minute, and keeps what the user set by hand. The setting is also
+read again right before a resume it set is sent; while it cannot be read, that resume
+waits.
 
 **An account switch.** A switch that continues the turn wins, because it is asked first
 and uses the same id. When the machine moves by itself later, each pending resume of
 that provider is looked at once, and continues there if that account has room.
-Otherwise it keeps its reset. A manual switch does not start one early; at the reset
+Otherwise it keeps its reset, also when the provider refuses that early send, which does
+not count as one of the five tries. A manual switch does not start one early; at the reset
 the account then active is the one read.
 
 **Restarts.** Pending resumes are loaded at startup. One whose reset passed less than
-24 hours ago is sent, after ten seconds. A later one asks. A stop this backend did not
-see happen is only offered, whatever the setting says.
+24 hours ago is sent, after ten seconds. A later one asks. If they cannot be loaded, the
+load is tried again, less often each time, until it succeeds. A stop this backend did not
+see happen is only offered, whatever the setting says. That includes one recorded as
+unreadable less than ten minutes before: it is read again for the rest of that time.
 
 The service calls `start()` once and `stop()` on shutdown. Its one timer runs only
 while something is waiting and never sleeps longer than a minute, so a machine that was

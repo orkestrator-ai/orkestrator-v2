@@ -213,6 +213,17 @@ function boundedUsageReading(
 /** What is known about whether a stopped session could run, and when. */
 export type SessionLimitReading = UsageLimitRoomReading | { status: "own-login" };
 
+/**
+ * A reading for the turn about to be sent. `login` names whose room it is, so the
+ * sender can tell whether the prompt still goes there (`sendingLogin`). Compared
+ * only; it names a person's account, so it is never logged or stored.
+ */
+export type NextTurnLimitReading = SessionLimitReading & { login?: string };
+
+function loginKey(account: AgentAccountSummary): string {
+  return `${account.id}:${JSON.stringify(account.identity)}`;
+}
+
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 const FIVE_HOUR_MS = 5 * 60 * 60_000;
 
@@ -824,7 +835,8 @@ export class AgentAccountAutoSwitcher {
 
   /**
    * One account's room, read afresh, renewing a lapsed sign-in when that is what
-   * keeps it from being read. `reuse` accepts a reading another stop just took.
+   * keeps it from being read. `reuse` accepts a used-up limit another stop just
+   * read. Never room: that reading can predate the stop it would have to explain.
    */
   private async readRoom(
     platform: AgentAccountPlatform,
@@ -837,8 +849,9 @@ export class AgentAccountAutoSwitcher {
     if (
       reuse &&
       recent?.identity === identity &&
+      recent.reading.status === "limited" &&
       this.now() - recent.at < CONFIRMATION_REUSE_MS &&
-      !(recent.reading.status === "limited" && (recent.reading.resetsAt ?? Infinity) <= this.now())
+      (recent.reading.resetsAt ?? Infinity) > this.now()
     ) {
       return recent.reading;
     }
@@ -872,14 +885,29 @@ export class AgentAccountAutoSwitcher {
   async nextTurnLimit(
     platform: AgentAccountPlatform,
     environmentId: string,
-  ): Promise<SessionLimitReading> {
+  ): Promise<NextTurnLimitReading> {
     const session = await this.deps.sessionAccount(environmentId, platform);
     if (session?.source === "container") return { status: "own-login" };
     const account = coordinatorSessionAccount(
       session,
       await this.deps.bridgeBusy(environmentId, platform),
     );
-    return account ? this.readRoom(platform, account, false) : { status: "unreadable" };
+    if (!account) return { status: "unreadable" };
+    return { ...(await this.readRoom(platform, account, false)), login: loginKey(account) };
+  }
+
+  /**
+   * The login a prompt sent right now would run on, for a sender whose bridge is
+   * already up. That bridge keeps its login until its next use, so a switch still
+   * pending on it does not count, unlike in `nextTurnLimit`.
+   */
+  async sendingLogin(
+    platform: AgentAccountPlatform,
+    environmentId: string,
+  ): Promise<string | undefined> {
+    const session = await this.deps.sessionAccount(environmentId, platform);
+    if (session?.source !== "account" || !session.account) return undefined;
+    return loginKey(session.running ? session.account : (session.pendingActive ?? session.account));
   }
 
   private async moveTo(

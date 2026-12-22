@@ -1,10 +1,12 @@
 /** "Resume at reset" through the real service: its prompt path, Stop, Discard and shutdown. */
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import type { UsageLimitStopRecord } from "@orkestrator/protocol/usage-limit-resume";
 import { createCommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/context.js";
 import type { StorageService } from "../storage/service.js";
 import { withTemporaryStorage } from "../storage/test-support.js";
+import { PromptRejectedError } from "../agent-provider-contract.js";
+import { NativeAgentPromptQueueDispatcher } from "./prompt-queue-dispatcher.js";
 import type { NativeAgentRuntimeProvider, ProviderSendOptions } from "./provider.js";
 import { NativeAgentService, nativeAgentSessionStorageKey } from "./service.js";
 
@@ -149,6 +151,31 @@ describe("Resume at reset in the native agent service", () => {
     });
   });
 
+  test.each([
+    ["refuses", () => new PromptRejectedError("Refused")],
+    ["does not answer", () => new Error("socket closed")],
+  ])("a queued message the agent %s has still cancelled it", async (_name, failure) => {
+    await withService(async ({ command, service, send, clock, settle, storage }) => {
+      await command("schedule");
+      let stateAtSend: string | undefined;
+      send.mockImplementationOnce(async () => {
+        stateAtSend = (await storage.getNativeAgentSession(KEY))?.usageLimitStop?.state;
+        throw failure();
+      });
+      await storage.savePromptQueue(`claude\u0000${identity.logicalSessionKey}`, "env-1", [
+        { id: "queued-1", text: "Queued work" },
+      ]);
+      await service.drainPromptQueueForSession(identity);
+      expect(send.mock.calls.map((call) => call[1])).toEqual(["Queued work"]);
+      // Already gone by the time the agent sees the message.
+      expect(stateAtSend).toBe("available");
+      clock.now = NOW + 2 * HOUR;
+      service.usageLimitResumes.runDue();
+      await settle();
+      expect(send.mock.calls.filter((call) => call[2].requestId === RESEND)).toEqual([]);
+    });
+  });
+
   test("Stop cancels it", async () => {
     await withService(async ({ command, service, send, clock, settle, storage }) => {
       await command("schedule");
@@ -171,11 +198,12 @@ describe("Resume at reset in the native agent service", () => {
         state: "available",
         resetsAt: new Date(NOW + HOUR).toISOString(),
         stoppedAt: new Date(NOW).toISOString(),
+        revision: 1,
       });
       await command("schedule");
-      expect(await read()).toMatchObject({ state: "scheduled" });
+      expect(await read()).toMatchObject({ state: "scheduled", revision: 2 });
       await command("cancel");
-      expect(await read()).toMatchObject({ state: "available" });
+      expect(await read()).toMatchObject({ state: "available", revision: 3 });
     });
   });
 
@@ -197,6 +225,33 @@ describe("Resume at reset in the native agent service", () => {
       expect((await storage.getNativeAgentSession(KEY))?.usageLimitStop).toMatchObject({
         state: "scheduled",
       });
+    });
+  });
+
+  test("a shutdown while startup still reads the pending resumes starts no queue", async () => {
+    await withService(async ({ service, storage }) => {
+      const keyed = spyOn(NativeAgentPromptQueueDispatcher.prototype, "startKeyedScheduling");
+      const reading = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const start = service.usageLimitResumes.start.bind(service.usageLimitResumes);
+      const held = spyOn(service.usageLimitResumes, "start").mockImplementation(async () => {
+        reading.resolve();
+        await release.promise;
+        await start();
+      });
+      try {
+        const starting = service.init();
+        await reading.promise;
+        const stopping = service.shutdown();
+        release.resolve();
+        await Promise.allSettled([starting, stopping]);
+        expect(keyed).not.toHaveBeenCalled();
+        expect(service.usageLimitResumes.pendingTasks()).toEqual([]);
+        expect(await storage.getNativeAgentSession(KEY)).toBeTruthy();
+      } finally {
+        held.mockRestore();
+        keyed.mockRestore();
+      }
     });
   });
 });

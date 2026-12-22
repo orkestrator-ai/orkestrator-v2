@@ -1757,15 +1757,11 @@ export class NativeAgentPromptDispatch {
           ? this.host.options.userCommandContext?.take(input.environmentId, userCommandTab)
           : undefined;
       if (commandPlan.kind === "session-action") {
+        let preparation: PromptDispatchPreparation = { dispatch: true };
         const result = await this.host.storage.dispatchNativeAgentPromptOnce(
           session.key,
           input.requestId,
           async (durable) => {
-            // A queued /compact yields to a draft the person returned to; the
-            // last check sits after the status read, before the provider acts.
-            const preparation: PromptDispatchPreparation = prepare
-              ? await prepare(durable, provider)
-              : { dispatch: true };
             if (!preparation.dispatch) return { dispatched: false as const };
             try {
               await this.performCommandSessionAction(
@@ -1779,6 +1775,13 @@ export class NativeAgentPromptDispatch {
               if (error instanceof DispatchNoLongerEligible) return { dispatched: false as const };
               throw error;
             }
+          },
+          undefined,
+          async (durable) => {
+            // A queued /compact yields to a draft the person returned to; the
+            // last check sits after the status read, before the provider acts.
+            if (prepare) preparation = await prepare(durable, provider);
+            return preparation.dispatch ? undefined : "withheld";
           },
         );
         return result.session;
@@ -2193,7 +2196,7 @@ export class NativeAgentPromptDispatch {
               }
             }
             preparation = prepare ? await prepare(durable, provider) : { dispatch: true };
-            if (!preparation.dispatch) return undefined;
+            if (!preparation.dispatch) return "withheld";
             // The storage session lease also serializes durable control updates.
             // Recheck after provider preparation, immediately before delivery.
             if (

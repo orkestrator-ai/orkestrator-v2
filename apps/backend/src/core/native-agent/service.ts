@@ -1751,9 +1751,9 @@ export class NativeAgentService {
       this.trackScan(this.promptQueues.queueScan()),
     ]);
     if (this.stopped) return;
-    await this.usageLimitResumes.start().catch((error: unknown) => {
-      log.warn("usage-limit.resume-load-failed", { error: formatLogError(error) });
-    });
+    await this.usageLimitResumes.start();
+    // Shutdown may have run during that read, and it has already stopped the queues.
+    if (this.stopped) return;
     const launchReconcileIntervalMs = this.options.launchReconcileIntervalMs;
     const progressMs = Number.isFinite(launchReconcileIntervalMs)
       ? Math.max(20, launchReconcileIntervalMs as number)

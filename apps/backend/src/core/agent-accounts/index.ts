@@ -59,6 +59,7 @@ export {
   AgentAccountAutoSwitcher,
   type LimitedAccountMove,
   type UsageLimitStopReport,
+  type NextTurnLimitReading,
   type SessionLimitReading,
 } from "./auto-switch.js";
 export { mailAutoSwitchNotice } from "./auto-switch-notices.js";

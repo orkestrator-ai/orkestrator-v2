@@ -1,0 +1,440 @@
+/**
+ * A steer Claude accepted but has not read (`docs/architecture/native-agent-service.md`,
+ * "Steers the agent has not read yet"): what the views show, what becomes of
+ * it when it is read, never read or cannot be accounted for, and that its text
+ * is delivered once whatever happens.
+ */
+import { describe, expect, mock, test } from "bun:test";
+import {
+  NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+  type NativeAgentSessionActionOutcome,
+} from "@orkestrator/protocol/native-agent";
+import type { ProviderSteerDispatchStatus } from "../agent-provider-contract.js";
+import { StorageService } from "../storage/service.js";
+import type { NativeAgentRuntimeProvider } from "./provider.js";
+import { nativeAgentSessionStorageKey } from "./service.js";
+import { createProviderStub, withService } from "./service-projection-test-support.js";
+import { NativeAgentWaitingSteers } from "./waiting-steers.js";
+
+type SteerAction = Parameters<NonNullable<NativeAgentRuntimeProvider["performSessionAction"]>>[1];
+type Agent = "claude" | "cursor";
+
+const item = {
+  id: "queued-item",
+  requestId: "queued-request",
+  text: "Use bun instead",
+  model: "model-a",
+  mode: "build",
+};
+const tail = { id: "tail", text: "Next task" };
+
+async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!(await condition())) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for condition");
+    await Bun.sleep(10);
+  }
+}
+
+async function fixture(
+  run: (context: {
+    service: Parameters<Parameters<typeof withService>[1]>[0]["service"];
+    storage: StorageService;
+    provider: NativeAgentRuntimeProvider;
+    identity: { environmentId: string; agent: Agent; logicalSessionKey: string };
+    key: string;
+    queueKey: string;
+    steers: ReturnType<typeof mock>;
+    sent: () => Array<{ text: string; requestId: string | undefined }>;
+    answer: (status: ProviderSteerDispatchStatus) => void;
+    turn: (status: "running" | "idle") => void;
+    asked: () => number;
+  }) => Promise<void>,
+  options: { agent?: Agent; interruptSupported?: boolean } = {},
+): Promise<void> {
+  const agent = options.agent ?? "claude";
+  const identity = { environmentId: "env-1", agent, logicalSessionKey: "env-env-1:waiting" };
+  const key = nativeAgentSessionStorageKey(
+    identity.environmentId,
+    agent,
+    identity.logicalSessionKey,
+  );
+  let reading: ProviderSteerDispatchStatus = "waiting";
+  let status: "running" | "idle" = "running";
+  let asked = 0;
+  const stub = createProviderStub(agent, {
+    status: async () => status,
+    send: async () => {
+      status = "running";
+    },
+  });
+  const steers = mock(
+    async (_sessionId: string, _action: SteerAction): Promise<NativeAgentSessionActionOutcome> => ({
+      outcome: "applied",
+      reading: "waiting",
+    }),
+  );
+  Object.assign(stub.provider, {
+    activeSteerRun: async () =>
+      status === "running" ? { state: "running", runId: "run-1" } : { state: "idle" },
+    steerInterruptSupported: async () => options.interruptSupported ?? true,
+    steerStatus: async () => {
+      asked += 1;
+      return reading;
+    },
+    performSessionAction: steers,
+  });
+  await withService(
+    { prefix: "waiting-steers-", provider: async () => stub.provider },
+    async ({ service, storage }) => {
+      await service.ensureSession(identity);
+      await run({
+        service,
+        storage,
+        provider: stub.provider,
+        identity,
+        key,
+        queueKey: `${agent}\0${identity.logicalSessionKey}`,
+        steers,
+        sent: () =>
+          stub.send.mock.calls.map(([, text, sendOptions]) => ({
+            text,
+            requestId: sendOptions.requestId,
+          })),
+        answer: (value) => {
+          reading = value;
+        },
+        turn: (value) => {
+          status = value;
+        },
+        asked: () => asked,
+      });
+    },
+  );
+}
+
+describe("a steer the agent has not read yet", () => {
+  test("is shown as waiting by both views, and is gone once read", async () => {
+    await fixture(async ({ service, storage, identity, key, answer }) => {
+      expect(
+        await service.performProjectionAction({
+          ...identity,
+          action: { kind: "steer", text: "Use bun instead" },
+        }),
+      ).toEqual({ outcome: "applied", reading: "waiting" });
+      const waiting = [
+        { requestId: expect.any(String), text: "Use bun instead", createdAt: expect.any(String) },
+      ];
+      expect((await service.getProjection(identity))?.waitingSteers).toEqual(waiting);
+      const state = () =>
+        service.getSessionStateUpdate({
+          ...identity,
+          viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+        });
+      expect(await state()).toMatchObject({ value: { waitingSteers: waiting } });
+
+      answer("dispatched");
+      await until(async () => !(await storage.getNativeAgentSession(key))?.waitingSteers);
+      await until(async () => !(await service.getProjection(identity))?.waitingSteers);
+      expect(await state()).not.toHaveProperty("value.waitingSteers");
+      const session = await storage.getNativeAgentSession(key);
+      expect(session?.dispatchedRequestIds).toHaveLength(1);
+      expect(await storage.getPromptQueue(`claude\0${identity.logicalSessionKey}`)).toBeNull();
+    });
+  });
+
+  test("goes back to the front of the queue with its settings when the turn ends first, and is sent once", async () => {
+    await fixture(async (context) => {
+      const { service, storage, identity, key, queueKey, answer, turn, sent, steers } = context;
+      await storage.enqueuePromptQueueMessage(queueKey, "env-1", tail);
+      await storage.enqueuePromptQueueMessage(queueKey, "env-1", item);
+      await service.steerQueuedPrompt({ ...identity, messageId: item.id });
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([tail]);
+
+      // The turn is over, but nothing says yet whether the steer was read.
+      turn("idle");
+      await service.drainPromptQueueForSession(identity);
+      expect(sent()).toEqual([]);
+
+      answer("absent");
+      await service.drainPromptQueueForSession(identity);
+      await until(() => sent().length > 0);
+      expect(sent()).toEqual([{ text: item.text, requestId: item.requestId }]);
+      await until(async () => (await storage.getPromptQueue(queueKey))?.inFlight === undefined);
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([tail]);
+      const session = await storage.getNativeAgentSession(key);
+      expect(session?.waitingSteers).toBeUndefined();
+      expect(session?.dispatchedRequestIds).toEqual([item.requestId]);
+      expect(steers).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("a typed steer returns as literal text under the caller's own turn id", async () => {
+    await fixture(async ({ service, storage, identity, queueKey, answer, steers }) => {
+      const steer = () =>
+        service.performProjectionAction({
+          ...identity,
+          action: { kind: "steer", text: "/clear is literal", turnRequestId: "operation-1" },
+        });
+      await steer();
+      answer("absent");
+      await until(async () => Boolean((await storage.getPromptQueue(queueKey))?.messages.length));
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([
+        {
+          id: "operation-1",
+          requestId: "operation-1",
+          text: "/clear is literal",
+          command: { kind: "literal" },
+          preserveSessionMode: true,
+        },
+      ]);
+      // The caller replays its request: the queue already has it.
+      expect(await steer()).toMatchObject({ outcome: "applied", deliveredAs: "queued" });
+      expect(steers).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("several unread steers keep their order ahead of the queue", async () => {
+    await fixture(async ({ service, storage, identity, queueKey, answer }) => {
+      await storage.enqueuePromptQueueMessage(queueKey, "env-1", tail);
+      for (const text of ["first", "second"])
+        await service.performProjectionAction({ ...identity, action: { kind: "steer", text } });
+      answer("absent");
+      await until(async () => (await storage.getPromptQueue(queueKey))?.messages.length === 3);
+      expect(
+        (await storage.getPromptQueue(queueKey))?.messages.map((m) => (m as { text: string }).text),
+      ).toEqual(["first", "second", tail.text]);
+    });
+  });
+
+  test("one that cannot be accounted for is parked, not sent again", async () => {
+    await fixture(async ({ service, storage, identity, key, queueKey, answer, turn, sent }) => {
+      await service.performProjectionAction({
+        ...identity,
+        action: { kind: "steer", text: "Use bun instead" },
+      });
+      answer("unknown");
+      await until(
+        async () => (await storage.getNativeAgentSession(key))?.pendingSteer !== undefined,
+      );
+      const session = await storage.getNativeAgentSession(key);
+      expect(session?.pendingSteer).toMatchObject({ state: "unknown", text: "Use bun instead" });
+      expect(session?.waitingSteers).toBeUndefined();
+      expect(session?.dispatchedRequestIds ?? []).toEqual([]);
+      turn("idle");
+      await storage.enqueuePromptQueueMessage(queueKey, "env-1", tail);
+      await service.drainPromptQueueForSession(identity);
+      expect(sent()).toEqual([]);
+      expect((await service.getProjection(identity))?.recoverableDispatch).toMatchObject({
+        kind: "steer",
+      });
+    });
+  });
+
+  test("a parked steer confirmed as accepted is followed until it is read", async () => {
+    await fixture(async ({ service, storage, identity, key, answer, steers }) => {
+      steers.mockImplementationOnce(async () => {
+        throw new Error("Response lost after admission");
+      });
+      answer("unknown");
+      const outcome = await service.performProjectionAction({
+        ...identity,
+        action: { kind: "steer", text: "Use bun instead" },
+      });
+      expect(outcome.outcome).toBe("unknown");
+      answer("waiting");
+      await service.getProjection(identity);
+      await until(
+        async () => (await storage.getNativeAgentSession(key))?.waitingSteers?.length === 1,
+      );
+      expect((await storage.getNativeAgentSession(key))?.pendingSteer).toBeUndefined();
+      answer("dispatched");
+      await until(async () => !(await storage.getNativeAgentSession(key))?.waitingSteers);
+      expect(steers).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("a full waiting list refuses the next one unsent", async () => {
+    await fixture(async ({ service, storage, identity, key, steers }) => {
+      const steer = (text: string) =>
+        service.performProjectionAction({ ...identity, action: { kind: "steer", text } });
+      for (let index = 0; index < 20; index += 1) await steer(`steer ${index}`);
+      expect(await steer("one too many")).toMatchObject({
+        outcome: "rejected",
+        reason: "steer-capacity-exceeded",
+      });
+      expect(steers).toHaveBeenCalledTimes(20);
+      expect((await storage.getNativeAgentSession(key))?.pendingSteer).toBeUndefined();
+    });
+  });
+});
+
+describe("the ended turn's records", () => {
+  test("move back to the request before an unread steer", async () => {
+    await fixture(async ({ service, storage, identity, key }) => {
+      const session = (await storage.getNativeAgentSession(key))!;
+      await storage.dispatchNativeAgentPromptOnce(key, "prompt-1", async () => undefined);
+      await service.performProjectionAction({
+        ...identity,
+        action: { kind: "steer", text: "Use bun instead" },
+      });
+      const [waiting] = (await storage.getNativeAgentSession(key))!.waitingSteers!;
+      await storage.recordNativeAgentTurnInterrupt(
+        key,
+        session.providerSessionId,
+        waiting!.requestId,
+      );
+      await storage.recordNativeAgentTurnOutcome(key, session.providerSessionId, {
+        requestId: waiting!.requestId,
+        outcome: "failed",
+        observedAt: new Date().toISOString(),
+      });
+      const evidence = { requestId: waiting!.requestId, status: "absent" as const };
+      // An answer about another attempt settles nothing.
+      expect(
+        await storage.settleWaitingNativeAgentSteers(key, [
+          { ...evidence, expectedRunId: "run-0" },
+        ]),
+      ).toEqual({ settled: false, remaining: 1 });
+      expect(
+        await storage.settleWaitingNativeAgentSteers(key, [
+          { ...evidence, expectedRunId: "run-1" },
+        ]),
+      ).toEqual({ settled: true, remaining: 0 });
+      expect(await storage.getNativeAgentSession(key)).toMatchObject({
+        dispatchedRequestIds: ["prompt-1"],
+        lastDispatchedTurn: { requestId: "prompt-1" },
+        interruptedRequestIds: ["prompt-1"],
+        turnOutcomes: [{ requestId: "prompt-1", outcome: "failed" }],
+      });
+    });
+  });
+});
+
+describe("interrupt and send", () => {
+  test("asks the bridge to stop the step, from the composer and from the queue", async () => {
+    await fixture(async ({ service, storage, identity, queueKey, steers }) => {
+      expect((await service.getProjection(identity))?.capabilities?.actions).toMatchObject({
+        steer: true,
+        interruptAndSend: true,
+      });
+      await service.performProjectionAction({
+        ...identity,
+        action: { kind: "steer", text: "Stop and read this", interrupt: true },
+      });
+      await storage.enqueuePromptQueueMessage(queueKey, "env-1", item);
+      await service.steerQueuedPrompt({ ...identity, messageId: item.id, interrupt: true });
+      expect(steers.mock.calls.map((call) => call[1])).toMatchObject([
+        { text: "Stop and read this", interrupt: true },
+        { text: item.text, interrupt: true },
+      ]);
+    });
+  });
+
+  test("a plain steer, a queued steer and agent mail never ask for it", async () => {
+    await fixture(async ({ service, storage, identity, queueKey, steers }) => {
+      await service.performProjectionAction({
+        ...identity,
+        action: { kind: "steer", text: "Use bun instead" },
+      });
+      await storage.enqueuePromptQueueMessage(queueKey, "env-1", item);
+      await service.steerQueuedPrompt({ ...identity, messageId: item.id });
+      expect(
+        await service.steerMailInject({ ...identity, text: "<mail/>", requestId: "mail-1" }),
+      ).toEqual({ outcome: "applied" });
+      expect(steers).toHaveBeenCalledTimes(3);
+      for (const call of steers.mock.calls) expect(call[1]).not.toHaveProperty("interrupt");
+    });
+  });
+
+  for (const [name, options] of [
+    ["a bridge that predates it", { interruptSupported: false }],
+    ["another agent", { agent: "cursor" }],
+  ] as const) {
+    test(`is neither offered nor sent as a plain steer on ${name}`, async () => {
+      await fixture(async ({ service, storage, identity, queueKey, steers }) => {
+        const actions = (await service.getProjection(identity))?.capabilities?.actions;
+        expect(actions?.steer).toBe(true);
+        expect(actions?.interruptAndSend ?? false).toBe(false);
+        await expect(
+          service.performProjectionAction({
+            ...identity,
+            action: { kind: "steer", text: "Stop and read this", interrupt: true },
+          }),
+        ).rejects.toThrow("cannot stop its current step");
+        await storage.enqueuePromptQueueMessage(queueKey, "env-1", item);
+        await expect(
+          service.steerQueuedPrompt({ ...identity, messageId: item.id, interrupt: true }),
+        ).rejects.toThrow("cannot stop its current step");
+        expect(steers).not.toHaveBeenCalled();
+        expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([item]);
+      }, options);
+    });
+  }
+});
+
+test("agent mail Claude never read is delivered by the queue, and counts as delivered", async () => {
+  await fixture(async ({ service, storage, identity, queueKey, answer, turn, sent }) => {
+    const requestId = "11111111-1111-4111-8111-111111111111";
+    await service.steerMailInject({ ...identity, text: "<mail/>", requestId });
+    expect(await service.reconcileMailSteer({ ...identity, requestId })).toBe("dispatched");
+    answer("absent");
+    await until(async () => Boolean((await storage.getPromptQueue(queueKey))?.messages.length));
+    // Reporting it as not delivered would have mail send it a second time.
+    expect(await service.reconcileMailSteer({ ...identity, requestId })).toBe("dispatched");
+    turn("idle");
+    await service.drainPromptQueueForSession(identity);
+    expect(sent()).toEqual([{ text: "<mail/>", requestId }]);
+  });
+});
+
+test("a new backend process follows what the last one left waiting, and stops when told", async () => {
+  await fixture(async ({ service, storage, provider, identity, key, queueKey, answer }) => {
+    await service.performProjectionAction({
+      ...identity,
+      action: { kind: "steer", text: "Use bun instead" },
+    });
+    await service.shutdown();
+    const next = new StorageService(storage.getDataDir());
+    await next.init();
+    const notified: string[] = [];
+    const firstRead = Promise.withResolvers<void>();
+    let reads = 0;
+    const waiting = new NativeAgentWaitingSteers(
+      {
+        storage: next,
+        isStopped: () => false,
+        trackScan: (task) => task,
+        environmentRunning: async () => true,
+        provider: async () => {
+          reads += 1;
+          firstRead.resolve();
+          return provider;
+        },
+        notifyQueue: (queue) => notified.push(queue),
+        refreshProjection: async () => null,
+      },
+      { firstMs: 5, maxMs: 5, unavailableMs: 5 },
+    );
+    try {
+      await waiting.start();
+      await firstRead.promise;
+      waiting.dispose();
+      await Bun.sleep(30);
+      const stoppedAt = reads;
+      await Bun.sleep(30);
+      expect(reads).toBe(stoppedAt);
+
+      answer("absent");
+      await waiting.start();
+      await until(() => notified.length > 0);
+      expect(notified).toEqual([queueKey]);
+      expect((await next.getPromptQueue(queueKey))?.messages).toMatchObject([
+        { text: "Use bun instead" },
+      ]);
+      expect((await next.getNativeAgentSession(key))?.waitingSteers).toBeUndefined();
+    } finally {
+      waiting.dispose();
+    }
+  });
+});

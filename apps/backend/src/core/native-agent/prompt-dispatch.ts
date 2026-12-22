@@ -76,6 +76,7 @@ import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { takesCapabilitySessionPlugins } from "@orkestrator/protocol/capability-resources";
 import { nativeAgentObservationGroupKey } from "./observation.js";
 import { pipelineReviewTurn } from "./pipeline-review-turn.js";
+import { readSteerSupport } from "./steer-support.js";
 import { deliverMissedSteer, MissedSteerRefusedError } from "./missed-steer.js";
 import { busyPromptMessage } from "./queue-message.js";
 import { randomUUID } from "node:crypto";
@@ -206,6 +207,8 @@ export interface NativeAgentPromptDispatchHost {
     durable: PersistedNativeAgentSession,
   ): Promise<{ environmentId: string; tabId: string } | undefined>;
   notifyPromptQueueChanged(queueKey: string): void;
+  /** Follow a steer the provider accepted but the agent has not read. */
+  wakeWaitingSteers(session: PersistedNativeAgentSession): void;
 }
 
 /** Thrown inside the dispatch window when `stillEligible` withdraws a send. */
@@ -817,7 +820,11 @@ export class NativeAgentPromptDispatch {
       const provider = resolved ?? (await this.host.provider(input));
       if (!provider.steerStatus) return undefined;
       const status = await this.host.storage.reconcileNativeAgentSteer(key, requestId, async () => {
-        const evidence = await provider.steerStatus!(session.providerSessionId, requestId);
+        const evidence = await provider.steerStatus!(
+          session.providerSessionId,
+          requestId,
+          pending.expectedRunId,
+        );
         // Stop can withdraw a user's steer. A passive refresh must not erase
         // its only copy before Retry or Discard. Queue steers have a source
         // to restore, and a new prompt can still release a withdrawn steer.
@@ -832,6 +839,8 @@ export class NativeAgentPromptDispatch {
       });
       if (status === "dispatched")
         await this.acknowledgeQueuedAsyncQuestionAnswer(input, requestId);
+      // Confirmed as accepted, it may still be waiting to be read.
+      if (status === "dispatched") this.host.wakeWaitingSteers(session);
       // The settled steer no longer holds the queue.
       if (status) this.notifyQueue(`${input.agent}\0${input.logicalSessionKey}`);
       return status;
@@ -913,7 +922,7 @@ export class NativeAgentPromptDispatch {
         candidate,
         () =>
           provider.steerStatus
-            ? provider.steerStatus(providerSessionId, input.requestId)
+            ? provider.steerStatus(providerSessionId, input.requestId, pendingSteer.expectedRunId)
             : Promise.resolve("unknown" as const),
       );
       if (settled.status === "dispatched")
@@ -1173,7 +1182,7 @@ export class NativeAgentPromptDispatch {
 
   /** One renderer request transfers a queue item into the backend-owned receipt. */
   async steerQueuedPrompt(
-    input: NativeAgentProjectionInput & { messageId: string },
+    input: NativeAgentProjectionInput & { messageId: string; interrupt?: boolean },
   ): Promise<NativeAgentSessionActionOutcome | null> {
     this.host.assertProjectionInput(input);
     if (!nonBlank(input.messageId)) throw new Error("Queued message ID must not be blank");
@@ -1208,6 +1217,7 @@ export class NativeAgentPromptDispatch {
       throw new Error(`${input.agent} does not support reliable steering`);
     if (!(await resolved.provider.steerSupported(resolved.session.providerSessionId)))
       throw new Error(`${input.agent} bridge does not support reliable steering`);
+    if (input.interrupt) await this.assertCanInterruptForSteer(input.agent, resolved);
     const active = await resolved.provider.activeSteerRun(resolved.session.providerSessionId);
     if (active.state === "idle") return { outcome: "idle" };
     if (active.state !== "running") throw new Error("The active turn is not ready to steer");
@@ -1216,7 +1226,7 @@ export class NativeAgentPromptDispatch {
       resolved.key,
       input.messageId,
       active.runId,
-      machineFilter ? { machineFilter } : {},
+      { ...(machineFilter ? { machineFilter } : {}), interrupt: input.interrupt === true },
     );
     if (!pending) return null;
     const outcome = await this.dispatchPersistedSteer(
@@ -1227,6 +1237,21 @@ export class NativeAgentPromptDispatch {
     );
     this.host.projections.invalidateProjection(resolved.key);
     return outcome;
+  }
+
+  /** "Interrupt and send" on a session that cannot do it is refused, never sent as a plain steer. */
+  private async assertCanInterruptForSteer(
+    agent: NativeAgentProjectionInput["agent"],
+    resolved: { session: PersistedNativeAgentSession; provider: NativeAgentRuntimeProvider },
+  ): Promise<void> {
+    const support = await readSteerSupport(
+      nativeCapabilities(agent),
+      resolved.provider,
+      resolved.session.providerSessionId,
+    );
+    if (!support.interruptAndSend) {
+      throw new Error(`${agent} cannot stop its current step to read a message`);
+    }
   }
 
   /**
@@ -1361,6 +1386,7 @@ export class NativeAgentPromptDispatch {
     if (!(await resolved.provider.steerSupported(resolved.session.providerSessionId))) {
       throw new Error(`${input.agent} bridge does not support reliable steering`);
     }
+    if (action.interrupt) await this.assertCanInterruptForSteer(input.agent, resolved);
     const active = await resolved.provider.activeSteerRun(resolved.session.providerSessionId);
     if (active.state === "unsupported") {
       throw new Error(`${input.agent} does not support reliable steering`);
@@ -1383,6 +1409,7 @@ export class NativeAgentPromptDispatch {
       ...(action.onMissedTurn ? { onMissedTurn: action.onMissedTurn } : {}),
       ...(action.turnRequestId ? { turnRequestId: action.turnRequestId } : {}),
       ...(origin ? { origin } : {}),
+      ...(action.interrupt ? { interrupt: true as const } : {}),
       state: "prepared",
       createdAt: new Date().toISOString(),
     };
@@ -1440,7 +1467,7 @@ export class NativeAgentPromptDispatch {
         await this.host.storage.clearPendingNativeAgentSteer(key, pending.requestId);
         return { outcome: "mismatch" };
       }
-      return await this.host.promptQueues.withSessionMutationFence(
+      const outcome = await this.host.promptQueues.withSessionMutationFence(
         {
           environmentId: session.environmentId,
           agent: session.agent,
@@ -1457,6 +1484,7 @@ export class NativeAgentPromptDispatch {
                 requestId: pending.requestId,
                 expectedRunId: pending.expectedRunId,
                 ...(pending.origin ? { origin: pending.origin } : {}),
+                ...(pending.interrupt ? { interrupt: true as const } : {}),
               }),
             options,
           ),
@@ -1464,6 +1492,10 @@ export class NativeAgentPromptDispatch {
         // it hands off its identity write (`progressive-session-state.ts`).
         { steer: true },
       );
+      if (outcome.outcome === "applied" && outcome.reading === "waiting") {
+        this.host.wakeWaitingSteers(session);
+      }
+      return outcome;
     } catch (error) {
       if (
         error instanceof PendingNativeAgentDispatchError ||

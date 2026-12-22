@@ -142,7 +142,7 @@ export class MultiReviewWorkerMail implements PipelineWorkerMailPort {
       const provider = await this.deps.provider(located.workflow, located.reviewer);
       if (!provider.steerStatus) return "unknown";
       const status = await provider.steerStatus(sessionId, requestId);
-      return status === "dispatched"
+      return status === "dispatched" || status === "waiting"
         ? "dispatched"
         : status === "absent"
           ? "not-dispatched"

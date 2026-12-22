@@ -57,6 +57,7 @@ import type {
   NativeAgentDispatchOutcome,
   NativeAgentTurnLimits,
 } from "./native-deliveries.js";
+import type { WaitingSteerEvidence } from "./native-waiting-steers.js";
 import type { CoordinatorsStorage } from "./coordinators.js";
 import type { BugReportsStorage } from "./bug-reports.js";
 import type { GraphTemplatesStorage } from "./graph-templates.js";
@@ -1548,7 +1549,7 @@ export class StorageService {
     key: string,
     messageId: string,
     expectedRunId: string,
-    options: { machineFilter?: readonly string[] } = {},
+    options: { machineFilter?: readonly string[]; interrupt?: boolean } = {},
   ): Promise<PersistedNativeAgentPendingSteer | null> {
     return this.repos.nativeAgentDeliveries.reservePromptQueueSteer(
       key,
@@ -1561,9 +1562,16 @@ export class StorageService {
   reconcileNativeAgentSteer(
     key: string,
     requestId: string,
-    readStatus: () => Promise<"dispatched" | "absent" | "unknown">,
+    readStatus: () => Promise<"dispatched" | "waiting" | "absent" | "unknown">,
   ): Promise<"dispatched" | "absent" | undefined> {
     return this.repos.nativeAgentDeliveries.reconcileNativeAgentSteer(key, requestId, readStatus);
+  }
+
+  settleWaitingNativeAgentSteers(
+    key: string,
+    evidence: readonly WaitingSteerEvidence[],
+  ): Promise<{ settled: boolean; remaining: number }> {
+    return this.repos.nativeAgentDeliveries.settleWaitingNativeAgentSteers(key, evidence);
   }
 
   recoverPromptQueueSteer(key: string, requestId: string): Promise<void> {
@@ -1588,7 +1596,7 @@ export class StorageService {
     key: string,
     requestId: string,
     replacementRequestId: string,
-    readStatus: () => Promise<"dispatched" | "absent" | "unknown">,
+    readStatus: () => Promise<"dispatched" | "waiting" | "absent" | "unknown">,
   ): ReturnType<NativeAgentDeliveries["handOffWithdrawnNativeAgentSteer"]> {
     return this.repos.nativeAgentDeliveries.handOffWithdrawnNativeAgentSteer(
       key,

@@ -637,6 +637,7 @@ export function registerNativeAgentCommands(
       agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
       logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
       messageId: asNonBlankString(args.messageId, "messageId"),
+      ...(args.interrupt === true ? { interrupt: true } : {}),
     });
   });
 

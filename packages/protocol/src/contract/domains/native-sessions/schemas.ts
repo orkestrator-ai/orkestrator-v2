@@ -519,9 +519,30 @@ export const PendingSteerSchema = openRecord({
    * replacement can be retried under the same id.
    */
   replacementRequestId: optionalString,
+  /** "Interrupt and send": stop the running step first, so this is read next. */
+  interrupt: Schema.optional(Schema.Literal(true)),
   createdAt: Schema.String,
 });
 export type PersistedNativeAgentPendingSteer = Mutable<typeof PendingSteerSchema.Type>;
+
+/**
+ * `PersistedNativeAgentWaitingSteer`: a steer the provider accepted and holds
+ * until its current step ends (Claude). Kept until the provider says the agent
+ * read it, or that it never will: then it goes back to the queue.
+ */
+export const WaitingSteerSchema = openRecord({
+  requestId: Schema.String,
+  /** The conversation that holds it. */
+  providerSessionId: Schema.String,
+  text: Schema.String,
+  expectedRunId: Schema.String,
+  turnRequestId: optionalString,
+  interrupt: Schema.optional(Schema.Literal(true)),
+  /** The queued message it was, with its settings, when it came from the queue. */
+  queueMessage: Schema.optional(Schema.Unknown),
+  createdAt: Schema.String,
+});
+export type PersistedNativeAgentWaitingSteer = Mutable<typeof WaitingSteerSchema.Type>;
 
 /** `PersistedNativeAgentRetiredDispatch`: the last parked dispatch the backend retired. */
 export const RetiredDispatchSchema = openRecord({
@@ -610,6 +631,8 @@ const nativeAgentSessionFields = {
   pendingDispatch: Schema.optional(PendingDispatchSchema),
   /** Retained until an ambiguous steer is reconciled or discarded. */
   pendingSteer: Schema.optional(PendingSteerSchema),
+  /** Accepted steers the agent has not read yet, oldest first. */
+  waitingSteers: Schema.optional(mutableArray(WaitingSteerSchema)),
   /** The last parked dispatch the backend retired (content-free; read through its reader). */
   retiredDispatch: selfValidated<PersistedNativeAgentRetiredDispatch>(),
   /**
@@ -704,6 +727,8 @@ export const NativeAgentProjectionSchema = openRecord({
   queue: optionalObject,
   notices: Schema.optional(Schema.Array(OpenObject)),
   recoverableDispatch: optionalObject,
+  /** Steers the agent has not read yet (Claude), oldest first. */
+  waitingSteers: Schema.optional(Schema.Array(OpenObject)),
   suggestedPrompt: optionalString,
   revision: Schema.optional(Schema.Finite),
   generation: Schema.optional(Generation),
@@ -735,6 +760,8 @@ export const SessionActionOutcomeSchema = openRecord({
   requestId: optionalString,
   /** A steer that missed its turn: `new-turn` or `queued` (0005 task 10). */
   deliveredAs: optionalString,
+  /** `waiting` when an applied steer has been accepted but not read yet. */
+  reading: optionalString,
   /** A `switch-branch` that asked for a summary: whether Pi kept one. */
   summarized: optionalBoolean,
 });

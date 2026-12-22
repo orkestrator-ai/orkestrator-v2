@@ -891,6 +891,13 @@ export type NativeAgentDispatchOutcome =
  * exposes only this content-free descriptor; retrying is a backend intent so
  * every renderer/provider uses the same idempotent recovery path.
  */
+/** A steer the agent accepted and has not read: it waits for the current step. */
+export interface NativeAgentWaitingSteer {
+  requestId: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface NativeAgentRecoverableDispatch {
   requestId: string;
   createdAt: string;
@@ -1082,6 +1089,11 @@ export interface NativeAgentCapabilities {
     redo?: boolean;
     share?: boolean;
     steer?: boolean;
+    /**
+     * A steer can stop the running step so the message is read next
+     * ("Interrupt and send"). Without it a steer waits for that step.
+     */
+    interruptAndSend?: boolean;
     /** The backend's `/goal` loop runs on this platform (`docs/architecture/goals.md`). */
     goal?: boolean;
     /** `/subork` and the `ask_agents` tool work on this platform (`docs/architecture/suborks.md`). */
@@ -1264,7 +1276,13 @@ function platformCapabilities(agent: AgentPlatform): NativeAgentCapabilities {
         // Claude's permission mode rides on each prompt request.
         modeScope: "turn",
       },
-      actions: { compact: true, compactInstructions: true, rewindFiles: true, steer: true },
+      actions: {
+        compact: true,
+        compactInstructions: true,
+        rewindFiles: true,
+        steer: true,
+        interruptAndSend: true,
+      },
       // Questions through `AskUserQuestion`, plan approvals through
       // `ExitPlanMode`, tool approvals through `canUseTool` (raised only
       // under an `ask` execution policy), and MCP elicitations through
@@ -1434,6 +1452,11 @@ export type NativeAgentSessionAction =
        * steer joins whichever run is running when the backend reads it.
        */
       expectedRunId?: string;
+      /**
+       * Stop the running step first, so this is the next thing the agent
+       * reads. Only for a session whose `actions.interruptAndSend` is set.
+       */
+      interrupt?: boolean;
     }
   | { kind: "review" }
   | { kind: "rewind-messages"; messageId: string }
@@ -1478,6 +1501,8 @@ export type NativeAgentSessionActionOutcome =
       outcome: "applied" | "idle" | "mismatch" | "unknown";
       /** A steer that missed its turn and was delivered another way. */
       deliveredAs?: NativeAgentSteerDelivery;
+      /** An applied steer the agent has not read yet: it waits for the current step. */
+      reading?: "waiting";
       shareUrl?: string;
       preview?: unknown;
       requestId?: string;
@@ -2877,6 +2902,8 @@ export interface NativeAgentSessionProjection<TMessage = unknown> {
   notices?: NativeAgentNotice[];
   /** Content-free marker for an idempotent backend-owned retry. */
   recoverableDispatch?: NativeAgentRecoverableDispatch;
+  /** Steers waiting for the agent's current step, oldest first. Absent: none. */
+  waitingSteers?: NativeAgentWaitingSteer[];
   /** The last parked dispatch the backend retired on its own; absent from older backends. */
   retiredDispatch?: NativeAgentRetiredDispatch;
   backgroundTasks?: NativeAgentBackgroundTaskSummary[];
@@ -2988,6 +3015,8 @@ export interface NativeAgentSessionStateView {
    */
   notices: NativeAgentNotice[];
   recoverableDispatch?: NativeAgentRecoverableDispatch;
+  /** Steers waiting for the agent's current step, oldest first. Absent: none. */
+  waitingSteers?: NativeAgentWaitingSteer[];
   retiredDispatch?: NativeAgentRetiredDispatch;
   backgroundTasks?: NativeAgentBackgroundTaskSummary[];
   suggestedPrompt?: string;

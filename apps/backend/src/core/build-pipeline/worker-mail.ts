@@ -215,7 +215,7 @@ export class BuildPipelineWorkerMail implements PipelineWorkerMailPort {
       const provider = await this.agents.provider(pipeline, live.agent);
       if (!provider.steerStatus) return "unknown";
       const status = await provider.steerStatus(live.sessionId, requestId);
-      return status === "dispatched"
+      return status === "dispatched" || status === "waiting"
         ? "dispatched"
         : status === "absent"
           ? "not-dispatched"

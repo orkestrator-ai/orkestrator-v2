@@ -396,11 +396,20 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     return this.steerQualification.supported(sessionId);
   }
 
-  async steerStatus(sessionId: string, requestId: string): Promise<ProviderSteerDispatchStatus> {
+  steerInterruptSupported(sessionId: string): Promise<boolean> {
+    return this.steerQualification.interruptSupported(sessionId);
+  }
+
+  async steerStatus(
+    sessionId: string,
+    requestId: string,
+    expectedRunId?: string,
+  ): Promise<ProviderSteerDispatchStatus> {
     const response = await bridgeFetch(
       this.connection,
       `/session/${encodeURIComponent(sessionId)}/steer/dispatch` +
-        `?requestId=${encodeURIComponent(requestId)}`,
+        `?requestId=${encodeURIComponent(requestId)}` +
+        (expectedRunId ? `&expectedRunId=${encodeURIComponent(expectedRunId)}` : ""),
       {},
       this.fetchImpl,
     );
@@ -408,8 +417,12 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     const body = asRecord(
       await boundedJson(response, `${this.agent} steer status`).catch(() => null),
     );
-    if (body?.dispatch === "dispatched") return "dispatched";
-    if (body?.dispatch === "absent") return "absent";
+    // Claude also says whether the agent has read it. Its `unknown` means the
+    // bridge that sent it is gone and nothing shows the agent ever got it.
+    if (body?.reading === "read") return "dispatched";
+    if (body?.reading === "waiting") return "waiting";
+    if (body?.reading === "unread" || body?.dispatch === "absent") return "absent";
+    if (body?.dispatch === "dispatched" && body.reading === undefined) return "dispatched";
     return "unknown";
   }
 
@@ -1361,6 +1374,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
               input: action.text,
               requestId: action.requestId,
               expectedRunId: action.expectedRunId,
+              ...(action.interrupt ? { interrupt: true } : {}),
             }),
           },
           this.fetchImpl,
@@ -1385,7 +1399,9 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       if (payload?.outcome === "idle") return { outcome: "idle" };
       if (payload?.outcome === "mismatch") return { outcome: "mismatch" };
       await assertOkWithErrorDetail(response, `${this.agent} steer`);
-      return { outcome: "applied" };
+      return payload?.reading === "waiting"
+        ? { outcome: "applied", reading: "waiting" }
+        : { outcome: "applied" };
     }
     if (
       (this.agent === "codex" || this.agent === "cursor" || this.agent === "pi") &&

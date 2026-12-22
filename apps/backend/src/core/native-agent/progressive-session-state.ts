@@ -37,7 +37,9 @@ import {
   type NativeAgentTranscriptProjectionHost,
   type NativeAgentProjectionContext,
   goalProjectionField,
+  waitingSteersProjectionField,
 } from "./projection-context.js";
+import { readSteerSupport, withSteerSupport } from "./steer-support.js";
 import { projectedAsyncQuestionResponses } from "./async-question-responses.js";
 import { nativeAgentQueueEditingField } from "./queue-editing.js";
 import { sameJsonEncoding } from "./json-equality.js";
@@ -126,7 +128,9 @@ export class NativeAgentProgressiveSessionState {
   private async latestParkedRecord(
     key: string,
     loaded: PersistedNativeAgentSession,
-  ): Promise<Pick<PersistedNativeAgentSession, "pendingDispatch" | "pendingSteer">> {
+  ): Promise<
+    Pick<PersistedNativeAgentSession, "pendingDispatch" | "pendingSteer" | "waitingSteers">
+  > {
     const latest = await this.storage.getNativeAgentSession(key).catch(() => null);
     return latest && latest.providerSessionId === loaded.providerSessionId ? latest : loaded;
   }
@@ -187,14 +191,14 @@ export class NativeAgentProgressiveSessionState {
       advertisedCapabilities.queue
         ? this.storage.getPromptQueue(`${input.agent}\0${input.logicalSessionKey}`)
         : Promise.resolve(null),
-      advertisedCapabilities.actions?.steer
-        ? (resolved.provider
-            .steerSupported?.(resolved.session.providerSessionId)
-            .catch(() => false) ?? Promise.resolve(false))
-        : Promise.resolve(false),
+      readSteerSupport(
+        advertisedCapabilities,
+        resolved.provider,
+        resolved.session.providerSessionId,
+      ),
     ]);
     // A failed source read ends the phase too, so `unavailable` keeps its time.
-    const [snapshot, interactionSnapshot, queue, steerSupported] = await sourceReads.finally(() =>
+    const [snapshot, interactionSnapshot, queue, steerSupport] = await sourceReads.finally(() =>
       timer?.sourceEnded(),
     );
     if (snapshot.status === "missing") return null;
@@ -229,14 +233,14 @@ export class NativeAgentProgressiveSessionState {
       liveInteractionKinds === undefined
         ? sessionCapabilities
         : { ...sessionCapabilities, interactions: { kinds: liveInteractionKinds } };
-    if (capabilities.actions?.steer && !steerSupported) {
+    if (capabilities.actions?.steer && !steerSupport.steer) {
       log.debug("steer.capability-cleared", {
         agent: input.agent,
         environmentId: input.environmentId,
         status: snapshot.status,
       });
-      capabilities = { ...capabilities, actions: { ...capabilities.actions, steer: false } };
     }
+    capabilities = withSteerSupport(capabilities, steerSupport);
     const stateSnapshot = snapshot as ProviderSessionStateSnapshot;
     const lastAssistant = lastAssistantModelRef(
       "messages" in stateSnapshot && Array.isArray(stateSnapshot.messages)
@@ -326,6 +330,7 @@ export class NativeAgentProgressiveSessionState {
         resolved.provider,
       );
     }
+    if (!input.seedSession) this.host.watchWaitingSteers(resolved.session);
     const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
     const retiredDispatch = projectedRetiredDispatch(
       input.agent,
@@ -458,6 +463,7 @@ export class NativeAgentProgressiveSessionState {
           }
         : {}),
       ...(retiredDispatch ? { retiredDispatch } : {}),
+      ...waitingSteersProjectionField(parked),
       ...(stateSnapshot.backgroundTasks ? { backgroundTasks: stateSnapshot.backgroundTasks } : {}),
       ...(stateSnapshot.suggestedPrompt ? { suggestedPrompt: stateSnapshot.suggestedPrompt } : {}),
       ...(stateSnapshot.completionBlockedByBackgroundTasks === undefined

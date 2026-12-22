@@ -125,6 +125,8 @@ export interface NativeAgentPromptQueueDispatcherHost {
     requestId: string,
     provider?: NativeAgentRuntimeProvider,
   ): Promise<SettledSteer>;
+  /** Ask the provider now about a session's accepted but unread steers. */
+  wakeWaitingSteers(session: PersistedNativeAgentSession): void;
 }
 
 /**
@@ -673,7 +675,15 @@ export class NativeAgentPromptQueueDispatcher {
     // holds the queue: dispatch would refuse every prompt while it is parked,
     // and counting those refusals parked the head with a class name as its
     // error. Retry, Discard and a settled steer each wake the queue again.
-    if ((await this.storage.getNativeAgentSession(sessionStorageKey))?.pendingSteer) return;
+    const holder = await this.storage.getNativeAgentSession(sessionStorageKey);
+    if (holder?.pendingSteer) return;
+    // A steer the agent has not read yet was sent ahead of this queue. If its
+    // turn has ended it goes back to the front, so nothing may pass it. The
+    // answer wakes the queue again.
+    if (holder?.waitingSteers?.length) {
+      this.host.wakeWaitingSteers(holder);
+      return;
+    }
 
     const head = queue.inFlight?.message ?? queue.messages[0];
     /*

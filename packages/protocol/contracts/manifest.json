@@ -322,7 +322,7 @@
       "read": false,
       "critical": ["executionProfileId", "expectedProviderSessionId", "interactionPolicy"],
       "argsDigest": "sha256:d0b2eb336ad3835362b1321dec8dc8153c4457778c79b7c868222b0817d1cbdb",
-      "resultDigest": "sha256:515c5e056d0123dc88f57df99d781deff992bef30ae4a9d68319b7923b24eacc"
+      "resultDigest": "sha256:9805820f6f45321080d258c2cbf686a5328fe273538cc5d44b60ea2d22d3416c"
     },
     "allow_controller": {
       "domain": "nodes",
@@ -2739,7 +2739,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "dismiss_native_async_question": {
       "domain": "native-sessions",
@@ -2813,7 +2813,7 @@
         "schema"
       ],
       "argsDigest": "sha256:8f66c5770b2b1c5c0f1f9c592229cb52771b7abcc0b1d7d60b2daaef9f552923",
-      "resultDigest": "sha256:c62104aebfa86b5f4b578a0a6b998b92508cb4e3f47c003862aa1dab7cab07c5"
+      "resultDigest": "sha256:d8733ccc50264e4172790a6028b1d9401aaa3a41adf9e8e868525037bf4555f6"
     },
     "docker_cleanup_execute": {
       "domain": "docker",
@@ -2930,7 +2930,7 @@
       "read": false,
       "critical": ["executionProfileId", "interactionPolicy"],
       "argsDigest": "sha256:3576b4142c833df64f049cd2edf63e9686e4373962904a67a6c61655f4f3b35a",
-      "resultDigest": "sha256:197283eba226d0e619237f06d35df3d83d353d78aa13df9d05dbb20fc5a55a5b"
+      "resultDigest": "sha256:cc8cfa81dd0280672a385195b3a5cbd83cb649bc7dfb138186f56f29896020b1"
     },
     "ensure_project_coordinator": {
       "domain": "coordinator",
@@ -3317,7 +3317,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:249abc02dc153a162e91c1842103c58dc082ed338f8e1bd1f459975919ed8269",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "get_build_pipeline_worker_transcript": {
       "domain": "pipelines",
@@ -4532,7 +4532,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:d198a2bd74f031b15c3b1e016524fab5f80eb771217b2f86a2777246968af3af",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "get_multi_review_reviewer_tool_details": {
       "domain": "multi-review",
@@ -4640,7 +4640,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:fa9250a645e039fb74f8f68d64afb9ef3d4a46a2736a12bd043063948fd1e17f",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "get_native_agent_session": {
       "domain": "native-sessions",
@@ -4649,7 +4649,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:afe1facd0708f476c5f139b9b8e61cb9cd592626871f261eb7f3c157e679ba8b"
+      "resultDigest": "sha256:83047911a8a084627c042bae4e5566ffadb919f60b1b8301fbd340988275cf67"
     },
     "get_native_agent_session_account": {
       "domain": "accounts",
@@ -6997,7 +6997,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:9fa7b6ff00ba95ffd3d02cd8bf069ebebf5096083e5ab21d4b8ef34e65c9fc70",
-      "resultDigest": "sha256:cbcf0418aef7fc94482bdba2c5bbd36b0a416c46f8b7693d19b18954a0cc5cc3"
+      "resultDigest": "sha256:355ac87a971e39ad94f93b957f16c37ca80e65bd5935163d4d859ab3e3b4919e"
     },
     "place_node_mail_attachments": {
       "domain": "node-mail",
@@ -7609,7 +7609,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:4fe452be363e5879eab2d6fb49b4dbc5ca5c26ffef9cd97fbb37e7708a775565"
+      "resultDigest": "sha256:e8d58256545c4b55953f5eba1c8d512a5785f32c75419b5e554bbd5ecf202b8a"
     },
     "refresh_native_agent_models": {
       "domain": "native-sessions",
@@ -7618,7 +7618,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "register_preview_service": {
       "domain": "previews",
@@ -8149,7 +8149,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:3ab9b06e80e57440c0872cf92c3a8328672bc0a70b007bdaf98156a54a97515c",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "resume_project_coordinator": {
       "domain": "coordinator",
@@ -9663,9 +9663,9 @@
       "since": 1,
       "access": "workspace",
       "read": false,
-      "critical": [],
-      "argsDigest": "sha256:6f10b67576dbc139a6b61159601852a68a1a20cde55ae8ebc4490745c44d9678",
-      "resultDigest": "sha256:bee5b34268bbe1dd2c63ce5b8a592811bb31cd4cf013b54f28fee39aaebf19e0"
+      "critical": ["interrupt"],
+      "argsDigest": "sha256:aea194f5fe468aea4e34a3072bebf9466c969a0469d8071b215f3d6c266af53d",
+      "resultDigest": "sha256:7ef52c6b301089bb8bd964acbd9baf7e4491371f4a8164b7f954e9110a091140"
     },
     "steer_queued_build_pipeline_message": {
       "domain": "pipelines",
@@ -9845,7 +9845,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:bea935b60ba13227953a1beb6c7266fd8ca9b6920e64de2a834a520808ea7768",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "stop_native_agent_session": {
       "domain": "native-sessions",
@@ -9854,7 +9854,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "stop_native_agent_suborks": {
       "domain": "native-sessions",
@@ -10394,7 +10394,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:2cdcfde1f2b75ef56edc7e90bb44642662da2d47f6dc2fa9f9bd525f0db02f13",
-      "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
+      "resultDigest": "sha256:5a43355f8d53cc22529fcb9d81ec01cf55f807b6b50ccea7d0970b5d913bcc5f"
     },
     "update_node": {
       "domain": "nodes",

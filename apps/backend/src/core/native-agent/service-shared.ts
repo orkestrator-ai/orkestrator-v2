@@ -87,6 +87,7 @@ import type {
   PersistedNativeAgentSession,
   PersistedNativeAgentPendingDispatch,
   PersistedNativeAgentPendingSteer,
+  PersistedNativeAgentWaitingSteer,
 } from "../models.js";
 import type { AgentSessionOwner } from "@orkestrator/protocol/coordinator";
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
@@ -1235,6 +1236,7 @@ export type {
   PersistedNativeAgentSession,
   PersistedNativeAgentPendingDispatch,
   PersistedNativeAgentPendingSteer,
+  PersistedNativeAgentWaitingSteer,
   StorageService,
   BridgeConnection,
   NativeAgentRuntimeProvider,

@@ -63,6 +63,8 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
         "A session title strategy failed, so the next is tried. Content-free: the error can quote the prompt.",
       "steer.qualification-failed":
         "A bridge's steer qualification failed or answered non-OK, so steering is not offered. Agent and status code or error class only.",
+      "steer.reading-unavailable":
+        "Whether the agent has read an accepted steer could not be asked; it is asked again. Identifiers and error class only.",
       "steer.capability-cleared":
         "A projection cleared `actions.steer` because its bridge did not qualify. Identifiers and turn status only.",
       "queue.turn-not-running":

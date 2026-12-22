@@ -98,8 +98,20 @@ export const RAM_AVAILABLE_CACHE_MS = GPU_AVAILABLE_CACHE_MS;
 export const RAM_UNAVAILABLE_CACHE_MS = 30_000;
 export const DARWIN_GPU_SAMPLE_COUNT = 2;
 const DARWIN_GPU_SAMPLE_GAP_MS = 80;
-const CPU_BASELINE_MAX_AGE_MS = 5_000;
-const CPU_MIN_INTERVAL_MS = 100;
+/**
+ * CPU is averaged over the time since the last reading, up to this long. It
+ * must stay above the renderer's idle cadence (`SYSTEM_USAGE_IDLE_POLL_MS`,
+ * 30 s) with room for a late poll; otherwise every idle reading falls back to a
+ * `CPU_FRESH_SAMPLE_MS` point sample and misses the work between polls.
+ */
+const CPU_BASELINE_MAX_AGE_MS = 45_000;
+/**
+ * A reading sooner than this after the last one reuses its figure, so a second
+ * client polling just behind the first does not get a momentary sample. It must
+ * stay below the fastest client cadence (3 s).
+ */
+const CPU_MIN_INTERVAL_MS = 2_000;
+/** The point sample taken when there is no recent reading to average from. */
 const CPU_FRESH_SAMPLE_MS = 200;
 /** How long a filesystem read may hold up a sample; the same bound as the spawned probes. */
 export const USAGE_SOURCE_TIMEOUT_MS = 1_500;

@@ -315,6 +315,59 @@ describe("system usage", () => {
     expect((await read("/data")).cpuPercent).toBe(80);
   });
 
+  describe("CPU over the idle 30-second cadence", () => {
+    /** A one-CPU host whose counters advance with the clock, busy only when told to be. */
+    function idleHost() {
+      const host = { clock: 0, idle: 0, busy: 0, freshBaselines: 0 };
+      const pass = (milliseconds: number, busy = false) => {
+        host.clock += milliseconds;
+        host[busy ? "busy" : "idle"] += milliseconds;
+      };
+      const read = createSystemUsageReader({
+        platform: "linux",
+        cpus: () => [cpu(host.idle, host.busy)],
+        totalMemory: () => 1_000,
+        freeMemory: () => 500,
+        diskPercent: async () => 20,
+        gpuPercent: async () => null,
+        now: () => host.clock,
+        delay: async (milliseconds) => {
+          host.freshBaselines += 1;
+          pass(milliseconds);
+        },
+      });
+      return { host, pass, read };
+    }
+
+    test("a burst between two idle reads is averaged in, not missed", async () => {
+      const { host, pass, read } = idleHost();
+      expect((await read("/data")).cpuPercent).toBe(0);
+      pass(10_000);
+      pass(3_000, true);
+      pass(17_000);
+      expect((await read("/data")).cpuPercent).toBe(10);
+      // A read that arrives late still covers the whole time since the last one.
+      pass(4_000, true);
+      pass(36_000);
+      expect((await read("/data")).cpuPercent).toBe(10);
+      expect(host.freshBaselines).toBe(1);
+    });
+
+    test("a second client reading just after the first gets the same average", async () => {
+      const { pass, read } = idleHost();
+      await read("/data");
+      pass(3_000, true);
+      pass(27_000);
+      expect((await read("/data")).cpuPercent).toBe(10);
+      pass(150);
+      expect((await read("/data")).cpuPercent).toBe(10);
+      // Reusing the figure must not discard the time it did not cover.
+      pass(3_000, true);
+      pass(26_850);
+      expect((await read("/data")).cpuPercent).toBe(10);
+    });
+  });
+
   test("coalesces overlapping reads instead of consuming a near-zero CPU interval", async () => {
     let clock = 0;
     const sampleDelay = deferred<void>();

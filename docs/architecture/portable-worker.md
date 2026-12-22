@@ -927,5 +927,6 @@ stayed stopped.
    projects and provider sign-ins are still there.
 6. With `ork-worker helper on`, update a paired worker between two published
    releases from **Settings → Machines → Updates**. Repeat the turning on and
-   one update with Docker Desktop on macOS and with rootless Docker, where the
-   socket and the file owners differ, and on arm64.
+   one update with Docker Desktop on macOS, where the socket and the file
+   owners differ, and on arm64. With rootless Docker only the turning on and
+   off was checked, so an update there is still open too.

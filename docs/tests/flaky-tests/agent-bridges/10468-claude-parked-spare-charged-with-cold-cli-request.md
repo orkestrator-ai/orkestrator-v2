@@ -24,7 +24,10 @@
 - **Fix:** each CLI has a base URL of its own, so a request counts against the
   CLI that sent it. A request outside every such URL still counts against the
   spare. The new test `a spare that calls the model is reported, and a closed
-  CLI's late call is not` proves that a real parked call still fails.
+  CLI's late call is not` sends one request to the parked spare's URL and one
+  to the closed CLI's, on different paths, before the real parked snapshot, and
+  expects only the spare's. It fails when that snapshot is empty, is taken
+  after the claim, or credits the other CLI.
 - **Reproduced:** yes — with three CPU burners on four cores, 9 of 12 probe
   runs on the base saw the request.
 - **Stress:** the whole file passed 12 of 12 under the same contention, seven

@@ -197,8 +197,9 @@ the same call site and timing in common. Resolve it once `Native menu
 (windows-latest)` has passed for several runs with the fix. If it recurs, the
 cause there is different.
 
-These specs still call `closeDevTools()` directly in an evaluate and can hit
-the same crash: `log-controls-packaged-electron.spec.ts`,
-`local-gateway-transport-electron.spec.ts`,
-`local-gateway-transport-cpu-electron.spec.ts` and
-`service-preview-electron.spec.ts`.
+The other specs that closed DevTools directly in an evaluate now defer it too.
+`log-controls-packaged-electron.spec.ts` and
+`local-gateway-transport-electron.spec.ts` use the helper.
+`local-gateway-transport-cpu-electron.spec.ts` (a bare inspector client) and
+`service-preview-electron.spec.ts` (a view, not a window) call `setImmediate`
+themselves. `git grep closeDevTools -- e2e` finds no direct close.

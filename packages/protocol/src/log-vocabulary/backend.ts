@@ -32,6 +32,8 @@ export const BACKEND_LOG_AREAS = defineLogAreas({
       "ssh-socket.missing": "No usable SSH agent socket was found.",
       "standalone-updater.mismatch":
         "--standalone-updater does not match --data-dir, so self-update is off.",
+      "remote-access.controller-key-unusable":
+        "The desktop announced a Remote access controller key but sent no usable one, so this run uses a new key.",
       "instance.publish-failed": "The instance descriptor could not be published.",
       "instance.republish-failed":
         "The instance descriptor could not be republished; a later pass retries.",

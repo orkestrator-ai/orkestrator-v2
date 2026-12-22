@@ -20,6 +20,9 @@ import {
   forgetNodeCommand,
   getNodeStatusCommand,
   getNodeDiagnosticsCommand,
+  getRemoteAccessCommand,
+  manageRemoteAccessCommand,
+  remoteShellExchangeCommand,
   getNodeSummariesCommand,
   getPortalLayoutCommand,
   getFileSyncMachinesCommand,
@@ -59,6 +62,7 @@ import {
   updatePortalLayoutCommand,
   updateRepositoryEnvironmentOrderCommand,
   watchNodeEventsCommand,
+  type RemoteAccessView,
 } from "@orkestrator/protocol/contract/domains/nodes";
 import { workerSessionActivity } from "../worker-session-activity.js";
 import { parseNodeImportEntries } from "@orkestrator/protocol/command-nodes";
@@ -92,7 +96,8 @@ import {
 
 import { registerHomeUpdates } from "./registry-home-updates.js";
 import { registerHomeDelegation } from "./registry-home-delegation.js";
-import type { CommandContext } from "./context.js";
+import type { CommandContext, CommandInvocation } from "./context.js";
+import type { RemoteAccessActor } from "../nodes/index.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { coordinatorDeliverNowResult, settleCoordinatorDeliverNow } from "../coordinator/index.js";
 import {
@@ -110,6 +115,23 @@ import {
   type NodePortal,
   type NodeService,
 } from "../nodes/index.js";
+
+function remoteAccess(context: CommandContext) {
+  if (!context.remoteAccess) throw new Error("Remote access is unavailable on this backend.");
+  return context.remoteAccess;
+}
+/** Who is behind a Remote access call. Only transport metadata can say. */
+function remoteAccessActor(
+  context: CommandContext,
+  invocation?: CommandInvocation,
+): RemoteAccessActor {
+  if (invocation?.desktopRemoteAccess) return { desktop: true };
+  const link = invocation?.diagnosticsLink;
+  if (!link) return {};
+  return nodes(context).admitsShell(link, invocation?.shellProof)
+    ? { controllerId: link.controllerId }
+    : { unconfirmed: true };
+}
 
 function safeInteger(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -184,9 +206,26 @@ export function registerNodeCommands(register: CommandRegistrar): void {
 
   // Leaf side.
   register(getNodeDiagnosticsCommand, readNodeDiagnostics);
+  register(getRemoteAccessCommand, async (args, context, invocation) =>
+    remoteAccess(context).view(args.pendingOnly, remoteAccessActor(context, invocation)),
+  );
+  // A controller can administer its leaf. Only the source desktop can answer
+  // a pending request, even if another controller is attached.
+  register(manageRemoteAccessCommand, async (args, context, invocation) =>
+    remoteAccess(context).manage(args, remoteAccessActor(context, invocation)),
+  );
+  register(remoteShellExchangeCommand, async (args, context, invocation) => {
+    const link = invocation?.diagnosticsLink;
+    const authorized = link && nodes(context).admitsShell(link, invocation?.shellProof);
+    return remoteAccess(context).exchange(args, authorized ? link : undefined);
+  });
 
   register(attachControllerCommand, async (args, context, invocation) => {
-    return nodes(context).attachController(args, invocation?.diagnosticsLink);
+    return nodes(context).attachController(
+      args,
+      invocation?.diagnosticsLink,
+      invocation?.shellProof,
+    );
   });
 
   // Called by a command node that forgets this node.
@@ -269,9 +308,26 @@ export function registerNodeCommands(register: CommandRegistrar): void {
   // routed read, which the node in turn sees as its own client leaving. A
   // routed write runs to its answer (`routeToNode`).
   register(invokeOnNodeCommand, async (args, context, invocation) => {
-    return invocation?.signal
+    if (args.command === manageRemoteAccessCommand.name) {
+      if (!invocation?.desktopRemoteAccess)
+        throw new Error("Remote access changes require the command machine's local desktop.");
+      return portal(context).invokeOnNode(args, { desktopRemoteAccess: true });
+    }
+    const routed = await (invocation?.signal
       ? portal(context).invokeOnNode(args, { signal: invocation.signal })
-      : portal(context).invokeOnNode(args);
+      : portal(context).invokeOnNode(args));
+    // The node answers this backend, whose link may change its settings. A
+    // window that is not the local desktop may not, whatever the node says.
+    if (
+      args.command === getRemoteAccessCommand.name &&
+      !invocation?.desktopRemoteAccess &&
+      routed.outcome === "ok"
+    )
+      return {
+        ...routed,
+        result: { ...(routed.result as RemoteAccessView), changes: "desktop", unblock: false },
+      };
+    return routed;
   });
 
   register(watchNodeEventsCommand, async (args, context) => {

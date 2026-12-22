@@ -64,6 +64,7 @@ export type CommandContext = {
       target: "host" | "container",
       tabId?: string,
       options?: { credentialsDisabled: true },
+      conversation?: string | null,
     ): AgentToolConnection;
     workflowResultConnection?(
       environmentId: string,
@@ -118,6 +119,8 @@ export type CommandContext = {
   diagnostics?: import("../backend-diagnostics.js").BackendDiagnostics;
   /** Operator-confirmed updates of selected machines. */
   fleetUpdate?: import("./fleet-update.js").FleetUpdateCoordinator;
+  /** Remote shell policy and live sessions on this machine. */
+  remoteAccess?: import("../nodes/index.js").RemoteAccess;
   /** Command-node registry and leaf attachments (docs/architecture/command-nodes.md). */
   nodes?: import("../nodes/index.js").NodeService;
   /** Portal read model, routing and workspaces (command node); client grants (leaf). */
@@ -177,6 +180,9 @@ export type CommandContext = {
  * handler may honour it; most do not, and a call without one runs as before.
  */
 export type CommandInvocation = {
+  /** Verified on the private control listener. Never decoded from the envelope. */
+  readonly desktopRemoteAccess?: true;
+  readonly shellProof?: import("../nodes/index.js").ShellProof;
   readonly diagnosticsLink?: import("../nodes/index.js").DiagnosticsLink;
   readonly domain?: string;
   readonly version?: number;

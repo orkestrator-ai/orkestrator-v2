@@ -451,6 +451,7 @@
     "./chart-svg": "./src/chart-svg.ts",
     "./tabular-export": "./src/tabular-export.ts",
     "./workflow-snapshot": "./src/workflow-snapshot.ts",
+    "./remote-shell-redaction": "./src/remote-shell-redaction.ts",
     "./transcript-artifacts": "./src/transcript-artifacts.ts",
     "./transcript-artifacts-validation": "./src/transcript-artifacts-validation.ts",
     "./artifact-frame-channel": "./src/artifact-frame-channel.ts",

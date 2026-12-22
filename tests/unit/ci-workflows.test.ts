@@ -525,6 +525,8 @@ describe("CI workflow contracts", () => {
       "tmux-hook-signal-docker",
       // M8: the staged ~/.claude.json allowlist and a real Claude start on it.
       "claude-config-filter-docker",
+      // The remote shell's root supervisor adopts and ends real processes.
+      "container-remote-shell-docker",
     ])
       expect(source).toContain(`./tests/${suite}.test.ts --parallel=1`);
     expect(source).toContain(

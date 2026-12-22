@@ -133,6 +133,41 @@ describe("local desktop gateway transport", () => {
     expect(target.orkestrator as unknown).toBe(relayApi);
   });
 
+  test("local and routed Remote access calls, reads included, go through trusted main IPC", async () => {
+    const host = desktopHost();
+    const api = installed(host);
+    const change = { action: "approve", id: "pending", nodeId: "bk_desk" };
+    const routed = {
+      command: "manage_remote_access",
+      nodeId: "bk_leaf",
+      args: { action: "policy" },
+    };
+    // A read is signed too: its answer says whether this window may decide.
+    const routedRead = { command: "get_remote_access", nodeId: "bk_leaf", args: {} };
+    const calls = [
+      ["manage_remote_access", change],
+      ["invoke_on_node", routed],
+      ["get_remote_access", {}],
+      ["invoke_on_node", routedRead],
+    ] as const;
+    for (const [command, args] of calls)
+      await expect(api.invoke(command, args)).rejects.toThrow("IPC path");
+    expect(host.invoke).toHaveBeenCalledTimes(calls.length);
+    for (const [command, args] of calls)
+      expect(host.invoke).toHaveBeenCalledWith(command, args, undefined);
+  });
+
+  test("a routed command that is not Remote access never reaches main IPC", async () => {
+    globalThis.fetch = mock(
+      async () => new Response(JSON.stringify({ result: "from-backend" }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    const host = desktopHost();
+    const api = installed(host);
+    const routed = { command: "get_config", nodeId: "bk_leaf", args: {} };
+    expect(await api.invoke("invoke_on_node", routed)).toBe("from-backend");
+    expect(host.invoke).not.toHaveBeenCalled();
+  });
+
   test("sends a command to the backend with no credential of its own", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {

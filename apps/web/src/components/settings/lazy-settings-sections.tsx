@@ -36,6 +36,9 @@ export const LAZY_SETTINGS_SECTIONS = {
   "self-improvement": lazyWithPreload(
     async () => (await import("./SelfImprovementSettings")).SelfImprovementSettings,
   ),
+  "remote-access": lazyWithPreload(
+    async () => (await import("./RemoteAccessSettings")).RemoteAccessSettings,
+  ),
   permissions: lazyWithPreload(
     async () => (await import("./PermissionsSettings")).PermissionsSettings,
   ),

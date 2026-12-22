@@ -10,6 +10,7 @@
  * project extension, whose shape this bridge cannot know at all — must degrade
  * to a plain card, because these branches run mid-turn.
  */
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import {
   MAX_TOOL_ARGUMENT_BYTES,
   MAX_TOOL_DIFF_BYTES,
@@ -112,7 +113,7 @@ export function renderToolInput(toolName: string, input: unknown): ToolInputRend
   };
   const todos = readTodos(args.todos);
   if (todos.length > 0) rendering.todos = todos;
-  return rendering;
+  return redactRemoteShellPart(rendering);
 }
 
 /**
@@ -177,7 +178,7 @@ export function renderToolCall(
       );
     }
   }
-  return rendered;
+  return redactRemoteShellPart(rendered);
 }
 
 /**

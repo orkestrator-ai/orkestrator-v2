@@ -105,6 +105,60 @@ describe("native agent display-tail checkpoints", () => {
     });
   });
 
+  test("a remote shell's input and output reach neither the view, its details nor the saved preview", async () => {
+    // As a bridge from before the rule would send it.
+    const shell = {
+      type: "tool-invocation",
+      content: "remote_shell",
+      toolName: "mcp__orkestrator__remote_shell",
+      toolUseId: "call-1",
+      toolState: "success",
+      toolArgs: { action: "write", id: "s", input: `marker-typed ${"x".repeat(20_000)}` },
+      toolOutput: `marker-printed ${"y".repeat(20_000)}`,
+    };
+    const stub = createProviderStub("cursor", {
+      transcriptSnapshot: async () => ({
+        messages: [
+          {
+            id: "m1",
+            role: "assistant" as const,
+            content: "",
+            parts: [shell, { type: "subagent", content: "child", subagentActions: [shell] }],
+            createdAt: "2026-09-09T00:00:00.000Z",
+          },
+        ],
+        complete: true,
+        revision: 1,
+        freshness: "current" as const,
+      }),
+    });
+    const provider = async () => stub.provider;
+    await withService({ prefix: "ork-shell-tail-", provider }, async ({ service, storage }) => {
+      await service.ensureSession(identity);
+      const input = { ...identity, viewVersion: 1 as const, liveWindow };
+      const live = await service.getTranscriptUpdate(input);
+      expect(JSON.stringify(live)).toContain("remote_shell");
+      const { parts } = collaborators(service).projections as unknown as {
+        parts: { forTesting(): { toolDetailCache: Map<string, unknown> } };
+      };
+      const details = Array.from(parts.forTesting().toolDetailCache.values());
+      expect(details.length).toBeGreaterThan(0);
+      await collaborators(service).projections.flushDisplayTailPersist(sessionKey);
+      const saved = await storage.getNativeAgentDisplayTail(sessionKey);
+      expect(JSON.stringify(saved)).toContain("remote_shell");
+      await service.shutdown();
+      const restarted = new NativeAgentService(storage, refusingInvoke, { provider });
+      try {
+        const preview = await restarted.getTranscriptUpdate(input);
+        expect(preview).toMatchObject({ status: "snapshot", value: { freshness: "cached" } });
+        for (const value of [live, details, saved, preview])
+          expect(JSON.stringify(value)).not.toContain("marker");
+      } finally {
+        await restarted.shutdown();
+      }
+    });
+  });
+
   test("widening a saved first window keeps the saved rows while a restarted provider is cold", async () => {
     const rows = Array.from({ length: 100 }, (_, i) => ({
       id: String(i),

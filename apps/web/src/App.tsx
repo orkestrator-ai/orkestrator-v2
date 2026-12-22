@@ -79,6 +79,7 @@ import { subscribeToConnections } from "@/lib/connections";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { SshPromptDialog } from "@/components/federation/SshPromptDialog";
 import { FederationEffects } from "@/components/federation/FederationEffects";
+import { RemoteShellApprovalDialog } from "@/components/federation/RemoteShellApprovalDialog";
 import { NodeActionRequestsDialog } from "@/components/federation/NodeActionRequestsDialog";
 import { AlertObserver } from "@/components/layout/AlertObserver";
 import { CoordinatorAccountSwitchNotices } from "@/components/federation/CoordinatorAccountSwitchNotices";
@@ -1421,6 +1422,7 @@ function ConnectedApp() {
         <SshPromptDialog />
         <FederationEffects />
         <NodeActionRequestsDialog />
+        <RemoteShellApprovalDialog />
         <AlertObserver />
         <CoordinatorAccountSwitchNotices />
         <LazyProjectCopyDialog />

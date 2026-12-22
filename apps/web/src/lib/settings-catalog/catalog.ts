@@ -1159,6 +1159,24 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
 
   // --- Permissions, credentials, sounds --------------------------------------------------
   {
+    id: "remote-access.mode",
+    section: "remote-access",
+    label: "Orkestrator shell",
+    description: "Allow interactive agent shells over HTTPS, with or without approval.",
+    aliases: ["remote shell", "SSH", "terminal"],
+    appliesWhen: "immediately",
+    owner: "machine",
+  },
+  {
+    id: "remote-access.machines",
+    section: "remote-access",
+    label: "Machine access",
+    description: "Disable the Orkestrator shell for individual machines.",
+    aliases: ["override", "block"],
+    appliesWhen: "immediately",
+    owner: "machine",
+  },
+  {
     id: "permissions.rules",
     section: "permissions",
     label: "Permission rules",

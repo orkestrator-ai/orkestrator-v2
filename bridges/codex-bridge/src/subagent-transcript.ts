@@ -1,9 +1,14 @@
 import {
+  redactRemoteShellCaller,
+  redactRemoteShellPart,
+} from "@orkestrator/protocol/remote-shell-redaction";
+import {
   moderationNoticeText,
   type NativeAgentModeration,
 } from "@orkestrator/protocol/native-agent";
 import { parseSpawnResult } from "./subagent-spawn.js";
 import { codexModeration } from "./messages/moderation.js";
+import { isShellCallRecord, ShellCells } from "./shell-cells.js";
 
 type ToolState = "success" | "failure" | "pending";
 
@@ -547,14 +552,14 @@ function createActionPart(
 ): TranscriptActionPart {
   const toolArgs = normalizeTranscriptToolArgs(toolName, rawArgs);
 
-  return {
+  return redactRemoteShellPart<TranscriptActionPart>({
     type: "tool-invocation",
     content: toolName,
     toolName,
     toolArgs,
     toolState: state,
     toolTitle: toolName,
-  };
+  });
 }
 
 /**
@@ -583,12 +588,12 @@ export function applyTranscriptToolOutput<
   const serializedOutput = stringifyTranscriptToolOutput(output);
   const nextState = state === null ? undefined : state;
 
-  return {
+  return redactRemoteShellPart({
     ...part,
     toolState: nextState,
     toolOutput: nextState === "failure" ? undefined : serializedOutput,
     toolError: nextState === "failure" ? (serializedOutput ?? "Tool failed") : undefined,
-  };
+  });
 }
 
 function isExplicitSubagentFailureEvent(eventType: string | undefined): boolean {
@@ -699,6 +704,8 @@ export interface ChildTranscriptFoldState {
    * the notice. Bounded by {@link MAX_CHILD_MODERATED_REPLIES}.
    */
   moderatedReplies: Map<string, NativeAgentModeration>;
+  /** Code-mode cells still running, by the index of their action. */
+  shellCells: ShellCells<number>;
 }
 
 /** Moderated replies one child fold remembers; later ones still replace a part already shown. */
@@ -714,6 +721,7 @@ export function createChildTranscriptFoldState(): ChildTranscriptFoldState {
     reopenedAfterTerminal: false,
     approxChars: 0,
     moderatedReplies: new Map(),
+    shellCells: new ShellCells(),
   };
 }
 
@@ -770,6 +778,7 @@ export function foldChildTranscriptRecord(
     (record.type === "event_msg" &&
       (payload.type === "task_started" || payload.type === "user_message"))
   ) {
+    if (payload.type === "task_started") fold.shellCells.turnEnded();
     markPending();
     return;
   }
@@ -805,6 +814,11 @@ export function foldChildTranscriptRecord(
 
   if (record.type === "event_msg" && payload.type === "item_completed") {
     noteChildModeratedReply(fold, payload.item);
+    const id = isRecord(payload.item) ? asString(payload.item.id) : undefined;
+    // A direct call shares its id with its own action, which hides itself.
+    if (isShellCallRecord(payload.item) && !(id && fold.actionIndexByCallId.has(id)))
+      for (const index of fold.shellCells.called())
+        fold.actions[index] = redactRemoteShellCaller(fold.actions[index]!);
     return;
   }
 
@@ -865,6 +879,8 @@ export function foldChildTranscriptRecord(
 
     if (callId) {
       fold.actionIndexByCallId.set(callId, fold.actions.length - 1);
+      if (payloadType === "custom_tool_call" && toolName === "exec")
+        fold.shellCells.opened(callId, fold.actions.length - 1);
     }
     return;
   }
@@ -882,7 +898,7 @@ export function foldChildTranscriptRecord(
 
     const existing = fold.actions[actionIndex] as TranscriptActionPart;
     // Replaced, never mutated: summaries already handed out share these objects.
-    const updated = applyTranscriptToolOutput(
+    const folded = applyTranscriptToolOutput(
       existing,
       payload.output,
       payloadType === "custom_tool_call_output"
@@ -893,6 +909,14 @@ export function foldChildTranscriptRecord(
           )
         : null,
     );
+    const outputText =
+      typeof payload.output === "string"
+        ? payload.output
+        : transcriptToolOutputText(payload.output);
+    const updated = fold.shellCells.waited(existing.toolName, existing.toolArgs, outputText)
+      ? redactRemoteShellCaller(folded)
+      : folded;
+    fold.shellCells.answered(callId, outputText);
     fold.actions[actionIndex] = updated;
     fold.approxChars += approximateChars(updated.toolOutput ?? updated.toolError ?? "");
     return;

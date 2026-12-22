@@ -948,16 +948,25 @@ test("complete aggregate runs from different worktrees never overlap", async () 
     return root;
   };
   const first = createTestAdmission(worktree(), env, () => {}, { exclusiveSuite: true, hardware });
-  const second = createTestAdmission(worktree(), env, () => {}, { exclusiveSuite: true, hardware });
+  const secondQueued = Promise.withResolvers<void>();
+  const second = createTestAdmission(
+    worktree(),
+    env,
+    (line) => {
+      if (line.startsWith("QUEUED a:")) secondQueued.resolve();
+    },
+    { exclusiveSuite: true, hardware },
+  );
   const affected = createTestAdmission(worktree(), env, () => {}, { hardware });
   let finish!: () => void;
   const gate = new Promise<void>((resolve) => {
     finish = resolve;
   });
   const started: string[] = [];
+  const allStarted = Promise.withResolvers<void>();
   const group = (name: string) => ({ name, command: "unused", args: [], workers: 1 });
   const hold = (name: string) => async () => {
-    started.push(name);
+    if (started.push(name) === 3) allStarted.resolve();
     await gate;
     return { status: 0 };
   };
@@ -970,7 +979,7 @@ test("complete aggregate runs from different worktrees never overlap", async () 
   const affectedRun = affected.run(group("a"), hold("affected:a"));
   let firstClosed = false;
   try {
-    await Bun.sleep(300);
+    await Promise.all([allStarted.promise, secondQueued.promise]);
     expect(started.sort()).toEqual(["affected:a", "first:a", "first:b"]);
     finish();
     await Promise.all([...firstRuns, affectedRun]);

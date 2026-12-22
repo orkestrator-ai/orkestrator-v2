@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:cda4770d242003ce36f36c123631ab94405254013c68d4997fb545b945753788",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "action": {
+          "enum": [
+            "request",
+            "approve",
+            "deny",
+            "heartbeat",
+            "read",
+            "write",
+            "interrupt",
+            "close"
+          ],
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "ask": {
+          "type": "boolean"
+        },
+        "containerEnvironmentId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": ["action", "agent", "sourceId", "targetId"],
+      "type": "object"
+    }
+  }
+}

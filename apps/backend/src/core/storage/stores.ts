@@ -156,6 +156,8 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "node-outcomes": { kind: "document" },
   "node-mail": { kind: "document" },
   "coordinator-usage-limit-notices": { kind: "document" },
+  "remote-access": { kind: "document" },
+  "remote-shell-audit": { kind: "document" },
   "node-action-requests": { kind: "document" },
   "agent-accounts": { kind: "document" },
   "github-delivery": { kind: "document" },

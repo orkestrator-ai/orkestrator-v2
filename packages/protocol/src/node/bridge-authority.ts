@@ -102,6 +102,22 @@ function publicKeyFrom(encoded: string): KeyObject | null {
   }
 }
 
+/** Whether `value` is a usable pair: two Ed25519 keys that belong together. */
+export function isBridgeAuthorityKeyPair(value: unknown): value is BridgeAuthorityKeyPair {
+  const pair = value as Partial<BridgeAuthorityKeyPair> | null | undefined;
+  if (!isBridgeAuthorityKey(pair?.privateKey) || !isBridgeAuthorityKey(pair.publicKey))
+    return false;
+  try {
+    const key = bridgeAuthorityPrivateKey(pair.privateKey);
+    const publicKey = createPublicKey(key).export({ type: "spki", format: "der" });
+    return (
+      key.asymmetricKeyType === "ed25519" && publicKey.toString("base64url") === pair.publicKey
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The path and query a request names, as WHATWG URL parsing leaves them. Both
  * sides normalise through it, so `fetch`'s own normalisation cannot make a

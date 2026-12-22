@@ -28,6 +28,11 @@
 import * as Schema from "effect/Schema";
 import { openRecord } from "../../model-schema.js";
 import { defineCommand } from "../../command.js";
+import {
+  getRemoteAccessCommand,
+  manageRemoteAccessCommand,
+  remoteShellExchangeCommand,
+} from "./remote-access.js";
 import { nodesDomain } from "./domain.js";
 import { getNodeDiagnosticsCommand } from "./diagnostics.js";
 import { FILE_SYNC_COMMANDS } from "./file-sync-commands.js";
@@ -938,6 +943,9 @@ export const updateBackendProfileCommand = defineCommand({
 
 /** Every defined `nodes` command. */
 export const NODES_COMMANDS = [
+  getRemoteAccessCommand,
+  manageRemoteAccessCommand,
+  remoteShellExchangeCommand,
   getNodeStatusCommand,
   getNodeDiagnosticsCommand,
   getPortalLayoutCommand,

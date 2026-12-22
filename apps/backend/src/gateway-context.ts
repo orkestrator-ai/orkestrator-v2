@@ -56,6 +56,7 @@ export type GatewayCredentialChecks = Pick<
  */
 export class GatewayContext {
   readonly backend: BackendInvoker;
+  readonly desktopAuthority: OrkestratorGatewayOptions["desktopAuthority"];
   readonly dataDir: string;
   readonly portableRuntimeDir?: string;
   readonly portableStateDir?: string;
@@ -133,6 +134,7 @@ export class GatewayContext {
     private readonly credentials: GatewayCredentialChecks,
   ) {
     this.backend = options.backend;
+    this.desktopAuthority = options.desktopAuthority;
     this.traffic = new GatewayTrafficSummary({
       ...options.trafficSummary,
       openSockets: () => this.sockets.size,

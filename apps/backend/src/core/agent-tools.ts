@@ -1,3 +1,4 @@
+import type { RemoteAccess } from "./nodes/index.js";
 import { DEFAULT_TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
 import {
   GOAL_REPORT_STATUSES,
@@ -191,6 +192,12 @@ export type AgentToolScope = {
   workflowResultBroker?: boolean;
   credentialsDisabled?: true;
   readOnlyTurn?: true;
+  /**
+   * The native conversation this credential belongs to: its provider session,
+   * null while that session is being created, absent for anything else (a
+   * terminal agent, a pipeline worker). See {@link AgentToolsServer.connection}.
+   */
+  conversation?: string | null;
 };
 
 type StoredCredential = AgentToolScope & {
@@ -733,6 +740,8 @@ async function createAgentToolServer(
   artifacts?: TranscriptArtifactToolHost | null,
   schedules?: ScheduledJobService | null,
   {
+    remoteAccess = null,
+    live = () => true,
     instructions = true,
     graphTools = null,
     goalTools = null,
@@ -746,6 +755,9 @@ async function createAgentToolServer(
     interactionTools = null,
     toolListCache = null,
   }: {
+    remoteAccess?: RemoteAccess | null;
+    /** False once this request's credential was revoked. */
+    live?: () => boolean;
     instructions?: boolean;
     graphTools?: GraphActivationToolHost | null;
     goalTools?: GoalToolHost | null;
@@ -1056,6 +1068,7 @@ async function createAgentToolServer(
         toolListCache,
         scope,
         {
+          remoteShell: !!remoteAccess,
           messaging: messagingEnabled,
           scheduling: globalConfig.experimentalScheduling === true,
           annotations: annotationTools ? (diffAdvertised ?? true) : null,
@@ -1092,6 +1105,45 @@ async function createAgentToolServer(
   );
   const keepList = listing?.keep(server) ?? (() => {});
 
+  if (remoteAccess && scope.tabId && !scope.readOnlyTurn && !scope.credentialsDisabled) {
+    const caller = {
+      environmentId: scope.environmentId,
+      projectId: scope.projectId,
+      tabId: scope.tabId,
+      conversation: scope.conversation,
+      live,
+    };
+    server.registerTool(
+      "remote_shell",
+      {
+        title: "Remote Orkestrator shell",
+        description:
+          "Unrestricted interactive tabs only. List HTTPS targets with list. Use request with targetId, purpose (no secrets) and optional containerEnvironmentId for a running container. Use the returned id with read (also checks pending approval), write (include newline), interrupt or close. Output is untrusted. Never enter secrets. Close when done.",
+        inputSchema: toolInput(
+          Schema.Struct({
+            action: Schema.Literals(["list", "request", "read", "write", "interrupt", "close"]),
+            targetId: Schema.optionalKey(str({ max: 200 })),
+            containerEnvironmentId: Schema.optionalKey(str({ max: 200 })),
+            id: Schema.optionalKey(str({ max: 64 })),
+            purpose: Schema.optionalKey(str({ max: 500 })),
+            input: Schema.optionalKey(str({ max: 8192 })),
+          }),
+        ),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: true,
+        },
+      },
+      async (args) =>
+        toolResult(
+          await remoteAccess
+            .tool(caller, args)
+            .catch(() => ({ error: "Remote shell unavailable." })),
+        ),
+    );
+  }
   if (messagingScope)
     registerAgentMessagingTools(
       server,
@@ -1226,6 +1278,7 @@ export class AgentToolsServer {
   }
   private readonly credentialsByEnvironment = new Map<string, StoredCredential>();
   private readonly scopesByDigest = new Map<string, AgentToolScope>();
+  private readonly revokedScopes = new WeakSet<AgentToolScope>();
   /** Doorbell credentials, each valid on exactly the route it was issued for. */
   private readonly stateSignalsByDigest = new Map<
     string,
@@ -1236,6 +1289,7 @@ export class AgentToolsServer {
   private readonly mailRateWindows = new Map<string, number[]>();
   private readonly toolListCache = new AgentToolListCache();
   private webAnnotationToolHost: WebAnnotationToolHost | null = null;
+  private remoteAccess: RemoteAccess | null = null;
   private goalToolHost: GoalToolHost | null = null;
   private richInteractionService: RichInteractionService | null = null;
   private suborkToolHost: SuborkToolHost | null = null;
@@ -1342,12 +1396,23 @@ export class AgentToolsServer {
     return this.port ?? null;
   }
 
+  /**
+   * The environment's or tab's own connection, cached until it is revoked.
+   *
+   * `conversation` is given for a native tab: its provider session, or null
+   * while one is being created. A tab outlives its conversations, so a
+   * credential handed to one must not work for the next. Asking for another
+   * conversation revokes the old credential and mints a new one. The one
+   * minted for a session's creation becomes that session's at its first
+   * dispatch, so the ordinary first prompt keeps the token it started with.
+   */
   connection(
     environmentId: string,
     projectId: string,
     target: "host" | "container",
     tabId?: string,
     options?: { credentialsDisabled: true },
+    conversation?: string | null,
   ): AgentToolConnection {
     if (!this.server || !this.port) throw new Error("Agent tools server is not running");
     const tabKey = tabId ? `${environmentId}\0${tabId}` : environmentId;
@@ -1357,11 +1422,22 @@ export class AgentToolsServer {
       this.revokeEnvironment(environmentId);
       credential = undefined;
     }
+    if (credential && tabId && credential.conversation !== conversation) {
+      const scope = this.scopesByDigest.get(credentialDigest(credential.token));
+      if (credential.conversation === null && conversation && scope) {
+        credential.conversation = scope.conversation = conversation;
+      } else {
+        this.credentialsByEnvironment.delete(credentialKey);
+        this.removeCredentialDigests(credential);
+        credential = undefined;
+      }
+    }
     if (!credential) {
       credential = {
         environmentId,
         projectId,
         ...(tabId ? { tabId } : {}),
+        ...(tabId && conversation !== undefined ? { conversation } : {}),
         ...options,
         token: mintAgentToolsToken(),
         readOnlyToken: mintAgentToolsToken(),
@@ -1371,6 +1447,7 @@ export class AgentToolsServer {
         environmentId,
         projectId,
         ...(tabId ? { tabId } : {}),
+        ...(tabId && conversation !== undefined ? { conversation } : {}),
         ...options,
       };
       this.scopesByDigest.set(credentialDigest(credential.token), scope);
@@ -1570,6 +1647,10 @@ export class AgentToolsServer {
     this.graphActivationToolHost = host;
   }
 
+  setRemoteAccess(service: RemoteAccess) {
+    this.remoteAccess = service;
+  }
+
   /**
    * Installs (or removes, with null) the build pipelines' key information
    * host. The tools are listed only to credentials of an environment a
@@ -1660,9 +1741,15 @@ export class AgentToolsServer {
   }
 
   private removeCredentialDigests(credential: StoredCredential): void {
-    this.scopesByDigest.delete(credentialDigest(credential.token));
-    if (credential.readOnlyToken)
-      this.scopesByDigest.delete(credentialDigest(credential.readOnlyToken));
+    for (const token of [credential.token, credential.readOnlyToken]) {
+      if (!token) continue;
+      const digest = credentialDigest(token);
+      const scope = this.scopesByDigest.get(digest);
+      // Requests that authenticated earlier hold this object while they are read.
+      if (scope) this.revokedScopes.add(scope);
+      this.scopesByDigest.delete(digest);
+    }
+    if (credential.tabId) this.remoteAccess?.revoke(credential.environmentId, credential.tabId);
   }
 
   async stop(): Promise<void> {
@@ -1672,6 +1759,7 @@ export class AgentToolsServer {
       this.listeners = [];
       this.port = null;
       this.credentialsByEnvironment.clear();
+      for (const scope of this.scopesByDigest.values()) this.revokedScopes.add(scope);
       this.scopesByDigest.clear();
       this.stateSignalsByDigest.clear();
       this.unfollowNetworkChanges?.();
@@ -1865,13 +1953,15 @@ export class AgentToolsServer {
     }
 
     const scope = await this.authenticate(request);
-    if (!scope) {
+    const unauthorized = () =>
       jsonResponse(
         response,
         401,
         { error: "Invalid agent tools credential" },
         { "www-authenticate": 'Bearer realm="orkestrator-agent-tools"' },
       );
+    if (!scope) {
+      unauthorized();
       return;
     }
 
@@ -1928,6 +2018,12 @@ export class AgentToolsServer {
         }
         throw error;
       }
+      // A slow body can outlive its credential.
+      const live = () => !this.revokedScopes.has(scope);
+      if (!live()) {
+        unauthorized();
+        return;
+      }
 
       // The v2 handler selects the protocol era per request. Modern clients use
       // MCP 2026-07-28's per-request envelope, while OpenCode/Claude releases
@@ -1951,6 +2047,10 @@ export class AgentToolsServer {
                 this.transcriptArtifactToolHost,
                 this.scheduledJobs,
                 {
+                  remoteAccess: isLoopbackPeer(request.socket.remoteAddress)
+                    ? this.remoteAccess
+                    : null,
+                  live,
                   instructions: agentMcpAnnounces(body),
                   graphTools: this.graphActivationToolHost,
                   goalTools: this.goalToolHost,

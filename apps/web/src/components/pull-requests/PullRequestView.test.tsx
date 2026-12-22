@@ -2,14 +2,19 @@ import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import type { GitHubPullRequestDetail } from "@orkestrator/protocol/github-pull-requests";
+import type {
+  GitHubPullRequestDetail,
+  GitHubPullRequestRef,
+} from "@orkestrator/protocol/github-pull-requests";
+import { armPullRequestFallback } from "@/lib/pull-request-load-fallback";
+import { PullRequestOpenerProvider } from "@/lib/pull-request-opener";
 import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import type { Environment } from "@/types";
 import { uiStore } from "@/stores/uiStore";
 import { mockWriteText } from "../../../../../tests/mocks/clipboard";
-import { mockToastSuccess } from "../../../../../tests/mocks/sonner";
+import { mockToastError, mockToastSuccess } from "../../../../../tests/mocks/sonner";
 import { PullRequestView } from "./PullRequestView";
 import { mergeBlockedReason, mergeWarning } from "./pull-request-format";
 import {
@@ -145,6 +150,60 @@ describe("PullRequestView", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     await waitFor(() => expect(callsFor("get_github_pull_request_files")).toHaveLength(1));
     expect(await screen.findByText("0 / 1 viewed")).toBeTruthy();
+  });
+
+  describe("a pull request GitHub cannot find", () => {
+    const notFound =
+      "GitHub could not find the requested repository, pull request, or comment while trying to load pull request #42. It may have been deleted, or the token may not have access.";
+
+    function renderMissing(owner: string, repo: string) {
+      trackWidgetProject("main");
+      mockToastError.mockClear();
+      installBackend({
+        get_github_pull_request: () => Promise.reject(new Error(notFound)),
+      });
+      const wrong = { owner, repo, number: 42 };
+      armPullRequestFallback(wrong);
+      const open = mock((_ref: GitHubPullRequestRef, _view?: string) => true);
+      renderInAppCommandScope(
+        <PullRequestOpenerProvider open={open}>
+          <PullRequestView pullRequest={wrong} projectId="project-widget" layout="sidebar" />
+        </PullRequestOpenerProvider>,
+      );
+      return open;
+    }
+
+    test("under another owner offers the same number in the project's repository", async () => {
+      const open = renderMissing("ada", "Widget");
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("could not find #42 in ada/Widget");
+      expect(alert.textContent).toContain("This project's repository is acme/widget");
+      expect(within(alert).queryByText(/Settings → Version control/) === null).toBe(true);
+      expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+      fireEvent.click(within(alert).getByRole("button", { name: "Open #42 in acme/widget" }));
+      expect(open).toHaveBeenCalledWith({ owner: "acme", repo: "widget", number: 42 }, "summary");
+      // No browser fallback: it would only show GitHub's own "not found" page.
+      expect(mockToastError).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ["the project's own repository", "acme", "widget"],
+      ["a different repository", "ada", "gadget"],
+    ])("in %s keeps the plain error and the browser fallback", async (_label, owner, repo) => {
+      renderMissing(owner, repo);
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(notFound);
+      expect(within(alert).getByText(/Settings → Version control/)).toBeTruthy();
+      expect(within(alert).queryByRole("button", { name: /^Open #/ }) === null).toBe(true);
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith(
+          "Could not load the pull request",
+          expect.objectContaining({
+            action: expect.objectContaining({ label: "Open on GitHub" }),
+          }),
+        ),
+      );
+    });
   });
 
   test("shows an inline credential hint and retries a failed load", async () => {

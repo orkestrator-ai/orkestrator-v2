@@ -80,7 +80,10 @@ import { OpenCode2Client, OpenCode2RequestError } from "./client.js";
 import { OpenCode2BackgroundWork } from "./background-subagents.js";
 import { OpenCode2JobTracker, type OpenCode2BackgroundTask } from "./jobs.js";
 import { readOpenCode2ModelCatalogue } from "./models.js";
-import { attachOpenCode2Instructions } from "./instructions.js";
+import {
+  attachOpenCode2Instructions,
+  type OpenCode2GitHubRepositoryReader,
+} from "./instructions.js";
 import { noteOpenCode2LocationsReloaded } from "./reload-gate.js";
 import { OpenCode2SequenceTracker, readOpenCode2Events } from "./events.js";
 import {
@@ -169,6 +172,8 @@ export interface OpenCode2ProviderDependencies {
   allowedModelProviders?: () => Promise<readonly string[]>;
   /** A pipeline worker's own mailbox connection, for a turn with `workerMail`. */
   workerMailbox?: OpenCode2WorkerMailbox;
+  /** Named in each session's instructions. */
+  gitHubRepository?: OpenCode2GitHubRepositoryReader;
   /**
    * Present when this server is a coordinator's (`coordinator.ts`): what it
    * was launched with, which every session on it runs under.
@@ -335,7 +340,12 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     this.features.noteCreated(session.id, model, options);
     // A coordinator's server runs the read-only policy: no shared instructions.
     if (!this.coordinator)
-      await attachOpenCode2Instructions(this.client, session.id, options.policy);
+      await attachOpenCode2Instructions(
+        this.client,
+        session.id,
+        options.policy,
+        this.dependencies.gitHubRepository,
+      );
     this.registerSession(session.id);
     return session.id;
   }
@@ -962,7 +972,13 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
       const sessionId = await this.features.resumableSession(resumableSessionId);
       if (this.coordinator) await this.grants.restate(sessionId);
       // A conversation from before the instructions entry existed gets it now.
-      else await attachOpenCode2Instructions(this.client, sessionId);
+      else
+        await attachOpenCode2Instructions(
+          this.client,
+          sessionId,
+          undefined,
+          this.dependencies.gitHubRepository,
+        );
       this.registerSession(sessionId);
       return sessionId;
     });

@@ -128,6 +128,7 @@
     "./testing/bridge-diagnostic-lines": "./src/testing/bridge-diagnostic-lines.ts",
     "./testing/graph-isolation-template": "./src/testing/graph-isolation-template.ts",
     "./node/repository-instructions": "./src/node/repository-instructions.ts",
+    "./node/workspace-github-repository": "./src/node/workspace-github-repository.ts",
     "./node/bug-report-facts": "./src/node/bug-report-facts.ts",
     "./node/build-commit": "./src/node/build-commit.ts",
     "./node/standalone-service": "./src/node/standalone-service.ts",

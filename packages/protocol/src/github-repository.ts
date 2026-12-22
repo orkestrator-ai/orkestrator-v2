@@ -72,6 +72,12 @@ export function parseGitHubRepositoryRemote(gitUrl: string): GitHubRepositoryPar
   return repository ? { ok: true, repository } : { ok: false, reason: "invalid-url" };
 }
 
+/** The repository `gitUrl` names, or null when it is missing or not on GitHub. */
+export function gitHubRepositoryOf(gitUrl: string | null | undefined): GitHubRepositoryRef | null {
+  const parsed = parseGitHubRepositoryRemote(gitUrl ?? "");
+  return parsed.ok ? parsed.repository : null;
+}
+
 type PrTargetProject = { id: string; gitUrl: string };
 
 /**

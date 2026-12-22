@@ -70,11 +70,14 @@ export function ErrorNotice({
   message,
   onRetry,
   retrying,
+  action,
   className,
 }: {
   message: string;
   onRetry?: () => void;
   retrying?: boolean;
+  /** The likelier way out, shown before Retry. */
+  action?: { label: string; onClick: () => void };
   className?: string;
 }) {
   const credential = isCredentialError(message);
@@ -98,21 +101,34 @@ export function ErrorNotice({
           )}
         </div>
       </div>
-      {onRetry && (
-        <Button
-          variant="outline"
-          size="sm"
-          className="mt-2 h-7 text-xs"
-          onClick={onRetry}
-          disabled={retrying}
-        >
-          {retrying ? (
-            <Loader2 className="size-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="size-3.5" />
+      {(action || onRetry) && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {action && (
+            <Button
+              size="sm"
+              className="h-auto min-h-7 max-w-full whitespace-normal break-words py-1 text-left text-xs"
+              onClick={action.onClick}
+            >
+              {action.label}
+            </Button>
           )}
-          Retry
-        </Button>
+          {onRetry && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={onRetry}
+              disabled={retrying}
+            >
+              {retrying ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="size-3.5" />
+              )}
+              Retry
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

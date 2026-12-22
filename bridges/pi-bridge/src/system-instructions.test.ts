@@ -3,7 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { agentSystemInstructions } from "@orkestrator/protocol/agent-system-instructions";
+import {
+  agentSystemInstructions,
+  gitHubRepositoryInstruction,
+} from "@orkestrator/protocol/agent-system-instructions";
+import { runCommand } from "@orkestrator/protocol/node/command-capture";
 import {
   coordinatorProcessPolicy,
   createPiSessionServices,
@@ -108,7 +112,7 @@ describe("Pi appended system prompt", () => {
 
   test("a read-only coordinator gets no shared block", () => {
     const state = newSessionState(undefined, coordinatorProcessPolicy());
-    expect(piAppendedInstructions(state)).toEqual([]);
+    expect(piAppendedInstructions(state, { owner: "acme", name: "widget" })).toEqual([]);
   });
 
   test("the loader keeps a user's APPEND_SYSTEM.md before Orkestrator's block", async () => {
@@ -119,6 +123,8 @@ describe("Pi appended system prompt", () => {
     await mkdir(agentDir, { recursive: true });
     await writeFile(join(agentDir, "settings.json"), "{}");
     await writeFile(join(agentDir, "APPEND_SYSTEM.md"), "Prefer small commits.");
+    await runCommand("git", ["init", "--quiet"], { cwd });
+    await runCommand("git", ["remote", "add", "origin", "git@github.com:acme/widget.git"], { cwd });
     const settingsManager = SettingsManager.create(cwd, agentDir);
     const services = await createPiSessionServices(newSessionState(), {
       cwd,
@@ -128,6 +134,7 @@ describe("Pi appended system prompt", () => {
     expect(services.resourceLoader.getAppendSystemPrompt()).toEqual([
       "Prefer small commits.",
       agentSystemInstructions(),
+      gitHubRepositoryInstruction({ owner: "acme", name: "widget" })!,
     ]);
   });
 

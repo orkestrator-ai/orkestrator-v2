@@ -3,6 +3,7 @@ import {
   LAZY_CHUNK_FLOOR,
   LAZY_LIBRARY_FLOOR,
   MONACO_LANGUAGES,
+  hostedSmallModules,
   imageViewerModules,
   lazyChunkGroupsEnabled,
   lazyChunksPlugin,
@@ -58,6 +59,73 @@ describe("mergeableSmallModules", () => {
       ]),
     );
     expect([...plan]).toEqual(["/m/ok.js"]);
+  });
+});
+
+describe("hostedSmallModules", () => {
+  const large = LAZY_CHUNK_FLOOR * 4;
+  const plan = (chunks: ReferenceChunk[]) =>
+    Object.fromEntries(hostedSmallModules(reference(chunks)));
+
+  test("merges a small chunk, and one that imports it, into the large chunk they load", () => {
+    expect(
+      plan([
+        chunk("app.js", { moduleIds: ["/m/app.js"] }),
+        chunk("library.js", { size: large }),
+        chunk("assets/panel-AbCd1234.js", {
+          moduleIds: ["/m/panel"],
+          size: large,
+          imports: ["library.js"],
+        }),
+        // Everything else it imports is startup code or loaded by the host.
+        chunk("a.js", { imports: ["assets/panel-AbCd1234.js", "library.js", "app.js"] }),
+        chunk("b.js", { imports: ["a.js"] }),
+      ]),
+    ).toEqual({ "/m/panel": "panel", "/m/a.js": "panel", "/m/b.js": "panel" });
+  });
+
+  test("leaves a chunk alone when merging would load something new or move a boundary", () => {
+    expect(
+      plan([
+        chunk("one.js", { size: large }),
+        chunk("two.js", { size: large }),
+        chunk("view.js", { size: large, isDynamicEntry: true }),
+        chunk("needs-both.js", { imports: ["one.js", "two.js"] }),
+        chunk("needs-view.js", { imports: ["view.js"] }),
+        chunk("dialog.js", { isDynamicEntry: true, imports: ["one.js"] }),
+        // The general small-chunk groups take this one.
+        chunk("plain.js"),
+      ]),
+    ).toEqual({});
+  });
+
+  test("never closes a cycle with a host that imports the chunk", () => {
+    expect(
+      plan([
+        chunk("host.js", { size: large, imports: ["loop.js"] }),
+        chunk("loop.js", { imports: ["host.js"] }),
+      ]),
+    ).toEqual({});
+  });
+
+  test("keeps hosts with the same base name apart", () => {
+    expect(
+      plan([
+        chunk("assets/hooks-AbCd1234.js", { moduleIds: ["/m/h1"], size: large }),
+        chunk("assets/hooks-EfGh5678.js", { moduleIds: ["/m/h2"], size: large }),
+        chunk("a.js", { imports: ["assets/hooks-AbCd1234.js"] }),
+        chunk("b.js", { imports: ["assets/hooks-EfGh5678.js"] }),
+      ]),
+    ).toEqual({ "/m/h1": "hooks", "/m/a.js": "hooks", "/m/h2": "hooks-2", "/m/b.js": "hooks-2" });
+  });
+
+  test("does not use a chunk another group claims as a host", () => {
+    const chunks = reference([
+      chunk("viewer.js", { size: large }),
+      chunk("a.js", { imports: ["viewer.js"] }),
+    ]);
+    expect(hostedSmallModules(chunks).size).toBe(2);
+    expect(hostedSmallModules(chunks, new Set(), new Set(["/m/viewer.js"])).size).toBe(0);
   });
 });
 
@@ -224,7 +292,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     codeSplitting: { groups: [startup] },
   }).codeSplitting.groups;
   expect(preserved).toBe(startup);
-  expect(groups.map((group) => group.priority)).toEqual([3, 3, 2, 1, 1]);
+  expect(groups.map((group) => group.priority)).toEqual([3, 3, 2, 1, 1, 0]);
   expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
 
   const matches = (id: string) =>
@@ -241,6 +309,8 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     chunk("icons.js", { moduleIds: [vendor] }),
     chunk("helper.js", { moduleIds: [app] }),
     chunk("grammar.js", { isDynamicEntry: true, moduleIds: [grammar] }),
+    chunk("panel.js", { moduleIds: ["/m/Panel.tsx"], size: LAZY_CHUNK_FLOOR }),
+    chunk("badge.js", { moduleIds: ["/m/Badge.tsx"], imports: ["panel.js"] }),
     chunk("Editor-AbCd1234.js", {
       isDynamicEntry: true,
       moduleIds: ["/m/Editor.tsx", library],
@@ -254,5 +324,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
   expect(matches(vendor)).toEqual(["lazy-small-vendor"]);
   expect(matches(app)).toEqual(["lazy-small-app"]);
   expect(matches(library)).toEqual(["Editor-vendor"]);
+  expect(matches("/m/Badge.tsx")).toEqual(matches("/m/Panel.tsx"));
+  expect(matches("/m/Badge.tsx")).toHaveLength(1);
   expect(matches("/m/app.js")).toEqual([]);
 });

@@ -16,6 +16,11 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  *   when everything it imports is startup code or another merged chunk, so
  *   loading a merged chunk never pulls in a large on-demand library.
  *
+ * - `<chunk>` (a large shared chunk's own name): a small shared chunk that
+ *   cannot join those two, because it imports a large on-demand chunk, joins
+ *   that large chunk instead. Whatever loads the small one already loads the
+ *   large one, so the merge saves a request and pulls in nothing new.
+ *
  * - `<chunk>-vendor` (network-bytes ticket 3006): where the default split
  *   put a library in the same on-demand chunk as first-party code (Tiptap
  *   in the Markdown editor, xterm in the terminal, xyflow in the graph
@@ -107,6 +112,91 @@ export function mergeableSmallModules(
   return new Set([...candidates].flatMap((fileName) => byFile.get(fileName)!.moduleIds));
 }
 
+/**
+ * Small shared chunks {@link mergeableSmallModules} leaves out because they
+ * import a large on-demand chunk, each merged into that one (the host). Maps
+ * the modules of the host and of what joins it to the merged chunk's name.
+ *
+ * A chunk joins a host only when everything it imports on demand is the host,
+ * already merged into it, or loaded by it anyway. So the merged chunk imports
+ * nothing the host did not, and no import cycle can appear: every importer of
+ * the small chunk already loaded the host through it. Hosts are shared chunks,
+ * never an `import()` boundary, nor one that holds a module of `grouped`,
+ * which another group already claims.
+ */
+export function hostedSmallModules(
+  reference: StartupReference,
+  small: ReadonlySet<string> = mergeableSmallModules(reference),
+  grouped: ReadonlySet<string> = imageViewerModules(reference),
+  floor: number = LAZY_CHUNK_FLOOR,
+): Map<string, string> {
+  const startupModules = new Set([...reference.retained.boot, ...reference.retained.renderer]);
+  const byFile = new Map(reference.chunks.map((chunk) => [chunk.fileName, chunk]));
+  const onDemand = (chunk: ReferenceChunk) =>
+    !chunk.isEntry && !chunk.moduleIds.some((id) => startupModules.has(id) || small.has(id));
+  const shared = reference.chunks.filter(
+    (chunk) => onDemand(chunk) && !chunk.isDynamicEntry && chunk.moduleIds.length > 0,
+  );
+  /** The on-demand chunks a chunk imports that no other group already covers. */
+  const imports = (chunk: ReferenceChunk) =>
+    chunk.imports.filter((file) => {
+      const imported = byFile.get(file);
+      return !imported || onDemand(imported);
+    });
+  const closure = (chunk: ReferenceChunk) => {
+    const reached = new Set<string>();
+    const queue = [...chunk.imports];
+    for (let file = queue.pop(); file; file = queue.pop()) {
+      if (reached.has(file)) continue;
+      reached.add(file);
+      queue.push(...(byFile.get(file)?.imports ?? []));
+    }
+    return reached;
+  };
+  const free = shared.filter((chunk) => !chunk.moduleIds.some((id) => grouped.has(id)));
+  const hosts = new Map(
+    free
+      .filter((chunk) => chunk.size >= floor)
+      .map((chunk) => [chunk.fileName, closure(chunk)] as const),
+  );
+  /** Each merged small chunk's host. */
+  const hostOf = new Map<string, string>();
+  const candidates = new Set(free.filter((chunk) => chunk.size < floor));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const chunk of Array.from(candidates)) {
+      const targets = imports(chunk).map((file) => hostOf.get(file) ?? file);
+      const host = targets.find((file) => {
+        const loaded = hosts.get(file);
+        return loaded && targets.every((other) => other === file || loaded.has(other));
+      });
+      // A chunk its host already imports would close a cycle.
+      if (!host || hosts.get(host)!.has(chunk.fileName)) continue;
+      hostOf.set(chunk.fileName, host);
+      candidates.delete(chunk);
+      changed = true;
+    }
+  }
+  const names = new Map<string, string>();
+  const taken = new Set<string>(LAZY_CHUNK_GROUPS);
+  const merged = new Map<string, string>();
+  for (const [file, host] of hostOf) {
+    let name = names.get(host);
+    if (!name) {
+      const base = chunkName(host);
+      name = base;
+      // Two chunks can share a base name; one group name would join them.
+      for (let suffix = 2; taken.has(name); suffix += 1) name = `${base}-${suffix}`;
+      taken.add(name);
+      names.set(host, name);
+      for (const id of byFile.get(host)!.moduleIds) merged.set(id, name);
+    }
+    for (const id of byFile.get(file)!.moduleIds) merged.set(id, name);
+  }
+  return merged;
+}
+
 const thirdParty = (id: string) => NODE_MODULES.test(id) || id.startsWith("\0");
 
 /** A reference chunk's name: its file name without directory, hash and extension. */
@@ -173,6 +263,7 @@ export function lazyChunksPlugin(options: {
   let small: ReadonlySet<string> = new Set();
   let libraries: ReadonlyMap<string, string> = new Map();
   let viewer = new Set<string>();
+  let hosted: ReadonlyMap<string, string> = new Map();
   let planned = false;
   return {
     name: "orkestrator-lazy-chunks",
@@ -181,6 +272,7 @@ export function lazyChunksPlugin(options: {
       small = new Set();
       libraries = new Map();
       viewer = new Set();
+      hosted = new Map();
       planned = false;
     },
     outputOptions(output) {
@@ -194,6 +286,7 @@ export function lazyChunksPlugin(options: {
           small = mergeableSmallModules(reference);
           libraries = lazyLibraryChunks(reference);
           viewer = imageViewerModules(reference);
+          hosted = hostedSmallModules(reference, small, viewer);
           planned = true;
         }
         return reference;
@@ -233,6 +326,13 @@ export function lazyChunksPlugin(options: {
               priority: 1,
               includeDependenciesRecursively: false,
               test: (id: string) => !!plan() && libraries.has(id),
+            },
+            {
+              // Below the library groups, so a host's libraries still move out.
+              name: (id: string) => hosted.get(id) ?? null,
+              priority: 0,
+              includeDependenciesRecursively: false,
+              test: (id: string) => !!plan() && hosted.has(id),
             },
           ],
         },

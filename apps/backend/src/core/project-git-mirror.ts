@@ -28,6 +28,7 @@
  * checkout decides nothing: see `seedMirror`.
  */
 import { createHash, randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import {
   chmod,
   lstat,
@@ -1050,12 +1051,18 @@ export async function removeProjectGitMirror(
   }
 }
 
+/** Birth time too, because a replacement can be given the inode just freed. */
+function isSameDirectory(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
+}
+
 /**
  * Removes mirrors whose project no longer exists: a removal that failed or was
  * interrupted. `loadProjectIds` must answer the complete set or throw, so a
  * store that is missing or cannot be read stops the sweep rather than make
  * every mirror look orphaned. It is asked only when a mirror is old enough to
  * remove: a new profile has no project store yet, and no mirror to judge by it.
+ * Age and identity are checked again just before each removal.
  */
 export async function sweepOrphanedProjectGitMirrors(
   dataDir: string,
@@ -1070,24 +1077,36 @@ export async function sweepOrphanedProjectGitMirrors(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
     throw error;
   }
-  const settled: string[] = [];
-  for (const name of names) {
-    if (!PROJECT_ID_PATTERN.test(name)) continue;
-    const target = path.join(dataDir, GIT_MIRRORS_DIR, name);
-    const stats = await lstat(target).catch(() => null);
+  /** The mirror directory's stats when it is old enough to remove, otherwise null. */
+  const settledStats = async (name: string): Promise<Stats | null> => {
+    const stats = await lstat(path.join(dataDir, GIT_MIRRORS_DIR, name)).catch(() => null);
     // Whole milliseconds on both sides: `mtimeMs` carries the filesystem's
     // sub-millisecond part and `Date.now()` does not, so a directory changed
     // in the current millisecond would otherwise read as younger than zero.
-    if (!stats?.isDirectory() || now() - Math.floor(stats.mtimeMs) < minAgeMs) continue;
-    settled.push(name);
+    if (!stats?.isDirectory() || now() - Math.floor(stats.mtimeMs) < minAgeMs) return null;
+    return stats;
+  };
+  const settled: Array<{ name: string; found: Stats }> = [];
+  for (const name of names) {
+    if (!PROJECT_ID_PATTERN.test(name)) continue;
+    const found = await settledStats(name);
+    if (found) settled.push({ name, found });
   }
   if (settled.length === 0) return 0;
   const projectIds = await loadProjectIds();
   let removed = 0;
-  for (const name of settled) {
+  for (const { name, found } of settled) {
     if (projectIds.has(name)) continue;
+    // The ownership read and earlier removals take time. A mirror changed or
+    // replaced since it was listed is left for a later sweep to judge.
+    const current = await settledStats(name);
+    if (!current || !isSameDirectory(current, found)) continue;
     try {
-      await removeConfinedDirectory(dataDir, `${GIT_MIRRORS_DIR}/${name}`);
+      await removeConfinedDirectory(dataDir, `${GIT_MIRRORS_DIR}/${name}`, {
+        dev: found.dev,
+        ino: found.ino,
+        birthtimeMs: found.birthtimeMs,
+      });
       removed += 1;
     } catch (error) {
       log.warn("git-mirror.remove-failed", {

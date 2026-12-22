@@ -410,6 +410,58 @@ describe("removal", () => {
     expect(existsSync(stray)).toBe(true);
   });
 
+  test("the sweep keeps a mirror refreshed while it reads the owners", async () => {
+    const orphan = path.join(dataDir, "git-mirrors", "project-gone");
+    const kept = path.join(orphan, "mount");
+    await fs.mkdir(kept, { recursive: true });
+    const old = new Date(Date.now() - 120_000);
+    await fs.utimes(orphan, old, old);
+    let refreshed = false;
+
+    const removed = await sweepOrphanedProjectGitMirrors(
+      dataDir,
+      async () => {
+        const now = new Date();
+        await fs.utimes(orphan, now, now);
+        refreshed = true;
+        return new Set();
+      },
+      60_000,
+    );
+
+    expect(refreshed).toBe(true);
+    expect(removed).toBe(0);
+    expect(existsSync(kept)).toBe(true);
+  });
+
+  test("the sweep keeps a mirror replaced while it reads the owners, however old", async () => {
+    const orphan = path.join(dataDir, "git-mirrors", "project-gone");
+    await fs.mkdir(orphan, { recursive: true });
+    const replacement = path.join(root, "replacement");
+    await fs.mkdir(path.join(replacement, "mount"), { recursive: true });
+    // Both read as settled, so only the directory's identity tells them apart.
+    const later = () => Date.now() + 120_000;
+
+    const removed = await sweepOrphanedProjectGitMirrors(
+      dataDir,
+      async () => {
+        await fs.rename(orphan, path.join(root, "original"));
+        await fs.rename(replacement, orphan);
+        return new Set();
+      },
+      60_000,
+      later,
+    );
+
+    expect(removed).toBe(0);
+    expect(existsSync(path.join(orphan, "mount"))).toBe(true);
+    // Left for a later sweep, not kept for good.
+    expect(
+      await sweepOrphanedProjectGitMirrors(dataDir, async () => new Set(), 60_000, later),
+    ).toBe(1);
+    expect(existsSync(orphan)).toBe(false);
+  });
+
   test("a sweep with no settling age takes a mirror changed in the current millisecond", async () => {
     const orphan = path.join(dataDir, "git-mirrors", "project-gone");
     await fs.mkdir(path.join(orphan, "mount"), { recursive: true });

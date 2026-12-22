@@ -609,7 +609,9 @@ shutdown admission and draining. Each fails alone and logs once per process.
   project store, over an hour old. With no mirror that old the store is not read,
   so a new profile, which has neither, sweeps cleanly. Otherwise a missing or
   invalid store aborts it with a warning and removes nothing
-  (`loadProjectIdsForCleanup`). A mirror belongs to its project, not to an
+  (`loadProjectIdsForCleanup`). Age and directory identity are checked again just
+  before each removal, so a mirror changed or replaced meanwhile is left for a
+  later sweep. A mirror belongs to its project, not to an
   environment, so deleting an environment leaves it. See
   [Project Git mirror](container-lifecycle.md#project-git-mirror).
 

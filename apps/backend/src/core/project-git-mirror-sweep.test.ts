@@ -51,8 +51,9 @@ async function reconcileContext() {
 }
 
 describe("pre-ledger mirror sweep wiring", () => {
-  // First in the file: a sweep's failure is logged once per process, so an
-  // earlier failing sweep would hide the warning this test looks for.
+  // The no-warning tests come first in the file: a sweep's failure is logged
+  // once per process, so an earlier failing sweep would hide the warning they
+  // look for.
   test("a new profile with no project store and no mirror sweeps without a warning", async () => {
     const { context, dataDir } = await freshContext();
     const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
@@ -69,6 +70,34 @@ describe("pre-ledger mirror sweep wiring", () => {
       logs.restore();
     }
   });
+
+  const unprovedStores: Array<[string, (dataDir: string) => void]> = [
+    ["missing", () => undefined],
+    ["invalid", (dataDir) => seedStore(dataDir, "projects.json", { projects: [] })],
+  ];
+  for (const [state, seed] of unprovedStores) {
+    test(`a mirror too young to remove leaves a project store that is ${state} unread`, async () => {
+      const { context, storage, dataDir } = await freshContext();
+      seed(dataDir);
+      const mirror = path.join(dataDir, "git-mirrors", "just-built");
+      await fs.mkdir(path.join(mirror, "mount"), { recursive: true });
+      const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+      const logs = captureLogs();
+      const read = spyOn(storage, "loadProjectIdsForCleanup");
+      try {
+        await sweepPreLedgerDiskState(context, { now: () => new Date() });
+        expect(read).not.toHaveBeenCalled();
+        // Only this sweep's: others need the project list too, and refuse an invalid one.
+        expect(
+          logs.records().filter((record) => record.fields?.sweep === "Orphaned Git mirror"),
+        ).toEqual([]);
+        expect(await exists(path.join(mirror, "mount"))).toBe(true);
+      } finally {
+        read.mockRestore();
+        logs.restore();
+      }
+    });
+  }
 
   test("removes old orphan mirrors and logs the count", async () => {
     const { context, dataDir } = await reconcileContext();

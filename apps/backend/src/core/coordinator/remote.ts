@@ -94,7 +94,9 @@ export interface CoordinatorRemoteAccess {
   collectMail?(nodeId: string, from?: { environmentId: string; tabId: string }): Promise<boolean>;
   /**
    * Every node this command node still controls. A record naming any other
-   * node is released on the sweep (`node-release.ts`).
+   * node is released on the sweep (`node-release.ts`). `null` when no node
+   * registry was ever written; rejects when it cannot be read whole. Neither
+   * is evidence that a node is gone.
    */
-  registeredNodeIds?(): Promise<ReadonlySet<string>>;
+  registeredNodeIds?(): Promise<ReadonlySet<string> | null>;
 }

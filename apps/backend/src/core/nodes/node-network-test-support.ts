@@ -53,6 +53,10 @@ export class MemoryNodeStorage implements NodeServiceStorage {
     return structuredClone(this.registry);
   }
 
+  async getNodeRegistryStrict(): Promise<NodeRegistry> {
+    return structuredClone(this.registry);
+  }
+
   async mutateNodeRegistry<T>(
     mutate: (current: NodeRegistry) => { next: NodeRegistry | null; result: T },
   ): Promise<T> {

@@ -356,7 +356,7 @@ describe("AT-02/RG-07/SC-03 forgetting and detaching", () => {
             released.push({
               nodes: nodes.map((node) => `${node.nodeId}:${node.name}`),
               reason,
-              registered: [...ids],
+              registered: [...(ids ?? [])],
             }),
           );
         },
@@ -364,7 +364,7 @@ describe("AT-02/RG-07/SC-03 forgetting and detaching", () => {
     });
     const leaf = await network.add("leaf");
     await attach(command, leaf);
-    expect([...(await command.service.registeredNodeIds())]).toEqual(["bk_leaf"]);
+    expect([...((await command.service.registeredNodeIds()) ?? [])]).toEqual(["bk_leaf"]);
     await command.service.forgetNode({ nodeId: "bk_leaf" });
     await command.service.forgetNode({ nodeId: "bk_leaf" });
     await settle();

@@ -435,3 +435,13 @@ reported this case open.
 - The branch changes the top-level Orkestrator's waiting list and status
   questions, no CloseRetention code. No assertion, deadline, retry or skip
   changed.
+- **Cause of this symptom, and its fix.** Since #2905 (`d2afc5120`) a reload
+  shows the saved rows while the session reconnects. Each is inert and carries
+  a second, screen-reader copy of its text (`VirtualizedMessageList.tsx`), so
+  a visibility check made in that window matches two elements and throws at
+  once. `e2e/CloseRetention.spec.ts` now waits for the single live row and then
+  checks it is visible (`expectReloadedAnswer`). Reproduced first: the two
+  cases with `--workers=4 --repeat-each=5 --retries=0` failed 2 of 10 with the
+  recorded error, both the Pi case; after the fix `--repeat-each=15` passed 30
+  of 30. The Cursor case was not reproduced, but failed on the same check. The
+  other symptoms in this file are untouched, so the case stays open.

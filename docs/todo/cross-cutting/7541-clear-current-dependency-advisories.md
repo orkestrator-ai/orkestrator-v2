@@ -3,6 +3,7 @@
 ## Task analysis
 
 Analysed 2026-11-09 against main at `64a5b4cfb`; task 2 updated in this grouped build.
+Audit re-run 2026-12-22 against main at `eecab82e1` (see Current state).
 Tasks 1 and 3–5 retain their analysis against `a49fd28157e23bc27496e0c078be0b4162c110e3`.
 Original advisory inventory: 2026-11-07 at `413bd6219`; refreshed below.
 
@@ -203,6 +204,18 @@ same item as [0032](0032-dependency-upgrades.md) task 6's first half.
 
 ## Current state
 
+`bun audit` on 2026-12-22 after `bun audit fix`: **28 (23 high, 5 moderate)**,
+down from 34 on the base (1 critical, 25 high, 7 moderate, 1 low). The critical
+`cross-spawn` advisory is cleared by 7.1.1 in the root and Claude bridge
+lockfiles. What is left needs an upstream release: `tar`, `plist`,
+`minimatch` and `semver` under electron-builder 26 (0032 task 2),
+`postcss-selector-parser` under `@tailwindcss/typography`, and the exact
+`semver` 7.8.5 pin in the Pi SDK (1.11.0). The Pi CLI runtime lockfile reports
+one moderate; the Claude bridge, Cursor and release-runtime lockfiles report
+none.
+
+The state recorded on 2026-11-09 follows.
+
 `bun audit` on 2026-11-09 after this change: **2 moderate, 0 high** (exit 1,
 expected for the accepted advisories). Only packaging minimatch 9.0.9/10.2.6
 and typography's postcss-selector-parser 6.0.10 remain. Audit prints Pi's
@@ -254,6 +267,13 @@ shipping-package smoke. The native fixture explicitly enables Vim’s ruler so
 its readiness check works with mini’s clean Vim defaults; no product behavior
 or assertion was weakened. The separate port-allocation flake is recorded
 with its failed full run and passing unchanged owner, without claiming a cause.
+
+### Tasks 4 and 5: run `bun audit fix`, add no overrides (2026-12-22)
+
+Took every fix the declared ranges allow, in the same change as the 0032 batch,
+and left the rest to upstream. Overriding `tar` or `plist` would run the
+release packaging on versions electron-builder does not declare, and an override
+of Pi's `semver` would not reach the `pi` binary's bundled copy.
 
 ## Constraints and rationale
 

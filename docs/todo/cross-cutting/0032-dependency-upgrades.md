@@ -5,17 +5,17 @@ with `npm view`, `bun audit` and Electron's release schedule the same day.
 
 ## Task analysis
 
-Analysed 2026-10-27 against `main` at `863b5782`. Upstream checked the same day through the npm registry's dist-tags, `nodejs.org/dist/index.json` and `bun audit`. Tasks 2, 3 and 4 re-checked 2026-11-23 against `main` at `307d1931` during the routine in-range batch (decision 8).
+Analysed 2026-10-27 against `main` at `863b5782`. Upstream checked the same day through the npm registry's dist-tags, `nodejs.org/dist/index.json` and `bun audit`. Tasks 2, 3 and 4 re-checked 2026-11-23 against `main` at `307d1931` during the routine in-range batch (decision 8). All tasks re-checked 2026-12-22 against `main` at `eecab82e1`; tasks 4 and 7 landed then (decisions 11 to 14).
 
 ### Tasks
 
 1. **Electron 46**: adopt it once stable, with a HiDPI capture-masking live run and a macOS floor re-check. Status: blocked (on Electron 46 stable, due 2027-01-05; `alpha` is 46.0.0-alpha.2).
 2. **electron-builder 27 and electron-updater 7 with signed update manifests**: migrate the config, auto-update API and macOS feed edit, and wire the keys. Status: blocked (on electron-builder 27 stable; `next` is 27.0.0-alpha.15; the `v26` patches 26.18.1 and 6.8.12 landed 2026-11-23; the public keys also wait on 7568: 0032 task 2 update keys). Generating the key pairs and installing the private key on the release machines moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10.
 3. **`marked` 18**: move once `@tiptap/markdown` accepts it. Status: blocked (`@tiptap/markdown` 3.35.0, latest on 2026-11-23, still depends on `marked ^17.0.1`).
-4. **hono 5**: move claude-bridge and codex-bridge once 5 is stable. Status: blocked (`next` is still 5.0.0-rc.1 on 2026-11-23; 4.13.20 landed).
+4. **hono 5**: move claude-bridge and codex-bridge once 5 is stable. Status: done (2026-12-22: 5.0.4 in both bridges, decision 11).
 5. **`@dnd-kit/react` 1.0**: rewrite the drag-and-drop users once 1.0 ships. Status: blocked (latest is 0.5.1).
 6. **Accepted advisories**: `postcss-selector-parser` via `@tailwindcss/typography`, `undici` 8.10.2 via the Pi SDK. Status: moved to [7541](7541-clear-current-dependency-advisories.md) (2026-11-07): Pi 1.5.0 now ships `undici` 8.12.3, so the `undici` half is unblocked; `@tailwindcss/typography` is still 0.5.20. 7541 also holds the newer `@hono/node-server`, `qs` and `minimatch` advisories and Electron 45.2.3.
-7. **Node in the Docker image**: Node 26 after its LTS settles, and Node 24.22.1 or later meanwhile. Status: deferred (Node 26, which became LTS "Lithium" with 26.13.1 on 2026-11-10); 24.22.2 done 2026-11-02; amd64 image smoke and `test:agent:docker` passed (20 passed, 4 live-provider skips). 24.22.3, the 2026-11-10 security release, done 2026-11-23 (decision 10).
+7. **Node in the Docker image**: Node 26 after its LTS settles, and Node 24.22.1 or later meanwhile. Status: done (Node 26.15.1 on 2026-12-22, decision 12). Before that, 24.22.2 done 2026-11-02; amd64 image smoke and `test:agent:docker` passed (20 passed, 4 live-provider skips). 24.22.3, the 2026-11-10 security release, done 2026-11-23 (decision 10).
 
 ### 1. Electron 46
 
@@ -80,11 +80,11 @@ Analysed 2026-10-27 against `main` at `863b5782`. Upstream checked the same day 
 
 ### 4. hono 5
 
-**Problem.** claude-bridge and codex-bridge use hono 4.
+**Problem.** claude-bridge and codex-bridge used hono 4 until 2026-12-22 (decision 11).
 
 **Context.** Only once 5 is stable.
 
-**Investigation.** Both pin `hono ^4.13.20` (`bridges/claude-bridge/package.json:21`, `bridges/codex-bridge/package.json:17`) since 2026-11-23; npm `latest` is 4.13.20 and `next` still 5.0.0-rc.1. claude-bridge has its own `bun.lock`, which the file notes is awkward to regenerate.
+**Investigation.** As of 2026-11-23: both pin `hono ^4.13.20` (`bridges/claude-bridge/package.json:21`, `bridges/codex-bridge/package.json:17`) since 2026-11-23; npm `latest` is 4.13.20 and `next` still 5.0.0-rc.1. claude-bridge has its own `bun.lock`, which the file notes is awkward to regenerate.
 
 **Decisions.**
 
@@ -134,7 +134,7 @@ Analysed 2026-10-27 against `main` at `863b5782`. Upstream checked the same day 
 
 ### 7. Node in the Docker image
 
-**Problem.** The image shipped `NODE_VERSION=24.21.0`, below the 24.22.1 security release. Fixed 2026-11-02: the image ships 24.22.2. Node 26 is still to come.
+**Problem.** The image shipped `NODE_VERSION=24.21.0`, below the 24.22.1 security release. Fixed 2026-11-02: the image ships 24.22.2. Node 26 landed 2026-12-22 (decision 12).
 
 **Context.** The file defers Node 26 until its LTS settles (not before December 2026). The 24 bump went out with the image-size change in to-do 1202 task 14 (retired 2026-11-10), so users pull one new image for both. `ARG NODE_VERSION` in `docker/Dockerfile` is the only pin. The tarball is checked against the release's `SHASUMS256.txt` at build time, so no digest is hard-coded, and `docker/image-manifest.ts` checks that the installed `node --version` matches the pin.
 
@@ -189,20 +189,23 @@ not claimed. See 1202 task 14 for the qualification command, setup constraints a
 
 ## Current state
 
-- **Landed.** Bun 1.4.4, Electron 45.4.1, electron-builder 26.18.1,
-  electron-updater 6.8.12, Vite 8.3.8 with `@vitejs/plugin-react` 6.3.0,
-  lucide-react 1.77, `@hono/node-server` 2.1.11, hono 4.13.20, happy-dom
-  21.0.4, `@types/node` 26.6.6 (24 in `apps/desktop`, matching Electron 45's
-  `^24.9.0`), oxlint 1.94, React Flow (`@xyflow/react`) 13, Playwright 1.65.1,
-  Monaco 0.57, `sharp` 0.35.5 and the MCP SDK security bumps (2026-11-23
-  batch: decision 8). Root `overrides.dompurify` is 3.5.0. Formatting moved from oxfmt to
+- **Landed.** Bun 1.5.0, Electron 45.8.2, electron-builder 26.18.1,
+  electron-updater 6.8.12, Vite 8.4.5 with `@vitejs/plugin-react` 6.3.1,
+  lucide-react 1.94, `@hono/node-server` 2.1.13, hono 5.0.4, `@types/node`
+  26.6.12 (24 in `apps/desktop`, matching Electron 45's `^24.9.0`), React
+  Flow (`@xyflow/react`) 13.1, Playwright 1.66.1, Monaco 0.58, `sharp`
+  0.35.6, Mermaid 13.0.0, `effect` 4.2.1, Tiptap 3.35.3 and Shiki 4.7.0
+  (2026-12-22 batch: decisions 11 to 14; the 2026-11-23 batch is decision 8).
+  Root `overrides.dompurify` is 3.5.2. Formatting moved from oxfmt to
   `bun fmt` (configured by `[fmt]` in `bunfig.toml`) and typechecking from
   `tsc --noEmit` to `bun check`. `typescript` stays so editors run the same
   TypeScript (7.0.2) that `bun check` matches.
 - **Lint.** The seven React Compiler rules are errors again (see
   [`linting.md`](../../development/linting.md#severity-policy)).
   `no-unused-vars` is the only warning.
-- **Held on purpose.** `marked` 17.0.6 (`apps/web`), because
+- **Held on purpose.** oxlint `~1.94.0`: from 1.95 its React Compiler rules
+  report about 90 more errors in the terminal, dialogs and design canvas
+  (decision 13). `marked` 17.0.6 (`apps/web`), because
   `@tiptap/markdown` 3.35.0 (still latest) depends on `marked ^17.0.1`
   (`marked` latest is 18.2.1; decision 9). `react-virtuoso` 4.18.19, because
   `patches/react-virtuoso@4.18.19.patch` is a 130 KB patch over the minified
@@ -210,12 +213,12 @@ not claimed. See 1202 task 14 for the qualification command, setup constraints a
   dependencies `d3@7.9.0` and `chart.js@4.5.1`, because those ids are what
   interactive artifacts declare in `dependencyIds`. `test-fixtures/preview-vite` stays on Vite 7.3.6
   as a stand-in user app.
-- **Docker.** `NODE_VERSION=24.22.3` (2026-11-23, the 2026-11-10 security
-  release; 24.22.2 landed 2026-11-02). mise 2026.11.12 (also in
+- **Docker.** `NODE_VERSION=26.15.1` (2026-12-22, decision 12), which needs
+  `libatomic1` from Debian. mise 2026.11.12 (also in
   `config/mise-version.json`), Starship 1.27.0 and git-delta 0.21.2 moved
   with it (decision 10). The container's Node runs npm-installed agent
-  CLIs and users' projects, not Orkestrator code; the drift test now enforces
-  ≥24.22.1. Node 26 is item 9.
+  CLIs and users' projects, not Orkestrator code; the drift test enforces
+  a minimum version.
 - **Pre-release upstream (2026-10-25).** Electron `alpha` is 46.0.0-alpha.1
   (stable due 2027-01-05); electron-builder `next` is 27.0.0-alpha.12
   (`latest`/`v26` 26.18.0); electron-updater `next` is 7.0.0-alpha.11; hono
@@ -311,7 +314,7 @@ not claimed. See 1202 task 14 for the qualification command, setup constraints a
    trailing blank lines in block tokens' `raw`, which is exactly what
    `apps/web/src/components/markdown/tiptap-extensions.ts` compares;
    `components/chat/native-message-search.ts` subclasses `Renderer`.
-6. **hono 5** once stable (claude-bridge, codex-bridge).
+6. **hono 5.** Done 2026-12-22 (decision 11).
 7. **`@dnd-kit/react` 1.0.** The classic `@dnd-kit/*` packages have had no
    release since December 2024 but are not deprecated. Migration is a rewrite
    of the 24 `apps/web` files that use them (sidebar, pane layout, Kanban,
@@ -323,8 +326,7 @@ not claimed. See 1202 task 14 for the qualification command, setup constraints a
 
 ### Deferred
 
-9. **Node 26 in Docker** after Node 26 LTS (2026-10-28) has settled; not
-   before December 2026. (Node 24.22.2 landed 2026-11-02 in the meantime.)
+9. **Node 26 in Docker.** Done 2026-12-22 (decision 12).
 
 ## Constraints and rationale
 
@@ -506,6 +508,46 @@ None. The update-manifest key question is decided below.
    - Pros: the image and the managed `gh` are current with one image
      rebuild.
    - Cons: the image change needs its own smoke run on both architectures.
+
+11. **Task 4: take hono 5 in both bridges (2026-12-22).**
+   - Options: (a) hono 5.0.4 now; (b) stay on 4.13.x until a later batch.
+   - Choice: (a), at the user's request for every ready update.
+   - Why: 5 is stable, and it asked for little: `c.req.json()` now returns
+     `unknown`, so each body is narrowed explicitly, and the route path comes
+     from `routePath` in `hono/route`.
+   - Pros: both bridges are on the supported major.
+   - Cons: a major under the bridges' HTTP surface, so a regression would
+     show up in every Claude and Codex session.
+12. **Task 7: take Node 26.15.1 and add `libatomic1` (2026-12-22).**
+   - Options: (a) Node 26.15.1 with Debian's `libatomic1`; (b) stay on 24.
+   - Choice: (a). Node 26 has been LTS since 2026-11-10 and the deferral ran
+     to December 2026.
+   - Why the extra package: the official Node 26 binary links against
+     `libatomic.so.1`, which the Bun base image does not ship. Without it
+     `node` does not start and the image build stops at its first
+     `npm install`.
+   - Pros: containers run the current LTS.
+   - Cons: a user's project that supports only Node 24 has to pin it with
+     mise.
+13. **Hold oxlint at 1.94 and add its type-aware pass (2026-12-22).**
+   - Options: (a) oxlint 1.99 and fix its new findings here; (b) 1.99 with
+     the new findings disabled; (c) stay on `~1.94.0` and enable
+     `no-floating-promises` and `no-misused-promises` through
+     `oxlint-tsgolint`.
+   - Choice: (c).
+   - Why: 1.99 reports about 118 errors, about 90 of them React Compiler
+     findings in code whose effect timing matters. That is its own reviewed
+     change. (b) would weaken rules this file burned down.
+   - Pros: unhandled promises are now lint errors; no unrelated UI churn.
+   - Cons: oxlint stays behind until someone does that burn-down.
+14. **Do not adopt `@xterm/addon-webgl` (2026-12-22).**
+   - Options: (a) the WebGL renderer; (b) keep the DOM renderer.
+   - Choice: (b), after measuring both in headless Chromium on arm64 Linux.
+   - Why: the DOM renderer took 6.8 MB/s at 60 fps, WebGL 0.9 MB/s at 28 fps,
+     and with 20 terminals open WebGL lost four contexts.
+   - Pros: no context-loss handling to own.
+   - Cons: that host has software GL only, so a real GPU was not measured
+     and could give a different answer.
 
 ## Related
 

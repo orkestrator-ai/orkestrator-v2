@@ -26,14 +26,16 @@ const CHAIN = ["outer <x>", "inner", "named"];
 const named = (body = "") =>
   `<testcase name="named" classname="inner &gt; outer &lt;x&gt;" file="a.test.ts">${body}</testcase>`;
 const failure = (type: string, message: string) =>
-  named(`<failure type="${type}" message="${message}">text</failure>`);
+  named(
+    `<failure type="${type}" message="${message}">${type}: ${message}&#10;      at check (src/a.ts:3:9)&#10;      at a.test.ts:7:1&#10;</failure>`,
+  );
 const run = (over: Partial<SideRun>): SideRun => ({
   status: 1,
   signal: null,
   timedOut: false,
   timeoutSeconds: 300,
   report: report(named()),
-  missingImports: () => [],
+  sourceAt: () => undefined,
   ...over,
 });
 const CHECK = "expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;";
@@ -48,6 +50,7 @@ describe("reading Bun's report", () => {
         status: "failed",
         failureType: "AssertionError",
         failureMessage: "expect(received).toBe(expected)\n\nExpected: 2\nReceived: 1\n",
+        failureLocation: { file: "src/a.ts", line: 3, column: 9 },
       },
       { chain: CHAIN, status: "skipped" },
       {
@@ -57,6 +60,11 @@ describe("reading Bun's report", () => {
         failureMessage: "unrelated",
       },
     ]);
+  });
+
+  test("does not take a stack line inside the message for the failure's position", () => {
+    const [test] = parseJunitTests(report(failure("Error", "x&#10;      at b.ts:1:2&#10;y")));
+    expect(test?.failureLocation).toEqual({ file: "src/a.ts", line: 3, column: 9 });
   });
 
   test("prefers a full name to a test's own name", () => {
@@ -78,27 +86,71 @@ describe("reading Bun's report", () => {
 });
 
 describe("what counts as a failed check", () => {
+  // The messages are Bun 1.5's own.
+  const MISSING = "Cannot find module './x'";
   test.each([
     ["AssertionError", "expect(received).toBe(expected)", true],
     ["UnreachableError", "reached unreachable code", true],
-    // expect(value, "message") is reported as a plain Error.
-    ["Error", "my message\n\nExpected: 2\nReceived: 1\n", true],
-    [
-      "Error",
-      'why\n\n  {\n-   "a": 2,\n+   "a": 1,\n  }\n\n- Expected  - 1\n+ Received  + 1\n',
-      true,
-    ],
     ["Error", "boom", false],
     ["TypeError", "undefined is not an object", false],
-    ["ResolveMessage", "Cannot find module './x' from 'y'", false],
+    ["ResolveMessage", `${MISSING} from 'y'`, false],
+    ["AssertionError", "test marked with .failing() did not throw", false],
+    // A caught error about code the old side lacks.
+    ["AssertionError", `expect(received).not.toThrow()\n\nError message: "${MISSING}"\n`, false],
     [
       "AssertionError",
-      "expect(received).not.toThrow()\n\nError message: Cannot find module './x'",
+      `expect(received).not.toThrow()\n\nThrown value: error: ${MISSING} from 'y'\n`,
       false,
     ],
-    ["AssertionError", "test marked with .failing() did not throw", false],
+    [
+      "AssertionError",
+      `expect(received).toThrow(expected)\n\nExpected substring: "bad"\nReceived message: "${MISSING}"\n`,
+      false,
+    ],
+    [
+      "AssertionError",
+      `expect(received).toBe(expected)\n\nExpected: "bad"\nReceived: error: ${MISSING} from 'y'\n`,
+      false,
+    ],
+    ["AssertionError", `Got unwanted exception.\nActual message: "${MISSING}"`, false],
+    // The same words as a compared value: the bug's symptom.
+    [
+      "AssertionError",
+      `expect(received).not.toContain(expected)\n\nExpected to not contain: "Cannot find module"\nReceived: "a\nError message: ${MISSING}\n"\n`,
+      true,
+    ],
+    [
+      "AssertionError",
+      `expect(received).toThrow(expected)\n\nExpected substring: "${MISSING}"\n\nReceived function did not throw\nReceived value: undefined\n`,
+      true,
+    ],
+    ["AssertionError", `Expected values to be strictly equal:\n\n'${MISSING}' !== ''\n`, true],
+    ["UnreachableError", "Module not found", true],
+    [
+      "AssertionError",
+      'expect(received).toBe(expected)\n\nReceived: "marked with .failing()"',
+      true,
+    ],
   ])("%s %j: %p", (type, message, counts) => {
     expect(isFailedExpectation(type, message)).toBe(counts);
+  });
+
+  // expect(value, "message") is reported as a plain Error.
+  test.each([
+    ["my message\n\nExpected: 2\nReceived: 1\n", "toBe(2);", true],
+    [
+      'why\n\n  {\n-   "a": 2,\n+   "a": 1,\n  }\n\n- Expected  - 1\n+ Received  + 1\n',
+      "toEqual<T>({ a: 2 });",
+      true,
+    ],
+    [`why\n\nReceived: "${MISSING}"\n`, "toBeEmpty();", true],
+    [`why\n\nThrown value: error: ${MISSING} from 'y'\n`, "toThrow();", false],
+    ["Invalid fixture\n\nExpected a valid record", 'Error("Invalid…");', false],
+    ["Invalid fixture\n\nExpected: 1\nReceived: 2\n", 'Error("Invalid…");', false],
+    ["Invalid fixture\n\nExpected: 1\nReceived: 2\n", undefined, false],
+    ["Received value does not have a length property: 5", "toHaveLength(1);", false],
+  ])("Error %j raised at %j: %p", (message, raisedBy, counts) => {
+    expect(isFailedExpectation("Error", message, raisedBy)).toBe(counts);
   });
 });
 
@@ -142,14 +194,52 @@ describe("one side's outcome", () => {
     if ("detail" in outcome) expect(outcome.detail).toContain(detail);
   });
 
-  test("a rejected import of code the fix added is not a failed check", () => {
-    const rejected = report(
-      failure("AssertionError", "expect(received).resolves&#10;Received promise that rejected"),
-    );
-    expect(sideOutcome(run({ report: rejected }), CHAIN).kind).toBe("failed-check");
+  test("a plain error is judged by the source at the position it was raised", () => {
+    const own = report(failure("Error", "why&#10;&#10;Expected: 2&#10;Received: 1&#10;"));
+    const outcome = (source: string) =>
+      sideOutcome(
+        run({
+          report: own,
+          sourceAt: ({ file, line }) => (file === "src/a.ts" && line === 3 ? source : undefined),
+        }),
+        CHAIN,
+      );
+    expect(outcome("toBe(2);").kind).toBe("failed-check");
+    expect(outcome('Error("why");')).toMatchObject({
+      kind: "failed-otherwise",
+      detail: expect.stringContaining("remove the message to have it count"),
+    });
+  });
+
+  test("a rejection .resolves does not explain is not a failed check", () => {
+    const rejection =
+      "&#10;&#10;Expected promise that resolves&#10;Received promise that rejected: Promise { &lt;rejected&gt; }&#10;";
+    const outcome = (message: string) =>
+      sideOutcome(run({ report: report(failure("AssertionError", message)) }), CHAIN);
+    expect(outcome(`expect(received).resolves.toBe(expected)${rejection}`)).toMatchObject({
+      kind: "failed-otherwise",
+      detail: expect.stringContaining("does not say why"),
+    });
+    // The same text as a compared value.
     expect(
-      sideOutcome(run({ report: rejected, missingImports: () => ["./new"] }), CHAIN),
-    ).toMatchObject({ kind: "could-not-run", detail: expect.stringContaining("./new") });
+      outcome(`expect(received).toBe(expected)&#10;&#10;Received: &quot;x${rejection}&quot;&#10;`)
+        .kind,
+    ).toBe("failed-check");
+  });
+
+  test("another test that ran under the same filter leaves the run unusable", () => {
+    const flat = (body: string) =>
+      `</testsuite></testsuite><testcase name="outer &lt;x&gt; inner named">${body}</testcase><testsuite name="p"><testsuite name="q">`;
+    const both = (body: string) =>
+      sideOutcome(
+        run({ report: report(`${failure("AssertionError", CHECK)}${flat(body)}`) }),
+        CHAIN,
+      );
+    expect(both("")).toMatchObject({
+      kind: "could-not-run",
+      detail: "another test ran with it: outer <x> inner named",
+    });
+    expect(both("<skipped />").kind).toBe("failed-check");
   });
 });
 

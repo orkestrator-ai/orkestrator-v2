@@ -1,5 +1,5 @@
 /**
- * The two copies of the repository `test-prove.ts` runs a test in.
+ * The copies of the repository `test-prove.ts` lists and runs a test in.
  *
  * Each copy is a repository of its own that borrows the user's Git objects
  * read-only, not a `git worktree`: a worktree would register itself in the
@@ -10,7 +10,6 @@ import {
   appendFileSync,
   chmodSync,
   copyFileSync,
-  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -21,6 +20,7 @@ import {
   statSync,
   symlinkSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import path from "node:path";
 import type { StepRunner } from "./test-prove-process";
@@ -112,11 +112,60 @@ export async function createCheckout(
   await git.must("checkout", "--quiet", "--detach", commit);
 }
 
-/** Copies one file or symbolic link, replacing whatever is at the destination. */
-function copyEntry(source: string, destination: string): void {
+/** A checkout holds something in the way of a path that must stay inside it. */
+export class UnsafePathError extends Error {}
+
+const components = (relative: string) =>
+  relative.split(path.sep).filter((name) => name !== "" && name !== ".");
+
+/**
+ * What is at `relative` inside `root`, without following a symbolic link on the
+ * way: a path behind a link belongs to the link's target, which can be outside.
+ */
+function entryAt(root: string, relative: string): Stats | undefined {
+  let current = root;
+  let stats = lstatSync(current, { throwIfNoEntry: false });
+  for (const name of components(relative)) {
+    if (!stats?.isDirectory()) return undefined;
+    current = path.join(current, name);
+    stats = lstatSync(current, { throwIfNoEntry: false });
+  }
+  return stats;
+}
+
+/**
+ * Makes the directory `relative` of `checkout` and returns its path. Refuses to
+ * pass through anything but real directories, so what is then written or
+ * removed in it is inside the checkout.
+ */
+function makeDirectory(checkout: string, relative: string): string {
+  let current = checkout;
+  for (const name of components(relative)) {
+    current = path.join(current, name);
+    const stats = lstatSync(current, { throwIfNoEntry: false });
+    if (!stats) mkdirSync(current);
+    else if (!stats.isDirectory()) {
+      const what = stats.isSymbolicLink() ? "a symbolic link" : "a file";
+      throw new UnsafePathError(
+        `${path.relative(checkout, current)} is ${what} there, not a directory`,
+      );
+    }
+  }
+  return current;
+}
+
+/** Removes what is at `relative` in `checkout`; a symbolic link itself, never its target. */
+function removeEntry(checkout: string, relative: string): void {
+  if (!entryAt(checkout, relative)) return;
+  rmSync(path.join(checkout, ...components(relative)), { recursive: true, force: true });
+}
+
+/** Copies one file or symbolic link into `checkout`, replacing whatever is there. */
+function copyEntry(source: string, checkout: string, relative: string): void {
   const stats = lstatSync(source);
+  const directory = makeDirectory(checkout, path.dirname(relative));
+  const destination = path.join(directory, path.basename(relative));
   rmSync(destination, { recursive: true, force: true });
-  mkdirSync(path.dirname(destination), { recursive: true });
   if (stats.isSymbolicLink()) {
     symlinkSync(readlinkSync(source), destination);
   } else {
@@ -128,16 +177,16 @@ function copyEntry(source: string, destination: string): void {
 /** Brings the working tree's uncommitted state of `paths` into `checkout`. */
 export function copyUncommitted(root: string, checkout: string, paths: readonly string[]): void {
   const present: string[] = [];
-  // Deletions first, so a file that became a directory makes way for it.
+  // Removals first, so a file that became a directory makes way for it.
   for (const relative of paths) {
-    const stats = lstatSync(path.join(root, relative), { throwIfNoEntry: false });
+    const stats = entryAt(root, relative);
     if (stats?.isFile() || stats?.isSymbolicLink()) present.push(relative);
-    // A directory here is a nested repository; its content is not this one's.
-    else if (!stats) rmSync(path.join(checkout, relative), { recursive: true, force: true });
+    else if (!stats) removeEntry(checkout, relative);
+    // A directory took the place of a tracked file or link, or it is a nested
+    // repository, whose content is not this one's.
+    else if (!entryAt(checkout, relative)?.isDirectory()) removeEntry(checkout, relative);
   }
-  for (const relative of present) {
-    copyEntry(path.join(root, relative), path.join(checkout, relative));
-  }
+  for (const relative of present) copyEntry(path.join(root, relative), checkout, relative);
 }
 
 /** Copies a file or directory of one checkout into another. */
@@ -146,7 +195,7 @@ export function copyBetween(from: string, to: string, relative: string): void {
   if (lstatSync(source).isDirectory()) {
     for (const entry of readdirSync(source)) copyBetween(from, to, path.join(relative, entry));
   } else {
-    copyEntry(source, path.join(to, relative));
+    copyEntry(source, to, relative);
   }
 }
 
@@ -192,17 +241,18 @@ export function linkDependencies(
   packageDirectories: readonly string[],
 ): void {
   const realRoot = realpathSync(root);
-  const linkEntries = (source: string, destination: string) => {
-    mkdirSync(destination, { recursive: true });
+  const linkEntries = (source: string, relativeDestination: string) => {
+    const destination = makeDirectory(checkout, relativeDestination);
     for (const entry of readdirSync(source, { withFileTypes: true })) {
-      // Tool caches belong to the user's checkout.
-      if (entry.name === ".cache") continue;
       const from = path.join(source, entry.name);
-      const to = path.join(destination, entry.name);
       if (entry.isDirectory() && (entry.name.startsWith("@") || entry.name === ".bin")) {
-        linkEntries(from, to);
+        linkEntries(from, path.join(relativeDestination, entry.name));
         continue;
       }
+      // Hidden entries are tools' own state (`.cache`, `.vite`, `.vite-temp`),
+      // which a linked copy would write into the user's checkout, and Bun's
+      // store, which the packages' real paths already lead to.
+      if (entry.name.startsWith(".")) continue;
       let target: string;
       try {
         target = realpathSync(from);
@@ -211,14 +261,15 @@ export function linkDependencies(
       }
       const relative = path.relative(realRoot, target);
       const own = !relative.startsWith("..") && !relative.split(path.sep).includes("node_modules");
-      symlinkSync(own ? path.join(checkout, relative) : target, to);
+      symlinkSync(own ? path.join(checkout, relative) : target, path.join(destination, entry.name));
     }
   };
   for (const directory of packageDirectories) {
     const source = path.join(root, directory, "node_modules");
-    if (!existsSync(path.join(checkout, directory))) continue;
+    // Not through a symbolic link: its target may be outside the checkout.
+    if (!entryAt(checkout, directory)?.isDirectory()) continue;
     if (!statSync(source, { throwIfNoEntry: false })?.isDirectory()) continue;
-    linkEntries(source, path.join(checkout, directory, "node_modules"));
+    linkEntries(source, path.join(directory, "node_modules"));
   }
 }
 

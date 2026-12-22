@@ -14,7 +14,8 @@
  *   It gets the test file as it is now, its snapshot file and each `--with`
  *   path; everything else is the old commit's.
  * - The fixed code is `HEAD` with the working tree's uncommitted changes.
- * - Both run in their own copy inside one temporary folder, so neither has
+ * - Both run in their own copy inside one temporary folder (the file's tests are
+ *   listed in a third, so nothing has run in these before), so neither has
  *   ignored files (build output, `.env`) that could make them differ, and the
  *   user's checkout is only read. The folder is removed at the end, also after
  *   a failure, SIGINT, SIGTERM or SIGHUP.
@@ -58,12 +59,14 @@ import {
   packageDirectories,
   sameDependencies,
   uncommittedPaths,
+  UnsafePathError,
   withoutRepositoryVariables,
   type Git,
 } from "./test-prove-checkout";
 import { createStepRunner, InterruptedError, type StepRunner } from "./test-prove-process";
 import {
   exactTestPattern,
+  filterKey,
   LIST_ONLY_PATTERN,
   matchTestName,
   parseJunitTests,
@@ -72,6 +75,7 @@ import {
   testLabel,
   type SideOutcome,
   type SideRun,
+  type SourceLocation,
   type Verdict,
 } from "./test-prove-verdict";
 
@@ -196,23 +200,14 @@ function supportPath(root: string, bases: readonly string[], input: string): str
   throw new UsageError(`--with ${input}: no such file or directory in this checkout`);
 }
 
-/** Imports of `file` that resolve in the fixed checkout and not in the old one. */
-function importsMissingFrom(oldRoot: string, fixedRoot: string, file: string): string[] {
-  const resolves = (root: string, specifier: string) => {
-    try {
-      Bun.resolveSync(specifier, path.dirname(path.join(root, file)));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const loader = file.endsWith("x") ? "tsx" : "ts";
-  const imports = new Bun.Transpiler({ loader }).scanImports(
-    readFileSync(path.join(fixedRoot, file), "utf8"),
-  );
-  return [...new Set(imports.map((entry) => entry.path))].filter(
-    (specifier) => resolves(fixedRoot, specifier) && !resolves(oldRoot, specifier),
-  );
+/** The source under `directory` from a reported position to the end of its line. */
+function sourceAt(directory: string, { file, line, column }: SourceLocation): string | undefined {
+  try {
+    const lines = readFileSync(path.resolve(directory, file), "utf8").split("\n");
+    return lines[line - 1]?.slice(column - 1);
+  } catch {
+    return undefined;
+  }
 }
 
 function outputTail(run: { stdout: string; stderr: string }): string | undefined {
@@ -232,7 +227,10 @@ export async function runProve(
   const log = (message: string) =>
     write(
       folder
-        ? message.replaceAll(`${folder}/old/`, "").replaceAll(`${folder}/fixed/`, "")
+        ? ["old", "fixed", "listing"].reduce(
+            (text, side) => text.replaceAll(`${folder}/${side}/`, ""),
+            message,
+          )
         : message,
     );
   const top = await gitIn(steps, cwd, env).query("rev-parse", "--show-toplevel");
@@ -294,25 +292,39 @@ export async function runProve(
     const sides = { old: path.join(folder, "old"), fixed: path.join(folder, "fixed") };
     const reports = path.join(folder, "reports");
     mkdirSync(reports);
-    await createCheckout(steps, env, git, head, sides.fixed);
-    copyUncommitted(root, sides.fixed, uncommitted);
-    await createCheckout(steps, env, git, old.commit, sides.old);
-    const snapshot = path.join(path.dirname(file), "__snapshots__", `${path.basename(file)}.snap`);
-    for (const relative of [file, snapshot, ...support]) {
-      if (existsSync(path.join(sides.fixed, relative)))
-        copyBetween(sides.fixed, sides.old, relative);
-      else if (relative !== snapshot)
-        throw new UsageError(`${relative} is ignored by Git, so it is not part of the fixed code`);
-    }
-    if (support.length > 0) log(`Also given to the old code: ${support.join(", ")}`);
-
     const packages = await packageDirectories(git);
-    linkDependencies(root, sides.fixed, packages);
+    const createFixed = async (side: string) => {
+      await createCheckout(steps, env, git, head, side);
+      copyUncommitted(root, side, uncommitted);
+      linkDependencies(root, side, packages);
+    };
+    await createFixed(sides.fixed);
+    await createCheckout(steps, env, git, old.commit, sides.old);
     let oldSetupFailure: SideOutcome | undefined;
-    if (sameDependencies(sides.old, sides.fixed)) {
-      log("Dependencies: the same on both sides; using the installed ones");
-      linkDependencies(root, sides.old, packages);
-    } else {
+    const snapshot = path.join(path.dirname(file), "__snapshots__", `${path.basename(file)}.snap`);
+    const sameInstall = sameDependencies(sides.old, sides.fixed);
+    try {
+      for (const relative of [file, snapshot, ...support]) {
+        if (existsSync(path.join(sides.fixed, relative)))
+          copyBetween(sides.fixed, sides.old, relative);
+        else if (relative !== snapshot)
+          throw new UsageError(
+            `${relative} is ignored by Git, so it is not part of the fixed code`,
+          );
+      }
+      if (support.length > 0) log(`Also given to the old code: ${support.join(", ")}`);
+      if (sameInstall) {
+        log("Dependencies: the same on both sides; using the installed ones");
+        linkDependencies(root, sides.old, packages);
+      }
+    } catch (error) {
+      if (!(error instanceof UnsafePathError)) throw error;
+      oldSetupFailure = {
+        kind: "could-not-run",
+        detail: `its files could not be put in place: ${error.message}`,
+      };
+    }
+    if (!sameInstall && !oldSetupFailure) {
       log("Dependencies: bun.lock or a patch differs; installing the old code's separately");
       const install = await steps.run(process.execPath, ["install", "--frozen-lockfile"], {
         cwd: sides.old,
@@ -359,8 +371,9 @@ export async function runProve(
         "--reporter=junit",
         `--reporter-outfile=${reportFile}`,
       ]);
+      const cwd = path.join(side, plan!.owner.directory);
       const result = await steps.run(process.execPath, ["test", ...plan!.args], {
-        cwd: path.join(side, plan!.owner.directory),
+        cwd,
         env: { ...childEnv, ...plan!.env },
         timeoutMs,
       });
@@ -368,17 +381,21 @@ export async function runProve(
         ...result,
         timeoutSeconds: options.timeoutSeconds,
         report: existsSync(reportFile) ? readFileSync(reportFile, "utf8") : undefined,
-        missingImports: () => importsMissingFrom(sides.old, sides.fixed, file),
+        sourceAt: (location) => sourceAt(cwd, location),
       };
       return { run, tail: outputTail(result) };
     };
 
-    const fixedSetupFailure = await prepareSide(sides.fixed);
-    if (fixedSetupFailure) {
-      return report("not-proven", `not proven: the fixed code: ${fixedSetupFailure}`);
+    // List the file's tests first, so the name resolves to exactly one. Listing
+    // runs the file's top-level code and its preloads, so it gets a copy of its
+    // own: both judged runs start from a copy nothing has run in.
+    const listingSide = path.join(folder, "listing");
+    await createFixed(listingSide);
+    const listingFailure = await prepareSide(listingSide);
+    if (listingFailure) {
+      return report("not-proven", `not proven: the fixed code: ${listingFailure}`);
     }
-    // List the file's tests first, so the name resolves to exactly one.
-    const listing = await runTest(sides.fixed, LIST_ONLY_PATTERN);
+    const listing = await runTest(listingSide, LIST_ONLY_PATTERN);
     const listed = listing.run.report ? parseJunitTests(listing.run.report) : [];
     const matches = matchTestName(listed, options.test);
     if (matches.length === 0 && !listed.some(({ status }) => status === "skipped")) {
@@ -387,6 +404,16 @@ export async function runProve(
       return report(
         "not-proven",
         `not proven: the test could not run on the fixed code: ${"detail" in outcome ? outcome.detail : "it holds no tests"}`,
+      );
+    }
+    const keys = new Set(matches.map(({ chain }) => filterKey(chain)));
+    const sharing = listed.filter(({ chain }) => keys.has(filterKey(chain)));
+    if (keys.size === 1 && sharing.length > 1) {
+      throw new UsageError(
+        [
+          `"${options.test}" cannot run alone: Bun's filter does not tell these tests in ${file} apart; rename one:`,
+          ...sharing.map(({ chain }) => `  ${testLabel(chain)}`),
+        ].join("\n"),
       );
     }
     if (matches.length !== 1) {
@@ -417,7 +444,10 @@ export async function runProve(
       if (failure) oldSetupFailure = { kind: "could-not-run", detail: failure };
     }
     const oldOutcome = oldSetupFailure ?? (await judge(sides.old, "On the old code"));
-    const fixedOutcome = await judge(sides.fixed, "On the fixed code");
+    const fixedSetupFailure = await prepareSide(sides.fixed);
+    const fixedOutcome: SideOutcome = fixedSetupFailure
+      ? { kind: "could-not-run", detail: fixedSetupFailure }
+      : await judge(sides.fixed, "On the fixed code");
     const proof = prove(oldOutcome, fixedOutcome);
     return report(proof.verdict, proof.message);
   } finally {

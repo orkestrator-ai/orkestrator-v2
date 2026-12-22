@@ -25,7 +25,12 @@ import {
   UsageError,
   type ProveResult,
 } from "../../scripts/test-prove";
-import { createStepRunner, type StepRunner } from "../../scripts/test-prove-process";
+import { sameDependencies, withoutRepositoryVariables } from "../../scripts/test-prove-checkout";
+import {
+  createStepRunner,
+  type StepResult,
+  type StepRunner,
+} from "../../scripts/test-prove-process";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
 const script = path.join(repositoryRoot, "scripts/test-prove.ts");
@@ -36,10 +41,20 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
+const GIT_SETTINGS = [
+  "user.name=t",
+  "user.email=t@example.com",
+  "core.hooksPath=/dev/null",
+  "commit.gpgsign=false",
+];
+
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+  return execFileSync("git", [...GIT_SETTINGS.flatMap((setting) => ["-c", setting]), ...args], {
     cwd,
     encoding: "utf8",
+    // A wrapper's or hook's GIT_DIR or GIT_INDEX_FILE would send these commands
+    // to the repository the suite is run from.
+    env: withoutRepositoryVariables(process.env),
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
@@ -69,7 +84,7 @@ function commit(root: string, files: Record<string, string>, message: string): s
 /** A repository whose `origin/main` holds `before`, and whose branch adds `after`. */
 function fixture(before: Record<string, string>, after: Record<string, string>): Fixture {
   const root = mkdtempSync(path.join(base, "repo-"));
-  git(root, "init", "-q", "-b", "main");
+  git(root, "init", "-q", "--template=", "-b", "main");
   const old = commit(
     root,
     { ".gitignore": "node_modules/\n", "package.json": "{}\n", ...before },
@@ -91,7 +106,9 @@ interface Outcome {
 async function proveIn(
   { root, temporary }: Fixture,
   argv: string[],
-  intercept: (args: readonly string[]) => boolean = () => false,
+  /** Answers a step instead of running it: its result where it is not a success. */
+  intercept: (args: readonly string[], cwd: string) => Partial<StepResult> | undefined = () =>
+    undefined,
 ): Promise<Outcome> {
   const lines: string[] = [];
   const commands: Outcome["commands"] = [];
@@ -100,7 +117,8 @@ async function proveIn(
     interrupt: real.interrupt,
     run(command, args, options) {
       commands.push({ command: [path.basename(command), ...args].join(" "), cwd: options.cwd });
-      if (!intercept(args)) return real.run(command, args, options);
+      const answer = intercept(args, options.cwd);
+      if (!answer) return real.run(command, args, options);
       return Promise.resolve({
         status: 0,
         signal: null,
@@ -108,6 +126,7 @@ async function proveIn(
         stdout: "",
         stderr: "",
         truncated: false,
+        ...answer,
       });
     },
   };
@@ -138,12 +157,22 @@ function userState(root: string) {
 }
 
 const HEADER = 'import { describe, expect, test } from "bun:test";\n';
-const SUM_TEST = `${HEADER}import { sum } from "./sum";
+const SUM_TEST = `${HEADER}import { load } from "./load";
+import { sum } from "./sum";
 test("adds", () => expect(sum(2, 3)).toBe(5));
 test("is a function", () => expect(typeof sum).toBe("function"));
 test("wrong", () => expect(sum(2, 3)).toBe(6));
 test("throws on the old code", () => {
   if (sum(2, 3) !== 5) throw new Error("boom");
+});
+test("throws what reads like an expectation", () => {
+  if (sum(2, 3) !== 5) throw new Error("Invalid fixture\\n\\nExpected: 5\\nReceived: -1\\n");
+});
+test("fails with a message of its own", () => {
+  expect(sum(2, 3), "the sum").toBe(5);
+});
+test("loads through a helper", async () => {
+  await expect(load()).resolves.toBeDefined();
 });
 test("hangs on the old code", async () => {
   if (sum(2, 3) !== 5) await new Promise(() => {});
@@ -163,7 +192,10 @@ describe("test:prove", () => {
   let sum: Fixture;
   beforeAll(() => {
     sum = fixture(
-      { "sum.ts": "export const sum = (a: number, b: number) => a - b;\n" },
+      {
+        "sum.ts": "export const sum = (a: number, b: number) => a - b;\n",
+        "load.ts": 'export const load = () => import("./late");\n',
+      },
       {
         "sum.ts": "export const sum = (a: number, b: number) => a + b;\n",
         "sum.test.ts": SUM_TEST,
@@ -196,6 +228,15 @@ describe("test:prove", () => {
     }
   });
 
+  test("counts a failed expectation that has a message of its own", async () => {
+    const { result } = await proveIn(sum, [
+      "sum.test.ts",
+      "--test",
+      "fails with a message of its own",
+    ]);
+    expect(result).toBe("proven");
+  });
+
   test("reports a test that passes on both sides as not detecting the bug", async () => {
     const { result, output } = await proveIn(sum, ["sum.test.ts", "--test", "is a function"]);
     expect(result).toBe("not-detecting");
@@ -213,6 +254,8 @@ describe("test:prove", () => {
     ["sum.test.ts", "hangs on the old code", "timed out"],
     ["sum.test.ts", "crashes on the old code", "without a usable result (exit 1)"],
     ["late.test.ts", "late", "Cannot find module './late'"],
+    ["sum.test.ts", "throws what reads like an expectation", "Invalid fixture"],
+    ["sum.test.ts", "loads through a helper", "does not say why"],
   ])("does not count %s: %s as proven", async (file, name, reason) => {
     const { result, output } = await proveIn(sum, [file, "--test", name]);
     expect(result).toBe("not-proven");
@@ -240,6 +283,197 @@ describe("test:prove", () => {
     expect(readdirSync(sum.temporary)).toEqual([]);
   });
 
+  test("refuses a name whose filter would run another test as well", async () => {
+    const shared = fixture(
+      { "a.ts": "" },
+      {
+        "a.test.ts": `${HEADER}test("group adds", () => { throw new Error("sibling"); });
+describe("group", () => { test("adds", () => {}); });
+`,
+      },
+    );
+    for (const name of ["group > adds", "group adds"]) {
+      await expect(proveIn(shared, ["a.test.ts", "--test", name])).rejects.toThrow(
+        /cannot run alone[\s\S]*\n {2}group adds\n {2}group > adds/,
+      );
+    }
+  });
+
+  test("runs both sides from copies that listing the tests has not touched", async () => {
+    // Loading the file leaves a marker, which only an earlier load can have made.
+    const marked = fixture(
+      { "a.ts": "" },
+      {
+        "a.test.ts": `${HEADER}import { existsSync, writeFileSync } from "node:fs";
+const loadedBefore = existsSync("marker");
+writeFileSync("marker", "");
+test("marker", () => expect(loadedBefore).toBe(true));
+`,
+      },
+    );
+    const { result } = await proveIn(marked, ["a.test.ts", "--test", "marker"]);
+    expect(result).toBe("fix-failed");
+  });
+
+  test("never writes through a symbolic link of the old code", async () => {
+    const outside = mkdtempSync(path.join(base, "outside-"));
+    write(outside, { "a.test.ts": "sentinel", "node_modules/keep": "sentinel" });
+    const root = mkdtempSync(path.join(base, "repo-"));
+    git(root, "init", "-q", "--template=", "-b", "main");
+    symlinkSync(outside, path.join(root, "linked"));
+    const old = commit(root, { ".gitignore": "node_modules/\n", "package.json": "{}\n" }, "old");
+    git(root, "update-ref", "refs/remotes/origin/main", old);
+    rmSync(path.join(root, "linked"));
+    const passing = `${HEADER}test("a", () => {});\n`;
+    const fixed = commit(
+      root,
+      { "linked/a.test.ts": passing, "linked/package.json": "{}\n", "b.test.ts": passing },
+      "fix",
+    );
+    write(root, { "linked/node_modules/dependency/index.js": "" });
+    const linked = { root, temporary: mkdtempSync(path.join(base, "tmp-")), old, fixed };
+
+    const refused = await proveIn(linked, ["linked/a.test.ts", "--test", "a"]);
+    expect(refused.result).toBe("not-proven");
+    expect(refused.output).toContain("linked is a symbolic link there, not a directory");
+    // The package's dependencies are not linked through it either.
+    expect((await proveIn(linked, ["b.test.ts", "--test", "a"])).result).toBe("not-detecting");
+    expect(readdirSync(outside).sort()).toEqual(["a.test.ts", "node_modules"]);
+    expect(readdirSync(path.join(outside, "node_modules"))).toEqual(["keep"]);
+    expect(readFileSync(path.join(outside, "a.test.ts"), "utf8")).toBe("sentinel");
+  });
+
+  test("brings uncommitted deletions, links and changes of kind into the fixed code", async () => {
+    const outside = mkdtempSync(path.join(base, "outside-"));
+    write(outside, { "inner.ts": "sentinel" });
+    const kinds = fixture(
+      {
+        "gone.ts": "",
+        "thing.ts": "a file",
+        "folder/inner.ts": "",
+        "link-target.ts": "",
+        "plain.ts": "",
+      },
+      { "README.md": "unrelated\n" },
+    );
+    const { root } = kinds;
+    for (const name of ["gone.ts", "thing.ts", "folder", "plain.ts"])
+      rmSync(path.join(root, name), { recursive: true });
+    write(root, {
+      "thing.ts/index.ts": "",
+      "kinds.test.ts": `${HEADER}import { existsSync, lstatSync, readlinkSync } from "node:fs";
+test("kinds", () => {
+  expect({
+    gone: existsSync("gone.ts"),
+    thing: existsSync("thing.ts/index.ts"),
+    folder: lstatSync("folder").isSymbolicLink(),
+    plain: lstatSync("plain.ts").isSymbolicLink() && readlinkSync("plain.ts"),
+  }).toEqual({ gone: false, thing: true, folder: true, plain: "link-target.ts" });
+});
+`,
+    });
+    symlinkSync(outside, path.join(root, "folder"));
+    symlinkSync("link-target.ts", path.join(root, "plain.ts"));
+    const { result, output } = await proveIn(kinds, ["kinds.test.ts", "--test", "kinds"]);
+    expect({ result, output }).toMatchObject({ result: "proven" });
+    expect(readFileSync(path.join(outside, "inner.ts"), "utf8")).toBe("sentinel");
+  });
+
+  test("keeps what a test writes into node_modules out of the user's checkout", async () => {
+    const tools = fixture(
+      { "a.ts": "" },
+      {
+        "a.test.ts": `${HEADER}import { mkdirSync, writeFileSync } from "node:fs";
+import { value } from "dependency";
+test("writes", () => {
+  for (const tool of [".vite-temp", ".vite", ".cache"]) {
+    mkdirSync("node_modules/" + tool, { recursive: true });
+    writeFileSync("node_modules/" + tool + "/written", "");
+  }
+  expect(value).toBe(1);
+});
+`,
+      },
+    );
+    const modules = path.join(tools.root, "node_modules");
+    write(modules, { "dependency/index.js": "export const value = 1;\n" });
+    for (const tool of [".vite-temp", ".vite", ".cache"]) mkdirSync(path.join(modules, tool));
+    const { result } = await proveIn(tools, ["a.test.ts", "--test", "writes"]);
+    expect(result).toBe("not-detecting");
+    expect(readdirSync(modules, { recursive: true }).sort()).toEqual([
+      ".cache",
+      ".vite",
+      ".vite-temp",
+      "dependency",
+      "dependency/index.js",
+    ]);
+  });
+
+  test("says so when the old code has no such suite or a CLI build fails", async () => {
+    const passing = `${HEADER}test("a", () => {});\n`;
+    const cli = fixture(
+      { "README.md": "" },
+      {
+        "packages/cli/package.json": JSON.stringify({
+          scripts: { "test:workspace": "bun bun-test-tier.ts packages/cli src -- --only-failures" },
+        }),
+        "packages/cli/src/a.test.ts": passing,
+      },
+    );
+    const argv = ["packages/cli/src/a.test.ts", "--test", "a"];
+    const building = (failing: string, options: string[] = []) =>
+      proveIn(cli, [...argv, ...options], (args, cwd) =>
+        args.includes("turbo") ? { status: path.basename(cwd) === failing ? 1 : 0 } : undefined,
+      );
+    const missing = await building("none");
+    expect(missing.result).toBe("not-proven");
+    expect(missing.output).toContain("its test suite packages/cli does not exist there");
+
+    // With the suite on both sides, each copy is built before its test runs.
+    write(cli.root, { "packages/cli/src/b.ts": "" });
+    const same = await building("none", ["--old", "HEAD"]);
+    expect(same.result).toBe("not-detecting");
+    const builds = same.commands.filter(({ command }) => command.includes(" turbo "));
+    expect(builds.map(({ cwd }) => path.basename(cwd)).sort()).toEqual(["fixed", "listing", "old"]);
+    for (const [side, reason] of [
+      ["old", "the test could not run on the old code: the CLI could not be built"],
+      ["fixed", "the test could not run on the fixed code: the CLI could not be built"],
+      ["listing", "the fixed code: the CLI could not be built"],
+    ] as const) {
+      const failed = await building(side, ["--old", "HEAD"]);
+      expect(failed.result).toBe("not-proven");
+      expect(failed.output).toContain(reason);
+    }
+  });
+
+  test("ignores a caller's Git variables, in the command and in these fixtures", async () => {
+    const caller = fixture({ "a.txt": "caller" }, { "b.txt": "caller" });
+    const before = userState(caller.root);
+    const overrides = {
+      GIT_DIR: path.join(caller.root, ".git"),
+      GIT_WORK_TREE: caller.root,
+      GIT_INDEX_FILE: path.join(caller.root, ".git/index"),
+    };
+    const saved = Object.keys(overrides).map((name) => [name, process.env[name]] as const);
+    try {
+      Object.assign(process.env, overrides);
+      const own = fixture(
+        { "sum.ts": "export const sum = () => 0;\n" },
+        {
+          "sum.ts": "export const sum = () => 5;\n",
+          "sum.test.ts": `${HEADER}import { sum } from "./sum";\ntest("adds", () => expect(sum()).toBe(5));\n`,
+        },
+      );
+      expect((await proveIn(own, ["sum.test.ts", "--test", "adds"])).result).toBe("proven");
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    expect(userState(caller.root)).toEqual(before);
+  });
+
   test("says so when both sides are the same commit, and refuses an unknown one", async () => {
     const same = await proveIn(sum, ["sum.test.ts", "--test", "adds", "--old", "HEAD"]);
     expect(same.result).toBe("not-proven");
@@ -258,17 +492,24 @@ describe("test:prove", () => {
         "sum.test.ts": `${HEADER}import { sum } from "./sum";\ntest("adds", () => expect(sum()).toBe(5));\n`,
       },
     );
-    const { result, output, commands } = await proveIn(
-      locked,
-      ["sum.test.ts", "--test", "adds"],
-      (args) => args[0] === "install",
-    );
+    const argv = ["sum.test.ts", "--test", "adds"];
+    const installing = (answer: Partial<StepResult>) =>
+      proveIn(locked, argv, (args) => (args[0] === "install" ? answer : undefined));
+    const { result, output, commands } = await installing({});
     expect(result).toBe("proven");
     expect(output).toContain("installing the old code's separately");
     const installs = commands.filter(({ command }) => command.includes(" install"));
     expect(installs).toHaveLength(1);
     expect(installs[0]!.command).toEndWith("install --frozen-lockfile");
     expect(path.basename(installs[0]!.cwd)).toBe("old");
+
+    const failed = await installing({ status: 1, stderr: "lockfile had changes" });
+    expect(failed.result).toBe("not-proven");
+    expect(failed.output).toContain("| lockfile had changes");
+    expect(failed.output).toContain("its dependencies could not be installed");
+    const stopped = await installing({ status: null, signal: "SIGTERM", timedOut: true });
+    expect(stopped.result).toBe("not-proven");
+    expect(stopped.output).toContain("installing its dependencies was stopped after 300 s");
   });
 
   test("runs through the owning package, with each side's own workspace packages", async () => {
@@ -367,6 +608,20 @@ test("value", () => {
   });
 });
 
+test("the same lockfile with another patch is another install", () => {
+  const checkout = (patch: string) => {
+    const root = mkdtempSync(path.join(base, "patched-"));
+    write(root, {
+      "bun.lock": "same",
+      "package.json": JSON.stringify({ patchedDependencies: { "a@1.0.0": "patches/a.patch" } }),
+      "patches/a.patch": patch,
+    });
+    return root;
+  };
+  expect(sameDependencies(checkout("one"), checkout("one"))).toBe(true);
+  expect(sameDependencies(checkout("one"), checkout("two"))).toBe(false);
+});
+
 describe("the step runner", () => {
   test("stops a step at its time limit and refuses steps after an interruption", async () => {
     const steps = createStepRunner();
@@ -444,7 +699,7 @@ test("no other task, workflow or package script runs test:prove", () => {
       ":(glob)**/package.json",
       "turbo.json",
     ],
-    { cwd: repositoryRoot },
+    { cwd: repositoryRoot, env: withoutRepositoryVariables(process.env) },
   );
   expect({ files: listed.stdout.toString(), exit: listed.exitCode }).toEqual({
     files: "",

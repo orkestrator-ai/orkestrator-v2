@@ -2938,6 +2938,13 @@ not that it saw the bug. To make "not proven" say more:
 
 - When the bug is that something throws, assert it:
   `expect(() => run()).not.toThrow()`.
+- When the old code rejects a promise the test expects to resolve, use
+  `await expect(async () => run()).not.toThrow()`. `.resolves` reports the
+  rejection without its reason, which can be a missing import, so it does not
+  count.
+- Leave the message out of `expect(value, "message")`. Bun reports its failure
+  like any thrown error, so it counts only when the report shows that a matcher
+  raised it, which it does not for `() => expect(value, "message").toBe(1)`.
 - When the test needs a helper or fixture the branch added, give it to the old
   code with `--with <path>` (repeatable). Never pass the fix itself. The test
   file and its snapshot file are always given.
@@ -2949,10 +2956,14 @@ The line `failed its own check: …` shows the expectation that failed. Read it:
 check can also fail on the old code for a reason other than the bug.
 
 Both sides run in copies inside one temporary folder, through the test's owning
-suite, and only the named test runs. The fixed code is `HEAD` plus uncommitted
-changes. The copies hold no ignored files such as build output or `.env`; a
-CLI test's build is made on each side. The checkout itself is only read, and the
-folder is removed at the end, also after an interruption. Installed dependencies
+suite, and only the named test runs. A third copy lists the file's tests first,
+so nothing has run in the other two before. A name that Bun's filter cannot tell
+from another test's (`group > adds` and `group adds`) is refused with exit 2.
+The fixed code is `HEAD` plus uncommitted changes. The copies hold no ignored
+files such as build output or `.env`; a CLI test's build is made in each. The
+checkout itself is only read, and the folder is removed at the end, also after
+an interruption. When the old code has a symbolic link where the test's
+directory belongs, the result is not proven. Installed dependencies
 are reused when `bun.lock` and the patches are the same on both sides; otherwise
 the old code's are installed separately, and the output says so. Each run stops
 after 300 seconds, or `--timeout <seconds>`.

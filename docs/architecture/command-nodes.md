@@ -1231,6 +1231,12 @@ moves every file through it, whichever two machines are the ends:
   file still gets the single-file path's own scope, path, hash and publication
   checks and its own result, so one failure does not hide which files landed.
   The next batch is read while the last one is written.
+- **A file already there costs no content.** A transfer that keeps existing
+  files (a project copy) asks the destination which of the next 200 paths it
+  has (`check_node_files`, sizes only) before reading any, and reads the
+  missing ones, so running a failed copy again moves only what is missing. The
+  write still leaves alone a file that appeared since. Skipped files take
+  nothing of the 256 MiB bound.
 - **Large files go in 4 MiB chunks**, reading one chunk ahead of the write.
 - **A guarded write stays per file:** one that names the destination's expected
   SHA-256 (file sync) is never batched.

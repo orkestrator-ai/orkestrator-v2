@@ -80,6 +80,7 @@ import {
   readNodeFileCommand,
   readNodeFilesCommand,
   statNodeFileCommand,
+  checkNodeFilesCommand,
   transferNodeFilesCommand,
   writeNodeFilesCommand,
 } from "@orkestrator/protocol/contract/domains/node-files";
@@ -112,6 +113,7 @@ import {
   parseNodeActionApproval,
   parseNodeFileScope,
   readNodeFileBatch,
+  checkNodeFileBatch,
   writeNodeFileBatch,
   runGrantedAccountSwitch,
   runTimerAccountSwitch,
@@ -617,6 +619,14 @@ export function registerNodeCommands(register: CommandRegistrar): void {
 
   register(abortNodeFileWriteCommand, async (args, context) => {
     return coordination(context).files.abortWrite(String(args.uploadId));
+  });
+
+  register(checkNodeFilesCommand, async (args, context) => {
+    return checkNodeFileBatch(
+      coordination(context).files,
+      parseNodeFileScope(args.scope),
+      args.paths,
+    );
   });
 
   register(readNodeFilesCommand, async (args, context) => {

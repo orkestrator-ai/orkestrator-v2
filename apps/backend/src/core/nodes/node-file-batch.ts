@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { NODE_FILE_CHUNK_BYTES, type NodeFiles, type NodeFileScope } from "./node-files.js";
 
 /**
- * Several small files read or written in one node call (`read_node_files`,
- * `write_node_files`), so a transfer of many small files costs a few round
+ * Several small files looked up, read or written in one node call
+ * (`check_node_files`, `read_node_files`, `write_node_files`), so a transfer of many small files costs a few round
  * trips instead of five per file. Built only on {@link NodeFiles}' own
  * operations: every path, scope, size, hash and publication check is the one a
  * single file gets.
@@ -66,6 +66,21 @@ export async function readNodeFileBatch(
     });
   }
   return { files: inline };
+}
+
+/** Which of `paths` a write that may not overwrite would leave alone, one answer per path. */
+export async function checkNodeFileBatch(
+  files: Pick<NodeFiles, "existingSize">,
+  scope: NodeFileScope,
+  paths: readonly string[],
+): Promise<{ files: Array<{ exists: boolean; size?: number }> }> {
+  if (paths.length > NODE_FILE_BATCH_FILES) throw new Error("At most 200 files per batch.");
+  const found: Array<{ exists: boolean; size?: number }> = [];
+  for (const path of paths) {
+    const size = await files.existingSize(scope, path);
+    found.push(size === null ? { exists: false } : { exists: true, size });
+  }
+  return { files: found };
 }
 
 /** Write `files` in order, stopping at the first failure; one result per file reached. */

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   nodeFilesApi,
   readNodeFilesCommand,
+  checkNodeFilesCommand,
   writeNodeFilesCommand,
   type NodeFilesApi,
 } from "@orkestrator/protocol/contract/domains/node-files";
@@ -89,7 +90,10 @@ export interface TransferInput {
   expectedDestinationSha256?: Readonly<Record<string, string | null>>;
   expectedSourceSha256?: Readonly<Record<string, string>>;
   actor: string;
-  /** Called after each file is copied or skipped, for progress. */
+  /**
+   * Called after each file is copied or skipped, for progress. A skipped
+   * file's `bytes` may be the size of the one already there.
+   */
   onFile?: (file: { path: string; bytes: number; skipped: boolean }) => void;
 }
 
@@ -121,10 +125,18 @@ function ahead<T>(read: Promise<T>): Promise<T> {
 
 type SourceFile = { path: string; size: number; sha256: string; executable: boolean };
 
+/** One file of a batch: read whole, or found at the destination already and never read. */
+type BatchFile =
+  { file: SourceFile; contentBase64: string } | { existing: { path: string; size: number } };
+type BatchContent = Extract<BatchFile, { file: SourceFile }>;
+
 /** One transfer in progress: fills `receipt` file by file, in the order asked. */
 class TransferRun {
   private batchReads: boolean;
   private batchWrites = true;
+  private batchChecks: boolean;
+  /** Paths looked up at the destination: the size of what is there, or null. */
+  private readonly found = new Map<string, number | null>();
 
   constructor(
     private readonly input: TransferInput,
@@ -134,6 +146,13 @@ class TransferRun {
   ) {
     // A guarded write checks each destination against what the user compared.
     this.batchReads = input.expectedDestinationSha256 === undefined;
+    // A source to be checked against what was compared is read even when its
+    // destination exists.
+    this.batchChecks =
+      this.batchReads &&
+      !input.overwrite &&
+      input.skipExisting === true &&
+      input.expectedSourceSha256 === undefined;
   }
 
   async copy(): Promise<void> {
@@ -145,7 +164,7 @@ class TransferRun {
       const following = index + Math.max(1, batch.length);
       if (batch.length > 0) {
         next = ahead(this.readBatch(following));
-        await this.writeBatch(batch.map((file, at) => ({ ...file, path: files[index + at]! })));
+        await this.writeBatch(batch);
       } else {
         await this.copyFile(files[index]!);
         next = ahead(this.readBatch(following));
@@ -159,13 +178,65 @@ class TransferRun {
     return toDirectory ? `${toDirectory.replace(/\/+$/, "")}/${path}` : path;
   }
 
-  /** The next files whole, or none: then the next one is copied on its own. */
-  private async readBatch(from: number): Promise<InlineNodeFile[]> {
+  /**
+   * The next files, each whole or already at the destination, or none: then
+   * the next one is copied on its own.
+   */
+  private async readBatch(from: number): Promise<BatchFile[]> {
+    const paths = await this.lookedUp(from);
+    const missing = paths.filter((path) => typeof this.found.get(path) !== "number");
+    const read = await this.readFiles(missing);
+    const batch: BatchFile[] = [];
+    let at = 0;
+    for (const path of paths) {
+      const existing = this.found.get(path);
+      if (typeof existing === "number") {
+        batch.push({ existing: { path, size: existing } });
+        continue;
+      }
+      const content = read[at++];
+      if (!content) break;
+      const { sha256, contentBase64 } = content;
+      const size = Buffer.byteLength(contentBase64, "base64");
+      batch.push({ file: { path, size, sha256, executable: false }, contentBase64 });
+    }
+    return batch;
+  }
+
+  /**
+   * The next paths, all of them looked up at the destination when files there
+   * are to be skipped, so that no content is read for one that is.
+   */
+  private async lookedUp(from: number): Promise<string[]> {
     const paths = this.input.files.slice(from, from + NODE_FILE_BATCH_FILES);
+    if (!this.batchChecks || paths.length === 0) return paths;
+    if (!this.found.has(paths[0]!)) {
+      try {
+        const answer = await this.destination.checkBatch({
+          scope: this.input.to.scope,
+          paths: paths.map((path) => this.target(path)),
+        });
+        for (const [at, path] of paths.entries()) {
+          const file = answer.files[at];
+          this.found.set(path, file?.exists ? (file.size ?? 0) : null);
+        }
+      } catch (error) {
+        if (!predates(error, checkNodeFilesCommand.name)) throw error;
+        // The write itself still leaves an existing file alone.
+        this.batchChecks = false;
+        return paths;
+      }
+    }
+    // Only what is looked up already: the rest is asked for in one call later.
+    const unknown = paths.findIndex((path) => !this.found.has(path));
+    return unknown === -1 ? paths : paths.slice(0, unknown);
+  }
+
+  /** The leading run of `paths` the source sends whole; may be empty. */
+  private async readFiles(paths: string[]): Promise<readonly InlineNodeFile[]> {
     if (!this.batchReads || paths.length === 0) return [];
     try {
-      const read = await this.source.readBatch({ scope: this.input.from.scope, paths });
-      return read.files.slice(0, paths.length);
+      return (await this.source.readBatch({ scope: this.input.from.scope, paths })).files;
     } catch (error) {
       if (!predates(error, readNodeFilesCommand.name)) throw error;
       this.batchReads = false;
@@ -173,56 +244,45 @@ class TransferRun {
     }
   }
 
-  private async writeBatch(batch: Array<InlineNodeFile & { path: string }>): Promise<void> {
-    // Files before one that cannot be copied are still copied, then it fails.
-    const ready: Array<{ file: SourceFile; contentBase64: string }> = [];
-    let refused: unknown;
+  private async writeBatch(batch: BatchFile[]): Promise<void> {
+    let ready: BatchFile[] = [];
     let bytes = 0;
-    for (const { path, sha256, contentBase64 } of batch) {
-      const size = Buffer.byteLength(contentBase64, "base64");
-      try {
-        this.admit({ path, size, sha256 }, bytes);
-      } catch (error) {
-        refused = error;
-        break;
+    for (const entry of batch) {
+      if ("file" in entry) {
+        if (this.refusal(entry.file, bytes)) {
+          // The files before this one are still written. Any that turn out to
+          // be there already take nothing of the transfer's bound, so what is
+          // left is known only then.
+          await this.writeInline(ready);
+          ready = [];
+          bytes = 0;
+          const refused = this.refusal(entry.file, 0);
+          if (refused) throw refused;
+        }
+        bytes += entry.file.size;
       }
-      bytes += size;
-      ready.push({ file: { path, size, sha256, executable: false }, contentBase64 });
+      ready.push(entry);
     }
-    if (ready.length > 0) await this.writeInline(ready);
-    if (refused) throw refused;
+    await this.writeInline(ready);
   }
 
-  private async writeInline(
-    ready: Array<{ file: SourceFile; contentBase64: string }>,
-  ): Promise<void> {
-    const results = this.batchWrites
-      ? await this.destination
-          .writeBatch({
-            scope: this.input.to.scope,
-            files: ready.map(({ file, contentBase64 }) => ({
-              path: this.target(file.path),
-              sha256: file.sha256,
-              contentBase64,
-            })),
-            overwrite: this.input.overwrite,
-            skipExisting: this.input.skipExisting === true,
-          })
-          .then((answer) => answer.files)
-          .catch((error: unknown) => {
-            if (!predates(error, writeNodeFilesCommand.name)) throw unconfirmedCommit(error);
-            this.batchWrites = false;
-            return null;
-          })
-      : null;
-    if (!results) {
-      // An older destination: the content is here already, so only write it.
-      for (const { file, contentBase64 } of ready)
+  private async writeInline(ready: BatchFile[]): Promise<void> {
+    const contents = ready.filter((entry): entry is BatchContent => "file" in entry);
+    const results =
+      this.batchWrites && contents.length > 0 ? await this.writeContents(contents) : null;
+    let at = 0;
+    for (const entry of ready) {
+      if ("existing" in entry) {
+        this.skipped(entry.existing.path, entry.existing.size);
+        continue;
+      }
+      const { file, contentBase64 } = entry;
+      if (!results) {
+        // An older destination: the content is here already, so only write it.
         await this.writeFile(file, () => Promise.resolve(contentBase64));
-      return;
-    }
-    for (const [at, { file }] of ready.entries()) {
-      const result = results[at];
+        continue;
+      }
+      const result = results[at++];
       if (result?.status === "written") this.copied(file.path, file.size, file.sha256);
       else if (result?.status === "exists") this.skipped(file.path, file.size);
       else {
@@ -232,11 +292,33 @@ class TransferRun {
     }
   }
 
+  /** One result per file reached, or null from a destination without batches. */
+  private async writeContents(contents: BatchContent[]) {
+    try {
+      const answer = await this.destination.writeBatch({
+        scope: this.input.to.scope,
+        files: contents.map(({ file, contentBase64 }) => ({
+          path: this.target(file.path),
+          sha256: file.sha256,
+          contentBase64,
+        })),
+        overwrite: this.input.overwrite,
+        skipExisting: this.input.skipExisting === true,
+      });
+      return answer.files;
+    } catch (error) {
+      if (!predates(error, writeNodeFilesCommand.name)) throw unconfirmedCommit(error);
+      this.batchWrites = false;
+      return null;
+    }
+  }
+
   /** One file on its own: a large one in chunks, or any file of a node without batches. */
   private async copyFile(path: string): Promise<void> {
     const { scope } = this.input.from;
     const stat = await this.source.stat({ scope, path });
-    this.admitVersion(path, stat.sha256);
+    const changed = this.changed(path, stat.sha256);
+    if (changed) throw changed;
     if (!stat.exists || stat.size === undefined || !stat.sha256) {
       throw coded(`${path} does not exist at the source.`, "not-found");
     }
@@ -246,7 +328,8 @@ class TransferRun {
       sha256: stat.sha256,
       executable: stat.executable === true,
     };
-    this.admit(file, 0);
+    const refused = this.refusal(file, 0);
+    if (refused) throw refused;
     await this.writeFile(file, async (offset) => {
       const chunk = await this.source.read({ scope, path, offset, length: NODE_FILE_CHUNK_BYTES });
       return chunk.contentBase64 ?? "";
@@ -303,17 +386,23 @@ class TransferRun {
     }
   }
 
-  private admitVersion(path: string, sha256: string | undefined): void {
+  private changed(path: string, sha256: string | undefined): Error | null {
     const expected = this.input.expectedSourceSha256?.[path];
-    if (expected !== undefined && expected !== sha256)
-      throw coded(`${path} changed there since it was compared.`, "changed");
+    return expected !== undefined && expected !== sha256
+      ? coded(`${path} changed there since it was compared.`, "changed")
+      : null;
   }
 
-  /** Refuses a source file that changed, or one past the transfer's bound with `pending` bytes. */
-  private admit(file: Pick<SourceFile, "path" | "size" | "sha256">, pending: number): void {
-    this.admitVersion(file.path, file.sha256);
-    if (this.receipt.bytes + pending + file.size > MAX_TRANSFER_BYTES)
-      throw coded("A transfer is at most 256 MiB.", "too-large");
+  /** Why a source file is not copied: it changed, or is past the bound with `pending` bytes. */
+  private refusal(
+    file: Pick<SourceFile, "path" | "size" | "sha256">,
+    pending: number,
+  ): Error | null {
+    const changed = this.changed(file.path, file.sha256);
+    if (changed) return changed;
+    return this.receipt.bytes + pending + file.size > MAX_TRANSFER_BYTES
+      ? coded("A transfer is at most 256 MiB.", "too-large")
+      : null;
   }
 
   private copied(path: string, bytes: number, sha256: string): void {

@@ -11,9 +11,10 @@ import {
   NODE_FILE_BATCH_BYTES,
   NODE_FILE_BATCH_FILES,
   readNodeFileBatch,
+  checkNodeFileBatch,
   writeNodeFileBatch,
 } from "./node-file-batch.js";
-import { NodeFileTransfer, type TransferInput } from "./node-file-transfer.js";
+import { MAX_TRANSFER_BYTES, NodeFileTransfer, type TransferInput } from "./node-file-transfer.js";
 import { NODE_FILE_CHUNK_BYTES, NodeFiles } from "./node-files.js";
 
 const registry = createCommandRegistry();
@@ -48,7 +49,7 @@ async function node(files: Record<string, string | Buffer> = {}, options: { old?
   const hooks: { before?: Hook; after?: Hook } = {};
   const invoke = async <T>(command: string, args: Record<string, unknown>): Promise<T> => {
     calls.push(command);
-    if (options.old && (command === "read_node_files" || command === "write_node_files"))
+    if (options.old && command.endsWith("_node_files"))
       throw new Error(unknownBackendCommandMessage(command));
     await hooks.before?.(command, args);
     const result = (await registry.get(command)!(args, context)) as T;
@@ -220,6 +221,182 @@ describe("a transfer of many small files", () => {
   });
 });
 
+describe("skipping files already there", () => {
+  test("a second copy sends no content and lists every file as skipped", async () => {
+    const source = { ...small(NODE_FILE_BATCH_FILES + 20), "large.bin": randomBytes(5_000_000) };
+    const paths = Object.keys(source);
+    const a = await node(source);
+    const b = await node();
+    const first = await copy(a, b, paths, { skipExisting: true, toDirectory: "in" });
+    expect(first.files.map((file) => file.path)).toEqual(paths);
+    expect(first.skipped).toBeUndefined();
+
+    a.calls.length = b.calls.length = 0;
+    const seen: Array<{ path: string; bytes: number; skipped: boolean }> = [];
+    const second = await copy(a, b, paths, {
+      skipExisting: true,
+      toDirectory: "in",
+      onFile: (file) => seen.push(file),
+    });
+    expect(second.status).toBe("completed");
+    expect(second.skipped).toEqual(paths);
+    expect(second.files).toEqual([]);
+    expect(second.bytes).toBe(0);
+    expect(a.calls).toEqual([]);
+    expect(b.calls).toEqual(["check_node_files", "check_node_files"]);
+    expect(seen).toEqual(
+      Object.entries(source).map(([file, content]) => ({
+        path: file,
+        bytes: Buffer.byteLength(content),
+        skipped: true,
+      })),
+    );
+  });
+
+  test("only the missing files are read and sent, in the order asked", async () => {
+    const source = small(30);
+    const paths = Object.keys(source);
+    const there = paths.filter((_, index) => index % 3 === 0);
+    const missing = paths.filter((_, index) => index % 3 !== 0);
+    const a = await node(source);
+    const b = await node(Object.fromEntries(there.map((file) => [file, "mine"])));
+    const asked: unknown[] = [];
+    a.hooks.before = (_command, args) => void asked.push(args.paths);
+    b.hooks.before = (command, args) => {
+      if (command === "write_node_files")
+        asked.push((args.files as Array<{ path: string }>).map((file) => file.path));
+    };
+    const seen: string[] = [];
+    const receipt = await copy(a, b, paths, {
+      skipExisting: true,
+      onFile: (file) => seen.push(file.path),
+    });
+    expect(receipt.status).toBe("completed");
+    expect(receipt.skipped).toEqual(there);
+    expect(receipt.files.map((file) => file.path)).toEqual(missing);
+    expect(seen).toEqual(paths);
+    expect(asked).toEqual([missing, missing]);
+    expect((await read(b, there[0]!)).toString()).toBe("mine");
+  });
+
+  test("nothing is looked up when files are replaced or the source has to be checked", async () => {
+    const a = await node({ "a.txt": "a" });
+    const b = await node({ "a.txt": "old" });
+    await copy(a, b, ["a.txt"], { overwrite: true, skipExisting: true });
+    const changed = await copy(a, b, ["a.txt"], {
+      skipExisting: true,
+      expectedSourceSha256: { "a.txt": sha("what was compared") },
+    });
+    expect(changed.error?.code).toBe("changed");
+    expect(b.calls).toEqual(["write_node_files"]);
+  });
+
+  test.each([
+    ["source", true, false],
+    ["destination", false, true],
+  ])("an older %s still skips them", async (_name, oldA, oldB) => {
+    const source = small(10);
+    const paths = Object.keys(source);
+    const a = await node(source, { old: oldA });
+    const b = await node({ [paths[2]!]: "mine", [paths[7]!]: "mine" }, { old: oldB });
+    const receipt = await copy(a, b, paths, { skipExisting: true });
+    expect(receipt.status).toBe("completed");
+    expect(receipt.skipped).toEqual([paths[2]!, paths[7]!]);
+    expect(receipt.files).toHaveLength(8);
+    expect(b.calls.filter((call) => call === "check_node_files")).toHaveLength(1);
+  });
+
+  const MiB = 1024 * 1024;
+  /**
+   * Nodes that hold no content: four files of 63.5 MiB, copied one at a time,
+   * then two small ones. `there.bin` appears at the destination after the
+   * lookup, so only writing it finds it.
+   */
+  function nearTheLimit(lastBytes: number, batches: boolean) {
+    const sizes: Record<string, number> = { "there.bin": 2 * MiB, "last.bin": lastBytes };
+    const big = ["1.bin", "2.bin", "3.bin", "4.bin"];
+    for (const file of big) sizes[file] = 63.5 * MiB;
+    const content = (file: string) => Buffer.alloc(sizes[file]!);
+    const exists = (file: unknown) => {
+      if (file === "there.bin")
+        throw Object.assign(new Error("there.bin already exists there."), { code: "exists" });
+    };
+    const invoke = async (command: string, args: Record<string, unknown>): Promise<unknown> => {
+      const file = String(args.path);
+      if (!batches && command.endsWith("_node_files"))
+        throw new Error(unknownBackendCommandMessage(command));
+      switch (command) {
+        case "check_node_files":
+          return { files: (args.paths as string[]).map(() => ({ exists: false })) };
+        case "read_node_files": {
+          const paths = args.paths as string[];
+          const fits = paths.findIndex((path) => big.includes(path));
+          return {
+            files: paths.slice(0, fits === -1 ? undefined : fits).map((path) => ({
+              sha256: sha(content(path)),
+              contentBase64: base64(content(path)),
+            })),
+          };
+        }
+        case "write_node_files":
+          return {
+            files: (args.files as Array<{ path: string }>).map(({ path }) => ({
+              status: path === "there.bin" ? "exists" : "written",
+            })),
+          };
+        case "stat_node_file":
+          return {
+            exists: true,
+            size: sizes[file],
+            sha256: big.includes(file) ? sha(file) : sha(content(file)),
+          };
+        case "read_node_file":
+          return { contentBase64: "" };
+        case "begin_node_file_write":
+          exists(args.path);
+          return { uploadId: file };
+        case "commit_node_file_write":
+          return { bytes: sizes[String(args.uploadId)] };
+        default:
+          return {};
+      }
+    };
+    return new NodeFileTransfer({
+      invokerFor: () => invoke as <T>(c: string, a: Record<string, unknown>) => Promise<T>,
+    }).transfer({
+      from: { nodeId: "a", scope: SCOPE },
+      to: { nodeId: "b", scope: SCOPE },
+      files: [...big, "there.bin", "last.bin"],
+      overwrite: false,
+      skipExisting: true,
+      actor: "test",
+    });
+  }
+
+  test("a skipped file takes nothing of the transfer's bound", async () => {
+    // 254 MiB is copied by then: 2 MiB skipped and 1 MiB more fit, 3 MiB do not.
+    for (const [lastBytes, fits] of [
+      [MiB, true],
+      [3 * MiB, false],
+    ] as const) {
+      const batched = await nearTheLimit(lastBytes, true);
+      const single = await nearTheLimit(lastBytes, false);
+      const outcome = ({ status, bytes, skipped, files, error }: typeof single) => ({
+        status,
+        bytes,
+        skipped,
+        files,
+        error,
+      });
+      expect(outcome(batched)).toEqual(outcome(single));
+      expect(batched.skipped).toEqual(["there.bin"]);
+      expect(batched.status).toBe(fits ? "completed" : "failed");
+      expect(batched.error?.code).toBe(fits ? undefined : "too-large");
+      expect(batched.bytes).toBe(MAX_TRANSFER_BYTES - (fits ? MiB : 2 * MiB));
+    }
+  });
+});
+
 describe("a node that predates batches", () => {
   test.each([
     ["source", true, false],
@@ -301,6 +478,37 @@ describe("one batch on a node", () => {
       const batch = await readNodeFileBatch(a.files, SCOPE, ["a.txt", blocked, "b.txt"]);
       expect(batch.files).toEqual([{ sha256: sha("a"), contentBase64: base64("a") }]);
     }
+  });
+
+  test("a lookup finds what a write would leave alone, and leaves the rest to the write", async () => {
+    const b = await node({ "a.txt": "abc", ".git/config": "x" });
+    await mkdir(path.join(b.checkout, "dir"));
+    await symlink("a.txt", path.join(b.checkout, "inside"));
+    await symlink("/etc/hostname", path.join(b.checkout, "outside"));
+    await symlink("nowhere", path.join(b.checkout, "dangling"));
+    await symlink(".git", path.join(b.checkout, "metadata"));
+    const found = async (file: string) =>
+      (await checkNodeFileBatch(b.files, SCOPE, [file])).files[0];
+    expect(await found("a.txt")).toEqual({ exists: true, size: 3 });
+    expect(await found("inside")).toEqual({ exists: true, size: 3 });
+    expect(await found("dir")).toMatchObject({ exists: true });
+    for (const other of [
+      "missing",
+      "new/deep/file",
+      "outside",
+      "dangling",
+      ".git/config",
+      "metadata/config",
+      "../a.txt",
+      "/etc/hostname",
+    ]) {
+      expect(await found(other)).toEqual({ exists: false });
+    }
+    // Looking creates nothing.
+    expect(await readdir(b.checkout)).not.toContain("new");
+    await expect(
+      checkNodeFileBatch(b.files, SCOPE, Array(NODE_FILE_BATCH_FILES + 1).fill("a.txt")),
+    ).rejects.toThrow("At most 200 files");
   });
 
   test("a slow read answers with what it has, and always with the first file", async () => {

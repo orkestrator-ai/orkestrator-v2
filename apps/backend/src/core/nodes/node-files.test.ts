@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat, symlink, mkdir, readdir } from "node:fs/pr
 import os from "node:os";
 import path from "node:path";
 
-import { readNodeFileBatch, writeNodeFileBatch } from "./node-file-batch.js";
+import { readNodeFileBatch, checkNodeFileBatch, writeNodeFileBatch } from "./node-file-batch.js";
 import { NodeFileTransfer } from "./node-file-transfer.js";
 import { NodeFiles, parseEnv, seedFilesDir, type NodeFileScope } from "./node-files.js";
 
@@ -61,6 +61,8 @@ async function node(
       files_.appendWrite(String(args.uploadId), String(args.contentBase64)),
     commit_node_file_write: (args) => files_.commitWrite(String(args.uploadId)),
     abort_node_file_write: (args) => files_.abortWrite(String(args.uploadId)),
+    check_node_files: (args) =>
+      checkNodeFileBatch(files_, args.scope as NodeFileScope, args.paths as string[]),
     read_node_files: (args) =>
       readNodeFileBatch(files_, args.scope as NodeFileScope, args.paths as string[]),
     write_node_files: (args) =>

@@ -332,6 +332,25 @@ export class NodeFiles {
     };
   }
 
+  /**
+   * The size of whatever a write that may not overwrite would leave alone at
+   * `relativePath`, without reading it, or null. Anything uncertain is null
+   * too: the write then decides, and reports what is wrong.
+   */
+  async existingSize(scope: NodeFileScope, relativePath: string): Promise<number | null> {
+    if (relativePath === SEED_MANIFEST) return null;
+    try {
+      const file = await this.resolve(scope, relativePath, false);
+      const inside = path.relative(await fs.realpath(await this.root(scope)), file);
+      const git = [relativePath, inside].some((name) =>
+        name.split(/[\\/]/).some((part) => part.toLowerCase() === ".git"),
+      );
+      return git ? null : (await fs.stat(file)).size;
+    } catch {
+      return null;
+    }
+  }
+
   /** One chunk of a file, base64. */
   async read(
     scope: NodeFileScope,

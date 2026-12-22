@@ -126,6 +126,25 @@ export const abortNodeFileWriteCommand = defineCommand({
 });
 
 /**
+ * Which of up to 200 files are already there, in order and without reading
+ * them, so a transfer that keeps existing files need not send their content.
+ * A path the node cannot look up counts as missing: writing it says what is
+ * wrong. An older node answers `unknown-command`.
+ */
+export const checkNodeFilesCommand = defineCommand({
+  domain: nodeFilesDomain,
+  name: "check_node_files",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({ scope: optionalUnknown, paths: Schema.Array(Schema.String) }),
+  result: Schema.Struct({
+    files: Schema.Array(Schema.Struct({ exists: Schema.Boolean, size: optionalSize })),
+  }),
+  critical: [],
+});
+
+/**
  * Several small files whole, in one answer: the leading run of `paths` that
  * fits the node's batch bounds, in order. The run ends early (and may be empty)
  * at a file that is too large, unreadable or past the bounds; the caller reads
@@ -235,6 +254,7 @@ export const NODE_FILES_COMMANDS = [
   appendNodeFileWriteCommand,
   commitNodeFileWriteCommand,
   abortNodeFileWriteCommand,
+  checkNodeFilesCommand,
   readNodeFilesCommand,
   writeNodeFilesCommand,
   transferNodeFilesCommand,

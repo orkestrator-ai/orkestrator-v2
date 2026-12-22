@@ -337,6 +337,7 @@ describe("DP-02 client grants at the leaf's gateway", () => {
       "record_node_environment_origin",
       "read_node_file",
       "begin_node_file_write",
+      "check_node_files",
       "read_node_files",
       "write_node_files",
     ]) {
@@ -446,6 +447,7 @@ describe("DP-03 relay through the command node", () => {
         "record_node_environment_origin",
         "read_node_file",
         "begin_node_file_write",
+        "check_node_files",
         "read_node_files",
         "write_node_files",
       ]) {

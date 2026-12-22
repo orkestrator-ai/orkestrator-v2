@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { readNodeFileBatch, writeNodeFileBatch } from "./node-file-batch.js";
+import { readNodeFileBatch, checkNodeFileBatch, writeNodeFileBatch } from "./node-file-batch.js";
 import { NodeFiles, parseEnv, type NodeFileScope } from "./node-files.js";
 import { NodeProjectFiles } from "./node-project-files.js";
 
@@ -54,6 +54,7 @@ function fileCommands(files: NodeFiles) {
         files.appendWrite(String(args.uploadId), String(args.contentBase64)),
       commit_node_file_write: () => files.commitWrite(String(args.uploadId)),
       abort_node_file_write: () => files.abortWrite(String(args.uploadId)),
+      check_node_files: () => checkNodeFileBatch(files, scope, args.paths as string[]),
       read_node_files: () => readNodeFileBatch(files, scope, args.paths as string[]),
       write_node_files: () =>
         writeNodeFileBatch(files, {

@@ -14,7 +14,7 @@ import { createLocalWorktree } from "../commands/environment.js";
 import { EnvironmentLifecycleTaskTracker } from "../environments/lifecycle-tasks.js";
 import { runCommand } from "../shell.js";
 import { StorageService } from "../storage/service.js";
-import { readNodeFileBatch, writeNodeFileBatch } from "./node-file-batch.js";
+import { readNodeFileBatch, checkNodeFileBatch, writeNodeFileBatch } from "./node-file-batch.js";
 import { NodeFileTransfer } from "./node-file-transfer.js";
 import { NodeFiles, type NodeFileScope } from "./node-files.js";
 import { NodeProjectCopies } from "./node-project-copy.js";
@@ -109,6 +109,8 @@ async function machine(root: string, id: string, originDir: string): Promise<Mac
       files.appendWrite(String(args.uploadId), String(args.contentBase64)),
     commit_node_file_write: (args) => files.commitWrite(String(args.uploadId)),
     abort_node_file_write: (args) => files.abortWrite(String(args.uploadId)),
+    check_node_files: (args) =>
+      checkNodeFileBatch(files, args.scope as NodeFileScope, args.paths as string[]),
     read_node_files: (args) =>
       readNodeFileBatch(files, args.scope as NodeFileScope, args.paths as string[]),
     write_node_files: (args) =>

@@ -187,9 +187,10 @@ test("a spare that calls the model is reported, and a closed CLI's late call is 
     const { parkedRequests } = JSON.parse(
       stdout.slice(stdout.indexOf(RESULT_SENTINEL) + RESULT_SENTINEL.length),
     );
-    // Two model requests reached the endpoint after the spare started.
+    // Two model requests arrived while the spare was parked, and its own turns
+    // sent more after the claim.
     expect(parkedRequests.filter((path: string) => path.endsWith("/messages"))).toEqual([
-      "POST /v1/messages",
+      "POST /parked-spare/v1/messages",
     ]);
   } finally {
     clearTimeout(deadline);

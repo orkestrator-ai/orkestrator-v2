@@ -20,9 +20,9 @@
 // printed to stderr after `CLI_PID_SENTINEL`, and `STALLED_SENTINEL` once the
 // first model request is being held.
 //
-// `parked-call` is a fault mode for the parked check itself: a spare calls the
-// model, and so, late, does the cold CLI closed before it. Only the spare's own
-// call may be counted against it.
+// `parked-call` is a fault mode for the parked check itself: while a spare is
+// parked, a model request arrives at its URL and a late one at the URL of the
+// cold CLI closed before it. Only the spare's own may be counted against it.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -453,7 +453,13 @@ function parkedRequestsOf(fx: Fixture, cli: CliEndpoint, unattributedBefore: num
   return [...cli.requests, ...fx.unattributed.slice(unattributedBefore)];
 }
 
-async function spareRun(fx: Fixture, cwd: string, extra: Partial<Options>) {
+/** `whileParked` runs before the parked requests are read, for the `parked-call` fault. */
+async function spareRun(
+  fx: Fixture,
+  cwd: string,
+  extra: Partial<Options>,
+  whileParked?: (cli: CliEndpoint) => Promise<void>,
+) {
   const cli = fx.cliEndpoint();
   const unattributedBefore = fx.unattributed.length;
   const startedAt = performance.now();
@@ -461,6 +467,7 @@ async function spareRun(fx: Fixture, cwd: string, extra: Partial<Options>) {
   let control: Query | undefined;
   try {
     const parkMs = Math.round(performance.now() - startedAt);
+    await whileParked?.(cli);
     // Parked long enough for any start-up call to show.
     await Bun.sleep(1_500);
     const parkedRequests = parkedRequestsOf(fx, cli, unattributedBefore);
@@ -483,29 +490,23 @@ async function spareRun(fx: Fixture, cwd: string, extra: Partial<Options>) {
 }
 
 /**
- * The `parked-call` fault: what a spare is charged with when it does call the
- * model and the cold CLI closed before it is heard from late.
+ * The `parked-call` fault: while a real spare is parked, its own URL and that of
+ * the cold CLI closed before it each get a model request. The paths differ, so
+ * the report shows which one was counted. The turn that follows the claim calls
+ * the model too, which a snapshot taken any later would also count.
  */
 async function parkedCallRun(fx: Fixture, cwd: string) {
   const cold = fx.cliEndpoint();
   await coldRun(fx, cwd, {}, cold);
-  const cli = fx.cliEndpoint();
-  const unattributedBefore = fx.unattributed.length;
-  const spare = await prewarm({ options: launchOptions(fx, cli) });
-  let control: Query | undefined;
-  try {
-    const late = await fetch(`${cold.baseUrl}/v1/messages`, { method: "POST", body: "{}" });
-    await late.text();
-    const input = heldInput();
-    control = spare.claim({ prompt: input.stream, options: { cwd } });
-    const result = consume(control).result();
-    await fx.untilModelCall(() => input.push("Say ok."));
-    await turnEnd(result);
-    return { parkedRequests: parkedRequestsOf(fx, cli, unattributedBefore) };
-  } finally {
-    if (control) control.close();
-    else spare.close();
-  }
+  const post = async (url: string) => {
+    const response = await fetch(url, { method: "POST", body: "{}" });
+    await response.text();
+  };
+  const { parkedRequests } = await spareRun(fx, cwd, {}, async (spare) => {
+    await post(`${cold.baseUrl}/late-cold/v1/messages`);
+    await post(`${spare.baseUrl}/parked-spare/v1/messages`);
+  });
+  return { parkedRequests };
 }
 
 async function compareSdk(fx: Fixture, name: string, cwd: string, extra: Partial<Options>) {

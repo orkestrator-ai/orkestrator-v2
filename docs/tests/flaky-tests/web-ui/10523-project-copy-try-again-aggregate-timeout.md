@@ -27,3 +27,21 @@
   another case of this file, a five-second outer deadline since resolved.
 - **Next evidence:** the number of access reads and the timers pending on the
   fake clock when line 662 fails.
+
+## Recurrence (2026-12-22)
+
+- **Branch and base:** `agents-md-split-5dde1314e957-r1` at `c13b81a75`, base
+  `27af89592f8991677eaad066eafa124a015a9544`. The branch changes instruction
+  files, guides and a repository guard; under `apps/web/src` it changes only
+  comments.
+- **Command:** `mise run test:logged -- --name review-default-tests -- mise run test`
+  on Linux (workspace group with 6 worker slots).
+- **Failure:** the case failed after 30112.86 ms. The kept output shows the
+  dialog still open, but was cut before the assertion, so the failing line is
+  not confirmed.
+- **Suite counts:** workspace group 51,068 tests, 50,887 passed, 2 failed,
+  179 skipped. The other failure was the startup closure budget, which the
+  base also failed.
+- **Isolated rerun:** the aggregate runner's one-file rerun of the unchanged
+  owner passed (`PASSED ALONE … ProjectCopyDialog.test.tsx (5.7s)`).
+- **Recurrence check:** `open`.

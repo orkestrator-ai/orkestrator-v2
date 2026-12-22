@@ -71,3 +71,43 @@ sound() {
   [ ! -e exposed ] || abort 'a worker started with another SSH setting than the saved one'
   [ ! -e wrongprofile ] || abort 'a worker started with the seccomp policy of another image'
 }
+
+# The update helper. The backend's side: ask for an update, and read how it goes.
+ask() {
+  mkdir -p runtime/helper
+  printf 'update=%s restart=%s\n' "$1" "$2" >runtime/helper/request
+}
+# Wait for the helper, which runs beside this script, for ten seconds.
+await() {
+  tries=0
+  until "$@"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 200 ] || { cat helper-log "$config/helper-request" runtime/helper/status 2>/dev/null || :; abort "waited for: $*"; }
+    /bin/sleep 0.05
+  done
+}
+# The state as the backend reads it inside the worker.
+reported() { [ "$(sed -n 1,2p runtime/helper/status 2>/dev/null | tr '\n' ' ')" = "$1 $2 " ]; }
+reason() { sed -n 4p runtime/helper/status; }
+helper_id() { read -r value _ <c.ork-worker-helper && echo "$value"; }
+# One helper, of the release that is saved, with nothing half done around it.
+one_helper() {
+  [ ! -e c.ork-worker-helper-next ] && [ -f c.ork-worker-helper ] && [ ! -L "$config/lock" ] &&
+    grep -qF " running " c.ork-worker-helper && grep -qF "$(image "$1") " c.ork-worker-helper
+}
+no_helper() {
+  for each in c.ork-worker-helper c.ork-worker-helper-next "$config/helper"; do
+    [ ! -e "$each" ] || abort "$each exists"
+  done
+}
+with_helper() {
+  installed "$1"
+  # Commands of two releases that differ, as in the images.
+  for number in 1 2; do sed "2a\\
+# from image $number" "$command" >"cmd.$(printf '%064d' "$number")"; done
+  cp "cmd.$(printf '%064d' 1)" "$command"
+  "$command" helper on >output 2>&1 || abort 'helper on'
+  await one_helper 1
+  : >calls
+}
+asleep() { /bin/sleep 0.3; }

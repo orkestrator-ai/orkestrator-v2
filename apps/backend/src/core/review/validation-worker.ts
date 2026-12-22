@@ -700,6 +700,7 @@ async function main() {
     const exclusive = resources => resources.some(resource => ["*", "workspace:*", "host:*"].includes(resource));
     const conflicts = (a, b) => exclusive(a.resources) || exclusive(b.resources) || a.resources.some(resource => b.resources.includes(resource));
     while ((pending.size || tasks.size) && !stopping) {
+      const pendingBefore = pending.size;
       for (const index of Array.from(pending)) {
         const cmd = commands[index];
         if (input.longCheck) {
@@ -763,7 +764,10 @@ async function main() {
         tasks.add(task);
       }
       if (tasks.size) await Promise.race([...tasks, delay(100)]);
-      else if (pending.size && !stopping) throw new Error("Validation dependencies could not be scheduled");
+      // Changed-scope commands are visited first, so a pass can settle a
+      // prerequisite (skipped, stopped or covered) after visiting its dependent.
+      // Only a pass that settles nothing is a real deadlock.
+      else if (pending.size && pending.size === pendingBefore && !stopping) throw new Error("Validation dependencies could not be scheduled");
     }
     if (stopping) stop("Validation was cancelled");
     await Promise.all(tasks);

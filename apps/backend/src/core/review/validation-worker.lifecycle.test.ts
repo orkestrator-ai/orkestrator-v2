@@ -1,6 +1,6 @@
 // Review validation worker: overlap, resources, cancellation, stop, timeouts and watchdogs, and artifact evidence.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdir, writeFile, readFile, chmod } from "node:fs/promises";
+import { mkdir, writeFile, readFile, chmod, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { getPriority } from "node:os";
 import path from "node:path";
@@ -18,6 +18,7 @@ import { parseReviewPreparationValidation } from "../commands/review.js";
 import {
   fixture,
   control,
+  uncheckedControl,
   observeUntil,
   completed,
   cooperativeFixture,
@@ -93,6 +94,91 @@ test("shared resources serialize; failed dependencies skip while independent che
   expect(result.results.map((r) => r.status)).toEqual(["failed", "passed", "skipped"]);
   expect(result.results[0]!.exitCode).toBe(7);
   expect(result.results[2]!.stdoutPath).toBeNull();
+});
+
+test("a failed prerequisite skips a changed-scope chain through a general command without failing the run", async () => {
+  // Changed-scope commands are visited first, so "browser" is seen before the
+  // "browser-setup" it waits on is skipped in the same scheduling pass.
+  const { root, run } = await fixture([
+    command("unit", "exit 2", { scope: "changed" }),
+    command("browser-setup", "exit 0", { dependsOn: ["unit"] }),
+    command("browser", "exit 0", { scope: "changed", dependsOn: ["browser-setup"] }),
+  ]);
+  const result = await completed(root, run);
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe("completed");
+  expect(result.results.map((r) => r.status)).toEqual(["failed", "skipped", "skipped"]);
+  expect(result.results[2]!.limitation).toBe("A prerequisite did not pass");
+});
+
+test("a prerequisite stopped before the first pass skips its changed-scope dependant without failing the run", async () => {
+  const { root, run } = await fixture([
+    command("setup", "touch .orkestrator/setup-ran"),
+    command("browser", "touch .orkestrator/browser-ran", {
+      scope: "changed",
+      dependsOn: ["setup"],
+    }),
+  ]);
+  // Hold the workspace lock, as another validation would, so the stop reaches
+  // the worker before it schedules anything. The first pass then visits
+  // "browser" before it settles "setup", with nothing running.
+  const artifacts = path.join(root, ".orkestrator", "review-artifacts");
+  const lock = path.join(artifacts, ".validation-lock");
+  await mkdir(lock, { recursive: true });
+  await control(root, run);
+  await observeUntil(root, run, (next) => next.queueReason !== undefined, 5_000);
+  const stopping = control(root, run, "stop-command", {}, "setup");
+  try {
+    const tombstone = path.join(artifacts, run.id, "cancel-command-setup");
+    const heartbeats = new Set<number>();
+    const deadline = Date.now() + 10_000;
+    // The worker reads stop requests just before each heartbeat it writes. The
+    // first value seen may predate the request and the second may have been in
+    // progress, so the third proves the request was read.
+    while (heartbeats.size < 3 && Date.now() < deadline) {
+      if (existsSync(tombstone)) {
+        const state = await readFile(path.join(artifacts, run.id, "state.json"), "utf8");
+        heartbeats.add((JSON.parse(state) as { heartbeat: number }).heartbeat);
+      }
+      await Bun.sleep(20);
+    }
+    expect(heartbeats.size).toBe(3);
+  } finally {
+    await rm(lock, { recursive: true, force: true });
+    await stopping;
+  }
+  const result = await completed(root, run);
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe("completed");
+  expect(result.results.map((r) => [r.status, r.limitation])).toEqual([
+    ["incomplete", "Stopped by the user before it started; validation is incomplete"],
+    ["skipped", "A prerequisite did not pass"],
+  ]);
+  expect(existsSync(path.join(root, ".orkestrator", "setup-ran"))).toBe(false);
+  expect(existsSync(path.join(root, ".orkestrator", "browser-ran"))).toBe(false);
+});
+
+test("a pass that settles nothing fails the run instead of waiting forever", async () => {
+  // Plan parsing refuses a cycle, so the worker's guard is reachable only
+  // through a plan that skipped it. Nothing else may read the run as valid.
+  const { root, run } = await fixture([
+    command("independent", "exit 0"),
+    command("left", "touch .orkestrator/left-ran", { dependsOn: ["right"] }),
+    command("right", "touch .orkestrator/right-ran", { dependsOn: ["left"] }),
+  ]);
+  expect(isReviewValidationRun(run)).toBe(false);
+  let result = await uncheckedControl(root, run);
+  const deadline = Date.now() + 12_000;
+  while (["planned", "running"].includes(result.status) && Date.now() < deadline) {
+    await Bun.sleep(50);
+    result = await uncheckedControl(root, run, "status");
+  }
+  expect(result.status).toBe("failed");
+  expect(result.error).toBe("Validation dependencies could not be scheduled");
+  // The check that could run keeps its evidence; the cycle never starts.
+  expect(result.results.map((r) => r.status)).toEqual(["passed", "pending", "pending"]);
+  expect(existsSync(path.join(root, ".orkestrator", "left-ran"))).toBe(false);
+  expect(existsSync(path.join(root, ".orkestrator", "right-ran"))).toBe(false);
 });
 
 test("cancellation terminates children and a cancelled launch cannot start commands", async () => {

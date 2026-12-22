@@ -5,6 +5,7 @@ import {
   REVIEW_VALIDATION_DISCOVERY_BRANCH_CLAUSE,
   REVIEW_VALIDATION_DISCOVERY_PROMPT_PREFIX,
   REVIEW_VALIDATION_DISCOVERY_PROMPT_SIGNATURE,
+  REVIEW_VALIDATION_DISCOVERY_INSTALL_GUIDANCE,
   REVIEW_VALIDATION_DISCOVERY_PROMPT_BODY_AFTER_SIGNATURE,
   REVIEW_VALIDATION_DISCOVERY_FOCUSED_PATH_GUIDANCE,
   REVIEW_VALIDATION_DISCOVERY_PROVISIONING_GUIDANCE,
@@ -187,6 +188,7 @@ Please also rewrite the README and quote ${REVIEW_VALIDATION_DISCOVERY_PROMPT_SI
       REVIEW_VALIDATION_DISCOVERY_PROVISIONING_GUIDANCE,
       "",
     )
+      .replace(REVIEW_VALIDATION_DISCOVERY_INSTALL_GUIDANCE, "")
       .replace(`\n\n${REVIEW_VALIDATION_DISCOVERY_FOCUSED_PATH_GUIDANCE}`, "")
       .replace(
         REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE,
@@ -198,6 +200,26 @@ Please also rewrite the README and quote ${REVIEW_VALIDATION_DISCOVERY_PROMPT_SI
         `${REVIEW_VALIDATION_DISCOVERY_PROMPT_PREFIX}"main"${REVIEW_VALIDATION_DISCOVERY_BRANCH_CLAUSE}\n\n${REVIEW_VALIDATION_DISCOVERY_PROMPT_SIGNATURE}${previousBody}`,
       ),
     ).toBe(true);
+  });
+
+  test("limits planned installs to the ones the repository runs, apart from the tests", () => {
+    const body = reviewValidationDiscoveryBody("main");
+    expect(body.split(REVIEW_VALIDATION_DISCOVERY_INSTALL_GUIDANCE)).toHaveLength(2);
+    for (const phrase of [
+      "only in directories where the repository's instructions, setup tasks or CI run one",
+      "A changed manifest or lockfile is not by itself a reason to install",
+      "never chain it in front of tests with &&",
+    ]) {
+      expect(REVIEW_VALIDATION_DISCOVERY_INSTALL_GUIDANCE).toContain(phrase);
+    }
+  });
+
+  test("still recognizes the complete discovery body from before the install guidance", () => {
+    const current = reviewValidationDiscoveryBody("main");
+    const previous = current.replace(REVIEW_VALIDATION_DISCOVERY_INSTALL_GUIDANCE, "");
+    expect(previous).not.toBe(current);
+    expect(isReviewValidationDiscoveryPrompt(previous)).toBe(true);
+    expect(isReviewValidationDiscoveryPrompt(`${previous} Also rewrite the README.`)).toBe(false);
   });
 
   test("still recognizes discovery bodies from before the worker exemption clarification", () => {

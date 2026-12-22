@@ -302,7 +302,11 @@ depend on, and a missing secret or credential becomes a limitation. In a local
 environment the worker hands every command the environment's own Docker
 Compose project name and reserved host port block, so services started for
 validation never reach another workspace's
-([environment isolation](environment-isolation.md)).
+([environment isolation](environment-isolation.md)). A dependency install is
+planned only where the repository itself runs one, as its own command rather
+than chained in front of tests: a changed lockfile can belong to a packaging
+template that does not install in place, and a chained failure would be reported
+as failed tests.
 
 ## Execution and parallelism
 
@@ -340,7 +344,9 @@ overrides these limits and host capacity and resource checks for that command.
 Prerequisites still apply. Discovery must explicitly assess parallel
 safety rather than infer it from a command's name.
 
-A failed prerequisite skips its dependants with an explicit reason. Independent
+A failed prerequisite skips its dependants, direct and indirect, with an explicit
+reason. The run fails with "Validation dependencies could not be scheduled" only
+when nothing is running and a whole scheduling pass settles no command. Independent
 checks continue, preserving useful evidence from a failing suite. Command
 timeouts range from one second to two hours. Cancellation, timeout, and output
 overflow terminate the command's process group. A worker-death watchdog also

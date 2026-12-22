@@ -1276,9 +1276,11 @@ stays out of the renderer's startup graph: the consolidation rule is in
   Settings → Review) applies unless the project has its own
   (`repositories[id].reviewTestCoverage`, project settings → Review). An absent
   project value is Use app default. `resolveReviewTestCoverageMode` is the one
-  place that combines them. The app setting is handed to leaves like the other
-  inherited preferences; a project's own value belongs to its machine and is
-  copied when the project is copied to another machine.
+  place that combines them. A stored value that is neither mode is dropped when
+  the config loads, for the app and for each project, so it reads as unset. The
+  app setting is handed to leaves like the other inherited preferences; a
+  project's own value belongs to its machine and is copied when the project is
+  copied to another machine.
 - **Strict** renders every prompt exactly as before the setting existed.
   `test-coverage-prompts.test.ts` pins digests of those prompts. When you change
   the shared review contract on purpose, update the digests there.
@@ -1309,9 +1311,13 @@ stays out of the renderer's startup graph: the consolidation rule is in
   predates it drops it and reviews in strict mode.
 - **Report.** Multi Review and Build Pipeline reports show "Test coverage:
   Strict" or "Lenient" from the record; a record without a mode is strict. The
-  single Review writes its own Markdown report: lenient asks for a "Test coverage
-  mode: Lenient" line in Review Scope, and strict has no line because its prompt
-  must not change.
+  single Review writes its own Markdown report, so `review.start` records the
+  mode on its tab (`TabInfo.reviewTestCoverage`) and the tab shows "Test
+  coverage: Strict" or "Lenient" above the composer. The first recorded mode
+  stays through a retried launch, a later settings change and a layout save by
+  an older renderer. A review tab opened before the field existed shows no mode.
+  Lenient also asks for a "Test coverage mode: Lenient" line in Review Scope;
+  strict has no line because its prompt must not change.
 
 ## Reviewer lenses
 

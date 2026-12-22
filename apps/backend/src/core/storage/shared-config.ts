@@ -180,6 +180,28 @@ export {
   storedOpenCodeModelIds,
 };
 
+/**
+ * Drops a project's unreadable test coverage mode, so it follows the app
+ * setting. Typed config reads decode every project, so one left in place would
+ * fail them all. Returns the original reference when nothing changed.
+ */
+function withoutMalformedTestCoverage<T>(repositories: T): T {
+  if (!isRecord(repositories)) return repositories;
+  const malformed = Object.entries(repositories).filter(
+    ([, repository]) =>
+      isRecord(repository) &&
+      repository.reviewTestCoverage !== undefined &&
+      !isReviewTestCoverageMode(repository.reviewTestCoverage),
+  );
+  if (malformed.length === 0) return repositories;
+  const next: Record<string, unknown> = { ...repositories };
+  for (const [id, repository] of malformed) {
+    const { reviewTestCoverage: _malformed, ...rest } = repository as Record<string, unknown>;
+    next[id] = rest;
+  }
+  return next as T;
+}
+
 export function normalizePersistedConfig(config: AppConfig): AppConfig {
   const reviewInstructionSanitized = sanitizePersistedReviewInstruction(config);
   const global =
@@ -343,10 +365,12 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   // A repository default outranks the global one everywhere it is read, so the
   // repointing has to reach it too or the unreachable id simply survives one
   // level down. Identity is preserved when nothing moved.
-  const repositories = normalizeOpenCodeRepositoryDefaults(
-    migratedRepositories,
-    favoriteModels,
-    openCodeModelProviders,
+  const repositories = withoutMalformedTestCoverage(
+    normalizeOpenCodeRepositoryDefaults(
+      migratedRepositories,
+      favoriteModels,
+      openCodeModelProviders,
+    ),
   );
 
   // The previous release persisted its `enforced` default even when the user

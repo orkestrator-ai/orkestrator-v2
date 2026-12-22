@@ -1,5 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
+import { Schema } from "effect";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import {
+  buildInvokeEnvelope,
+  decodeCommandArgs,
+  type AnyCommandDef,
+} from "@orkestrator/protocol/contract/command";
+import {
+  executeTicketBuildCommand,
+  launchTicketBuildCommand,
+} from "@orkestrator/protocol/contract/domains/pipelines";
 import {
   admitTicket,
   coordinateLaunch,
@@ -52,6 +62,45 @@ test("a build on another machine carries the test coverage mode it was launched 
   const chosen = await admit(home, { ...request(leaf, "x"), reviewTestCoverage: "lenient" });
   expect(chosen.launchReviewTestCoverage).toBe("lenient");
   expect((await admit(home, request(leaf, "y"))).launchReviewTestCoverage).toBeUndefined();
+});
+
+test("a node from before the test coverage mode runs a Lenient launch without it", async () => {
+  /** `def` as a release that predates `reviewTestCoverage` declares it. */
+  const older = <C extends AnyCommandDef>(def: C) => {
+    const { reviewTestCoverage, ...fields } = def.args.fields;
+    expect(reviewTestCoverage).toBeDefined();
+    return { ...def, args: Schema.Struct(fields) } as unknown as C;
+  };
+  /** What an older node's handler receives when a current one sends `args`. */
+  const receive = <C extends AnyCommandDef>(def: C, args: Record<string, unknown>) => {
+    const envelope = buildInvokeEnvelope(def, args as never);
+    const decoded = decodeCommandArgs(older(def), envelope.args, { critical: envelope.critical });
+    if (decoded._tag === "Failure") throw decoded.failure;
+    expect(decoded.success).not.toHaveProperty("reviewTestCoverage");
+    return decoded.success as Record<string, unknown>;
+  };
+  const { home, leaves, request, calls } = await fleet(1);
+  const [leaf] = leaves as [(typeof leaves)[0]];
+
+  // An older command node drops the mode before it reaches the owner.
+  const launch = { ...request(leaf, "x"), reviewTestCoverage: "lenient" };
+  const admitted = await admit(home, receive(launchTicketBuildCommand, launch));
+  expect(admitted.taskId).toBe("x");
+  expect(admitted.launchReviewTestCoverage).toBeUndefined();
+
+  // An older owner drops it on the hop from a current command node.
+  const execute = leaf.h.commands.get("execute_ticket_build")!;
+  const hops: Record<string, unknown>[] = [];
+  leaf.h.commands.set("execute_ticket_build", async (args, context) => {
+    hops.push(args);
+    return execute(receive(executeTicketBuildCommand, args), context);
+  });
+  const run = await admit(home, { ...request(leaf, "y"), reviewTestCoverage: "lenient" });
+  expect(hops).toEqual([expect.objectContaining({ reviewTestCoverage: "lenient" })]);
+  expect(run.taskId).toBe("y");
+  expect(run.launchReviewTestCoverage).toBeUndefined();
+  expect(leaf.started).toBe(2);
+  expect(calls.filter((name) => name === "execute_ticket_build")).toHaveLength(2);
 });
 
 test("an offline machine fences only the tickets it was last seen holding", async () => {

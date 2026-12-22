@@ -153,6 +153,47 @@ describe("useBuildPipeline on another machine", () => {
     }
   });
 
+  for (const [name, app, project, expected] of [
+    ["the project's Strict over a Lenient app", "lenient", "strict", "strict"],
+    ["the app's Lenient for a project without one", "lenient", undefined, "lenient"],
+    ["Strict when neither has one", undefined, undefined, "strict"],
+  ] as const) {
+    test(`sends ${name}`, async () => {
+      const store = appCommandStore(configStore);
+      const original = store.getState().config;
+      store.setState({
+        config: {
+          ...original,
+          global: { ...original.global, reviewTestCoverage: app },
+          repositories: {
+            ...original.repositories,
+            [task.projectId]: {
+              defaultBranch: "main",
+              prBaseBranch: "main",
+              ...(project ? { reviewTestCoverage: project } : {}),
+            },
+          },
+        },
+      });
+      try {
+        const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+        await act(async () => {
+          await result.current.startBuild(task, "local", undefined, { machine: builder });
+        });
+        expect(ownLaunchMock.mock.calls.at(-1)![0]).toMatchObject({
+          projectId: "project-builder",
+          reviewTestCoverage: expected,
+        });
+        await act(async () => {
+          await result.current.startBuild(task, "local");
+        });
+        expect(ownLaunchMock.mock.calls.at(-1)![0]).not.toHaveProperty("reviewTestCoverage");
+      } finally {
+        store.setState({ config: original });
+      }
+    });
+  }
+
   test("keeps the other machine's pipeline out of this tab's store and selection", async () => {
     const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
 

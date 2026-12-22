@@ -5,6 +5,12 @@ import path from "node:path";
 import { COORDINATOR_PROVIDER_TIER_DEFAULT_VERSION } from "@orkestrator/protocol/coordinator";
 import { defaultConfig, normalizePersistedConfig } from "./shared.js";
 import { StorageService } from "./service.js";
+import { decodeCommandResult } from "@orkestrator/protocol/contract/command";
+import { getConfigCommand } from "@orkestrator/protocol/contract/domains/config";
+import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import { createCommandRegistry } from "../commands/registry.js";
+import type { CommandContext } from "../commands/context.js";
+import type { AppConfig } from "../models.js";
 import {
   SHIPPED_REVIEW_LENS_PRESETS,
   isShippedReviewLensPresetList,
@@ -122,6 +128,40 @@ describe("StorageService config migration", () => {
       const reopened = new StorageService(dataDir);
       await reopened.init();
       expect((await reopened.loadConfig()).global.reviewTestCoverage).toBeUndefined();
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+  test("a malformed project test coverage mode is dropped and get_config still decodes", async () => {
+    const dataDir = await fs.mkdtemp(path.join(tmpdir(), "ork-project-coverage-config-"));
+    try {
+      const storage = new StorageService(dataDir);
+      await storage.init();
+      await storage.patchGlobalConfig({ reviewTestCoverage: "lenient" });
+      for (const id of ["broken", "valid"]) {
+        await storage.patchRepositoryConfig(id, {
+          prBaseBranch: `${id}-base`,
+          reviewTestCoverage: "strict",
+        });
+      }
+      const file = path.join(dataDir, "config.json");
+      const edited = JSON.parse(await fs.readFile(file, "utf8"));
+      edited.repositories.broken.reviewTestCoverage = "none";
+      await fs.writeFile(file, JSON.stringify(edited));
+
+      const reopened = new StorageService(dataDir);
+      await reopened.init();
+      const read = (await createCommandRegistry().get("get_config")!({}, {
+        storage: reopened,
+      } as unknown as CommandContext)) as AppConfig;
+      const decoded = decodeCommandResult(getConfigCommand, JSON.parse(JSON.stringify(read)));
+
+      expect(decoded._tag).toBe("Success");
+      const { global, repositories } = await reopened.loadConfig();
+      expect(repositories.broken).toMatchObject({ prBaseBranch: "broken-base" });
+      expect(repositories.broken).not.toHaveProperty("reviewTestCoverage");
+      expect(resolveReviewTestCoverageMode(global, repositories.broken)).toBe("lenient");
+      expect(resolveReviewTestCoverageMode(global, repositories.valid)).toBe("strict");
     } finally {
       await fs.rm(dataDir, { recursive: true, force: true });
     }

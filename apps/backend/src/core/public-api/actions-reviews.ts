@@ -454,7 +454,9 @@ function buttonHandler(action: ButtonAction): MutationActionHandler<ButtonInput>
               }
             : action === "review.start"
               ? // A review tab, as the Review button opens: it offers Address all.
-                { reviewTab: true }
+                // The agent writes the report, and the strict prompt does not
+                // name its mode, so the tab records it.
+                { reviewTab: true, reviewTestCoverage: testCoverage }
               : {};
       const prepared = await prepareSessionStart(start, context, extras, environment);
       return {

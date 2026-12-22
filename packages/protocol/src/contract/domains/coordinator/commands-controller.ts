@@ -170,6 +170,8 @@ export const launchNativeAgentJobCommand = defineCommand({
     conversationMode: arg,
     literal: arg,
     reviewTab: arg,
+    /** The mode a single review was asked for; its tab records and shows it. */
+    reviewTestCoverage: arg,
     attachments: arg,
     modelId: arg,
     reasoningId: arg,

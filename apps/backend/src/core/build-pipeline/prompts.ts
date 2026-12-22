@@ -1,6 +1,9 @@
 import { PR_MERGE_CHECK_SHELL } from "../pull-request-merge-preflight.js";
 import { PIPELINE_SUMMARY_GUIDANCE } from "@orkestrator/protocol/build-pipeline-key-information";
-import { taskSnapshotCriteria } from "@orkestrator/protocol/build-pipeline";
+import {
+  pipelineReviewTestCoverage,
+  taskSnapshotCriteria,
+} from "@orkestrator/protocol/build-pipeline";
 import {
   MAX_ATTACHMENT_COUNT,
   MAX_ATTACHMENT_BYTES,
@@ -451,6 +454,7 @@ export function reviewPrompt(
       preparationMode: "verify-clean",
       allowClarifyingQuestions: false,
       outputFormat: "structured",
+      testCoverage: pipelineReviewTestCoverage(pipeline),
     }),
     "The provider enforces the structured review schema. Do not edit source files or create commits. Validation commands may write generated artifacts and tool caches.",
     "Begin by running the git commands required to understand the current state.",

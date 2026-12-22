@@ -83,6 +83,36 @@ describe("build pipeline review test coverage mode", () => {
     });
   });
 
+  for (const from of ["review", "build"] as const) {
+    test(`restarting from the ${from} stage in one round takes the setting in force then`, async () => {
+      await withPipeline(async ({ service, storage, read, provider }) => {
+        await storage.patchGlobalConfig({ reviewTestCoverage: "lenient" });
+        const started = await service.start(startInput([PANEL[0]!]));
+        const addressing = await advanceUntil(service, read, started.id, "addressing-findings", 30);
+        expect(reviewModes(addressing)).toEqual(["lenient"]);
+        const stage = addressing.sessions.find(
+          (session) => session.phase === from && session.supersededBy === undefined,
+        )!;
+        await storage.patchGlobalConfig({ reviewTestCoverage: "strict" });
+        const sent = provider.sent.length;
+
+        const restarted = await service.restartStep(started.id, stage.sessionKey);
+        expect(restarted.iteration).toBe(addressing.iteration);
+        const again = await advanceUntil(service, read, started.id, "addressing-findings", 30);
+
+        expect(again.phase).toBe("addressing-findings");
+        expect(again.reviewTestCoverage).toEqual({
+          iteration: addressing.iteration,
+          mode: "strict",
+        });
+        expect(reviewModes(again)).toEqual(["strict"]);
+        for (const { prompt } of provider.sent.slice(sent)) {
+          expect(prompt).not.toContain(LENIENT_TEST_COVERAGE_STEPS);
+        }
+      });
+    });
+  }
+
   test("a build started for another machine's project keeps that project's mode", async () => {
     await withPipeline(async ({ service, storage, read }) => {
       await storage.patchGlobalConfig({ reviewTestCoverage: "strict" });

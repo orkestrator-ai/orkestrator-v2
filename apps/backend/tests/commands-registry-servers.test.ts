@@ -348,7 +348,11 @@ exit 0
       containerId: "container-cursor-sdk",
       status: "running",
     });
-    const globalConfig: Record<string, unknown> = { debugLogging: true };
+    const globalConfig: Record<string, unknown> = {
+      debugLogging: true,
+      // Only an enabled platform's credentials are delivered to a container.
+      enabledAgentPlatforms: ["cursor"],
+    };
     const { context } = createContext(environment, { globalConfig, dataDir });
     const commands = createCommandRegistry();
 
@@ -493,7 +497,7 @@ exit 0
         ]);
 
         expect(await fs.readFile(cursorFingerprintFile, "utf8")).toBe(
-          `sdk:${createHash("sha256").update("").digest("hex")}`,
+          `sdk:${createHash("sha256").update("minted-sdk-key").digest("hex")}`,
         );
 
         // Several branches of the launch script expand to nothing for this
@@ -1250,7 +1254,10 @@ exit 0
       containerId: "container-cursor-rotation",
       status: "running",
     });
-    const globalConfig: Record<string, unknown> = { cursorApiKey: "first-cursor-key" };
+    const globalConfig: Record<string, unknown> = {
+      cursorApiKey: "first-cursor-key",
+      enabledAgentPlatforms: ["cursor"],
+    };
     const { context } = createContext(environment, { globalConfig });
     let busy = false;
     const liveWorkChecks: Array<[string, string]> = [];

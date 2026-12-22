@@ -243,6 +243,8 @@ export const ROOT_NODE_TEST_FILES: readonly string[] = [
   "tests/unit/test-files.test.ts",
   "tests/unit/test-host-isolation.test.ts",
   "tests/unit/test-progress-dots.test.ts",
+  "tests/unit/test-prove-verdict.test.ts",
+  "tests/unit/test-prove.test.ts",
   "tests/unit/test-suite-ownership.test.ts",
   "tests/unit/test-temp-sweeps.test.ts",
   "tests/unit/test-tiers-scan-race.test.ts",

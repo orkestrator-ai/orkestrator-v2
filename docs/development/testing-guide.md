@@ -14,6 +14,7 @@ with [agent-testing.md](agent-testing.md).
 | --- | --- | --- |
 | Test one file | `mise run test:logged -- --name focused -- bun test ./path/to/file.test.ts --parallel=1 --only-failures` | First feedback while editing one owner |
 | Test named files anywhere in the repository | `mise run test:files -- <path>...` | Runs each file from its owning package by explicit path, reports tests run per file, and fails when any file runs none. Use it for focused and review "changed" commands |
+| Show that a bug fix's new test catches its bug | `mise run test:prove -- <file> --test "<name>"` | Once per bug fix, when it is finished ([Prove a bug-fix test](#prove-a-bug-fix-test)). Never part of a suite, CI or a validation plan |
 | Test root unit tests | `mise run test:logged -- --name root-unit -- mise run test:unit` | Root `tests/unit` only |
 | Test changed code | `mise run test:changed` | Fast local feedback across affected packages and files |
 | Test the repository | `mise run test` | Authoritative default, non-iOS validation before handoff; excludes the [slow tier](#test-tiers). Only pre-review implementation workers skip it when Multi Review or a build pipeline comes next; review preparation must schedule it when applicable |
@@ -87,6 +88,9 @@ can affect instead of always running every suite:
   (`mise run test:preview:browser`), the published CLI
   (`mise run test:cli:scenarios`), and iOS (`mise run test:all`, macOS only).
   Omit them otherwise and say so in one limitation.
+- Never add `mise run test:prove` to a validation plan. It is not a check that
+  passes or fails; the agent named in
+  [Prove a bug-fix test](#prove-a-bug-fix-test) runs it once.
 - The real-stack agent suites (`mise run test:agent:browser:isolated` and
   `mise run test:agent:design:isolated`) boot a disposable profile and drive
   live agents for many minutes. Never add them by default, including for
@@ -2887,6 +2891,82 @@ Record the result in the case's Resolution section as
 `Reproduced: yes — <how>` or `Reproduced: no — <why>`, with the stress command
 and its result. A fix that only raises a timeout without a reproduction is
 weaker evidence; say so rather than presenting it as proven.
+
+### Prove a bug-fix test
+
+A new test that passes on the fixed code may have passed on the broken code
+too, and then it protects nothing. `mise run test:prove` runs the test written
+for a bug on the code before the fix and on the fixed code. The test is proven
+when it fails its own check before and passes after.
+
+```bash
+mise run test:prove -- path/to/owner.test.ts --test "outer > name of the test"
+```
+
+**When and who.**
+
+- Only for a bug fix, and only for the test written for that bug. New features
+  and existing tests do not need it.
+- Once, when the fix is finished: not after each edit or review round.
+- In a build pipeline the Verify step runs it, and the earlier steps leave it
+  alone. Otherwise the agent that made the fix runs it just before its final
+  report.
+- Not for browser, Docker, Electron or iOS suites; it runs Bun tests only. A
+  test in the [slow tier](#test-tiers) is skipped unless the user or the ticket
+  asks for it; `--slow` includes it.
+
+**The result.** Copy the `RESULT:` line, which names both commits, into the
+report or the pull request.
+
+| Old code | Fixed code | Result |
+| --- | --- | --- |
+| Fails its own check | Passes | Proven |
+| Passes | Passes | The test does not detect the bug |
+| Fails its own check, or passes | Fails | The fix does not work, or the test is wrong |
+| Could not run, or stopped on an error | Any | Not proven, with the reason |
+| Fails its own check, or passes | Could not run | Not proven, with the reason |
+
+**It never blocks a pull request.** Any result other than proven, a skipped slow
+test included, is information for the reviewer: report it with its reason and
+open or finish the pull request as usual. The command therefore exits 0 for
+every result; exit 2 means it was called wrongly, 1 that it failed itself.
+
+Only a failed expectation counts: `expect`, or an assertion from
+`node:assert`. A missing import, a crash, a timeout or a thrown error (also a
+Testing Library query that finds nothing) shows that the test could not answer,
+not that it saw the bug. To make "not proven" say more:
+
+- When the bug is that something throws, assert it:
+  `expect(() => run()).not.toThrow()`.
+- When the old code rejects a promise the test expects to resolve, use
+  `await expect(async () => run()).not.toThrow()`. `.resolves` reports the
+  rejection without its reason, which can be a missing import, so it does not
+  count.
+- Leave the message out of `expect(value, "message")`. Bun reports its failure
+  like any thrown error, so it counts only when the report shows that a matcher
+  raised it, which it does not for `() => expect(value, "message").toBe(1)`.
+- When the test needs a helper or fixture the branch added, give it to the old
+  code with `--with <path>` (repeatable). Never pass the fix itself. The test
+  file and its snapshot file are always given.
+- When the branch has merged the fix already or has another base, name the
+  commit before the fix with `--old <commit>`. The default is where the branch
+  left `origin/main`.
+
+The line `failed its own check: …` shows the expectation that failed. Read it: a
+check can also fail on the old code for a reason other than the bug.
+
+Both sides run in copies inside one temporary folder, through the test's owning
+suite, and only the named test runs. A third copy lists the file's tests first,
+so nothing has run in the other two before. A name that Bun's filter cannot tell
+from another test's (`group > adds` and `group adds`) is refused with exit 2.
+The fixed code is `HEAD` plus uncommitted changes. The copies hold no ignored
+files such as build output or `.env`; a CLI test's build is made in each. The
+checkout itself is only read, and the folder is removed at the end, also after
+an interruption. When the old code has a symbolic link where the test's
+directory belongs, the result is not proven. Installed dependencies
+are reused when `bun.lock` and the patches are the same on both sides; otherwise
+the old code's are installed separately, and the output says so. Each run stops
+after 300 seconds, or `--timeout <seconds>`.
 
 ## Verification by change type
 

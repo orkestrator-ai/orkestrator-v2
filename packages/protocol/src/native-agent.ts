@@ -25,6 +25,7 @@ import type {
   NativeAgentRuntimeSteerJournal,
   NativeAgentSteerRejectedOutcome,
 } from "./native-agent-steer-rejection.js";
+import { isOptionalNativeAgentSuborkBatches } from "./native-agent-subork-guard.js";
 import type { TranscriptMediaSnapshot } from "./transcript-media-pins.js";
 import type { NativeAgentCostSource } from "./native-agent-cost-source.js";
 import type { NativeAgentNoticeCode } from "./native-agent-notices.js";
@@ -3520,6 +3521,7 @@ export function isNativeAgentSessionStateUpdate(
     state.notices.length <= 512 &&
     (state.runtimeHealthAuthoritative === undefined ||
       typeof state.runtimeHealthAuthoritative === "boolean") &&
+    isOptionalNativeAgentSuborkBatches(state.suborks) &&
     state.capabilities &&
     typeof state.capabilities === "object" &&
     !Array.isArray(state.capabilities),

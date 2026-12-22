@@ -273,6 +273,13 @@ index, so a session with none costs nothing and a reload shows the same rows. Th
 web derives one client-only row per call and places it by time
 (`withSuborkGroupRows`), so it looks the same whichever provider made the call.
 
+The rows are cached presentation, like background-task cards: a failed state read
+or a remount keeps them, and an open transcript stays on its page, until a fresh
+state snapshot or a different runtime replaces them. **Stop** is an action, so it
+shows only while the session state is current. A snapshot whose `suborks` could
+not be drawn is refused as an invalid response
+([`native-agent-subork-guard.ts`](../../packages/protocol/src/native-agent-subork-guard.ts)).
+
 `SuborkGroup` shows stacked provider marks, `3 suborks`, a status line such as
 `1 working · 2 done`, the group's clock and a chevron, then one button per subork:
 its provider mark with a status dot, its name, one line (the latest action, the

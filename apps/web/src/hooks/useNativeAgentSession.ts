@@ -1557,6 +1557,13 @@ export function useNativeAgentSession<TMessage = unknown>({
           : heldProjection;
       const hasAuthoritativeState =
         !identityChanged && sessionStateAvailabilityRef.current === "current" && current !== null;
+      // A remount after the progressive cache was trimmed has no identity
+      // ref, so `identityChanged` stays false; compare generations so a
+      // retained projection cannot donate the previous runtime's cards.
+      const sameRuntime =
+        !identityChanged &&
+        (progressiveIdentityRef.current !== undefined ||
+          current?.generation === value.identity.sourceGeneration);
       /*
        * Progressive snapshots are the live tail (100 messages / 512 KiB), not
        * the whole conversation. Replacing the rendered list with that tail on
@@ -1861,20 +1868,16 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(hasAuthoritativeState && current.retiredDispatch
           ? { retiredDispatch: current.retiredDispatch }
           : {}),
-        // Task cards are cached presentation, like the transcript itself. A
-        // failed state read or remount revokes action authority, not knowledge
-        // of the children: removing these makes pinned agents disappear (or
-        // fall back to their launch rows) until the state read catches up.
+        // Task cards and subork groups are cached presentation, like the
+        // transcript itself. A failed state read or remount revokes action
+        // authority, not knowledge of the children: removing these makes
+        // pinned agents disappear (or fall back to their launch rows), and
+        // closes an open subork transcript, until the state read catches up.
         // Only fresh state or a different runtime identity can replace them.
-        // A remount after the progressive cache was trimmed has no identity
-        // ref, so `identityChanged` stays false; compare generations so a
-        // retained projection cannot donate the previous runtime's cards.
-        ...(!identityChanged &&
-        current?.backgroundTasks &&
-        (progressiveIdentityRef.current !== undefined ||
-          current.generation === value.identity.sourceGeneration)
+        ...(sameRuntime && current?.backgroundTasks
           ? { backgroundTasks: current.backgroundTasks }
           : {}),
+        ...(sameRuntime && current?.suborks ? { suborks: current.suborks } : {}),
         ...(hasAuthoritativeState && current.suggestedPrompt
           ? { suggestedPrompt: current.suggestedPrompt }
           : {}),
@@ -2046,6 +2049,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           : {}),
         ...(value.contextUsage ? { contextUsage: value.contextUsage } : {}),
         ...(value.goal ? { goal: value.goal } : {}),
+        ...(value.suborks ? { suborks: value.suborks } : {}),
         ...(value.policy ? { policy: value.policy } : {}),
         ...(value.rateLimits ? { rateLimits: value.rateLimits } : {}),
         ...(current?.runtime ? { runtime: current.runtime } : {}),

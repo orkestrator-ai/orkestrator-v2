@@ -24,7 +24,7 @@
  */
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { Profiler, type ComponentProps, type ReactNode } from "react";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
 import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
@@ -40,10 +40,13 @@ import type { NativeAgentGoalView } from "@orkestrator/protocol/native-agent-goa
 import { artifactPartContent } from "@orkestrator/protocol/transcript-artifacts";
 import type {
   NativeAgentSessionProjection,
+  NativeAgentSessionStateUpdate,
   NativeAgentTabData,
 } from "@orkestrator/protocol/native-agent";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
+import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
+import { installFakeReadCoordinator, type FakeClock } from "@/lib/testing/read-coordinator";
 import type { ClaudeBackgroundTask } from "@/lib/claude-types";
 import { createNativeAgentSessionBackend } from "@/test/native-agent-session-backend";
 import * as realBackend from "@/lib/backend";
@@ -254,7 +257,15 @@ const SUBORKS: NativeAgentSuborkBatchView[] = [
     status: "settled",
     delivery: "sent",
     settledAt: AT,
-    suborks: [{ id: "a", name: "Parser review", agent: "codex", status: "finished" }],
+    suborks: [
+      {
+        id: "a",
+        name: "Parser review",
+        agent: "codex",
+        status: "finished",
+        transcriptRevision: 1,
+      },
+    ],
   },
 ];
 const GOAL_VIEW: NativeAgentGoalView = {
@@ -278,6 +289,19 @@ function liveRow(text: string): NativeMessage {
   };
 }
 
+/** What the backend serves beyond the settled rows; reset before each test. */
+let servedLive: NativeMessage | undefined;
+let servedSuborks: NativeAgentSuborkBatchView[] | undefined = SUBORKS;
+/** While set, the state domain cannot be read; the transcript still can. */
+let stateOutage = false;
+
+const STATE_UNAVAILABLE: NativeAgentSessionStateUpdate = {
+  viewVersion: 1,
+  status: "unavailable",
+  retryable: true,
+  error: "status endpoint timed out",
+};
+
 function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<NativeMessage> {
   return {
     platform: agent,
@@ -285,7 +309,7 @@ function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<Nativ
     sessionId: `${agent}-session`,
     connection: "connected",
     turn: { phase: "idle" },
-    messages: settledRows,
+    messages: servedLive ? [...settledRows, servedLive] : settledRows,
     interactions: [],
     composerControls: [],
     slashCommands: [],
@@ -308,7 +332,7 @@ function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<Nativ
       actions: { steer: true, goal: true },
     },
     backgroundTasks: BACKGROUND_TASKS,
-    suborks: SUBORKS,
+    suborks: servedSuborks,
     goal: GOAL_VIEW,
     revision: 1,
     generation: "generation-1",
@@ -336,6 +360,24 @@ mock.module("@/lib/backend", () => ({
   listUserCommands: async () => ({ commands: [] }),
   listHumanPrompts: async () => ({ prompts: [] }),
   ...sessionBackend.api,
+  getNativeAgentSessionStateUpdate: async (
+    input: Parameters<typeof sessionBackend.api.getNativeAgentSessionStateUpdate>[0],
+  ) =>
+    stateOutage ? STATE_UNAVAILABLE : sessionBackend.api.getNativeAgentSessionStateUpdate(input),
+  getNativeAgentLiveUpdate: async (
+    input: Parameters<typeof sessionBackend.api.getNativeAgentLiveUpdate>[0],
+  ) => {
+    const update = await sessionBackend.api.getNativeAgentLiveUpdate(input);
+    return stateOutage ? { ...update, state: STATE_UNAVAILABLE } : update;
+  },
+  /** A three-message subork transcript, one message to a page. */
+  getNativeAgentSuborkTranscript: async (input: { fromIndex?: number }) => ({
+    status: "found" as const,
+    messages: [liveRow(`Child message ${input.fromIndex ?? 0}`)],
+    startIndex: input.fromIndex ?? 0,
+    messageCount: 3,
+    truncated: true as const,
+  }),
   getComposeDraft: async () => null,
   saveComposeDraft: async (
     draftKey: string,
@@ -383,6 +425,9 @@ const TAB: NativeAgentTabData = {
 let commits = 0;
 
 beforeEach(() => {
+  servedLive = undefined;
+  servedSuborks = SUBORKS;
+  stateOutage = false;
   commits = 0;
   renderMailTile.mockClear();
   renderArtifactPart.mockClear();
@@ -404,6 +449,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetReadCoordinatorForTests();
   appCommandStore(environmentStore).setState({ environments: [] });
   appCommandStore(paneLayoutStore).setState({
     environments: new Map(),
@@ -459,6 +505,34 @@ async function streamBatch(sessionKey: string, text: string, live = liveRow(text
   });
 }
 
+const SUBORK_ROW = "subork-group-batch-1";
+const RUNNING_SUBORKS: NativeAgentSuborkBatchView = {
+  ...SUBORKS[0]!,
+  status: "running",
+  delivery: "waiting",
+  settledAt: undefined,
+};
+
+/** The call's Stop, also while an open dialog hides the tab from the a11y tree. */
+function stopButton(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Stop these suborks", hidden: true });
+}
+
+/** The keys of the rows on screen now. `rowObjects` keeps every row ever drawn. */
+function renderedRowKeys(): (string | null)[] {
+  return Array.from(document.querySelectorAll("[data-row-key]"), (row) =>
+    row.getAttribute("data-row-key"),
+  );
+}
+
+/** Drives the tab's own polls until `assertion` holds. */
+async function pollUntil(clock: FakeClock, assertion: () => void): Promise<void> {
+  await waitFor(async () => {
+    await act(() => clock.advance(1_500));
+    assertion();
+  });
+}
+
 const SETTLED_KEYS = [
   "row-start",
   "row-prompt",
@@ -468,6 +542,63 @@ const SETTLED_KEYS = [
 function keysExcept(live: string): string[] {
   return Array.from(rowRenders.keys()).filter((key) => key !== live);
 }
+
+test("the session state's suborks reach the transcript as a group row", async () => {
+  // No store write here: the row has to come through the tab's own reads.
+  await renderTab();
+  // The rows on screen once the tab is quiet, not every row it ever drew.
+  expect(renderedRowKeys()).toContain(SUBORK_ROW);
+});
+
+test("a subork group and its open transcript page outlive a failed state read", async () => {
+  const { clock } = installFakeReadCoordinator();
+  servedSuborks = [RUNNING_SUBORKS];
+  await renderTab();
+  expect(stopButton()).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^Parser review.*Open its transcript/ }));
+  await screen.findByText(/messages 1–1 of 3/);
+  fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+  await screen.findByText(/messages 2–2 of 3/);
+  const dialog = screen.getByRole("dialog");
+
+  // The state read fails first, so the transcript that follows is applied
+  // without authority. Stop leaving the running call shows the outage landed.
+  stateOutage = true;
+  await pollUntil(clock, () => expect(stopButton() === null).toBe(true));
+  servedLive = liveRow("Newer work");
+  await pollUntil(clock, () => expect(renderedRowKeys()).toContain("row-live"));
+  expect(renderedRowKeys()).toContain(SUBORK_ROW);
+  // The same dialog on the same page: a remounted one starts at the first.
+  expect(screen.getByRole("dialog") === dialog).toBe(true);
+  expect(within(dialog).getByText(/messages 2–2 of 3/)).toBeTruthy();
+
+  stateOutage = false;
+  servedSuborks = [{ ...SUBORKS[0]!, delivery: "stored" }];
+  await pollUntil(clock, () => expect(screen.getByText(/did not wake the agent/)).toBeTruthy());
+  expect(screen.getByRole("dialog") === dialog).toBe(true);
+  expect(within(dialog).getByText(/messages 2–2 of 3/)).toBeTruthy();
+
+  // Only a fresh state without the call takes it away.
+  servedSuborks = undefined;
+  await pollUntil(clock, () => expect(renderedRowKeys()).not.toContain(SUBORK_ROW));
+  expect(screen.queryByRole("dialog") === null).toBe(true);
+});
+
+test("a running call offers Stop only while the session state is current", async () => {
+  const { clock } = installFakeReadCoordinator();
+  servedSuborks = [RUNNING_SUBORKS];
+  await renderTab();
+  expect(stopButton()).toBeTruthy();
+
+  stateOutage = true;
+  servedLive = liveRow("Newer work");
+  await pollUntil(clock, () => expect(renderedRowKeys()).toContain("row-live"));
+  expect(renderedRowKeys()).toContain(SUBORK_ROW);
+  expect(stopButton() === null).toBe(true);
+
+  stateOutage = false;
+  await pollUntil(clock, () => expect(stopButton()).toBeTruthy());
+});
 
 test("a streaming turn keeps every settled derived row's object", async () => {
   const sessionKey = await renderTab();

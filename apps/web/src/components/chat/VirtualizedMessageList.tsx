@@ -1,6 +1,7 @@
 import {
   activeDocumentOccurrence,
   ChatFindActiveContext,
+  SEARCH_TEXT_MOVED_EVENT,
   STATIC_FIND_MATCH_EVENT,
   staticDocumentMatchRect,
   StaticDocumentFindContext,
@@ -38,6 +39,7 @@ import { CHAT_COLUMN_SHIFT_CLASS } from "@/components/chat/chat-column-shift";
 import type { TranscriptAnnotation } from "@/lib/chat/transcript-annotations";
 import {
   collectSearchTextRuns,
+  crossesSortedRows,
   hiddenMirrorFor,
   restoreRichFindReveals,
   revealRichBlockForFind,
@@ -252,7 +254,8 @@ function domSearchGroup(root: HTMLElement, node: Node): SearchGroup {
 /**
  * DOM ranges for every match of `query` in one search root. Text inside rich
  * block chrome (toolbars, labels, notices) is skipped, matching the message
- * projection (`getNativeMessageSearchText`), so occurrence ordinals agree.
+ * projection (`getNativeMessageSearchText`), so occurrence ordinals agree. A
+ * match with no contiguous place on screen keeps its ordinal as an empty range.
  */
 function createSearchRanges(root: HTMLElement, query: string): Range[] {
   const { text: combinedText, runs } = collectSearchTextRuns(root);
@@ -276,7 +279,8 @@ function createSearchRanges(root: HTMLElement, query: string): Range[] {
 
     const range = root.ownerDocument.createRange();
     range.setStart(start.node, start.offset);
-    range.setEnd(end.node, end.offset);
+    if (crossesSortedRows(start.node, end.node)) range.collapse(true);
+    else range.setEnd(end.node, end.offset);
     ranges.push(range);
   }
   return ranges;
@@ -1169,16 +1173,19 @@ export function VirtualizedMessageList<TMessage>({
 
     frame = requestAnimationFrame(applyHighlights);
     // A frame's answer arrives after this pass, possibly after its navigation has
-    // settled, so it gets another. The reader moving still ends the refinement.
+    // settled, so it gets another, and so does a table sorted under its matches.
+    // The reader moving still ends the refinement.
     const root = rootRef.current;
-    const onFrameMatch = () => {
+    const drawAgain = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(applyHighlights);
     };
-    root?.addEventListener(STATIC_FIND_MATCH_EVENT, onFrameMatch);
+    root?.addEventListener(STATIC_FIND_MATCH_EVENT, drawAgain);
+    root?.addEventListener(SEARCH_TEXT_MOVED_EVENT, drawAgain);
     return () => {
       disposed = true;
-      root?.removeEventListener(STATIC_FIND_MATCH_EVENT, onFrameMatch);
+      root?.removeEventListener(STATIC_FIND_MATCH_EVENT, drawAgain);
+      root?.removeEventListener(SEARCH_TEXT_MOVED_EVENT, drawAgain);
       cancelAnimationFrame(frame);
       clearHighlights();
     };

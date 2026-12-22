@@ -47,6 +47,7 @@ function createHarness() {
         webContentsListeners.set(event, listener);
       }),
       setWindowOpenHandler: mock((_handler: () => { action: "deny" }) => undefined),
+      setWebRTCIPHandlingPolicy: mock((_policy: string) => undefined),
       openDevTools: mock(() => undefined),
     };
     readonly loadFile = mock(async (_filePath: string) => {
@@ -130,6 +131,10 @@ describe("createMainWindow", () => {
       },
     });
     expect(harness.permissionPolicyAtLoad).toEqual([true]);
+    // Interactive artifacts run in this window's frames; CSP does not cover WebRTC.
+    expect(harness.firstWindow().webContents.setWebRTCIPHandlingPolicy.mock.calls).toEqual([
+      ["disable_non_proxied_udp"],
+    ]);
     expect(harness.firstWindow().webContents.on.mock.calls[0]?.[0]).toBe("context-menu");
     expect(harness.firstWindow().loadFile).toHaveBeenCalledWith(
       path.join("/app", "dist", "index.html"),

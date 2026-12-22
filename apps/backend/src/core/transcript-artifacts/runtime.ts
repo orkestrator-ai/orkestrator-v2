@@ -11,10 +11,12 @@
  *   resource limits (the OS-level boundary). `process` runs each job in a
  *   fresh, owned, killable local process tree with Chromium's sandbox, a
  *   scrubbed environment and a private HOME/TMPDIR, and browser-level
- *   network denial only (no OS network boundary), so it refuses
- *   `html-interactive` (authored JavaScript) unless
- *   ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=1. `disabled`
- *   reports previews as unavailable.
+ *   network denial (Chromium's own sandbox, not a second OS boundary).
+ *   Neither Docker nor a prepared image is required for any kind.
+ *   `disabled` reports previews as unavailable.
+ * - ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE: `0` makes
+ *   `html-interactive` (authored JavaScript) require the container worker:
+ *   process isolation then refuses it. On by default.
  * - ORKESTRATOR_ARTIFACT_PREVIEW_IMAGE: worker image for container mode. A
  *   content-addressed reference (`sha256:<id>` or `name@sha256:<digest>`) is
  *   used as-is; otherwise a local pin written by build.sh
@@ -31,7 +33,7 @@
  *   for a loopback or Tailscale address (default loopback); see
  *   `resolveContentListenerConfig`.
  * - ORKESTRATOR_ARTIFACT_FRAME_ANCESTORS: space/comma separated trusted viewer
- *   origins for `frame-ancestors`. Default: the desktop shell plus the
+ *   origins for `frame-ancestors`. Default: the desktop app plus the
  *   application's actual gateway origin(s) and, in development, the Vite dev
  *   origin, supplied through `setApplicationOrigins` once the gateway binds.
  */
@@ -48,7 +50,11 @@ import { ArtifactFailure, artifactError } from "@orkestrator/protocol/transcript
 import type { ArtifactContentServer, InteractivePreparer, PreviewRunner } from "./contracts.js";
 import { LoopbackArtifactContentServer } from "./content-server.js";
 import { normalizeApplicationOrigins } from "./content-server.js";
-import { DESKTOP_ARTIFACT_SHELL_ORIGIN, normalizeFrameAncestors } from "./interactive-csp.js";
+import {
+  DESKTOP_ARTIFACT_SHELL_ORIGIN,
+  DESKTOP_RENDERER_ANCESTOR,
+  normalizeFrameAncestors,
+} from "./interactive-csp.js";
 import { TranscriptInteractivePreparer } from "./interactive-prepare.js";
 import { TranscriptPreviewRunner, type PreviewRunnerOptions } from "./preview-runner.js";
 import { WORKER_CONTEXT_LABEL } from "./preview-worker-context-digest.js";
@@ -372,7 +378,7 @@ export async function createTranscriptArtifactRuntime(
     (parseList(env.ORKESTRATOR_ARTIFACT_FRAME_ANCESTORS).length
       ? parseList(env.ORKESTRATOR_ARTIFACT_FRAME_ANCESTORS)
       : null);
-  // The desktop trusted viewer shell is always a permitted ancestor; `'none'` would keep artifacts from going live.
+  // The desktop viewer shell and renderer are always permitted ancestors; `'none'` would keep artifacts from going live.
   const ancestorsFor = (application: readonly string[], development: readonly string[]) => {
     // Gateway rules are broader than concrete CSP origins (wildcards, for
     // example). An unsupported inferred ancestor must not break startup.
@@ -393,6 +399,7 @@ export async function createTranscriptArtifactRuntime(
     });
     return normalizeFrameAncestors([
       DESKTOP_ARTIFACT_SHELL_ORIGIN,
+      DESKTOP_RENDERER_ANCESTOR,
       ...(explicitAncestors ?? accepted),
     ]);
   };
@@ -409,7 +416,7 @@ export async function createTranscriptArtifactRuntime(
     isolationSetting === "disabled"
       ? "configured"
       : "auto";
-  const allowProcessInteractive = /^(1|true|yes)$/i.test(
+  const allowProcessInteractive = !/^(0|false|no|off)$/i.test(
     env.ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE?.trim() ?? "",
   );
   const docker = env.ORKESTRATOR_ARTIFACT_PREVIEW_DOCKER?.trim() || "docker";
@@ -569,7 +576,7 @@ export async function createTranscriptArtifactRuntime(
         : "unavailable";
   if (isolation === "process" && !allowProcessInteractive)
     options.logger?.warn(
-      "[transcript-artifacts] interactive HTML previews are off: process isolation has no OS network boundary",
+      "[transcript-artifacts] interactive HTML previews are off: this host is configured to require the container worker for them",
     );
 
   const config: TranscriptArtifactRuntime["config"] = {

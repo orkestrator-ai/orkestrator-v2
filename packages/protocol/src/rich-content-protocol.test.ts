@@ -364,11 +364,11 @@ describe("artifact names, refs and drafts", () => {
     ).toBe(false);
   });
 
-  test("preview profile defaults to light 960×640 and bounds custom viewports", () => {
+  test("preview profile defaults to the dark reply column and bounds custom viewports", () => {
     const profile = validatePreviewProfile(undefined);
     expect(profile.ok && profile.value).toEqual({
-      theme: "light",
-      viewport: { width: 960, height: 640, deviceScaleFactor: 1 },
+      theme: "dark",
+      viewport: { width: 768, height: 480, deviceScaleFactor: 1 },
     });
     expect(
       validatePreviewProfile({

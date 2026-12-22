@@ -1,9 +1,10 @@
 /**
  * The real artifact card over a fake backend (`/static-html-artifact`), for
- * the static HTML presentation specs. All content is synthetic.
+ * the static and interactive HTML presentation specs. All content is synthetic.
  *
  * Query: `doc` (report, tall, hostile, plain, oversized, elements), `count` (cards),
- * `interactive=1` (adds an interactive card), `tamper=1` (a stored document
+ * `interactive` (how many interactive cards follow), `live` (the content origin
+ * they run from; the spec exposes `__openLiveSession`), `tamper=1` (a stored document
  * that does not match its receipt), `presentation=off` (the rollback control),
  * `theme=light`. The application itself ships dark only, so the light theme here
  * sets the root tokens a light theme would.
@@ -51,8 +52,13 @@ const docName = query.get("doc") ?? "report";
 const html = DOCUMENTS[docName] ?? ACTIVITY_REPORT_HTML;
 const tampered = query.get("tamper") === "1";
 const stored = tampered ? html.replace("Agent activity", "Altered activity") : html;
-const count = Math.max(1, Number.parseInt(query.get("count") ?? "1", 10) || 1);
-const interactive = query.get("interactive") === "1";
+const numberOf = (name: string, fallback: number) => {
+  const value = Number.parseInt(query.get(name) ?? "", 10);
+  return Number.isNaN(value) ? fallback : Math.max(0, value);
+};
+const count = numberOf("count", 1);
+const interactive = numberOf("interactive", 0);
+const liveOrigin = query.get("live");
 
 function savedPreview(): string {
   const canvas = document.createElement("canvas");
@@ -69,7 +75,7 @@ function savedPreview(): string {
 
 function refOf(index: number) {
   const suffix = String(index).padStart(8, "0");
-  const isInteractive = interactive && index === count;
+  const isInteractive = index >= count;
   return {
     schemaVersion: 1 as const,
     artifactId: `art_static${suffix}`,
@@ -77,7 +83,7 @@ function refOf(index: number) {
     publicationId: `pub_static${suffix}`,
     kind: isInteractive ? ("html-interactive" as const) : ("html-static" as const),
     title: isInteractive
-      ? "Interactive card"
+      ? `Interactive card${interactive > 1 ? ` ${index - count + 1}` : ""}`
       : `${TITLES[docName] ?? "Report"}${count > 1 ? ` ${index + 1}` : ""}`,
     summary: "Synthetic data for acceptance testing.",
     provenance: { backendId: BACKEND, origin: "agent" as const },
@@ -86,7 +92,7 @@ function refOf(index: number) {
 
 const calls: Record<string, number> = {};
 const opened: string[] = [];
-const totalCards = count + (interactive ? 1 : 0);
+const totalCards = count + interactive;
 
 function installBackend(): void {
   const preview = savedPreview();
@@ -95,12 +101,12 @@ function installBackend(): void {
     authoring: false,
     // No preview worker and no live host: published documents must still replay.
     previewRenderer: { available: false, isolation: "unavailable", reason: "Not installed" },
-    liveInteractive: false,
-    contentOrigin: null,
+    liveInteractive: liveOrigin !== null,
+    contentOrigin: liveOrigin,
     rolloutFlags: {
       richMarkdown: true,
       artifactPublication: true,
-      liveInteractive: false,
+      liveInteractive: liveOrigin !== null,
       ...(query.get("presentation") === "off" ? { staticPresentation: false } : {}),
     },
   };
@@ -121,6 +127,14 @@ function installBackend(): void {
         case "transcript_artifact_capabilities":
           result = capabilities;
           break;
+        case "transcript_artifact_open_live_session":
+        case "transcript_artifact_close_live_session": {
+          const bridge = window as unknown as Record<string, (request: unknown) => unknown>;
+          result = await bridge[
+            command.endsWith("open_live_session") ? "__openLiveSession" : "__closeLiveSession"
+          ]!({ ...args, artifactId: refOf(indexOf(args?.publicationId)).artifactId });
+          break;
+        }
         case "transcript_artifact_list_publications":
           result = { publications: [], nextSequence: null };
           break;

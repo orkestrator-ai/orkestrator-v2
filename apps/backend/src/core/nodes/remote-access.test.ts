@@ -210,7 +210,9 @@ test("agent MCP through authenticated node invokes to a real PTY, interrupt, clo
     }
     return false;
   }
-  await run("write", "printf 'sample-%s\\n' 123; sleep 10\n");
+  // The job to interrupt prints the marker itself. Printed by the shell before
+  // `sleep`, it could let Ctrl-C arrive first and leave the sleep running.
+  await run("write", `sh -c "printf 'sample-%s\\n' 123; exec sleep 10"\n`);
   expect(await waitForOutput("sample-123")).toBe(true);
   await run("interrupt");
   await run("write", "printf 'done-%s\\n' 456\n");

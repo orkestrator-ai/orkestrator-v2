@@ -54,6 +54,7 @@ describe("session system prompt", () => {
     );
     expect(systemPrompt.append).toContain("cannot be previewed from a local Markdown path");
     expect(systemPrompt.append).toContain("rather than as a Claude Doc or claude.ai artifact");
+    expect(systemPrompt.append).toContain("load the `dataviz` skill when it is listed");
     expect(systemPrompt.append?.startsWith(agentSystemInstructions())).toBe(true);
     call.push({ type: "result", subtype: "success", is_error: false, result: "" });
     call.finish();

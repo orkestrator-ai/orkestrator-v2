@@ -48,6 +48,7 @@ deleted once their behaviour is in a living doc; git history keeps them. The
 | --- | --- |
 | [agent-engines.md](architecture/agent-engines.md) | Six-engine architecture. Coordinator tiers match `coordinator/providers.ts`. |
 | [agent-messaging.md](architecture/agent-messaging.md) | Durable mailbox, routes (coordinator / peer / isolated), budgets, automatic retry, idle injection. |
+| [environment-links.md](architecture/environment-links.md) | Links to environments and their tabs in agent replies: the address format, the tools that return it, how a target is checked, and what happens when it is gone or offline. |
 | [agent-registry.md](architecture/agent-registry.md) | Every agent tab and what it is doing: `get_agent_registry`, Control MCP `list_agents`, sidebar hover counts. |
 | [native-agent-service.md](architecture/native-agent-service.md) | `NativeAgentService` as one class wiring collaborators: what each owns, host wiring, lifecycle order, invariants kept, and how tests reach collaborator state, and the transcript projection's read models with the decisions behind the split (from to-do 0057, retired 2026-11-17). |
 | [backend-operations.md](architecture/backend-operations.md) | Durable admission, progress snapshots and restart recovery for backend-owned work, with project removal as the first consumer. |

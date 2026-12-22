@@ -1,5 +1,25 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Copy, Download, FileSpreadsheet, Maximize2, Sheet, WrapText } from "lucide-react";
+import {
+  cloneElement,
+  isValidElement,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  Maximize2,
+  Sheet,
+  WrapText,
+} from "lucide-react";
 import { toCsv, toHtmlTable, toMarkdownTable } from "@orkestrator/protocol/tabular-export";
 import {
   Dialog,
@@ -18,8 +38,11 @@ import {
   tableModelFromHast,
   type TableModel,
 } from "@/lib/chat/rich-markdown/table-model";
-import { useRichViewField } from "@/stores/richContentViewStore";
+import { nextTableSort, numericColumn, sortedRowOrder } from "@/lib/chat/rich-markdown/table-sort";
+import { useRichMarkdownRender } from "@/lib/chat/rich-markdown/render-context";
+import { useRichViewField, type RichTableSort } from "@/stores/richContentViewStore";
 import { cn } from "@/lib/utils";
+import { SEARCH_TEXT_MOVED_EVENT } from "../chat-find-context";
 import { RichBlockFrame, RichToolbarButton } from "./RichBlockFrame";
 
 export interface RichTableProps {
@@ -42,10 +65,162 @@ export function csvDownloadText(model: TableModel, mode: "exact" | "spreadsheet-
   return `${UTF8_BOM}${toCsv(model.header, model.rows, mode)}`;
 }
 
+const UNSORTED: RichTableSort = { column: -1, direction: "ascending" };
+
+type CellProps = { children?: ReactNode; style?: CSSProperties };
+type RowProps = { children?: ReactNode };
+
+function elementsOf<P>(children: ReactNode, type: string): ReactElement<P>[] {
+  const list: ReactNode[] = Array.isArray(children) ? children : [children];
+  return list.filter(
+    (child): child is ReactElement<P> => isValidElement(child) && child.type === type,
+  );
+}
+
+/** Whether a header holds something to click of its own, which cannot sit inside a button. */
+function hasInteractiveContent(node: ReactNode): boolean {
+  if (Array.isArray(node)) return node.some(hasInteractiveContent);
+  if (!isValidElement<{ children?: ReactNode }>(node)) return false;
+  // Emphasis is plain text; a link, inline code (it may be a file link) or an image is not.
+  if (typeof node.type !== "string" || node.type === "a") return true;
+  return hasInteractiveContent(node.props.children);
+}
+
+function SortableHeader({
+  children,
+  name,
+  sort,
+  right,
+  onSort,
+}: {
+  children: ReactNode;
+  name: string;
+  sort: RichTableSort["direction"] | null;
+  right: boolean;
+  onSort: () => void;
+}) {
+  const Icon = sort === null ? ArrowUpDown : sort === "ascending" ? ArrowUp : ArrowDown;
+  const icon = (
+    <Icon
+      aria-hidden="true"
+      className={cn(
+        "size-3 shrink-0",
+        sort === null &&
+          "opacity-30 group-hover/sort:opacity-80 group-focus-visible/sort:opacity-80",
+      )}
+    />
+  );
+  const next =
+    sort === null ? "ascending" : sort === "ascending" ? "descending" : "back to source order";
+  const title = `Sort by ${name || "this column"}: ${next} (this view only)`;
+  const className = cn(
+    "group/sort inline-flex max-w-full align-top cursor-pointer items-center gap-1 rounded text-inherit outline-none hover:text-foreground focus-hairline",
+    right && "flex-row-reverse",
+  );
+  if (hasInteractiveContent(children)) {
+    return (
+      <span className={cn("inline-flex items-center gap-1 align-top", right && "flex-row-reverse")}>
+        <span>{children}</span>
+        <button
+          type="button"
+          data-rich-chrome="true"
+          aria-label={`Sort by ${name || "this column"}`}
+          title={title}
+          onClick={onSort}
+          className={className}
+        >
+          {icon}
+        </button>
+      </span>
+    );
+  }
+  return (
+    <button type="button" title={title} onClick={onSort} className={className}>
+      <span className={cn("select-text", right ? "text-right" : "text-left")}>{children}</span>
+      {icon}
+    </button>
+  );
+}
+
+/**
+ * The parsed thead/tbody with the view applied: rows in the sorted order,
+ * sort buttons in the headers, and number columns set right where the author
+ * chose no alignment. Cells are the parser's own elements, so links, code and
+ * emphasis stay as they were. Null when the elements are not the shape
+ * the model was read from; the table is then shown as parsed.
+ */
+function arrangeTable(
+  children: ReactNode,
+  model: TableModel,
+  view: {
+    order: readonly number[] | null;
+    sort: RichTableSort;
+    alignRight: readonly boolean[];
+    onSort: ((column: number) => void) | null;
+  },
+): ReactNode | null {
+  const head = elementsOf<RowProps>(children, "thead")[0];
+  const body = elementsOf<RowProps>(children, "tbody")[0];
+  const headRow = head ? elementsOf<RowProps>(head.props.children, "tr")[0] : undefined;
+  if (!head || !headRow) return null;
+  const rows = body ? elementsOf<RowProps>(body.props.children, "tr") : [];
+  const headers = elementsOf<CellProps>(headRow.props.children, "th");
+  if (rows.length !== model.rows.length || headers.length !== model.header.length) return null;
+
+  const styleOf = (cell: ReactElement<CellProps>, column: number): CSSProperties | undefined =>
+    view.alignRight[column] ? { ...cell.props.style, textAlign: "right" } : cell.props.style;
+  const { onSort } = view;
+  const arrangedHead = headers.map((cell, column) => {
+    const direction = view.sort.column === column ? view.sort.direction : null;
+    const style = styleOf(cell, column);
+    return cloneElement(
+      cell as ReactElement<CellProps & { "aria-sort"?: string }>,
+      { style, ...(onSort ? { "aria-sort": direction ?? "none" } : {}) },
+      onSort ? (
+        <SortableHeader
+          name={model.header[column]!}
+          sort={direction}
+          right={style?.textAlign === "right"}
+          onSort={() => onSort(column)}
+        >
+          {cell.props.children}
+        </SortableHeader>
+      ) : (
+        cell.props.children
+      ),
+    );
+  });
+  const align = view.alignRight.some(Boolean);
+  const arrangedRow = (index: number) => {
+    const row = rows[index]! as ReactElement<RowProps & { "data-source-row"?: number }>;
+    const cells = align
+      ? elementsOf<CellProps>(row.props.children, "td").map((cell, column) =>
+          view.alignRight[column] ? cloneElement(cell, { style: styleOf(cell, column) }) : cell,
+        )
+      : row.props.children;
+    return cloneElement(row, view.order ? { "data-source-row": index } : {}, cells);
+  };
+  return (
+    <>
+      {cloneElement(head, {}, cloneElement(headRow, {}, arrangedHead))}
+      {body
+        ? cloneElement(
+            body as ReactElement<RowProps & { "data-rich-sorted-rows"?: string }>,
+            // Find reads the rows of a marked body back in source order.
+            view.order ? { "data-rich-sorted-rows": "true" } : {},
+            (view.order ?? rows.map((_, index) => index)).map(arrangedRow),
+          )
+        : null}
+    </>
+  );
+}
+
 /**
  * A Markdown table in a local horizontal scroll container (a wide table never
  * widens the transcript), with wrap, expand, Markdown/CSV copy and CSV
- * downloads. Rows keep their source order; nothing is sorted or retyped.
+ * downloads. A header sorts the view: ascending, descending, source order.
+ * The model, copies and downloads keep source order, so a copy is always the
+ * table the agent wrote and "Copy as Markdown" stays its exact source.
  */
 export function RichTable({
   children,
@@ -56,7 +231,9 @@ export function RichTable({
   blockKey,
 }: RichTableProps) {
   const [wrap, setWrap] = useRichViewField(blockKey, "wrap", true);
+  const [storedSort, setSort] = useRichViewField(blockKey, "tableSort", UNSORTED);
   const [expanded, setExpanded] = useState(false);
+  const { live } = useRichMarkdownRender();
   // The expanded dialog returns focus to "Expand table" when it closes.
   const focusReturn = useDialogFocusReturn();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -77,6 +254,36 @@ export function RichTable({
   }, [wrap]);
 
   const columns = model.header.length;
+  // Rows still arriving, or cut off, would make a sorted table claim an order it does not have.
+  const sortable = !partial && !live && model.rows.length > 1;
+  const sort = sortable && storedSort.column < columns ? storedSort : UNSORTED;
+  const alignRight = useMemo(
+    () =>
+      model.header.map(
+        (_, column) =>
+          model.align[column] === null &&
+          numericColumn(model.rows.map((row) => row[column] ?? "")) !== null,
+      ),
+    [model],
+  );
+  const order = useMemo(
+    () => (sort.column < 0 ? null : sortedRowOrder(model.rows, sort)),
+    [model, sort],
+  );
+  // Moving a row takes its nodes out of any Find range drawn over them.
+  const drawnOrder = useRef(order);
+  useLayoutEffect(() => {
+    if (drawnOrder.current === order) return;
+    drawnOrder.current = order;
+    scrollRef.current?.dispatchEvent(new CustomEvent(SEARCH_TEXT_MOVED_EVENT, { bubbles: true }));
+  }, [order]);
+  const content =
+    arrangeTable(children, model, {
+      order,
+      sort,
+      alignRight,
+      onSort: sortable ? (column) => setSort(nextTableSort(storedSort, column)) : null,
+    }) ?? children;
   const markdown = useMemo(
     () => markdownSource?.trim() || toMarkdownTable(model.header, model.rows, model.align),
     [markdownSource, model],
@@ -144,7 +351,7 @@ export function RichTable({
   );
 
   const tableClassName = cn(
-    "my-0 w-max min-w-full border-collapse text-xs [&_td]:border-t [&_td]:border-border/60 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold",
+    "my-0 w-max min-w-full border-collapse text-xs tabular-nums [&_td]:border-t [&_td]:border-border/60 [&_td]:px-2 [&_td]:py-1.5 [&_td]:align-top [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_th]:align-bottom [&_th]:font-semibold",
     wrap
       ? "[&_td]:max-w-[28rem] [&_td]:whitespace-normal [&_td]:break-words [&_th]:max-w-[28rem]"
       : "[&_td]:whitespace-nowrap [&_th]:whitespace-nowrap",
@@ -173,7 +380,7 @@ export function RichTable({
         tabIndex={0}
         className="max-w-full overflow-x-auto overscroll-x-contain outline-none focus-hairline"
       >
-        <table className={tableClassName}>{children}</table>
+        <table className={tableClassName}>{content}</table>
       </div>
       {expanded ? (
         <Dialog open={expanded} onOpenChange={setExpanded}>
@@ -187,11 +394,15 @@ export function RichTable({
               <DialogDescription>
                 {partial
                   ? "Partial table: the message was clipped, so later rows may be missing."
-                  : `${model.rows.length} rows × ${columns} columns, in source order.`}
+                  : `${model.rows.length} rows × ${columns} columns, ${
+                      order
+                        ? `sorted by ${model.header[sort.column] || "one column"}`
+                        : "in source order"
+                    }.`}
               </DialogDescription>
             </DialogHeader>
             <div className="min-h-0 flex-1 overflow-auto rounded-md border border-border [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:bg-background">
-              <table className={tableClassName}>{children}</table>
+              <table className={tableClassName}>{content}</table>
             </div>
           </DialogContent>
         </Dialog>

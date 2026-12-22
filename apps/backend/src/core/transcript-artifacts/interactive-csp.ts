@@ -11,21 +11,31 @@ import { createHash } from "node:crypto";
 
 export const INTERACTIVE_CSP_VERSION = "html-interactive-csp:v1";
 
-/** Origins that may frame an executable document; used only for `frame-ancestors`. */
 /**
  * The desktop app's trusted viewer shell is served on this custom standard
- * scheme (see apps/desktop); it is the only non-http(s) ancestor accepted.
+ * scheme (see apps/desktop).
  */
 export const DESKTOP_ARTIFACT_SHELL_ORIGIN = "orkestrator-artifact-shell://viewer";
+/**
+ * The packaged desktop renderer is a `file:` document, and it frames the
+ * browser viewer shell inline in the transcript. A CSP source cannot name one
+ * file, so this admits any local document that already holds an unguessable,
+ * short-lived capability URL. It and the shell scheme are the only non-http(s)
+ * ancestors accepted.
+ */
+export const DESKTOP_RENDERER_ANCESTOR = "file:";
+const DESKTOP_ANCESTORS: readonly string[] = [
+  DESKTOP_ARTIFACT_SHELL_ORIGIN,
+  DESKTOP_RENDERER_ANCESTOR,
+];
 
 export function normalizeFrameAncestors(values: readonly string[]): string[] {
   const result: string[] = [];
   for (const raw of values) {
     const value = raw.trim();
     if (!value) continue;
-    if (value.toLowerCase() === DESKTOP_ARTIFACT_SHELL_ORIGIN) {
-      if (!result.includes(DESKTOP_ARTIFACT_SHELL_ORIGIN))
-        result.push(DESKTOP_ARTIFACT_SHELL_ORIGIN);
+    if (DESKTOP_ANCESTORS.includes(value.toLowerCase())) {
+      if (!result.includes(value.toLowerCase())) result.push(value.toLowerCase());
       continue;
     }
     // Scheme + host (+ optional port or `:*` for loopback development).

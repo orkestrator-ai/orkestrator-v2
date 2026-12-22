@@ -21,6 +21,8 @@ export function useProjectHomeActivation(startAllowed = true) {
   const selectedProjectId = useUIStore((state) => state.selectedProjectId);
   const selectionRevision = useUIStore((state) => state.projectSelectionRevision);
   const selectedEnvironmentId = useUIStore((state) => state.selectedEnvironmentId);
+  // A transcript link shows Home as it is: ensuring it would start a stopped one.
+  const navigationOnly = useUIStore((state) => state.navigationOnly);
   const projectPending = useProjectStore(
     (state) =>
       !state.hasLoaded && !state.projects.some((project) => project.id === selectedProjectId),
@@ -108,7 +110,7 @@ export function useProjectHomeActivation(startAllowed = true) {
       uiApi.getState().selectEnvironment(known.id);
       return;
     }
-    if (!startAllowed || reconciled.current === key) return;
+    if (!startAllowed || navigationOnly || reconciled.current === key) return;
     let cancelled = false;
     void ensureProjectHomeInStore(selectedProjectId, scope)
       .then((home) => {
@@ -159,6 +161,7 @@ export function useProjectHomeActivation(startAllowed = true) {
     projectDeleting,
     homeDeleting,
     key,
+    navigationOnly,
     retry,
     scope,
     startAllowed,

@@ -47,12 +47,13 @@ describe("agentSystemInstructions", () => {
   // network-bytes 2030: each kind's rules travel with the artifact tools
   // (create_artifact's description), so this block only points at them.
   // Measured 2026-12-12: the general block was 6,083 bytes with them, 5,163
-  // without.
+  // without. 2026-12-22: raised from 5,200 for the chart design rule, which
+  // every provider needs because only one of them ships a chart skill.
   test("leaves the artifact kinds' rules to the tool descriptions", () => {
     for (const term of ["html-static", "html-interactive", "workflow-snapshot", "--ork-"])
       expect(agentSystemInstructions()).not.toContain(term);
     expect(new TextEncoder().encode(agentSystemInstructions()).byteLength).toBeLessThanOrEqual(
-      5_200,
+      5_600,
     );
   });
 

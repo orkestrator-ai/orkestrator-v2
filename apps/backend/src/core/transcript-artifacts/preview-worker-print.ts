@@ -32,6 +32,8 @@ import { RENDERER_BUNDLES, loadPinnedBundle } from "./dependency-manifest.js";
 import { PRINT_PAPER_FORMAT, countPrintedPdfPages, looksLikePdf } from "./print-profile.js";
 import {
   JobFailure,
+  applyInitialTheme,
+  applyStaticTheme,
   PREVIEW_DOCUMENT_URL,
   PREVIEW_ORIGIN,
   checkProfile,
@@ -99,6 +101,8 @@ async function printStatic(
   // Binds the PDF to the receipt: the backend compares this with the
   // revision's recorded effective-document hash before storing anything.
   result.effectiveHtmlSha256 = createHash("sha256").update(effective, "utf8").digest("hex");
+  await page.evaluate(applyStaticTheme, { ...job.theme, appearance: job.profile.theme });
+  await page.evaluate(settleAssets, 1_000);
   return page;
 }
 
@@ -148,6 +152,7 @@ async function printInteractive(
     },
   );
   await context.addInitScript(neutralizePrint);
+  await context.addInitScript(applyInitialTheme, job.theme.initialStyle ?? "");
   await context.addInitScript(readinessListener, prepared.readinessNonce ?? null);
   const page = await context.newPage();
   mainPage = page;
@@ -190,7 +195,7 @@ async function printInteractive(
           width: job.profile.viewport.width,
           height: job.profile.viewport.height,
         },
-        tokens: {},
+        tokens: job.theme.tokens,
       }),
       2_000,
       stopped,

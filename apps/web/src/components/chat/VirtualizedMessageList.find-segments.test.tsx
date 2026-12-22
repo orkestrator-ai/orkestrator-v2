@@ -193,6 +193,133 @@ describe("find pairs rich matches by block identity", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
   });
 
+  test("matches in a sorted table land on the cells they were counted from", async () => {
+    const content = [
+      "A needle before.",
+      "",
+      "| Name | Cost |",
+      "| --- | --- |",
+      "| needle C | 3 |",
+      "| needle A | 1 |",
+      "| other needle B | 2 |",
+      "",
+      "A needle after.",
+    ].join("\n");
+    const message: NativeMessageType = {
+      id: "assistant-sorted-table",
+      role: "assistant",
+      content: "",
+      createdAt: "2026-10-20T10:00:00.000Z",
+      parts: [{ type: "text", content, sourcePartId: "part-1" }],
+    };
+    renderInAppCommandScope(
+      <VirtualizedMessageList
+        messages={[message]}
+        computeItemKey={(_index, item) => item.id}
+        renderMessage={(_index, item) => <NativeMessage message={item} />}
+        scrollProps={scrollProps()}
+        virtuosoRef={createRef()}
+        find={{ isActive: true, getSearchText: getNativeMessageSearchText }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cost" }));
+    const shown = Array.from(document.querySelectorAll("tbody td:first-child"), (cell) =>
+      cell.textContent?.at(-1),
+    );
+    expect(shown.join("")).toBe("ABC");
+
+    fireEvent.keyDown(document, { key: "f", metaKey: true });
+    const input = await screen.findByRole("textbox", { name: "Find in chat" });
+    fireEvent.change(input, { target: { value: "needle" } });
+    expect(await screen.findByText("1 of 5")).toBeTruthy();
+    // Source order through the block, each on its own cell; prose is unaffected.
+    for (const text of ["A needle before.", "needle C", "needle A", "other needle B"]) {
+      await waitFor(() => {
+        expect(currentRange()?.toString()).toBe("needle");
+        expect(currentRange()?.startContainer.textContent).toBe(text);
+      });
+      fireEvent.keyDown(input, { key: "Enter" });
+    }
+    await waitFor(() => expect(currentRange()?.startContainer.textContent).toBe("A needle after."));
+  });
+
+  const renderText = (content: string) => {
+    const message: NativeMessageType = {
+      id: "assistant-table",
+      role: "assistant",
+      content: "",
+      createdAt: "2026-10-20T10:00:00.000Z",
+      parts: [{ type: "text", content, sourcePartId: "part-1" }],
+    };
+    renderInAppCommandScope(
+      <VirtualizedMessageList
+        messages={[message]}
+        computeItemKey={(_index, item) => item.id}
+        renderMessage={(_index, item) => <NativeMessage message={item} />}
+        scrollProps={scrollProps()}
+        virtuosoRef={createRef()}
+        find={{ isActive: true, getSearchText: getNativeMessageSearchText }}
+      />,
+    );
+  };
+  const find = async (query: string) => {
+    fireEvent.keyDown(document, { key: "f", metaKey: true });
+    const input = await screen.findByRole("textbox", { name: "Find in chat" });
+    fireEvent.change(input, { target: { value: query } });
+    return input;
+  };
+
+  test("sorting a table while Find is open draws its matches again", async () => {
+    renderText(
+      [
+        "| Name | Cost |",
+        "| --- | --- |",
+        "| needle C | 3 |",
+        "| needle A | 1 |",
+        "| B | 2 |",
+      ].join("\n"),
+    );
+    const input = await find("needle");
+    expect(await screen.findByText("1 of 2")).toBeTruthy();
+    await waitFor(() => expect(currentRange()?.startContainer.textContent).toBe("needle C"));
+    // Ascending, descending, source order: each moves or replaces the rows.
+    for (const shown of ["ABC", "CBA", "CAB"]) {
+      const drawn = currentRange();
+      fireEvent.click(screen.getByRole("button", { name: "Cost" }));
+      expect(
+        Array.from(document.querySelectorAll("tbody td:first-child"), (cell) =>
+          cell.textContent?.at(-1),
+        ).join(""),
+      ).toBe(shown);
+      await waitFor(() => expect(currentRange()).not.toBe(drawn));
+      expect(currentRange()?.toString()).toBe("needle");
+      expect(currentRange()?.startContainer.textContent).toBe("needle C");
+      expect(currentRange()?.startContainer.isConnected).toBe(true);
+    }
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(currentRange()?.startContainer.textContent).toBe("needle A"));
+  });
+
+  test("a match across two rows a sort separated is counted but covers nothing", async () => {
+    // Source text "…3x | y 1…": "3y" runs from the first row into the second.
+    renderText(
+      ["| Name | Cost |", "| --- | --- |", "| a | 3 |", "| y | 1 |", "| 3y | 2 |"].join("\n"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cost" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cost" }));
+    // Descending: a 3, 3y 2, y 1. The second row now sits below the third.
+    expect(
+      Array.from(document.querySelectorAll("tbody td:first-child"), (cell) => cell.textContent),
+    ).toEqual(["a", "3y", "y"]);
+    const input = await find("3y");
+    expect(await screen.findByText("1 of 2")).toBeTruthy();
+    await waitFor(() => expect(currentRange()).toBeTruthy());
+    expect(currentRange()?.toString()).toBe("");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(currentRange()?.toString()).toBe("3y"));
+    expect(currentRange()?.startContainer.textContent).toBe("3y");
+  });
+
   test("text inside one block that the model does not count cannot shift prose or other blocks", async () => {
     // A row whose code block shows an extra occurrence the model projection
     // does not have (e.g. a renderer label). With row ordinals, the prose

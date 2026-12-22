@@ -311,7 +311,7 @@ export function validateArtifactDraft(value: unknown): FieldValidation<ArtifactD
 }
 
 export const DEFAULT_PREVIEW_PROFILE: ArtifactPreviewProfile = {
-  theme: "light",
+  theme: "dark",
   viewport: { ...PREVIEW_CAPTURE_POLICY.defaultViewport },
 };
 

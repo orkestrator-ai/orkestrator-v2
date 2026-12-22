@@ -201,9 +201,14 @@ describe("Inspect draft action", () => {
     renderTool("mcp__orkestrator__get_artifact_operation");
     fireEvent.click(screen.getByRole("button", { name: "Inspect draft" }));
     const dialog = await screen.findByRole("dialog");
-    expect(
-      invokeMock.mock.calls.find((call) => call[0] === TRANSCRIPT_ARTIFACT_COMMANDS.listDrafts)![1],
-    ).toEqual({ environmentId: "env-1", logicalSessionKey: "env-env-1:tab-1" });
+    // The dialog asks for its list in an effect, which may run after it is in the document.
+    await waitFor(() =>
+      expect(
+        invokeMock.mock.calls.find(
+          (call) => call[0] === TRANSCRIPT_ARTIFACT_COMMANDS.listDrafts,
+        )?.[1],
+      ).toEqual({ environmentId: "env-1", logicalSessionKey: "env-env-1:tab-1" }),
+    );
 
     await waitFor(() =>
       expect(dialog.querySelector('[data-artifact-draft-label="true"]')?.textContent).toBe(

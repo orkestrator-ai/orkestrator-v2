@@ -20,7 +20,7 @@ import { openInBrowser } from "@/lib/backend";
 import { getArtifactHostApi } from "@/lib/native/artifact-host";
 import {
   prefersReducedMotion,
-  readArtifactThemeTokens,
+  readStaticHtmlThemeTokens,
   useAppAppearance,
 } from "@/lib/chat/artifact-theme";
 import { ARTIFACT_FRAME_CHANNEL } from "@orkestrator/protocol/artifact-frame-channel";
@@ -211,8 +211,9 @@ export function ArtifactLiveHost() {
           <DialogContent size="md" data-artifact-live-switch="true">
             <DialogTitle>Switch interactive artifact?</DialogTitle>
             <DialogDescription>
-              Only one interactive artifact runs per window. Stop “{active.target.title}” and run “
-              {pendingSwitch.title}”? Stopping closes only the view; nothing is deleted.
+              One interactive artifact can be open outside the conversation at a time. Stop “
+              {active.target.title}” and run “{pendingSwitch.title}”? Stopping closes only the view;
+              nothing is deleted.
             </DialogDescription>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={cancelSwitch}>
@@ -300,7 +301,7 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
             appearance: appearanceRef.current,
             reducedMotion: prefersReducedMotion(),
             viewport: { width: Math.round(bounds.width), height: Math.round(bounds.height) },
-            tokens: readArtifactThemeTokens(),
+            tokens: readStaticHtmlThemeTokens(appearanceRef.current),
           });
           break;
         case "size":
@@ -382,7 +383,7 @@ function LiveHostSurface({ active }: { active: LiveHostSession }) {
       appearance,
       reducedMotion: prefersReducedMotion(),
       viewport: { width: Math.round(rect?.width ?? 0), height: Math.round(rect?.height ?? 0) },
-      tokens: readArtifactThemeTokens(),
+      tokens: readStaticHtmlThemeTokens(appearance),
     });
   }, [api, appearance, hostId, phase, session]);
 

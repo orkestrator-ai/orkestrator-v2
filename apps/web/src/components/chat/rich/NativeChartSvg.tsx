@@ -6,7 +6,12 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import type { ChartScene } from "@orkestrator/protocol/chart-scene";
+import {
+  AXIS_FONT_SIZE,
+  fitChartText,
+  tickLabelCenter,
+  type ChartScene,
+} from "@orkestrator/protocol/chart-scene";
 import {
   CHART_DASH_PATTERNS,
   CHART_MARKERS,
@@ -14,62 +19,22 @@ import {
   type ChartTheme,
 } from "@orkestrator/protocol/chart-svg";
 import type { ChartInspectItem } from "@/lib/chat/artifact-chart-export";
+import { BarAxes, BarFocusMarker, BarMarks, chartAxisTitle } from "./NativeChartBars";
+import { TextureDefs, TextureOverlay } from "./NativeChartTexture";
 
 /**
  * React SVG rendering of a deterministic chart scene. Geometry comes from
- * `buildChartScene`; this file only draws it. Colour is never the only
- * distinction: every palette slot also has a fill pattern (bars, slices) or a
- * dash pattern and marker shape (lines, points).
+ * `buildChartScene`; this file only draws it. Lines and points carry a dash
+ * pattern and a marker shape beside their colour; bars and slices are named
+ * by labels, the legend and the tooltip, with textures where those are not
+ * enough (`NativeChartTexture`).
  *
  * The SVG is one keyboard stop. Arrow keys move a visible focused marker
- * through the marks in source order and announce the exact value; the data
+ * through the marks in display order and announce the exact value; the data
  * view carries the same values as a table, so nobody tabs through thousands of
- * circles.
+ * circles. In small multiples Enter follows the focused row's series across
+ * the panels, as a click does.
  */
-
-const PATTERN_PATHS: readonly (string | null)[] = [
-  null,
-  "M0,6 L6,0",
-  "M0,3 L6,3",
-  "dots",
-  "M0,6 L6,0 M0,0 L6,6",
-  "M3,0 L3,6",
-];
-
-export function chartPatternId(uid: string, slot: number): string {
-  return `${uid}-pattern-${slot % PATTERN_PATHS.length}`;
-}
-
-function PatternDefs({ uid, theme }: { uid: string; theme: ChartTheme }) {
-  const ink = theme === "dark" ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.7)";
-  return (
-    <defs>
-      {PATTERN_PATHS.map((path, index) =>
-        path === null ? null : (
-          <pattern
-            key={index}
-            id={chartPatternId(uid, index)}
-            width={6}
-            height={6}
-            patternUnits="userSpaceOnUse"
-          >
-            {path === "dots" ? (
-              <circle cx={3} cy={3} r={1.2} fill={ink} />
-            ) : (
-              <path d={path} stroke={ink} strokeWidth={1.2} fill="none" />
-            )}
-          </pattern>
-        ),
-      )}
-    </defs>
-  );
-}
-
-function patternFill(uid: string, slot: number): string | null {
-  return PATTERN_PATHS[slot % PATTERN_PATHS.length] === null
-    ? null
-    : `url(#${chartPatternId(uid, slot)})`;
-}
 
 export function ChartMarker({
   slot,
@@ -126,39 +91,31 @@ export function ChartSwatch({
   uid: string;
 }) {
   const color = chartSlotColor(slot, theme);
-  const usesArea = kind === "bar" || kind === "donut";
+  if (kind === "bar" || kind === "donut") {
+    const square = "M3 1h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z";
+    return (
+      <svg width={12} height={12} viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
+        <path d={square} fill={color} />
+        <TextureOverlay uid={uid} slot={slot} d={square} />
+      </svg>
+    );
+  }
   return (
     <svg width={22} height={12} viewBox="0 0 22 12" aria-hidden="true" className="shrink-0">
-      {usesArea ? (
-        <>
-          <rect x={1} y={1} width={20} height={10} rx={2} fill={color} />
-          {patternFill(uid, slot) ? (
-            <rect x={1} y={1} width={20} height={10} rx={2} fill={patternFill(uid, slot)!} />
-          ) : null}
-        </>
-      ) : (
-        <>
-          {kind !== "scatter" ? (
-            <line
-              x1={1}
-              x2={21}
-              y1={6}
-              y2={6}
-              stroke={color}
-              strokeWidth={2}
-              strokeDasharray={CHART_DASH_PATTERNS[slot % CHART_DASH_PATTERNS.length] || undefined}
-            />
-          ) : null}
-          <ChartMarker slot={slot} x={11} y={6} r={3.5} color={color} />
-        </>
-      )}
+      {kind !== "scatter" ? (
+        <line
+          x1={1}
+          x2={21}
+          y1={6}
+          y2={6}
+          stroke={color}
+          strokeWidth={2}
+          strokeDasharray={CHART_DASH_PATTERNS[slot % CHART_DASH_PATTERNS.length] || undefined}
+        />
+      ) : null}
+      <ChartMarker slot={slot} x={11} y={6} r={3.5} color={color} />
     </svg>
   );
-}
-
-function truncateLabel(label: string, maxChars: number): string {
-  const limit = Math.max(3, Math.floor(maxChars));
-  return label.length > limit ? `${label.slice(0, limit - 1)}…` : label;
 }
 
 function round(value: number): number {
@@ -172,6 +129,9 @@ export interface NativeChartSvgProps {
   items: readonly ChartInspectItem[];
   focusedKey: string | null;
   onFocusItem: (key: string | null) => void;
+  /** The series followed across small multiples; the others are dimmed. */
+  selectedSeriesId?: string | null;
+  onSelectSeries?: (id: string | null) => void;
   titleId: string;
   descriptionId: string;
 }
@@ -183,6 +143,8 @@ export const NativeChartSvg = memo(function NativeChartSvg({
   items,
   focusedKey,
   onFocusItem,
+  selectedSeriesId = null,
+  onSelectSeries,
   titleId,
   descriptionId,
 }: NativeChartSvgProps) {
@@ -193,7 +155,7 @@ export const NativeChartSvg = memo(function NativeChartSvg({
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<SVGSVGElement>) => {
-      if (items.length === 0) return;
+      if (items.length === 0 || event.metaKey || event.ctrlKey || event.altKey) return;
       const index = focused ? items.indexOf(focused) : -1;
       let next: number | null = null;
       switch (event.key) {
@@ -211,10 +173,18 @@ export const NativeChartSvg = memo(function NativeChartSvg({
         case "End":
           next = items.length - 1;
           break;
+        case "Enter":
+        case " ":
+          if (!focused || !onSelectSeries) return;
+          event.preventDefault();
+          onSelectSeries(focused.seriesId === selectedSeriesId ? null : focused.seriesId);
+          return;
         case "Escape":
-          if (focused) {
+          if (focused || selectedSeriesId !== null) {
+            // Prevented, so the tab's Escape-to-stop does not also fire.
             event.preventDefault();
             onFocusItem(null);
+            onSelectSeries?.(null);
           }
           return;
         default:
@@ -223,7 +193,7 @@ export const NativeChartSvg = memo(function NativeChartSvg({
       event.preventDefault();
       onFocusItem(items[next]!.key);
     },
-    [focused, items, onFocusItem],
+    [focused, items, onFocusItem, onSelectSeries, selectedSeriesId],
   );
 
   const onMouseMove = useCallback(
@@ -248,8 +218,20 @@ export const NativeChartSvg = memo(function NativeChartSvg({
   );
 
   const marks = useMemo(
-    () => renderMarks(scene, theme, uid, onFocusItem),
-    [onFocusItem, scene, theme, uid],
+    () =>
+      scene.kind === "bar" ? (
+        <BarMarks
+          scene={scene}
+          theme={theme}
+          uid={uid}
+          selectedSeriesId={selectedSeriesId}
+          onFocusItem={onFocusItem}
+          onSelectSeries={onSelectSeries}
+        />
+      ) : (
+        renderMarks(scene, theme, uid, onFocusItem)
+      ),
+    [onFocusItem, onSelectSeries, scene, selectedSeriesId, theme, uid],
   );
 
   return (
@@ -265,27 +247,32 @@ export const NativeChartSvg = memo(function NativeChartSvg({
       onMouseLeave={() => onFocusItem(null)}
       onBlur={() => onFocusItem(null)}
       data-chart-kind={scene.kind}
-      className="block h-auto max-h-[70vh] w-full rounded outline-none focus-hairline"
+      className="block h-auto w-full rounded outline-none focus-hairline"
       style={{ aspectRatio: `${scene.width} / ${scene.height}` }}
     >
-      <PatternDefs uid={uid} theme={theme} />
-      {scene.kind !== "donut" ? <CartesianAxes scene={scene} /> : null}
+      <TextureDefs uid={uid} theme={theme} />
+      {scene.kind === "bar" ? (
+        <BarAxes scene={scene} />
+      ) : scene.kind !== "donut" ? (
+        <CartesianAxes scene={scene} />
+      ) : null}
       {marks}
-      {focused ? <FocusMarker item={focused} scene={scene} /> : null}
+      {!focused ? null : scene.kind === "bar" ? (
+        <BarFocusMarker scene={scene} itemKey={focused.key} />
+      ) : (
+        <FocusMarker item={focused} scene={scene} />
+      )}
     </svg>
   );
 });
 
-function CartesianAxes({ scene }: { scene: Exclude<ChartScene, { kind: "donut" }> }) {
+type XYScene = Extract<ChartScene, { kind: "line" | "area" | "scatter" }>;
+
+function CartesianAxes({ scene }: { scene: XYScene }) {
   const { plot } = scene;
   const bottom = plot.y + plot.height;
-  const xLabel = scene.xAxis.unit
-    ? `${scene.xAxis.label} (${scene.xAxis.unit})`
-    : scene.xAxis.label;
-  const yLabel = scene.yAxis.unit
-    ? `${scene.yAxis.label} (${scene.yAxis.unit})`
-    : scene.yAxis.label;
-  const band = scene.kind === "bar" ? plot.width / Math.max(1, scene.categories.length) : 0;
+  const xLabel = chartAxisTitle(scene.xAxis);
+  const yLabel = chartAxisTitle(scene.yAxis);
   return (
     <g data-part="axes" aria-hidden="true" className="text-[11px]">
       {scene.yAxis.ticks.map((tick) => (
@@ -307,136 +294,55 @@ function CartesianAxes({ scene }: { scene: Exclude<ChartScene, { kind: "donut" }
           </text>
         </g>
       ))}
-      {scene.kind === "bar"
-        ? scene.categories.map((category) => (
-            <text
-              key={category.id}
-              x={round(category.center)}
-              y={bottom + 16}
-              textAnchor="middle"
-              className="fill-muted-foreground"
-            >
-              <title>{category.label}</title>
-              {truncateLabel(category.label, band / 6.5)}
-            </text>
-          ))
-        : scene.xAxis.ticks.map((tick) => (
-            <g key={`x-${tick.value}`}>
-              <line
-                x1={round(tick.position)}
-                x2={round(tick.position)}
-                y1={plot.y}
-                y2={bottom}
-                className="stroke-border"
-              />
-              <text
-                x={round(tick.position)}
-                y={bottom + 16}
-                textAnchor="middle"
-                className="fill-muted-foreground"
-              >
-                {tick.label}
-              </text>
-            </g>
-          ))}
+      {scene.xAxis.ticks.map((tick) => (
+        <g key={`x-${tick.value}`}>
+          <line
+            x1={round(tick.position)}
+            x2={round(tick.position)}
+            y1={plot.y}
+            y2={bottom}
+            className="stroke-border"
+          />
+          <text
+            x={round(tickLabelCenter(tick, scene.width, AXIS_FONT_SIZE))}
+            y={bottom + 16}
+            textAnchor="middle"
+            className="fill-muted-foreground"
+          >
+            {tick.label}
+          </text>
+        </g>
+      ))}
       <text
         x={plot.x + plot.width / 2}
         y={scene.height - 8}
         textAnchor="middle"
-        className="fill-foreground"
+        className="fill-muted-foreground"
       >
         <title>{xLabel}</title>
-        {truncateLabel(xLabel, plot.width / 6.5)}
+        {fitChartText(xLabel, plot.width, AXIS_FONT_SIZE)}
       </text>
       <text
         x={14}
         y={plot.y + plot.height / 2}
         textAnchor="middle"
         transform={`rotate(-90 14 ${plot.y + plot.height / 2})`}
-        className="fill-foreground"
+        className="fill-muted-foreground"
       >
         <title>{yLabel}</title>
-        {truncateLabel(yLabel, plot.height / 6.5)}
+        {fitChartText(yLabel, plot.height, AXIS_FONT_SIZE)}
       </text>
     </g>
   );
 }
 
 function renderMarks(
-  scene: ChartScene,
+  scene: Exclude<ChartScene, { kind: "bar" }>,
   theme: ChartTheme,
   uid: string,
   onFocusItem: (key: string | null) => void,
 ): ReactNode {
   switch (scene.kind) {
-    case "bar":
-      return (
-        <g data-part="marks">
-          {scene.bars.map((bar) => {
-            const key = `${bar.seriesId}\u0000${bar.categoryId}`;
-            const color = chartSlotColor(bar.slot, theme);
-            const width = Math.max(1, bar.width - 2);
-            if (bar.missing) {
-              // Missing is visibly distinct from zero: a dashed open marker at the baseline.
-              return (
-                <rect
-                  key={key}
-                  data-chart-mark="bar"
-                  data-series={bar.seriesId}
-                  data-category={bar.categoryId}
-                  data-missing="true"
-                  x={round(bar.x + 1)}
-                  y={round(bar.y - 6)}
-                  width={round(width)}
-                  height={6}
-                  fill="none"
-                  stroke={color}
-                  strokeDasharray="2 2"
-                  onMouseEnter={() => onFocusItem(key)}
-                >
-                  <title>missing</title>
-                </rect>
-              );
-            }
-            const fill = patternFill(uid, bar.slot);
-            return (
-              <g key={key} onMouseEnter={() => onFocusItem(key)}>
-                <rect
-                  data-chart-mark="bar"
-                  data-series={bar.seriesId}
-                  data-category={bar.categoryId}
-                  data-value={String(bar.value)}
-                  data-missing="false"
-                  x={round(bar.x + 1)}
-                  y={round(bar.y)}
-                  width={round(width)}
-                  height={round(Math.max(0, bar.height))}
-                  fill={color}
-                />
-                {fill && bar.height > 0 ? (
-                  <rect
-                    x={round(bar.x + 1)}
-                    y={round(bar.y)}
-                    width={round(width)}
-                    height={round(bar.height)}
-                    fill={fill}
-                    pointerEvents="none"
-                  />
-                ) : null}
-              </g>
-            );
-          })}
-          <line
-            data-chart-baseline="true"
-            x1={scene.plot.x}
-            x2={scene.plot.x + scene.plot.width}
-            y1={round(scene.baselineY)}
-            y2={round(scene.baselineY)}
-            className="stroke-foreground"
-            strokeWidth={1.5}
-          />
-        </g>
-      );
     case "line":
     case "area":
     case "scatter": {
@@ -499,7 +405,7 @@ function renderMarks(
               x2={scene.plot.x + scene.plot.width}
               y1={round(scene.baselineY)}
               y2={round(scene.baselineY)}
-              className="stroke-foreground"
+              className="stroke-muted-foreground/60"
             />
           ) : null}
         </g>
@@ -542,14 +448,7 @@ function renderMarks(
                       className="stroke-background"
                       strokeWidth={1}
                     />
-                    {patternFill(uid, arc.slot) ? (
-                      <path
-                        d={arc.path}
-                        fill={patternFill(uid, arc.slot)!}
-                        fillRule="evenodd"
-                        pointerEvents="none"
-                      />
-                    ) : null}
+                    <TextureOverlay uid={uid} slot={arc.slot} d={arc.path} />
                   </g>
                 ) : null,
               )}

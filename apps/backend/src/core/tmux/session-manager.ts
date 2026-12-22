@@ -448,7 +448,7 @@ export class TmuxSession {
         const selected = model?.trim();
         const launchModel =
           selected === "default" || (!selected && !this.resumed)
-            ? ((await readClaudeDefaultModel(context.storage)) ?? model)
+            ? ((await readClaudeDefaultModel(context.storage, this.environmentId)) ?? model)
             : model;
         const claudeCmd = this.claudeLaunchCommand(
           claudeCommand,

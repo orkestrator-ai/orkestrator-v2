@@ -163,7 +163,8 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     observationHint?: ProviderCommonDependencies["onObservationHint"],
     private readonly planUsage?: PlanUsageState,
     revisionGateTimers?: ConstructorParameters<typeof HttpBridgeStateReads>[3],
-    private readonly claudeDefaultModel?: HttpBridgeProviderDependencies["claudeDefaultModel"],
+    /** Bound to this bridge's environment by `createNativeAgentProvider`. */
+    private readonly claudeDefaultModel?: () => Promise<string | undefined>,
   ) {
     this.agent = connection.agent as HttpBridgeAgent;
     this.steerQualification = new HttpBridgeSteerQualification(this.agent, connection, fetchImpl);

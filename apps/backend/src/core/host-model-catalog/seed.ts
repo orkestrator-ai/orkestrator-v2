@@ -1,4 +1,8 @@
-import { normalizeAgentPlatforms, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import {
+  AGENT_PLATFORM_LABELS,
+  normalizeAgentPlatforms,
+  type AgentPlatform,
+} from "@orkestrator/protocol/agent-platforms";
 import { asCachedCodexModels, type CommandContext } from "../commands/index.js";
 import { hostAgentVersion } from "../host-agent-version.js";
 import type { AgentModelCatalogCache, CodexModelCatalogEntry } from "../models.js";
@@ -44,14 +48,31 @@ export function persistCodexHostCatalog(
  * Only a host download announces. The lists running bridges report are saved
  * too, but open pickers read those bridges themselves: announcing them could
  * keep two pickers on differing environments refreshing each other for ever.
+ *
+ * With `loginRevision` (`HostCatalogSeeds.loginRevision` read before the
+ * download) it throws instead of saving once a later sign-in made the list
+ * another login's.
  */
 export async function persistHostCatalog(
   context: CommandContext,
   catalog: HostCatalog,
-  projectId?: string,
+  { projectId, loginRevision }: { projectId?: string; loginRevision?: number } = {},
 ): Promise<void> {
   const { storage } = context;
+  // Checked right before each write: a sign-in after it starts a download that
+  // saves later, and so wins.
+  const assertSameLogin = () => {
+    if (
+      loginRevision !== undefined &&
+      context.runtime.localServers.catalogSeeds.loginRevision(catalog.agent) !== loginRevision
+    ) {
+      throw new Error(
+        `The active ${AGENT_PLATFORM_LABELS[catalog.agent]} login changed during model discovery`,
+      );
+    }
+  };
   if (catalog.agent === "opencode") {
+    assertSameLogin();
     await persistOpenCodeHostCatalog(context, catalog.models, projectId);
     return;
   }
@@ -59,6 +80,7 @@ export async function persistHostCatalog(
     JSON.stringify((await storage.getAgentModelCatalogCache())[catalog.agent]?.models);
   const before = await savedModels();
   const hostVersion = hostAgentVersion(catalog.agent);
+  assertSameLogin();
   if (catalog.agent === "claude") {
     await storage.cacheAgentModelCatalog("claude", catalog.models, { hostVersion });
   } else if (catalog.agent === "codex") {
@@ -78,7 +100,9 @@ export async function persistHostCatalog(
  * One download describes the whole host, so without a `projectId` it goes into
  * the host scope and every project's saved list, and counts as the platform's
  * confirmation. With one (first use, Settings' Refresh) only that project's
- * list changes.
+ * list changes. Host discovery deliberately runs outside the worktree trust
+ * boundary, so it cannot see repository-defined providers: a project keeps the
+ * models no host download contributed (`cacheHostOpenCodeModels`).
  */
 async function persistOpenCodeHostCatalog(
   context: CommandContext,
@@ -96,40 +120,35 @@ async function persistOpenCodeHostCatalog(
       ? { supportsImageInput: model.supportsImageInput }
       : {}),
   }));
-  const scopes = projectId
-    ? [projectId]
-    : new Set([HOST_OPENCODE_CATALOG_SCOPE, ...(await storage.listOpenCodeModelCatalogScopes())]);
-  let changed = false;
-  for (const scope of scopes) {
-    // Host discovery deliberately runs outside the worktree trust boundary,
-    // so it cannot see repository-defined providers. Augment the existing
-    // project snapshot instead of narrowing it to host-only configuration.
-    const existing = await storage.getOpenCodeModelCatalog(scope);
-    const merged = new Map(existing?.models.map((model) => [model.id, model]));
-    for (const model of discovered) merged.set(model.id, model);
-    const saved = await storage.cacheOpenCodeModelCatalog(scope, Array.from(merged.values()));
-    changed ||= saved.catalogVersion !== existing?.catalogVersion;
-  }
+  const changed = await storage.cacheHostOpenCodeModels(discovered, {
+    hostScope: HOST_OPENCODE_CATALOG_SCOPE,
+    projectId,
+  });
   if (!projectId) {
     await storage.confirmHostModelCatalog("opencode", hostAgentVersion("opencode"));
   }
   if (changed) storage.announceModelCatalogChanged("opencode");
 }
 
-/** Download `agent`'s catalogue on this host and save it; throws when it cannot. */
+/**
+ * Download `agent`'s catalogue on this host and save it. Throws when it cannot,
+ * or when a sign-in during the download made the list another login's.
+ */
 export async function downloadHostCatalog(
   context: CommandContext,
   agent: AgentPlatform,
   refresh: typeof RefreshHostModelCatalog,
   projectId?: string,
-): Promise<void> {
+): Promise<HostCatalog> {
+  const loginRevision = context.runtime.localServers.catalogSeeds.loginRevision(agent);
   const catalog = await refresh(context, agent);
   // An empty list is a failed download, not a seeded cache: keeping it
   // would leave the list missing and retry it on the next boot anyway.
   if (catalog.models.length === 0) {
     throw new Error(`${agent} returned an empty model catalogue`);
   }
-  await persistHostCatalog(context, catalog, projectId);
+  await persistHostCatalog(context, catalog, { projectId, loginRevision });
+  return catalog;
 }
 
 async function hasCachedModels(
@@ -161,7 +180,9 @@ export function seedHostModelCatalogIfMissing(
   const { projectId, now = Date.now } = options;
   return context.runtime.localServers.catalogSeeds.seed(agent, projectId, {
     cached: () => hasCachedModels(context, agent, projectId),
-    download: () => downloadHostCatalog(context, agent, refresh, projectId),
+    download: async () => {
+      await downloadHostCatalog(context, agent, refresh, projectId);
+    },
     now,
   });
 }

@@ -96,6 +96,7 @@ import { uploadComposerFile } from "./upload-composer-file";
 import { fileAttachmentsRequireText } from "@/lib/chat/attachment-capabilities";
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { firstPromptFromDraft } from "./launch-prompt-draft";
+import { ModelCatalogReads, withAcceptedModels } from "./model-catalog-reads";
 
 const log = createLogger("web.native-agent");
 
@@ -549,6 +550,7 @@ export function UnassignedNativeAgentComposer({
   const modelCatalogEnvironmentRef = useRef(environmentId);
   const modelCatalogMountedRef = useRef(false);
   const modelCatalogRetriedRef = useRef(new Set<string>());
+  const modelCatalogReadsRef = useRef(new ModelCatalogReads());
   const [modelCatalogRetryRevision, setModelCatalogRetryRevision] = useState(0);
   const platform =
     draft.platform && (!isDeferredDesign || enabledPlatforms.includes(draft.platform))
@@ -636,10 +638,31 @@ export function UnassignedNativeAgentComposer({
     modelCatalogRequestsRef.current.clear();
     modelCatalogInFlightRef.current.clear();
     modelCatalogRetriedRef.current.clear();
+    modelCatalogReadsRef.current.reset();
     setModels([]);
   }, [environmentId]);
   // The catalogue it publishes is this node's (plan item 3003).
   const modelCatalogScope = useNodeScope();
+  // A list the picker already shows stays while its successor is read. This
+  // read names no platform, so it starts no bridge.
+  const reloadModelCatalog = useCallback(() => {
+    const read = modelCatalogReadsRef.current.begin();
+    void backendForScope(modelCatalogScope)
+      .getNativeAgentModelCatalog(environmentId)
+      .then((catalog) => {
+        if (
+          !modelCatalogMountedRef.current ||
+          modelCatalogEnvironmentRef.current !== environmentId
+        ) {
+          return;
+        }
+        const accepted = modelCatalogReadsRef.current.accept(read, catalog);
+        setModels((current) => withAcceptedModels(accepted, current));
+      })
+      .catch((error) => {
+        log.warn("model-catalogue.load-failed", { error: formatLogError(error) });
+      });
+  }, [environmentId, modelCatalogScope]);
   // A normal read remains side-effect free. On the first selection of a
   // bridge-backed platform, however, tell the backend which one the user needs:
   // if its durable list is missing, the backend starts that bridge and seeds the
@@ -653,6 +676,7 @@ export function UnassignedNativeAgentComposer({
     const requestKey = `${environmentId}:${ensureAgent}`;
     if (models.some((model) => model.platform === ensureAgent)) return;
     if (modelCatalogRequestsRef.current.has(requestKey)) return;
+    const read = modelCatalogReadsRef.current.begin();
     const request = backendForScope(modelCatalogScope).getNativeAgentModelCatalog(
       environmentId,
       ensureAgent,
@@ -666,7 +690,10 @@ export function UnassignedNativeAgentComposer({
         // The backend has already normalized and durably cached these models.
         // Mirror its response even if this tab became inactive while first-use
         // discovery ran, so every other mounted launcher sees the new snapshot.
-        syncCachedAcpModels(modelCatalogScope, catalog);
+        // A refresh announced meanwhile has already put newer lists there.
+        if (modelCatalogReadsRef.current.isFresh(read)) {
+          syncCachedAcpModels(modelCatalogScope, catalog);
+        }
         // A first-run download lands in the backend's durable cache only; pull
         // it into the store the launch dialogs read from.
         if (catalog.some((model) => model.platform === ensureAgent)) {
@@ -678,16 +705,13 @@ export function UnassignedNativeAgentComposer({
         ) {
           return;
         }
-        setModels((current) => {
-          // Two first-use bridge starts can overlap if the user switches quickly.
-          // Preserve a non-empty platform from either response rather than
-          // letting whichever older snapshot settles last erase it.
-          const refreshedPlatforms = new Set(catalog.map((model) => model.platform));
-          return [
-            ...catalog,
-            ...current.filter((model) => !refreshedPlatforms.has(model.platform)),
-          ];
-        });
+        // Two first-use bridge starts can overlap if the user switches quickly.
+        // Preserve a non-empty platform from either response rather than
+        // letting whichever older snapshot settles last erase it.
+        const accepted = modelCatalogReadsRef.current.accept(read, catalog);
+        setModels((current) => withAcceptedModels(accepted, current));
+        // This answer may hold the list a refresh replaced while it was read.
+        if (modelCatalogReadsRef.current.takeFollowUp(requestKey)) reloadModelCatalog();
       })
       .catch((error) => {
         modelCatalogInFlightRef.current.delete(requestKey);
@@ -702,19 +726,28 @@ export function UnassignedNativeAgentComposer({
         if (
           modelCatalogMountedRef.current &&
           modelCatalogEnvironmentRef.current === environmentId &&
-          !modelCatalogRetriedRef.current.has(requestKey)
+          // A refresh announced during the failed read earns another attempt.
+          (modelCatalogReadsRef.current.takeFollowUp(requestKey) ||
+            !modelCatalogRetriedRef.current.has(requestKey))
         ) {
           modelCatalogRetriedRef.current.add(requestKey);
           setModelCatalogRetryRevision((revision) => revision + 1);
         }
         log.warn("model-catalogue.load-failed", { error: formatLogError(error) });
       });
-  }, [environmentId, modelCatalogRetryRevision, modelCatalogScope, models, platform]);
+  }, [
+    environmentId,
+    modelCatalogRetryRevision,
+    modelCatalogScope,
+    models,
+    platform,
+    reloadModelCatalog,
+  ]);
   // A host that was not signed in when the picker first asked has nothing to
   // list. Focus is a useful retry signal for host probes after an external
   // sign-in, but must not restart environment bridges (Cursor, Grok or Pi).
   // An explicit Settings refresh may update any platform. Never invalidate a
-  // request that is still in flight.
+  // request that is still in flight; a refresh during one is read after it.
   useEffect(() => {
     const retryEmptyPlatform = (includeBridgeBacked: boolean) => {
       if (models.some((model) => model.platform === platform)) return;
@@ -727,37 +760,19 @@ export function UnassignedNativeAgentComposer({
         return;
       }
       const requestKey = `${environmentId}:${platform}`;
-      if (modelCatalogInFlightRef.current.has(requestKey)) return;
+      if (modelCatalogInFlightRef.current.has(requestKey)) {
+        if (includeBridgeBacked) modelCatalogReadsRef.current.requestFollowUp(requestKey);
+        return;
+      }
       modelCatalogRequestsRef.current.delete(requestKey);
       modelCatalogRetriedRef.current.delete(requestKey);
       setModelCatalogRetryRevision((revision) => revision + 1);
     };
     const retryHostOnFocus = () => retryEmptyPlatform(false);
-    // A list the picker already shows stays while its successor is read. This
-    // read names no platform, so it starts no bridge.
-    const reloadShownModels = () => {
-      void backendForScope(modelCatalogScope)
-        .getNativeAgentModelCatalog(environmentId)
-        .then((catalog) => {
-          if (
-            !modelCatalogMountedRef.current ||
-            modelCatalogEnvironmentRef.current !== environmentId
-          ) {
-            return;
-          }
-          const refreshedPlatforms = new Set(catalog.map((model) => model.platform));
-          setModels((current) => [
-            ...catalog,
-            ...current.filter((model) => !refreshedPlatforms.has(model.platform)),
-          ]);
-        })
-        .catch((error) => {
-          log.warn("model-catalogue.load-failed", { error: formatLogError(error) });
-        });
-    };
     const retryAfterRefresh = (event: Event) => {
       if (!modelCatalogRefreshTargetsScope(event, modelCatalogScope)) return;
-      if (models.some((model) => model.platform === platform)) reloadShownModels();
+      modelCatalogReadsRef.current.noteRefresh();
+      if (models.some((model) => model.platform === platform)) reloadModelCatalog();
       else retryEmptyPlatform(true);
     };
     window.addEventListener("focus", retryHostOnFocus);
@@ -766,7 +781,7 @@ export function UnassignedNativeAgentComposer({
       window.removeEventListener("focus", retryHostOnFocus);
       window.removeEventListener(MODEL_CATALOG_REFRESHED_EVENT, retryAfterRefresh);
     };
-  }, [environmentId, modelCatalogScope, models, platform]);
+  }, [environmentId, modelCatalogScope, models, platform, reloadModelCatalog]);
   const {
     fileSearch,
     isMenuOpen: fileMentionMenuOpen,

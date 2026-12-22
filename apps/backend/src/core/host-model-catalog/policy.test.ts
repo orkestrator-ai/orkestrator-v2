@@ -331,6 +331,55 @@ describe("how a refresh runs", () => {
     });
   });
 
+  test("a model the provider dropped goes everywhere, and repository-only models stay", async () => {
+    await harness(["opencode"], async (h) => {
+      const dropped = { platform: "opencode", id: "zen/dropped", label: "Dropped" };
+      const live = (id: string) => ({ id, name: id, provider: id.split("/")[0]! });
+      // One project was seeded by a host download, the other by its own server.
+      h.answer.opencode = [dropped, MODELS.opencode];
+      await seedHostModelCatalogIfMissing(h.context, "opencode", h.refresh, { projectId: "p1" });
+      await persistHostCatalog(h.context, {
+        agent: "opencode",
+        models: h.answer.opencode,
+      } as never);
+      for (const project of ["p1", "p2"]) {
+        await h.storage.cacheOpenCodeModelCatalog(
+          project,
+          ["repo/own", "zen/big", "zen/dropped"].map(live),
+        );
+      }
+      h.changes.length = 0;
+      h.answer.opencode = [MODELS.opencode];
+      at(7 * HOUR);
+      await h.check();
+      const ids = async (scope: string) =>
+        (await h.storage.getOpenCodeModelCatalog(scope))?.models.map((model) => model.id);
+      expect(await ids("host:opencode")).toEqual(["zen/big"]);
+      expect(await ids("p1")).toEqual(["repo/own", "zen/big"]);
+      expect(await ids("p2")).toEqual(["repo/own", "zen/big"]);
+      // A removal alone is a change.
+      expect(h.changes).toEqual(["opencode"]);
+    });
+  });
+
+  test("a list a running server saves during a host save survives it", async () => {
+    await harness(["opencode"], async (h) => {
+      const own = (id: string) => ({ id, name: id, provider: "repo" });
+      await h.storage.cacheOpenCodeModelCatalog("p1", [own("repo/old")]);
+      const saveHost = () =>
+        persistHostCatalog(h.context, { agent: "opencode", models: [MODELS.opencode] } as never);
+      const saveLive = () => h.storage.cacheOpenCodeModelCatalog("p1", [own("repo/new")]);
+      await Promise.all([saveHost(), saveLive()]);
+      await saveHost();
+      const ids = (await h.storage.getOpenCodeModelCatalog("p1"))?.models.map((model) => model.id);
+      expect(ids).toEqual(["repo/new", "zen/big"]);
+      await Promise.all([saveLive(), saveHost()]);
+      expect(
+        (await h.storage.getOpenCodeModelCatalog("p1"))?.models.map((model) => model.id),
+      ).toEqual(["repo/new", "zen/big"]);
+    });
+  });
+
   test("a first-use download for one project does not vouch for the others", async () => {
     await harness(["opencode"], async (h) => {
       await seedHostModelCatalogIfMissing(h.context, "opencode", h.refresh, { projectId: "p1" });

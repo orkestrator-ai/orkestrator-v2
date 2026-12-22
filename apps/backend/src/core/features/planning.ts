@@ -1,3 +1,4 @@
+import type { ClaudeDefaultModelResolver } from "../claude-default-model.js";
 import {
   featureRuntime,
   featureRuntimeId,
@@ -270,8 +271,8 @@ export interface FeaturePlanningServiceOptions extends KeyedWorkflowServiceOptio
   workflowResultRollout?: WorkflowResultRollout;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
-  /** The model Claude's "Default" stands for (`readClaudeDefaultModel`). */
-  claudeDefaultModel?: () => Promise<string | undefined>;
+  /** The model Claude's "Default" stands for in an environment (`readClaudeDefaultModel`). */
+  claudeDefaultModel?: ClaudeDefaultModelResolver;
   resolveAgentToolConnection?: (
     environmentId: string,
     projectId: string,
@@ -1601,7 +1602,9 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       createBuildPipelineProvider(connection, {
         workflowResults: this.options.workflowResults,
         planUsage: this.options.planUsage,
-        claudeDefaultModel: this.options.claudeDefaultModel,
+        // This provider carries no `bridgeEnvironmentId` to resolve it from.
+        claudeDefaultModel: () =>
+          this.options.claudeDefaultModel?.(environmentId) ?? Promise.resolve(undefined),
       });
     this.providers.set(environmentId, provider);
     this.bridges.set(environmentId, connection);

@@ -250,9 +250,9 @@ export function createNativeAgentProvider(
   connection: BridgeConnection,
   dependencies: ProviderDependencies = {},
 ): NativeAgentRuntimeProvider {
+  const environmentId = dependencies.bridgeEnvironmentId ?? dependencies.environment?.environmentId;
+  const { claudeDefaultModel } = dependencies;
   const openCode = (): NativeAgentRuntimeProvider => {
-    const environmentId =
-      dependencies.bridgeEnvironmentId ?? dependencies.environment?.environmentId;
     const server =
       dependencies.openCode ??
       (environmentId ? dependencies.openCodeWorkflow?.(environmentId) : undefined) ??
@@ -274,14 +274,14 @@ export function createNativeAgentProvider(
           dependencies.onObservationHint,
           dependencies.planUsage,
           undefined,
-          dependencies.claudeDefaultModel,
+          claudeDefaultModel && (() => claudeDefaultModel(environmentId)),
         );
   const platform = connection.agent;
   const tracksTurns =
     isAgentAccountPlatform(platform) &&
     (dependencies.usageLimitStops || dependencies.refreshConnection);
   const siblingTurnRunning = tracksTurns ? trackRunningTurns(provider) : () => false;
-  const bridgeKey = `${connection.agent}:${dependencies.bridgeEnvironmentId ?? dependencies.environment?.environmentId ?? connection.baseUrl}`;
+  const bridgeKey = `${connection.agent}:${environmentId ?? connection.baseUrl}`;
   const shared = workflowBridges.get(bridgeKey) ?? {
     observers: new Set<() => boolean>(),
     connection: { ...connection },

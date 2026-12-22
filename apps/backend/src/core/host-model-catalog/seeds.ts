@@ -63,6 +63,7 @@ export class HostCatalogSeeds {
   /** The first check of a backend's life follows its start. */
   private restartDue = true;
   private readonly signedIn = new Set<AgentPlatform>();
+  private readonly loginRevisions = new Map<AgentPlatform, number>();
 
   /** Runs background downloads one after another, so a machine never starts several bridges for them. */
   exclusive<T>(run: () => Promise<T>): Promise<T> {
@@ -80,6 +81,16 @@ export class HostCatalogSeeds {
   requestSignInRefresh(agent: AgentPlatform): void {
     this.resetCooldown(agent);
     this.signedIn.add(agent);
+    this.loginRevisions.set(agent, this.loginRevision(agent) + 1);
+  }
+
+  /**
+   * Counts `agent`'s sign-ins in this backend. A download that started under an
+   * earlier one read the previous login's models: it is neither joined by a
+   * later download nor saved, whether a check or Settings' Refresh started it.
+   */
+  loginRevision(agent: AgentPlatform): number {
+    return this.loginRevisions.get(agent) ?? 0;
   }
 
   /**

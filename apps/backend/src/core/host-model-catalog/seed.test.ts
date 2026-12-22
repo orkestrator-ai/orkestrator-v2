@@ -28,9 +28,12 @@ function fakeContext(
       cacheAgentModelCatalog,
       loadConfig: async () => ({ global: { enabledAgentPlatforms } }),
       getOpenCodeModelCatalog: async (scope: string) => cache[scope] ?? null,
-      cacheOpenCodeModelCatalog: async (scope: string, models: unknown[]) => {
-        cache[scope] = { updatedAt: "t", models };
-        return cache[scope];
+      cacheHostOpenCodeModels: async (
+        models: unknown[],
+        { hostScope, projectId }: { hostScope: string; projectId?: string },
+      ) => {
+        cache[projectId ?? hostScope] = { updatedAt: "t", models };
+        return true;
       },
       listOpenCodeModelCatalogScopes: async () => [],
       confirmHostModelCatalog: async () => undefined,

@@ -137,7 +137,9 @@ import {
   createProjectFromScratch,
 } from "./helpers.js";
 import { hostAgentVersion } from "../host-agent-version.js";
+import { environmentClaudeModels } from "../claude-default-model.js";
 import {
+  downloadHostCatalog,
   persistHostCatalog,
   persistCodexHostCatalog,
   seedEnabledHostModelCatalogs,
@@ -264,25 +266,6 @@ function normalizedOpenCodeModels(models: readonly OpenCodeModelCatalogEntry[]):
         : {}),
     };
   });
-}
-
-/**
- * An environment's Claude models: the list its own bridge reported. A local
- * environment runs this host's Claude, so a host list confirmed later replaces
- * it; a container keeps its own, which its image's version decides.
- */
-function environmentClaudeModels(
-  environment: NonNullable<Awaited<ReturnType<CommandContext["storage"]["getEnvironment"]>>>,
-  cache: AgentModelCatalogCache,
-): readonly ClaudeModelCatalogEntry[] {
-  const own = environment.claudeModelCatalog;
-  const host = cache.claude;
-  if (!own) return host?.models ?? [];
-  const hostIsNewer =
-    environment.environmentType === "local" &&
-    host !== undefined &&
-    Date.parse(host.updatedAt) > Date.parse(own.fetchedAt);
-  return hostIsNewer ? host.models : own.models;
 }
 
 /** Earlier agent-servers decoders reject the entire cache on an unknown effort. */
@@ -667,8 +650,11 @@ export function registerProjectCommands(
   register(ensureHostPiModelCatalogCommand, async (_args, context) => {
     const cached = (await context.storage.getAgentModelCatalogCache()).pi?.models;
     if (cached?.length) return cached;
+    const loginRevision = context.runtime.localServers.catalogSeeds.loginRevision("pi");
     const models = await discoverHostPiModelCatalog(context);
-    if (models.length > 0) await persistHostCatalog(context, { agent: "pi", models });
+    if (models.length > 0) {
+      await persistHostCatalog(context, { agent: "pi", models }, { loginRevision });
+    }
     return models;
   });
   register(refreshHostAgentModelCatalogCommand, async (args, context) => {
@@ -679,9 +665,7 @@ export function registerProjectCommands(
     if (projectId && !(await context.storage.getProject(projectId))) {
       throw new Error(`Project not found: ${projectId}`);
     }
-    const catalog = await refreshHostModelCatalog(context, agent);
-    await persistHostCatalog(context, catalog, projectId);
-
+    const catalog = await downloadHostCatalog(context, agent, refreshHostModelCatalog, projectId);
     return { agent: catalog.agent, modelCount: catalog.models.length };
   });
   register(getAgentModelCatalogCacheCommand, async (args, context, invocation) => {

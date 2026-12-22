@@ -71,7 +71,9 @@ export function checkHostModelCatalogs(
       if (forced || restart) await storage.forgetHostModelCatalogCheck(agent);
       await seeds.seed(agent, undefined, {
         cached: async () => !forced && !(await due()),
-        download: () => downloadHostCatalog(context, agent, refresh),
+        download: async () => {
+          await downloadHostCatalog(context, agent, refresh);
+        },
         now,
       });
     }
@@ -98,7 +100,8 @@ export function checkHostModelCatalogsInBackground(
 /**
  * Download `agent`'s list again because its login changed (a sign-in, a saved
  * key or an account switch), in the background. It also clears the failure
- * cooldown an earlier signed-out attempt left.
+ * cooldown an earlier signed-out attempt left, and keeps a download the
+ * previous login is still answering from being joined or saved.
  */
 export function refreshHostModelCatalogAfterSignIn(
   context: CommandContext,

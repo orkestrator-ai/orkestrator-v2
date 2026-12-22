@@ -63,6 +63,7 @@ import {
   normalizeOpenCodeModelCatalogProjectId,
   normalizePersistedConfig,
   parseHostModelCatalogChecks,
+  parseOpenCodeHostModelIds,
   parseOpenCodeModelCatalogStore,
   parsePersistedAgentModelCatalogCache,
   parseStoredDesktopConnections,
@@ -274,6 +275,10 @@ export type StorageLayerTypes = [
   PersistedOpenCodeModelCatalogStore,
   ResourceChangeListener,
 ];
+
+function openCodeCatalogVersion(models: readonly OpenCodeModelCatalogEntry[]): string {
+  return createHash("sha256").update(JSON.stringify(models)).digest("hex");
+}
 
 /**
  * Replace inherited preferences with product defaults before layering a
@@ -850,6 +855,96 @@ export class ConfigRepository {
     );
   }
 
+  /** Reads, updates and (when `update` says so) saves the OpenCode catalogues under one lock. */
+  private updateOpenCodeModelCatalogs<T>(
+    update: (
+      catalogs: Record<string, OpenCodeModelCatalogSnapshot>,
+      hostModelIds: Record<string, string[]>,
+    ) => { save: boolean; result: T },
+  ): Promise<T> {
+    return this.context.serialize(
+      this.files.openCodeModelCatalogFile(),
+      "OpenCode model catalogue storage",
+      async () => {
+        const persisted = await this.context.loadJson<unknown>(
+          this.files.openCodeModelCatalogFile(),
+          () => null,
+        );
+        const catalogs = parseOpenCodeModelCatalogStore(persisted);
+        const hostModelIds = parseOpenCodeHostModelIds(persisted);
+        const { save, result } = update(catalogs, hostModelIds);
+        if (!save) return result;
+        const legacyUnscoped = getUnscopedLegacyOpenCodeModelCatalog(persisted);
+        const store: PersistedOpenCodeModelCatalogStore = {
+          schemaVersion: 2,
+          catalogs,
+          ...(Object.keys(hostModelIds).length > 0 ? { hostModelIds } : {}),
+          ...(legacyUnscoped === undefined ? {} : { legacyUnscoped }),
+        };
+        await this.context.saveJson(this.files.openCodeModelCatalogFile(), store);
+        return result;
+      },
+    );
+  }
+
+  /**
+   * Save one host download of OpenCode's models, and answer whether any saved
+   * list changed. With a `projectId` only that project's list is updated,
+   * otherwise `hostScope` and every saved project's.
+   *
+   * The host scope becomes the download. A project's list may also hold models
+   * its repository defines, which the host cannot see, so there only the models
+   * an earlier download contributed are replaced. A list with no recorded
+   * contribution (one a running server reported) is compared with the host
+   * scope's previous list. Everything happens under the store's lock, so a list
+   * a running server saves meanwhile is merged with, not overwritten.
+   */
+  async cacheHostOpenCodeModels(
+    models: OpenCodeModelCatalogEntry[],
+    { hostScope, projectId }: { hostScope: string; projectId?: string },
+  ): Promise<boolean> {
+    const discovered = normalizeOpenCodeModelCatalogEntries(models);
+    if (discovered.length === 0) {
+      throw new Error("OpenCode model catalogue must contain at least one model.");
+    }
+    const discoveredIds = discovered.map((model) => model.id);
+    const onlyProject =
+      projectId === undefined ? undefined : normalizeOpenCodeModelCatalogProjectId(projectId);
+    return this.updateOpenCodeModelCatalogs((catalogs, hostModelIds) => {
+      const previousHostIds = catalogs[hostScope]?.models.map((model) => model.id) ?? [];
+      const scopes = onlyProject
+        ? [onlyProject]
+        : Array.from(new Set([hostScope, ...Object.keys(catalogs)]));
+      let changed = false;
+      let save = false;
+      for (const scope of scopes) {
+        const current = catalogs[scope];
+        let next = discovered;
+        if (scope !== hostScope) {
+          const replaced = new Set([...(hostModelIds[scope] ?? previousHostIds), ...discoveredIds]);
+          const own = current?.models.filter((model) => !replaced.has(model.id)) ?? [];
+          next = normalizeOpenCodeModelCatalogEntries([...own, ...discovered]);
+          if (JSON.stringify(hostModelIds[scope]) !== JSON.stringify(discoveredIds)) {
+            hostModelIds[scope] = discoveredIds;
+            save = true;
+          }
+        }
+        const catalogVersion = openCodeCatalogVersion(next);
+        if (current?.catalogVersion === catalogVersion) continue;
+        catalogs[scope] = {
+          ...current,
+          schemaVersion: 2,
+          projectId: scope,
+          catalogVersion,
+          updatedAt: new Date().toISOString(),
+          models: next,
+        };
+        changed = true;
+      }
+      return { save: save || changed, result: changed };
+    });
+  }
+
   /** The projects (and host scope) with a saved OpenCode catalogue. */
   async listOpenCodeModelCatalogScopes(): Promise<string[]> {
     const store = await this.context.loadJson<unknown>(
@@ -885,52 +980,36 @@ export class ConfigRepository {
       throw new Error("OpenCode model catalogue must contain at least one model.");
     }
 
-    const catalogVersion = createHash("sha256")
-      .update(JSON.stringify(normalizedModels))
-      .digest("hex");
+    const catalogVersion = openCodeCatalogVersion(normalizedModels);
 
-    return this.context.serialize(
-      this.files.openCodeModelCatalogFile(),
-      "OpenCode model catalogue storage",
-      async () => {
-        const persisted = await this.context.loadJson<unknown>(
-          this.files.openCodeModelCatalogFile(),
-          () => null,
-        );
-        const catalogs = parseOpenCodeModelCatalogStore(persisted);
-        const current = catalogs[normalizedProjectId];
-        const connectivityChanged =
-          normalizedConnected !== undefined &&
-          JSON.stringify(normalizedConnected) !== JSON.stringify(current?.connectedProviderIds);
-        if (current?.catalogVersion === catalogVersion && !connectivityChanged) return current;
+    return this.updateOpenCodeModelCatalogs((catalogs) => {
+      const current = catalogs[normalizedProjectId];
+      const connectivityChanged =
+        normalizedConnected !== undefined &&
+        JSON.stringify(normalizedConnected) !== JSON.stringify(current?.connectedProviderIds);
+      if (current?.catalogVersion === catalogVersion && !connectivityChanged) {
+        return { save: false, result: current };
+      }
 
-        const now = new Date().toISOString();
-        const snapshot: OpenCodeModelCatalogSnapshot = {
-          schemaVersion: 2,
-          projectId: normalizedProjectId,
-          catalogVersion,
-          updatedAt: current?.catalogVersion === catalogVersion ? current.updatedAt : now,
-          models: normalizedModels,
-          ...(normalizedConnected
-            ? { connectedProviderIds: normalizedConnected, connectedProvidersCheckedAt: now }
-            : current?.connectedProviderIds && current.connectedProvidersCheckedAt
-              ? {
-                  connectedProviderIds: current.connectedProviderIds,
-                  connectedProvidersCheckedAt: current.connectedProvidersCheckedAt,
-                }
-              : {}),
-        };
-        catalogs[normalizedProjectId] = snapshot;
-        const legacyUnscoped = getUnscopedLegacyOpenCodeModelCatalog(persisted);
-        const store: PersistedOpenCodeModelCatalogStore = {
-          schemaVersion: 2,
-          catalogs,
-          ...(legacyUnscoped === undefined ? {} : { legacyUnscoped }),
-        };
-        await this.context.saveJson(this.files.openCodeModelCatalogFile(), store);
-        return snapshot;
-      },
-    );
+      const now = new Date().toISOString();
+      const snapshot: OpenCodeModelCatalogSnapshot = {
+        schemaVersion: 2,
+        projectId: normalizedProjectId,
+        catalogVersion,
+        updatedAt: current?.catalogVersion === catalogVersion ? current.updatedAt : now,
+        models: normalizedModels,
+        ...(normalizedConnected
+          ? { connectedProviderIds: normalizedConnected, connectedProvidersCheckedAt: now }
+          : current?.connectedProviderIds && current.connectedProvidersCheckedAt
+            ? {
+                connectedProviderIds: current.connectedProviderIds,
+                connectedProvidersCheckedAt: current.connectedProvidersCheckedAt,
+              }
+            : {}),
+      };
+      catalogs[normalizedProjectId] = snapshot;
+      return { save: true, result: snapshot };
+    });
   }
 
   async getDesktopConnections(): Promise<StoredDesktopConnections> {

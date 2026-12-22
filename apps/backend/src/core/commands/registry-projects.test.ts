@@ -4,6 +4,8 @@ import { createCommandRegistry } from "./registry.js";
 import type { CommandContext } from "./context.js";
 import { registerProjectCommands, withDefaultBranches } from "./registry-projects.js";
 import { hostAgentVersion } from "../host-agent-version.js";
+import { readClaudeDefaultModel } from "../claude-default-model.js";
+import type { AgentModel } from "@orkestrator/protocol/native-agent";
 import { HostCatalogSeeds } from "../host-model-catalog/seeds.js";
 import type { Project } from "../models.js";
 
@@ -167,10 +169,13 @@ describe("projectless bug report catalogue", () => {
           scopes.push(scope);
           return openCode;
         },
-        cacheOpenCodeModelCatalog: async (scope: string, models: unknown[]) => {
-          scopes.push(scope);
+        cacheHostOpenCodeModels: async (
+          models: unknown[],
+          target: { hostScope: string; projectId?: string },
+        ) => {
+          scopes.push(target.projectId ?? target.hostScope);
           openCode = { models };
-          return openCode;
+          return true;
         },
         listOpenCodeModelCatalogScopes: async () => [],
         confirmHostModelCatalog: async () => undefined,
@@ -457,16 +462,31 @@ describe("native model catalogue with a running Codex bridge", () => {
           await context.storage.updateEnvironment("e1", {
             claudeModelCatalog: {
               environmentId: "e1",
-              models: [{ id: "old-opus", name: "Old Opus" }],
+              models: [
+                { id: "old-opus", name: "Old Opus" },
+                { id: "default", name: "Default", resolvedModel: "claude-opus-5-5" },
+              ],
               source: "sdk",
               fetchedAt: new Date(0).toISOString(),
               stale: false,
             },
           });
-          const models = (await readNative()) as Array<{ platform: string; id: string }>;
-          expect(
-            models.filter((model) => model.platform === "claude").map((model) => model.id),
-          ).toEqual([container ? "old-opus" : claudeModel.id]);
+          const hostDefault = {
+            id: "default",
+            name: "Default",
+            resolvedModel: "claude-opus-5-6",
+          };
+          await context.storage.cacheAgentModelCatalog("claude", [claudeModel, hostDefault]);
+          const models = (await readNative()) as AgentModel[];
+          const shown = models.filter((model) => model.platform === "claude");
+          expect(shown.map((model) => model.id).toSorted()).toEqual([
+            "default",
+            container ? "old-opus" : claudeModel.id,
+          ]);
+          // What the picker describes as Default is what a launch names.
+          const described = shown.find((model) => model.id === "default")?.resolvedModel;
+          expect(described).toBe(container ? "claude-opus-5-5" : "claude-opus-5-6");
+          expect(await readClaudeDefaultModel(context.storage, "e1")).toBe(described);
         },
         { container },
       );

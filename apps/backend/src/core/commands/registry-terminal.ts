@@ -227,7 +227,7 @@ import {
   reviewWorktreeProbeArgs,
 } from "../review/index.js";
 import { KeyedTrailingFlight } from "../keyed-trailing-flight.js";
-import type { TerminalHistory } from "../terminals/index.js";
+import type { TerminalHistory, TerminalSessionConfig } from "../terminals/index.js";
 import {
   activeAgentAccountShellEnvironment,
   applyActiveAgentAccountsForContainerTerminal,
@@ -432,6 +432,19 @@ function resizeTerminalHistoryBestEffort(
  */
 const worktreeProbes = new KeyedTrailingFlight<string>();
 
+/** A terminal's environment. A container terminal opened without one is found by its container. */
+async function terminalEnvironmentId(
+  { storage }: CommandContext,
+  config: TerminalSessionConfig,
+): Promise<string | undefined> {
+  if (config.kind === "local") return config.environmentId;
+  return (
+    config.environmentId ??
+    config.activityEnvironmentId ??
+    findEnvironmentByContainerId(await storage.loadEnvironments(), config.containerId)?.id
+  );
+}
+
 export function registerTerminalCommands(
   register: CommandRegistrar,
   dependencies: RegistryDependencies,
@@ -608,9 +621,9 @@ export function registerTerminalCommands(
         const config = runtime.terminals.sessionConfig(id)!;
         // A Claude tab on "Default" names the model the picker describes.
         if (isDefaultModelClaudeLaunch(terminalData)) {
-          return readClaudeDefaultModel(context.storage).then((model) =>
-            model ? withClaudeLaunchModel(terminalData, model) : terminalData,
-          );
+          return terminalEnvironmentId(context, config)
+            .then((environmentId) => readClaudeDefaultModel(context.storage, environmentId))
+            .then((model) => (model ? withClaudeLaunchModel(terminalData, model) : terminalData));
         }
         // A container's OpenCode tab runs its image's 2.x TUI (opencode2/container-terminal-launch.ts).
         if (config.kind === "container") {

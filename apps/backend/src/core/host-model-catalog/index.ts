@@ -28,6 +28,7 @@ export {
   type HostModelCatalogRefresher,
 } from "./refresh.js";
 export {
+  downloadHostCatalog,
   HOST_OPENCODE_CATALOG_SCOPE,
   persistCodexHostCatalog,
   persistHostCatalog,

@@ -3,7 +3,8 @@ import { HttpBridgeProvider } from "./http-bridge/index.js";
 import { claudeConnection, codexConnection } from "./agent-provider-test-support.js";
 import { readClaudeDefaultModel } from "./claude-default-model.js";
 import type { BridgeConnection } from "./agent-provider-contract.js";
-import type { AgentModelCatalogCache } from "./models.js";
+import type { AgentModelCatalogCache, Environment } from "./models.js";
+import { createNativeAgentProvider } from "./native-agent/provider.js";
 
 const catalogue = (resolvedModel?: string) =>
   ({
@@ -14,10 +15,43 @@ const catalogue = (resolvedModel?: string) =>
     },
   }) as AgentModelCatalogCache;
 
+/** An environment's own Claude list, reported before the host's was last confirmed. */
+const ownList = (environmentType: Environment["environmentType"], resolvedModel?: string) => ({
+  environmentType,
+  claudeModelCatalog: {
+    environmentId: "env",
+    models: [{ id: "default", name: "Default (recommended)", resolvedModel }],
+    source: "sdk" as const,
+    fetchedAt: "2026-12-20T00:00:00.000Z",
+    stale: false,
+  },
+});
+
+const storage = (hostModel: string, environments: Record<string, Partial<Environment>> = {}) => ({
+  getAgentModelCatalogCache: async () => catalogue(hostModel),
+  getEnvironment: async (id: string) => (environments[id] ?? null) as Environment | null,
+});
+
 describe("readClaudeDefaultModel", () => {
   test("answers the model the saved catalogue lists for Default", async () => {
-    const storage = { getAgentModelCatalogCache: async () => catalogue("claude-opus-5-6") };
-    expect(await readClaudeDefaultModel(storage)).toBe("claude-opus-5-6");
+    expect(await readClaudeDefaultModel(storage("claude-opus-5-6"), undefined)).toBe(
+      "claude-opus-5-6",
+    );
+  });
+
+  test("a container's own list decides for it, and the host's for everything else", async () => {
+    const stored = storage("claude-opus-5-6", {
+      container: ownList("containerized", "claude-opus-5-5"),
+      silent: ownList("containerized", undefined),
+      fresh: { environmentType: "containerized" },
+      local: ownList("local", "claude-opus-5-5"),
+    });
+    expect(await readClaudeDefaultModel(stored, "container")).toBe("claude-opus-5-5");
+    // Its older agent does not say, so the host's newer id is not forced on it.
+    expect(await readClaudeDefaultModel(stored, "silent")).toBeUndefined();
+    for (const id of ["fresh", "local", "coordinator-without-a-row"]) {
+      expect(await readClaudeDefaultModel(stored, id)).toBe("claude-opus-5-6");
+    }
   });
 
   test("answers nothing when no catalogue says or it cannot be read", async () => {
@@ -26,7 +60,12 @@ describe("readClaudeDefaultModel", () => {
       async () => catalogue(),
       async () => Promise.reject(new Error("locked")),
     ]) {
-      expect(await readClaudeDefaultModel({ getAgentModelCatalogCache: read })).toBeUndefined();
+      expect(
+        await readClaudeDefaultModel(
+          { getAgentModelCatalogCache: read, getEnvironment: async () => null },
+          "env",
+        ),
+      ).toBeUndefined();
     }
   });
 });
@@ -65,6 +104,32 @@ describe("the model a bridge is sent", () => {
     resolved = "claude-opus-5-6";
     await provider.send("s1", "hi", { requestId: "r2" });
     expect(model()).toBe("claude-opus-5-6");
+  });
+
+  test("a provider resolves Default for the environment its bridge runs in", async () => {
+    const stored = storage("claude-opus-5-6", {
+      container: ownList("containerized", "claude-opus-5-5"),
+      local: ownList("local", "claude-opus-5-5"),
+    });
+    const sent = async (owner: Parameters<typeof createNativeAgentProvider>[1]) => {
+      let body: { model?: string } = {};
+      const provider = createNativeAgentProvider(claudeConnection, {
+        ...owner,
+        claudeDefaultModel: (environmentId) => readClaudeDefaultModel(stored, environmentId),
+        fetch: (async (_url: string, init?: RequestInit) => {
+          body = JSON.parse(String(init?.body));
+          return Response.json({ status: "processing" }, { status: 202 });
+        }) as unknown as typeof fetch,
+      });
+      await provider.send("s1", "hi", { requestId: "r1", model: "default" });
+      return body.model;
+    };
+    // Workflows name the bridge's environment; interactive sessions pass theirs.
+    expect(await sent({ bridgeEnvironmentId: "container" })).toBe("claude-opus-5-5");
+    expect(await sent({ environment: { environmentId: "container" } as never })).toBe(
+      "claude-opus-5-5",
+    );
+    expect(await sent({ bridgeEnvironmentId: "local" })).toBe("claude-opus-5-6");
   });
 
   test("picking Default in a live session names it as well", async () => {

@@ -27,7 +27,17 @@ function fixture(share: boolean) {
   const sessions = new TmuxSessionManager();
   const context = {
     storage: {
-      getEnvironment: async (id: string) => ({ id }),
+      getEnvironment: async (id: string) =>
+        id === "container-own-list"
+          ? {
+              id,
+              environmentType: "containerized",
+              claudeModelCatalog: {
+                models: [{ id: "default", resolvedModel: "claude-opus-5-5" }],
+                fetchedAt: new Date(0).toISOString(),
+              },
+            }
+          : { id },
       getAgentModelCatalogCache: async () => ({
         schemaVersion: 1,
         claude: { models: [{ id: "default", resolvedModel: "claude-opus-5-6" }] },
@@ -148,6 +158,14 @@ function fixture(share: boolean) {
   }
   return { tab, counts, launches, state, pending };
 }
+
+test("Default names the model of the environment's own Claude list", async () => {
+  const f = fixture(false);
+  await f.tab({ environment: "container-own-list" }).run();
+  await f.tab().run();
+  expect(f.launches[0]).toContain("claude-opus-5-5");
+  expect(f.launches[1]).toContain("claude-opus-5-6");
+});
 
 const probes = (n: number) => ({ which: n, executable: n, version: n, help: n });
 

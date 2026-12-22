@@ -611,12 +611,24 @@ found on PATH is not versioned; its list's age covers it. `updatedAt` is the
 time the provider last confirmed a list: saving an unchanged list moves it
 forward, at most hourly. OpenCode's lists are per project and keep the time
 their models last changed, so its age is `hostChecks`' time, and one download
-updates every project's list.
+updates every project's list. That download replaces what earlier ones
+contributed: a model OpenCode retired leaves every project's list, while a model
+only a repository's own configuration provides stays. The store keeps the
+downloaded ids as `hostModelIds` to tell the two apart, and merges under its own
+write lock (`cacheHostOpenCodeModels`), so a project list saved meanwhile is kept.
+
+A sign-in, a saved key or an account switch starts a new login revision for its
+platform (`HostCatalogSeeds.loginRevision`). A download started before it,
+Settings Refresh included, is neither joined by the sign-in's own download nor
+saved when it finishes.
 
 A host download that changed a list announces the `model-catalog` resource
 (the id is the platform). Each window re-reads that node's lists and open
 pickers follow, keeping the shown list until the new one arrives
-(`apps/web/src/lib/model-catalog-refreshed.ts`). Lists reported by running
+(`apps/web/src/lib/model-catalog-refreshed.ts`). Overlapping reads are ordered by
+when they started, so an older answer never replaces a newer one, and an
+announcement during the composer's first read causes one more read after it
+(`components/native-agent/model-catalog-reads.ts`). Lists reported by running
 bridges are not announced: two open pickers on differing environments could
 otherwise refresh each other for ever.
 
@@ -627,10 +639,13 @@ after a Settings refresh.
 `--model default`, or no model, on the model its catalogue lists for that row:
 signed in, it can start on a model picked elsewhere on the Claude account
 (measured on 2.1.354; a switch queued behind `initialize` does not help). So the
-backend names the row's `resolvedModel` from the saved Claude list
-(`readClaudeDefaultModel`) on every prompt and settings change it sends the
-bridge, on a Claude terminal's launch line and on a tmux launch. The selection
-stays `default` everywhere else. With no saved list, `default` is sent as is.
+backend names the row's `resolvedModel` from the list the launching environment's
+picker shows (`readClaudeDefaultModel`): a container's own list when it has
+reported one, because its image may carry another Claude version, otherwise the
+host's saved list. It does so on every prompt and settings change it sends the
+bridge (native tabs and every workflow, the goal verifier included), on a Claude
+terminal's launch line and on a tmux launch. The selection stays `default`
+everywhere else. With no saved list, `default` is sent as is.
 
 ## Activity observation
 

@@ -855,6 +855,13 @@ export class StorageService {
     return this.repos.config.listOpenCodeModelCatalogScopes();
   }
 
+  cacheHostOpenCodeModels(
+    models: OpenCodeModelCatalogEntry[],
+    target: { hostScope: string; projectId?: string },
+  ): Promise<boolean> {
+    return this.repos.config.cacheHostOpenCodeModels(models, target);
+  }
+
   getOpenCodeModelCatalog(projectId: string): Promise<OpenCodeModelCatalogSnapshot | null> {
     return this.repos.config.getOpenCodeModelCatalog(projectId);
   }

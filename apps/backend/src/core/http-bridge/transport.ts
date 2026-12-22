@@ -1,3 +1,4 @@
+import type { ClaudeDefaultModelResolver } from "../claude-default-model.js";
 import {
   activeRead,
   phaseStart,
@@ -148,8 +149,8 @@ export interface HttpBridgeProviderDependencies {
   fetch?: typeof fetch;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
-  /** The model Claude's "Default" stands for (`readClaudeDefaultModel`). */
-  claudeDefaultModel?: () => Promise<string | undefined>;
+  /** The model Claude's "Default" stands for in an environment (`readClaudeDefaultModel`). */
+  claudeDefaultModel?: ClaudeDefaultModelResolver;
   stageImages?: (images: NonNullable<ProviderSendOptions["images"]>) => Promise<PromptAttachment[]>;
 }
 

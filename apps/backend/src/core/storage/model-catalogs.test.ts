@@ -790,6 +790,33 @@ describe("host agent model catalogue cache", () => {
   });
 });
 
+describe("a host download of OpenCode's models", () => {
+  const rows = (...ids: string[]) =>
+    ids.map((id) => ({ id, name: id, provider: id.split("/")[0]! }));
+  const host = { hostScope: "host" };
+
+  test("records what it contributed to a project, privately and across live saves", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const ids = async (scope: string) =>
+        (await storage.getOpenCodeModelCatalog(scope))?.models.map((model) => model.id);
+      // Only this project was refreshed, so the host scope knows nothing of it.
+      const p1 = { ...host, projectId: "constructor" };
+      expect(await storage.cacheHostOpenCodeModels(rows("zen/a", "zen/b"), p1)).toBe(true);
+      expect(await ids("host")).toBeUndefined();
+      await storage.cacheOpenCodeModelCatalog("constructor", rows("own/x", "zen/a", "zen/b"), [
+        "own",
+      ]);
+      expect(await storage.cacheHostOpenCodeModels(rows("zen/b"), p1)).toBe(true);
+      expect(await ids("constructor")).toEqual(["own/x", "zen/b"]);
+      expect(await storage.cacheHostOpenCodeModels(rows("zen/b"), p1)).toBe(false);
+      const snapshot = await storage.getOpenCodeModelCatalog("constructor");
+      expect(snapshot?.connectedProviderIds).toEqual(["own"]);
+      expect(snapshot).not.toHaveProperty("hostModelIds");
+      await expect(storage.cacheHostOpenCodeModels([], host)).rejects.toThrow("at least one model");
+    });
+  });
+});
+
 describe("who confirmed a saved model list", () => {
   const list = (id: string) => [{ id, name: id }];
 

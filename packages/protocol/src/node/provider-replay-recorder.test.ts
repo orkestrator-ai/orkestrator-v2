@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -266,7 +266,9 @@ describe("provider replay recorder", () => {
         expect((await stat(join(directory, name))).mode & 0o777).toBe(0o600);
 
       const publicDirectory = join(root, "public");
-      await mkdir(publicDirectory, { mode: 0o755 });
+      await mkdir(publicDirectory);
+      // Not a creation mode: a host umask of 077 would make the directory private.
+      await chmod(publicDirectory, 0o755);
       const refused = new ProviderReplayRecorder({ ...options, directory: publicDirectory });
       refused.prompt("sample");
       await refused.close();

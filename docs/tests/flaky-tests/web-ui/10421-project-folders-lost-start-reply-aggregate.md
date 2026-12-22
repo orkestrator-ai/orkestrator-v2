@@ -1,7 +1,7 @@
 # ProjectFolders lost start reply misses "Folder moved." under aggregate load
 
 - **ID:** 10421
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-20
 - **Test:** `a start whose reply was lost shows only the outcome of the job it started`
 - **File:** `apps/web/src/components/settings/ProjectFolders.test.tsx:301`
@@ -24,3 +24,16 @@
   group's only failure there was case 10411).
 - **Hypothesis:** none established. Seen once under aggregate load and not
   reproduced; no assertion, timeout or skip changed.
+
+## Resolution (2026-12-22)
+
+- **Root cause:** the same failure as
+  [10408](10408-project-folders-move-preview-path.md): same test, same line,
+  same base. `findByText` matched the open "Move to" preview before the
+  refresh read had cleared it.
+- **Fix:** `c8d43bce8` (#2932), made for 10408. The observing base
+  `2164996f4` predates it. Nothing else changed here.
+- **Reproduced:** no — not repeated for this case; 10408 records its own
+  reproduction.
+- **Stress:** `bun --cwd=apps/web test src/components/settings/ProjectFolders.test.tsx --isolate --parallel=1 --only-failures --rerun-each=20`
+  passed 180 of 180, beside seven other owners' stress runs.

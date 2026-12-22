@@ -109,7 +109,7 @@ ADD --checksum=sha256:6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de
 COPY seccomp.jq /usr/local/share/moby-profiles/
 RUN cd /usr/local/share/moby-profiles && chmod 644 default.json LICENSE && \
     jq -ce -f seccomp.jq default.json > /usr/local/share/worker-seccomp.json
-COPY --chmod=755 start worker-seed worker-admin worker-login worker-pair worker-probe preflight /usr/local/bin/
+COPY --chmod=755 start worker-seed worker-admin worker-helper worker-login worker-pair worker-probe preflight /usr/local/bin/
 # Read by ork-worker on the Docker host. Its presence also tells ork-worker
 # that this image can activate its bundled release and keep a sign-in.
 COPY --chmod=644 ork-worker /usr/local/share/ork-worker-command

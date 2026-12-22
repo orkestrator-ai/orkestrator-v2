@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:
 import { appendFile, mkdtemp, rm, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { formatDirectoryReference } from "@orkestrator/protocol/mention-references";
 import {
   listResumableSessions,
   sessionListReadSettledForTests,
@@ -71,6 +72,35 @@ describe("the resumable session list", () => {
     ]);
     expect(second).toEqual(first);
     expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  test("a session that opens with a mention is described by the mention alone", async () => {
+    const reference = formatDirectoryReference(
+      "org/app",
+      "project",
+      { projectKey: "github.com/org/app", nodeIds: ["bk_a", "bk_b", "bk_c"] },
+      { name: "org/app", machines: ["Laptop", "Studio", "Build box"] },
+    );
+    list.mockResolvedValueOnce({
+      sessions: [
+        {
+          path: "/sessions/fork.jsonl",
+          created: new Date(1_000),
+          modified: new Date(2_000),
+          firstMessage: `${reference} needs a release`,
+          parentSessionPath: "/sessions/parent.jsonl",
+        },
+      ],
+      filesRead: 1,
+      bytesRead: 0,
+    });
+
+    expect(await listResumableSessions()).toEqual([
+      expect.objectContaining({
+        detail: "@org/app needs a release",
+        branchLabel: "@org/app needs a release",
+      }),
+    ]);
   });
 
   test.each([false, true])(

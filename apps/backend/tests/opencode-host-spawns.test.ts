@@ -88,6 +88,85 @@ describe("host OpenCode at spawn boundaries", () => {
     },
   );
 
+  test("a Claude tab on Default names the model the saved catalogue lists for it", async () => {
+    const environment = createEnvironment({ worktreePath: root });
+    const { context } = createContext(environment, { dataDir: path.join(root, "data") });
+    context.storage.getAgentModelCatalogCache = async () =>
+      ({
+        schemaVersion: 1,
+        claude: { models: [{ id: "default", resolvedModel: "claude-opus-5-6" }] },
+      }) as never;
+    const commands = createCommandRegistry();
+    for (const [model, named] of [
+      ["default", "claude-opus-5-6"],
+      ["fable", "fable"],
+    ]) {
+      const { sessionId } = terminalSessionResult(
+        await commands.get("create_local_terminal_session")!(
+          { environmentId: environment.id, terminalKey: `claude-${model}`, cols: 80, rows: 24 },
+          context,
+        ),
+      );
+      await commands.get("start_local_terminal_session")!({ sessionId }, context);
+      const line = (id?: string) =>
+        `${buildTerminalAgentLaunchCommand({ tabType: "claude", model: id, initialPrompt: "Hi" })}\n`;
+      await commands.get("bootstrap_terminal_session")!({ sessionId, data: line(model) }, context);
+      expect(ptyProcesses.at(-1)!.write.mock.calls[0]?.[0]).toBe(line(named));
+    }
+  });
+
+  // A container's image may carry another Claude, so its own list decides.
+  test.each([{ named: true }, { named: false }])(
+    "a container's Claude tab on Default names its own list's model: %p",
+    async ({ named }) => {
+      const environment = createEnvironment({
+        environmentType: "containerized",
+        containerId: "container-1",
+        status: "running",
+        claudeModelCatalog: {
+          environmentId: "env-1",
+          models: [{ id: "default", name: "Default", resolvedModel: "claude-opus-5-5" }],
+          source: "sdk",
+          fetchedAt: new Date(0).toISOString(),
+          stale: false,
+        },
+      } as never);
+      const { context } = createContext(environment, { dataDir: path.join(root, "data") });
+      context.storage.getAgentModelCatalogCache = async () =>
+        ({
+          schemaVersion: 1,
+          claude: {
+            updatedAt: new Date().toISOString(),
+            models: [{ id: "default", resolvedModel: "claude-opus-5-6" }],
+          },
+        }) as never;
+      const commands = createCommandRegistry();
+      const { sessionId } = terminalSessionResult(
+        await commands.get("create_terminal_session")!(
+          {
+            containerId: "container-1",
+            ...(named ? { environmentId: environment.id, terminalKey: "claude" } : {}),
+            cols: 80,
+            rows: 24,
+          },
+          context,
+        ),
+      );
+      let line: unknown;
+      context.runtime.terminals.bootstrapSession = (async (
+        _id: string,
+        _hash: string,
+        resolve: () => unknown,
+      ) => {
+        line = await resolve();
+        return { bootstrapped: true, delivered: true, duplicate: false };
+      }) as never;
+      const data = "claude --dangerously-skip-permissions\n";
+      await commands.get("bootstrap_terminal_session")!({ sessionId, data }, context);
+      expect(line).toBe('claude --dangerously-skip-permissions --model "claude-opus-5-5"\n');
+    },
+  );
+
   test.each([
     { installed: true, expected: "managed" },
     { installed: false, expected: "missing" },

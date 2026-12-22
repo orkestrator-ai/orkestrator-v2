@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createRef } from "react";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { formatDirectoryReference } from "@orkestrator/protocol/mention-references";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { persistedStates, PERSISTED_LAYOUT_VERSION } from "@/hooks/virtuoso-persisted-state";
 import { ConversationBoundary } from "./ConversationBoundary";
@@ -49,6 +50,23 @@ test("a wider failure shows only recent text, retries once and leaves manual rec
             createdAt: "2026-12-21",
           },
           {
+            id: "ask-mention",
+            role: "user",
+            content: "",
+            parts: [
+              {
+                type: "text",
+                content: `Ask ${formatDirectoryReference(
+                  "org/app-one",
+                  "project",
+                  { projectKey: "github.com/org/app-one", nodeIds: ["bk_hidden"] },
+                  { name: "org/app-one", machines: ["Studio"] },
+                )} now`,
+              },
+            ],
+            createdAt: "2026-12-21",
+          },
+          {
             id: "answer",
             role: "assistant",
             content: "Answer",
@@ -91,6 +109,8 @@ test("a wider failure shows only recent text, retries once and leaves manual rec
     expect(persistedStates.has("sample")).toBe(false);
     expect(screen.getByText(/Restoring chat/)).toBeTruthy();
     expect(screen.getByText("Visible")).toBeTruthy();
+    // The fallback shows plain text: the mention, with no Markdown escapes.
+    expect(screen.getByText("Ask @org/app-one now")).toBeTruthy();
     expect(screen.getByText("Answer")).toBeTruthy();
     expect(screen.queryByText(/hidden thinking|private|Provider diagnostic/) === null).toBe(true);
     expect(screen.getAllByText("Coordinator")).toHaveLength(1);

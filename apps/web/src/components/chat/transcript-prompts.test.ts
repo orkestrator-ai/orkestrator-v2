@@ -20,7 +20,20 @@ function row(
   return { id, role, content, parts, createdAt: "2026-11-05T00:00:00.000Z" };
 }
 
+const MENTION_REFERENCE =
+  '@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
+  '{"identity":{"projectKey":"github.com/org/app","nodeIds":["bk_a","bk_b"]},' +
+  '"display":{"name":"org/app","machines":["Alpha","Beta"]}})';
+
 describe("collectTranscriptPrompts", () => {
+  test("lists a mention without its reference", () => {
+    const [prompt] = collectTranscriptPrompts(
+      [row("m", "user", `Ask ${MENTION_REFERENCE} about **it**`)],
+      [],
+    );
+    expect(prompt?.text).toBe("Ask @org/app about it");
+  });
+
   test("removes delegation instructions before applying the preview length limit", () => {
     const { source } = createCoordinatorDelegatedPrompt(
       {

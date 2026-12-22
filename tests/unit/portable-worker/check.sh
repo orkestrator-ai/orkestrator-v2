@@ -1,14 +1,22 @@
 #!/bin/sh
 # Run from the repository root. No real client, daemon, network or shell rc.
-# With `setup`, `updates`, `failures` or `interruptions`, run only that part.
+# With `setup`, `updates`, `failures`, `interruptions`, `helper`,
+# `helper-releases` or `helper-interruptions`, run only that part.
 # The default is all of them.
 set -eu
 fixture=$(mktemp -d)
-trap 'rm -rf "$fixture"' EXIT
+# Update helpers that still run are process groups the fixture started.
+stop_helpers() {
+  for group in "$fixture"/*/p.*; do
+    if [ -f "$group" ]; then kill -9 -- "-$(cat "$group")" 2>/dev/null || :; rm -f "$group"; fi
+  done
+}
+trap 'stop_helpers; rm -rf "$fixture"' EXIT
 part=${1:-all}
 export HOME="$fixture/test home" SHELL=/bin/zsh
 export installer="$PWD/apps/web-public/public/worker.sh"
 export login="$PWD/docker/portable/worker-login"
+export workerhelper="$PWD/docker/portable/worker-helper"
 bin=$fixture/bin
 mkdir "$bin" "$HOME"
 cp tests/unit/portable-worker/docker "$bin/"
@@ -44,17 +52,38 @@ if [ ! -f signed-in ]; then
   touch signed-in
 fi
 TAILSCALE
+# Limits are far away, except that a file named timelimit ends a hung download.
 cat >"$bin/timeout" <<'TIMEOUT'
 #!/bin/sh
+if [ "$1" = -k ]; then shift 2; fi
 shift
+if [ -f timelimit ] && [ "$2" = pull ]; then
+  "$@" &
+  /bin/sleep 0.2
+  kill "$!"
+  exit 124
+fi
 exec "$@"
 TIMEOUT
-echo '#!/bin/sh' >"$bin/sleep"
+# Waits end at once. Only the update helper polls, so it needs a short one.
+cat >"$bin/sleep" <<'SLEEP'
+#!/bin/sh
+if [ -n "${HELPER_ID:-}" ]; then exec /bin/sleep 0.02; fi
+SLEEP
+# The ID of the helper container, and a clock the checks can move.
+cat >"$bin/hostname" <<HOSTNAME
+#!/bin/sh
+echo "\${HELPER_ID:-\$("$(command -v hostname)")}"
+HOSTNAME
+cat >"$bin/date" <<DATE
+#!/bin/sh
+echo \$((\$("$(command -v date)" +%s) + \$(cat "\$HOME/clock" 2>/dev/null || echo 0)))
+DATE
 printf '#!/bin/sh\necho worker-pair >>ts-calls\n' >"$bin/worker-pair"
 chmod +x "$bin"/*
 # Keep even the missing-Docker test isolated from system binaries in PATH.
 # jq runs the launcher's real in-worker SSH status filter.
-for tool in awk bash cat chmod cmp cp grep hostname jq ln mkdir mktemp mv readlink rm rmdir sed seq sh sort tail touch tr uname; do
+for tool in awk bash cat chmod cmp cp find grep head id jq ln mkdir mktemp mv readlink rm rmdir sed seq sh sort stat tail touch tr uname wc; do
   tool_path=$(command -v "$tool") || { echo "FAILED: the fixture needs $tool on PATH"; exit 1; }
   ln -s "$tool_path" "$bin/$tool"
 done
@@ -69,6 +98,8 @@ repo=ghcr.io/orkestrator-ai/orkestrator-v2-worker
 printf '%064d\n' 1 >sha
 first=$repo@sha256:$(cat sha)
 
+# Set by the helper checks, whose Docker calls name the socket.
+names_socket=
 abort() { echo "FAILED: $*"; cat output calls; exit 1; }
 has() { grep -qF -- "$2" "$1" || abort "missing $2 in $1"; }
 lacks() { if grep -qF -- "$2" "$1"; then abort "unexpected $2 in $1"; fi; }
@@ -77,7 +108,7 @@ safe() {
   lacks output secret-canary
   lacks output orkworker_
   lacks calls --privileged
-  lacks calls docker.sock
+  if [ "$names_socket" != yes ]; then lacks calls docker.sock; fi
   lacks calls seccomp=unconfined
   lacks calls --publish
   lacks calls --network=host
@@ -100,6 +131,9 @@ no_scratch() {
   done
 }
 fresh() {
+  stop_helpers
+  rm -rf runtime
+  rm -f serve.* badhelper.* nexthelper helper-log helperfail nohelper otherengine endpoint sockets clock check-command hangpull hangprobe timelimit noimage
   rm -rf .config .local .zshrc .bashrc .bash_profile .profile
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
     unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh \
@@ -180,7 +214,19 @@ if [ "$part" = interruptions ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/interruption-checks.sh
   . "$checks/interruption-checks.sh"
 fi
-case $part in updates|failures|interruptions) exit 0 ;; esac
+if [ "$part" = helper ] || [ "$part" = all ]; then
+  # shellcheck source=tests/unit/portable-worker/helper-checks.sh
+  . "$checks/helper-checks.sh"
+fi
+if [ "$part" = helper-releases ] || [ "$part" = all ]; then
+  # shellcheck source=tests/unit/portable-worker/helper-release-checks.sh
+  . "$checks/helper-release-checks.sh"
+fi
+if [ "$part" = helper-interruptions ] || [ "$part" = all ]; then
+  # shellcheck source=tests/unit/portable-worker/helper-interruption-checks.sh
+  . "$checks/helper-interruption-checks.sh"
+fi
+case $part in updates|failures|interruptions|helper|helper-releases|helper-interruptions) exit 0 ;; esac
 
 fresh
 mv "$bin/docker" "$bin/disabled"

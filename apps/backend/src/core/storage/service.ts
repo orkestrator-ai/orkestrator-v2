@@ -103,6 +103,8 @@ import type { PendingAgentMailInject } from "./agent-mail-injects.js";
 import type { AgentMailSender } from "./agent-mail-store.js";
 import type { AgentMailRepository } from "./agent-mail.js";
 import type { ConfigRepository } from "./config.js";
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import type { AgentModelCatalogSource, HostModelCatalogChecks } from "./shared-model-catalogs.js";
 import type { PrResolveIdentity, ProjectsRepository } from "./projects.js";
 import type {
   AgentActivitySource,
@@ -814,23 +816,54 @@ export class StorageService {
   cacheAgentModelCatalog(
     agent: "claude",
     models: ClaudeModelCatalogEntry[],
+    source?: AgentModelCatalogSource,
   ): Promise<AgentModelCatalogCache>;
 
   cacheAgentModelCatalog(
     agent: "codex",
     models: CodexModelCatalogEntry[],
+    source?: AgentModelCatalogSource,
   ): Promise<AgentModelCatalogCache>;
 
   cacheAgentModelCatalog(
     agent: "cursor" | "grok" | "pi" | "antigravity",
     models: AgentModel[],
+    source?: AgentModelCatalogSource,
   ): Promise<AgentModelCatalogCache>;
 
   cacheAgentModelCatalog(
     agent: "claude" | "codex" | "cursor" | "grok" | "pi" | "antigravity",
     models: ClaudeModelCatalogEntry[] | CodexModelCatalogEntry[] | AgentModel[],
+    source?: AgentModelCatalogSource,
   ): Promise<AgentModelCatalogCache> {
-    return this.repos.config.cacheAgentModelCatalog(agent, models);
+    return this.repos.config.cacheAgentModelCatalog(agent, models, source);
+  }
+
+  getHostModelCatalogChecks(): Promise<HostModelCatalogChecks> {
+    return this.repos.config.getHostModelCatalogChecks();
+  }
+
+  confirmHostModelCatalog(agent: AgentPlatform, version: string): Promise<void> {
+    return this.repos.config.confirmHostModelCatalog(agent, version);
+  }
+
+  forgetHostModelCatalogCheck(agent: AgentPlatform): Promise<void> {
+    return this.repos.config.forgetHostModelCatalogCheck(agent);
+  }
+
+  announceModelCatalogChanged(agent: AgentPlatform): void {
+    this.repos.config.announceModelCatalogChanged(agent);
+  }
+
+  listOpenCodeModelCatalogScopes(): Promise<string[]> {
+    return this.repos.config.listOpenCodeModelCatalogScopes();
+  }
+
+  cacheHostOpenCodeModels(
+    models: OpenCodeModelCatalogEntry[],
+    target: { hostScope: string; projectId?: string },
+  ): Promise<boolean> {
+    return this.repos.config.cacheHostOpenCodeModels(models, target);
   }
 
   getOpenCodeModelCatalog(projectId: string): Promise<OpenCodeModelCatalogSnapshot | null> {

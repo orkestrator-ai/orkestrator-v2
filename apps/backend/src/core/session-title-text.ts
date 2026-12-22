@@ -7,6 +7,7 @@
  * whichever model writes the title.
  */
 import { stripCoordinatorContext } from "@orkestrator/protocol/coordinator";
+import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { stripTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 
@@ -19,13 +20,15 @@ export const SESSION_TITLE_FALLBACK_LENGTH = 80;
 
 /**
  * The user's own words from a first message: no coordinator preamble, no
- * framed provider guidance, no quoted annotation envelope, whitespace
- * collapsed. Empty when nothing of the user's remains. A generator is a
+ * framed provider guidance, no quoted annotation envelope, each `@` mention
+ * reference folded to the mention the user typed, whitespace collapsed. Empty when nothing of the user's remains. A generator is a
  * separate CLI run, so it must never see the coordinator's authority block or
  * the ids inside it.
  */
 export function sessionTitleSourceText(message: string): string {
-  return stripTranscriptAnnotations(stripSystemInstructions(stripCoordinatorContext(message)))
+  return foldMentionReferences(
+    stripTranscriptAnnotations(stripSystemInstructions(stripCoordinatorContext(message))),
+  )
     .replace(/\s+/g, " ")
     .trim();
 }

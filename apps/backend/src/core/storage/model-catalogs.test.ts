@@ -789,3 +789,65 @@ describe("host agent model catalogue cache", () => {
     });
   });
 });
+
+describe("a host download of OpenCode's models", () => {
+  const rows = (...ids: string[]) =>
+    ids.map((id) => ({ id, name: id, provider: id.split("/")[0]! }));
+  const host = { hostScope: "host" };
+
+  test("records what it contributed to a project, privately and across live saves", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const ids = async (scope: string) =>
+        (await storage.getOpenCodeModelCatalog(scope))?.models.map((model) => model.id);
+      // Only this project was refreshed, so the host scope knows nothing of it.
+      const p1 = { ...host, projectId: "constructor" };
+      expect(await storage.cacheHostOpenCodeModels(rows("zen/a", "zen/b"), p1)).toBe(true);
+      expect(await ids("host")).toBeUndefined();
+      await storage.cacheOpenCodeModelCatalog("constructor", rows("own/x", "zen/a", "zen/b"), [
+        "own",
+      ]);
+      expect(await storage.cacheHostOpenCodeModels(rows("zen/b"), p1)).toBe(true);
+      expect(await ids("constructor")).toEqual(["own/x", "zen/b"]);
+      expect(await storage.cacheHostOpenCodeModels(rows("zen/b"), p1)).toBe(false);
+      const snapshot = await storage.getOpenCodeModelCatalog("constructor");
+      expect(snapshot?.connectedProviderIds).toEqual(["own"]);
+      expect(snapshot).not.toHaveProperty("hostModelIds");
+      await expect(storage.cacheHostOpenCodeModels([], host)).rejects.toThrow("at least one model");
+    });
+  });
+});
+
+describe("who confirmed a saved model list", () => {
+  const list = (id: string) => [{ id, name: id }];
+
+  test("a container's list fills an empty cache but never replaces a saved one", async () => {
+    await withTemporaryStorage(async (storage) => {
+      await storage.cacheAgentModelCatalog("claude", list("container"), { fillOnly: true });
+      expect((await storage.getAgentModelCatalogCache()).claude?.models).toEqual(list("container"));
+      await storage.cacheAgentModelCatalog("claude", list("host"), { hostVersion: "2" });
+      await storage.cacheAgentModelCatalog("claude", list("container"), { fillOnly: true });
+      expect((await storage.getAgentModelCatalogCache()).claude?.models).toEqual(list("host"));
+    });
+  });
+
+  test("records the host's version even when the list is unchanged, and keeps it across other saves", async () => {
+    await withTemporaryStorage(async (storage) => {
+      await storage.cacheAgentModelCatalog("claude", list("a"));
+      expect(await storage.getHostModelCatalogChecks()).toEqual({});
+      await storage.cacheAgentModelCatalog("claude", list("a"), { hostVersion: "2" });
+      await storage.cacheAgentModelCatalog("codex", list("b"));
+      await storage.confirmHostModelCatalog("opencode", "3");
+      expect(await storage.getHostModelCatalogChecks()).toMatchObject({
+        claude: { version: "2" },
+        opencode: { version: "3" },
+      });
+      await storage.forgetHostModelCatalogCheck("claude");
+      expect(Object.keys(await storage.getHostModelCatalogChecks())).toEqual(["opencode"]);
+      const cache = await storage.getAgentModelCatalogCache();
+      expect(cache.claude?.models).toEqual(list("a"));
+      expect(cache.codex?.models).toEqual(list("b"));
+      // Kept out of what clients read.
+      expect(Object.keys(cache).toSorted()).toEqual(["claude", "codex", "schemaVersion"]);
+    });
+  });
+});

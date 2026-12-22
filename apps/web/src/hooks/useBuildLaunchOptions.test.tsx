@@ -11,6 +11,7 @@ import { configStore } from "@/stores/configStore";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { FALLBACK_CLAUDE_MODELS } from "@/lib/claude-fallback-models";
 import { appCommandStore } from "@/test/app-command-store";
+import { MODEL_CATALOG_REFRESHED_EVENT } from "@/lib/model-catalog-refreshed";
 
 import { NodeScopeProvider, WindowScopeProvider } from "@/lib/node-scope/providers";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
@@ -164,6 +165,25 @@ describe("useBuildLaunchOptions", () => {
 
     expect(getCachedOpenCodeModelCatalogMock).not.toHaveBeenCalled();
     expect(result.current.favoriteOpenCodeModelIds).toEqual(["provider/model-b"]);
+  });
+
+  test("keeps the OpenCode list on screen while a refreshed one is read", async () => {
+    const snapshot = (name: string) => ({
+      projectId: "project-1",
+      models: [{ id: "provider/model-a", name, provider: "Provider A" }],
+    });
+    getCachedOpenCodeModelCatalogMock.mockImplementation(async () => snapshot("Before") as never);
+    const { result } = renderHookInAppCommandScope(() => useBuildLaunchOptions("project-1", true));
+    await flushPromises();
+    const names = () => result.current.catalog.opencode?.map((model) => model.name);
+    expect(names()).toEqual(["Before"]);
+    const next = Promise.withResolvers<never>();
+    getCachedOpenCodeModelCatalogMock.mockImplementation(() => next.promise);
+    act(() => void window.dispatchEvent(new Event(MODEL_CATALOG_REFRESHED_EVENT)));
+    await flushPromises();
+    expect(names()).toEqual(["Before"]);
+    await act(async () => next.resolve(snapshot("After") as never));
+    expect(names()).toEqual(["After"]);
   });
 
   test("builds the OpenCode catalog from the project's cached models", async () => {

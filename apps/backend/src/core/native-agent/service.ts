@@ -1130,6 +1130,7 @@ export class NativeAgentService {
       stageImages: (images) => this.stageImages(environmentId, images),
       environment: this.providerEnvironment(environmentId),
       planUsage: this.options.planUsage,
+      claudeDefaultModel: this.options.claudeDefaultModel,
       ...this.openCodeServer(environmentId),
       ...(containerId
         ? {

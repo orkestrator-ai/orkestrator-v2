@@ -349,6 +349,8 @@ export function maintenanceIssues(snapshot: HostMaintenanceSnapshot): string[] {
         ? `Orkestrator ${snapshot.updater.latestVersion} is available`
         : "An Orkestrator update is available",
     );
+  } else if (snapshot.worker?.containerOutdated) {
+    issues.push("The worker container is out of date");
   }
   for (const tool of snapshot.tools ?? []) {
     if (tool.source === "missing") issues.push(`${tool.name} is missing`);

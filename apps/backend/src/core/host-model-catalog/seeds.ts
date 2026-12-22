@@ -30,6 +30,14 @@ export type HostCatalogSeedAttempt = {
   now(): number;
 };
 
+/** What was asked for since the last policy check (`policy.ts`). */
+export type HostCatalogCheckRequest = {
+  /** The application or the backend started. */
+  restart: boolean;
+  /** Platforms whose login changed. */
+  signedIn: ReadonlySet<AgentPlatform>;
+};
+
 /** OpenCode's catalogue is per project; every other platform's is host-wide. */
 function seedKey(agent: AgentPlatform, projectId?: string): string {
   return agent === "opencode" ? `opencode:${projectId ?? ""}` : agent;
@@ -38,7 +46,8 @@ function seedKey(agent: AgentPlatform, projectId?: string): string {
 /**
  * One backend's host catalogue seeds: the single flight per platform (and
  * project, for OpenCode), the failure cooldown, and the generation a sign-in
- * bumps. Owned by `LocalServerRuntime` as `catalogSeeds`, so a second backend
+ * bumps, and the queue that runs background downloads one at a time. Owned by
+ * `LocalServerRuntime` as `catalogSeeds`, so a second backend
  * in one process neither joins this one's download, which writes this
  * backend's storage, nor waits out its cooldown
  * (docs/architecture/backend-runtime.md). `seed.ts` runs
@@ -48,6 +57,57 @@ export class HostCatalogSeeds {
   private readonly failedAt = new Map<string, number>();
   private readonly generations = new Map<string, number>();
   private readonly flights = new Map<string, { generation: number; promise: Promise<boolean> }>();
+  /** Settles when the last {@link exclusive} run does. */
+  private tail: Promise<unknown> = Promise.resolve();
+  private queuedCheck: Promise<void> | undefined;
+  /** The first check of a backend's life follows its start. */
+  private restartDue = true;
+  private readonly signedIn = new Set<AgentPlatform>();
+  private readonly loginRevisions = new Map<AgentPlatform, number>();
+
+  /** Runs background downloads one after another, so a machine never starts several bridges for them. */
+  exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(run);
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
+
+  /** Makes the next check hold lists to the application-start age limit. */
+  requestRestartCheck(): void {
+    this.restartDue = true;
+  }
+
+  /** Makes the next check download `agent`'s list whatever its age. */
+  requestSignInRefresh(agent: AgentPlatform): void {
+    this.resetCooldown(agent);
+    this.signedIn.add(agent);
+    this.loginRevisions.set(agent, this.loginRevision(agent) + 1);
+  }
+
+  /**
+   * Counts `agent`'s sign-ins in this backend. A download that started under an
+   * earlier one read the previous login's models: it is neither joined by a
+   * later download nor saved, whether a check or Settings' Refresh started it.
+   */
+  loginRevision(agent: AgentPlatform): number {
+    return this.loginRevisions.get(agent) ?? 0;
+  }
+
+  /**
+   * Queues one policy check behind the running downloads. Requests made before
+   * it starts share it, so any number of picker reads cost at most the check
+   * that is running and one more.
+   */
+  check(run: (due: HostCatalogCheckRequest) => Promise<void>): Promise<void> {
+    this.queuedCheck ??= this.exclusive(() => {
+      this.queuedCheck = undefined;
+      const request = { restart: this.restartDue, signedIn: new Set(this.signedIn) };
+      this.restartDue = false;
+      this.signedIn.clear();
+      return run(request);
+    });
+    return this.queuedCheck;
+  }
 
   /** Forget recorded failures for a platform, for example because the user just signed in. */
   resetCooldown(agent: AgentPlatform): void {

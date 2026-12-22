@@ -49,7 +49,8 @@ import { PullRequestCheckRow } from "./PullRequestCheckRow";
 import { PullRequestCommentCard } from "./PullRequestCommentCard";
 import { labelChipStyle } from "./pull-request-format";
 import { CommentComposer, MarkdownBody, UserAvatar, errorMessage } from "./pull-request-shared";
-import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { useScopeApi } from "@/hooks/useScopeBackend";
+import * as githubPullRequests from "@/lib/backend/github-pull-requests";
 
 export type SortOrder = "newest" | "oldest";
 
@@ -156,7 +157,7 @@ function ReviewersRow({
   pullRequest: GitHubPullRequestRef;
   detail: GitHubPullRequestDetail;
 }) {
-  const nodeBackend = useScopeBackend();
+  const nodeBackend = useScopeApi(githubPullRequests.createGithubPullRequestsApi, githubPullRequests);
   const setReviewers = usePullRequestsStore((state) => state.setReviewers);
   // Each toggle shows at once (ui-performance 2006, FB-10b); only the person
   // whose request is still in flight waits.
@@ -307,7 +308,7 @@ function LabelsRow({
   pullRequest: GitHubPullRequestRef;
   detail: GitHubPullRequestDetail;
 }) {
-  const nodeBackend = useScopeBackend();
+  const nodeBackend = useScopeApi(githubPullRequests.createGithubPullRequestsApi, githubPullRequests);
   const changeLabel = usePullRequestsStore((state) => state.changeLabel);
   const pendingPrefix = `labels:${gitHubPullRequestKey(pullRequest)}:`;
   const pendingLabels = usePullRequestsStore(

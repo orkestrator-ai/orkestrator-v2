@@ -18,7 +18,8 @@ import type {
   GitHubPullRequestRef,
 } from "@orkestrator/protocol/github-pull-requests";
 import { Button } from "@/components/ui/button";
-import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { useScopeApi } from "@/hooks/useScopeBackend";
+import * as githubPullRequests from "@/lib/backend/github-pull-requests";
 import { cn } from "@/lib/utils";
 import { ErrorNotice, SkeletonLines, errorMessage, openExternalLink } from "./pull-request-shared";
 
@@ -77,7 +78,7 @@ function FailedCheckLog({
   name: string;
   fallbackUrl: string;
 }) {
-  const backend = useScopeBackend();
+  const backend = useScopeApi(githubPullRequests.createGithubPullRequestsApi, githubPullRequests);
   const { owner, repo } = pullRequest;
   const [log, setLog] = useState<GitHubFailedCheckLog | null>(null);
   const [error, setError] = useState<string | null>(null);

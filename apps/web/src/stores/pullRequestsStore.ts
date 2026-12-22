@@ -1,4 +1,4 @@
-import * as backend from "@/lib/backend";
+import * as githubPullRequests from "@/lib/backend/github-pull-requests";
 import { backendApiForScope } from "@/lib/backend/client";
 import {
   createGithubPullRequestsApi,
@@ -547,7 +547,7 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
      */
     const baseRefreshPending = new Set<string>();
     /** The scope's node's GitHub commands (the named exports on the app's command scope). */
-    const api = () => backendApiForScope(scope, createGithubPullRequestsApi, backend);
+    const api = () => backendApiForScope(scope, createGithubPullRequestsApi, githubPullRequests);
     const reloadDetail = (ref: GitHubPullRequestRef) => get().loadDetail(ref);
     const reloadTimelineIfLoaded = (ref: GitHubPullRequestRef) => {
       const key = gitHubPullRequestKey(ref);

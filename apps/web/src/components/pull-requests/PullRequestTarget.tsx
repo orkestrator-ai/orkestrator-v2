@@ -21,7 +21,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDelayedFlag } from "@/hooks/useDelayedFlag";
-import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { useScopeApi } from "@/hooks/useScopeBackend";
+import * as githubPullRequests from "@/lib/backend/github-pull-requests";
 import { usePullRequestsStore } from "@/stores/pullRequestsStore";
 import { errorMessage } from "./pull-request-shared";
 
@@ -81,7 +82,7 @@ function TargetDialog({
   saving,
   onDone,
 }: TargetProps & { saving: boolean; onDone: () => void }) {
-  const backend = useScopeBackend();
+  const backend = useScopeApi(githubPullRequests.createGithubPullRequestsApi, githubPullRequests);
   const changeBase = usePullRequestsStore((state) => state.changeBase);
   const [expected] = useState(detail.baseRef);
   const [value, setValue] = useState("");

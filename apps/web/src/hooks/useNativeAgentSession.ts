@@ -1848,6 +1848,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           ? { contextUsage: current.contextUsage }
           : {}),
         ...(hasAuthoritativeState && current.goal ? { goal: current.goal } : {}),
+        ...(hasAuthoritativeState && current.suborks ? { suborks: current.suborks } : {}),
         ...(hasAuthoritativeState && current.policy ? { policy: current.policy } : {}),
         ...(hasAuthoritativeState && current.rateLimits ? { rateLimits: current.rateLimits } : {}),
         ...(current?.runtime ? { runtime: current.runtime } : {}),
@@ -2046,6 +2047,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           : {}),
         ...(value.contextUsage ? { contextUsage: value.contextUsage } : {}),
         ...(value.goal ? { goal: value.goal } : {}),
+        ...(value.suborks ? { suborks: value.suborks } : {}),
         ...(value.policy ? { policy: value.policy } : {}),
         ...(value.rateLimits ? { rateLimits: value.rateLimits } : {}),
         ...(current?.runtime ? { runtime: current.runtime } : {}),

@@ -522,6 +522,38 @@ describe("useNativeAgentSession progressive view", () => {
     expect(result.current.projection?.goal).toBeUndefined();
   });
 
+  test("suborks on session state reach the projection, survive a transcript read and clear", async () => {
+    const suborks = [
+      {
+        id: "batch-1",
+        createdAt: "2026-12-22T16:18:00.000Z",
+        status: "running" as const,
+        delivery: "waiting" as const,
+        suborks: [
+          { id: "a", name: "Astra opinion", agent: "codex" as const, status: "running" as const },
+        ],
+      },
+    ];
+    transcriptUpdates = [() => transcriptSnapshot("transcript-1", [message("m1")])];
+    stateUpdates = [() => stateSnapshot("state-1", { suborks })];
+    const { result } = renderSession();
+    await waitFor(() => expect(result.current.projection?.suborks).toEqual(suborks));
+    await waitFor(() => expect(result.current.projection?.messages).toHaveLength(1));
+
+    transcriptUpdates = [() => transcriptSnapshot("transcript-2", [message("m1"), message("m2")])];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.projection?.messages).toHaveLength(2);
+    expect(result.current.projection?.suborks).toEqual(suborks);
+
+    stateUpdates = [() => stateSnapshot("state-2")];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.projection?.suborks).toBeUndefined();
+  });
+
   describe("while the owner holds sending", () => {
     const renderHeld = (sendingHeld: boolean, initialProviderSessionId?: string) =>
       renderHookInAppCommandScope(

@@ -469,6 +469,13 @@ function keysExcept(live: string): string[] {
   return Array.from(rowRenders.keys()).filter((key) => key !== live);
 }
 
+test("the session state's suborks reach the transcript as a group row", async () => {
+  // No store write here: the row has to come through the tab's own reads.
+  await renderTab();
+  const ids = Array.from(rowObjects.values()).flatMap((rows) => rows.map((row) => row.id));
+  expect(ids).toContain("subork-group-batch-1");
+});
+
 test("a streaming turn keeps every settled derived row's object", async () => {
   const sessionKey = await renderTab();
   await streamBatch(sessionKey, "Summary:");

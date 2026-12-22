@@ -335,3 +335,17 @@ describe("steer qualification cache", () => {
     expect(probes(requests)).toBe(2);
   });
 });
+
+test("a session can interrupt for a steer only when its bridge says so", async () => {
+  for (const [body, expected] of [
+    [{ dispatch: "unknown", interrupt: true }, true],
+    [{ dispatch: "unknown" }, false],
+    [{ dispatch: "nonsense", interrupt: true }, false],
+  ] as const) {
+    const { provider, requests } = httpProvider(() => Response.json(body), claudeConnection);
+    await provider.steerSupported!(SESSION_ID);
+    await expect(provider.steerInterruptSupported!(SESSION_ID)).resolves.toBe(expected);
+    // One probe answers both questions; only a refusal is asked again.
+    expect(requests).toHaveLength(body.dispatch === "unknown" ? 1 : 2);
+  }
+});

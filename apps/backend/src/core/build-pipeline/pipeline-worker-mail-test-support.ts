@@ -85,9 +85,11 @@ export function pipelineSnapshot(
 /** A scripted provider: records steers and answers as the test sets it up. */
 export class ScriptedSteerProvider {
   steerable = true;
-  recoveredSteer: "dispatched" | "absent" | "unknown" = "unknown";
+  recoveredSteer: "dispatched" | "waiting" | "absent" | "unknown" = "unknown";
   activeRun: "running" | "idle" = "running";
   nextOutcome: NativeAgentSessionActionOutcome["outcome"] = "applied";
+  /** An applied steer the agent has not read yet. */
+  reading: "waiting" | undefined;
   readonly steers: Array<{ sessionId: string; text: string; requestId: string }> = [];
 
   provider(): BuildPipelineProvider {
@@ -102,7 +104,10 @@ export class ScriptedSteerProvider {
       ) => {
         if (action.kind !== "steer") throw new Error("unexpected action");
         this.steers.push({ sessionId, text: action.text, requestId: action.requestId });
-        return { outcome: this.nextOutcome } as NativeAgentSessionActionOutcome;
+        return {
+          outcome: this.nextOutcome,
+          ...(this.reading ? { reading: this.reading } : {}),
+        } as NativeAgentSessionActionOutcome;
       },
     } as unknown as BuildPipelineProvider;
   }

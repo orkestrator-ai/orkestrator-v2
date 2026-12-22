@@ -597,6 +597,74 @@ describe("a request that is not the resume's own", () => {
   });
 });
 
+describe("a steer the agent had not read when the limit stopped its turn", () => {
+  async function withWaitingSteer(run: (bench: Bench) => Promise<void>): Promise<void> {
+    await withBench(async (bench) => {
+      // The steer waits, so it is the session's newest request when the turn ends.
+      await bench.storage.dispatchNativeAgentSteerOnce(
+        KEY,
+        {
+          requestId: "steer-1",
+          text: "Use bun instead",
+          inputDigest: "a".repeat(64),
+          expectedRunId: "run-1",
+          state: "prepared",
+          createdAt: bench.iso(),
+        },
+        async () => ({ outcome: "applied", reading: "waiting" }),
+      );
+      bench.automatic = true;
+      await bench.stop({ requestId: "steer-1" });
+      expect(await bench.record()).toMatchObject({ requestId: "steer-1", state: "scheduled" });
+      await run(bench);
+    });
+  }
+  const settle = (bench: Bench, status: "absent" | "dispatched") =>
+    bench.storage.settleWaitingNativeAgentSteers(KEY, [
+      { requestId: "steer-1", expectedRunId: "run-1", status },
+    ]);
+
+  test("holds the resume until it is settled, and one that was read lets it go", async () => {
+    await withWaitingSteer(async (bench) => {
+      await bench.at(DUE);
+      expect(bench.attempts).toEqual([]);
+      expect(await settle(bench, "dispatched")).toEqual({ settled: true, remaining: 0 });
+      await bench.at(DUE + 60_000);
+      expect(bench.delivered).toEqual(["usage-limit-resend:1:steer-1"]);
+    });
+  });
+
+  test("goes back to the queue and withdraws the resume, but the offer stays", async () => {
+    await withWaitingSteer(async (bench) => {
+      const before = (await bench.record())!.revision!;
+      expect(await settle(bench, "absent")).toEqual({ settled: true, remaining: 0 });
+      expect(await bench.record()).toEqual(
+        expect.objectContaining({
+          requestId: "request-1",
+          state: "available",
+          resetsAt: RESET_ISO,
+          revision: before + 1,
+        }),
+      );
+      await bench.at(DUE);
+      expect(bench.attempts).toEqual([]);
+      await bench.act("now");
+      await bench.settle();
+      expect(bench.delivered).toEqual([RESEND]);
+    });
+  });
+
+  test("cannot be passed by a resume set while it waits", async () => {
+    await withWaitingSteer(async (bench) => {
+      await bench.act("cancel", "tab-1", "steer-1");
+      await expect(bench.act("schedule", "tab-1", "steer-1")).rejects.toThrow(
+        "still being confirmed",
+      );
+      expect(await bench.record()).toMatchObject({ state: "available" });
+    });
+  });
+});
+
 describe("an account switch and a pending resume", () => {
   test("work the switch continued is not sent again at the reset", async () => {
     await withBench(async (bench) => {

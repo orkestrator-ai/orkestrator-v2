@@ -3481,7 +3481,8 @@ every round. There is no pane tab for any of them; the mailbox is the worker.
   request id is kept on the session (`mailDeliveries`) so a claim interrupted
   by a restart is reconciled against it. `deliverNow` steers into the running
   turn through the pipeline (`BuildPipelineWorkerMail.steer`, under the
-  pipeline lock) and reports `steered`; an agent that cannot steer reports
+  pipeline lock) and reports `steered`, or `verifying` while Claude has yet to
+  read it; an agent that cannot steer reports
   `unsupported, queued`; a worker between turns reports `queued until idle`.
   Fan-out reviewers and consolidation claim their own queued mail before
   accepting a result. Each mail turn rotates the result key and preserves the
@@ -3590,7 +3591,7 @@ does) and returns `deliverNow` with a `deliverNowNote`
 | `delivered` | The worker was idle, so it went out as a new turn. |
 | `queued until idle` | The steer did not happen (refused, too large, busy gate); it is delivered when the turn ends. |
 | `unsupported, queued` | The agent cannot take mail mid-turn (a tmux agent, which also gets the `steer-unsupported` hold note, or a provider without `steer`); delivered when the turn ends. |
-| `verifying` | The steer was handed off without an answer. It is checked against the steer journal and never offered twice. |
+| `verifying` | The steer was handed off without an answer, or a pipeline or review worker has not read it yet. It is checked against the steer journal and never offered twice; unread when the turn ends, it becomes the worker's next turn, or expires if the worker has ended. |
 | `not queued` | The message was bounced, stored, held by a budget, or blocked by paused messaging or an unavailable environment; the note names the reason. |
 
 The result includes the post-drain placement, reason and injection provenance.

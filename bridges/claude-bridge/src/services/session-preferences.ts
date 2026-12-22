@@ -23,6 +23,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import type { NativeAgentSteerReading } from "@orkestrator/protocol/native-agent";
 import { claudeSessionPreferencesDir } from "./claude-home.js";
 import {
   currentProcessIdentity,
@@ -186,10 +187,15 @@ function parseShellTaskDetails(value: unknown): ClaudeShellTaskDetails | undefin
 
 export interface ClaudeSteerPreferenceEntry {
   requestId: string;
+  inputUuid?: string;
   inputDigest: string;
   expectedRunId: string;
   state: "prepared" | "dispatched" | "absent" | "unknown" | "capacity-exceeded";
   createdAt: number;
+  /** See `ClaudeSteerJournalEntry`. */
+  reading?: NativeAgentSteerReading;
+  rolloutOffset?: number;
+  interrupted?: true;
 }
 
 export interface ClaudeLocalTranscriptEntry {
@@ -706,10 +712,23 @@ function parseSteerJournalEntry(value: unknown): ClaudeSteerPreferenceEntry | un
   }
   return {
     requestId,
+    ...(typeof record.inputUuid === "string" && /^[0-9a-f-]{36}$/.test(record.inputUuid)
+      ? { inputUuid: record.inputUuid }
+      : {}),
     inputDigest,
     expectedRunId,
     state,
     createdAt: record.createdAt,
+    ...(record.reading === "waiting" ||
+    record.reading === "read" ||
+    record.reading === "unread" ||
+    record.reading === "unknown"
+      ? { reading: record.reading }
+      : {}),
+    ...(Number.isSafeInteger(record.rolloutOffset) && (record.rolloutOffset as number) >= 0
+      ? { rolloutOffset: record.rolloutOffset as number }
+      : {}),
+    ...(record.interrupted === true ? { interrupted: true as const } : {}),
   };
 }
 

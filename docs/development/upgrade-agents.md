@@ -1538,6 +1538,15 @@ What changed between 0.3.326 and 0.3.335, and where it went:
   model but is written `isMeta: true` and left out of `getSessionMessages`,
   so a reload loses it; the `/steer` route's `relayed` flag stays opt-in and
   the backend does not send it. Re-run the probe on a bump.
+- Steering is built on what the CLI was recorded doing with a message written
+  into a running turn (`now`, `next`, moving the command to the background,
+  interrupting; 2.1.354). On a bump, run
+  `env -u CLAUDE_CLI_PATH bun test src/services/claude-steer-priority.live.test.ts`
+  in `bridges/claude-bridge` (credential-free, about 15 s). If it differs,
+  record again with `claude-steer-priority.live-probe.ts --write` and re-check
+  the rules in
+  [claude-steering.md](../architecture/claude-steering.md#steering-waits-for-the-current-step)
+  against the diff.
 - Claude reports no Retry-After for a failed turn: the CLI honours the
   header inside its own `api_retry` loop (`retry_delay_ms`), and a usage
   limit's reset is already `failedTurn.resetsAt`. The bridge sets no

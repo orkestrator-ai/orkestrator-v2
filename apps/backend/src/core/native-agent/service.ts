@@ -77,6 +77,7 @@ import {
   ProviderUnavailableError,
   ACP_SESSION_CREATE_ATTEMPTS,
   ACP_SESSION_CREATE_RETRY_BASE_MS,
+  isEnvironmentReadyForAgents,
 } from "./service-shared.js";
 import { schedulingEnabled } from "../commands/index.js";
 import {
@@ -156,6 +157,7 @@ import {
 } from "./observation.js";
 import { NativeAgentTurnRecovery } from "./turn-recovery.js";
 import { NativeAgentUsageLimitResend } from "./usage-limit-resend.js";
+import { NativeAgentWaitingSteers } from "./waiting-steers.js";
 import { NativeAgentUsageLimitResumes } from "./usage-limit-resume.js";
 import { NativeAgentCatalogCache } from "./catalog-cache.js";
 import { NativeAgentInteractionTracker } from "./interaction-tracker.js";
@@ -412,6 +414,7 @@ export class NativeAgentService {
   private readonly launches: NativeAgentLaunchActivityReconciler;
   /** Prompt-queue drains, session work fences and parked-dispatch settles. */
   private readonly promptQueues: NativeAgentPromptQueueDispatcher;
+  private readonly waitingSteers: NativeAgentWaitingSteers;
   /** The goal loop. Public so the turn-end edge and agent tools can reach it. */
   readonly goals: NativeAgentGoalService;
   /** Stop, resume, fork, session actions, sign-in, controls and interaction answers. */
@@ -817,6 +820,17 @@ export class NativeAgentService {
         this.promptQueues.scheduleAmbiguousDispatchSettle(input, key, requestId, provider),
       scheduleAmbiguousSteerSettle: (input, key, requestId, provider) =>
         this.promptQueues.scheduleAmbiguousSteerSettle(input, key, requestId, provider),
+      watchWaitingSteers: (session) => this.waitingSteers.watch(session),
+    });
+    this.waitingSteers = new NativeAgentWaitingSteers({
+      storage,
+      isStopped: () => this.stopped,
+      trackScan: (task) => this.trackScan(task),
+      environmentRunning: async (environmentId) =>
+        isEnvironmentReadyForAgents(await this.assertEnvironmentLive(environmentId)),
+      provider: (input) => this.provider(input, "read"),
+      notifyQueue: (queueKey) => this.notifyPromptQueueChanged(queueKey),
+      refreshProjection: (input) => this.projections.refreshProjectionState(input),
     });
     this.removeProjectionCacheGauges = recurringDiagnosticsRegistry.addCacheSource(
       "native-projection",
@@ -849,6 +863,7 @@ export class NativeAgentService {
         this.promptDispatch.settleAmbiguousDispatch(input, key, requestId, provider),
       settleAmbiguousSteer: (input, key, requestId, provider) =>
         this.promptDispatch.settleAmbiguousSteer(input, key, requestId, provider, "background"),
+      wakeWaitingSteers: (session) => this.waitingSteers.wake(session),
     });
     this.launches = new NativeAgentLaunchActivityReconciler({
       storage,
@@ -1087,6 +1102,7 @@ export class NativeAgentService {
       goals: this.goals,
       handoffs: this.handoffs,
       signInResends: this.signInResends,
+      wakeWaitingSteers: (session) => this.waitingSteers.wake(session),
       now: () => this.now(),
       assertAcceptingWork: () => this.assertAcceptingWork(),
       assertEnvironmentLive: (environmentId) => this.assertEnvironmentLive(environmentId),
@@ -1749,6 +1765,7 @@ export class NativeAgentService {
     await Promise.allSettled([
       this.trackScan(this.launches.launchScan()),
       this.trackScan(this.promptQueues.queueScan()),
+      this.waitingSteers.start(),
     ]);
     if (this.stopped) return;
     await this.usageLimitResumes.start();
@@ -2596,7 +2613,7 @@ export class NativeAgentService {
 
   /** One renderer request transfers a queue item into the backend-owned receipt. */
   steerQueuedPrompt(
-    input: NativeAgentProjectionInput & { messageId: string },
+    input: NativeAgentProjectionInput & { messageId: string; interrupt?: boolean },
   ): Promise<NativeAgentSessionActionOutcome | null> {
     return this.promptDispatch.steerQueuedPrompt(input);
   }
@@ -3194,6 +3211,7 @@ export class NativeAgentService {
     this.unsubscribeObservationWakeups?.();
     this.unsubscribeObservationWakeups = null;
     this.promptQueues.stopScheduling();
+    this.waitingSteers.dispose();
     await Promise.allSettled([
       ...this.projections.pendingRefreshes(),
       ...this.catalogs.pendingWork(),

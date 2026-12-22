@@ -34,10 +34,21 @@ afterEach(() => {
   setClaudeSteerTestHooks();
 });
 
+/** Such a CLI never says when it reads a steer, so its row is written at once. */
+const CLI_WITHOUT_LIFECYCLE = ["interrupt_receipt_v1"];
+
+/** The CLI's frame for a message it is about to put in a model request. */
+const readFrame = (uuid: string) => ({
+  type: "command_lifecycle",
+  command_uuid: uuid,
+  state: "started",
+});
+
 describe("Claude steer journal and transcript", () => {
   test("pushes once, records the user row, and is idempotent for the same request", async () => {
     const session = createSession("Steer");
     track(session.id);
+    session.sdkCapabilities = CLI_WITHOUT_LIFECYCLE;
     const pushed: unknown[] = [];
     session.status = "running";
     session.latestTurnGeneration = 7;
@@ -68,6 +79,7 @@ describe("Claude steer journal and transcript", () => {
   test("refuses a reused request id that carries different text", async () => {
     const session = createSession("Steer conflict");
     track(session.id);
+    session.sdkCapabilities = CLI_WITHOUT_LIFECYCLE;
     session.status = "running";
     session.latestTurnGeneration = 3;
     session.queryControl = { pushInput: () => true };
@@ -88,6 +100,7 @@ describe("Claude steer journal and transcript", () => {
   test("pins the expected run and splits the live assistant row", async () => {
     const session = createSession("Split");
     track(session.id);
+    session.sdkCapabilities = CLI_WITHOUT_LIFECYCLE;
     const splits: string[] = [];
     session.status = "running";
     session.latestTurnGeneration = 2;
@@ -273,6 +286,7 @@ describe("Claude steer journal and transcript", () => {
       const delivered = await input.next();
       expect(delivered.done ? undefined : delivered.value.uuid).toBe(id);
     };
+    const read = (id: string) => call.push(readFrame(id));
     const result = (uuids: string[], index: number, fields: Record<string, unknown> = {}) => {
       call.push({
         type: "result",
@@ -292,7 +306,7 @@ describe("Claude steer journal and transcript", () => {
       call.finish();
       return getSessionMessages(session.id);
     };
-    return { session, prompt, call, input, promptUuid, steer, result, finish };
+    return { session, prompt, call, input, promptUuid, steer, read, result, finish };
   }
 
   test("bounds coalesced input at 64 UUIDs and definitively refuses excess steers", async () => {
@@ -341,10 +355,12 @@ describe("Claude steer journal and transcript", () => {
     await waitFor(() => turn.session.messages.some((m) => m.content === "original reply"));
     await turn.steer("first-steer");
     turn.result([turn.promptUuid], 0);
+    turn.read("first-steer");
     callText(turn.call, "first-reply", "first reply");
     await waitFor(() => turn.session.messages.some((m) => m.content === "first reply"));
     await turn.steer("second-steer");
     turn.result(["first-steer"], 1, { queued_turn_count: 0 });
+    turn.read("second-steer");
     callText(turn.call, "second-reply", "second reply");
     await waitFor(() => turn.session.messages.some((m) => m.content === "second reply"));
     expect(turn.session.status).toBe("running");
@@ -577,6 +593,7 @@ describe("Claude steer journal and transcript", () => {
           parent_tool_use_id: null,
         });
       }
+      turn.read("deferred-steer");
       turn.call.push(finalText("new-root", "steer reply"));
       const transcript = await turn.finish(["deferred-steer"]);
       const assistants = transcript.filter((m) => m.role === "assistant");
@@ -618,6 +635,8 @@ describe("Claude steer journal and transcript", () => {
       await turn.steer("side-steer-b");
       turn.call.push(finalText("old-root", "delayed original"));
       turn.result([turn.promptUuid], 0);
+      turn.read("side-steer-a");
+      turn.read("side-steer-b");
       turn.call.push(finalText("steer-root", "steer reply"));
       const transcript = await turn.finish(["side-steer-a", "side-steer-b"]);
       const assistants = transcript.filter((m) => m.role === "assistant");
@@ -646,6 +665,7 @@ describe("Claude steer journal and transcript", () => {
     for (const frame of content) turn.call.push(frame);
     turn.call.push(finalText("pre-steer", "written without the steer"));
     turn.result([turn.promptUuid], 0);
+    turn.read("late-steer");
     turn.call.push(finalText("steer-reply", "answer to the steer"));
     const transcript = await turn.finish(["late-steer"]);
 
@@ -690,11 +710,12 @@ describe("Claude steer journal and transcript", () => {
       await prompt;
       return getSessionMessages(session.id);
     };
-    return { session, call, promptUuid: first.value.uuid!, finish };
+    const read = () => call.push(readFrame(steerId));
+    return { session, call, promptUuid: first.value.uuid!, read, finish };
   }
 
   test("keeps the interrupted message on its row and starts the steer's reply on a new one", async () => {
-    const { call, promptUuid, finish } = await steerAfterFirstText("Live split");
+    const { call, promptUuid, read, finish } = await steerAfterFirstText("Live split");
 
     // CLI 2.1.284 (unchanged in 2.1.292) aborts the interrupted message and writes its final record
     // only now, after the steer, then answers the steer in a new API message.
@@ -706,6 +727,7 @@ describe("Claude steer journal and transcript", () => {
       terminal_reason: "aborted_streaming",
       user_message_uuids: [promptUuid],
     });
+    read();
     for (const frame of textStream("msg-steer", 0, "after steer")) call.push(frame);
     call.push(finalText("msg-steer", "after steer"));
     const transcript = await finish();
@@ -722,7 +744,7 @@ describe("Claude steer journal and transcript", () => {
   });
 
   test("keeps blocks the in-flight message streams after a steer on the pre-steer row", async () => {
-    const { call, finish } = await steerAfterFirstText("Continued split");
+    const { call, read, finish } = await steerAfterFirstText("Continued split");
 
     // Anything more from the message under way was produced without the steer;
     // only the next API message can have seen it.
@@ -732,6 +754,7 @@ describe("Claude steer journal and transcript", () => {
       parent_tool_use_id: null,
     });
     call.push(finalText("msg-plan", "before steer!"));
+    read();
     for (const frame of textStream("msg-steer", 0, "after steer")) call.push(frame);
     call.push(finalText("msg-steer", "after steer"));
     const transcript = await finish();
@@ -744,7 +767,7 @@ describe("Claude steer journal and transcript", () => {
     ]);
   });
 
-  // The frames CLI 2.1.284 and 2.1.292 send for a `priority: "now"` steer: a result for
+  // The frames the CLI sends when a step is stopped for a steer: a result for
   // the interrupted prompt, then the steer's own turn and result.
   const interruptedPromptResults = {
     "mid-thinking": {
@@ -802,6 +825,7 @@ describe("Claude steer journal and transcript", () => {
         ...interrupted,
         user_message_uuids: [promptUuid],
       });
+      call.push(readFrame(steerId));
       call.push({
         type: "assistant",
         uuid: "steer-reply",
@@ -846,10 +870,9 @@ describe("Claude steer journal and transcript", () => {
   }
 
   test("keeps the turn running through a steer that arrives while a command runs", async () => {
-    // Recorded from CLI 2.1.292 / Agent SDK 0.3.292: a `priority: "now"` steer
-    // no longer aborts a running foreground command. The command finishes, the
-    // interrupted prompt's result reports `aborted_tools`, and only then is the
-    // steer answered. The CLI also tracks the foreground command as a task.
+    // A result for the prompt alone, then the steer's own turn: what the CLI
+    // sends whenever a steer is not folded into the prompt's turn. The CLI also
+    // tracks the foreground command as a task.
     const session = createSession("Steer mid-command");
     track(session.id);
     const prompt = sendPrompt(session.id, "Run the slow command");
@@ -929,6 +952,7 @@ describe("Claude steer journal and transcript", () => {
       terminal_reason: "aborted_tools",
       user_message_uuids: [promptUuid],
     });
+    call.push(readFrame(steerId));
     call.push({
       type: "assistant",
       uuid: "steer-reply",

@@ -687,12 +687,12 @@ export const MAX_RESULT_INPUT_UUIDS = 64;
  * Whether a `result` closes input that a steer has since overtaken, and so
  * is not the end of the turn. Forgets every steer the result names.
  *
- * A steer is sent with `priority: "now"`, so the CLI aborts the request in
- * flight and first reports a result for the input it was answering, before it
- * starts on the steer and reports that one's own. The interrupted result is
- * `success` if text had begun streaming but `error_during_execution` while the
- * model was still thinking; taking the error as this turn's failure tore the
- * CLI down with the steer unanswered. The turn is over only once every steer
+ * A steer waits for the current step. When the model was already on its last
+ * response there is no further request to put it in, so the CLI reports a
+ * result for the input it answered, then runs the steer and reports that one's
+ * own. "Interrupt and send" gets there by stopping the step: that result is
+ * `error_during_execution`, and taking it as this turn's failure tore the CLI
+ * down with the steer unanswered. The turn is over only once every steer
  * pushed into it has been named, or the provider explicitly reports a drained
  * queue on the result naming the latest steer. A result naming no input cannot be
  * attributed, and is handled as before.

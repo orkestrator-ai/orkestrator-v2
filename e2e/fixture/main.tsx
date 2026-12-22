@@ -675,6 +675,19 @@ const attachmentQueuePrompts: Array<{ id: string; text: string; attachments?: un
   { id: "queued-plain", text: "Then run the focused tests" },
 ];
 
+/** A running Claude turn (`?interrupt`): two queued prompts and an unread steer. */
+const interruptQueuePrompts: typeof attachmentQueuePrompts = [
+  { id: "queued-schema", text: "Use the new schema for the export instead of the old one" },
+  { id: "queued-docs", text: "Then update the docs" },
+];
+const interruptWaiting = [
+  {
+    id: "steer-waiting",
+    text: "Check the staging logs before you change anything else",
+    note: "Waiting for Claude's current step",
+  },
+];
+
 /**
  * The native composer as an agent tab assembles it: `NativeComposeBar` owns the
  * layout and the secondary controls, while the primary slot carries whatever
@@ -685,6 +698,8 @@ function NativeComposeFixture() {
   const [sentCount, setSentCount] = useState(0);
   const [queueOpen, setQueueOpen] = useState(false);
   const attachmentQueue = new URLSearchParams(window.location.search).has("attachment-queue");
+  const interruptible = new URLSearchParams(window.location.search).has("interrupt");
+  const [interrupted, setInterrupted] = useState<string[]>([]);
   const [delivered, setDelivered] = useState(() =>
     attachmentQueue ? readQueuedAttachmentTranscript() : [],
   );
@@ -693,7 +708,9 @@ function NativeComposeFixture() {
       ? attachmentQueuePrompts.filter(
           (prompt) => !delivered.some((message) => message.id === prompt.id),
         )
-      : queuedComposePrompts,
+      : interruptible
+        ? interruptQueuePrompts
+        : queuedComposePrompts,
   );
   const [steered, setSteered] = useState<string[]>([]);
   const [text, setText] = useState("");
@@ -734,6 +751,7 @@ function NativeComposeFixture() {
           queue={{
             length: queued.length,
             onOpen: () => setQueueOpen(true),
+            ...(interruptible ? { waiting: interruptWaiting } : {}),
             items: queued.map((prompt) => {
               const attachments = queuedPromptAttachments(prompt);
               const steerable =
@@ -766,6 +784,13 @@ function NativeComposeFixture() {
                         dropQueued(prompt.id);
                       }
                     : undefined,
+                onInterrupt:
+                  interruptible && steeringAvailable
+                    ? () => {
+                        setInterrupted((current) => [...current, prompt.id]);
+                        dropQueued(prompt.id);
+                      }
+                    : undefined,
                 onEdit: () => {
                   setText(prompt.text);
                   dropQueued(prompt.id);
@@ -778,6 +803,11 @@ function NativeComposeFixture() {
           showAddressAll
           onAddressAll={async () => setSentCount((count) => count + 1)}
           onSend={async () => setSentCount((count) => count + 1)}
+          onInterruptAndSend={
+            interruptible && text.trim()
+              ? () => setInterrupted((current) => [...current, "draft"])
+              : undefined
+          }
           onStop={async () => {}}
           primaryControls={
             <AgentModelPicker
@@ -809,6 +839,7 @@ function NativeComposeFixture() {
         {attachmentQueue ? <QueuedAttachmentTranscript messages={delivered} /> : null}
         <output data-testid="native-send-count">{sentCount}</output>
         <output data-testid="native-steered">{steered.join(",")}</output>
+        <output data-testid="native-interrupted">{interrupted.join(",")}</output>
         <button onClick={() => setSteeringAvailable(false)}>Finish turn</button>
         <button onClick={() => setQueued([])}>Drain queue</button>
         <button onClick={() => dropQueued("queued-1")}>Externally remove head</button>
@@ -824,6 +855,11 @@ function NativeComposeFixture() {
           setSteered((current) => [...current, prompt.id]);
           dropQueued(prompt.id);
         }}
+        onInterrupt={
+          interruptible
+            ? (prompt) => setInterrupted((current) => [...current, prompt.id])
+            : undefined
+        }
       />
     </main>
   );

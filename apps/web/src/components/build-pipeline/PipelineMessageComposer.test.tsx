@@ -578,6 +578,14 @@ describe("Auto-steer off", () => {
     expect(box.value).toBe("new draft");
   });
 
+  test("a steer the agent has yet to read is not offered for sending again", () => {
+    const unread = { ...queuedMessage, requestId: "attempt-1", waiting: { sessionId: "s" } };
+    const unconfirmed = { ...queuedMessage, text: "check this one", requestId: "attempt-2" };
+    renderComposer({ ...running, pendingUserSteers: [unread, unconfirmed] });
+    expect(screen.getByText(unconfirmed.text)).toBeTruthy();
+    expect(screen.queryByText(queuedMessage.text) === null).toBe(true);
+  });
+
   test("validation blocks send and steer but keeps edit and remove available", () => {
     setAutoSteer(true);
     const box = renderComposer({

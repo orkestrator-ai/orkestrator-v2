@@ -509,7 +509,7 @@ async function isFile(path: string): Promise<boolean> {
  * holds a file of that name (the CLI names a long path's directory with a
  * hash this module does not reproduce).
  */
-async function rolloutPath(sdkSessionId: string): Promise<string | undefined> {
+export async function rolloutPath(sdkSessionId: string): Promise<string | undefined> {
   if (!SDK_SESSION_ID.test(sdkSessionId)) return undefined;
   const projects = claudeProjectsDir();
   const file = `${sdkSessionId}.jsonl`;

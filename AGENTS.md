@@ -22,6 +22,7 @@ agents may not.
 | --- | --- |
 | Any bridge, or backend code that calls bridge routes (`http-bridge/provider*`, `bridge-session-close.ts`, the activity sweep), tab close and conversation retention | [`bridges/AGENTS.md`](bridges/AGENTS.md) |
 | `bridges/claude-bridge/`, the coordinator shell allowlist | [`bridges/claude-bridge/AGENTS.md`](bridges/claude-bridge/AGENTS.md) |
+| Steering a running Claude turn (`claude-steer-*`, `steerClaudeSession`) | [claude-steering.md](docs/architecture/claude-steering.md) |
 | `bridges/codex-bridge/` | [`bridges/codex-bridge/AGENTS.md`](bridges/codex-bridge/AGENTS.md) |
 | `bridges/pi-bridge/` | [`bridges/pi-bridge/AGENTS.md`](bridges/pi-bridge/AGENTS.md) |
 | `bridges/cursor-bridge/` | [`bridges/cursor-bridge/AGENTS.md`](bridges/cursor-bridge/AGENTS.md) |

@@ -81,6 +81,8 @@ export interface NativeComposeDraft {
      * readiness: one dispatch at a time, so a second Send waits its turn.
      */
     behindSend?: boolean;
+    /** Sent with "Interrupt and send". */
+    interrupt?: boolean;
   };
   /**
    * Renderer correlation for a dispatch whose acknowledgement may be lost.

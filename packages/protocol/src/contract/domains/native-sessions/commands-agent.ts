@@ -597,9 +597,14 @@ export const steerNativeAgentQueuedPromptCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: false,
-  args: Schema.Struct({ ...sessionKey, messageId: Schema.String }),
+  args: Schema.Struct({
+    ...sessionKey,
+    messageId: Schema.String,
+    /** Stop the running step first, so this message is read next. */
+    interrupt: Schema.optionalKey(Schema.Boolean),
+  }),
   result: Schema.NullOr(SessionActionOutcomeSchema),
-  critical: [],
+  critical: ["interrupt"],
 });
 
 /** One session action (compact, share, rewind, switch branch...). */

@@ -750,10 +750,17 @@ otherwise deliver it a second time. Before contacting the provider, the backend
 saves the message and stable request id in `pendingUserSteers`, outside the
 dispatch queue. A crash or failed result save leaves that attempt retained for
 inspection, never automatically retried. Confirmed delivery removes the attempt;
-definite non-delivery restores the original queue order. Retained attempts are
+definite non-delivery restores the original queue order. A steer Claude accepted
+but has not read keeps its entry, marked `waiting`, typed `/steer` included. The
+supervisor asks about it on every pass (`build-pipeline/user-steers.ts`): read,
+it is removed; never read, it returns to the front of the queue in the order
+sent, before the stage can advance. A finished turn is held for at most five
+passes for a steer nobody can account for, which then becomes a retained
+attempt. Waiting steers count toward the queue limit. A pause settles them at
+once; a cancel, a restart or a skipped stage retains their text. Retained attempts are
 bounded by the queue count and message length limits; capacity refuses further
-steering rather than evicting uncertain text. The composer shows retained text in
-expandable notices, including after reload, and keeps an occupied draft intact.
+steering rather than evicting uncertain text. The composer shows retained text
+(not a waiting steer) in expandable notices, including after reload, and keeps an occupied draft intact.
 Sending clears the box in the frame of the press and shows the message in a
 "Sending…" chip until the backend answers, so the next message can be typed at
 once. A failed send puts its text ahead of anything typed meanwhile if the

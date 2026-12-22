@@ -13,6 +13,7 @@ import {
 } from "../claude-sign-in.js";
 import { eventEmitter } from "../event-emitter.js";
 import { liveInitializationResult } from "../live-claude-control.js";
+import { settleAnsweredSteers } from "../claude-steer-delivery.js";
 import { debugLog } from "../logger.js";
 import { appendLocalCommandResult } from "../session-manager-commands.js";
 import {
@@ -146,6 +147,27 @@ const STOPPED_TERMINAL_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Whether this is the result of a step stopped for an "Interrupt and send".
+ *
+ * A step that answers the prompt or a steer names it, and
+ * `resultSupersededBySteer` attributes the result. A continuation the CLI
+ * started after a background task names nothing (`claude-steer-priority.json`,
+ * "continuation, interrupt, then next"), and its aborted result would fail the
+ * turn while the steer it was stopped for is still to run. Counted once per
+ * interrupt, and never for a stop the user asked for.
+ */
+function resultInterruptedForSteer(turn: TurnState, result: SdkResultMessage): boolean {
+  const uuid = turn.interruptingSteerUuid;
+  if (!uuid || !STOPPED_TERMINAL_REASONS.has(result.terminal_reason ?? "")) return false;
+  turn.interruptingSteerUuid = undefined;
+  return (
+    turn.unansweredSteerUuids.has(uuid) &&
+    resultInputUuids(result).length === 0 &&
+    turn.session.interruptRequestedGeneration !== turn.turnGeneration
+  );
+}
+
+/**
  * Credit a result's `credential_expires_at` to the account of the CLI that
  * wrote it, read from that CLI's held initialize answer (no request is sent).
  * The date describes the process's login, not this turn, so every result
@@ -218,7 +240,12 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
       });
     }
   };
-  if (resultSupersededBySteer(resultMsg, turn.unansweredSteerUuids, turn.latestSteerUuid)) {
+  const interruptedForSteer = resultInterruptedForSteer(turn, resultMsg);
+  const superseded =
+    resultSupersededBySteer(resultMsg, turn.unansweredSteerUuids, turn.latestSteerUuid) ||
+    interruptedForSteer;
+  settleAnsweredSteers(turn);
+  if (superseded) {
     // The prompt was answered, if only by the interruption, so what
     // follows is no longer filtered as another input's result.
     if (resultInputUuids(resultMsg).includes(turn.promptUuid)) turn.receivedPromptResult = true;

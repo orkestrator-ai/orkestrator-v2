@@ -3,11 +3,11 @@ import {
   BUILD_STEP_INSTRUCTIONS_FRAME_CLOSE,
   BUILD_STEP_INSTRUCTIONS_FRAME_OPEN,
 } from "@orkestrator/protocol/build-pipeline-stage-instructions";
+import type { ReviewLens } from "@orkestrator/protocol/review-lens";
 import {
   REVIEW_LENS_FRAME_OPEN,
   reviewLensSection,
-  type ReviewLens,
-} from "@orkestrator/protocol/review-lens";
+} from "@orkestrator/protocol/review-lens-prompt";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import { pipeline, startInput, withService } from "./service-test-support.js";
 import {

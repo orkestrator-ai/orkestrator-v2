@@ -56,6 +56,7 @@ import type {
   NativeAgentDeliveries,
   NativeAgentDispatchOutcome,
   NativeAgentTurnLimits,
+  NativeAgentAdmission,
 } from "./native-deliveries.js";
 import type { CoordinatorsStorage } from "./coordinators.js";
 import type { BugReportsStorage } from "./bug-reports.js";
@@ -178,6 +179,7 @@ import type {
   NativeAgentSessionActionOutcome,
 } from "@orkestrator/protocol/native-agent";
 import type { UsageHistoryQuery, UsageHistoryReport } from "@orkestrator/protocol/usage-history";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 
 /**
  * The backend's storage: one facade over per-store repositories that share
@@ -1134,6 +1136,7 @@ export class StorageService {
     providerSessionId?: string;
     title?: string;
     isReviewTab?: boolean;
+    reviewTestCoverage?: ReviewTestCoverageMode;
     activate?: boolean;
     completionAction?: NativeAgentJobCompletionAction;
   }): Promise<PersistedPaneLayout> {
@@ -1497,7 +1500,7 @@ export class StorageService {
       sending: (turn?: NativeAgentTurnLimits) => void,
     ) => Promise<NativeAgentDispatchOutcome>,
     pendingDispatch?: PersistedNativeAgentPendingDispatch,
-    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentControlUpdate | undefined>,
+    admit?: (session: PersistedNativeAgentSession) => Promise<NativeAgentAdmission>,
   ): Promise<{
     session: PersistedNativeAgentSession;
     dispatched: boolean;
@@ -1529,6 +1532,12 @@ export class StorageService {
       requestId,
       signedInAt,
     );
+  }
+
+  updateNativeAgentUsageLimitStop(
+    ...args: Parameters<NativeAgentDeliveries["updateNativeAgentUsageLimitStop"]>
+  ) {
+    return this.repos.nativeAgentDeliveries.updateNativeAgentUsageLimitStop(...args);
   }
 
   takeNativeAgentSignInResend(key: string, requestId: string) {

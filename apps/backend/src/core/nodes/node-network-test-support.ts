@@ -53,6 +53,11 @@ export class MemoryNodeStorage implements NodeServiceStorage {
     return structuredClone(this.registry);
   }
 
+  /** `null` until a mutation writes the registry, as the real store answers. */
+  async getNodeRegistryStrict(): Promise<NodeRegistry | null> {
+    return this.writes.registry === 0 ? null : structuredClone(this.registry);
+  }
+
   async mutateNodeRegistry<T>(
     mutate: (current: NodeRegistry) => { next: NodeRegistry | null; result: T },
   ): Promise<T> {

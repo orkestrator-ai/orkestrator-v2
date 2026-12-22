@@ -120,6 +120,43 @@ describe("review.start", () => {
     expect(stub.sends.at(-1)!.prompt).toBe(createReviewPrompt("release/v2"));
   });
 
+  test("records the mode a review started with on its tab, whatever the settings say later", async () => {
+    const { harness, stub, projectId } = await setup();
+    await configure(harness, projectId, { prBaseBranch: "main" });
+    await harness.storage.patchGlobalConfig({ reviewTestCoverage: "lenient" });
+    await harness.storage.patchRepositoryConfig(projectId, { reviewTestCoverage: "strict" });
+    const launches = captureLaunches(harness);
+    const review = async (requestId: string) => {
+      const started = await harness.call<{ tabId: string }>(
+        "review.start",
+        { environmentId: "env-1" },
+        { requestId },
+      );
+      if (!started.ok) throw new Error(`${started.error.code}: ${started.error.message}`);
+      return started.result.tabId;
+    };
+    const recorded = async (tabId: string) => {
+      const root = (await harness.storage.getPaneLayout("env-1"))!.root as unknown as {
+        tabs: Record<string, unknown>[];
+      };
+      return root.tabs.find((tab) => tab.id === tabId)?.reviewTestCoverage;
+    };
+
+    const strictTab = await review("review-strict");
+    // A strict review's prompt is the one it always had: the tab carries the mode.
+    expect(stub.sends.at(-1)!.prompt).toBe(createReviewPrompt("main"));
+    expect(launches[0]).toMatchObject({ reviewTab: true, reviewTestCoverage: "strict" });
+
+    // The override is cleared mid-review: the tab still names the mode it runs in.
+    await harness.storage.patchRepositorySettings(projectId, {}, ["reviewTestCoverage"]);
+    expect(await recorded(strictTab)).toBe("strict");
+
+    const lenientTab = await review("review-lenient");
+    expect(stub.sends.at(-1)!.prompt).not.toBe(createReviewPrompt("main"));
+    expect(await recorded(lenientTab)).toBe("lenient");
+    expect(await recorded(strictTab)).toBe("strict");
+  });
+
   test("uses the review action default", async () => {
     const { harness } = await setup();
     const config = await harness.storage.loadConfig();
@@ -160,6 +197,29 @@ describe("launch_native_agent_job reviewTab", () => {
         harness.context,
       ),
     ).rejects.toThrow("reviewTab must be true when given");
+  });
+
+  test("takes a test coverage mode only on a review tab, and only a known one", async () => {
+    const { harness, stub } = await setup();
+    const launch = harness.commands.get("launch_native_agent_job")!;
+    for (const fields of [
+      { reviewTestCoverage: "strict" },
+      { reviewTab: true, reviewTestCoverage: "none" },
+    ]) {
+      await expect(
+        launch(
+          {
+            environmentId: "env-1",
+            requestId: "bad-mode",
+            agent: "claude",
+            prompt: "Review",
+            ...fields,
+          },
+          harness.context,
+        ),
+      ).rejects.toThrow("reviewTestCoverage must be strict or lenient, on a reviewTab launch");
+    }
+    expect(stub.sends).toHaveLength(0);
   });
 });
 

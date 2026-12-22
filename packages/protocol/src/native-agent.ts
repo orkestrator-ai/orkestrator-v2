@@ -2869,6 +2869,8 @@ export interface NativeAgentSessionProjection<TMessage = unknown> {
   recoverableDispatch?: NativeAgentRecoverableDispatch;
   /** The last parked dispatch the backend retired on its own; absent from older backends. */
   retiredDispatch?: NativeAgentRetiredDispatch;
+  /** The usage limit that stopped the last turn, and whether it resumes. Absent: none. */
+  usageLimitStop?: import("./usage-limit-resume.js").UsageLimitStopView;
   backgroundTasks?: NativeAgentBackgroundTaskSummary[];
   suggestedPrompt?: string;
   completionBlockedByBackgroundTasks?: boolean;
@@ -2979,6 +2981,8 @@ export interface NativeAgentSessionStateView {
   notices: NativeAgentNotice[];
   recoverableDispatch?: NativeAgentRecoverableDispatch;
   retiredDispatch?: NativeAgentRetiredDispatch;
+  /** The usage limit that stopped the last turn, and whether it resumes. Absent: none. */
+  usageLimitStop?: import("./usage-limit-resume.js").UsageLimitStopView;
   backgroundTasks?: NativeAgentBackgroundTaskSummary[];
   suggestedPrompt?: string;
   completionBlockedByBackgroundTasks?: boolean;

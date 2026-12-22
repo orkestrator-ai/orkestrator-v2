@@ -42,7 +42,12 @@ import {
 import { usageLimitFailure, type TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import type { CoordinatorAccountKeptReason } from "@orkestrator/protocol/coordinator-notices";
 import type { PlanUsageSnapshot } from "@orkestrator/protocol/plan-usage";
+import {
+  usageLimitRoomReading,
+  type UsageLimitRoomReading,
+} from "@orkestrator/protocol/usage-limit-resume";
 import { createLogger } from "@orkestrator/protocol/logger";
+import { coordinatorSessionAccount } from "./session-next-account.js";
 
 const log = createLogger("agent-accounts");
 
@@ -190,19 +195,33 @@ function label(snapshot: AgentAccountsSnapshot, platform: string, id: string): s
 /** Cached usage must be recent enough to describe the current short quota window. */
 export const AUTO_SWITCH_MAX_READING_AGE_MS = 5 * 60_000;
 
+function boundedSnapshot(snapshot: PlanUsageSnapshot, now: number): PlanUsageSnapshot {
+  const age = now - Date.parse(snapshot.fetchedAt);
+  return !Number.isFinite(age) || age < 0 || age > AUTO_SWITCH_MAX_READING_AGE_MS
+    ? { ...snapshot, stale: true }
+    : snapshot;
+}
+
 function boundedUsageReading(
   platform: AgentAccountPlatform,
   snapshot: PlanUsageSnapshot,
   now: number,
 ): UsageLimitReading {
-  const age = now - Date.parse(snapshot.fetchedAt);
-  return usageLimitReading(
-    platform,
-    !Number.isFinite(age) || age < 0 || age > AUTO_SWITCH_MAX_READING_AGE_MS
-      ? { ...snapshot, stale: true }
-      : snapshot,
-    now,
-  );
+  return usageLimitReading(platform, boundedSnapshot(snapshot, now), now);
+}
+
+/** What is known about whether a stopped session could run, and when. */
+export type SessionLimitReading = UsageLimitRoomReading | { status: "own-login" };
+
+/**
+ * A reading for the turn about to be sent. `login` names whose room it is, so the
+ * sender can tell whether the prompt still goes there (`sendingLogin`). Compared
+ * only; it names a person's account, so it is never logged or stored.
+ */
+export type NextTurnLimitReading = SessionLimitReading & { login?: string };
+
+function loginKey(account: AgentAccountSummary): string {
+  return `${account.id}:${JSON.stringify(account.identity)}`;
 }
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
@@ -373,6 +392,11 @@ export class AgentAccountAutoSwitcher {
   private readonly resetClaims = new Map<string, { claims: ResetClaim[]; disputed: boolean }>();
   /** When each reading `readings` took was fetched, so a hold can tell newer news from older. */
   private readonly readAt = new WeakMap<UsageLimitReading, number>();
+  /** The last forced reading of each account, for the stops that share it. */
+  private readonly roomReads = new Map<
+    string,
+    { at: number; identity: string; reading: UsageLimitRoomReading }
+  >();
   private timer: ReturnType<typeof setInterval> | undefined;
   /** Per provider, the check due when an account's 5-hour limit resets. */
   private readonly fiveHourWakes = new Map<AgentAccountPlatform, ReturnType<typeof setTimeout>>();
@@ -778,6 +802,7 @@ export class AgentAccountAutoSwitcher {
       return "unreadable";
     }
     const reading = boundedUsageReading(platform, snapshot, this.now());
+    this.noteRoomRead(key, identity, platform, snapshot);
     if (!limitConfirmedUsedUp(reading)) {
       if (reading.freshness !== "fresh") return "unreadable";
       this.confirmed.delete(key);
@@ -792,6 +817,97 @@ export class AgentAccountAutoSwitcher {
       identity,
     });
     return "used-up";
+  }
+
+  private noteRoomRead(
+    key: string,
+    identity: string,
+    platform: AgentAccountPlatform,
+    snapshot: PlanUsageSnapshot,
+  ): UsageLimitRoomReading {
+    const now = this.now();
+    const reading = usageLimitRoomReading(platform, boundedSnapshot(snapshot, now), now);
+    if (this.roomReads.size >= MAX_TRACKED_STOPS) this.roomReads.clear();
+    if (reading.status === "unreadable") this.roomReads.delete(key);
+    else this.roomReads.set(key, { at: now, identity, reading });
+    return reading;
+  }
+
+  /**
+   * One account's room, read afresh, renewing a lapsed sign-in when that is what
+   * keeps it from being read. `reuse` accepts a used-up limit another stop just
+   * read. Never room: that reading can predate the stop it would have to explain.
+   */
+  private async readRoom(
+    platform: AgentAccountPlatform,
+    account: AgentAccountSummary,
+    reuse: boolean,
+  ): Promise<UsageLimitRoomReading> {
+    const key = `${platform}:${account.id}`;
+    const identity = JSON.stringify(account.identity);
+    const recent = this.roomReads.get(key);
+    if (
+      reuse &&
+      recent?.identity === identity &&
+      recent.reading.status === "limited" &&
+      this.now() - recent.at < CONFIRMATION_REUSE_MS &&
+      (recent.reading.resetsAt ?? Infinity) > this.now()
+    ) {
+      return recent.reading;
+    }
+    const read = async (): Promise<UsageLimitRoomReading> => {
+      try {
+        const snapshot = await this.deps.readUsage(platform, account.id, { force: true });
+        return this.noteRoomRead(key, identity, platform, snapshot);
+      } catch {
+        return { status: "unreadable" };
+      }
+    };
+    const reading = await read();
+    if (reading.status !== "unreadable") return reading;
+    return (await this.renewLogin(platform, account.id, true)) ? read() : reading;
+  }
+
+  /** When the limit that stopped a turn lifts, from the account that turn ran on. */
+  async stoppedTurnLimit(
+    input: Pick<UsageLimitStopInput, "platform" | "environmentId" | "turnStartedAt">,
+  ): Promise<SessionLimitReading> {
+    const session = await this.deps.sessionAccount(input.environmentId, input.platform);
+    if (session?.source === "container") return { status: "own-login" };
+    const account = await this.stoppedOnAccount(input);
+    return account ? this.readRoom(input.platform, account, true) : { status: "unreadable" };
+  }
+
+  /**
+   * Whether the session's next turn has room, on the login that turn will run on.
+   * Always a fresh reading: this is the last question before a resume is sent.
+   */
+  async nextTurnLimit(
+    platform: AgentAccountPlatform,
+    environmentId: string,
+  ): Promise<NextTurnLimitReading> {
+    const session = await this.deps.sessionAccount(environmentId, platform);
+    if (session?.source === "container") return { status: "own-login" };
+    const account = coordinatorSessionAccount(
+      session,
+      await this.deps.bridgeBusy(environmentId, platform),
+    );
+    if (!account) return { status: "unreadable" };
+    return { ...(await this.readRoom(platform, account, false)), login: loginKey(account) };
+  }
+
+  /**
+   * The login a prompt sent right now would run on, for a sender whose bridge is
+   * already up. That bridge keeps its login until its next use, so a switch still
+   * pending on it does not count, unlike in `nextTurnLimit`.
+   */
+  async sendingLogin(
+    platform: AgentAccountPlatform,
+    environmentId: string,
+  ): Promise<string | undefined> {
+    const session = await this.deps.sessionAccount(environmentId, platform);
+    if (session?.source !== "account" || !session.account) return undefined;
+    return loginKey(session.running ? session.account : (session.pendingActive ?? session.account));
   }
 
   private async moveTo(

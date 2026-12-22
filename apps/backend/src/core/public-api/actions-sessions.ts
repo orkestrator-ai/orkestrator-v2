@@ -8,6 +8,7 @@ import { resolveAgentPlatformSettings } from "@orkestrator/protocol/agent-settin
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import { PUBLIC_API_LIMITS, type PublicDispatchState } from "@orkestrator/protocol/public-api";
 import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
 import {
   encodePublicSessionId,
@@ -301,6 +302,8 @@ export interface SessionStartExtras {
   afterAccepted?: (environment: Environment, operationId: string) => Promise<boolean>;
   /** Mark the new tab as a review tab, as the Review button does (it offers Address all). */
   reviewTab?: boolean;
+  /** The mode a review tab's review was asked for, shown beside its report. */
+  reviewTestCoverage?: ReviewTestCoverageMode;
 }
 
 /**
@@ -430,6 +433,7 @@ export async function prepareSessionStart(
               }
             : {}),
           ...(extras.reviewTab ? { reviewTab: true } : {}),
+          ...(extras.reviewTestCoverage ? { reviewTestCoverage: extras.reviewTestCoverage } : {}),
           activateTab: false,
         })
         .catch(async (error: unknown): Promise<SessionJob> => {

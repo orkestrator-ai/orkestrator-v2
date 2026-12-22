@@ -890,6 +890,8 @@ test("preparation and immutable package references survive strict workflow valid
       restartAddressFindingsAfterConsolidation: true,
     }),
   ).toBe(true);
+  expect(isMultiReviewWorkflow({ ...candidate, reviewTestCoverage: "lenient" })).toBe(true);
+  expect(isMultiReviewWorkflow({ ...candidate, reviewTestCoverage: "none" })).toBe(false);
   // Repair policy belongs to the backend record, outside this strict shape.
   expect(
     isMultiReviewWorkflow({ ...candidate, addressFindingsPreExistingFailures: "repair" }),

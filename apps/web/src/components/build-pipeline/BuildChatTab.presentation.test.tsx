@@ -928,6 +928,7 @@ describe("BuildChatTab presentation", () => {
         label: "Consolidation",
         structuredRequestId: "consolidation-request",
         reviewReport: consolidationReport,
+        reviewTestCoverage: "lenient",
       },
     ];
     renderTab({
@@ -952,7 +953,8 @@ describe("BuildChatTab presentation", () => {
     expect(screen.getByText("Reviewer two found the recovery gap.")).toBeTruthy();
 
     selectNode("Consolidation");
-    expect(await screen.findByLabelText("Consolidated Multi Review")).toBeTruthy();
+    const consolidated = await screen.findByLabelText("Consolidated Multi Review");
+    expect(consolidated.textContent).toContain("Test coverage: Lenient");
     fireEvent.click(screen.getByRole("button", { name: "Review summary" }));
     expect(screen.getByText("The consolidation retained both findings.")).toBeTruthy();
   });

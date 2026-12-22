@@ -57,6 +57,7 @@ import {
 } from "./PipelineVerificationReport";
 import { toPipelineTranscriptRows } from "./pipeline-transcript";
 import { useWorkflowTranscriptArtifacts } from "@/hooks/useWorkflowTranscriptArtifacts";
+import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
 import { createLogger, formatLogError } from "@/lib/logger";
 
@@ -538,6 +539,7 @@ export function PipelineSessionTranscript({
       collapsibleSections
       sectionExpansionKey={`build-pipeline/${pipeline.id}/${session?.sessionKey ?? "review"}/report-section`}
       showRawJson={false}
+      testCoverage={reviewTestCoverageMode(session?.reviewTestCoverage)}
     />
   ) : null;
   const showReportBelow = visible && hasReport && !wide;

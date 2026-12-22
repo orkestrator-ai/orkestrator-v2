@@ -31,6 +31,8 @@ const ON_DEMAND_MODULES = [
   // Only the expanded sidebar needs the carousel and per-machine CPU reads.
   "components/federation/MachineTiles.tsx",
   "components/federation/ProjectCopyDialog.tsx",
+  // Shown only once another machine is chosen as the command node.
+  "components/federation/CommandHandoverDialog.tsx",
   // Sidebar and row dialogs shown only once their action is chosen.
   "components/projects/AddToFolderDialog.tsx",
   "components/sidebar/BulkRestartDialog.tsx",
@@ -103,10 +105,12 @@ const ON_DEMAND_MODULES = [
   "stores/index.ts",
   "hooks/index.ts",
   // Contract domains first paint never calls; their bindings load them on the first call.
+  "../../../packages/protocol/src/contract/domains/coordinator/index.ts",
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
   "../../../packages/protocol/src/contract/domains/files/index.ts",
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
+  "../../../packages/protocol/src/contract/domains/pull-requests/index.ts",
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/ticket-sync/index.ts",
   "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
@@ -233,6 +237,19 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * container reachability notice just after first paint (about 49 KB): each
  * reads its state when it mounts, and the alerts pane reads as loading until
  * then. That left 887 modules and 7,644,400 bytes, under the unchanged budget.
+ * Main at 27af89592 measured 886 modules and 7,652,431 bytes, over the byte
+ * budget. Loading the command handover dialog (11 KB) on its first request
+ * left 886 modules and 7,642,980 bytes, under the unchanged budget: its
+ * wrapper, `LazyCommandHandoverDialog.tsx`, takes its place in the count.
+ * The usage limit resume branch, on the same main, separately measured 888
+ * modules and 7,698,348 bytes. Loading the coordinator and pull-request
+ * contract domains with their first call, as the other feature domains do,
+ * left 872 modules and 7,553,872 bytes. Merged with main at a98e479ee (both
+ * repairs), the graph measures 873 modules and 7,550,241 bytes, under the
+ * unchanged budget.
+ * The alerts filter branch merged with main at 45e7ebdc5 (all of these
+ * repairs) measures 874 modules and 7,542,210 bytes, under the unchanged
+ * budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

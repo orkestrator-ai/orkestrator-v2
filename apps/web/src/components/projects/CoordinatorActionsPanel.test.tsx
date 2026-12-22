@@ -272,6 +272,38 @@ test("async answers and watched PR terminal state replay across serialization", 
   });
 });
 
+test("a watched PR update delivered after its merge or deletion does not reopen the card", () => {
+  const watched = (id: string, state: string): NativeMessage => ({
+    ...msg(id, "user"),
+    peerMail: {
+      messageId: id,
+      kind: "notice",
+      sender: "System",
+      body: "",
+      warning: "",
+      notice: {
+        pullRequest: { url: "https://github.com/acme/app/pull/7", number: 7, title: "Watch" },
+        resource: { kind: "watched-pull-request", id: "acme/app#7", label: "Watch" },
+        state,
+        tone: "info",
+      },
+    },
+  });
+  for (const ended of ["pr-merged", "pr-gone"]) {
+    expect(
+      coordinatorActionCards([
+        watched("review", "pr-updated"),
+        watched("ended", ended),
+        watched("late", "pr-checks-failed"),
+      ]),
+    ).toMatchObject([{ anchorId: "review", state: ended.slice(3), done: true }]);
+  }
+  // A closed pull request can be reopened, so a later update is news.
+  expect(
+    coordinatorActionCards([watched("closed", "pr-closed"), watched("again", "pr-checks-failed")]),
+  ).toMatchObject([{ state: "checks-failed", done: false }]);
+});
+
 test("PR cards show number and title, refresh metadata, and retain it on terminal notices", () => {
   const notice = (id: string, state: string, title?: string): NativeMessage => ({
     ...msg(id, "user"),

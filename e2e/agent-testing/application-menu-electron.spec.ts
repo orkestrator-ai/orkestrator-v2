@@ -1,4 +1,5 @@
 import { expect, test } from "./electron-fixtures";
+import { closeDevToolsWindows } from "./electron-devtools";
 import { recordProcessOutput, recordTestNote } from "./electron-diagnostics";
 import { _electron as electron, type ElectronApplication } from "playwright";
 import { execFileSync } from "node:child_process";
@@ -101,14 +102,7 @@ test("Help offers Open Developer Tools only while a renderer has debug logging o
         }),
     );
     await expect.poll(devToolsOpen).toBe(true);
-    await launched.evaluate(
-      ({ BrowserWindow }) =>
-        new Promise<void>((resolve) => {
-          const window = BrowserWindow.getAllWindows()[0]!;
-          window.webContents.once("devtools-closed", () => resolve());
-          window.webContents.closeDevTools();
-        }),
-    );
+    await closeDevToolsWindows(launched);
     await expect.poll(devToolsOpen).toBe(false);
 
     await report(false);

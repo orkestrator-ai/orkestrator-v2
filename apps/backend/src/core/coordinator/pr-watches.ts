@@ -11,7 +11,13 @@
  * of state (open, draft, merged, closed), checks, merge conflicts or review
  * decision is sent to the project's main coordinator as a small workflow
  * notice (resource `watched-pull-request`), which the transcript draws as one
- * line rather than a mail tile. The notice says no action is expected. A
+ * line rather than a mail tile. The notice says no action is expected, and
+ * only the end of a watch (merged, closed, deleted) wakes the coordinator: any
+ * other change rides along with its next wake (`rideAlong`), so awareness of
+ * checks and reviews costs no turn and starts no coordinator. Each notice gives
+ * the pull request's whole state and retires the one still waiting before it
+ * (`stateReport`), so a wake carries at most one per pull request, the latest,
+ * and none once the watch has ended. A
  * merged or closed pull request is reported once (unless it was
  * already settled at its first reading) and then no longer watched. So is a
  * deleted one: a 404 or 410 is confirmed against the repository and issue
@@ -94,6 +100,8 @@ export const WATCHED_PR_CACHE_MAX_ENTRIES = 2_000;
 export const WATCHED_PR_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 /** The change phrase of a pull request GitHub confirmed deleted. */
 export const WATCHED_PR_DELETED_PHRASE = "deleted from GitHub";
+/** Notice states that end a watch. They wake the coordinator; every other change rides along. */
+const WATCH_ENDING_STATES: ReadonlySet<string> = new Set(["pr-merged", "pr-closed", "pr-gone"]);
 /** Same hold as other status notices, so changes landing together arrive together. */
 const WATCHED_PR_COALESCE_MS = 10_000;
 const MAX_TITLE_CHARS = 120;
@@ -207,6 +215,24 @@ export function describeWatchedPullRequestChanges(
   return changes;
 }
 
+const REVIEW_PHRASES: Record<WatchedPullRequestReading["review"], string> = {
+  approved: "approved",
+  "changes-requested": "changes requested",
+  none: "no review decision",
+};
+
+/** The whole reading in words, since a notice replaces the undelivered ones before it. */
+export function describeWatchedPullRequestReading(reading: WatchedPullRequestReading): string {
+  return [
+    reading.state,
+    CHECK_PHRASES[reading.checks],
+    ...(reading.conflicts === null
+      ? []
+      : [reading.conflicts ? "has merge conflicts" : "no merge conflicts"]),
+    REVIEW_PHRASES[reading.review],
+  ].join(", ");
+}
+
 /** The notice's machine state and tone for a change to `next`. */
 export function watchedPullRequestNoticeState(
   previous: WatchedPullRequestReading,
@@ -239,16 +265,23 @@ export function renderWatchedPullRequestNotice(
   title: string | undefined,
   changes: readonly string[],
   noticeState: { state: string; tone: AgentMailNoticeTone },
+  /** The reading behind a change that leaves the pull request open. */
+  current?: WatchedPullRequestReading,
 ): { subject: string; body: string; notice: AgentMailNotice } {
   const label = boundedTitle(title);
   const url = gitHubPullRequestUrl(entry);
   const summary = changes.join(", ");
-  const subject = `PR #${entry.number} updated${label ? `: ${label}` : ""}`.slice(0, 160);
+  // The change is in the subject too: a mailbox row is drawn without the body.
+  const subject = `PR #${entry.number} updated (${summary})${label ? `: ${label}` : ""}`.slice(
+    0,
+    160,
+  );
   const body = [
     `Pull request #${entry.number}${label ? ` "${label}"` : ""} in ${entry.owner}/${entry.repo}: ${summary}.`,
     `URL: ${url}`,
+    ...(current ? [`Current state: ${describeWatchedPullRequestReading(current)}.`] : []),
     "",
-    "This pull request is watched because it appeared in this coordinator conversation. This is for awareness only: no action is expected unless the change affects work you are tracking. If it does not, acknowledge it briefly and finish the turn.",
+    "This pull request is watched because it appeared in this coordinator conversation. This is for awareness only: no action is expected unless the change affects work you are tracking. If it does not, it needs no reply of its own.",
   ].join("\n");
   return {
     subject,
@@ -480,6 +513,7 @@ export class CoordinatorPullRequestWatches {
         changes,
         watchedPullRequestNoticeState(previous, reading),
         readingSignature(reading),
+        settled ? undefined : reading,
       );
       if (delivered) notices += 1;
     }
@@ -596,10 +630,12 @@ export class CoordinatorPullRequestWatches {
 
   /**
    * Put one notice with the coordinator that should hear it; see
-   * `CoordinatorNoticeRouter`. A change seen after this backend's first sweep is
-   * a new event and starts a coordinator if none is running. The first sweep
-   * compares against a reading from before the restart, so it starts nothing:
-   * with no main open the change is recorded without a notice. The request id is
+   * `CoordinatorNoticeRouter`. The end of a watch wakes the coordinator, and one
+   * seen after this backend's first sweep is a new event that starts a
+   * coordinator if none is running. The first sweep compares against a reading
+   * from before the restart, so it starts nothing. Any other change only rides
+   * along with the coordinator's next wake. Where nothing is started and no main
+   * is open, the change is recorded without a notice. The request id is
    * fixed by the pull request lifecycle, notice count and reading, so a retry after
    * a crash replays. Legacy watches retain their original request namespace until
    * they settle.
@@ -611,12 +647,14 @@ export class CoordinatorPullRequestWatches {
     changes: readonly string[],
     noticeState: { state: string; tone: AgentMailNoticeTone },
     signature: string,
+    current?: WatchedPullRequestReading,
   ): Promise<boolean> {
     const { subject, body, notice } = renderWatchedPullRequestNotice(
       entry,
       title,
       changes,
       noticeState,
+      current,
     );
     const key = `${entry.key}:${entry.incarnationId ? `${entry.incarnationId}:` : ""}${entry.notices + 1}:${signature}`;
     return this.router.deliver({
@@ -630,6 +668,14 @@ export class CoordinatorPullRequestWatches {
       notice,
       statusBudgetKey: agentMailStatusBudgetKey("watched-pull-request", entry.key),
       coalesceMs: this.coalesceMs,
+      rideAlong: !WATCH_ENDING_STATES.has(noticeState.state),
+      // Fixed for a retry, like the request id. Watching it again starts a later
+      // `since`, so a late notice of the ended watch retires nothing of the new one.
+      stateReport: {
+        key: `watched-pull-request:${entry.key}`,
+        since: entry.addedAt,
+        sequence: entry.notices + 1,
+      },
     });
   }
 }

@@ -169,6 +169,10 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
   append_node_file_write: ["uploadId", "contentBase64"],
   commit_node_file_write: ["uploadId"],
   abort_node_file_write: ["uploadId"],
+  // Several small files per call, new with the node transfer batches (2026-12-22).
+  check_node_files: ["scope", "paths"],
+  read_node_files: ["scope", "paths"],
+  write_node_files: ["scope", "files", "overwrite", "skipExisting"],
   transfer_node_files: ["from", "to", "files", "toDirectory", "overwrite", "actor"],
   list_node_transfers: [],
   apply_ticket_sync: [
@@ -215,6 +219,13 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
   settle_linear_writes: ["controllerId", "results"],
 };
 
+/** The batch commands had no strict handler to stay compatible with, so they type their arguments. */
+const REQUIRED_BATCH_ARGS: Record<string, Record<string, unknown>> = {
+  check_node_files: { paths: ["a.txt"] },
+  read_node_files: { paths: ["a.txt"] },
+  write_node_files: { files: [{ path: "a.txt", sha256: "0", contentBase64: "" }] },
+};
+
 const LENIENT = [
   "prepare_node_mail_attachments",
   "place_node_mail_attachments",
@@ -229,7 +240,7 @@ const ALL: readonly AnyCommandDef[] = [
 ];
 
 describe("pilot definitions", () => {
-  it("cover the 24 pilot commands, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation and home status, each in version 1 of its domain", () => {
+  it("cover the 24 pilot commands, the 3 file batches, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation and home status, each in version 1 of its domain", () => {
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(FORMER_KEYS).sort());
     for (const def of ALL) {
       expect(def.since).toBe(1);
@@ -304,7 +315,7 @@ describe("pilot definitions", () => {
                           : "value",
             ]),
           )
-        : {};
+        : (REQUIRED_BATCH_ARGS[def.name] ?? {});
       const decoded = decodeCommandArgs(def, { ...required, fromANewerPeer: true });
       expect(decoded._tag).toBe("Success");
       // An empty `Schema.Struct({})` (list_node_transfers) passes its input

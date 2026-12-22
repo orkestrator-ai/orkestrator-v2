@@ -42,12 +42,12 @@ export function relayOverflowed(response: ServerResponse, heldBytes: number) {
   timing.encodeAt = timing.writeAt = performance.now();
   timing.coding = "identity";
 }
-/** The response goes through the plain identity pipe, unbuffered. */
-export function relayPiped(response: ServerResponse) {
+/** The response is piped unbuffered: identity, or in the coding the leaf gave it. */
+export function relayPiped(response: ServerResponse, coding = "identity") {
   const timing = pending.get(response);
   if (!timing) return;
   timing.mode = "pipe";
-  timing.coding = "identity";
+  timing.coding = coding;
 }
 export function startRelayTiming(
   response: ServerResponse,

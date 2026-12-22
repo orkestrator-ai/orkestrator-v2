@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # Sourced by check.sh, which owns the fixture, after update-helpers.sh.
-# shellcheck disable=SC2154 # command, config, repo and host_path are its own.
+# shellcheck disable=SC2154 # command, config, phases and host_path are its own.
 
 # Kill the helper around every Docker call of its update. Then either Docker
 # restarts it, or the host runs ork-worker with the helper down.
@@ -21,16 +21,15 @@ helper_killed() {
     PATH=$host_path cp -R "$HOME.start/." "$HOME"
     serving=$(helper_id)
     docker restart-policy "$serving"
-    ask one no
-    await reported one ready
-    echo "$at $when" >killat
+    reported one ready || abort 'the update is no longer prepared'
+    kill_at "$at" "$when"
     ask one yes
     # The step ends, or dies with its helper.
-    # shellcheck disable=SC2329 # Called by await.
+    # shellcheck disable=SC2317,SC2329 # Called by await.
     finished() { [ ! -f killat ] || { reported one succeeded && one_helper 2; }; }
     await finished
     if [ -f killat ]; then break; fi
-    /bin/sleep 0.05
+    await_killed
     docker crash "$serving"
     for each in c.ork-worker-helper c.ork-worker-helper-next; do
       [ -f "$each" ] || continue
@@ -41,7 +40,7 @@ helper_killed() {
     if [ "$then" = host ]; then
       "$command" >output 2>&1 || abort "no recovery $when call $at"
     fi
-    # shellcheck disable=SC2329 # Called by await.
+    # shellcheck disable=SC2317,SC2329 # Called by await.
     done_with() { reported one succeeded || reported one failed; }
     await done_with
     if grep -qF "$(image 2)" "$config/settings"; then new=2; else new=1; fi
@@ -67,13 +66,20 @@ stop_here() {
 }
 with_helper 2.43.0-beta
 publish release 2 '2.43.1-beta full'
+# Every round starts from this prepared update, with its helper restarted.
+ask one no
+await reported one ready
+# The step that prepared it still makes calls after that report.
+await unlocked
 stop_here
 start=$HOME
 running=
 # Each run mostly waits, so every one takes a third of the calls.
 shards=3
-for when in before after; do
-  for then in restart host; do
+# Many helpers run side by side here. Polling less leaves them the processors.
+export HELPER_PAUSE=0.1
+for when in $phases; do
+  for then in $recoveries; do
     for at in 1 2 3; do
       shard=$when-$then-$at
       PATH=$host_path cp -R "$start" "$start-$shard"
@@ -85,4 +91,5 @@ done
 for run in $running; do
   wait "${run%%:*}" || { cat "$fixture/${run#*:}"; exit 1; }
 done
+unset HELPER_PAUSE
 echo 'ok - a helper killed around any Docker call of its update leaves one worker and one helper'

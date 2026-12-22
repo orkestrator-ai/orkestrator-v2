@@ -107,6 +107,14 @@ describe("PullRequestUpdateNotice", () => {
     );
   });
 
+  test("a row with only the subject says what changed", () => {
+    expect(
+      watchedPullRequestSummary(
+        mail({ body: "PR #12 updated (checks passing, approved): Add (more) in acme/app: x" }),
+      ),
+    ).toBe("checks passing, approved");
+  });
+
   test("falls back to the state when the body has no summary", () => {
     expect(
       watchedPullRequestSummary(

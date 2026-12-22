@@ -7,7 +7,7 @@
 // parked spare calls nothing. Prints one JSON document after `RESULT_SENTINEL`;
 // see to-do 0005, task 3.
 //
-//   bun src/services/claude-first-turn.live-probe.ts [runs] [concurrent] [stall [turnDeadlineMs]]
+//   bun src/services/claude-first-turn.live-probe.ts [runs] [concurrent] [stall|parked-call [turnDeadlineMs]]
 //
 // Every variant runs on a `Fixture` of its own: endpoint, request log, home and
 // bridge processes. `concurrent` runs the variants side by side, which is
@@ -19,6 +19,10 @@
 // with a CLI still running. Only one cold run is made. Every CLI's pid is
 // printed to stderr after `CLI_PID_SENTINEL`, and `STALLED_SENTINEL` once the
 // first model request is being held.
+//
+// `parked-call` is a fault mode for the parked check itself: while a spare is
+// parked, a model request arrives at its URL and a late one at the URL of the
+// cold CLI closed before it. Only the spare's own may be counted against it.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -44,6 +48,7 @@ const FIXTURE_SERVER = join(import.meta.dir, "session-manager-prompt-mcp-sync.li
 
 const CONCURRENT = process.argv[3] === "concurrent";
 const STALL = process.argv[4] === "stall";
+const PARKED_CALL = process.argv[4] === "parked-call";
 /** How long a turn may take once its model request is seen. */
 const TURN_DEADLINE_MS = positiveInteger(process.argv[5]) ?? 60_000;
 /** How long a bridge may take to answer its own token, cold start included. */
@@ -60,10 +65,26 @@ function positiveInteger(value: string | undefined): number | undefined {
 
 const root = await mkdtemp(join(tmpdir(), "claude-first-turn-"));
 
+/**
+ * One CLI as its fixture's endpoint sees it. Each has a base URL of its own,
+ * because a closed CLI's last request can arrive after the next one started:
+ * with non-essential traffic on, a turn also asks for a session title, and
+ * under load that request landed in the following spare's parked window.
+ */
+interface CliEndpoint {
+  baseUrl: string;
+  /** Request lines this CLI sent, `METHOD /path`. */
+  requests: string[];
+}
+
 /** What one variant owns, so variants share no request log, model hook, home or bridge. */
 interface Fixture {
   /** Request lines the endpoint saw, `METHOD /path`. */
   requests: string[];
+  /** Request lines sent outside every CLI's base URL, so no CLI can be ruled out. */
+  unattributed: string[];
+  /** A base URL for a CLI about to start. */
+  cliEndpoint: () => CliEndpoint;
   /** Ms from now until the next model request, once `start` has been called. */
   untilModelCall: (start: () => unknown) => Promise<number>;
   isolatedEnv: Record<string, string | undefined>;
@@ -169,13 +190,19 @@ async function createFixture(): Promise<Fixture> {
   );
   let modelCalls = 0;
   const requests: string[] = [];
+  const unattributed: string[] = [];
+  const clis: CliEndpoint[] = [];
   let onModelCall: (() => void) | undefined;
   const endpoint = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      const path = new URL(request.url).pathname;
-      requests.push(`${request.method} ${path}`);
+      const { pathname } = new URL(request.url);
+      const [, cli, rest] = /^\/cli-(\d+)(\/.*)?$/.exec(pathname) ?? [];
+      const path = cli === undefined ? pathname : (rest ?? "/");
+      const line = `${request.method} ${path}`;
+      requests.push(line);
+      (clis[Number(cli)]?.requests ?? unattributed).push(line);
       await request.text();
       if (!path.endsWith("/messages")) return Response.json({ input_tokens: 1 });
       modelCalls += 1;
@@ -204,6 +231,12 @@ async function createFixture(): Promise<Fixture> {
   const cliChildren = new Set<ChildProcess>();
   const fixture: Fixture = {
     requests,
+    unattributed,
+    cliEndpoint() {
+      const cli = { baseUrl: `${endpoint.url.origin}/cli-${clis.length}`, requests: [] };
+      clis.push(cli);
+      return cli;
+    },
     untilModelCall(start) {
       const startedAt = performance.now();
       return new Promise((resolve, reject) => {
@@ -275,10 +308,9 @@ const stdioServers = Object.fromEntries(
   ]),
 );
 
-/** The options a bridge launch shares with every session. */
-function launchOptions(fx: Fixture, extra: Partial<Options> = {}): Options {
+/** The options a bridge launch shares with every session, for the CLI behind `cli`. */
+function launchOptions(fx: Fixture, cli: CliEndpoint, extra: Partial<Options> = {}): Options {
   return {
-    env: fx.env,
     spawnClaudeCodeProcess: (spawnOptions) => {
       const child = spawn(spawnOptions.command, spawnOptions.args, {
         cwd: spawnOptions.cwd,
@@ -305,6 +337,7 @@ function launchOptions(fx: Fixture, extra: Partial<Options> = {}): Options {
     hooks: { PreToolUse: [{ hooks: [async () => ({ continue: true })] }] },
     canUseTool: async (_name, input) => ({ behavior: "allow", updatedInput: input }),
     ...extra,
+    env: { ...(extra.env ?? fx.env), ANTHROPIC_BASE_URL: cli.baseUrl },
   };
 }
 
@@ -390,9 +423,17 @@ function turnEnd(result: Promise<void>): Promise<void> {
   return withDeadline(result, TURN_DEADLINE_MS, `No turn result in ${TURN_DEADLINE_MS} ms`);
 }
 
-async function coldRun(fx: Fixture, cwd: string, extra: Partial<Options>) {
+async function coldRun(
+  fx: Fixture,
+  cwd: string,
+  extra: Partial<Options>,
+  cli: CliEndpoint = fx.cliEndpoint(),
+) {
   const input = heldInput();
-  const control = query({ prompt: input.stream, options: launchOptions(fx, { cwd, ...extra }) });
+  const control = query({
+    prompt: input.stream,
+    options: launchOptions(fx, cli, { cwd, ...extra }),
+  });
   try {
     const frames = consume(control);
     let result = frames.result();
@@ -407,16 +448,29 @@ async function coldRun(fx: Fixture, cwd: string, extra: Partial<Options>) {
   }
 }
 
-async function spareRun(fx: Fixture, cwd: string, extra: Partial<Options>) {
-  const before = fx.requests.length;
+/** What the endpoint saw from a spare since it was launched. */
+function parkedRequestsOf(fx: Fixture, cli: CliEndpoint, unattributedBefore: number): string[] {
+  return [...cli.requests, ...fx.unattributed.slice(unattributedBefore)];
+}
+
+/** `whileParked` runs before the parked requests are read, for the `parked-call` fault. */
+async function spareRun(
+  fx: Fixture,
+  cwd: string,
+  extra: Partial<Options>,
+  whileParked?: (cli: CliEndpoint) => Promise<void>,
+) {
+  const cli = fx.cliEndpoint();
+  const unattributedBefore = fx.unattributed.length;
   const startedAt = performance.now();
-  const spare = await prewarm({ options: launchOptions(fx, extra) });
+  const spare = await prewarm({ options: launchOptions(fx, cli, extra) });
   let control: Query | undefined;
   try {
     const parkMs = Math.round(performance.now() - startedAt);
+    await whileParked?.(cli);
     // Parked long enough for any start-up call to show.
     await Bun.sleep(1_500);
-    const parkedRequests = fx.requests.slice(before);
+    const parkedRequests = parkedRequestsOf(fx, cli, unattributedBefore);
     // The newest child is this variant's CLI only when no other variant starts one.
     const parkedRssMb = CONCURRENT ? 0 : newestChildRssMb();
     const input = heldInput();
@@ -433,6 +487,26 @@ async function spareRun(fx: Fixture, cwd: string, extra: Partial<Options>) {
     if (control) control.close();
     else spare.close();
   }
+}
+
+/**
+ * The `parked-call` fault: while a real spare is parked, its own URL and that of
+ * the cold CLI closed before it each get a model request. The paths differ, so
+ * the report shows which one was counted. The turn that follows the claim calls
+ * the model too, which a snapshot taken any later would also count.
+ */
+async function parkedCallRun(fx: Fixture, cwd: string) {
+  const cold = fx.cliEndpoint();
+  await coldRun(fx, cwd, {}, cold);
+  const post = async (url: string) => {
+    const response = await fetch(url, { method: "POST", body: "{}" });
+    await response.text();
+  };
+  const { parkedRequests } = await spareRun(fx, cwd, {}, async (spare) => {
+    await post(`${cold.baseUrl}/late-cold/v1/messages`);
+    await post(`${spare.baseUrl}/parked-spare/v1/messages`);
+  });
+  return { parkedRequests };
 }
 
 async function compareSdk(fx: Fixture, name: string, cwd: string, extra: Partial<Options>) {
@@ -519,7 +593,7 @@ async function sessionBinding(fx: Fixture, cwd: string) {
     let spare: SpareProcess | undefined;
     let control: Query | undefined;
     try {
-      spare = await prewarm({ options: launchOptions(fx, extra) });
+      spare = await prewarm({ options: launchOptions(fx, fx.cliEndpoint(), extra) });
       const input = heldInput();
       control = spare.claim({ prompt: input.stream, options: { cwd } });
       const result = consume(control).result();
@@ -577,6 +651,14 @@ try {
     const fx = await createFixture();
     await coldRun(fx, await fx.directory("bare"), {});
     throw new Error("A stalled model request produced a result");
+  }
+
+  if (PARKED_CALL) {
+    const fx = await createFixture();
+    const { parkedRequests } = await parkedCallRun(fx, await fx.directory("bare"));
+    console.log(`${RESULT_SENTINEL}${JSON.stringify({ parkedRequests })}`);
+    await cleanup();
+    process.exit(0);
   }
 
   // The first exec pages the binary in; it counts as neither mode. Variants

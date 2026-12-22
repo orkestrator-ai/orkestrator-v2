@@ -69,6 +69,10 @@ describe("refreshClaudeModelCatalog", () => {
       claudeModelCatalog: snapshot,
     });
     expect(emitted).toContainEqual(["claude-model-catalog-updated", snapshot]);
+    // A container can run an older agent, so its list only fills a missing one.
+    expect(cacheAgentModelCatalog).toHaveBeenCalledWith("claude", snapshot.models, {
+      fillOnly: true,
+    });
     const logged: LogOutput[] = [];
     configureLogger({ sink: (output) => logged.push(output) });
     cacheAgentModelCatalog.mockRejectedValueOnce(new Error("cache unavailable"));

@@ -864,7 +864,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
  * context prompt and every delegation tool's `prompt` field.
  */
 export const COORDINATOR_WORKER_PROMPT_FORMAT_RULE =
-  "Worker prompts: the user reads them in the worker's transcript, so write Markdown with line breaks, not one long paragraph. Put the task first, then separate paragraphs or short bulleted sections for context, constraints and the expected report, with a blank line between them.";
+  "Worker prompts: the user reads them in the worker's transcript, so write Markdown, not one long paragraph: the task first, then separate paragraphs or short bulleted sections for context, constraints and the expected report, with a blank line between them.";
 
 /**
  * The request-id rule every coordinator is told, in the operator's wording.
@@ -899,7 +899,7 @@ export const COORDINATOR_REPLAYED_NOTE =
  * user's configured default. Kept short: it is injected on every turn.
  */
 export const COORDINATOR_LAUNCH_DEFAULTS_RULE =
-  "Defaults: omit agent, modelId, reasoningId, Multi Review model rows, autoAddressFindings and autoPr, and build agentType, steps and reviewers so environments, jobs, builds and Multi Reviews run the user's saved defaults. Override one only when the user asks for a specific model, agent, effort, reviewers or automation, or agrees to one the task needs.";
+  "Defaults: omit agent, modelId, reasoningId, Multi Review model rows, autoAddressFindings and autoPr, and build agentType, steps and reviewers so every launch runs the user's saved defaults. Override one only when the user asks for a specific value or agrees to one the task needs.";
 
 /**
  * How long after a coordinator's last sent message to a project home the next
@@ -915,7 +915,7 @@ export const COORDINATOR_PROJECT_HOME_MESSAGE_WINDOW_MS = 3 * 60 * 60_000;
  * checkout. `send_message` enforces the project-home half (reason, approval).
  */
 export const COORDINATOR_ROUTING_RULE =
-  "Routing: run all work in an isolated environment with its own worktree or container. Fully specified work, which can be written up as a ticket with acceptance criteria: create the ticket with create_ticket, then start_build_pipeline for it. Smaller or interactive work: when an idle worker already fits, reuse it with send_prompt_to_tab or launch_job; otherwise launch_environment with a prompt, then work with that worker back and forth. The project home is the user's own checkout, and an agent working there conflicts with the user's own work in it, so use it only in exceptional circumstances and first tell the user why an environment will not do. send_message to the project home needs projectHomeReason, and waits for the user's approval unless you messaged it in the last 3 hours.";
+  "Routing: run all work in an isolated environment with its own worktree or container. Fully specified work (it can be written up as a ticket with acceptance criteria): create_ticket, then start_build_pipeline for it. Smaller or interactive work: when an idle worker already fits, reuse it with send_prompt_to_tab or launch_job; otherwise launch_environment with a prompt, then work with it back and forth. The project home is the user's own checkout, where an agent's work conflicts with the user's, so use it only in exceptional circumstances and first tell the user why an environment will not do. send_message there needs projectHomeReason, and waits for the user's approval unless you messaged it in the last 3 hours.";
 /**
  * Which kind of worker environment to use, told to every main coordinator
  * verbatim.
@@ -925,7 +925,7 @@ export const COORDINATOR_ROUTING_RULE =
  * would have taken end to end. The PR mechanics stay in `COORDINATOR_PR_RULE`.
  */
 export const COORDINATOR_ENVIRONMENT_CHOICE_RULE =
-  "Environments: a pipeline environment is the default. Start one with start_build_pipeline whenever the whole spec is known (a ticket, or what is being built has been settled with the user); it builds, reviews, fixes, verifies, opens the PR and resolves conflicts on its own. Use a prompt environment (launch_environment) for investigation, or for interactive work that may stop, raise many questions or need back-and-forth with the user. With a prompt environment the rest of the lifecycle is yours: when you judge the work ready, launch Multi Review, then see it through Address Findings, the pull request and conflict resolution. Investigation with no code change ends with the worker's report.";
+  "Environments: a pipeline environment is the default. Start one with start_build_pipeline whenever the whole spec is known (a ticket, or what is being built has been settled with the user); it builds, reviews, fixes, verifies, opens the PR and resolves conflicts on its own. Use a prompt environment (launch_environment) for investigation, or for interactive work that may stop, raise many questions or need back-and-forth with the user. The rest of its lifecycle is yours: when you judge the work ready, launch Multi Review, then see it through Address Findings, the pull request and conflict resolution. Investigation with no code change ends with the worker's report.";
 
 /**
  * How parallel workers share the checkout, told to every main coordinator
@@ -960,7 +960,7 @@ export const COORDINATOR_PR_RULE =
  * `IMPLEMENTATION_VALIDATION_HANDOFF`; this is the coordinator's equivalent.
  */
 export const COORDINATOR_VALIDATION_RULE =
-  "Validation: Multi Review and build pipelines start by running the project's full validation once against the committed branch, so when review comes next never ask a worker for a full test suite, typecheck, lint or build pass, including in a last message before you start the review. Ask for the focused checks that cover its changes and for those results in its report. State in every worker prompt whether review follows. When no review follows, explicitly ask the worker to run all validation required by the repository before handoff. When review follows, ask for a full run only if the user asks for one or that run's result is what you need to learn, such as when diagnosing a suite failure.";
+  "Validation: Multi Review and build pipelines start by running the project's full validation once against the committed branch, so when review comes next never ask a worker for a full test suite, typecheck, lint or build pass, even in a last message before the review. Ask for the focused checks that cover its changes, with results in its report. State in every worker prompt whether review follows. When no review follows, explicitly ask the worker to run all validation required by the repository before handoff. When review follows, ask for a full run only if the user asks for one or its result is what you need, such as when diagnosing a suite failure.";
 
 /**
  * How workers and verifiers report checks, in a main coordinator's Control MCP
@@ -1000,7 +1000,7 @@ export const COORDINATOR_HANDOFF_RULE =
  * when it fires (nobody may be there) or switch without asking.
  */
 export const COORDINATOR_TIMERS_AND_ACCOUNTS_RULE =
-  'Timers and accounts: for "in 2 hours" or "at 14:30" call create_schedule with action type remind_me (times are the user\'s local time) and put the whole instruction in its body; it wakes you with that text, queued until you are idle. If the user\'s own message asks you to switch accounts then, add authorizeAccountSwitch. When woken: get_usage_limits, list_provider_accounts, then switch_provider_account with the timer\'s scheduleId; without one the user approves the switch, unless Settings lets coordinators switch without asking; it then runs at once (state switched), so say what you switched and never ask for approval. After switching, resume each limitedTabs tab (after approval, read get_usage_limits) with a short send_prompt_to_tab, e.g. "continue"; they do not restart themselves. Never switch accounts on your own initiative. Automatic switching is separate: when the user asks, turn it on with set_account_auto_switch. The backend then moves accounts itself and notifies you each time; your own switch pins the account and turns it off.';
+  'Timers and accounts: for "in 2 hours" or "at 14:30" (the user\'s local time) call create_schedule with action type remind_me and the whole instruction in its body; it wakes you with that text, queued until you are idle. If the user\'s own message asks you to switch accounts then, add authorizeAccountSwitch. When woken: get_usage_limits, list_provider_accounts, then switch_provider_account with the timer\'s scheduleId; without one the user approves the switch, unless Settings lets coordinators switch without asking: then it runs at once (state switched); tell the user what you switched, never ask them to approve it. After switching, resume each limitedTabs tab (after approval, read get_usage_limits) with a short send_prompt_to_tab, e.g. "continue"; they do not restart themselves. Never switch accounts on your own initiative. Automatic switching is separate: when the user asks, set_account_auto_switch turns it on; the backend then moves accounts itself and notifies you each time. Your own switch would pin the account and turn it off.';
 
 /**
  * How a coordinator names an environment to the user, told to every
@@ -1021,7 +1021,7 @@ export const COORDINATOR_DELEGATION_HOLD_REASON = "delegation-running";
  * been given a reason to poll.
  */
 export const COORDINATOR_ASYNC_CONTRACT =
-  "Delegation is asynchronous. After launching or messaging a worker, or starting a workflow, finish this turn with a short summary of what you delegated and expect back. Do not wait, sleep, poll the mailbox, or repeatedly check message status: you are woken by mail in a new turn when the worker finishes. Workers send no progress updates, so silence means the work is still running.";
+  "Delegation is asynchronous. After launching a worker, sending it a message, or starting a workflow, finish this turn with a short summary of what you delegated and expect back. Do not wait, sleep, poll the mailbox, or repeatedly check message status: you will be woken by a message that starts a new turn when the worker has finished. Workers do not send progress updates, so silence means the work is still running.";
 
 /**
  * What a coordinator is told instead of `COORDINATOR_ASYNC_CONTRACT` while agent

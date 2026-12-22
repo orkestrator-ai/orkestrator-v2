@@ -11,6 +11,7 @@ import path from "node:path";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { buildLocalBridges } from "../../apps/desktop/scripts/dev/bridge-builds";
 import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
+import { closeDevToolsWindows } from "./electron-devtools";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import {
   recordElectronDiagnostics,
@@ -346,11 +347,7 @@ test("a real window sends its startup markers to the main process and none of it
       path.join(previewDir, "e16-menu-after-devtools.png"),
       Buffer.from(inspectorImage, "base64"),
     );
-    await app.evaluate(({ BrowserWindow }) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.webContents.closeDevTools();
-      }
-    });
+    await closeDevToolsWindows(app);
 
     await expect.poll(debugProbes).toEqual([
       { type: "debug", text: "[web.window] error.unhandled scope=debug-boundary-probe" },

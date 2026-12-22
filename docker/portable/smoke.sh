@@ -588,8 +588,11 @@ stop_supervisor
 echo 'A retry replaced the damaged copy of the same release'
 CONTAINER
 }
-# A step killed while it holds the activation lock, then the next one in a new
-# container, where the process has the same PID as the dead holder.
+# A step killed while it holds the activation lock, then the next ones in new
+# containers. The lock names its holder's PID, and those containers may or may
+# not have a process with that PID. Where none has it, the ordinary lock code
+# reclaims the lock, and a broken recovery would pass. So the lock is made to
+# name PID 1, which every container has: only the recovery can clear it.
 # The step stops itself the moment it holds the lock, however fast the host
 # is: taking the lock is one synchronous call, and everything after it returns
 # to the event loop, where this preload looks first.
@@ -619,6 +622,15 @@ lock_checks() {
   [[ $held == yes ]] || { echo 'The step never held the lock'; return 1; }
   "${step[@]}" --rm "$image" find /home/bun/worker/backend/.activation-lock -mindepth 1 | grep -q . ||
     { echo 'The step was not killed inside the lock'; return 1; }
+  # The entry's format is OWNER in packages/protocol/src/node/process-owner-lock.ts.
+  # shellcheck disable=SC2016
+  "${step[@]}" --rm "$image" bash -euc 'cd "$HOME/worker/backend/.activation-lock"
+    owner=$(ls -A)
+    [[ $owner =~ ^[0-9]+-([0-9a-f-]{36})$ && -d $owner ]]
+    held="1-${BASH_REMATCH[1]}"
+    mv -T -- "$owner" "$held"
+    [[ $(ls -A) == "$held" ]]' ||
+    { echo 'The owner entry of the killed step'"'"'s lock could not be made to name PID 1'; return 1; }
   started=$SECONDS
   test "$("${step[@]}" --rm "$image" worker-admin restore one)" = backend=0.0.1-alpha
   test "$("${step[@]}" --rm "$image" worker-admin activate two)" = \

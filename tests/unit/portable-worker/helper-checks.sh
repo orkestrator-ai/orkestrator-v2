@@ -21,6 +21,27 @@ if sh "$installer" helper on >output 2>&1; then abort 'helper before setup'; fi
 has output 'Run ork-worker to set up this host first.'
 echo 'ok - without helper on, no run creates, asks or answers a helper'
 
+# The checks below kill the helper. Killed means all of it, in every shell, and
+# a helper that lives on fails them.
+# This part names the socket in Docker calls on purpose.
+# shellcheck disable=SC2034 # Read by safe in check.sh.
+names_socket=yes
+with_helper 2.43.0-beta
+group=$(cat "p.$(helper_id)")
+alive "$group" >output
+has output helper-serve
+docker crash "$(helper_id)"
+alive "$group" >output
+[ ! -s output ] || abort 'a killed helper still runs'
+mkdir blind
+# No process can have this ID.
+printf '#!/bin/sh\necho 99999999 S 1\n' >blind/ps
+chmod +x blind/ps
+if PATH="$HOME/blind:$PATH" stop-group 99999999 >output 2>&1; then abort 'a surviving group passed as stopped'; fi
+has output 'FAILED: process group 99999999 could not be stopped'
+rm -r blind
+echo 'ok - a killed helper stops with everything it started'
+
 # Every refusal says why and leaves no trace.
 refused() {
   expected=$1
@@ -33,9 +54,6 @@ refused() {
   if [ -L "$command" ] || ! cmp -s "$command" command.before; then abort 'a refusal changed the command'; fi
   lacks calls helper-serve
 }
-# This part names the socket in Docker calls on purpose.
-# shellcheck disable=SC2034 # Read by safe in check.sh.
-names_socket=yes
 installed 2.43.0-beta
 for endpoint in tcp://192.0.2.1:2376 ssh://host npipe:////./pipe/docker; do
   echo "$endpoint" >endpoint
@@ -151,12 +169,11 @@ for bad in 'update=x restart=no version=9' 'update=x' 'update=x restart=maybe' '
   "update=x restart=no; touch $HOME/owned" 'pull evil' "$(printf 'update=x restart=no\nupdate=y restart=no')" \
   "update=$(printf '%0150d' 1) restart=no" "$(printf '%0300d' 0)update=x restart=no" \
   'update= restart=no' 'update=$(id) restart=no' ' update=x restart=no'; do
-  mkdir -p runtime/helper
-  printf '%s\n' "$bad" >runtime/helper/request
+  printf '%s\n' "$bad" | put_request
   asleep
   lacks calls 'pull '
 done
-[ ! -e owned ] && [ ! -e "$config/helper-request" ] || abort 'a malformed request had an effect'
+if [ -e owned ] || [ -e "$config/helper-request" ]; then abort 'a malformed request had an effect'; fi
 ask real no
 await reported real ready
 [ "$(sed -n 3p runtime/helper/status)" = 2.43.1 ] || abort 'another release than the channel offers'
@@ -166,7 +183,7 @@ lacks calls 'stop '
 : >calls
 for n in 1 2 3 4 5 6; do ask "rapid$n" no; asleep; done
 lacks calls 'pull '
-echo 60 >clock
+set_clock 60
 await reported rapid6 ready
 [ "$(grep -c '^pull ' calls)" = 1 ] || abort 'rapid requests were all served'
 ask rapid6 yes
@@ -174,7 +191,7 @@ await reported rapid6 succeeded
 await one_helper 2
 # The worker may not restart itself in a loop. The wait doubles.
 : >calls
-echo 120 >clock
+set_clock 120
 ask again no
 await reported again failed
 case $(reason) in *'Try again in 4 min, or run ork-worker update'*) ;; *) abort "backoff: $(reason)" ;; esac
@@ -188,7 +205,7 @@ ask pad no
 await reported pad ready
 : >calls
 line='update=pad restart=yes'
-{ echo "$line"; head -c $((199 - ${#line})) /dev/zero | tr '\0' '\n'; echo version=9; } >runtime/helper/request
+{ echo "$line"; head -c $((199 - ${#line})) /dev/zero | tr '\0' '\n'; echo version=9; } | put_request
 asleep
 lacks calls 'stop '
 reported pad ready || abort 'a padded request was served'
@@ -200,14 +217,14 @@ ask one no
 await reported one current
 printf '%064d\n' 2 >candidatefail
 publish release 2 '2.43.1-beta full'
-echo 60 >clock
+set_clock 60
 ask two no
 await reported two failed
 case $(reason) in *'failed the standard sandbox check (timeout). Keeping your current worker.') ;; *) abort "reason: $(reason)" ;; esac
 lacks calls 'stop '
 rm candidatefail
 echo 2.43.1-beta >backendfail
-echo 120 >clock
+set_clock 120
 ask three no
 await reported three ready
 ask three yes
@@ -219,14 +236,14 @@ await one_helper 1
 settled
 rm backendfail
 # Withdrawn before the restart: canceled in Settings, or stopped on the host.
-echo 9999 >clock
+set_clock 9999
 ask four no
 await reported four ready
 rm runtime/helper/request
 asleep
 on_release 1 2.43.0-beta
 "$command" stop >output 2>&1
-echo 99999 >clock
+set_clock 99999
 asleep
 has c.ork-worker exited
 echo 'ok - a failed update reports the reason after the previous worker is back, and a withdrawn one does nothing'
@@ -307,19 +324,65 @@ echo 'ok - the helper survives a restart, starts no stopped worker and turns off
 with_helper 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 serving=$(helper_id)
-echo '3 before' >killat
+kill_at 3 before
 ask one no
-killed() { [ ! -f killat ]; }
-await killed
-/bin/sleep 0.05
+counted() { [ ! -f killat ]; }
+await counted
+await_killed
 docker restart-policy "$serving"
 await reported one failed
 case $(reason) in 'The update helper was interrupted.'*) ;; *) abort "reason: $(reason)" ;; esac
 lacks calls 'stop '
-echo 60 >clock
+set_clock 60
 ask two no
 await reported two ready
 echo 'ok - a helper killed while it prepares reports that and serves the next request'
+
+# Killed after a call: the call is finished first, however long it takes.
+with_helper 2.43.0-beta
+publish release 2 '2.43.1-beta full'
+ask one no
+await reported one ready
+await unlocked
+serving=$(helper_id)
+touch slowcall
+: >calls
+kill_at 1 after stop
+ask one yes
+await counted
+has c.ork-worker ' running '
+await_killed
+has calls 'stop '
+has c.ork-worker ' exited '
+[ ! -e survived ] || abort 'a killed helper is still running'
+docker restart-policy "$serving"
+await reported one failed
+await one_helper 1
+on_release 1 2.43.0-beta
+settled
+echo 'ok - a helper killed after a slow call has finished that call'
+
+# The same kill by a call from outside the helper, while a step has the lock.
+for when in before after; do
+  with_helper 2.43.0-beta
+  serving=$(helper_id)
+  group=$(cat "p.$serving")
+  ln -s "helper.$serving.step" "$config/lock"
+  kill_at 1 "$when"
+  status=0
+  docker stop "$(cid)" >output 2>&1 || status=$?
+  # Without waiting: the call returns only once the helper has ended.
+  alive "$group" >output
+  [ ! -s output ] || abort "a helper killed $when a call from outside still runs"
+  [ ! -e survived ] || abort "a helper killed $when a call from outside counts as a survivor"
+  case $when:$status in
+    before:1) has c.ork-worker ' running ' ;;
+    after:0) has c.ork-worker ' exited ' ;;
+    *) abort "a call from outside exited $status after a kill $when it" ;;
+  esac
+  rm "$config/lock"
+done
+echo 'ok - a helper killed by a call from outside it has ended and is no survivor'
 
 # A new release whose helper cannot work keeps the current helper.
 with_helper 2.43.0-beta

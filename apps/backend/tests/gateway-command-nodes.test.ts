@@ -337,6 +337,9 @@ describe("DP-02 client grants at the leaf's gateway", () => {
       "record_node_environment_origin",
       "read_node_file",
       "begin_node_file_write",
+      "check_node_files",
+      "read_node_files",
+      "write_node_files",
     ]) {
       const refused = await requestUrl(new URL("/__orkestrator/invoke", info.url).toString(), {
         method: "POST",
@@ -444,6 +447,9 @@ describe("DP-03 relay through the command node", () => {
         "record_node_environment_origin",
         "read_node_file",
         "begin_node_file_write",
+        "check_node_files",
+        "read_node_files",
+        "write_node_files",
       ]) {
         const blocked = await requestUrl(
           new URL("/__orkestrator/nodes/bk_leaf/__orkestrator/invoke", info.url).toString(),

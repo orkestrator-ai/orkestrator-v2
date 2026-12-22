@@ -164,6 +164,7 @@ import type {
   AgentMailMessageSummary,
   AgentMailNotice,
   AgentMailSendInput,
+  AgentMailStateReport,
   AgentMailSummarySnapshot,
   MailboxDescriptor,
 } from "@orkestrator/protocol/agent-mail";
@@ -2260,6 +2261,8 @@ export class StorageService {
       keepWithoutWake?: string;
       /** Deliver it with the next batch another message starts; never a wake of its own. */
       rideAlong?: boolean;
+      /** The state this notice reports; it retires waiting riders with an older report of it. */
+      stateReport?: AgentMailStateReport;
       /** A notice a leaf sent up the coordinator hierarchy: no pair budget. */
       relayedNotice?: boolean;
       /**

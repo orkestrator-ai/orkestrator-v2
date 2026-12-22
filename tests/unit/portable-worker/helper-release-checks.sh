@@ -77,7 +77,6 @@ for phase in hangpull hangprobe; do
   rm runtime/helper/request
   await reported one failed
   case $(reason) in 'The update was withdrawn while it was being prepared.') ;; *) abort "reason: $(reason)" ;; esac
-  unlocked() { [ ! -L "$config/lock" ]; }
   await unlocked
   no_scratch
   lacks calls 'stop '
@@ -96,7 +95,7 @@ await grep -qF 'pull ' calls
 ask two no
 await reported one failed
 rm hangpull
-echo 60 >clock
+set_clock 60
 await reported two ready
 # A download that hangs is given up, and says so.
 with_helper 2.43.0-beta

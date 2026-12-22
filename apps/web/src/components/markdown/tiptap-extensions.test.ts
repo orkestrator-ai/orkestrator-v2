@@ -12,7 +12,6 @@ import {
 } from "./tiptap-extensions";
 
 let editor: Editor | null = null;
-const REPOSITORY_ROOT = resolve(import.meta.dir, "../../../../..");
 
 function roundTrip(markdown: string): string {
   let contentError: Error | null = null;
@@ -71,14 +70,15 @@ describe("Markdown Tiptap extensions", () => {
     // Each file failed on inline code nested in another mark: bold in AGENTS.md,
     // link text in README.md. Both are rewritten often (the AGENTS.md sentence
     // that first failed went with OpenCode 1.x), so match the construct rather
-    // than one sentence; every occurrence must survive.
+    // than one sentence; every occurrence must survive. Each path is one
+    // literal so CI's shard inputs (tests/unit/ci-shard-inputs.ts) see it.
     const nestedCodePatterns = new Map([
-      ["AGENTS.md", /\*\*[^*`\n]*`[^`\n]+`[^*\n]*\*\*/g],
-      ["README.md", /\[`[^`\n]+`\]\([^)\s]+\)/g],
+      ["../../../../../AGENTS.md", /\*\*[^*`\n]*`[^`\n]+`[^*\n]*\*\*/g],
+      ["../../../../../README.md", /\[`[^`\n]+`\]\([^)\s]+\)/g],
     ]);
 
     for (const [fileName, pattern] of nestedCodePatterns) {
-      const markdown = readFileSync(resolve(REPOSITORY_ROOT, fileName), "utf8");
+      const markdown = readFileSync(resolve(import.meta.dir, fileName), "utf8");
       const occurrences = markdown.match(pattern) ?? [];
 
       expect({ fileName, hasNestedCode: occurrences.length > 0 }).toEqual({

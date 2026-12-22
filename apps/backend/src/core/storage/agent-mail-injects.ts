@@ -5,6 +5,7 @@ import {
   agentMailCapabilities,
   agentMailReleaseRefusal,
   agentMailboxId,
+  compareAgentMailStateReports,
   isAgentMailBudgetHeld,
   normalizeAgentMessagingSettings,
   type AgentMailMessage,
@@ -174,6 +175,52 @@ export function expireStaleRiders(store: PersistedAgentMailStore, mailboxId?: st
     return false;
   });
   return Array.from(changed);
+}
+
+/** Why a rider a newer report of the same state replaced was never delivered. */
+export const AGENT_MAIL_SUPERSEDED_REASON = "superseded";
+
+/**
+ * Drop this mailbox's waiting riders whose state a newer notice reports, as
+ * `expired`, so at most one report per subject waits and none is delivered after
+ * the notice that ended it. One being dispatched or confirmed stays: it may have
+ * arrived. `finishAgentMailInject` asks again once that is known. So does one a
+ * person released. Returns whether anything changed.
+ */
+export function retireSupersededRiders(store: PersistedAgentMailStore, mailboxId: string): boolean {
+  const mailbox = store.mailboxes[mailboxId];
+  if (!mailbox) return false;
+  const newest = new Map<string, AgentMailMessage>();
+  for (const message of mailbox.messages) {
+    const report = message.stateReport;
+    if (!report) continue;
+    const current = newest.get(report.key)?.stateReport;
+    // Equal positions are one retried notice whose reading moved on: the later wins.
+    if (!current || compareAgentMailStateReports(current, report) <= 0)
+      newest.set(report.key, message);
+  }
+  const retired = new Set<string>();
+  for (const message of mailbox.messages) {
+    if (!message.stateReport || newest.get(message.stateReport.key) === message) continue;
+    if (!isRideAlongMessage(message) || message.ackedAt || message.discardedAt) continue;
+    if (message.placement !== "stored" && message.placement !== "pending-inject") continue;
+    const verifying = store.pendingInject.some(
+      (entry) =>
+        entry.mailboxId === mailboxId && entry.messageId === message.id && entry.verifyRequestId,
+    );
+    if (verifying) continue;
+    message.placement = "expired";
+    message.placementReason = AGENT_MAIL_SUPERSEDED_REASON;
+    message.discardedAt = new Date().toISOString();
+    message.revision += 1;
+    retired.add(message.id);
+  }
+  if (retired.size === 0) return false;
+  store.pendingInject = store.pendingInject.filter(
+    (entry) => entry.mailboxId !== mailboxId || !retired.has(entry.messageId),
+  );
+  mailbox.revision += 1;
+  return true;
 }
 
 /**
@@ -519,6 +566,8 @@ export class AgentMailInjects {
         }
       }
       if (moved === 0) return 0;
+      // The new main may already hold a newer report than one that moved in.
+      retireSupersededRiders(store, target.mailboxId);
       target.revision += 1;
       store.revision += 1;
       await this.store.save(store);
@@ -1064,6 +1113,8 @@ export class AgentMailInjects {
         message.placementReason = outcome.reason;
         if (pendingIndex >= 0) store.pendingInject.splice(pendingIndex, 1);
       }
+      // Back in the queue, a rider may be older than a report accepted meanwhile.
+      if (message.stateReport && retireSupersededRiders(store, mailboxId)) announce = true;
       if (announce) {
         message.revision += 1;
         mailbox.revision += 1;

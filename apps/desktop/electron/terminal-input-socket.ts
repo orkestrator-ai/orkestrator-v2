@@ -317,6 +317,8 @@ export class TerminalInputSocket {
           headers: request.headers,
           signal: request.signal,
           maxPayload: TERMINAL_WEBSOCKET_MAX_BINARY_BYTES,
+          // Terminal output from another machine shrinks several times over.
+          inflate: true,
           connectTimeoutMs: this.settings.connectTimeoutMs,
           handshakeTimeoutMs: this.settings.connectTimeoutMs,
         }).then((socket) => {

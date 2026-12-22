@@ -23,6 +23,7 @@ import {
   loadOrCreateGatewayToken,
   persistGatewayToken,
 } from "./gateway-internals.js";
+import { compressionModeForListener } from "./gateway-support-core.js";
 import type { ListenerKind, GatewayStartInfo } from "./gateway-internals.js";
 import { DEFAULT_CONTROL_MCP_PORT } from "./fixed-ports.js";
 import { assertGatewayBindAllowed } from "./gateway-bind-policy.js";
@@ -294,7 +295,11 @@ export class GatewayLifecycle {
         if (this.ctx.previewTunnel?.handleUpgrade(request, socket, head)) return;
         // A leaf workspace's terminal relayed through this command node.
         if (this.router.handleUpgrade?.(request, socket, head)) return;
-        if (!this.ctx.terminalWebSocket.handleUpgrade(request, socket, head)) socket.destroy();
+        // A long-lived stream of messages: coded only where event streams are.
+        const compress = compressionModeForListener(this.ctx.compression, listenerKind) === "on";
+        if (!this.ctx.terminalWebSocket.handleUpgrade(request, socket, head, { compress })) {
+          socket.destroy();
+        }
       } catch {
         log.warn("websocket.upgrade-failed");
         socket.destroy();

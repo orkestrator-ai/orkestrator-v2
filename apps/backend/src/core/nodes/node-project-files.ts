@@ -120,6 +120,9 @@ export class NodeProjectFiles {
       appendWrite: async (args) => (await on()).appendWrite(args),
       commitWrite: async (args) => (await on()).commitWrite(args),
       abortWrite: async (args) => (await on()).abortWrite(args),
+      checkBatch: async (args) => (await on()).checkBatch(args),
+      readBatch: async (args) => (await on()).readBatch(args),
+      writeBatch: async (args) => (await on()).writeBatch(args),
     };
   };
 

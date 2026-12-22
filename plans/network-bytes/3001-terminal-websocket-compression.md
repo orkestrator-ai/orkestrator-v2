@@ -3,13 +3,12 @@ id: 3001
 title: "Terminal WebSocket: compress messages for leaf terminals"
 phase: 3
 plan: "W-1"
-status: blocked
+status: in-progress
 depends_on: []
-blocked_by: "user decision: compress the terminal WebSocket, reopening remote-bandwidth.md \"No permessage-deflate for the terminal WebSocket while it is opt-in\" (baseline figures in Notes, 2026-12-12)"
-owner: ""
-branch: ""
+owner: "claude"
+branch: "optimize-data-transfer-90363530e8b7-r1"
 pr: ""
-updated: 2026-12-12
+updated: 2026-12-22
 ---
 
 # 3001 · Terminal WebSocket: compress messages for leaf terminals
@@ -36,16 +35,16 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] Measure Bun's per-socket zlib memory with and without context takeover at 1, 8 and 32 sockets. `remote-bandwidth.md` flags this as unknown, and it decides the bound.
-- [ ] Follow the six steps that doc lists: `perMessageDeflate` for messages above about 1 KiB, no context takeover, a bound on compressor memory with an uncompressed fallback past it.
-- [ ] Negotiate and inflate the extension in main's hand-written client, or keep that client uncompressed and say so.
-- [ ] Rerun the bandwidth and latency harness cells for the terminal and update both docs, including the sentence that the socket is uncompressed "while it is opt-in".
+- [x] Follow the six steps that doc lists: `perMessageDeflate` for messages above about 1 KiB, no context takeover, a bound on compressor memory with an uncompressed fallback past it.
+- [x] Negotiate and inflate the extension in main's hand-written client, or keep that client uncompressed and say so.
+- [x] Rerun the bandwidth and latency harness cells for the terminal and update both docs, including the sentence that the socket is uncompressed "while it is opt-in".
 
 ## Tests
 
-- [ ] A burst over the socket is compressed when negotiated and byte-identical after inflation.
-- [ ] A client that offers no extension gets uncompressed frames.
-- [ ] Past the memory bound a new socket runs uncompressed and says so in metrics.
-- [ ] Keystroke echo latency in the harness stays within its present budget.
+- [x] A burst over the socket is compressed when negotiated and byte-identical after inflation.
+- [x] A client that offers no extension gets uncompressed frames.
+- [x] Past the memory bound a new socket runs uncompressed and says so in metrics.
+- [x] Keystroke echo latency in the harness stays within its present budget.
 
 ## Invariants to keep
 
@@ -63,7 +62,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] The build-burst cell of the bandwidth matrix is within twice the event stream's bytes, and both docs carry the new figures and the changed decision.
+- [x] The build-burst cell of the bandwidth matrix is within twice the event stream's bytes, and both docs carry the new figures and the changed decision.
 
 ## Validation
 
@@ -74,6 +73,35 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 - Nothing here was measured between two real machines. A run across a real link (two hosts) is a manual check.
 
 ## Notes
+
+**2026-12-22, decided and built.** The user approved the recommended option:
+`permessage-deflate`, no context takeover, the default window, a 1 KiB
+threshold, and inflate in Electron main's client. It is uncommitted work on
+the branch above, so the status is `in-progress` until a pull request carries
+it.
+
+- *Bound.* 32 compressed sockets process-wide
+  (`TERMINAL_WEBSOCKET_MAX_COMPRESSED_SOCKETS`); past it a socket opens
+  uncompressed and counts in `compressionDeclined`.
+- *Difference from the doc's six steps.* The doc proposed a small window. The
+  baseline below showed that a small window costs more memory under Bun, so
+  the window is the default and an offer that demands a server window is
+  served uncompressed.
+- *Mode.* Negotiated in mode `on` only. `body` is the rollback for streams and
+  covers this too.
+- *Figures.* A steady build log is 768 KiB/min against 4,241 uncompressed and
+  456 on the event stream (1.7 times), and interactive output is unchanged at
+  0.1 / 0.2 ms p50 / p95
+  ([Terminal WebSocket compression](../../docs/development/remote-bandwidth.md#terminal-websocket-compression)).
+- *Memory on Bun 1.5.0.* 1 to 32 sockets after the build burst, three runs each:
+  134–141 KiB resident per socket uncompressed, 140–147 KiB with deflate.
+- *Keystrokes.* `terminal-input-costs.ts`, 200 keys, four runs each way: median
+  key-to-result time 0.13–0.21 ms in `body` (uncompressed) and 0.14–0.23 ms in
+  `on`.
+- *Not run.* The live two-client spec, any link between two machines, and
+  `mise run test:agent:electron`: Electron cannot start on the build host
+  (`libgtk-3.so.0` is missing). Main's client is covered by its own tests and
+  one against a real gateway under Bun, not inside Electron.
 
 **2026-12-12, blocked on the user's decision.** This ticket reopens the
 settled decision in
@@ -152,7 +180,5 @@ windows gain too. Reject context takeover: it saves a further 30 % of a burst
 for about 280–300 KiB held per socket for the socket's life. Reject the small
 window under Bun.
 
-Until the user decides, the remaining work boxes, tests and the done-when box
-stay open. The two-machine check is in
-[7568-manual-test-checklist.md](../../docs/todo/manual-test/7568-manual-test-checklist.md),
-along with a decision item.
+The two-machine check is in
+[7568-manual-test-checklist.md](../../docs/todo/manual-test/7568-manual-test-checklist.md).

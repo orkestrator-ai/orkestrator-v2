@@ -883,7 +883,14 @@ To exercise the installer, terminal prompts, relaunch, diagnostics, the
 full updates and reset against a fake Docker client and fake Tailscale, run
 `mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`
 (append `setup`, `updates`, `failures`, `interruptions`, `helper`,
-`helper-releases` or `helper-interruptions` for one part). It also kills `ork-worker` around
+`helper-releases` or `helper-interruptions` for one part, and then `dash` or
+`bash` to run it under this shell instead of `/bin/sh`). The test suite runs
+every part that kills processes under both shells and without a terminal: `sh`
+is dash on Debian, Ubuntu and in the worker image. A host without dash or
+ShellCheck skips those tests. There, run
+`mise run test:logged -- --name worker-shell-container -- sh tests/unit/portable-worker/in-container.sh`,
+which needs only Docker and runs the whole test file with both installed.
+`check.sh` also kills `ork-worker` around
 every Docker call of an update (also in relaxed mode), a limits change and a
 reset, and checks that the next run recovers to one worker with the command and
 seccomp policy of its image, and that no start had another SSH setting than the
@@ -915,7 +922,9 @@ keeps its sign-in, and that damaged, linked or exposed files are discarded.
 Another activates the bundled release over an older one, restores it, lets the
 real launcher reject a release that does not start, and retries that release
 after its files were damaged. One more freezes a step at the moment
-it holds the activation lock, kills it there and recovers in new containers. It
+it holds the activation lock, kills it there, makes the lock name PID 1 and
+recovers in new containers. PID 1 is alive in every container, so the ordinary
+reclaim of a dead holder's lock cannot hide a broken recovery. The smoke test
 also checks the helper's files, and that the helper refuses to run without
 Docker. A successful nested environment, a live tailnet and an update between
 two published releases still require a suitable test host. So does Tailscale SSH beyond the

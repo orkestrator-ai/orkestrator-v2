@@ -179,7 +179,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     // Workers start where a normal environment would: the latest commit of the
     // configured base branch, not wherever this checkout happens to be.
     `Launch base: every launch_environment call must include baseBranch and baseCommit. By default start workers from the latest commit of the base branch ${bounded(delegation.baseBranch, MAX_PATH_LENGTH)}: call get_launch_options and pass coordinatorBase.baseBranch and coordinatorBase.baseCommit unchanged. ` +
-    `Use checkoutBase, the branch and commit of this checkout shown each turn, only when the user asks to build on the current checkout. If coordinatorBase is unavailable, report that instead of guessing values.\n` +
+    `Use checkoutBase, the branch and commit of this checkout shown each turn, only when the user asks to build on the current checkout. If coordinatorBase is unavailable, report that; never guess values.\n` +
     `${COORDINATOR_WORKER_PROMPT_FORMAT_RULE}\n` +
     `${COORDINATOR_LAUNCH_DEFAULTS_RULE}\n` +
     `${COORDINATOR_PR_RULE}\n` +

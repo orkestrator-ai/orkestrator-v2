@@ -35,3 +35,10 @@ aggregate or establish an environmental exemption.
 - **Fix:** the third-argument budget is removed (the file inherits `tests/default-test-timeout.ts` (imported by `tests/setup.ts` and `tests/setup-node.ts`), which sets Bun's default per-test and hook budget to 60 s); the per-path budget of the multi-batch case is raised to 100 ms per path and its ceiling to 600 s, and the sibling `a plan that outlasts the floor still previews` case's per-path budget to 5,000 ms (ceiling 600 s). What is asserted is unchanged: the deadline grows past the 40 ms floor with the plan and covers every batch, and a batch that exceeds a deadline with no per-path allowance is refused (`perPathMs` 0 and a 70 ms batch against 40 ms, unchanged). No product constant changed.
 - **Reproduced:** no. The failing aggregate load was not reproduced on this host.
 - **Verified after the fix:** the complete owner passed `--core 14 --burners 6 --rerun-each=3` (75.0 s) and, after the sibling case's per-path value was raised, once more under the same contention (28.8 s).
+
+## Fixture reduced (2026-12-22)
+
+The multi-batch case no longer creates 5,001 files. It sets the container
+executor's `describeBatch` option to 5 and creates 6 files, so it still crosses
+a batch boundary through the same code. The production batch size stays 5,000
+paths. The deadline assertions are unchanged.

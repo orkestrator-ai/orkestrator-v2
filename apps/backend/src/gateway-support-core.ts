@@ -277,6 +277,7 @@ export interface OrkestratorGatewayOptions {
     maxSockets?: number;
     maxChannelsPerSocket?: number;
     maxChannels?: number;
+    maxCompressedSockets?: number;
   };
   webClientControl?: {
     getStatus(): WebClientStatus;
@@ -622,8 +623,13 @@ export type GatewayTerminalWebSocketMetrics = {
   acknowledgementPayloadBytes: number;
   desyncs: number;
   peakQueuedBytes: number;
+  /** Message and frame-header bytes, before any compression. */
   framedReceivedBytes: number;
   framedSentBytes: number;
+  /** Sockets that negotiated compression, and offers declined at the ceiling. */
+  compressedOpen: number;
+  compressedOpened: number;
+  compressionDeclined: number;
 };
 
 export type GatewayClientBootReport = {
@@ -1148,6 +1154,9 @@ export class GatewayMetricsStore {
     peakQueuedBytes: 0,
     framedReceivedBytes: 0,
     framedSentBytes: 0,
+    compressedOpen: 0,
+    compressedOpened: 0,
+    compressionDeclined: 0,
   };
 
   constructor(configuredMode: GatewayCompressionMode) {
@@ -1423,6 +1432,13 @@ export class GatewayMetricsStore {
   recordTerminalWebSocketClosed(): void {
     this.terminalWebSocket.open = Math.max(0, this.terminalWebSocket.open - 1);
     this.terminalWebSocket.closed += 1;
+  }
+
+  recordTerminalWebSocketCompression(change: "opened" | "closed" | "declined"): void {
+    if (change === "opened") this.terminalWebSocket.compressedOpen += 1;
+    else if (change === "closed") this.terminalWebSocket.compressedOpen -= 1;
+    if (change === "opened") this.terminalWebSocket.compressedOpened += 1;
+    else if (change === "declined") this.terminalWebSocket.compressionDeclined += 1;
   }
 
   recordTerminalWebSocketFramedBytes(receivedBytes: number, sentBytes: number): void {
@@ -1783,10 +1799,7 @@ export function etagForStaticVariant(
   return `W/"${Math.floor(sourceMtimeMs).toString(16)}-${sourceSize.toString(16)}-${encoding}-${Math.floor(variantMtimeMs).toString(16)}-${variantSize.toString(16)}"`;
 }
 
-export function staticEncodingQuality(
-  acceptEncoding: string | null,
-  encoding: StaticContentEncoding,
-): number {
+export function staticEncodingQuality(acceptEncoding: string | null, encoding: string): number {
   if (!acceptEncoding) return encoding === "identity" ? 1 : 0;
   let specific: number | null = null;
   let wildcard: number | null = null;

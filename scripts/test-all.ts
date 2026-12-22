@@ -72,6 +72,7 @@ import {
 } from "./test-files";
 import {
   TEST_CONTENTION_ENV,
+  TEST_CONTENTIONS,
   testTier,
   tierArguments,
   type TestContention,
@@ -233,6 +234,11 @@ export const TEST_TIMINGS_DIRECTORY_ENV = "ORKESTRATOR_TEST_TIMINGS_DIR";
  * contention-tolerant and contention-sensitive groups ({@link buildRunGroups}).
  */
 export const TEST_CONTENTION_SPLIT_ENV = "ORKESTRATOR_TEST_CONTENTION_SPLIT";
+/**
+ * Runs only one class of the split: `tolerant` or `sensitive`. CI gives each
+ * half of the backend its own runner this way; unset runs both.
+ */
+export const TEST_GROUP_CONTENTION_ENV = "ORKESTRATOR_TEST_GROUP_CONTENTION";
 /** Durations subdirectory of the contention-sensitive package groups. */
 export const CONTENTION_SENSITIVE_TIMINGS_SUBDIRECTORY = "contention-sensitive";
 export const INCLUDE_IOS_TESTS_ENV = "ORKESTRATOR_INCLUDE_IOS";
@@ -1054,6 +1060,23 @@ export function selectedTestGroups(env: NodeJS.ProcessEnv): ReadonlySet<TestGrou
   return new Set(keys as TestGroupKey[]);
 }
 
+/** The contention class this run is limited to, or `undefined` for both. */
+export function selectedGroupContention(env: NodeJS.ProcessEnv): TestContention | undefined {
+  const value = env[TEST_GROUP_CONTENTION_ENV]?.trim();
+  if (!value) return undefined;
+  const contention = TEST_CONTENTIONS.find((entry) => entry === value);
+  if (!contention) {
+    throw new Error(
+      `${TEST_GROUP_CONTENTION_ENV} must be one of ${TEST_CONTENTIONS.join(", ")}; got "${value}"`,
+    );
+  }
+  // Unsplit groups carry both classes, so there is no half to select.
+  if (env[TEST_CONTENTION_SPLIT_ENV] === "0") {
+    throw new Error(`${TEST_GROUP_CONTENTION_ENV} needs ${TEST_CONTENTION_SPLIT_ENV} left on`);
+  }
+  return contention;
+}
+
 /** Workspace packages other than the backend, in the combined group's filter order. */
 const WORKSPACE_PACKAGES_BEFORE_BACKEND = ["@orkestrator/web"];
 /** Each workspace package's directory, for selecting its contention-sensitive files. */
@@ -1531,6 +1554,8 @@ export function buildRunGroups(
   selection: ReadonlySet<TestGroupKey> = new Set(TEST_GROUP_KEYS),
   afterGuardStage = false,
   env: NodeJS.ProcessEnv = {},
+  /** Only this class of a split run, or both. */
+  only?: TestContention,
 ): TestGroup[] {
   const build = (contention?: TestContention) =>
     buildConcurrentGroups(
@@ -1545,7 +1570,10 @@ export function buildRunGroups(
     );
   const groups = !split
     ? build()
-    : [...(tier === "slow" ? [] : build("tolerant")), ...build("sensitive")];
+    : [
+        ...(tier === "slow" || only === "sensitive" ? [] : build("tolerant")),
+        ...(only === "tolerant" ? [] : build("sensitive")),
+      ];
   // Admission shares resources within a cohort. Order all the output consumers
   // in this run explicitly, with workspace builds before focused CLI builds.
   const outputConsumers = groups.filter((group) => group.workspaceBuild);
@@ -1726,10 +1754,12 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
   const affected = dependencies.env[TEST_AFFECTED_ENV] === "1";
   let tier: TestTier;
   let selection: ReadonlySet<TestGroupKey>;
+  let onlyContention: TestContention | undefined;
   let admission: ReturnType<typeof createTestAdmission> | undefined;
   try {
     tier = testTier(dependencies.env);
     selection = selectedTestGroups(dependencies.env);
+    onlyContention = selectedGroupContention(dependencies.env);
     if (usesDefaultRunner || dependencies.createAdmission)
       admission = (dependencies.createAdmission ?? createTestAdmission)(
         dependencies.root,
@@ -1853,6 +1883,7 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       selection,
       guardStage,
       dependencies.env,
+      onlyContention,
     );
     if (split && timingsDirectory && usesDefaultRunner)
       mkdirSync(path.join(timingsDirectory, CONTENTION_SENSITIVE_TIMINGS_SUBDIRECTORY), {
@@ -1861,7 +1892,7 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       });
     if (groups.length === 0) {
       dependencies.log(
-        `INCOMPLETE: ${TEST_GROUPS_ENV}="${dependencies.env[TEST_GROUPS_ENV]}" selects no ${tier}-tier test groups`,
+        `INCOMPLETE: ${TEST_GROUPS_ENV}="${dependencies.env[TEST_GROUPS_ENV]}" selects no ${tier}-tier${onlyContention ? ` contention-${onlyContention}` : ""} test groups`,
       );
       return 75;
     }
@@ -1881,6 +1912,8 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
     delete sanitizedEnvironment[NODE_ONLY_TEST_ENV];
     // Only the aggregate's package groups select a contention class.
     delete sanitizedEnvironment[TEST_CONTENTION_ENV];
+    // This run's own selection; a test that starts another aggregate has none.
+    delete sanitizedEnvironment[TEST_GROUP_CONTENTION_ENV];
     // Test builds must stay unstamped and share their cache across commits,
     // even when the caller is running inside a stamped build environment.
     delete sanitizedEnvironment.ORKESTRATOR_BUILD_COMMIT;

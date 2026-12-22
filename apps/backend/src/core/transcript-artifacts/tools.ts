@@ -125,7 +125,7 @@ const KINDS_WITHOUT_WORKFLOWS: readonly ArtifactKind[] = ARTIFACT_KINDS.filter(
 
 const PAYLOAD_SHAPES =
   `html-static: {kind, html}, a custom report or layout: self-contained HTML, CSS and inline SVG, no scripts or network; shown as selectable content within ${STATIC_PRESENTATION_POLICY.maxDocumentBytes / 1024} KiB and ${STATIC_PRESENTATION_POLICY.maxElements} elements. ` +
-  'html-interactive: {kind, html, dependencyIds? (from "d3@7.9.0", "chart.js@4.5.1"; classic scripts read the globals d3/Chart, module scripts import "d3", "chart.js" or "chart.js/auto"), probes?}, for authored JavaScript; must work offline; runs when seen, or on Run where the browser cannot block its network; probes verify it. ' +
+  'html-interactive: {kind, html, dependencyIds? (from "d3@7.9.0", "chart.js@4.5.1"; classic scripts read the globals d3/Chart, module scripts import "d3", "chart.js" or "chart.js/auto"), probes?}, for authored JavaScript; runs offline when seen, or on Run if the browser cannot block its network; probes verify it. ' +
   "Both HTML kinds sit in your reply, at most 768px wide on a dark theme: no page background, outer card, padding or repeated title; fluid widths, height from content (no vh units). Colour with --ork-foreground, --ork-muted-foreground, --ork-card, --ork-border, --ork-primary, --ork-success, --ork-destructive and --ork-chart-1..8. " +
   "probes: up to 20 of {op:'click',target} | {op:'set-number',target,value} | {op:'fill',target,text} | " +
   "{op:'expect-text',target,equals} | {op:'expect-number',target,equals,tolerance?} | {op:'wait-visible',target,timeoutMs?}; " +

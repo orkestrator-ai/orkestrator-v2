@@ -83,11 +83,15 @@ test("a store that answers after the wait saves nothing", async () => {
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   const slow = storage({
-    encryptStringAsync: async (value) => (await held, Buffer.from(value)),
+    encryptStringAsync: async (value) => (await held, storage().encryptStringAsync(value)),
   });
-  await new RemoteAccessControllerKey({ dataDir, secureStorage: slow, timeoutMs: 5 }).load();
+  const options = { dataDir, secureStorage: slow, timeoutMs: 5 };
+  const temporary = await new RemoteAccessControllerKey(options).load();
   release();
-  await held;
-  await Bun.sleep(5);
-  expect(await readdir(dataDir)).toEqual([]);
+  // A late save would either be found here or replace this one.
+  const load = () => new RemoteAccessControllerKey({ dataDir, secureStorage: storage() }).load();
+  const next = await load();
+  expect(next).not.toEqual(temporary);
+  expect(await load()).toEqual(next);
+  expect(await readdir(dataDir)).toEqual([FILE]);
 });

@@ -42,7 +42,7 @@ function readOnlyReason(changes: RemoteAccessView["changes"], name: string): str
     case "desktop":
       return "This window can only show these settings. Change them in the Orkestrator desktop app.";
     case "unconfirmed":
-      return `${name} does not trust this command machine's key. In the desktop app on ${name}, open Remote access, compare the key with the one shown here for this machine, and choose Trust key.`;
+      return `${name} does not trust this command machine's key. In the desktop app on ${name}, open Remote access, compare the key with the one this machine shows in its own settings, and choose Trust key.`;
     case "blocked":
       return `${name} blocks this command machine. Allow it again in the desktop app on ${name}.`;
   }

@@ -40,7 +40,7 @@ const snapshot = S.Struct({
     }),
   ),
   sessions: S.Array(session),
-  /** On a command node: its own key, to compare with what a destination shows. */
+  /** Not on a leaf: its own key, to compare with what a destination shows. */
   fingerprint: S.optionalKey(fingerprint),
   /**
    * What this caller may do here. `desktop`: only this machine's own desktop

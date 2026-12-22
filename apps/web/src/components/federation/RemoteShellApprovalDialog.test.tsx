@@ -37,10 +37,8 @@ beforeEach(() => {
   api.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     if (command === "get_remote_access") {
       if (failing.reads) throw new Error("offline");
-      return {
-        ...{ nodeId: "bk_desk", mode: "ask", disabled: [], revision: 0, machines: [], sessions },
-        ...{ changes, unblock: false, auditFailed: false },
-      };
+      const settings = { nodeId: "bk_desk", mode: "ask", disabled: [], revision: 0, machines: [] };
+      return { ...settings, sessions, changes, unblock: false, auditFailed: false };
     }
     if (command !== "manage_remote_access") return undefined;
     decisions.push(args);

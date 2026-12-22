@@ -18,7 +18,6 @@ describe("pinned bundle licenses", () => {
       expect(ALL_PINNED_BUNDLES.map((bundle) => bundle.id).sort()).toEqual([
         "chart.js@4.5.1",
         "d3@7.9.0",
-        "dompurify@3.5.2",
         "mermaid@13.0.0",
         "pdfjs-dist-worker@6.5.438",
         "pdfjs-dist@6.5.438",
@@ -45,7 +44,6 @@ describe("pinned bundle licenses", () => {
       ).toContain("Jukka Kurkela");
       expect(notices).toContain("Knut Sveidqvist");
       expect(notices).toContain("Apache License");
-      expect(notices).toContain("Mozilla Public License");
     } finally {
       rmSync(target, { recursive: true, force: true });
     }

@@ -142,7 +142,7 @@ jittered backoff. Per kind:
 | Kind | Work | Receipt gates |
 | --- | --- | --- |
 | `chart` | `validateChartSpec`, `buildChartScene`, `chartSceneToSvg`; SVG stored as renderer output | schema, bounded-render |
-| `mermaid` | Supervised Chromium job; sanitized SVG stored. Math labels (`$$…$$`) are refused before any worker starts with diagnostic `math_labels_unsupported` (see below) | schema, syntax, bounded-render |
+| `mermaid` | Supervised worker job, no browser: Mermaid 13 draws without a DOM. The backend sanitizes, verifies and stores the SVG. Math labels (`$$…$$`) are refused before any worker starts with diagnostic `math_labels_unsupported` (see below) | schema, syntax, bounded-render |
 | `workflow-snapshot` | `workflow-collector.ts` reads Multi Review or Build Pipeline records at an exact revision | schema, authoritative-source |
 | `html-static` | Supervised Chromium job with the unchanged design runtime sanitizer; effective document and captures stored | schema, syntax, supervised-visual |
 | `html-interactive` | Deterministic preparation, then a supervised job under the executable policy with declared probes | schema, syntax, supervised-visual + every probe passed |
@@ -161,8 +161,7 @@ revision is still the head. The receipt's `rendererBundleHash` must match the
 current bundle of its kind (the runner's `status().rendererBundleHashes` for
 HTML and Mermaid; `CHART_RENDERER_BUNDLE_HASH`, derived from
 `CHART_RENDERER_VERSION`, for charts; `not-applicable` for workflow
-snapshots), and a Mermaid receipt's browser build must match the current one
-whenever a browser is known. It is idempotent per (owner, artifact,
+snapshots). A Mermaid receipt's browser build is `not-applicable`. It is idempotent per (owner, artifact,
 revision). Every committed draft, operation or publication change, and a
 conversation deletion, is followed by a content-free `resource-changed` hint
 of kind `transcript-artifact` whose id is the conversation key.
@@ -252,7 +251,9 @@ Isolation (`ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION`):
   ORKESTRATOR_ARTIFACT_PREVIEW_ISOLATION=container or explicitly allow process
   isolation with ORKESTRATOR_ARTIFACT_PREVIEW_ALLOW_PROCESS_INTERACTIVE=1").
   `html-static` (only the design runtime's own bootstrap executes) and
-  Mermaid (application-owned renderer code only) still run.
+  Mermaid (application-owned renderer code only) still run. Mermaid also
+  needs no Chromium in this mode: `status().diagramsAvailable` stays true when
+  the browser is missing or fails its probe, and only the HTML kinds are refused.
 - `disabled`: HTML and Mermaid previews report `renderer_unavailable`;
   charts and workflow snapshots still verify.
 
@@ -350,8 +351,8 @@ prepared by an earlier version. Preparing again builds the shipped context
 and switches to `container` without a restart; the next start uses it
 directly. An explicit `container` setting keeps running the outdated image,
 with a warning and the same `outdated` flag. A successful Mermaid preview
-requires the worker to report a matching identity for the Mermaid and DOMPurify
-bundles it loaded and verified. A container result with a missing or different
+requires the worker to report a matching identity for the Mermaid bundle it
+loaded and verified. A container result with a missing or different
 identity asks the user to rebuild the worker, and produces no receipt.
 Previously issued Mermaid receipts without this verification require a new
 preview before publication. The backend never rebuilds on
@@ -367,11 +368,11 @@ Packaging. The worker image installs `playwright-core` with `npm ci` from
 `docker/artifact-preview-worker/package-lock.json` (generated with the base
 image's own npm; `tests/unit/version-drift.test.ts` checks it against the
 manifest, the backend pin and the base-image tag). License texts for every
-pinned bundle (d3, Chart.js, Mermaid, DOMPurify, pdf.js) ship beside the bundles as
+pinned bundle (d3, Chart.js, Mermaid, pdf.js) ship beside the bundles as
 `licenses/<id>/LICENSE*` plus `THIRD_PARTY_NOTICES.txt`, both in the backend
 build output (`dist/artifact-runtime/`) and in the image
-(`/opt/artifact-preview-worker/`). Mermaid's minified bundle embeds its own
-dependencies; their notices are those preserved inside `mermaid.min.js`.
+(`/opt/artifact-preview-worker/`). Mermaid's own `THIRD_PARTY_NOTICES`, which
+lists the code its bundle embeds, ships with its license.
 
 Qualified on macOS with Google Chrome and Docker 29.8 (both modes unless
 noted): the calculator probes, the deliberate 80-instead-of-96 failure, the
@@ -397,42 +398,39 @@ the PNG bytes, the probe observations or any request a sink saw. DNS
 egress itself is not observed by a sink (Chromium maps every host to
 NOTFOUND in process mode; the container has no network).
 
+### Mermaid rendering
+
+`preview-worker-mermaid.ts` evaluates the pinned `mermaid.min.js` in a
+`node:vm` context without Node or web globals and calls `render()`. The worker
+process is the boundary the watchdog kills at the render deadline; the context
+is not a security boundary, because a diagram is data to Mermaid, never code.
+`deterministic: true` measures text with Mermaid's own font tables, so the same
+source gives the same SVG on every host, and `output.cssVariables: false` writes
+plain presentation attributes that the embedding page's CSS variables cannot
+change.
+
+The SVG is untrusted once it leaves the worker (`mermaid-svg.ts`):
+`sanitizeMermaidSvg` unwraps links (the label stays), drops images and drops
+attributes that navigate, run script or load something. `verifyMermaidSvg` then
+checks the exact bytes to be stored and refuses anything else that is not
+allowed, scripts and `foreignObject` included. The renderer sanitizes again
+with DOMPurify before insertion.
+
 ### Mermaid math labels
 
-Mermaid renders `$$…$$` math through KaTeX inside HTML labels. HTML labels
-stay off (`htmlLabels: false`, strict security) because they would put HTML
-`foreignObject` content back into the diagram. Instead of silently showing the
-raw `$$` text, the runner refuses such a source before any worker starts:
+Mermaid renders `$$…$$` math only with its separate math plugin, and that
+output needs HTML labels. Neither is bundled, because HTML labels would put
+`foreignObject` content back into the diagram. Mermaid alone would draw the raw
+`$$` text with a `MATH_NOT_RENDERED` warning. Instead of silently showing it,
+the runner refuses such a source before any worker starts:
 `validation_failed` (resource `math-labels`) with diagnostic
 `math_labels_unsupported` and the line/column of the first `$$`. `$$` inside
 `%%` comments is ignored. Authors write the expression as plain text or
 Unicode (`x² + y²`).
 
-Evidence for keeping the refusal (pinned `mermaid@12.2.0`, checked
-2026-10-20 against its sources and Context7's Mermaid math documentation):
-
-- KaTeX ships inside the pinned `mermaid.min.js`, but math cannot be rendered
-  with HTML labels off. `createText.ts`'s label path sets
-  `useHtmlLabels = true` whenever a label contains `$$` and then always emits
-  `<foreignObject><xhtml:div>…</div></foreignObject>` (`addHtmlSpan`);
-  sequence diagrams draw math with `drawKatex`/`byKatex`, which also append a
-  `foreignObject` (`dist/mermaid.js` around lines 37347, 45099, 259220 and
-  260328 of the unminified bundle).
-- KaTeX output is HTML or MathML (`output: "mathml"`, or `"htmlAndMathml"`
-  under `legacyMathML`/`forceLegacyMathML`). MathML is not part of SVG's
-  content model, so there is no pure-SVG form a `foreignObject`-free sanitizer
-  could keep; the documented `legacyMathML` options only change the fallback
-  inside the same HTML label.
-- Mermaid calls `katex.renderToString(expr, { throwOnError: true,
-  displayMode: true, output })` with fixed options. `trust` stays KaTeX's
-  default (`false`), but `maxSize` (default unbounded) and `maxExpand`
-  cannot be set, so the spec's finite-limit requirement cannot be met through
-  Mermaid's configuration either.
-
-Supporting math would therefore mean pre-rendering labels with a separately
-pinned KaTeX and allowing a narrow `foreignObject` + MathML vocabulary in both
-SVG sanitizers, which the policy forbids for diagrams inserted into the
-application DOM. The refusal is the supported behaviour.
+Supporting math would mean allowing a narrow `foreignObject` + MathML
+vocabulary in both SVG sanitizers, which the policy forbids for diagrams
+inserted into the application DOM. The refusal is the supported behaviour.
 
 ### Interactive preparation
 

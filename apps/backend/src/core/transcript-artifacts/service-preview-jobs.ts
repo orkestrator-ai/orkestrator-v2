@@ -29,7 +29,12 @@ import {
   type ArtifactVerificationGate,
 } from "@orkestrator/protocol/transcript-artifacts";
 import { validateWorkflowSnapshot } from "@orkestrator/protocol/workflow-snapshot";
-import type { PreviewCapture, PreviewJob, PreviewJobResult } from "./contracts.js";
+import {
+  previewKindAvailable,
+  type PreviewCapture,
+  type PreviewJob,
+  type PreviewJobResult,
+} from "./contracts.js";
 import { validateInteractiveAssets } from "./interactive-assets.js";
 import { snapshotHash } from "./hashing.js";
 import { notFound } from "./owner.js";
@@ -458,7 +463,7 @@ export class ArtifactPreviewJobs {
     signal: AbortSignal,
   ): Promise<PreviewJobResult> {
     const runner = this.ctx.runtime.runner;
-    if (!runner || !runner.status().available) {
+    if (!runner || !previewKindAvailable(runner.status(), job.kind)) {
       throw new ArtifactFailure(
         artifactError("renderer_unavailable", "Headless preview is unavailable on this host"),
       );

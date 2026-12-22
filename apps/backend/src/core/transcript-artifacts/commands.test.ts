@@ -187,7 +187,7 @@ describe("transcript artifact commands", () => {
     });
     expect(ok).toMatchObject({
       ok: true,
-      rendererVersion: "mermaid-renderer:v1",
+      rendererVersion: "mermaid-renderer:v2",
       diagramType: "flowchart",
     });
     await invoke(TRANSCRIPT_ARTIFACT_COMMANDS.renderMermaid, {

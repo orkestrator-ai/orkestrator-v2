@@ -198,27 +198,38 @@ async function probePackedPreview(installedRoot: string): Promise<void> {
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     ].find((candidate) => candidate && existsSync(candidate));
     if (!executablePath) throw new Error("Packed preview smoke requires Chromium");
-    const child = Bun.spawn([process.execPath, "./dist/artifact-runtime/preview-worker.js"], {
-      cwd: import.meta.dirname,
-      stdin: "pipe", stdout: "pipe", stderr: "pipe",
-    });
-    child.stdin.write(JSON.stringify({
-      v: 1,
-      job: { kind: "mermaid", source: 'flowchart LR\\n A[PackedAgent] --> B[PreviewWorker]', theme: "light" },
-      executablePath,
-      limits: { readinessMs: 10000, mermaidRenderMs: 10000, probeStepMs: 1000, workerWallMs: 30000 },
-    }));
-    child.stdin.end();
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
-    ]);
-    if (code !== 0) throw new Error("Installed preview worker failed: " + stderr.slice(-2000));
-    const events = stdout.trim().split("\\n").map((line) => JSON.parse(line));
-    const result = events.find((event) => event.t === "result")?.result;
-    if (!result?.ok || result.kind !== "mermaid" ||
-        !result.svg?.includes("<svg") || !result.svg.includes("PackedAgent") ||
-        !result.svg.includes("PreviewWorker") || !(result.svgElements > 0) ||
-        /<script\\b|<foreignObject\\b|\\son[a-z]+\\s*=/i.test(result.svg)) {
+    async function runJob(job, extra = {}) {
+      const child = Bun.spawn([process.execPath, "./dist/artifact-runtime/preview-worker.js"], {
+        cwd: import.meta.dirname,
+        stdin: "pipe", stdout: "pipe", stderr: "pipe",
+      });
+      child.stdin.write(JSON.stringify({
+        v: 1,
+        job,
+        ...extra,
+        limits: { readinessMs: 10000, mermaidRenderMs: 10000, probeStepMs: 1000, workerWallMs: 30000 },
+      }));
+      child.stdin.end();
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ]);
+      if (code !== 0) throw new Error("Installed preview worker failed: " + stderr.slice(-2000));
+      const events = stdout.trim().split("\\n").map((line) => JSON.parse(line));
+      return { result: events.find((event) => event.t === "result")?.result, stderr };
+    }
+    // Diagrams need no browser, so this job is given none.
+    const diagram = (await runJob({
+      kind: "mermaid", source: 'flowchart LR\\n A[PackedAgent] --> B[PreviewWorker]', theme: "light",
+    })).result;
+    if (!diagram?.ok || diagram.kind !== "mermaid" ||
+        !diagram.svg?.includes("<svg") || !diagram.svg.includes("PackedAgent") ||
+        !diagram.svg.includes("PreviewWorker") || !(diagram.svgElements > 0) ||
+        /<script\\b|<foreignObject\\b|\\son[a-z]+\\s*=/i.test(diagram.svg)) {
+      throw new Error("Installed Mermaid preview did not return an SVG: " +
+        JSON.stringify(diagram?.failure ?? { ok: diagram?.ok }));
+    }
+    const { result, stderr } = await runJob({ kind: "probe" }, { executablePath });
+    if (!result?.ok) {
       // The worker reports every launch failure as one sandbox message, so
       // launch the same Chromium the same way here to show the real cause.
       let launchError = "launched without error";
@@ -228,13 +239,13 @@ async function probePackedPreview(installedRoot: string): Promise<void> {
       } catch (error) {
         launchError = String(error?.message ?? error).slice(0, 4000);
       }
-      throw new Error("Installed Mermaid preview did not return sanitized SVG: " +
+      throw new Error("Installed preview worker could not start Chromium: " +
         JSON.stringify(result?.failure ?? { ok: result?.ok }) +
         "\\nChromium: " + executablePath +
         "\\nDirect launch: " + launchError +
         "\\nWorker stderr (tail): " + stderr.slice(-2000));
     }
-    console.log("installed preview worker rendered sanitized Mermaid SVG");
+    console.log("installed preview worker rendered a Mermaid SVG and started Chromium");
   `,
   );
   await run([process.execPath, probe], installedRoot);

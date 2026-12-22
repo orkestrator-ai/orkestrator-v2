@@ -153,8 +153,7 @@ export function buildIdentity(
     sanitizerVersion: versions.sanitizerVersion,
     policyId: versions.policyId,
     policyVersion: versions.policyVersion,
-    browserBuild:
-      html || kind === "mermaid" ? (facts.browserBuild ?? NOT_APPLICABLE) : NOT_APPLICABLE,
+    browserBuild: html ? (facts.browserBuild ?? NOT_APPLICABLE) : NOT_APPLICABLE,
     reducedMotion: html ? "reduce" : NOT_APPLICABLE,
     previewProfileVersion: versions.previewProfileVersion,
     probesHash:

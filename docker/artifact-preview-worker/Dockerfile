@@ -28,9 +28,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && npm cache clean --force
 
-# Worker bundle plus pinned Mermaid/DOMPurify/d3 bundles (hash-verified at
+# Worker bundle plus pinned Mermaid/d3 bundles (hash-verified at
 # stage time and again by the worker at load time) and their license texts.
-COPY preview-worker.mjs mermaid.min.js purify.min.js d3.min.js THIRD_PARTY_NOTICES.txt ./
+COPY preview-worker.mjs mermaid.min.js d3.min.js THIRD_PARTY_NOTICES.txt ./
 COPY licenses ./licenses
 # Pinned pdf.js (first-page previews of PDF attachments), verified the same way.
 COPY pdf.min.mjs pdf.worker.min.mjs ./

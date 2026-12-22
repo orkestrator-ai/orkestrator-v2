@@ -1,25 +1,16 @@
 /**
- * Mermaid rendering through the supervised worker (real Chromium), plus the
- * backend's independent SVG verification. Browser cases skip with a printed
- * reason when no Chromium executable is found.
+ * Mermaid rendering through the supervised worker process, plus the backend's
+ * sanitizing and independent verification of the SVG. No browser is involved.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { MERMAID_POLICY } from "@orkestrator/protocol/rich-content-policy";
 
-import { resolveDesignChromiumPath } from "../design/index.js";
 import { mermaidRendererBundleHash } from "./dependency-manifest.js";
-import { verifyMermaidSvg } from "./mermaid-svg.js";
+import { sanitizeMermaidSvg, verifyMermaidSvg } from "./mermaid-svg.js";
 import { isAlive, listProcesses } from "./preview-process-tree.js";
 import { TranscriptPreviewRunner } from "./preview-runner.js";
 import type { WorkerResult } from "./preview-worker-protocol.js";
-
-const CHROMIUM = resolveDesignChromiumPath();
-if (!CHROMIUM)
-  console.warn(
-    "[mermaid-render.test] browser cases skipped: no Chromium executable (set ORKESTRATOR_DESIGN_CHROMIUM_PATH)",
-  );
-const browserTest = CHROMIUM ? test : test.skip;
 
 const DIAGRAMS: Record<string, { source: string; type: RegExp }> = {
   flowchart: {
@@ -64,7 +55,7 @@ const svgWithElements = (count: number) =>
 /**
  * Returns valid worker evidence selected by the source. The runner still owns
  * source validation and independently verifies the returned edge/SVG limits,
- * so exact policy classification does not depend on Chromium scheduling.
+ * so exact policy classification does not depend on real layout work.
  */
 function controlledPolicyRunner() {
   return new TranscriptPreviewRunner({
@@ -101,8 +92,10 @@ function controlledPolicyRunner() {
 }
 
 beforeAll(() => {
+  // No Chromium on this host, as far as the runner knows: diagrams render anyway.
   runner = new TranscriptPreviewRunner({
     isolation: "process",
+    executablePath: () => undefined,
   });
 });
 afterAll(async () => {
@@ -159,159 +152,195 @@ describe("mermaid rendering", () => {
   });
 
   for (const [name, { source, type }] of Object.entries(DIAGRAMS)) {
-    browserTest(
-      `renders a ${name} diagram to verified, sanitized SVG`,
-      async () => {
-        const result = await run(source);
-        if (!result.ok) console.error(name, result.error, result.diagnostics);
-        expect(result.ok).toBe(true);
-        if (!result.ok || result.kind !== "mermaid") return;
-        expect(result.diagramType).toMatch(type);
-        expect(result.svg.startsWith("<svg")).toBe(true);
-        expect(result.svg).not.toMatch(UNSAFE);
-        expect(result.svgElements).toBeGreaterThan(3);
-        expect(result.svgElements).toBeLessThanOrEqual(MERMAID_POLICY.maxSvgElements);
-        expect(result.rendererBundleHash).toBe(mermaidRendererBundleHash());
-        expect((await verifyMermaidSvg(result.svg)).ok).toBe(true);
-        if (name === "flowchart") expect(result.svg).toContain('marker-end="url(#');
-      },
-      30_000,
-    );
-  }
-
-  browserTest(
-    "reports syntax errors with a concise message and location",
-    async () => {
-      const result = await run("flowchart TD\n  A[Start] --> B{Is it?\n  B -- Yes --> C[OK]\n");
-      expect(result.ok).toBe(false);
-      if (result.ok) return;
-      expect(result.error.code).toBe("validation_failed");
-      const diagnostic = result.diagnostics.find((entry) => entry.code === "mermaid_syntax");
-      expect(diagnostic?.location).toMatch(/^line 3(:\d+)?$/);
-      expect(diagnostic!.message.length).toBeLessThanOrEqual(400);
-    },
-    30_000,
-  );
-
-  browserTest(
-    "strips script, foreignObject and external references; directives cannot relax policy",
-    async () => {
-      const source = [
-        '%%{init: {"securityLevel": "loose", "htmlLabels": true, "flowchart": {"htmlLabels": true}, "maxEdges": 100000, "themeCSS": "@import url(https://evil.example/x.css);"}}%%',
-        "flowchart TD",
-        '  A["<img src=x onerror=alert(1)><script>alert(1)</script>"] --> B',
-        '  click A href "javascript:alert(1)"',
-        '  click B "https://evil.example"',
-        "  C[<a href='https://evil.example'>x</a>]",
-      ].join("\n");
+    test(`renders a ${name} diagram to verified, sanitized SVG`, async () => {
       const result = await run(source);
+      if (!result.ok) console.error(name, result.error, result.diagnostics);
       expect(result.ok).toBe(true);
       if (!result.ok || result.kind !== "mermaid") return;
+      expect(result.diagramType).toMatch(type);
+      expect(result.svg.startsWith("<svg")).toBe(true);
       expect(result.svg).not.toMatch(UNSAFE);
+      expect(result.svgElements).toBeGreaterThan(3);
+      expect(result.svgElements).toBeLessThanOrEqual(MERMAID_POLICY.maxSvgElements);
+      expect(result.rendererBundleHash).toBe(mermaidRendererBundleHash());
       expect((await verifyMermaidSvg(result.svg)).ok).toBe(true);
-      expect(result.svg).not.toMatch(/\son[a-z]+="/i);
-      expect(result.svg).not.toContain("foreignObject");
-      expect(result.svg).not.toContain("evil.example/x.css");
-    },
-    30_000,
-  );
+      expect(result.browserBuild).toBe("not-applicable");
+      if (name === "flowchart") expect(result.edges).toBe(3);
+    }, 30_000);
+  }
 
-  browserTest(
-    "enforces edge and SVG limits through the real browser at the policy boundary",
-    async () => {
-      const chain = (edges: number) =>
-        `flowchart LR\n${Array.from({ length: edges }, (_, i) => `  A${i} --> A${i + 1}`).join("\n")}`;
-      // Each pie slice adds three SVG elements, so 2,000 slices (~6,000 elements) exceed the
-      // 5,000-element limit from ~27 KiB of source. Pie layout is cheap; a sequence diagram
-      // of the same size can exceed the parse/layout deadline on a loaded host and fail with
-      // render_timeout before the SVG check runs.
-      const slices = `pie\n${Array.from({ length: 2_000 }, (_, i) => `  "s${i}" : 1`).join("\n")}`;
-      // This integration exercises Mermaid rather than the runner's controlled
-      // policy seam. Run it sequentially and allow for aggregate host contention;
-      // production timeout behaviour has a separate watchdog test below.
-      const integration = new TranscriptPreviewRunner({
-        isolation: "process",
-        budgets: {
-          mermaidRenderMs: 30_000,
-          workerWallMs: 40_000,
-          operationDeadlineMs: 45_000,
-        },
-      });
-      try {
-        const at250 = await run(chain(MERMAID_POLICY.maxEdges), integration);
-        expect(at250.ok).toBe(true);
-        if (at250.ok && at250.kind === "mermaid") expect(at250.edges).toBe(MERMAID_POLICY.maxEdges);
+  test("reports syntax errors with a concise message and location", async () => {
+    const result = await run("flowchart TD\n  A[Start] --> B{Is it?\n  B -- Yes --> C[OK]\n");
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe("validation_failed");
+    const diagnostic = result.diagnostics.find((entry) => entry.code === "mermaid_syntax");
+    expect(diagnostic?.location).toBe("line 2:17");
+    expect(diagnostic!.message.length).toBeLessThanOrEqual(400);
+  }, 30_000);
 
-        const over250 = await run(chain(MERMAID_POLICY.maxEdges + 1), integration);
-        expect(over250.ok).toBe(false);
-        if (!over250.ok)
-          expect(over250.error).toMatchObject({
-            code: "package_size_exceeded",
-            resource: "edges",
-          });
+  test("strips script, foreignObject and external references; directives cannot relax policy", async () => {
+    const source = [
+      '%%{init: {"securityLevel": "loose", "htmlLabels": true, "flowchart": {"htmlLabels": true}, "maxEdges": 100000, "themeCSS": "@import url(https://evil.example/x.css);"}}%%',
+      "flowchart TD",
+      '  A["<img src=x onerror=alert(1)><script>alert(1)</script>"] --> B',
+      '  click A href "javascript:alert(1)"',
+      '  click B "https://evil.example"',
+      "  C[<a href='https://evil.example'>x</a>]",
+    ].join("\n");
+    const result = await run(source);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.kind !== "mermaid") return;
+    expect(result.svg).not.toMatch(UNSAFE);
+    expect((await verifyMermaidSvg(result.svg)).ok).toBe(true);
+    expect(result.svg).not.toMatch(/\son[a-z]+="/i);
+    expect(result.svg).not.toContain("foreignObject");
+    expect(result.svg).not.toContain("evil.example/x.css");
+    // The link is gone; its label is not.
+    expect(result.svg).toContain(">B</text>");
+    expect(result.diagnostics.map((entry) => entry.code)).toContain("mermaid_sanitized");
+  }, 30_000);
 
-        const tooMany = await run(slices, integration);
-        expect(tooMany.ok).toBe(false);
-        if (!tooMany.ok) {
-          expect(tooMany.error).toMatchObject({
-            code: "package_size_exceeded",
-            resource: "svg",
-          });
-          expect(tooMany.diagnostics[0]!.message).toContain("elements");
-        }
-      } finally {
-        await integration.close();
+  test("enforces edge and SVG limits through real layout at the policy boundary", async () => {
+    const chain = (edges: number) =>
+      `flowchart LR\n${Array.from({ length: edges }, (_, i) => `  A${i} --> A${i + 1}`).join("\n")}`;
+    // Each pie slice adds three SVG elements, so 2,000 slices (~6,000 elements) exceed the
+    // 5,000-element limit from ~27 KiB of source. Pie layout is cheap; a sequence diagram
+    // of the same size can exceed the parse/layout deadline on a loaded host and fail with
+    // render_timeout before the SVG check runs.
+    const slices = `pie\n${Array.from({ length: 2_000 }, (_, i) => `  "s${i}" : 1`).join("\n")}`;
+    // This integration exercises Mermaid rather than the runner's controlled
+    // policy seam. Run it sequentially and allow for aggregate host contention;
+    // production timeout behaviour has a separate watchdog test below.
+    const integration = new TranscriptPreviewRunner({
+      isolation: "process",
+      budgets: {
+        mermaidRenderMs: 30_000,
+        workerWallMs: 40_000,
+        operationDeadlineMs: 45_000,
+      },
+    });
+    try {
+      const at250 = await run(chain(MERMAID_POLICY.maxEdges), integration);
+      expect(at250.ok).toBe(true);
+      if (at250.ok && at250.kind === "mermaid") expect(at250.edges).toBe(MERMAID_POLICY.maxEdges);
+
+      const over250 = await run(chain(MERMAID_POLICY.maxEdges + 1), integration);
+      expect(over250.ok).toBe(false);
+      if (!over250.ok)
+        expect(over250.error).toMatchObject({
+          code: "package_size_exceeded",
+          resource: "edges",
+        });
+
+      const tooMany = await run(slices, integration);
+      expect(tooMany.ok).toBe(false);
+      if (!tooMany.ok) {
+        expect(tooMany.error).toMatchObject({
+          code: "package_size_exceeded",
+          resource: "svg",
+        });
+        expect(tooMany.diagnostics[0]!.message).toContain("elements");
       }
-    },
-    150_000,
-  );
+    } finally {
+      await integration.close();
+    }
+  }, 150_000);
 
-  browserTest(
-    "the external watchdog ends a blocked render after its deadline and the browser is gone",
-    async () => {
-      const RENDER_DEADLINE_MS = 1_000;
-      const exits: Array<{
-        verified: boolean;
-        browserPid: number | null;
-        workerPid: number | null;
-      }> = [];
-      const blocking = new TranscriptPreviewRunner({
-        isolation: "process",
-        testing: { blockMermaidRender: true },
-        // A shorter render deadline than the production one: the watchdog is
-        // the same, only the wait for it is shorter.
-        budgets: { mermaidRenderMs: RENDER_DEADLINE_MS },
-        onWorkerExit: (report) => exits.push(report),
-      });
-      try {
-        const started = Date.now();
-        const result = await run(DIAGRAMS.flowchart!.source, blocking);
-        const elapsed = Date.now() - started;
-        expect(result.ok).toBe(false);
-        if (!result.ok)
-          expect(result.error).toMatchObject({
-            code: "render_timeout",
-            resource: "mermaid-render",
-          });
-        // The spin never yields, so only the external render deadline can
-        // produce this result. Total wall time also includes Chromium startup,
-        // which is intentionally not bounded by the render-phase deadline.
-        expect(elapsed).toBeGreaterThanOrEqual(RENDER_DEADLINE_MS);
-        const deadline = Date.now() + 10_000;
-        while (blocking.stats().running > 0 && Date.now() < deadline)
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        expect(blocking.stats().running).toBe(0);
-        expect(exits).toHaveLength(1);
-        expect(exits[0]!.verified).toBe(true);
-        const processes = await listProcesses();
-        expect(isAlive(exits[0]!.browserPid!, processes)).toBe(false);
-        expect(isAlive(exits[0]!.workerPid!, processes)).toBe(false);
-      } finally {
-        await blocking.close();
-      }
-    },
-    60_000,
-  );
+  test("the external watchdog ends a blocked render after its deadline and the worker is gone", async () => {
+    const RENDER_DEADLINE_MS = 1_000;
+    const exits: Array<{
+      verified: boolean;
+      browserPid: number | null;
+      workerPid: number | null;
+    }> = [];
+    const blocking = new TranscriptPreviewRunner({
+      isolation: "process",
+      testing: { blockMermaidRender: true },
+      // A shorter render deadline than the production one: the watchdog is
+      // the same, only the wait for it is shorter.
+      budgets: { mermaidRenderMs: RENDER_DEADLINE_MS },
+      onWorkerExit: (report) => exits.push(report),
+    });
+    try {
+      const started = Date.now();
+      const result = await run(DIAGRAMS.flowchart!.source, blocking);
+      const elapsed = Date.now() - started;
+      expect(result.ok).toBe(false);
+      if (!result.ok)
+        expect(result.error).toMatchObject({
+          code: "render_timeout",
+          resource: "mermaid-render",
+        });
+      // The spin never yields, so only the external render deadline can
+      // produce this result. Total wall time also includes the worker's
+      // startup, which the render-phase deadline does not bound.
+      expect(elapsed).toBeGreaterThanOrEqual(RENDER_DEADLINE_MS);
+      const deadline = Date.now() + 10_000;
+      while (blocking.stats().running > 0 && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(blocking.stats().running).toBe(0);
+      expect(exits).toHaveLength(1);
+      expect(exits[0]!.verified).toBe(true);
+      const processes = await listProcesses();
+      expect(exits[0]!.browserPid).toBeNull();
+      expect(isAlive(exits[0]!.workerPid!, processes)).toBe(false);
+    } finally {
+      await blocking.close();
+    }
+  }, 60_000);
+});
+
+test("a failed browser probe stops HTML previews but not diagrams", async () => {
+  const target = new TranscriptPreviewRunner({
+    isolation: "process",
+    executablePath: () => "/nonexistent/chromium",
+  });
+  try {
+    expect((await target.probe(true)).available).toBe(false);
+    expect(target.status()).toMatchObject({ available: false, diagramsAvailable: true });
+    expect((await run(DIAGRAMS.flowchart!.source, target)).ok).toBe(true);
+    await expect(
+      target.run(
+        {
+          kind: "html-static",
+          html: "<p>x</p>",
+          profile: { theme: "light", viewport: { width: 800, height: 600 } },
+        } as never,
+        scope(),
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ error: { code: "renderer_unavailable" } });
+  } finally {
+    await target.close();
+  }
+  expect(target.status().diagramsAvailable).toBe(false);
+}, 30_000);
+
+describe("mermaid SVG sanitizing", () => {
+  const wrap = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg">${body}</svg>`;
+
+  test("keeps link labels and local references, drops everything that navigates or loads", async () => {
+    const cases: Array<[string, string]> = [
+      ['<a href="https://evil.example"><text>x</text></a>', "<text>x</text>"],
+      ['<image href="https://evil.example/a.png"/><g/>', "<g/>"],
+      ['<g onclick="x()"><path d="M0 0"/></g>', '<g><path d="M0 0"/></g>'],
+      ['<g fill="url(https://evil.example/#a)"/>', "<g/>"],
+      ['<g style="fill:url(https://evil.example/#a)"/>', "<g/>"],
+      ['<path marker-end="url(#m)" d="M0 0"/>', '<path marker-end="url(#m)" d="M0 0"/>'],
+    ];
+    for (const [input, expected] of cases) {
+      const { svg } = sanitizeMermaidSvg(wrap(input));
+      expect(svg.replace(/\s+(\/?>)/g, "$1")).toBe(wrap(expected));
+      expect((await verifyMermaidSvg(svg)).ok).toBe(true);
+    }
+  });
+
+  test("leaves scripts and foreign HTML for verification to refuse", async () => {
+    for (const body of ["<script>alert(1)</script>", "<foreignObject><p>x</p></foreignObject>"]) {
+      expect((await verifyMermaidSvg(sanitizeMermaidSvg(wrap(body)).svg)).ok).toBe(false);
+    }
+  });
 });
 
 describe("mermaid SVG verification", () => {

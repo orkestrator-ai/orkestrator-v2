@@ -167,7 +167,7 @@ Facts that matter:
 
 - HTML code fences in Markdown **never execute**; they render as source.
 - Mermaid math labels (`$$…$$`) are not supported (HTML labels are off and
-  KaTeX is not used); a preview fails with `math_labels_unsupported`. Write
+  Mermaid's math plugin is not bundled); a preview fails with `math_labels_unsupported`. Write
   the expression as plain text or Unicode instead (`x² + y²`).
 - `html-interactive` previews need the container worker. On a host without
   it the preview answers `renderer_unavailable`; the source is kept.

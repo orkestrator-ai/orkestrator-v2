@@ -242,7 +242,15 @@ describe("preview admission", () => {
     const target = create({ executablePath: () => undefined });
     expect(target.status()).toMatchObject({ available: false, isolation: "unavailable" });
     const error = await capacityError(
-      target.run(job("sleep:1"), scope("env-a"), new AbortController().signal),
+      target.run(
+        {
+          kind: "html-static",
+          html: "<p>x</p>",
+          profile: { viewport: { width: 800, height: 600 }, theme: "light" },
+        } as PreviewJob,
+        scope("env-a"),
+        new AbortController().signal,
+      ),
     );
     expect(error.code).toBe("renderer_unavailable");
   });

@@ -24,12 +24,13 @@ import {
   pipelineReachedPullRequestStage,
   pendingPrPublication,
   stepKeyForSessionPhase,
+  pipelineReviewTestCoverage,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   pipelineStepInstructions,
   withBuildStepInstructions,
 } from "@orkestrator/protocol/build-pipeline-stage-instructions";
-import { withReviewLens } from "@orkestrator/protocol/review-lens";
+import { withReviewLens } from "@orkestrator/protocol/review-lens-prompt";
 import type { ReviewPackageReference } from "@orkestrator/protocol/review-workflow";
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "@orkestrator/protocol/structured-review";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
@@ -162,8 +163,10 @@ export class BuildPipelineStagePrompts {
             reviewPackage: pipeline.reviewPackage,
             reviewInstruction: config.global.reviewInstruction,
             context: buildPipelineReviewPackageContext(pipeline, notes).context,
+            testCoverage: pipelineReviewTestCoverage(pipeline),
           }),
           pipeline.steps?.review?.lens,
+          pipelineReviewTestCoverage(pipeline),
         ),
         schema: STRUCTURED_REVIEW_REPORT_JSON_SCHEMA,
         images: pipeline.taskSnapshot.images,

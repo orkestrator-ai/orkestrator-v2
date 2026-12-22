@@ -178,6 +178,7 @@ import type {
   NativeAgentSessionActionOutcome,
 } from "@orkestrator/protocol/native-agent";
 import type { UsageHistoryQuery, UsageHistoryReport } from "@orkestrator/protocol/usage-history";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 
 /**
  * The backend's storage: one facade over per-store repositories that share
@@ -1127,6 +1128,7 @@ export class StorageService {
     providerSessionId?: string;
     title?: string;
     isReviewTab?: boolean;
+    reviewTestCoverage?: ReviewTestCoverageMode;
     activate?: boolean;
     completionAction?: NativeAgentJobCompletionAction;
   }): Promise<PersistedPaneLayout> {

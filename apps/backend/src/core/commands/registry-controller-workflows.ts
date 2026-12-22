@@ -16,6 +16,7 @@ import {
   isStartBuildPipelineInput,
   type StartBuildPipelineInput,
 } from "@orkestrator/protocol/build-pipeline";
+import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   isLaunchMultiReviewActionInput,
   isMultiReviewModelSelection,
@@ -305,6 +306,9 @@ export function registerControllerWorkflowCommands(
       typeof args.coordinatorLaunchId === "string" && args.coordinatorLaunchId.trim()
         ? args.coordinatorLaunchId
         : undefined,
+      undefined,
+      undefined,
+      isReviewTestCoverageMode(args.reviewTestCoverage) ? args.reviewTestCoverage : undefined,
     );
   });
 
@@ -342,7 +346,13 @@ export function registerControllerWorkflowCommands(
           saved = active;
           reused = true;
         } else {
-          const started = await startMultiReviewAt(context, service, start, reservedId);
+          const started = await startMultiReviewAt(
+            context,
+            service,
+            start,
+            reservedId,
+            isReviewTestCoverageMode(args.reviewTestCoverage) ? args.reviewTestCoverage : undefined,
+          );
           saved = started.saved;
           reused = started.reused;
         }

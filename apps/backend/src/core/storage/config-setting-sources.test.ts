@@ -44,6 +44,7 @@ const NON_DEFAULT_VALUES: Record<ResettableGlobalSettingKey, unknown> = {
   reviewInstruction: "Look for missing tests.",
   reviewLensPresets: [{ id: "only", label: "Only", instruction: "Look at one thing." }],
   addressFindingsRepairsPreExisting: true,
+  reviewTestCoverage: "lenient",
   coordinatorWebResearch: "search-and-mcp",
   coordinatorResearchMcpServers: [{ name: "research", url: "https://research.example/mcp" }],
   experimentalGraphs: true,

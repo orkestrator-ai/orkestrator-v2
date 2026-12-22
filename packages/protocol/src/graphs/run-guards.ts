@@ -31,6 +31,7 @@ import {
 } from "../field-validation.js";
 import { isNativeAgentExecutionPolicy } from "../native-agent.js";
 import { ADDRESS_FINDINGS_PRE_EXISTING_FAILURE_POLICIES } from "../address-findings-pre-existing.js";
+import { REVIEW_TEST_COVERAGE_MODES } from "../review-test-coverage.js";
 import { parseUtcTimestamp } from "../workflow-snapshot.js";
 import {
   GRAPH_DIGEST_PATTERN,
@@ -430,9 +431,8 @@ function checkBinding(value: unknown, path: string, errors: FieldErrorCollector)
 
 function checkLaunch(value: unknown, errors: FieldErrorCollector): void {
   if (value === undefined) return;
-  if (!checkObject(value, "launch", ["requestedBy", "create", "ticket", "scheduleId"], errors)) {
-    return;
-  }
+  const fields = ["requestedBy", "create", "ticket", "scheduleId", "reviewTestCoverage"];
+  if (!checkObject(value, "launch", fields, errors)) return;
   checkEnum(value.requestedBy, "launch.requestedBy", errors, GRAPH_RUN_LAUNCHERS);
   if (value.create !== undefined) {
     checkEnum(value.create, "launch.create", errors, ["worktree", "container"] as const);
@@ -444,6 +444,14 @@ function checkLaunch(value: unknown, errors: FieldErrorCollector): void {
     checkText(value.ticket.taskId, "launch.ticket.taskId", errors, B.maxIdChars, false);
   }
   checkText(value.scheduleId, "launch.scheduleId", errors, B.maxIdChars);
+  if (value.reviewTestCoverage !== undefined) {
+    checkEnum(
+      value.reviewTestCoverage,
+      "launch.reviewTestCoverage",
+      errors,
+      REVIEW_TEST_COVERAGE_MODES,
+    );
+  }
 }
 
 function checkBindings(value: unknown, path: string, errors: FieldErrorCollector): void {

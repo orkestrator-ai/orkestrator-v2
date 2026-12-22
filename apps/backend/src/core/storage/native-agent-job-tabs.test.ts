@@ -112,6 +112,51 @@ describe("StorageService control job tabs", () => {
     }
   });
 
+  test("a review tab keeps the mode it started with across a retry and an older renderer's save", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "ork-control-review-mode-"));
+    const storage = new StorageService(dataDir);
+    await storage.init();
+    await storage.addEnvironment({
+      id: "env-1",
+      projectId: "project-1",
+      name: "Environment",
+      branch: "main",
+      containerId: null,
+      status: "running",
+      prUrl: null,
+      prState: null,
+      hasMergeConflicts: null,
+      createdAt: new Date(0).toISOString(),
+      networkAccessMode: "restricted",
+      order: 0,
+      environmentType: "local",
+      worktreePath: dataDir,
+    });
+    try {
+      const job = {
+        environmentId: "env-1",
+        tabId: "agent-job-review",
+        agent: "codex",
+        reviewTab: true,
+      } as const;
+      await storage.ensureNativeAgentJobTab({ ...job, reviewTestCoverage: "strict" });
+      const retried = await storage.ensureNativeAgentJobTab({
+        ...job,
+        reviewTestCoverage: "lenient",
+      });
+      const strictTab = { tabs: [{ id: job.tabId, reviewTestCoverage: "strict" }] };
+      expect(retried.root).toMatchObject(strictTab);
+
+      const desired = structuredClone(retried) as unknown as PaneLayoutMergeInput;
+      if (desired.root.kind !== "leaf") throw new Error("expected one pane");
+      delete (desired.root.tabs[0] as unknown as Record<string, unknown>).reviewTestCoverage;
+      const saved = await storage.savePaneLayout("env-1", desired, retried.revision);
+      expect(saved.root).toMatchObject(strictTab);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   test("retries converge on one durable tab and bind the provider session", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "ork-control-job-tab-"));
     const storage = new StorageService(dataDir);

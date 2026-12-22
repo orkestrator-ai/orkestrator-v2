@@ -1905,6 +1905,8 @@ describe("MultiReviewTab backend snapshot viewer", () => {
     showInspectorTab("Report");
     const consolidated = screen.getByRole("article", { name: "Consolidated Multi Review" });
     expect(screen.getByRole("button", { name: "Review scope" })).toBeTruthy();
+    // A record without a mode is strict.
+    expect(consolidated.textContent).toContain("Test coverage: Strict");
     expect(screen.getByRole("button", { name: "Issues · 1" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Test coverage gaps · 1" })).toBeTruthy();
     expect(consolidated.textContent).not.toContain("Shared finding");

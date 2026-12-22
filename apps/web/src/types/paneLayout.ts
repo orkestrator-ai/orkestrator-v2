@@ -6,6 +6,7 @@ import type {
   GitHubPullRequestViewTab,
 } from "@orkestrator/protocol/github-pull-requests";
 import type { GraphTemplateRef } from "@orkestrator/protocol/graphs/library";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   isNativeAgentTabData,
   type NativeAgentTabData as ProtocolNativeAgentTabData,
@@ -344,6 +345,8 @@ export interface TabInfo {
   displayTitle?: string;
   /** True when the tab was launched from the review workflow. */
   isReviewTab?: boolean;
+  /** The test coverage mode a single review started with, recorded by the backend. */
+  reviewTestCoverage?: ReviewTestCoverageMode;
   /**
    * Backend-recorded job this tab runs. Identifies the Resolve tab the action
    * bar reuses, because `displayTitle` can be renamed to anything.

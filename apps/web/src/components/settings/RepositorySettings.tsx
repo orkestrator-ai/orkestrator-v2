@@ -36,6 +36,7 @@ import {
   Trash2,
   FolderOpen,
   ExternalLink,
+  Eye,
   FileText,
   House,
   ImageUp,
@@ -52,7 +53,9 @@ import { ProjectIconImage } from "@/components/federation/MachineDot";
 import type { Project, RepositoryConfig, PortMapping, PortProtocol } from "@/types";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import { SettingsPageLayout } from "./SettingsPageLayout";
+import { ProjectReviewTestCoverageSetting } from "./ReviewTestCoverageSetting";
 import { settingChange, useSettingsSave } from "./useSettingsSave";
+import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { isSettingBranchName } from "@orkestrator/protocol/public-api-resources";
 import { repositorySettingsPatch } from "./repository-settings-patch";
 import { COORDINATOR_OTHER_ENVIRONMENTS_SETTING_LABEL } from "@orkestrator/protocol/coordinator";
@@ -136,6 +139,7 @@ export function RepositorySettings({
   const [coordinatorOtherEnvironments, setCoordinatorOtherEnvironments] = useState(
     initialConfig.coordinatorOtherEnvironments === true,
   );
+  const [reviewTestCoverage, setReviewTestCoverage] = useState(initialConfig.reviewTestCoverage);
   // The record the form was loaded from: a save sends only what differs from it.
   const [baselineProject, setBaselineProject] = useState(project);
   const [baselineConfig, setBaselineConfig] = useState<RepositoryConfig>(initialConfig);
@@ -211,6 +215,7 @@ export function RepositorySettings({
       setEntryPort(repoConfig.entryPort != null ? String(repoConfig.entryPort) : "");
       setAuthorizedMerge(repoConfig.authorizedMerge ?? "off");
       setCoordinatorOtherEnvironments(repoConfig.coordinatorOtherEnvironments === true);
+      setReviewTestCoverage(repoConfig.reviewTestCoverage);
     }
   }
   // A reset (or close) abandons any remote read still in flight.
@@ -487,6 +492,7 @@ export function RepositorySettings({
       agentSettings,
       authorizedMerge,
       coordinatorOtherEnvironments,
+      reviewTestCoverage,
     ]),
     // Advance only fields a settled receipt proves were written, whichever
     // path observed it; a partial project save may prove only the settings.
@@ -583,6 +589,7 @@ export function RepositorySettings({
         agentSettings: normalizeAgentSettings(agentSettings),
         authorizedMerge,
         coordinatorOtherEnvironments: coordinatorOtherEnvironments ? true : undefined,
+        reviewTestCoverage,
       };
 
       // Only the edited fields travel; the backend merges them onto its own
@@ -635,6 +642,7 @@ export function RepositorySettings({
     );
     setEntryPort(repoConfig.entryPort != null ? String(repoConfig.entryPort) : "");
     setAuthorizedMerge(repoConfig.authorizedMerge ?? "off");
+    setReviewTestCoverage(repoConfig.reviewTestCoverage);
     onOpenChange(false);
   };
 
@@ -659,6 +667,7 @@ export function RepositorySettings({
       label: AGENT_PLATFORM_LABELS[platform],
       icon: <AgentPlatformIcon platform={platform} accent className="h-4 w-4" />,
     })),
+    { id: "review", label: "Review", icon: <Eye className="h-4 w-4" /> },
     { id: "ports", label: "Ports", icon: <Network className="h-4 w-4" /> },
     { id: "files", label: "Files", icon: <FileText className="h-4 w-4" /> },
     { id: "coordinator", label: "Coordinator", icon: <Bot className="h-4 w-4" /> },
@@ -877,6 +886,15 @@ export function RepositorySettings({
             catalog={projectModelCatalog}
             disabled={isSaving}
             scopeLabel="this repository"
+          />
+        );
+      case "review":
+        return (
+          <ProjectReviewTestCoverageSetting
+            value={reviewTestCoverage}
+            appDefault={reviewTestCoverageMode(config.global.reviewTestCoverage)}
+            onChange={setReviewTestCoverage}
+            disabled={isSaving}
           />
         );
       case "capabilities":

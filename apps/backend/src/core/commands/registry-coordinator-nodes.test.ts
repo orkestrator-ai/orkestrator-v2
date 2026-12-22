@@ -967,7 +967,8 @@ describe("workflows on a node", () => {
   });
 
   test("a build pipeline is reserved here and started on the node's copy", async () => {
-    const { run, scope, routed, associations } = await setup();
+    const { run, scope, routed, associations, world } = await setup();
+    await world.storage.patchRepositoryConfig(scope.projectId, { reviewTestCoverage: "lenient" });
     const workflow = await run("start_coordinator_node_build_pipeline", {
       scope,
       requestId: "build-1",
@@ -981,6 +982,10 @@ describe("workflows on a node", () => {
       },
     });
     expect(workflow).toMatchObject({ id: "pipeline-leaf" });
+    // The build reviews in the mode of the project it was started for.
+    expect(
+      routed.find((entry) => entry.command === "start_controller_build_pipeline")!.args,
+    ).toMatchObject({ reviewTestCoverage: "lenient" });
     const replay = await run("start_coordinator_node_build_pipeline", {
       scope,
       requestId: "build-1",
@@ -1079,6 +1084,7 @@ describe("workflows on a node", () => {
     ]);
     const launch = routed.find((entry) => entry.command === "launch_controller_multi_review")!;
     expect(String(launch.args.reservedId)).toMatch(/^action-[0-9a-f]{32}$/);
+    expect(launch.args.reviewTestCoverage).toBe("strict");
     expect(await associations()).toEqual([
       expect.objectContaining({
         kind: "multi-review",

@@ -61,6 +61,28 @@ describe("Log Detail presets", () => {
   });
 });
 
+describe("Log Detail levels by area", () => {
+  test("opening the list loads it, and a level set there is written as an override", async () => {
+    const onChange = mock((_next: LogDetail) => {});
+    render(<LogDetailSettings value={normal} onChange={onChange} />);
+    expect(screen.queryByRole("combobox", { name: "Log level for bridge" }) === null).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Levels by area" }));
+    fireEvent.click(await screen.findByRole("combobox", { name: "Log level for bridge" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Debug" }));
+    expect(onChange).toHaveBeenCalledWith(bridgeDebug);
+  });
+
+  test("the list starts open when an area has its own level, and Inherit removes it", async () => {
+    const onChange = mock((_next: LogDetail) => {});
+    render(<LogDetailSettings value={bridgeDebug} onChange={onChange} />);
+    const bridge = await screen.findByRole("combobox", { name: "Log level for bridge" });
+    expect(bridge.textContent).toContain("Debug");
+    fireEvent.click(bridge);
+    fireEvent.click(await screen.findByRole("option", { name: "Inherit" }));
+    expect(onChange).toHaveBeenCalledWith(normal);
+  });
+});
+
 describe("Log Detail privacy and expiry", () => {
   test("states what logs are designed to leave out, without promising never", () => {
     render(<LogDetailSettings value={normal} onChange={() => {}} />);

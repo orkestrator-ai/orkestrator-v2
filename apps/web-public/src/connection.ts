@@ -2,7 +2,12 @@ import {
   getGatewayTokenValidationError,
   normalizeGatewayToken,
 } from "@orkestrator/protocol/gateway-token";
-import type { ConnectionList, ConnectionSummary } from "@orkestrator/protocol/connections";
+import { parseBackendProfile, type BackendProfile } from "@orkestrator/protocol/backend-profile";
+import type {
+  ConnectionList,
+  ConnectionProfileSummary,
+  ConnectionSummary,
+} from "@orkestrator/protocol/connections";
 import { expandTailscaleMachineName } from "@orkestrator/protocol/connections";
 
 const ADDRESS_KEY = "orkestrator.public.backend-address";
@@ -28,6 +33,17 @@ interface RecentConnection {
   name: string;
   address: string;
   lastConnectedAt: string;
+  /** The machine's own name and colour, as it last published them. */
+  profile?: Omit<ConnectionProfileSummary, "cached">;
+}
+
+function storedProfile(value: unknown): RecentConnection["profile"] {
+  try {
+    const { displayName, colorToken, revision } = parseBackendProfile(value);
+    return { displayName, colorToken, revision };
+  } catch {
+    return undefined;
+  }
 }
 
 function connectionId(address: string): string {
@@ -82,16 +98,19 @@ function loadRecentConnections(): RecentConnection[] {
         )
           return [];
         try {
-          // An earlier version could store a per-browser nickname; it is dropped.
-          const { nickname: _nickname, ...recent } = entry as RecentConnection & {
-            nickname?: unknown;
-          };
+          // Only known fields are read: an earlier version could store a
+          // per-browser nickname, and a malformed profile must not reach a view.
+          const recent = entry as RecentConnection;
+          const profile = storedProfile(recent.profile);
           const address = normalizeBackendAddress(recent.address);
           if (recent.id !== connectionId(address)) return [];
           return [
             {
-              ...recent,
+              id: recent.id,
+              name: recent.name,
               address,
+              lastConnectedAt: recent.lastConnectedAt,
+              ...(profile ? { profile } : {}),
             },
           ];
         } catch {
@@ -171,11 +190,13 @@ export function saveConnection(connection: SavedConnection): void {
   const id = connectionId(address);
   const now = new Date().toISOString();
   const recentConnections = loadRecentConnections();
+  const profile = recentConnections.find((entry) => entry.id === id)?.profile;
   const recent: RecentConnection = {
     id,
     name: new URL(address).hostname,
     address,
     lastConnectedAt: now,
+    ...(profile ? { profile } : {}),
   };
   localStorage.setItem(ADDRESS_KEY, address);
   localStorage.setItem(
@@ -188,6 +209,28 @@ export function saveConnection(connection: SavedConnection): void {
     ),
   );
   saveSessionTokens({ ...loadSessionTokens(), [id]: connection.token });
+}
+
+/**
+ * Keeps the profile a saved server published, so its own name also labels it
+ * while this browser uses another one. False when nothing changed.
+ */
+export function saveConnectionProfile(address: string, profile: BackendProfile): boolean {
+  const id = connectionId(normalizeBackendAddress(address));
+  const connections = loadRecentConnections();
+  const saved = connections.find((entry) => entry.id === id);
+  if (!saved) return false;
+  const { displayName, colorToken, revision } = profile;
+  if (
+    saved.profile?.displayName === displayName &&
+    saved.profile.colorToken === colorToken &&
+    saved.profile.revision === revision
+  ) {
+    return false;
+  }
+  saved.profile = { displayName, colorToken, revision };
+  localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(connections));
+  return true;
 }
 
 export function forgetConnection(): void {
@@ -216,8 +259,9 @@ export function listBrowserConnections(): ConnectionList {
   return {
     activeConnectionId,
     credentialStorage: "session-only",
-    connections: loadRecentConnections().map<ConnectionSummary>((connection) => ({
+    connections: loadRecentConnections().map<ConnectionSummary>(({ profile, ...connection }) => ({
       ...connection,
+      ...(profile ? { profile: { ...profile, cached: true } } : {}),
       kind: "remote",
       active: connection.id === activeConnectionId,
       requiresToken: !tokens[connection.id],

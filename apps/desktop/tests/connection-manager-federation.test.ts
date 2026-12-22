@@ -497,6 +497,8 @@ describe("machine profiles", () => {
       colorToken: "amber",
       updatedAt: "2026-10-21T01:00:00.000Z",
     });
+    // Window titles and the Window menu show `name`.
+    expect(connections.getList().connections[1]?.name).toBe("Build box");
     expect(connections.getList().connections[1]?.profile).toMatchObject({
       displayName: "Build box",
       colorToken: "amber",
@@ -516,6 +518,37 @@ describe("machine profiles", () => {
       updatedAt: "",
     });
     expect(connections.getList().connections[1]?.profile?.colorToken).toBe("amber");
+    connections.dispose();
+  });
+
+  test("a profile event renames Local, whose window titles show the summary name", async () => {
+    const hello = mock(async () => ({
+      installationId: "bk_local",
+      generation: "gen-local",
+      profile: { revision: 1, displayName: "Studio", colorToken: "teal", updatedAt: "" },
+    }));
+    const changes = mock(() => undefined);
+    const connections = manager(new MemoryStore(), {
+      localBackend: { ...localBackend(), hello } as never,
+      onStateChange: changes,
+    });
+    const local = () => connections.getList().connections.find((entry) => entry.kind === "local");
+    expect(local()?.name).toBe("Local");
+    await connections.initialize();
+    await until(() => local()?.name === "Studio", "the local hello");
+
+    changes.mockClear();
+    connections.handleLocalEvent(BACKEND_PROFILE_CHANGED_EVENT, {
+      revision: 2,
+      displayName: "Workstation",
+      colorToken: "teal",
+      updatedAt: "",
+    });
+    expect(local()).toMatchObject({
+      name: "Workstation",
+      profile: { displayName: "Workstation", revision: 2 },
+    });
+    expect(changes).toHaveBeenCalled();
     connections.dispose();
   });
 

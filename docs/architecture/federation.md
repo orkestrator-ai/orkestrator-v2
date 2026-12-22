@@ -206,6 +206,13 @@ handshake before a route is used:
   client keeps a name of its own for it. Nicknames saved by earlier versions
   (`localAlias`) are dropped when the catalogue is read, and one an iOS app
   still reports is ignored (`connectionDisplayName`).
+  Local shows the same name once its backend answers, in the server switcher
+  (marked "This device"), the window title and the Window menu; before that
+  they say "Local". The public site's browser client reads the profile of the
+  server it is connected to, follows `backend-profile-changed` and re-reads it
+  on every new event stream (`apps/web-public/src/connection-profile.ts`). It
+  keeps the last one with each saved server; a server without a profile shows
+  its hostname.
 - Without a profile, a verified ID falls back to `defaultMachineColor`. An
   unverified machine shows the `provisionalColor` persisted with its device
   catalogue entry (derived from the entry ID when it was saved), labelled as

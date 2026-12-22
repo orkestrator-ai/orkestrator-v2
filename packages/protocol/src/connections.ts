@@ -150,7 +150,9 @@ export interface ConnectToRemoteInput {
 export function connectionDisplayName(
   connection: Pick<ConnectionSummary, "name" | "nickname" | "address" | "profile">,
 ): string {
-  const name = connection.profile?.displayName.trim();
+  // A client can hand over a record it saved earlier, so the type is no proof.
+  const profileName: unknown = connection.profile?.displayName;
+  const name = typeof profileName === "string" ? profileName.trim() : "";
   if (name) return name;
   if (connection.nickname && connection.address) {
     try {

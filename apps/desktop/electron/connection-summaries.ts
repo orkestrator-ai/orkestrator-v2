@@ -21,7 +21,9 @@ export function localConnectionSummary(
 ): ConnectionSummary {
   return {
     id: LOCAL_CONNECTION_ID,
-    name: "Local",
+    // Window titles and the Window menu show this, so it is the machine's own
+    // name, as the switcher shows it, once the backend has answered.
+    name: hello?.profile.displayName || "Local",
     address: null,
     kind: "local",
     active: activeConnectionId === LOCAL_CONNECTION_ID,

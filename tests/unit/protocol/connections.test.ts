@@ -58,6 +58,19 @@ describe("connection protocol validation", () => {
     expect(connectionDisplayName({ name: "Local", address: null })).toBe("Local");
   });
 
+  test.each([{}, { displayName: 7 }, { displayName: null }, { displayName: "  " }])(
+    "falls back to the reported name for the malformed saved profile %j",
+    (profile) => {
+      expect(
+        connectionDisplayName({
+          name: "desk.example",
+          address: "https://desk.example",
+          profile: profile as never,
+        }),
+      ).toBe("desk.example");
+    },
+  );
+
   test("treats null nicknames as absent on stored records and summaries", () => {
     const record = {
       id: "remote-1",

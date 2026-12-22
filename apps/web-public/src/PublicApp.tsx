@@ -20,6 +20,7 @@ import {
   updateBrowserConnectionToken,
   type SavedConnection,
 } from "./connection";
+import { followConnectionProfile } from "./connection-profile";
 
 interface ActiveConnection extends SavedConnection {
   address: string;
@@ -96,6 +97,12 @@ export function PublicApp() {
       }
     }
   };
+
+  const activeAddress = activeConnection?.address;
+  useEffect(() => {
+    const gateway = window.orkestrator;
+    return activeAddress && gateway ? followConnectionProfile(gateway, activeAddress) : undefined;
+  }, [activeAddress]);
 
   useEffect(() => {
     if (autoConnectStarted.current) return;

@@ -353,12 +353,14 @@ export function ServerConnectionSwitcher({ compact = false }: { compact?: boolea
                 <span className="block truncate text-sm text-zinc-100">
                   {connectionDisplayName(connection)}
                 </span>
-                {connection.address && (
+                {connection.kind === "local" ? (
+                  <span className="block truncate text-xs text-zinc-500">This device</span>
+                ) : connection.address ? (
                   <span className="block truncate text-xs text-zinc-500">
                     {connection.requiresToken ? "Token required · " : ""}
                     {connection.address}
                   </span>
-                )}
+                ) : null}
               </span>
               <span className="sr-only">
                 , status: {readinessLabel(displayReadiness(connection))}

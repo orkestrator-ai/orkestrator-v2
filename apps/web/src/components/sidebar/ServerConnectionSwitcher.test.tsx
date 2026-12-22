@@ -101,6 +101,63 @@ describe("server connection switcher", () => {
     expect(screen.getByText(/operating system’s secure credential storage/)).toBeTruthy();
   });
 
+  test("names each server by its machine and marks Local as this device", async () => {
+    const profile = { colorToken: "teal", revision: 1, cached: false };
+    const list: ConnectionList = {
+      activeConnectionId: "local",
+      connections: [
+        {
+          id: "local",
+          name: "Studio",
+          address: null,
+          kind: "local",
+          active: true,
+          requiresToken: false,
+          profile: { ...profile, displayName: "Studio" },
+        },
+        {
+          id: "remote-1",
+          name: "desk.tailnet.ts.net",
+          address: "https://desk.tailnet.ts.net",
+          kind: "remote",
+          active: false,
+          requiresToken: false,
+          profile: { ...profile, displayName: "Build box" },
+        },
+        {
+          id: "remote-2",
+          name: "old.example",
+          address: "https://old.example",
+          kind: "remote",
+          active: false,
+          requiresToken: false,
+          profile: {} as never,
+        },
+      ],
+    };
+    installConnections(list);
+    renderInAppCommandScope(<ServerConnectionSwitcher />);
+
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "Connected server: Studio" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    expect((await screen.findByRole("menuitem", { name: /^Studio/ })).textContent).toContain(
+      "This device",
+    );
+    const remote = screen.getByRole("menuitem", { name: /^Build box/ });
+    expect(remote.textContent).toContain("https://desk.tailnet.ts.net");
+    expect(remote.textContent).not.toContain("This device");
+    expect(screen.getByRole("menuitem", { name: /^old\.example/ })).toBeTruthy();
+
+    // A rename on the machine reaches the open menu with the next list.
+    const renamed = structuredClone(list);
+    renamed.connections[1]!.profile!.displayName = "Render box";
+    act(() => publishConnections(renamed));
+    expect(await screen.findByRole("menuitem", { name: /^Render box/ })).toBeTruthy();
+  });
+
   test("probes the active server automatically and inactive servers only on row intent", async () => {
     const list: ConnectionList = {
       activeConnectionId: "local",

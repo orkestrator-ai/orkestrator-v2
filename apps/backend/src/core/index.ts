@@ -1,3 +1,4 @@
+import { readClaudeDefaultModel } from "./claude-default-model.js";
 import { PortableWorkerPolicyError, portableWorker } from "./portable-worker.js";
 import {
   detectEnvironmentPullRequest,
@@ -1332,6 +1333,7 @@ export class OrkestratorBackend {
     // opencode2/host-server.ts and opencode2/container-server-lifecycle.ts.
     const openCodeServer = (environmentId: string, options: { start: boolean }) =>
       openCode2EnvironmentServer(context, environmentId, options);
+    const claudeDefaultModel = () => readClaudeDefaultModel(storage);
     // Workflows reach the same server, with a pipeline worker's own mailbox.
     const openCodeWorkflow = (environmentId: string) =>
       openCodeWorkflowDependencies(openCodeServer, storage, environmentId, {
@@ -1370,6 +1372,7 @@ export class OrkestratorBackend {
           ),
         openCodeServer,
         planUsage: this.runtime.accounts.planUsage,
+        claudeDefaultModel,
         usageLimitStops: this.accountAutoSwitch,
         signInGuidance: (environmentId, agent) =>
           containerSignInGuidance(context, environmentId, agent),
@@ -1821,6 +1824,7 @@ export class OrkestratorBackend {
         workflowResultRollout: this.workflowResultRollout,
         providerDependencies: {
           planUsage: this.runtime.accounts.planUsage,
+          claudeDefaultModel,
           usageLimitStops: this.accountAutoSwitch,
           openCodeWorkflow,
         },
@@ -1928,6 +1932,7 @@ export class OrkestratorBackend {
         }),
         providerDependencies: {
           planUsage: this.runtime.accounts.planUsage,
+          claudeDefaultModel,
           usageLimitStops: this.accountAutoSwitch,
           openCodeWorkflow,
         },
@@ -2141,6 +2146,7 @@ export class OrkestratorBackend {
       workflowResults: this.workflowResults,
       providerDependencies: {
         planUsage: this.runtime.accounts.planUsage,
+        claudeDefaultModel,
         usageLimitStops: this.accountAutoSwitch,
         openCodeWorkflow,
       },
@@ -2209,6 +2215,7 @@ export class OrkestratorBackend {
       dependencies: {
         workflowResults: this.workflowResults,
         planUsage: this.runtime.accounts.planUsage,
+        claudeDefaultModel,
         openCodeWorkflow,
       },
     });
@@ -2247,6 +2254,7 @@ export class OrkestratorBackend {
       dependencies: {
         workflowResults: this.workflowResults,
         planUsage: this.runtime.accounts.planUsage,
+        claudeDefaultModel,
         openCodeWorkflow,
       },
     });
@@ -2317,6 +2325,7 @@ export class OrkestratorBackend {
         workflowResults: this.workflowResults,
         workflowResultRollout: this.workflowResultRollout,
         planUsage: this.runtime.accounts.planUsage,
+        claudeDefaultModel,
         resolveAgentToolConnection,
         assertAgentToolsReachable,
         workflowAdmission: this.workflowAdmission,

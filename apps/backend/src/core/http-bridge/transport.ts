@@ -148,6 +148,8 @@ export interface HttpBridgeProviderDependencies {
   fetch?: typeof fetch;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
+  /** The model Claude's "Default" stands for (`readClaudeDefaultModel`). */
+  claudeDefaultModel?: () => Promise<string | undefined>;
   stageImages?: (images: NonNullable<ProviderSendOptions["images"]>) => Promise<PromptAttachment[]>;
 }
 

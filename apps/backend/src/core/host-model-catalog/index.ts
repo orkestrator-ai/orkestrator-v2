@@ -1,8 +1,9 @@
 /**
  * The host model catalogue (docs/architecture/agent-engines.md, "Host model
  * catalogues"): the short-lived bridge that downloads a platform's catalogue
- * on the host before any environment exists (`refresh.ts`), the seeding and
- * stale refresh that decide when to download and store it (`seed.ts`), Pi's
+ * on the host before any environment exists (`refresh.ts`), first-use
+ * seeding and storing (`seed.ts`), the policy that decides when a saved list is
+ * downloaded again (`policy.ts`), Pi's
  * own probe (`pi-seeding.ts`), and the per-backend single flights, cooldowns
  * and backoffs that `LocalServerRuntime` owns (`seeds.ts`, `pi-probes.ts`).
  * The rest of the backend imports this file, re-exported by name.
@@ -30,10 +31,12 @@ export {
   HOST_OPENCODE_CATALOG_SCOPE,
   persistCodexHostCatalog,
   persistHostCatalog,
-  refreshStaleHostModelCatalogs,
-  refreshStaleHostModelCatalogsInBackground,
   resetHostModelCatalogSeedCooldown,
   seedEnabledHostModelCatalogs,
   seedHostModelCatalogIfMissing,
 } from "./seed.js";
+export {
+  checkHostModelCatalogsInBackground,
+  refreshHostModelCatalogAfterSignIn,
+} from "./policy.js";
 export { discoverHostPiModelCatalog } from "./pi-seeding.js";

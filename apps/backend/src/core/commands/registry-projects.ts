@@ -136,14 +136,15 @@ import {
   addExistingProject,
   createProjectFromScratch,
 } from "./helpers.js";
+import { hostAgentVersion } from "../host-agent-version.js";
 import {
   persistHostCatalog,
   persistCodexHostCatalog,
   seedEnabledHostModelCatalogs,
   HOST_OPENCODE_CATALOG_SCOPE,
   seedHostModelCatalogIfMissing,
-  refreshStaleHostModelCatalogs,
-  refreshStaleHostModelCatalogsInBackground,
+  checkHostModelCatalogsInBackground,
+  refreshHostModelCatalogAfterSignIn,
 } from "../host-model-catalog/index.js";
 import {
   CODEX_LIVE_MODEL_FETCH_TIMEOUT_MS,
@@ -263,6 +264,25 @@ function normalizedOpenCodeModels(models: readonly OpenCodeModelCatalogEntry[]):
         : {}),
     };
   });
+}
+
+/**
+ * An environment's Claude models: the list its own bridge reported. A local
+ * environment runs this host's Claude, so a host list confirmed later replaces
+ * it; a container keeps its own, which its image's version decides.
+ */
+function environmentClaudeModels(
+  environment: NonNullable<Awaited<ReturnType<CommandContext["storage"]["getEnvironment"]>>>,
+  cache: AgentModelCatalogCache,
+): readonly ClaudeModelCatalogEntry[] {
+  const own = environment.claudeModelCatalog;
+  const host = cache.claude;
+  if (!own) return host?.models ?? [];
+  const hostIsNewer =
+    environment.environmentType === "local" &&
+    host !== undefined &&
+    Date.parse(host.updatedAt) > Date.parse(own.fetchedAt);
+  return hostIsNewer ? host.models : own.models;
 }
 
 /** Earlier agent-servers decoders reject the entire cache on an unknown effort. */
@@ -648,7 +668,7 @@ export function registerProjectCommands(
     const cached = (await context.storage.getAgentModelCatalogCache()).pi?.models;
     if (cached?.length) return cached;
     const models = await discoverHostPiModelCatalog(context);
-    if (models.length > 0) await context.storage.cacheAgentModelCatalog("pi", models);
+    if (models.length > 0) await persistHostCatalog(context, { agent: "pi", models });
     return models;
   });
   register(refreshHostAgentModelCatalogCommand, async (args, context) => {
@@ -673,16 +693,16 @@ export function registerProjectCommands(
     // control surface, the pickers) keeps the Pi first-use probe below.
     if (args.seed === true) {
       await seedEnabledHostModelCatalogs(context, refreshHostModelCatalog).catch(() => undefined);
-      // Startup's background read is the one that may wait for a download, so
-      // a window opened after a day away shows the provider's current list.
-      await refreshStaleHostModelCatalogs(context, refreshHostModelCatalog).catch(() => undefined);
+      // The saved lists answer now. One the policy finds out of date is
+      // downloaded behind this read, and the window is told when it changed.
+      checkHostModelCatalogsInBackground(context, refreshHostModelCatalog, { restart: true });
     }
     let cache = await context.storage.getAgentModelCatalogCache();
     if (args.seed === false) return catalogForClient(cache, invocation?.version);
     // Every other read (a launcher opening, often on another machine's node)
-    // answers from the cache and lets the next read see a refreshed list.
+    // answers from the cache; a refreshed list is announced when it lands.
     if (args.seed === undefined) {
-      refreshStaleHostModelCatalogsInBackground(context, refreshHostModelCatalog, cache);
+      checkHostModelCatalogsInBackground(context, refreshHostModelCatalog);
     }
     if (!cache.pi?.models.length) {
       const config = await context.storage.loadConfig();
@@ -723,7 +743,7 @@ export function registerProjectCommands(
     const environment = await storage.getEnvironment(id);
     let cache = await storage.getAgentModelCatalogCache();
     if (!environment) {
-      refreshStaleHostModelCatalogsInBackground(context, refreshHostModelCatalog, cache);
+      checkHostModelCatalogsInBackground(context, refreshHostModelCatalog);
       // A bug report, like a coordinator, has no environment row; it belongs
       // to no project and offers only the bug-report agents.
       const bugReportId = bugReportIdFromRuntimeId(id);
@@ -942,7 +962,7 @@ export function registerProjectCommands(
       firstUseDeadline !== null && kind === ensureAgent
         ? firstUseCatalogFetchTimeoutMs(firstUseDeadline)
         : undefined;
-    const claudeModels = environment.claudeModelCatalog?.models ?? cache.claude?.models ?? [];
+    const claudeModels = environmentClaudeModels(environment, cache);
     let codexModels = cache.codex?.models ?? [];
     // The live catalogue is already filtered by the provider, but a cache
     // written before the allowlist changed is not. Filter here too so the
@@ -1018,7 +1038,7 @@ export function registerProjectCommands(
         }
       }
     }
-    refreshStaleHostModelCatalogsInBackground(context, refreshHostModelCatalog, cache);
+    checkHostModelCatalogsInBackground(context, refreshHostModelCatalog);
     const cursorModels = cursorFetch.models;
     const grokModels = grokFetch.models;
     const piModels = piFetch.models;
@@ -1031,7 +1051,13 @@ export function registerProjectCommands(
     ] as const) {
       if (models.length === 0) continue;
       try {
-        await storage.cacheAgentModelCatalog(agent, models);
+        await storage.cacheAgentModelCatalog(
+          agent,
+          models,
+          environment.environmentType === "local"
+            ? { hostVersion: hostAgentVersion(agent) }
+            : { fillOnly: true },
+        );
       } catch (error) {
         log.warn("cache.write-failed", { agent, error: formatLogError(error) });
       }
@@ -1200,6 +1226,7 @@ export function registerProjectCommands(
     }
     const config = redactAppConfig(await context.storage.setCursorApiKey(nextApiKey));
     announceCursorCredentialChanged(context);
+    if (nextApiKey) refreshHostModelCatalogAfterSignIn(context, "cursor", refreshHostModelCatalog);
     return config;
   });
   /**
@@ -1222,6 +1249,8 @@ export function registerProjectCommands(
         // machine. Without the flag (an older client) this machine's desktop
         // opens it, as before.
         openBrowser: payload.openBrowser !== false,
+        onSignedIn: () =>
+          refreshHostModelCatalogAfterSignIn(context, "cursor", refreshHostModelCatalog),
       });
     },
     ASYNC_HANDLER,

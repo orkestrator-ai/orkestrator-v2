@@ -273,6 +273,8 @@ export function createNativeAgentProvider(
           dependencies.stageImages,
           dependencies.onObservationHint,
           dependencies.planUsage,
+          undefined,
+          dependencies.claudeDefaultModel,
         );
   const platform = connection.agent;
   const tracksTurns =

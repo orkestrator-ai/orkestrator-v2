@@ -105,7 +105,7 @@ export type BuildPipelineServiceOptions = {
   /** Narrow production-provider seam used by deterministic backend tests. */
   providerDependencies?: Pick<
     ProviderDependencies,
-    "planUsage" | "usageLimitStops" | "openCodeWorkflow"
+    "planUsage" | "claudeDefaultModel" | "usageLimitStops" | "openCodeWorkflow"
   >;
   workflowResults?: WorkflowResultService;
   workflowResultRollout?: WorkflowResultRollout;

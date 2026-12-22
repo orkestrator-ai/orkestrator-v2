@@ -270,6 +270,8 @@ export interface FeaturePlanningServiceOptions extends KeyedWorkflowServiceOptio
   workflowResultRollout?: WorkflowResultRollout;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
+  /** The model Claude's "Default" stands for (`readClaudeDefaultModel`). */
+  claudeDefaultModel?: () => Promise<string | undefined>;
   resolveAgentToolConnection?: (
     environmentId: string,
     projectId: string,
@@ -1599,6 +1601,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       createBuildPipelineProvider(connection, {
         workflowResults: this.options.workflowResults,
         planUsage: this.options.planUsage,
+        claudeDefaultModel: this.options.claudeDefaultModel,
       });
     this.providers.set(environmentId, provider);
     this.bridges.set(environmentId, connection);

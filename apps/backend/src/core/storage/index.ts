@@ -151,7 +151,10 @@ export {
   RecoverableDispatchChangedError,
   type ResourceChangeListener,
 } from "./shared-extra.js";
-export { AGENT_MODEL_CATALOG_MAX_AGE_MS } from "./shared-model-catalogs.js";
+export {
+  AGENT_MODEL_CATALOG_MAX_AGE_MS,
+  AGENT_MODEL_CATALOG_RESTART_MAX_AGE_MS,
+} from "./shared-model-catalogs.js";
 export { deliveredAgentHandoffIds, sessionSignInResend } from "./shared-native-sessions.js";
 export {
   AGENT_HANDOFF_PRUNE_GRACE_MS,

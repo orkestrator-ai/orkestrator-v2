@@ -88,6 +88,33 @@ describe("host OpenCode at spawn boundaries", () => {
     },
   );
 
+  test("a Claude tab on Default names the model the saved catalogue lists for it", async () => {
+    const environment = createEnvironment({ worktreePath: root });
+    const { context } = createContext(environment, { dataDir: path.join(root, "data") });
+    context.storage.getAgentModelCatalogCache = async () =>
+      ({
+        schemaVersion: 1,
+        claude: { models: [{ id: "default", resolvedModel: "claude-opus-5-6" }] },
+      }) as never;
+    const commands = createCommandRegistry();
+    for (const [model, named] of [
+      ["default", "claude-opus-5-6"],
+      ["fable", "fable"],
+    ]) {
+      const { sessionId } = terminalSessionResult(
+        await commands.get("create_local_terminal_session")!(
+          { environmentId: environment.id, terminalKey: `claude-${model}`, cols: 80, rows: 24 },
+          context,
+        ),
+      );
+      await commands.get("start_local_terminal_session")!({ sessionId }, context);
+      const line = (id?: string) =>
+        `${buildTerminalAgentLaunchCommand({ tabType: "claude", model: id, initialPrompt: "Hi" })}\n`;
+      await commands.get("bootstrap_terminal_session")!({ sessionId, data: line(model) }, context);
+      expect(ptyProcesses.at(-1)!.write.mock.calls[0]?.[0]).toBe(line(named));
+    }
+  });
+
   test.each([
     { installed: true, expected: "managed" },
     { installed: false, expected: "missing" },

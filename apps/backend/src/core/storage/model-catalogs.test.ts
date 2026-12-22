@@ -789,3 +789,38 @@ describe("host agent model catalogue cache", () => {
     });
   });
 });
+
+describe("who confirmed a saved model list", () => {
+  const list = (id: string) => [{ id, name: id }];
+
+  test("a container's list fills an empty cache but never replaces a saved one", async () => {
+    await withTemporaryStorage(async (storage) => {
+      await storage.cacheAgentModelCatalog("claude", list("container"), { fillOnly: true });
+      expect((await storage.getAgentModelCatalogCache()).claude?.models).toEqual(list("container"));
+      await storage.cacheAgentModelCatalog("claude", list("host"), { hostVersion: "2" });
+      await storage.cacheAgentModelCatalog("claude", list("container"), { fillOnly: true });
+      expect((await storage.getAgentModelCatalogCache()).claude?.models).toEqual(list("host"));
+    });
+  });
+
+  test("records the host's version even when the list is unchanged, and keeps it across other saves", async () => {
+    await withTemporaryStorage(async (storage) => {
+      await storage.cacheAgentModelCatalog("claude", list("a"));
+      expect(await storage.getHostModelCatalogChecks()).toEqual({});
+      await storage.cacheAgentModelCatalog("claude", list("a"), { hostVersion: "2" });
+      await storage.cacheAgentModelCatalog("codex", list("b"));
+      await storage.confirmHostModelCatalog("opencode", "3");
+      expect(await storage.getHostModelCatalogChecks()).toMatchObject({
+        claude: { version: "2" },
+        opencode: { version: "3" },
+      });
+      await storage.forgetHostModelCatalogCheck("claude");
+      expect(Object.keys(await storage.getHostModelCatalogChecks())).toEqual(["opencode"]);
+      const cache = await storage.getAgentModelCatalogCache();
+      expect(cache.claude?.models).toEqual(list("a"));
+      expect(cache.codex?.models).toEqual(list("b"));
+      // Kept out of what clients read.
+      expect(Object.keys(cache).toSorted()).toEqual(["claude", "codex", "schemaVersion"]);
+    });
+  });
+});

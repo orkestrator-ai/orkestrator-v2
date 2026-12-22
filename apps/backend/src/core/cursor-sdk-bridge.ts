@@ -309,6 +309,7 @@ export async function startCursorSdkLogin(
     runtime: string;
     spawnImpl?: typeof spawn;
     openBrowser?: boolean;
+    onSignedIn?: () => void;
   },
 ): Promise<{ loginUrl: string }> {
   return context.runtime.localServers.cursorSdkLogin.start(async (signal) => {
@@ -319,7 +320,10 @@ export async function startCursorSdkLogin(
     signal.throwIfAborted();
     const handle = await beginCursorSdkLogin(context, { ...options, bridgeEntrypoint, signal });
     void handle.completion.then(
-      () => announceCursorCredentialChanged(context),
+      () => {
+        announceCursorCredentialChanged(context);
+        options.onSignedIn?.();
+      },
       () => undefined,
     );
     return handle;

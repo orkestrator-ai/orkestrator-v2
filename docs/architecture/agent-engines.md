@@ -573,26 +573,64 @@ A list is kept current in three ways:
 
 - **Running bridges.** `get_native_agent_model_catalog` re-reads
   `/global/models` from every agent bridge already running in the environment
-  and publishes the results to the environment picker. Cursor, Grok and Pi
-  also save their lists (`fetchAcpNormalizedModelsResult`). Codex accepts live
+  and publishes the results to the environment picker. Cursor, Grok, Pi and
+  Antigravity also save their lists (`fetchAcpNormalizedModelsResult`). Codex accepts live
   app-server rows (`fetchCodexBridgeModels`) and tries the running bridge before
   a cold first-use host probe. A regular local Codex bridge can update the
   saved host list when its account and login generation match the active login.
   Container rows serve the environment picker only. Host Codex probes use the
   active login, and the saved list is visible only to the login that produced it.
-  Claude's per-environment discovery also saves the host list.
-- **Age.** A Claude or Codex list last confirmed more than a day ago
-  (`AGENT_MODEL_CATALOG_MAX_AGE_MS`) is downloaded again through the host probe
-  Settings uses. Startup's seeding read waits for it; every other read answers
-  from the cache and refreshes behind it
-  (`refreshStaleHostModelCatalogs*` in `host-model-catalog/seed.ts`). It shares
-  the first-use seed's single flight and 15-minute failure cooldown.
-  `updatedAt` is the time the provider last confirmed the list: saving an
-  unchanged list moves it forward, at most hourly.
+  Claude's per-environment discovery also saves the host list. A container's
+  list only fills an empty host list, because its image may carry an older
+  agent. A local environment's own Claude list gives way to a host list
+  confirmed later.
+- **The refresh policy** (`host-model-catalog/policy.ts`), below.
 - **Settings Refresh**, for the machine chosen in Settings' machine strip.
+
+The refresh policy downloads an enabled platform's saved list again, through the
+host probe Settings uses, when:
+
+| Trigger | Which lists |
+| --- | --- |
+| The agent's version changed since this host confirmed the list, or was never recorded | That platform's, whatever its age |
+| The application starts (`seed: true`), or a backend's first check after its start | Those over 1 hour old (`AGENT_MODEL_CATALOG_RESTART_MAX_AGE_MS`) |
+| A picker opens (any other catalogue read) | Those over 6 hours old (`AGENT_MODEL_CATALOG_MAX_AGE_MS`) |
+| A sign-in, a saved key or an account switch in Orkestrator | That platform's |
+
+No timer runs: a check is started by a read or a sign-in. The read answers from
+the saved lists at once. Checks and startup's first-use seeding run one after
+another (`HostCatalogSeeds.exclusive`), and reads that arrive meanwhile share
+one further check. A failed download keeps the saved list, which stays due, and
+is not retried for 15 minutes. A platform with no saved list is left to first use. The probe only
+lists models; it runs no turn.
+
+`hostChecks` in the `agent-model-catalog` store records the version
+(`hostAgentVersion`) and time of this host's last confirmation; clients never
+see it. Cursor has no pinned CLI, so the app's version stands for it. A CLI
+found on PATH is not versioned; its list's age covers it. `updatedAt` is the
+time the provider last confirmed a list: saving an unchanged list moves it
+forward, at most hourly. OpenCode's lists are per project and keep the time
+their models last changed, so its age is `hostChecks`' time, and one download
+updates every project's list.
+
+A host download that changed a list announces the `model-catalog` resource
+(the id is the platform). Each window re-reads that node's lists and open
+pickers follow, keeping the shown list until the new one arrives
+(`apps/web/src/lib/model-catalog-refreshed.ts`). Lists reported by running
+bridges are not announced: two open pickers on differing environments could
+otherwise refresh each other for ever.
 
 The create dialog reloads its machine's saved lists each time it opens and
 after a Settings refresh.
+
+**Claude's "Default" is resolved by the backend.** Claude Code does not start
+`--model default`, or no model, on the model its catalogue lists for that row:
+signed in, it can start on a model picked elsewhere on the Claude account
+(measured on 2.1.354; a switch queued behind `initialize` does not help). So the
+backend names the row's `resolvedModel` from the saved Claude list
+(`readClaudeDefaultModel`) on every prompt and settings change it sends the
+bridge, on a Claude terminal's launch line and on a tmux launch. The selection
+stays `default` everywhere else. With no saved list, `default` is sent as is.
 
 ## Activity observation
 

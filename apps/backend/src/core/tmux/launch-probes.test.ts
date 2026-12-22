@@ -26,7 +26,13 @@ type Launch = {
 function fixture(share: boolean) {
   const sessions = new TmuxSessionManager();
   const context = {
-    storage: { getEnvironment: async (id: string) => ({ id }) },
+    storage: {
+      getEnvironment: async (id: string) => ({ id }),
+      getAgentModelCatalogCache: async () => ({
+        schemaVersion: 1,
+        claude: { models: [{ id: "default", resolvedModel: "claude-opus-5-6" }] },
+      }),
+    },
     runtime: {
       environments: { fence: { beginAgentWork: () => () => {}, assertNotMoving() {} } },
       tmux: { sessions, persistEnvironmentActivity: async () => {} },
@@ -183,6 +189,8 @@ test("simultaneous start commands under the environment install lock", async () 
               expect(f.launches[i]).toContain(
                 "--dangerously-skip-permissions " + (i % 2 ? "--resume" : "--session-id"),
               );
+              // Default names the catalogue's model; a resumed session keeps its own.
+              expect(f.launches[i]!.includes("claude-opus-5-6")).toBe(i % 2 === 0);
             }
           }
           if (fail) {

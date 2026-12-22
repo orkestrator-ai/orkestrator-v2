@@ -60,7 +60,7 @@ import { hydrateAgentModelCatalogCache } from "@/lib/agent-model-catalog-cache";
 import {
   MODEL_CATALOG_REFRESHED_EVENT,
   modelCatalogRefreshTargetsScope,
-} from "@/components/settings/agent/refresh-model-catalog";
+} from "@/lib/model-catalog-refreshed";
 import type { NativeMessage, NativeMessagePart } from "@/lib/chat/native-message-types";
 import {
   DESIGN_OPENING_COMMAND_REFUSAL,
@@ -733,8 +733,32 @@ export function UnassignedNativeAgentComposer({
       setModelCatalogRetryRevision((revision) => revision + 1);
     };
     const retryHostOnFocus = () => retryEmptyPlatform(false);
+    // A list the picker already shows stays while its successor is read. This
+    // read names no platform, so it starts no bridge.
+    const reloadShownModels = () => {
+      void backendForScope(modelCatalogScope)
+        .getNativeAgentModelCatalog(environmentId)
+        .then((catalog) => {
+          if (
+            !modelCatalogMountedRef.current ||
+            modelCatalogEnvironmentRef.current !== environmentId
+          ) {
+            return;
+          }
+          const refreshedPlatforms = new Set(catalog.map((model) => model.platform));
+          setModels((current) => [
+            ...catalog,
+            ...current.filter((model) => !refreshedPlatforms.has(model.platform)),
+          ]);
+        })
+        .catch((error) => {
+          log.warn("model-catalogue.load-failed", { error: formatLogError(error) });
+        });
+    };
     const retryAfterRefresh = (event: Event) => {
-      if (modelCatalogRefreshTargetsScope(event, modelCatalogScope)) retryEmptyPlatform(true);
+      if (!modelCatalogRefreshTargetsScope(event, modelCatalogScope)) return;
+      if (models.some((model) => model.platform === platform)) reloadShownModels();
+      else retryEmptyPlatform(true);
     };
     window.addEventListener("focus", retryHostOnFocus);
     window.addEventListener(MODEL_CATALOG_REFRESHED_EVENT, retryAfterRefresh);

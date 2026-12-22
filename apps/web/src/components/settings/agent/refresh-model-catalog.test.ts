@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
+import { MODEL_CATALOG_REFRESHED_EVENT } from "@/lib/model-catalog-refreshed";
 import {
-  MODEL_CATALOG_REFRESHED_EVENT,
   refreshSettingsModelCatalog,
   resolveSettingsCatalogProjectId,
 } from "./refresh-model-catalog";

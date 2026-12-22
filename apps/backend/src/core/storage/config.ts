@@ -11,6 +11,7 @@ import {
   INHERITED_GLOBAL_SETTING_KEYS,
   type InheritedGlobalSettings,
 } from "@orkestrator/protocol/controller-settings";
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { migrateBuildDefault, normalizeAgentSettings } from "@orkestrator/protocol/agent-settings";
 import { withCoordinatorAccountSwitchGrant } from "@orkestrator/protocol/coordinator-account-switch-grant";
 import { normalizeDebugLogRetentionDays } from "@orkestrator/protocol/debug-logging";
@@ -61,12 +62,18 @@ import {
   normalizeOpenCodeModelCatalogEntries,
   normalizeOpenCodeModelCatalogProjectId,
   normalizePersistedConfig,
+  parseHostModelCatalogChecks,
   parseOpenCodeModelCatalogStore,
   parsePersistedAgentModelCatalogCache,
   parseStoredDesktopConnections,
   validateConfigReviewInstruction,
   validateGlobalReviewInstruction,
 } from "./shared.js";
+import type {
+  AgentModelCatalogSource,
+  HostModelCatalogCheck,
+  HostModelCatalogChecks,
+} from "./shared-model-catalogs.js";
 import {
   REVIEW_LENS_LABEL_MAX_CHARS,
   REVIEW_LENS_PRESETS_MAX,
@@ -727,7 +734,59 @@ export class ConfigRepository {
         isRecord(persisted) && typeof persisted.codexAccountKey === "string"
           ? persisted.codexAccountKey
           : agentAccountLoginKey(),
+      checks: parseHostModelCatalogChecks(isRecord(persisted) ? persisted.hostChecks : undefined),
     };
+  }
+
+  async getHostModelCatalogChecks(): Promise<HostModelCatalogChecks> {
+    return (await this.readAgentModelCatalogCache()).checks;
+  }
+
+  /** Record that this host's agent confirmed its catalogue, without saving one here. */
+  confirmHostModelCatalog(agent: AgentPlatform, version: string): Promise<void> {
+    return this.updateHostModelCatalogCheck(agent, { version, at: new Date().toISOString() });
+  }
+
+  /** Make the platform's saved catalogue due for a download, whatever its age. */
+  forgetHostModelCatalogCheck(agent: AgentPlatform): Promise<void> {
+    return this.updateHostModelCatalogCheck(agent, undefined);
+  }
+
+  private updateHostModelCatalogCheck(
+    agent: AgentPlatform,
+    check: HostModelCatalogCheck | undefined,
+  ): Promise<void> {
+    return this.context.serialize(
+      this.files.agentModelCatalogFile(),
+      "Agent model catalogue storage",
+      async () => {
+        const { cache, codexAccountKey, checks } = await this.readAgentModelCatalogCache();
+        if (!check && !checks[agent]) return;
+        const { [agent]: _previous, ...others } = checks;
+        await this.saveAgentModelCatalogs(
+          cache,
+          codexAccountKey,
+          check ? { ...others, [agent]: check } : others,
+        );
+      },
+    );
+  }
+
+  private saveAgentModelCatalogs(
+    cache: AgentModelCatalogCache,
+    codexAccountKey: string | undefined,
+    hostChecks: HostModelCatalogChecks,
+  ): Promise<void> {
+    return this.context.saveJson(this.files.agentModelCatalogFile(), {
+      ...cache,
+      ...(cache.codex ? { codexAccountKey } : {}),
+      ...(Object.keys(hostChecks).length > 0 ? { hostChecks } : {}),
+    });
+  }
+
+  /** Tell clients a platform's saved catalogue changed, so open pickers read it again. */
+  announceModelCatalogChanged(agent: AgentPlatform): void {
+    this.context.changes.announce("model-catalog", agent);
   }
 
   async getAgentModelCatalogCache(): Promise<AgentModelCatalogCache> {
@@ -742,6 +801,7 @@ export class ConfigRepository {
   async cacheAgentModelCatalog(
     agent: "claude" | "codex" | "cursor" | "grok" | "pi" | "antigravity",
     models: ClaudeModelCatalogEntry[] | CodexModelCatalogEntry[] | AgentModel[],
+    { hostVersion, fillOnly = false }: AgentModelCatalogSource = {},
   ): Promise<AgentModelCatalogCache> {
     const normalizedModels =
       agent === "claude"
@@ -757,7 +817,7 @@ export class ConfigRepository {
       this.files.agentModelCatalogFile(),
       "Agent model catalogue storage",
       async () => {
-        const { cache: current, codexAccountKey } = await this.readAgentModelCatalogCache();
+        const { cache: current, codexAccountKey, checks } = await this.readAgentModelCatalogCache();
         const activeCodexKey =
           agent === "codex" || current.codex ? await this.activeCodexCatalogKey() : undefined;
         const codexVisible = activeCodexKey === codexAccountKey;
@@ -765,31 +825,38 @@ export class ConfigRepository {
         // `updatedAt` is when the provider last confirmed this list, which is
         // what the staleness checks read. An unchanged list re-confirms it,
         // but at most once per interval, so a picker read is not a write.
-        if (
+        const confirmed =
           existing &&
           JSON.stringify(existing.models) === JSON.stringify(normalizedModels) &&
-          Date.now() - Date.parse(existing.updatedAt) < AGENT_MODEL_CATALOG_RECONFIRM_INTERVAL_MS
-        ) {
+          (hostVersion === undefined || checks[agent]?.version === hostVersion) &&
+          Date.now() - Date.parse(existing.updatedAt) < AGENT_MODEL_CATALOG_RECONFIRM_INTERVAL_MS;
+        if (confirmed || (existing && fillOnly)) {
           if (!codexVisible) delete current.codex;
           return current;
         }
+        const at = new Date().toISOString();
         const next: AgentModelCatalogCache = {
           ...current,
-          [agent]: {
-            updatedAt: new Date().toISOString(),
-            models: normalizedModels,
-          },
+          [agent]: { updatedAt: at, models: normalizedModels },
         };
-        await this.context.saveJson(this.files.agentModelCatalogFile(), {
-          ...next,
-          ...(next.codex
-            ? { codexAccountKey: agent === "codex" ? activeCodexKey : codexAccountKey }
-            : {}),
-        });
+        await this.saveAgentModelCatalogs(
+          next,
+          agent === "codex" ? activeCodexKey : codexAccountKey,
+          hostVersion === undefined ? checks : { ...checks, [agent]: { version: hostVersion, at } },
+        );
         if (agent !== "codex" && !codexVisible) delete next.codex;
         return next;
       },
     );
+  }
+
+  /** The projects (and host scope) with a saved OpenCode catalogue. */
+  async listOpenCodeModelCatalogScopes(): Promise<string[]> {
+    const store = await this.context.loadJson<unknown>(
+      this.files.openCodeModelCatalogFile(),
+      () => null,
+    );
+    return Object.keys(parseOpenCodeModelCatalogStore(store));
   }
 
   async getOpenCodeModelCatalog(projectId: string): Promise<OpenCodeModelCatalogSnapshot | null> {

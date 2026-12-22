@@ -611,6 +611,8 @@ export interface NativeAgentServiceOptions {
   ) => void;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
+  /** The model Claude's "Default" stands for (`readClaudeDefaultModel`). */
+  claudeDefaultModel?: () => Promise<string | undefined>;
   /** Automatic account switching, which a weekly-limit stop in a native tab consults. */
   usageLimitStops?: UsageLimitStops;
   /**

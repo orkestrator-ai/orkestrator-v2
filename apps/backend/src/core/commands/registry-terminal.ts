@@ -1,5 +1,10 @@
 import { launchTerminalJob } from "./terminal-job-launch.js";
-import { parseTerminalOpenCodeLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
+import {
+  isDefaultModelClaudeLaunch,
+  parseTerminalOpenCodeLaunchCommand,
+  withClaudeLaunchModel,
+} from "@orkestrator/protocol/terminal-agent-launch";
+import { readClaudeDefaultModel } from "../claude-default-model.js";
 import { resolveManagedBinary } from "./agent-support.js";
 import {
   resolveOpenCode2TerminalCommand,
@@ -601,6 +606,12 @@ export function registerTerminalCommands(
       bootstrapDataHash,
       () => {
         const config = runtime.terminals.sessionConfig(id)!;
+        // A Claude tab on "Default" names the model the picker describes.
+        if (isDefaultModelClaudeLaunch(terminalData)) {
+          return readClaudeDefaultModel(context.storage).then((model) =>
+            model ? withClaudeLaunchModel(terminalData, model) : terminalData,
+          );
+        }
         // A container's OpenCode tab runs its image's 2.x TUI (opencode2/container-terminal-launch.ts).
         if (config.kind === "container") {
           return containerOpenCodeTerminalCommand(terminalData, config.user);

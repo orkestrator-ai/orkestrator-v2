@@ -2775,7 +2775,7 @@ by the pure `buildCoordinatorContext`
 (`coordinator/context-reads.ts` and the existing helpers) and passes the answers
 in, so a test can check the block's content and size without a service. A test
 holds a main coordinator's whole block, before the research, node and checkout
-lines, under 9,600 characters: where it is sent inline it is paid on every
+lines, under 9,800 characters: where it is sent inline it is paid on every
 turn, so raising that limit is a decision about cost.
 
 Most of the block is fixed rules: role, scope, tools and delegation

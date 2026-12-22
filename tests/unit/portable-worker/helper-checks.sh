@@ -169,8 +169,7 @@ for bad in 'update=x restart=no version=9' 'update=x' 'update=x restart=maybe' '
   "update=x restart=no; touch $HOME/owned" 'pull evil' "$(printf 'update=x restart=no\nupdate=y restart=no')" \
   "update=$(printf '%0150d' 1) restart=no" "$(printf '%0300d' 0)update=x restart=no" \
   'update= restart=no' 'update=$(id) restart=no' ' update=x restart=no'; do
-  mkdir -p runtime/helper
-  printf '%s\n' "$bad" >runtime/helper/request
+  printf '%s\n' "$bad" | put_request
   asleep
   lacks calls 'pull '
 done
@@ -184,7 +183,7 @@ lacks calls 'stop '
 : >calls
 for n in 1 2 3 4 5 6; do ask "rapid$n" no; asleep; done
 lacks calls 'pull '
-echo 60 >clock
+set_clock 60
 await reported rapid6 ready
 [ "$(grep -c '^pull ' calls)" = 1 ] || abort 'rapid requests were all served'
 ask rapid6 yes
@@ -192,7 +191,7 @@ await reported rapid6 succeeded
 await one_helper 2
 # The worker may not restart itself in a loop. The wait doubles.
 : >calls
-echo 120 >clock
+set_clock 120
 ask again no
 await reported again failed
 case $(reason) in *'Try again in 4 min, or run ork-worker update'*) ;; *) abort "backoff: $(reason)" ;; esac
@@ -206,7 +205,7 @@ ask pad no
 await reported pad ready
 : >calls
 line='update=pad restart=yes'
-{ echo "$line"; head -c $((199 - ${#line})) /dev/zero | tr '\0' '\n'; echo version=9; } >runtime/helper/request
+{ echo "$line"; head -c $((199 - ${#line})) /dev/zero | tr '\0' '\n'; echo version=9; } | put_request
 asleep
 lacks calls 'stop '
 reported pad ready || abort 'a padded request was served'
@@ -218,14 +217,14 @@ ask one no
 await reported one current
 printf '%064d\n' 2 >candidatefail
 publish release 2 '2.43.1-beta full'
-echo 60 >clock
+set_clock 60
 ask two no
 await reported two failed
 case $(reason) in *'failed the standard sandbox check (timeout). Keeping your current worker.') ;; *) abort "reason: $(reason)" ;; esac
 lacks calls 'stop '
 rm candidatefail
 echo 2.43.1-beta >backendfail
-echo 120 >clock
+set_clock 120
 ask three no
 await reported three ready
 ask three yes
@@ -237,14 +236,14 @@ await one_helper 1
 settled
 rm backendfail
 # Withdrawn before the restart: canceled in Settings, or stopped on the host.
-echo 9999 >clock
+set_clock 9999
 ask four no
 await reported four ready
 rm runtime/helper/request
 asleep
 on_release 1 2.43.0-beta
 "$command" stop >output 2>&1
-echo 99999 >clock
+set_clock 99999
 asleep
 has c.ork-worker exited
 echo 'ok - a failed update reports the reason after the previous worker is back, and a withdrawn one does nothing'
@@ -334,7 +333,7 @@ docker restart-policy "$serving"
 await reported one failed
 case $(reason) in 'The update helper was interrupted.'*) ;; *) abort "reason: $(reason)" ;; esac
 lacks calls 'stop '
-echo 60 >clock
+set_clock 60
 ask two no
 await reported two ready
 echo 'ok - a helper killed while it prepares reports that and serves the next request'

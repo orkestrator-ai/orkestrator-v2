@@ -91,9 +91,18 @@ sound() {
 }
 
 # The update helper. The backend's side: ask for an update, and read how it goes.
-ask() {
+# Save standard input as the request in one step, like the backend: the helper
+# polls that file, and the start of a bad request can be a good one.
+put_request() {
   mkdir -p runtime/helper
-  printf 'update=%s restart=%s\n' "$1" "$2" >runtime/helper/request
+  cat >runtime/helper/.request.new
+  mv -f runtime/helper/.request.new runtime/helper/request
+}
+ask() { printf 'update=%s restart=%s\n' "$1" "$2" | put_request; }
+# Move the clock $1 seconds ahead. In one step: the helper keeps reading it.
+set_clock() {
+  echo "$1" >clock.new
+  mv -f clock.new clock
 }
 # Wait for the helper, which runs beside this script, for ten seconds.
 await() {

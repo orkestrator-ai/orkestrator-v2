@@ -1,18 +1,21 @@
 /**
  * Plan item 3003 (LA-7): the files panel, the bug-report sheet and the host
- * folder, project copy and GitHub sign-in dialogs left the startup bundle.
+ * folder, project copy and GitHub sign-in dialogs left the startup bundle,
+ * and later the command handover dialog.
  * These smoke tests exercise the wrappers with their shared module registry.
  * The browser's lazy-startup-dialogs spec holds the actual network request
  * to check the visible delay, cancellation, and reminder failure.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { LazyBugReportSheetHost } from "@/components/bug-report/LazyBugReportSheetHost";
+import { LazyCommandHandoverDialog } from "@/components/federation/LazyCommandHandoverDialog";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
 import { LazyHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { TerminalProvider } from "@/contexts/TerminalContext";
+import { requestCommandHandover } from "@/lib/command-handover";
 import { pickHostPath, useHostPathPickerStore } from "@/lib/host-path-picker";
 import { useBugReportStore } from "@/stores/bugReportStore";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
@@ -86,6 +89,43 @@ describe("features loaded on demand (3003, LA-7)", () => {
     );
     expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
     expect(await screen.findByTestId("project-copy-dialog")).toBeTruthy();
+  });
+
+  test("a command handover requested while cold opens behind the loading fallback, afresh each time", async () => {
+    const originalBridge = window.orkestrator;
+    let previews = 0;
+    window.orkestrator = {
+      connections: {
+        // The plan never arrives, so the dialog stays on its own loading view.
+        previewCommandHandover: () => {
+          previews += 1;
+          return new Promise(() => {});
+        },
+        handOverCommand: () => Promise.reject(new Error("not expected")),
+      },
+    } as unknown as typeof window.orkestrator;
+    try {
+      renderInAppCommandScope(<LazyCommandHandoverDialog />);
+      expect(screen.queryByTestId("lazy-dialog-loading") === null).toBe(true);
+      const request = (name: string) =>
+        act(() => requestCommandHandover({ name, connectionId: "connection-b" }));
+      request("Machine B");
+      expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
+      const dialog = await screen.findByTestId("command-handover-dialog");
+      expect(dialog.textContent).toContain("Make Machine B the command node");
+      expect(previews).toBe(1);
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() =>
+        expect(screen.queryByTestId("command-handover-dialog") === null).toBe(true),
+      );
+      request("Machine C");
+      const next = await screen.findByTestId("command-handover-dialog");
+      expect(next.textContent).toContain("Make Machine C the command node");
+      expect(previews).toBe(2);
+    } finally {
+      cleanup();
+      window.orkestrator = originalBridge;
+    }
   });
 
   test("the GitHub sign-in panel shows its placeholder while cold, then the panel", async () => {

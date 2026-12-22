@@ -12,6 +12,7 @@ import { markTranscriptChanged } from "./transcript-revision.js";
 import {
   ToolTracker,
   buildMessageParts,
+  isProgressNote,
   type OrderedPartEntry,
 } from "./session-manager-messages.js";
 import { getMessageTextFromParts, isSamePublishedPart } from "./session-manager-persistence.js";
@@ -381,6 +382,7 @@ class PromptStream implements PromptStreamState {
         const entry = blocks.get(blockIndex);
         if (!entry) continue;
         materializeEntryValue(entry);
+        if (isProgressNote(blocks.get(blockIndex - 1), entry)) entry.progressNote = true;
         located.push({ entry, blocks, index: blockIndex, subagent: messageKey !== row.key });
       }
     }

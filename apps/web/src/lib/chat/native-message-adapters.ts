@@ -366,6 +366,12 @@ function isStreamCollapsibleTextPart(
 ): boolean {
   if (previous.type !== next.type) return false;
   if (previous.type !== "text" && previous.type !== "thinking") return false;
+  // A provider summary and the agent's own reply are separate blocks even
+  // when one repeats the other's opening words.
+  if (previous.type === "text" && next.type === "text") {
+    if (!!previous.summarized !== !!next.summarized) return false;
+    if (previous.summarized && previous.sourcePartId !== next.sourcePartId) return false;
+  }
   // Previews can match even when their deferred bodies differ. A preview
   // must also stay distinct from inline content with the same prefix.
   if (previous.contentDetailRef !== next.contentDetailRef) return false;

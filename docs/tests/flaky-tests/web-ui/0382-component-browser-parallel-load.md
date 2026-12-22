@@ -1380,3 +1380,11 @@ skip changed. `mise run flaky:recurrence -- 0382 --base 27af89592
 ```bash
 mise run test:logged -- --name machine-switcher-repeat -- env NODE_ENV= PLAYWRIGHT_HTML_OPEN=never bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --output=output/playwright/findings-machine --workers=2 --retries=0 --repeat-each=8 --project=mobile-chromium --reporter=line e2e/ProjectMachineSwitcher.spec.ts:25
 ```
+
+## Progress note validation (2026-12-22)
+
+- Base `120eaf34a9ff3887499bcef654330872f825d0b0`, head `dcc117a62a74f367542bfaefad205b958050fa1d`. The recurrence check returned `open`.
+- `e2e/ProjectMachineSwitcher.spec.ts:25` — `touch opens the Machine list inside Tools and returns focus on dismissal`.
+- `mise run test:logged -- --name note-test-browser --show-output -- mise run test:browser` on Linux with five workers. The component run had 2,367 passes, 179 skips and two failures (21.4 min).
+- Mobile Chromium timed out at line 58 after the outside tap closed the list. The Machine combobox was inactive after 30 seconds (expected focused). The same dismissal has failed in earlier runs. The cause is unconfirmed.
+- Isolated rerun with `mise run test:logged -- --name note-switcher --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts ProjectMachineSwitcher.spec.ts` — 4 passed, 4 skipped (5.5 s).

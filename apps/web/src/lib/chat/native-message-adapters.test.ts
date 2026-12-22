@@ -3094,6 +3094,26 @@ describe("native message adapters", () => {
     ]);
   });
 
+  test("keeps a provider summary separate from a reply with the same prefix", () => {
+    for (const [summary, reply] of [
+      ["Ready", "Ready"],
+      ["Ready", "Ready to review."],
+      ["Ready to review.", "Ready"],
+    ] as const) {
+      const note = { type: "text" as const, content: summary, summarized: true };
+      const answer = { type: "text" as const, content: reply };
+      expect(dedupeStreamedNativeParts([note, answer])).toEqual([note, answer]);
+      expect(dedupeStreamedNativeParts([answer, note])).toEqual([answer, note]);
+    }
+  });
+
+  test("keeps distinct provider notes even when their summaries match", () => {
+    const first = { type: "text" as const, content: "Ready", summarized: true, sourcePartId: "a" };
+    const second = { ...first, sourcePartId: "b" };
+    expect(dedupeStreamedNativeParts([first, second])).toEqual([first, second]);
+    expect(dedupeStreamedNativeParts([first, { ...first }])).toEqual([first]);
+  });
+
   test("compares deferred identity before collapsing streamed previews", () => {
     const first = { type: "thinking" as const, content: "Shared…", contentDetailRef: "first" };
     const second = { ...first, contentDetailRef: "second" };

@@ -166,6 +166,7 @@ describe("session system prompt", () => {
     const append = (call.options.systemPrompt as { append?: string }).append ?? "";
     expect(append).toContain("You are a read-only coordinator.");
     expect(append).toContain(rules);
+    expect(append).toContain("must also be in the final message of your turn");
     call.push({ type: "result", subtype: "success", is_error: false, result: "" });
     call.finish();
     await prompt;

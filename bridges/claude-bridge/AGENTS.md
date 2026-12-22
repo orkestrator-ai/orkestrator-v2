@@ -189,14 +189,11 @@ mode is never taken as given. Under an `ask` or `deny` policy
 
 ## One row per model response
 
-The live loop (`session-manager-prompt-stream.ts`) writes each root model
-response (one API message id) to a row of its own; a subagent's output joins
-the row holding the call that started it. Never fold a whole turn back into one
-row: a turn the CLI keeps alive for background work runs for hours, and a
-single multi-megabyte row fits no transcript window, so readers can only show a
-trimmed copy and lose it once a newer row pushes it out of the live tail. A
-tool result, denial or command change rebuilds the row holding that call
-(`refreshToolRows`), not only the newest one.
+In `session-manager-prompt-stream.ts` each root API message id gets one row.
+A turn can outgrow any transcript window. Keep subagent output on the row
+holding its call and rebuild that row for late results, denials and command
+changes (`refreshToolRows`). Detect [progress notes](../../docs/architecture/agent-engines.md#claude-progress-notes)
+by adjacent SDK block positions in live, replay and subagent transcripts.
 
 `session-manager-prompt-stream.test.ts` drives the stream (`PromptStream`)
 directly on a bare session; extend it with any new row rule. When touching it:

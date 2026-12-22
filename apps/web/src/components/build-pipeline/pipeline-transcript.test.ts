@@ -15,6 +15,32 @@ function flattenedParts(messages: NativeMessage[]): NativeMessagePart[] {
 }
 
 describe("toPipelineTranscript", () => {
+  test("keeps a summarized progress note out of the tool group, marked as summarized", () => {
+    const [note, tools] = toPipelineTranscript(
+      [
+        {
+          id: "claude-assistant",
+          role: "assistant",
+          content: "The limit is 2,000 records.",
+          parts: [
+            { type: "text", content: "The limit is 2,000 records.", summarized: true },
+            {
+              type: "tool-invocation",
+              content: "Bash",
+              toolName: "Bash",
+              toolUseId: "call-1",
+              toolState: "success",
+            },
+          ],
+        },
+      ],
+      "claude",
+      FALLBACK,
+    ).flatMap((message) => message.parts);
+    expect(note).toMatchObject({ type: "text", summarized: true });
+    expect(tools).toMatchObject({ type: "tool-group" });
+  });
+
   test("hides the initial pipeline handoff and starts with the agent output", () => {
     const handoff = `<orkestrator-handoff format="json-v2">
 review context that remains available to the agent

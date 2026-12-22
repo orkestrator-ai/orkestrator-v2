@@ -268,6 +268,11 @@ description = "Run the given test files from their owning suites with explicit .
 raw_args = true
 run = "bun scripts/test-files.ts"
 
+[tasks."test:prove"]
+description = "Run a bug fix's new test on the code before the fix and on the fixed code, and report whether it catches the bug (<test file> --test <name> [--old <commit>] [--with <path>] [--slow]); once per bug fix, never part of a suite"
+raw_args = true
+run = "bun scripts/test-prove.ts"
+
 [tasks."test:all"]
 description = "Run the complete test suite, including iOS"
 env = { ORKESTRATOR_INCLUDE_IOS = "1", ORKESTRATOR_TEST_TIER = "all" }

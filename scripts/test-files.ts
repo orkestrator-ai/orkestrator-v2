@@ -282,8 +282,9 @@ export interface FileTestCounts {
   skipped: number;
 }
 
-function decodeXml(value: string): string {
+export function decodeXml(value: string): string {
   return value
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
     .replaceAll("&quot;", '"')
     .replaceAll("&apos;", "'")
     .replaceAll("&lt;", "<")

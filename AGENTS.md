@@ -339,6 +339,8 @@ messages, key information, verification verdicts and to-do updates.
   pipeline's Verify is the exception: it reads the recorded validation the
   backend hands it, and runs the owning tests when no completed recorded check
   covers them.
+- **Prove a bug fix's new test once**, when the fix is finished (a pipeline's Verify does it),
+  with [`mise run test:prove`](docs/development/testing-guide.md#prove-a-bug-fix-test); it never blocks the PR.
 
 ## Documenting technical decisions
 

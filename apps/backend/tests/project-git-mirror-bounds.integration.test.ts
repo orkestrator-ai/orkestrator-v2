@@ -398,7 +398,7 @@ describe("removal", () => {
     await fs.mkdir(path.join(orphan, "mount", "mirror.git"), { recursive: true });
     const stray = path.join(dataDir, "git-mirrors", "not a project id");
     await fs.mkdir(stray);
-    const live = new Set([PROJECT_ID]);
+    const live = async () => new Set([PROJECT_ID]);
 
     expect(await sweepOrphanedProjectGitMirrors(dataDir, live, 60_000)).toBe(0);
     expect(existsSync(orphan)).toBe(true);
@@ -419,7 +419,14 @@ describe("removal", () => {
     await fs.utimes(orphan, (changedAtMs + 0.5) / 1000, (changedAtMs + 0.5) / 1000);
     expect((await fs.lstat(orphan)).mtimeMs).toBeGreaterThan(changedAtMs);
 
-    expect(await sweepOrphanedProjectGitMirrors(dataDir, new Set(), 0, () => changedAtMs)).toBe(1);
+    expect(
+      await sweepOrphanedProjectGitMirrors(
+        dataDir,
+        async () => new Set(),
+        0,
+        () => changedAtMs,
+      ),
+    ).toBe(1);
     expect(existsSync(orphan)).toBe(false);
   });
 

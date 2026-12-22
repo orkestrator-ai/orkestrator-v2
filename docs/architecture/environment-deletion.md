@@ -606,7 +606,9 @@ shutdown admission and draining. Each fails alone and logs once per process.
   Other shapes, such as `.coordinators.json.<uuid>.tmp`, are left alone.
 - **Git mirrors of removed projects** (`sweepOrphanedProjectGitMirrors`):
   children of `<data dir>/git-mirrors` named like a project id that is not in the
-  project store, over an hour old. A missing or invalid store aborts it
+  project store, over an hour old. With no mirror that old the store is not read,
+  so a new profile, which has neither, sweeps cleanly. Otherwise a missing or
+  invalid store aborts it with a warning and removes nothing
   (`loadProjectIdsForCleanup`). A mirror belongs to its project, not to an
   environment, so deleting an environment leaves it. See
   [Project Git mirror](container-lifecycle.md#project-git-mirror).

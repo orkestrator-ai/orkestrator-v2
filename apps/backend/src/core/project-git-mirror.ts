@@ -1052,12 +1052,14 @@ export async function removeProjectGitMirror(
 
 /**
  * Removes mirrors whose project no longer exists: a removal that failed or was
- * interrupted. `projectIds` must be complete, so the caller refuses a store it
- * cannot read rather than make every mirror look orphaned.
+ * interrupted. `loadProjectIds` must answer the complete set or throw, so a
+ * store that is missing or cannot be read stops the sweep rather than make
+ * every mirror look orphaned. It is asked only when a mirror is old enough to
+ * remove: a new profile has no project store yet, and no mirror to judge by it.
  */
 export async function sweepOrphanedProjectGitMirrors(
   dataDir: string,
-  projectIds: ReadonlySet<string>,
+  loadProjectIds: () => Promise<ReadonlySet<string>>,
   minAgeMs: number,
   now: () => number = Date.now,
 ): Promise<number> {
@@ -1068,15 +1070,22 @@ export async function sweepOrphanedProjectGitMirrors(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
     throw error;
   }
-  let removed = 0;
+  const settled: string[] = [];
   for (const name of names) {
-    if (!PROJECT_ID_PATTERN.test(name) || projectIds.has(name)) continue;
+    if (!PROJECT_ID_PATTERN.test(name)) continue;
     const target = path.join(dataDir, GIT_MIRRORS_DIR, name);
     const stats = await lstat(target).catch(() => null);
     // Whole milliseconds on both sides: `mtimeMs` carries the filesystem's
     // sub-millisecond part and `Date.now()` does not, so a directory changed
     // in the current millisecond would otherwise read as younger than zero.
     if (!stats?.isDirectory() || now() - Math.floor(stats.mtimeMs) < minAgeMs) continue;
+    settled.push(name);
+  }
+  if (settled.length === 0) return 0;
+  const projectIds = await loadProjectIds();
+  let removed = 0;
+  for (const name of settled) {
+    if (projectIds.has(name)) continue;
     try {
       await removeConfinedDirectory(dataDir, `${GIT_MIRRORS_DIR}/${name}`);
       removed += 1;

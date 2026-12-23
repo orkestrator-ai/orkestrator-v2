@@ -270,3 +270,12 @@ describe("hellos from published releases", () => {
     });
   }
 });
+
+test("the hello's round trip is whole milliseconds, and at least one", async () => {
+  const outcome = await checkBackendRoute("http://127.0.0.1:1", "token", {
+    timeoutMs: 1_000,
+    fetchImpl: (async () => Response.json(hello())) as unknown as typeof fetch,
+  });
+  expect(Number.isInteger(outcome.latencyMs)).toBe(true);
+  expect(outcome.latencyMs).toBeGreaterThanOrEqual(1);
+});

@@ -2142,8 +2142,10 @@ and on pull requests that change the workflow, `playwright.electron.config.ts`
 or `electron-display-setup.ts`. It uses one GitHub-hosted `ubuntu-latest`
 runner and no secrets. Before the suite it lifts AppArmor's user-namespace
 restriction (some specs start Electron or Chromium with the sandbox on),
-installs the pinned Playwright Chromium and builds the backend and renderer
-(the local gateway transport spec starts both). It sets
+installs the pinned Playwright Chromium, builds the bridges (without the Cursor
+bridge no agent is available there, and the "AI CLI required" dialog covers
+every window) and builds the backend and renderer (the local gateway transport
+spec starts both). It sets
 `ORKESTRATOR_NATIVE_MENU_INPUT=1` (the runner's
 Xvfb display is an isolated desktop) and uploads
 `output/agent-testing/electron-qualification/electron` (the Playwright JSON

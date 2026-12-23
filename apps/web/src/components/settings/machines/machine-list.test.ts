@@ -3,7 +3,7 @@ import type { NodeListResult, NodeStatus, NodeView } from "@orkestrator/protocol
 import type { ConnectionList, ConnectionSummary } from "@orkestrator/protocol/connections";
 import { hostMaintenanceSnapshotFixture } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { inMachineOrder, orderMachines } from "@/lib/federation/sidebar-layout";
-import { buildMachineList, maintenanceIssues } from "./machine-list";
+import { buildMachineList, machineConnectedNow, maintenanceIssues } from "./machine-list";
 
 const status: NodeStatus = {
   nodeId: "bk_self" as never,
@@ -70,6 +70,38 @@ function remote(id: string, overrides: Partial<ConnectionSummary> = {}): Connect
 function list(...connections: ConnectionSummary[]): ConnectionList {
   return { activeConnectionId: "local", connections };
 }
+
+/** A window on another machine, so this device's own machine is only a saved connection. */
+const fromStudio = () =>
+  buildMachineList({
+    status: null,
+    nodes: null,
+    connections: {
+      activeConnectionId: "studio",
+      connections: [
+        { ...local, active: false, transport: "connected" },
+        remote("studio", { active: true, transport: "connected" }),
+        remote("rack", { lastConnectedAt: "2026-10-21T10:00:00.000Z" }),
+        remote("tower", { transport: "connected", lastConnectedAt: "2026-10-21T10:00:00.000Z" }),
+        remote("never"),
+      ],
+    },
+    selfProfile: null,
+    workspaceNodeId: null,
+  });
+
+test("a connected machine that keeps no last-connected time is connected now, not never", () => {
+  expect(
+    fromStudio().map((machine) => [machine.name, machine.role, machineConnectedNow(machine)]),
+  ).toEqual([
+    ["studio.example", "self", true],
+    ["Local", "device", true],
+    ["never.example", "device", false],
+    ["rack.example", "device", false],
+    // It has a time of its own to show.
+    ["tower.example", "device", false],
+  ]);
+});
 
 describe("buildMachineList", () => {
   test("lists the command node first, then the rest in registry order, each once", () => {

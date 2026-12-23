@@ -119,6 +119,25 @@ Each list records why it has its size (`notes`) and what it does not cover
   the project's rules say cannot run here, a scan that ran out of time, and
   changed files no test uses directly. The list never claims full coverage.
 
+Measured on 2026-12-23 by checking 14 merged pull requests of this repository
+with an empty handed-over list, so only what Orkestrator adds is counted:
+
+| Pull request | Changed files | Test files listed | Whole suite | Suites added |
+| --- | --- | --- | --- | --- |
+| #3016 | 14 | 2 | 5,175 | none |
+| #3010 | 8 | 4 | 5,167 | none |
+| #3022 | 12 | 7 | 5,208 | none |
+| #3021 | 9 | 21 | 5,208 | none |
+| #3012 | 29 | 25 | 5,168 | none |
+| #3014 | 37 | 79 | 5,175 | none |
+| #3017 | 20 | 381 | 5,176 | none |
+| #3018 | 28 | 392 | 5,189 | none |
+| #3019 | 60 | 506 | 5,208 | contract checks |
+| #3009, #3011, #3013, #3015, #3020 | 25 to 146 | full suite | 5,164 to 5,204 | `mise run test` and what their paths ask for |
+
+The last five edit a `package.json` or the test tiers. A scan and check took
+about a second.
+
 ### Project rules
 
 `.orkestrator-change-tests.json` at the repository root. Every part is

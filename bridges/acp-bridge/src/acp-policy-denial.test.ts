@@ -9,6 +9,7 @@ import {
   type SessionState,
 } from "./acp-context.js";
 import {
+  PLAN_MODE_REFUSAL_CONTINUATION,
   POLICY_DENIAL_CONTINUATION,
   requestPromptWithRetriableProviderRetries,
   turnTerminalError,
@@ -468,4 +469,72 @@ describe("continued attempt accounting and lifecycle", () => {
       }
     },
   );
+});
+
+describe("the agent's own switch to plan mode", () => {
+  const planSwitch = (toolCall: JsonObject) => ({
+    sessionId: "vendor-session",
+    toolCall: { toolCallId: "plan-1", title: "Enter plan mode", ...toolCall },
+    options: GROK_WRITE_OPTIONS,
+  });
+  const guardedTurn = (during?: Parameters<typeof readOnlyTurn>[0][number]["during"]) => {
+    const turn = readOnlyTurn([
+      { during, result: ENDED_ON_REJECTION },
+      { result: { stopReason: "end_turn" } },
+    ]);
+    turn.state.readOnly = false;
+    turn.state.policy = { approvals: "auto-approve" } as SessionState["policy"];
+    turn.state.preventPlanMode = true;
+    return turn;
+  };
+
+  test.each([
+    ["Grok's tool", { name: "enter_plan_mode" }],
+    ["ACP's kind", { kind: "switch_mode" }],
+  ])("is refused in a guarded turn, which then carries on (%s)", async (_label, toolCall) => {
+    const turn = guardedTurn((_state, child) => child.onPermission(1, planSwitch(toolCall)));
+    try {
+      expect(await turn.run()).toEqual({ stopReason: "end_turn" });
+      expect(turn.responses).toEqual([REJECTED]);
+      expect(turn.attempts.map(promptText)).toEqual([
+        "Coordinate.",
+        PLAN_MODE_REFUSAL_CONTINUATION,
+      ]);
+      expect(turn.state.approvals.size).toBe(0);
+    } finally {
+      turn.cleanup();
+    }
+  });
+
+  test("is approved as before in a turn that may plan", async () => {
+    const turn = guardedTurn((_state, child) =>
+      child.onPermission(1, planSwitch({ name: "enter_plan_mode" })),
+    );
+    turn.state.preventPlanMode = false;
+    try {
+      await turn.run();
+      expect(turn.responses).toEqual([
+        { outcome: { outcome: "selected", optionId: "allow-once" } },
+      ]);
+    } finally {
+      turn.cleanup();
+    }
+  });
+
+  test("parks no plan when it happened without asking", () => {
+    const turn = guardedTurn();
+    try {
+      const child = turn.state.child as AcpProcess;
+      const plan = { sessionId: "vendor-session", toolCallId: "exit-1", planContent: "# Plan" };
+      parkGrokInteraction(turn.state, child, 1, "x.ai/exit_plan_mode", plan);
+      expect(turn.responses).toEqual([{ outcome: "approved" }]);
+      expect(turn.state.interactions.size).toBe(0);
+
+      turn.state.preventPlanMode = false;
+      parkGrokInteraction(turn.state, child, 2, "x.ai/exit_plan_mode", plan);
+      expect(turn.state.interactions.size).toBe(1);
+    } finally {
+      turn.cleanup();
+    }
+  });
 });

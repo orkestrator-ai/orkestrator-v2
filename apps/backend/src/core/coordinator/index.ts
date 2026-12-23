@@ -38,6 +38,7 @@ export {
   coordinatorReceiptPayloadHash,
   requireCoordinatorConversation,
   withCoordinatorReceipt,
+  type CoordinatorCaller,
 } from "./action-scope.js";
 export { findCoordinatorCheckoutTurn } from "./checkout-turn.js";
 export { pendingCheckoutUpdate, renderCheckoutUpdate } from "./checkout-update.js";
@@ -120,7 +121,7 @@ export { CoordinatorService, sanitizeCoordinatorError } from "./service.js";
 export {
   COORDINATOR_STATUS_COALESCE_MS,
   type CoordinatorStatus,
-  type CoordinatorWaitingBlocker,
+  type CoordinatorWaiting,
   lastAssistantText,
   waitingBlocker,
 } from "./status-wakes.js";

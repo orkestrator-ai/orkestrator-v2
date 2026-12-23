@@ -226,6 +226,11 @@ export interface EnsureNativeAgentSessionInput {
 export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSessionInput {
   /** A prompt submitted by the user in the composer. */
   userInteraction?: boolean;
+  /**
+   * Internal: a prompt a person queued, now delivered by the queue. The turn is
+   * theirs, as with `userInteraction`, but the delivery is not a new action.
+   */
+  queuedByPerson?: boolean;
   /** Internal opt-in for composer sends and the new turn of a missed steer. */
   queueOnBusy?: boolean;
   /** Internal only. The initial Claude request refused before sign-in. */

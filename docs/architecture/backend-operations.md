@@ -121,6 +121,9 @@ The renderer owns focus, draft edits and terminal dimensions.
   Plan. A pending or failed plan card refuses Implement, and the generic
   approval prompt is accepted only without a plan or with a finished one.
   Address All uses the review tab's existing flag and a fixed follow-up.
+  A coordinator accepting a Codex or Cursor plan uses the same checks and send
+  (`reviewed-prompt.ts`), so its answer and the user's cannot both start work;
+  that send is not recorded as the user's.
   Claude tmux serializes transcript and mode checks with input; the review
   tail ignores slash commands, tool results and system lines, and a session
   being stopped or replaced refuses the send. An agent PTY cannot prove the

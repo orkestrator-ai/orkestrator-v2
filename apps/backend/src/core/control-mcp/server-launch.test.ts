@@ -75,6 +75,87 @@ describe("Orkestrator control MCP server", () => {
     expect(String(launch?.prompt)).toContain(COORDINATOR_WORKER_VALIDATION_INSTRUCTION);
   });
 
+  test("a coordinator's launch is a Task unless it asks for Interactive, and a Task never plans", async () => {
+    overrides.set("launch_coordinator_environment", () => ({
+      environment: { id: "env-new", projectId: "project-1", status: "creating" },
+    }));
+    const descriptor = coordinatorCredential(["discovery", "environments"]);
+    const launch = (requestId: string, kind: Record<string, unknown>) =>
+      rpc(descriptor.url, descriptor.token, "tools/call", {
+        name: "launch_environment",
+        arguments: {
+          requestId,
+          projectId: "project-1",
+          prompt: "Build it.",
+          ...BASE,
+          ...kind,
+        },
+      });
+    const sent = () =>
+      invocations.filter(({ command }) => command === "launch_coordinator_environment");
+    for (const [kind, expected] of [
+      [{}, { interactionMode: "task", conversationMode: "build" }],
+      [{ interactionMode: "interactive" }, { interactionMode: "interactive" }],
+      [
+        { interactionMode: "interactive", conversationMode: "plan" },
+        { interactionMode: "interactive", conversationMode: "plan" },
+      ],
+    ] as const) {
+      const before = sent().length;
+      const launched = await launch(`kind-${before}`, kind);
+      expect(launched.body.result?.isError).not.toBe(true);
+      const input = (sent().at(-1)!.args as { input: Record<string, unknown> }).input;
+      expect(input.promptLaunch).toEqual({
+        interactionMode: expected.interactionMode,
+        pendingAgentLaunch: true,
+      });
+      expect(input.pendingAgentLaunch).toBeUndefined();
+      if ("conversationMode" in expected)
+        expect(input.initialConversationMode).toBe(expected.conversationMode);
+    }
+
+    const before = sent().length;
+    for (const kind of [{}, { interactionMode: "task" }]) {
+      const refused = await launch("task-plan", { ...kind, conversationMode: "plan" });
+      expect(refused.body.result?.isError).toBe(true);
+      expect(JSON.stringify(refused.body.result)).toContain(
+        "Plan mode needs an Interactive environment",
+      );
+    }
+    expect(sent()).toHaveLength(before);
+  });
+
+  test("a job or prompt that asks a Task environment to plan is refused", async () => {
+    const descriptor = coordinatorCredential(["discovery", "environments", "jobs"]);
+    const environment = overrides.get("get_environment");
+    for (const interactionMode of ["task", "interactive"] as const) {
+      overrides.set("get_environment", (args) => ({
+        id: "env-1",
+        projectId: "project-1",
+        status: "running",
+        environmentType: "local",
+        ...(environment?.(args) as Record<string, unknown> | undefined),
+        interactionMode,
+      }));
+      const launched = await rpc(descriptor.url, descriptor.token, "tools/call", {
+        name: "launch_job",
+        arguments: {
+          requestId: `plan-job-${interactionMode}`,
+          environmentId: "env-1",
+          agent: "codex",
+          conversationMode: "plan",
+          title: "Plan",
+          prompt: "Plan the change.",
+        },
+      });
+      expect(launched.body.result?.isError === true).toBe(interactionMode === "task");
+      expect(JSON.stringify(launched.body.result).includes("needs an Interactive")).toBe(
+        interactionMode === "task",
+      );
+    }
+    expect(invocations.filter(({ command }) => command === "launch_control_job")).toHaveLength(1);
+  });
+
   test("a dispatched job explains delegation failure without suggesting another dispatch", async () => {
     overrides.set("open_coordinator_delegation", () => {
       throw new Error("requestId reused");

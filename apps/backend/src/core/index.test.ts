@@ -2335,7 +2335,7 @@ test("production waiting-blocker wiring reads the worker's pending interactions"
     };
     coordinators: {
       options: {
-        waitingBlocker: (environmentId: string, tabId: string) => Promise<string | undefined>;
+        waitingBlocker: (environmentId: string, tabId: string) => Promise<unknown>;
       };
     };
   };
@@ -2353,7 +2353,7 @@ test("production waiting-blocker wiring reads the worker's pending interactions"
   try {
     const blocker = internal.coordinators.options.waitingBlocker;
     expect(await blocker("e", "missing")).toBeUndefined();
-    expect(await blocker("e", "tab")).toBe("approval");
+    expect(await blocker("e", "tab")).toEqual({ blocker: "approval" });
     // The interactions need no transcript: a state read, never a projection.
     expect(state).toHaveBeenLastCalledWith({
       environmentId: "e",

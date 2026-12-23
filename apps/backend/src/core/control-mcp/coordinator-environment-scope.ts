@@ -39,6 +39,8 @@ export const COORDINATOR_ENVIRONMENT_ACTIONS: ReadonlyMap<
   ["pause_worker_goal", named],
   ["clear_worker_goal", named],
   ["fork_worker", named],
+  // A question only proposes an answer the user confirms; a plan is answered at once.
+  ["answer_worker_question", (input) => (input.plan ? named(input) : {})],
   ["start_environment", named],
   ["stop_environment", named],
   ["create_pr", named],
@@ -61,6 +63,16 @@ export const COORDINATOR_ENVIRONMENT_ACTIONS: ReadonlyMap<
     "transfer_files",
     (input) => (input.to && typeof input.to === "object" ? (input.to as JsonRecord) : {}),
   ],
+]);
+
+/**
+ * Tools that give an agent work in an environment that already exists. On
+ * another node that runs in a Task environment, the node itself keeps the agent
+ * out of plan mode, so an older one is refused before anything is sent.
+ */
+export const COORDINATOR_AGENT_WORK: ReadonlySet<string> = new Set([
+  "launch_job",
+  "send_prompt_to_tab",
 ]);
 
 /**
@@ -106,7 +118,6 @@ export const COORDINATOR_ENVIRONMENT_READS: ReadonlySet<string> = new Set([
  * that request, so the user is already the one deciding.
  */
 export const COORDINATOR_ENVIRONMENT_USER_APPROVED: ReadonlySet<string> = new Set([
-  "answer_worker_question",
   "request_root_changes",
   "request_environment_deletion",
   "request_project_file_update",

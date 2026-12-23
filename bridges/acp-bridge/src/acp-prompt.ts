@@ -83,6 +83,9 @@ export const RETRIABLE_PROVIDER_CONTINUATION =
   "Continue from where the interrupted turn stopped. A transient provider error ended the previous attempt. Do not repeat work or tool calls that already completed; inspect the session history and finish the original request.";
 export const POLICY_DENIAL_CONTINUATION =
   "Your last tool call was refused because this session's policy does not permit it. That is final: do not retry the call or work around it with another tool. Continue the original request without it, and say in your answer what you could not do.";
+/** The same for a turn that ended on its own refused switch to plan mode. */
+export const PLAN_MODE_REFUSAL_CONTINUATION =
+  "You cannot switch to plan mode in this session: nobody here can approve a plan. That is final. Stay in Build mode and carry on with the original request now.";
 
 /** Grok's `cancellationCategory` values for a turn ended on a permission answer. */
 const PERMISSION_CANCELLATION_CATEGORIES = new Set(["PermissionRejected", "PermissionCancelled"]);
@@ -334,10 +337,12 @@ export async function requestPromptWithRetriableProviderRetries(
       }
       resetEndedAttempt(state);
       policyContinuations += 1;
-      const guidance =
-        state.policy?.id === "coordinator-read-only"
+      const guidance = state.planModeRefused
+        ? PLAN_MODE_REFUSAL_CONTINUATION
+        : state.policy?.id === "coordinator-read-only"
           ? `${POLICY_DENIAL_CONTINUATION} ${COORDINATOR_WORKER_OFFER}`
           : POLICY_DENIAL_CONTINUATION;
+      state.planModeRefused = false;
       prompt = continuationPrompt(state, guidance, schema);
       continue;
     }

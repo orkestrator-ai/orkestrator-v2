@@ -1,4 +1,5 @@
 import { withWorkerActionReceipt } from "./worker-action-receipts.js";
+import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import { encodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import type { CommandContext } from "./commands/index.js";
 import {
@@ -30,6 +31,10 @@ type JsonRecord = Record<string, unknown>;
 /** Commands that act on a live turn; a coordinator uses `send_message` with `deliverNow`. */
 const LIVE_TURN_REFUSAL =
   "acts on the turn that is already running. To correct a busy worker, use send_message with deliverNow: true.";
+
+/** A Task environment's agent never plans, so a coordinator may not put it in plan mode by command. */
+const TASK_PLAN_COMMAND_REFUSAL =
+  "/plan needs an Interactive environment: the agent in a Task environment works without plan mode. Nothing was sent. Ask for the work directly instead.";
 
 /** Tab types that hold a terminal (a shell or an agent CLI), as `teardown_tab` reads them. */
 const TERMINAL_TAB_TYPES = new Set([
@@ -220,6 +225,13 @@ export async function runWorkerCommand(
       );
       if (resolved.command.inputPolicy?.busy === "running")
         throw new Error(`${resolved.command.name} ${LIVE_TURN_REFUSAL}`);
+      if (
+        /^\/?plan$/i.test(resolved.command.name) &&
+        interactionModePreventsPlanMode(
+          (await context.storage.getEnvironment(environmentId))?.interactionMode,
+        )
+      )
+        throw new Error(TASK_PLAN_COMMAND_REFUSAL);
       const startsTurn = !NO_TURN_KINDS.has(resolved.command.executionKind ?? "provider-prompt");
       const mode = sessionPromptMode({ command: context }, session, undefined);
       const outcome = await run<{ outcome: string; error?: string }>(

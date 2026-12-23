@@ -29,6 +29,7 @@ import type { NativeAgentWaitingSteer } from "@orkestrator/protocol/native-agent
 import type { PermissionRuleEnforcer } from "../permission-rules/index.js";
 import { sameEncoding } from "./projection-encoding.js";
 import { goalPublicView, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
+import { planDecisions } from "@orkestrator/protocol/worker-plans";
 import {
   currentUsageLimitStop,
   type UsageLimitStopView,
@@ -283,6 +284,12 @@ export function waitingSteersProjectionField(
 export function goalProjectionField(session: PersistedNativeAgentSession) {
   const goal = sessionGoal(session);
   return goal ? { goal: goalPublicView(goal) } : {};
+}
+
+/** The plans the coordinator answered here, which the tab says in its transcript. */
+export function planDecisionsProjectionField(session: PersistedNativeAgentSession) {
+  const decisions = planDecisions(session.planDecisions);
+  return decisions.length ? { planDecisions: decisions } : {};
 }
 
 /**

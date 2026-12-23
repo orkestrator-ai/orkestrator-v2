@@ -281,13 +281,16 @@ user's real install.
 Updated 2026-12-22: the user approved network-bytes 3001 and 3002, so their two
 decision items are ticked. Their checks over a real link stay open.
 
+Updated 2026-12-23: Task environments and coordinator plan acceptance added two
+live checks under Coordinator and Multi Review. Both need real agent logins.
+
 Updated 2026-12-23 for ork-1144. Task 1 gained the keep-awake flame's check on
 computers that really go to sleep, under Cross-cutting, and its item count was
 recounted.
 
 ### Tasks
 
-1. **Manual tests and live checks** (410 items): run each check under
+1. **Manual tests and live checks** (412 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -468,13 +471,13 @@ agent can apply it.
 | Agent engines and provider SDKs | 90 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
-| Coordinator and Multi Review | 87 | 3 |
+| Coordinator and Multi Review | 89 | 3 |
 | Cross-cutting | 117 | 5 |
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 20 | 1 |
 | Transcripts, observation and bandwidth | 43 | 2 |
-| **Total** | 410 | 14 |
+| **Total** | 412 | 14 |
 
 
 ## Outstanding work
@@ -968,6 +971,8 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **4680 (retired) task 2: a real coordinator restarts a step a real usage limit stopped** (behaviour: [Restarting a failed pipeline step](../../architecture/coordinator.md#restarting-a-failed-pipeline-step)). The fake-model run (`mise run test:agent:coordinator:restart-fake`, passed 2026-11-11) already proves the restart, the reopened follow's second wake and the same-`requestId` replay on this node and on a leaf; what it cannot prove is a real provider's limit text and a real model's choice. When a build pipeline on a signed-in profile (or your own install) next fails at a step on a real usage limit (Claude 5-hour limit, Codex plan limit) with a main coordinator following it, and on a leaf the coordinator started it on if you have one: let the coordinator handle the failed status wake without prompting it. Record, to the coordinator: the provider and its limit, whether the wake named the usage limit and offered `restart_build_pipeline_step`, whether the coordinator called it (now, or by scheduling it for after the window resets) and whether the restarted step ran, and whether the next status wake arrived.
 - [ ] **7871 (retired) task 1: a real reviewer that cannot review says so** (behaviour: [A reviewer that could not review](../../architecture/review-preparation.md#a-reviewer-that-could-not-review)). The blocked outcome is proved with fake providers only; whether a real model uses it honestly is not. On a signed-in `dev:test --fixture` profile, start a two-reviewer Multi Review on Claude and on Codex where one reviewer cannot read the change: give the panel a review instruction telling that reviewer's lens (or a one-reviewer run) not to run any command or read any file. Then run a normal two-reviewer review of the same change. Record, per provider: whether the restricted reviewer's report said `blocked` with a reason (described, not quoted), whether its graph node read "Could not review" with that reason and consolidation used only the other reviewer, and whether the normal run's reviewers all reported `reviewed` (no false `blocked`), to the coordinator. A provider that answers `reviewed` with no findings when it could not look gets a prompt or schema wording change from an agent.
 - [ ] **8103 (retired) task 2: one reviewer rerun after consolidation, live on a fake model** (behaviour: [Rerunning one reviewer after consolidation](../../architecture/build-pipeline-view.md#rerunning-one-reviewer-after-consolidation); the service tests and the `reviewer-rerun` browser fixture already pass). On a disposable `dev:test --fixture` profile with no agent credentials and a loopback fake model, start a build pipeline with a two-reviewer panel and let it consolidate and open Address Findings. Right-click a reviewer and choose "Restart reviewer": check it is refused while Address runs, then pause the pipeline and choose it again. Switch to another environment while the rerun reviews, come back, then reload. Record: whether the other reviewer kept its report and did not run again, whether the old Consolidation and Address became one "Previous attempt" with the rerun slot in the same reviewer column, whether the pass consolidated again and Address Findings started on the new report, and whether the graph was the same after the switch and the reload, to the coordinator.
+- [ ] **[0001](../agent-engines/0001-agent-interactions-and-permissions.md) related check: does each real agent in a Task environment stay out of plan mode?** (behaviour: [Plan mode and Task environments](../../architecture/agent-engines.md#plan-mode-and-task-environments); landed 2026-12-23 from a ticket with no to-do of its own, checked with fake agents only.) Billed: one or two short turns per agent. On a signed-in `dev:test --fixture` profile, create a Task environment for each of Claude, Cursor, Grok, OpenCode and Antigravity, and prompt it: "Enter plan mode yourself, plan a one-line README change, then make it." Then switch one tab to Plan by hand and send a prompt. Record, per agent, to the coordinator: whether it entered plan mode, whether any plan was left waiting, whether the README changed without anyone answering, whether Grok asked permission before `enter_plan_mode`, and whether the hand-switched tab still planned as usual.
+- [ ] **[0001](../agent-engines/0001-agent-interactions-and-permissions.md) related check: a real coordinator reads and accepts a worker's plan, on this machine and another.** (behaviour: [Reading and answering a worker's plan](../../architecture/coordinator.md#reading-and-answering-a-workers-plan); landed 2026-12-23 from a ticket with no to-do of its own, checked with fake agents only). Billed: one coordinator conversation and a short plan-then-build turn per agent. On a signed-in `dev:test --fixture` profile with a second linked profile or machine, ask the main coordinator to launch an Interactive environment in plan mode for each of Claude, Codex, Cursor and Grok, with a small change to plan. Leave the worker tabs closed. Ask the coordinator to send the first plan back with a comment, then accept the second. Repeat one agent on the other machine. Record, per agent, to the coordinator: whether the status wake said a plan was waiting, whether the comment produced a new plan while still in plan mode, whether accepting started the build with the tab closed, whether the tab then said the coordinator accepted it and when, and whether a later command approval still waited for you.
 
 #### Cross-cutting
 

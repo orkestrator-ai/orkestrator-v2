@@ -16,7 +16,7 @@ import {
   coordinatorRepairJob,
   CoordinatorService,
   CoordinatorUsageLimitNotices,
-  type CoordinatorWaitingBlocker,
+  type CoordinatorWaiting,
   defaultCoordinatorHostCapabilities,
   fastForwardBeforeCoordinatorMail,
   syncBeforeCoordinatorMessage,
@@ -110,6 +110,7 @@ import { readTaskOutputTail } from "./task-output-tail.js";
 import { HumanPromptRegistry } from "./human-prompt-registry.js";
 import { UserCommandService } from "./user-commands.js";
 import { isPipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
+import { holdWorkerPlan, readTabPlan } from "./worker-plans.js";
 import { workerSessionActivity, workerSessionGoal } from "./worker-session-activity.js";
 import {
   defaultOwnerLabel,
@@ -1072,6 +1073,12 @@ export class OrkestratorBackend {
           (await workerSessionActivity(storage, this.nativeAgents, environmentId, tabId))
             .backgroundWorkPending,
         waitingBlocker: (environmentId, tabId) => this.waitingBlocker(environmentId, tabId),
+        holdWaitingPlan: (environmentId, tabId) =>
+          holdWorkerPlan(this.context, environmentId, tabId),
+        workerPlan: async (environmentId, tabId) =>
+          isPipelineWorkerTabId(tabId)
+            ? undefined
+            : readTabPlan(this.context, environmentId, tabId),
         workerNeedsHuman: (environmentId) => humanPrompts.hasEnvironmentPrompt(environmentId),
         // Followed pull requests: the monitor's announced state, never a GitHub call.
         prMonitorHealth: (environment) => {
@@ -2496,7 +2503,7 @@ export class OrkestratorBackend {
   private async waitingBlocker(
     environmentId: string,
     tabId: string,
-  ): Promise<CoordinatorWaitingBlocker | undefined> {
+  ): Promise<CoordinatorWaiting | undefined> {
     const state = await this.workerRead(environmentId, tabId, (agent, logicalSessionKey) =>
       this.nativeAgents.getSessionStateUpdate({
         environmentId,

@@ -90,6 +90,7 @@ export const COORDINATOR_SURFACE_ACTIONS = Object.freeze([
   "propose-agents-md-update",
   "fork-worker",
   "request-worker-answer",
+  "answer-worker-plan",
   "stop-worker-turn",
   "run-worker-command",
   "set-worker-goal",

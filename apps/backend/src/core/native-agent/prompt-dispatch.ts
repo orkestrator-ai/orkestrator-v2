@@ -12,7 +12,10 @@ import {
 } from "@orkestrator/protocol/native-terminal-rows";
 import { nativeTerminalMessages } from "./terminal-messages.js";
 import { asRecord } from "../agent-provider-runtime.js";
-import { withEnvironmentInteraction } from "@orkestrator/protocol/environment-interaction";
+import {
+  interactionModePreventsPlanMode,
+  withEnvironmentInteraction,
+} from "@orkestrator/protocol/environment-interaction";
 import {
   tabInitialPromptRequestId,
   STARTUP_AGENT_TAB_ID,
@@ -1220,6 +1223,7 @@ export class NativeAgentPromptDispatch {
         schema: pending.schema,
         mode: pending.mode,
         ...(pending.preventPlanMode ? { preventPlanMode: true } : {}),
+        ...(pending.userInteraction ? { queuedByPerson: true } : {}),
         fastMode: pending.fastMode,
         subAgent: pending.subAgent,
         executionAgent: pending.executionAgent,
@@ -2120,7 +2124,12 @@ export class NativeAgentPromptDispatch {
                 // Resolve inheritance under the session lease: Claude's
                 // permission payload treats an omitted mode as Build.
                 mode,
-                ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
+                // Every turn in a Task environment, whoever sent it. A turn a
+                // person set to Plan by hand still plans: the provider body
+                // drops the guard when `mode` is `plan`.
+                ...(input.preventPlanMode || interactionModePreventsPlanMode(home?.interactionMode)
+                  ? { preventPlanMode: true }
+                  : {}),
                 ...(reviewOptions
                   ? {
                       readOnly: true,
@@ -2199,6 +2208,7 @@ export class NativeAgentPromptDispatch {
                 ...(carrier?.fullDelivery ? { goalCarrier: carrier.fullDelivery } : {}),
                 ...limits,
                 ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
+                ...(input.userInteraction || input.queuedByPerson ? { userInteraction: true } : {}),
                 ...(outgoing.deliveredId ? { deliveredAgentHandoffId: outgoing.deliveredId } : {}),
               };
             } catch (error) {
@@ -2604,6 +2614,7 @@ export class NativeAgentPromptDispatch {
       schema: input.schema,
       mode: input.mode,
       ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
+      ...(input.userInteraction || input.queuedByPerson ? { userInteraction: true } : {}),
       fastMode: input.fastMode,
       subAgent: input.subAgent,
       executionAgent: input.executionAgent,

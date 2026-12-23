@@ -6,6 +6,11 @@ import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import { createHash, randomUUID } from "node:crypto";
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
+  isEnvironmentInteractionMode,
+  taskPlanModeProblem,
+  type EnvironmentInteractionMode,
+} from "@orkestrator/protocol/environment-interaction";
+import {
   COORDINATOR_DELEGATION_PRESENTATION,
   coordinatorDelegationInstruction,
   createCoordinatorDelegatedPrompt,
@@ -21,6 +26,7 @@ import { forkEnvironmentRecord } from "../commands/environment-fork.js";
 import { localReportInstruction } from "../commands/registry-coordinator.js";
 import {
   coordinatorNodeTarget,
+  requireNodeWorkerPlans,
   recordOrigin,
   remoteReportInstruction,
   RETRY_SAME_REQUEST,
@@ -70,6 +76,8 @@ export interface ForkWorkerLaunch {
   modelId?: string;
   reasoningId?: string;
   conversationMode?: "plan" | "build";
+  /** Task or Interactive; absent (an older command node) leaves the fork without a kind. */
+  interactionMode?: EnvironmentInteractionMode;
 }
 
 export function parseForkWorkerLaunch(input: JsonRecord): ForkWorkerLaunch {
@@ -90,12 +98,18 @@ export function parseForkWorkerLaunch(input: JsonRecord): ForkWorkerLaunch {
   if (reasoningId && !modelId) throw new Error("reasoningId requires modelId");
   if (typeof prompt !== "string" && (agent || modelId || conversationMode))
     throw new Error("agent, modelId, reasoningId and conversationMode need a prompt");
+  const interactionMode = input.interactionMode;
+  if (interactionMode !== undefined && !isEnvironmentInteractionMode(interactionMode))
+    throw new Error("Expected interactionMode task or interactive");
+  const planProblem = taskPlanModeProblem(interactionMode, conversationMode);
+  if (planProblem) throw new Error(planProblem);
   return {
     ...(typeof prompt === "string" ? { prompt: prompt.trim() } : {}),
     ...(agent ? { agent: agent as AgentPlatform } : {}),
     ...(modelId ? { modelId } : {}),
     ...(reasoningId ? { reasoningId } : {}),
     ...(conversationMode ? { conversationMode } : {}),
+    ...(interactionMode ? { interactionMode } : {}),
   };
 }
 
@@ -151,6 +165,7 @@ export async function forkWorkerEnvironment(
     keepBuildPipeline: false,
     prepare: (environment, base) => {
       environment.controlRequestId = input.controlRequestId;
+      if (launch.interactionMode) environment.interactionMode = launch.interactionMode;
       if (!launch.prompt || !tiers) return;
       // Omitted, the agent is the one this fork's settings start (the
       // worker's own, copied with its settings), as a startup tab would.
@@ -232,11 +247,16 @@ export function registerCoordinatorForkWorker(
     const requestId = asNonBlankString(input.requestId, "requestId");
     const sourceEnvironmentId = asNonBlankString(input.environmentId, "environmentId");
     const nodeId = optionalText(input.nodeId, "nodeId", 200);
-    const launch = parseForkWorkerLaunch(input);
+    // A coordinator's launch is a Task unless it asks for Interactive.
+    const launch = parseForkWorkerLaunch({
+      ...input,
+      interactionMode: input.interactionMode ?? "task",
+    });
     const remote =
       nodeId && (await context.nodes?.status())?.nodeId !== nodeId
         ? await coordinatorNodeTarget(context, caller, nodeId)
         : undefined;
+    if (remote) requireNodeWorkerPlans(context, remote);
     const source = remote
       ? await remote.environment(sourceEnvironmentId)
       : await requireProjectWorker(context, caller.projectId, sourceEnvironmentId);

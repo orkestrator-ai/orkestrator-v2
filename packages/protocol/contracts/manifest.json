@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1200,
-    "defined": 1200,
+    "commands": 1203,
+    "defined": 1203,
     "untyped": 0,
     "events": 49
   },
@@ -322,7 +322,7 @@
       "read": false,
       "critical": ["executionProfileId", "expectedProviderSessionId", "interactionPolicy"],
       "argsDigest": "sha256:d0b2eb336ad3835362b1321dec8dc8153c4457778c79b7c868222b0817d1cbdb",
-      "resultDigest": "sha256:83e6ae974251f3d8b296026181a8cff0594b475c526bbab6830c56a0d3ddf8d3"
+      "resultDigest": "sha256:a8501355f424e9229c6b9214c689753a253a5e92c443b92f942039fcd4ccbd69"
     },
     "allow_controller": {
       "domain": "nodes",
@@ -351,6 +351,15 @@
       "argsDigest": "sha256:510eb7a99ceb20f0ae9a6eeac9e521864aecda302350f8b96ed65043c287981c",
       "resultDigest": "sha256:ab783a0e7ad8e68f16edb3fa87ff30ff41368123ec5f2402cdd5bab0da36cb26"
     },
+    "answer_controller_worker_plan": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["plan"],
+      "argsDigest": "sha256:061355610c4c817158a7daacab316d69e50aea723a8462e962c4367b46f29789",
+      "resultDigest": "sha256:4d0d5c320982d1a2b160c6a5a9669b7c28db7134f9f5dd7ef9d2e5d089590f79"
+    },
     "answer_controller_worker_question": {
       "domain": "coordinator",
       "since": 1,
@@ -359,6 +368,15 @@
       "critical": ["revision"],
       "argsDigest": "sha256:1b32230ccf0cd6143e8a2713916b66323f2e52c6cfe36123f6ef2ee71dc6584f",
       "resultDigest": "sha256:32387efd83d7dc41aa1d55fe86b8a32289fab5546c00e4f5d51a6b852c1da774"
+    },
+    "answer_coordinator_worker_plan": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:9397dd4c7560923d7b2d93de605926c568dc9df2d047ac07f52acc9ee97e72f5",
+      "resultDigest": "sha256:4d0d5c320982d1a2b160c6a5a9669b7c28db7134f9f5dd7ef9d2e5d089590f79"
     },
     "answer_home_project_question": {
       "domain": "node-mail",
@@ -2813,7 +2831,7 @@
         "schema"
       ],
       "argsDigest": "sha256:8f66c5770b2b1c5c0f1f9c592229cb52771b7abcc0b1d7d60b2daaef9f552923",
-      "resultDigest": "sha256:4e8e5ccd54c54374564ca45c2a1e4d138844e3ac516cb2656f93bb75d831725a"
+      "resultDigest": "sha256:e7593dce17993b552ebc0285473666f9f79f79be59efaafdbf6d86327468fa4d"
     },
     "docker_cleanup_execute": {
       "domain": "docker",
@@ -2930,7 +2948,7 @@
       "read": false,
       "critical": ["executionProfileId", "interactionPolicy"],
       "argsDigest": "sha256:3576b4142c833df64f049cd2edf63e9686e4373962904a67a6c61655f4f3b35a",
-      "resultDigest": "sha256:6896be8e0629ebeca331cece355c7d288517071c10b101fcfbbb4ebdc1178762"
+      "resultDigest": "sha256:dbf200576b9ab39390af46e6e8c54205b36fd6454b254a164d32b93d9f3b71ab"
     },
     "ensure_project_coordinator": {
       "domain": "coordinator",
@@ -4667,7 +4685,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:2388ad022ed3d94afda8a657bc488169384f4d876c45e85b4725fb2631fcd864"
+      "resultDigest": "sha256:5fe65c9d4d9e44ef41502289b3358b6715b3e7b5487143f99bf47ad0f060446a"
     },
     "get_native_agent_session_account": {
       "domain": "accounts",
@@ -7448,6 +7466,15 @@
       "critical": [],
       "argsDigest": "sha256:a64ad72c2db9e100844e0b462dd860ec7605907a84f9be5e769cbacadba67370",
       "resultDigest": "sha256:1e4894c7e2cf56ec43abef62930ad6c3e7bcd18a61adbff9cc38bcecfc44c75d"
+    },
+    "read_worker_plan": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:d42681845bad95c99e2909ef80ddcbeee4208d0d8ca3ec0bba654162dbd468a6",
+      "resultDigest": "sha256:014cfba16966bffb58b16afb748ba64923eab72a2e7d60f8b002b91757960d09"
     },
     "reattach_container": {
       "domain": "docker",

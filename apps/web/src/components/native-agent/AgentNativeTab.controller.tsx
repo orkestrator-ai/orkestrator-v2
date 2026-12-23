@@ -30,6 +30,7 @@ import {
   withGoalStatusRows,
   withGoalTurnsAsPrompts,
 } from "@/lib/chat/goal-messages";
+import { withPlanDecisionRows } from "@/lib/chat/plan-decision-rows";
 import { goalApprovalWarning } from "@/lib/chat/goal-presentation";
 import { useHumanPrompts, useUserCommands } from "@/hooks/useUserCommands";
 import { HumanPromptBanner } from "@/components/chat/HumanPromptBanner";
@@ -1245,6 +1246,7 @@ export function SharedNativeAgentController({
     hasEnvironmentRecord &&
     (projection?.capabilities ?? adapter.capabilities).actions?.goal === true;
   const sessionGoal = goalsAvailable ? projection?.goal : undefined;
+  const planDecisions = projection?.planDecisions;
   // Goal status and sub-agent batch rows are rebuilt from session state the
   // backend decodes afresh on every poll. Keeping each one's object while its
   // content is equal lets the passes below (pinning, artifact merge) treat it
@@ -1262,13 +1264,17 @@ export function SharedNativeAgentController({
     const withGoal = sessionGoal
       ? withGoalStatusRows(withRules, sessionGoal, { canLoadEarlier })
       : withRules;
+    const withPlans = planDecisions
+      ? withPlanDecisionRows(withGoal, planDecisions, { canLoadEarlier })
+      : withGoal;
     return sessionRowIdentity.stabilize(
-      withSuborkGroupRows(withGoal, projection?.suborks, { canLoadEarlier }),
+      withSuborkGroupRows(withPlans, projection?.suborks, { canLoadEarlier }),
     );
   }, [
     sessionRowIdentity,
     backgroundTaskTranscript.messages,
     projection?.messageWindow?.canLoadEarlier,
+    planDecisions,
     projection?.suborks,
     sessionGoal,
     ruleSession.applications,

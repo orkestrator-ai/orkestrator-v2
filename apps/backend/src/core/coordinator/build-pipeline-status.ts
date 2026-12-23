@@ -26,7 +26,8 @@ import {
   criteriaNoticeLines,
   sessionPhaseForBuildPhase,
 } from "../build-pipeline/index.js";
-import { boundedLine } from "./waiting-status.js";
+import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
+import { boundedLine, PLAN_WAITING_HINT } from "./waiting-status.js";
 import { hash, MAX_DETAILS, record, stalledSession, text } from "./status-support.js";
 import type { CoordinatorStatus } from "./status-wakes.js";
 
@@ -161,6 +162,24 @@ export function buildPipelineStatus(
       headline: "paused and needs a decision",
       details: [...task, ...errorLine],
       tools: [read, `resume_build_pipeline { "pipelineId": "${pipelineId}" }`],
+      mode: "settled",
+    };
+  }
+  const plan = record(snapshot.planWaiting) ? snapshot.planWaiting : undefined;
+  if (plan && text(plan.sessionKey) && phase !== "paused") {
+    const step = pipelineWorkerTabId(text(plan.sessionKey)!);
+    const environmentId = text(snapshot.environmentId) ?? "";
+    return {
+      key: `plan:${hash(`${text(plan.sessionKey)}:${text(plan.interactionId) ?? ""}`)}`,
+      state: "waiting",
+      tone: "attention",
+      terminal: false,
+      headline: "has a plan waiting to be accepted",
+      details: [
+        ...task,
+        `Its ${phase ?? "current"} step has waited since ${text(plan.since) ?? "a while"}. ${PLAN_WAITING_HINT} Unanswered after an hour, the plan is refused and the step fails.`,
+      ],
+      tools: [read, `get_tab_state { "environmentId": "${environmentId}", "tabId": "${step}" }`],
       mode: "settled",
     };
   }

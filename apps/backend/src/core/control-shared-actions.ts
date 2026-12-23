@@ -15,6 +15,7 @@ import {
 import { codexReasoning } from "@orkestrator/protocol/codex-model-catalog";
 import { resolveCatalogModelId } from "@orkestrator/protocol/model-id";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import type { EnvironmentInteractionMode } from "@orkestrator/protocol/environment-interaction";
 import { normalizeAgentPlatforms } from "@orkestrator/protocol/agent-platforms";
 import {
   resolveAgentPlatformSettings,
@@ -554,6 +555,8 @@ export interface LaunchEnvironmentInput {
   reasoningId?: string;
   fastMode?: boolean;
   conversationMode: "plan" | "build";
+  /** Task or Interactive; absent leaves the environment without a kind. */
+  interactionMode?: EnvironmentInteractionMode;
   baseBranch?: string;
   baseCommit?: string;
 }
@@ -581,7 +584,9 @@ export function launchEnvironmentCreateInput(input: LaunchEnvironmentInput): Jso
         },
       },
     },
-    pendingAgentLaunch: true,
+    ...(input.interactionMode
+      ? { promptLaunch: { interactionMode: input.interactionMode, pendingAgentLaunch: true } }
+      : { pendingAgentLaunch: true }),
     initialAgentModel: input.modelId,
     initialReasoningEffort: input.reasoningId,
     initialConversationMode: input.conversationMode,

@@ -264,6 +264,16 @@ export async function ensureAgent(
     markConfigResumePending(state, true);
     await detachAgent(state);
   }
+  // The SDK fixes an agent's toolset when it is created or resumed, so a turn
+  // that must stay in Build resumes the conversation without `switchMode`.
+  if (
+    options.atTurnStart &&
+    state.agent &&
+    (state.attachedPreventPlanMode === true) !== (state.preventPlanMode === true)
+  ) {
+    markConfigResumePending(state, true);
+    await detachAgent(state);
+  }
   assertSessionOpen(state);
   if (policyChanges.has(state)) throw new SessionConflictError("Session policy is changing");
   if (state.agent) return state.agent;
@@ -288,6 +298,14 @@ const CURSOR_CAPABILITY_TOOLS: Readonly<Record<string, readonly ToolName[]>> = O
   // Its sub-agent tool; a read-only attach never offers it at all.
   subagents: ["task"],
 });
+
+/**
+ * The tool Cursor's agent changes its own mode with. The SDK approves the
+ * request itself and reports nothing, so the only way to keep a turn out of
+ * plan mode is not to offer the tool. A person's Plan still works: it is the
+ * `mode` of the send, not this tool.
+ */
+const CURSOR_SWITCH_MODE_TOOL: ToolName = "switchMode";
 
 /**
  * Built-ins that cannot mutate the checkout, launch an independently tooled
@@ -568,6 +586,7 @@ async function attach(state: SessionState): Promise<SDKAgent> {
     ? ["orkestrator"]
     : injectedMcpServerNames(state.agentMcp).filter((name) => httpMcpServerNames.includes(name));
   state.attachedMcpKey = mcpConnectionKey(state.agentMcp);
+  state.attachedPreventPlanMode = state.preventPlanMode === true;
   const settingSources = cursorSettingSources(policy, {
     readOnly,
     selectsServers: selectServers !== undefined,
@@ -617,7 +636,10 @@ async function attach(state: SessionState): Promise<SDKAgent> {
         })()),
     ...(!readOnly
       ? (() => {
-          const denied = cursorDeniedTools(policy);
+          const denied = [
+            ...cursorDeniedTools(policy),
+            ...(state.preventPlanMode ? [CURSOR_SWITCH_MODE_TOOL] : []),
+          ];
           return denied.length > 0 ? { disallowedTools: denied } : {};
         })()
       : {}),

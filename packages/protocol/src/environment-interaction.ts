@@ -12,10 +12,15 @@
  * - **Task** (`"task"`) creates a prompt environment that is not interactive
  *   until its opening task is finished. The agent completes the prompt without
  *   asking questions, then stops and waits; the user's later messages are an
- *   ordinary interactive conversation.
+ *   ordinary interactive conversation. Its agent never switches itself into
+ *   plan mode, on the opening turn or any later one; a person still can, with
+ *   the tab's own mode control. A coordinator's launch is a Task unless it asks
+ *   for Interactive.
  * - **Interactive** (`"interactive"`) creates a prompt environment that is
  *   interactive from the start: the agent is told it may ask the user
- *   questions and check decisions with them while it works.
+ *   questions and check decisions with them while it works. It may use plan
+ *   mode, and a plan it raises can be accepted by the user or by the
+ *   coordinator that started the work.
  *
  * The mode reaches the agent as a system-instructions frame on the
  * environment's first native prompt or a prompt supplied at terminal launch.
@@ -45,6 +50,8 @@ export function isBuildIntent(value: unknown): value is BuildIntent {
 export const TASK_INTERACTION_INSTRUCTION =
   "This environment was opened as a task. Complete the request above on your own: do not ask the user questions, ask for confirmation or wait for their input while you work. " +
   "Where something is ambiguous, choose the most reasonable interpretation, state the assumption in your final message and carry on. " +
+  "Do not switch to plan mode or wait for a plan to be approved: plan as you go and carry on with the work. " +
+  "This is about the user, not about a coordinator: if an Orkestrator coordinator gave you this work and you are blocked, or the brief has a planned hand-over, message the coordinator, end your turn and carry on when it answers. " +
   "When the task is finished, end with a short summary of what you did and anything left open, then stop and wait. " +
   "After that the user may continue the conversation, and from then on you may ask them questions and work with them interactively.";
 
@@ -55,6 +62,26 @@ export const INTERACTIVE_INTERACTION_INSTRUCTION =
 
 export function environmentInteractionInstruction(mode: EnvironmentInteractionMode): string {
   return mode === "task" ? TASK_INTERACTION_INSTRUCTION : INTERACTIVE_INTERACTION_INSTRUCTION;
+}
+
+/**
+ * Whether this environment's agent must stay out of plan mode by itself. The
+ * one place that ties the interaction mode to the `preventPlanMode` guard: an
+ * environment without a mode (created before it, or by a pipeline) is not bound.
+ */
+export function interactionModePreventsPlanMode(mode: unknown): boolean {
+  return mode === "task";
+}
+
+/** Why a launch or prompt may not ask a Task environment to plan. */
+export const TASK_PLAN_MODE_REFUSAL =
+  "Plan mode needs an Interactive environment: the agent in a Task environment works without plan mode. Use interactionMode interactive to plan, or leave out conversationMode plan. Nothing was started.";
+
+/** The refusal above when `mode` and `conversationMode` ask for both, else null. */
+export function taskPlanModeProblem(mode: unknown, conversationMode: unknown): string | null {
+  return interactionModePreventsPlanMode(mode) && conversationMode === "plan"
+    ? TASK_PLAN_MODE_REFUSAL
+    : null;
 }
 
 /** Test for the exact instruction frame appended by the dispatcher. */

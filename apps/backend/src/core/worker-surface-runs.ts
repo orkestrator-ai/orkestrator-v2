@@ -1,3 +1,4 @@
+import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import {
   COORDINATOR_TAB_EDIT_OPERATIONS,
   COORDINATOR_TERMINAL_TAB_TYPES,
@@ -125,6 +126,9 @@ export async function launchWorkerTerminal(
       initialPrompt: prompt,
       model,
       reasoningEffort,
+      preventPlanMode: interactionModePreventsPlanMode(
+        (await context.storage.getEnvironment(environmentId))?.interactionMode,
+      ),
     });
     if (!line) throw new Error(`${type} does not support terminal launch`);
     data = `${line}\n`;

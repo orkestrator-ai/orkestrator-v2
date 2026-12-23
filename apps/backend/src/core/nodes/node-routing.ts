@@ -151,6 +151,8 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   // `answer_controller_worker_question` instead.
   "request_coordinator_worker_answer",
   "answer_project_worker_question",
+  // Likewise a coordinator's answer to a plan: `answer_controller_worker_plan`.
+  "answer_coordinator_worker_plan",
   // Sends a coordinator's project-home message only the user approved here.
   "send_approved_project_home_message",
   "stop_coordinator_worker_turn",

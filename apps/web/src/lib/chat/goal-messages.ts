@@ -19,6 +19,7 @@ import {
   GOAL_TURN_MESSAGE_PREFIX,
   isClientOnlyNativeMessage,
 } from "./client-only-messages";
+import { withRowsByClock } from "./rows-by-clock";
 import type {
   GoalStatusPresentation,
   GoalTurnPresentation,
@@ -215,39 +216,11 @@ export function goalStatusRows(goal: NativeAgentGoalView): NativeMessage[] {
   return rows;
 }
 
-/**
- * The transcript with the goal's status rows, each placed by its clock among
- * the rows already there, as `withUserCommandRows` places a command.
- *
- * With earlier history still to load, a row older than the window is left out:
- * at the top of the window it would claim a place in the conversation it does
- * not have. Loading that history brings it back.
- */
+/** The transcript with the goal's status rows, each placed by its clock. */
 export function withGoalStatusRows(
   messages: readonly NativeMessage[],
   goal: NativeAgentGoalView,
   options: { canLoadEarlier?: boolean } = {},
 ): NativeMessage[] {
-  const firstAt = Date.parse(messages[0]?.createdAt ?? "");
-  const rows = goalStatusRows(goal)
-    .filter(
-      (row) =>
-        !options.canLoadEarlier ||
-        !Number.isFinite(firstAt) ||
-        Date.parse(row.createdAt) >= firstAt,
-    )
-    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
-  if (rows.length === 0) return [...messages];
-  const result: NativeMessage[] = [];
-  let next = 0;
-  for (const message of messages) {
-    const at = Date.parse(message.createdAt);
-    while (next < rows.length && Number.isFinite(at) && Date.parse(rows[next]!.createdAt) < at) {
-      result.push(rows[next]!);
-      next += 1;
-    }
-    result.push(message);
-  }
-  for (; next < rows.length; next += 1) result.push(rows[next]!);
-  return result;
+  return withRowsByClock(messages, goalStatusRows(goal), options);
 }

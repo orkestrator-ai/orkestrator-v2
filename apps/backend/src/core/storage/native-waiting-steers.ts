@@ -188,6 +188,11 @@ export function parkedWaitingSteer(
   };
 }
 
+/** Whether a queued message being steered is one a person sent. */
+export function steeredByPerson(queueMessage: unknown): boolean {
+  return isRecord(queueMessage) && queueMessage.fromPerson === true;
+}
+
 /** The message as it goes back to the queue. */
 export function waitingSteerQueueItem(steer: PersistedNativeAgentWaitingSteer): unknown {
   if (steer.queueMessage !== undefined) return steer.queueMessage;
@@ -200,5 +205,6 @@ export function waitingSteerQueueItem(steer: PersistedNativeAgentWaitingSteer): 
     text: steer.text,
     command: { kind: "literal" },
     preserveSessionMode: true,
+    ...(steer.origin === "user" ? { fromPerson: true } : {}),
   };
 }

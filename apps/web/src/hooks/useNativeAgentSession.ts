@@ -1855,6 +1855,9 @@ export function useNativeAgentSession<TMessage = unknown>({
           ? { contextUsage: current.contextUsage }
           : {}),
         ...(hasAuthoritativeState && current.goal ? { goal: current.goal } : {}),
+        ...(hasAuthoritativeState && current.planDecisions
+          ? { planDecisions: current.planDecisions }
+          : {}),
         ...(hasAuthoritativeState && current.policy ? { policy: current.policy } : {}),
         ...(hasAuthoritativeState && current.rateLimits ? { rateLimits: current.rateLimits } : {}),
         ...(current?.runtime ? { runtime: current.runtime } : {}),
@@ -2055,6 +2058,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           : {}),
         ...(value.contextUsage ? { contextUsage: value.contextUsage } : {}),
         ...(value.goal ? { goal: value.goal } : {}),
+        ...(value.planDecisions ? { planDecisions: value.planDecisions } : {}),
         ...(value.suborks ? { suborks: value.suborks } : {}),
         ...(value.policy ? { policy: value.policy } : {}),
         ...(value.rateLimits ? { rateLimits: value.rateLimits } : {}),
@@ -4264,6 +4268,8 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(options.command ? { command: options.command } : {}),
         // A coordinator records the user's zone from the prompt the user sent.
         clientTimeZone: hostTimeZone(),
+        // A plan this prompt leads to is the person's to answer, not a coordinator's.
+        fromPerson: true,
       });
       return refresh();
     },

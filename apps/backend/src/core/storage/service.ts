@@ -31,6 +31,7 @@ export type { PublicOperationsStorage } from "./public-operations.js";
 
 import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
 import type { NativeAgentGoal } from "@orkestrator/protocol/native-agent-goal";
+import type { PlanDecision } from "@orkestrator/protocol/worker-plans";
 import type { NativeSessionInvalidationCause } from "@orkestrator/protocol/native-agent-observation";
 import type {
   CoordinatorWakeAttentionEvent,
@@ -1400,6 +1401,14 @@ export class StorageService {
     ) => NativeAgentGoal | null | undefined,
   ): Promise<PersistedNativeAgentSession | undefined> {
     return this.repos.nativeAgentSessions.updateNativeAgentGoal(key, update);
+  }
+
+  updateNativeAgentPlanDecision(
+    key: string,
+    planId: string,
+    decision: PlanDecision | null,
+  ): Promise<void> {
+    return this.repos.nativeAgentSessions.updateNativeAgentPlanDecision(key, planId, decision);
   }
 
   dismissNativeAsyncQuestion(

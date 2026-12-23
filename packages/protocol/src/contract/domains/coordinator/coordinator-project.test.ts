@@ -34,7 +34,9 @@ import { CoordinatorSnapshotSchema } from "./schemas-project.js";
 const NAMES = [
   "address_coordinator_multi_review_action",
   "adopt_coordinator_workflow",
+  "answer_controller_worker_plan",
   "answer_controller_worker_question",
+  "answer_coordinator_worker_plan",
   "answer_project_worker_question",
   "apply_controller_root_patch",
   "apply_project_root_changes",
@@ -78,6 +80,7 @@ const NAMES = [
   "pause_coordinator_worker_goal",
   "pause_project_coordinator",
   "prepare_project_git_branch_switch",
+  "read_worker_plan",
   "request_coordinator_root_changes",
   "request_coordinator_worker_answer",
   "resolve_coordinator_conflicts",
@@ -109,6 +112,8 @@ const NAMES = [
  * Control MCP tool steps that trust their caller's scope (plan item 7012).
  */
 const INTERNAL = new Set([
+  "answer_controller_worker_plan",
+  "answer_coordinator_worker_plan",
   "answer_controller_worker_question",
   "apply_controller_root_patch",
   "ask_coordinator_suborks",
@@ -145,6 +150,7 @@ const INTERNAL = new Set([
 ]);
 
 const CRITICAL: Record<string, readonly string[]> = {
+  answer_controller_worker_plan: ["plan"],
   answer_controller_worker_question: ["revision"],
   answer_project_worker_question: ["revision"],
   apply_controller_root_patch: ["sha256"],

@@ -24,6 +24,7 @@ import {
   waitingBlocker,
   waitingStatus,
   type CoordinatorStatusWakeTimers,
+  type CoordinatorWaiting,
   type CoordinatorWaitingBlocker,
   type CoordinatorStatusWakeOptions,
 } from "./status-wakes.js";
@@ -80,7 +81,7 @@ type WorldSetup = {
   timers: ManualTimers;
   activity: Map<string, AgentActivityState | "unknown">;
   excerpts: Map<string, string>;
-  blockers: Map<string, CoordinatorWaitingBlocker>;
+  blockers: Map<string, CoordinatorWaiting>;
 };
 
 let setup: WorldSetup | null = null;
@@ -92,7 +93,7 @@ async function createWorld(
   const timers = new ManualTimers();
   const activity = new Map<string, AgentActivityState | "unknown">();
   const excerpts = new Map<string, string>();
-  const blockers = new Map<string, CoordinatorWaitingBlocker>();
+  const blockers = new Map<string, CoordinatorWaiting>();
   const world = await MailWorld.create({
     statusWakes: {
       timers,
@@ -1301,7 +1302,7 @@ describe("coordinator status wakes", () => {
       expect(world.wakes(coordinator)).toBe(0);
 
       // One that lasts is, and names what it is blocked on.
-      context.blockers.set(key, "approval");
+      context.blockers.set(key, { blocker: "approval" });
       activity.set(key, "waiting");
       await world.coordinator.noteWorkerActivity({ ...worker, state: "waiting" });
       await advance(context, COORDINATOR_WAITING_DEBOUNCE_MS);
@@ -1359,7 +1360,7 @@ describe("coordinator status wakes", () => {
           waitingBlocker: async () => {
             blockerStarted.resolve();
             await release.promise;
-            return "approval-and-question";
+            return { blocker: "approval-and-question" };
           },
         },
       );
@@ -1386,6 +1387,148 @@ describe("coordinator status wakes", () => {
       await world.deliver();
       expect(world.carriers(coordinator)[0]![0]!.body).toContain("cannot approve or answer");
       expect(world.carriers(coordinator)[0]![0]!.body).toContain("Please decide");
+    });
+
+    test("a waiting plan is held, and its notice says how to read and accept it", async () => {
+      const order: string[] = [];
+      const context = await createWorld(
+        {},
+        {
+          holdWaitingPlan: async (environmentId, tabId) => {
+            order.push(`hold ${environmentId}:${tabId}`);
+          },
+        },
+      );
+      const { world, activity, blockers, excerpts } = context;
+      const worker = await world.addEnvironment("planner", { launched: true });
+      const coordinator = await world.main();
+      const key = `${worker.environmentId}:${worker.tabId}`;
+      activity.set(key, "waiting");
+      blockers.set(key, { blocker: "plan", planId: "plan-1" });
+      excerpts.set(key, "The plan itself");
+      await world.coordinator.noteWorkerActivity({ ...worker, state: "waiting" });
+      await advance(context, COORDINATOR_WAITING_DEBOUNCE_MS);
+      await world.coordinator.statusWakes.settled();
+      // Its countdown stops before the coordinator is told, so there is time to read it.
+      expect(order).toEqual([`hold ${key}`]);
+      await advance(context, COORDINATOR_STATUS_COALESCE_MS + 1);
+      await world.deliver();
+      const [carrier] = world.carriers(coordinator)[0]!;
+      expect(carrier!.subject).toContain("has a plan waiting to be accepted");
+      expect(carrier!.body).toContain("get_tab_state");
+      expect(carrier!.body).toContain("answer_worker_question");
+      expect(carrier!.body).not.toContain("The plan itself");
+    });
+
+    test("a worker whose turn ended on a plan is reported as waiting, unless the user plans there", async () => {
+      for (const ownedByUser of [false, true]) {
+        const world = await MailWorld.create({
+          delegations: {
+            workerPlan: async () => ({ state: "waiting", ...(ownedByUser ? { ownedByUser } : {}) }),
+          },
+          statusWakes: { lastAssistantExcerpt: async () => "The plan itself" },
+        });
+        try {
+          const worker = await world.addEnvironment("planner", { launched: true });
+          const coordinator = await world.main();
+          await world.finishTurn(worker);
+          await world.deliver();
+          const [carrier] = world.carriers(coordinator)[0]!;
+          expect(carrier!.body.includes("It has a plan waiting to be accepted.")).toBe(
+            !ownedByUser,
+          );
+          expect(carrier!.subject!.includes("has a plan waiting")).toBe(!ownedByUser);
+          expect(carrier!.body).not.toContain("The plan itself");
+        } finally {
+          await world.close();
+        }
+      }
+    });
+
+    for (const first of ["with a question", "after a question was announced"] as const)
+      test(`a plan that comes ${first}, and the one that replaces it, are each held and announced once`, async () => {
+        const held: string[] = [];
+        const context = await createWorld(
+          {},
+          {
+            holdWaitingPlan: async (environmentId, tabId) => {
+              held.push(context.blockers.get(`${environmentId}:${tabId}`)!.planId!);
+            },
+          },
+        );
+        const { world, activity, blockers } = context;
+        const worker = await world.addEnvironment("worker", { launched: true });
+        const coordinator = await world.main();
+        const key = `${worker.environmentId}:${worker.tabId}`;
+        const notices = () =>
+          world
+            .carriers(coordinator)
+            .flat()
+            .map((carrier) => carrier!.subject);
+        const sweep = async () => {
+          await settle(context);
+          await world.finishTurn(coordinator);
+        };
+        // The worker never reads as running: every change is found by the sweep.
+        activity.set(key, "waiting");
+        blockers.set(key, {
+          blocker: "question",
+          ...(first === "with a question" ? { planId: "plan-1" } : {}),
+        });
+        await world.coordinator.noteWorkerActivity({ ...worker, state: "waiting" });
+        await advance(context, COORDINATOR_WAITING_DEBOUNCE_MS);
+        await advance(context, COORDINATOR_STATUS_COALESCE_MS + 1);
+        await world.deliver();
+        await world.finishTurn(coordinator);
+        if (first === "with a question") {
+          expect(notices()).toEqual([
+            expect.stringContaining(
+              "has a plan waiting to be accepted and is waiting for an answer",
+            ),
+          ]);
+        } else {
+          expect(held).toEqual([]);
+          expect(notices()).toEqual([expect.not.stringContaining("plan")]);
+          blockers.set(key, { blocker: "question", planId: "plan-1" });
+          await sweep();
+          expect(notices()).toHaveLength(2);
+        }
+        expect(held).toEqual(["plan-1"]);
+        const before = notices().length;
+
+        // The question is answered. The same plan is not announced again.
+        blockers.set(key, { blocker: "plan", planId: "plan-1" });
+        await sweep();
+        await sweep();
+        expect(held).toEqual(["plan-1"]);
+        expect(notices()).toHaveLength(before);
+
+        // Another plan takes its place.
+        blockers.set(key, { blocker: "plan", planId: "plan-2" });
+        await sweep();
+        await sweep();
+        expect(held).toEqual(["plan-1", "plan-2"]);
+        expect(notices()).toHaveLength(before + 1);
+        expect(notices().at(-1)).toContain("has a plan waiting to be accepted");
+      });
+
+    test("a plan reported while an announced wait goes on needs no sweep", async () => {
+      const context = await createWorld();
+      const { world, activity, blockers } = context;
+      const worker = await world.addEnvironment("worker", { launched: true });
+      const coordinator = await world.main();
+      const key = `${worker.environmentId}:${worker.tabId}`;
+      activity.set(key, "waiting");
+      blockers.set(key, { blocker: "question" });
+      for (const count of [1, 2]) {
+        await world.coordinator.noteWorkerActivity({ ...worker, state: "waiting" });
+        await advance(context, COORDINATOR_WAITING_DEBOUNCE_MS);
+        await advance(context, COORDINATOR_STATUS_COALESCE_MS + 1);
+        await world.deliver();
+        await world.finishTurn(coordinator);
+        expect(world.carriers(coordinator).flat()).toHaveLength(count);
+        blockers.set(key, { blocker: "plan", planId: "plan-1" });
+      }
     });
 
     test("a waiting episode starting or ending announces a coordinator change", async () => {
@@ -1849,16 +1992,24 @@ describe("waiting blockers", () => {
   test("pending interactions name an approval, a question or both", () => {
     expect(waitingBlocker(undefined)).toBeUndefined();
     expect(waitingBlocker([])).toBeUndefined();
-    expect(waitingBlocker([{ kind: "command-approval", state: "pending" }])).toBe("approval");
-    expect(waitingBlocker([{ kind: "plan-approval", state: "answering" }])).toBe("approval");
-    expect(waitingBlocker([{ kind: "question", state: "pending" }])).toBe("question");
-    expect(waitingBlocker([{ kind: "elicitation", state: "pending" }])).toBe("question");
+    expect(waitingBlocker([{ kind: "command-approval", state: "pending" }])).toEqual({
+      blocker: "approval",
+    });
+    expect(waitingBlocker([{ kind: "plan-approval", state: "answering" }])).toEqual({
+      blocker: "plan",
+    });
+    expect(waitingBlocker([{ kind: "question", state: "pending" }])).toEqual({
+      blocker: "question",
+    });
+    expect(waitingBlocker([{ kind: "elicitation", state: "pending" }])).toEqual({
+      blocker: "question",
+    });
     expect(
       waitingBlocker([
         { kind: "file-approval", state: "pending" },
         { kind: "question", state: "pending" },
       ]),
-    ).toBe("approval-and-question");
+    ).toEqual({ blocker: "approval-and-question" });
     // Settled or non-blocking requests are not why the turn waits.
     expect(waitingBlocker([{ kind: "question", state: "resolved" }])).toBeUndefined();
     expect(
@@ -1868,29 +2019,72 @@ describe("waiting blockers", () => {
   });
 
   test("the waiting headline follows the blocker and falls back when unknown", () => {
+    const on = (blocker: CoordinatorWaitingBlocker) => ({ blocker });
     const delegation = { waiting: { since: "2026-10-25T00:00:00.000Z" } };
     expect(waitingStatus(delegation, "e", "t")!.headline).toBe(
       "is waiting for input or an approval",
     );
-    expect(waitingStatus(delegation, "e", "t", undefined, "approval")!.headline).toBe(
+    expect(waitingStatus(delegation, "e", "t", undefined, on("approval"))!.headline).toBe(
       "is waiting for an approval",
     );
-    const question = waitingStatus(delegation, "e", "t", undefined, "question")!;
+    const question = waitingStatus(delegation, "e", "t", undefined, on("question"))!;
     expect(question.headline).toBe("is waiting for an answer to a question");
     expect(question.details[0]).toContain("cannot answer on its behalf");
     // It may propose an answer the user confirms; approvals get no such hint.
     expect(question.details[1]).toContain("answer_worker_question");
     expect(question.details[1]).toContain("only their approval answers the worker");
     expect(
-      waitingStatus(delegation, "e", "t", undefined, "approval")!.details.join(" "),
+      waitingStatus(delegation, "e", "t", undefined, on("approval"))!.details.join(" "),
     ).not.toContain("answer_worker_question");
-    const combined = waitingStatus(delegation, "e", "t", undefined, "approval-and-question")!;
+    const plan = waitingStatus(delegation, "e", "t", "the plan's own words", {
+      blocker: "plan",
+      planId: "plan-1",
+    })!;
+    expect(plan.headline).toBe("has a plan waiting to be accepted");
+    expect(plan.details.join(" ")).toContain("get_tab_state");
+    expect(plan.details.join(" ")).toContain("answer_worker_question");
+    // The worker wrote the plan: it is read framed as data, never quoted in a notice.
+    expect(JSON.stringify(plan)).not.toContain("the plan's own words");
+    const combined = waitingStatus(delegation, "e", "t", undefined, on("approval-and-question"))!;
     expect(combined.headline).toBe("is waiting for an approval and an answer to a question");
     expect(combined.details[0]).toContain("cannot approve or answer on its behalf");
     expect(combined.details[1]).toContain("Approvals stay with the person in the worker's tab");
     // The key is the episode, never the blocker: a later read cannot resend it.
-    expect(waitingStatus(delegation, "e", "t", undefined, "question")!.key).toBe(
+    expect(waitingStatus(delegation, "e", "t", undefined, on("question"))!.key).toBe(
       waitingStatus(delegation, "e", "t")!.key,
     );
+  });
+
+  test("a plan beside other requests keeps its own id and does not hide them", () => {
+    const plan = { kind: "plan-approval", id: "plan-1", state: "pending" };
+    expect(waitingBlocker([plan])).toEqual({ blocker: "plan", planId: "plan-1" });
+    expect(waitingBlocker([plan, { kind: "question", state: "pending" }])).toEqual({
+      blocker: "question",
+      planId: "plan-1",
+    });
+    expect(
+      waitingBlocker([
+        { kind: "command-approval", state: "pending" },
+        { ...plan, state: "answering" },
+      ]),
+    ).toEqual({ blocker: "approval" });
+
+    const delegation = { waiting: { since: "2026-10-25T00:00:00.000Z" } };
+    const mixed = waitingStatus(delegation, "e", "t", "the plan's own words", {
+      blocker: "approval",
+      planId: "plan-1",
+    })!;
+    expect(mixed.headline).toBe("has a plan waiting to be accepted and is waiting for an approval");
+    const details = mixed.details.join(" ");
+    expect(details).toContain("get_tab_state's plan");
+    // The approval is still the person's.
+    expect(details).toContain("A person has to answer the other request in the worker's tab");
+    expect(details).toContain("cannot approve on its behalf");
+    expect(details).not.toContain("the plan's own words");
+    const other = waitingStatus(delegation, "e", "t", undefined, {
+      blocker: "plan",
+      planId: "plan-2",
+    })!;
+    expect(new Set([mixed.key, other.key, waitingStatus(delegation, "e", "t")!.key]).size).toBe(3);
   });
 });

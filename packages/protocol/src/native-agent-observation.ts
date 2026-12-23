@@ -108,6 +108,7 @@ export const NATIVE_SESSION_INVALIDATION_CAUSES = [
   "record-created",
   "record-policy",
   "record-goal",
+  "record-plan-decision",
   "record-controls",
   "record-title",
   "record-notice",

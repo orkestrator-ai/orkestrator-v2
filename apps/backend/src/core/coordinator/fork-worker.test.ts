@@ -186,6 +186,8 @@ describe("fork_coordinator_worker", () => {
     expect(environment.buildPipelineId).toBeUndefined();
     // The startup prompt is undelivered until the provider accepts it.
     expect(environment.pendingAgentLaunch).toBe(true);
+    // As with any coordinator launch, a fork is a Task unless it asks otherwise.
+    expect(environment.interactionMode).toBe("task");
     expect(environment.initialAgentPlatform).toBe("codex");
     expect(environment.initialAgentModel).toBeUndefined();
     expect(environment.initialPrompt?.endsWith(prompt)).toBe(true);
@@ -216,6 +218,23 @@ describe("fork_coordinator_worker", () => {
     await expect(
       fork({ requestId: "alt-1", environmentId: workerId, prompt: "Something else" }),
     ).rejects.toThrow("different payload");
+  });
+
+  test("a fork can be Interactive, and only then start in plan mode", async () => {
+    const plan = { environmentId: workerId, prompt: "Plan it", conversationMode: "plan" };
+    await expect(fork({ requestId: "plan-task", ...plan })).rejects.toThrow(
+      "Plan mode needs an Interactive environment",
+    );
+    expect(started).toEqual([]);
+    const { environmentId } = await fork({
+      requestId: "plan-interactive",
+      ...plan,
+      interactionMode: "interactive",
+    });
+    expect(await storage.getEnvironment(environmentId as string)).toMatchObject({
+      interactionMode: "interactive",
+      initialConversationMode: "plan",
+    });
   });
 
   test("a fork's frame says when the turn arose from agent mail", async () => {
@@ -346,11 +365,18 @@ test("a lost remote fork response recovers project mapping, origin, association 
   });
   context.nodeCoordination = leafCoordination;
   let loseAnswer = true;
+  let capabilities: Record<string, number> = {};
   const routed: Array<{ command: string; args: Record<string, unknown> }> = [];
   const commandContext = {
     storage: commandStorage,
     coordinators: coordinator,
-    nodes: { status: async () => ({ nodeId: "bk_command", mode: "command" }) },
+    nodes: {
+      status: async () => ({ nodeId: "bk_command", mode: "command" }),
+      link: () => ({
+        connected: true,
+        hello: { capabilities },
+      }),
+    },
     nodePortal: {
       summaries: async () => ({
         selfId: "bk_command",
@@ -392,6 +418,10 @@ test("a lost remote fork response recovers project mapping, origin, association 
     };
     const invoke = () =>
       commands.get("fork_coordinator_worker")!({ scope: remoteScope, input }, commandContext);
+    // A machine that would ignore the kind is refused before anything runs there.
+    await expect(invoke()).rejects.toThrow("update Orkestrator on that machine");
+    expect(routed.some((call) => call.command === "fork_controller_environment")).toBe(false);
+    capabilities = { "coordinator-worker-plans": 1 };
     await expect(invoke()).rejects.toThrow("outcome is unknown");
     const result = (await invoke()) as Record<string, unknown>;
     expect(result).toMatchObject({

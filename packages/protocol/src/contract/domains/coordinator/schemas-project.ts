@@ -436,6 +436,28 @@ export const WorkerAnswerOutcomeSchema = openRecord({
   reason: optionalString,
 });
 
+/** `WorkerPlanView` (`worker-plans.ts`): planning, waiting with the plan, or none. */
+export const WorkerPlanViewSchema = openRecord({
+  state: Schema.String,
+  agent: Schema.String,
+  planId: optionalString,
+  text: optionalString,
+  chars: Schema.optionalKey(Schema.Number),
+  problem: optionalString,
+  expiresAt: Schema.optionalKey(Schema.Number),
+  ownedByUser: optionalBoolean,
+  note: optionalString,
+});
+
+/** `WorkerPlanAnswer`: `accepted`, `returned`, or `stale` with a reason. */
+export const WorkerPlanAnswerSchema = openRecord({
+  result: Schema.String,
+  planId: optionalString,
+  at: optionalString,
+  repeated: optionalBoolean,
+  reason: optionalString,
+});
+
 /** A coordinator's mail: the sent message, or the held project-home request. */
 export const CoordinatorMailResultSchema = openRecord({
   id: optionalString,

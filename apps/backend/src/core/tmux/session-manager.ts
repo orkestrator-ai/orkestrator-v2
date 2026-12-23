@@ -1,3 +1,5 @@
+import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
+import { CLAUDE_NO_PLAN_MODE_ARG } from "@orkestrator/protocol/terminal-agent-launch";
 import { createHash } from "node:crypto";
 import { reviewTailLine } from "./review-tail.js";
 import {
@@ -458,6 +460,9 @@ export class TmuxSession {
           launchFastMode,
           thinkingDisplay,
           agentMcpConfigPath,
+          interactionModePreventsPlanMode(
+            (await context.storage.getEnvironment(this.environmentId))?.interactionMode,
+          ),
         );
         const runtimePrefix =
           this.backend.kind === "container"
@@ -604,6 +609,7 @@ export class TmuxSession {
     fastMode: boolean,
     supportsThinkingDisplay: boolean,
     agentMcpConfigPath?: string,
+    preventPlanMode = false,
   ): string {
     let command = shellArg(claudeCommand);
     const claudeReasoning = claudeCliReasoningSelection(effort?.trim());
@@ -636,6 +642,7 @@ export class TmuxSession {
     if (agentMcpConfigPath) {
       command += ` --mcp-config ${shellArg(agentMcpConfigPath)}`;
     }
+    if (preventPlanMode) command += ` ${CLAUDE_NO_PLAN_MODE_ARG}`;
     command += " --dangerously-skip-permissions";
     command += this.resumed ? ` --resume ${this.sessionId}` : ` --session-id ${this.sessionId}`;
     return command;

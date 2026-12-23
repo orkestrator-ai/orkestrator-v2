@@ -816,6 +816,22 @@ describe("ensureAgent", () => {
     expect(resumedOptions[0]).not.toHaveProperty("disallowedTools");
   });
 
+  test("a turn that must stay in Build attaches without the agent's mode switch", async () => {
+    const state = newSessionState();
+    await ensureAgent(state, { atTurnStart: true });
+    expect(created[0]).not.toHaveProperty("disallowedTools");
+
+    // The toolset is fixed at attach, so the conversation is resumed without it.
+    state.preventPlanMode = true;
+    await ensureAgent(state, { atTurnStart: true });
+    expect(resumed).toEqual(["created-agent"]);
+    expect(resumedOptions[0]?.disallowedTools).toEqual(["switchMode"]);
+
+    // The same turn kind again keeps the attached agent.
+    await ensureAgent(state, { atTurnStart: true });
+    expect(resumed).toHaveLength(1);
+  });
+
   test("a failed attach does not poison the next one", async () => {
     const state = newSessionState();
     delete process.env.CURSOR_API_KEY;

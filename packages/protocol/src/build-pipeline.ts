@@ -76,6 +76,7 @@ import {
   type PipelineBuildOutcome,
 } from "./build-pipeline-build-outcome.js";
 import { isReviewLens, type ReviewLens } from "./review-lens.js";
+import { planDecisions } from "./worker-plans.js";
 
 export const BUILD_PIPELINE_VERSION = 2;
 
@@ -1018,6 +1019,8 @@ export interface PipelineSession {
   /** Persisted interaction authority for backend-owned workflow sessions. */
   origin?: import("./agent-interactions.js").AgentInteractionOrigin;
   interactionPolicy?: import("./agent-interactions.js").AgentInteractionPolicy;
+  /** Plans the coordinator accepted or sent back in this step, newest last. */
+  planDecisions?: import("./worker-plans.js").PlanDecision[];
   iteration: number;
   sessionKey: string;
   sdkSessionId: string;
@@ -1704,6 +1707,8 @@ export interface BuildPipeline {
   pendingResultConsumptions?: string[];
   /** One exact-once interaction currently crossing the provider boundary. */
   pendingInteractionResolution?: PendingPipelineInteractionResolution;
+  /** A plan the current step waits on, for the coordinator that started the pipeline. */
+  planWaiting?: { sessionKey: string; interactionId: string; since: string };
   /** Content-free totals across every stage attempt in this pipeline/ticket. */
   interactionSummary?: AgentInteractionWorkflowSummary;
   autoDeclineCount?: number;
@@ -2142,6 +2147,9 @@ function isPipelineSession(value: unknown): value is PipelineSession {
       (value.origin === "build-pipeline" &&
         isAgentInteractionPolicy(value.interactionPolicy) &&
         value.interactionPolicy.mode === "unattended")) &&
+    (value.planDecisions === undefined ||
+      (Array.isArray(value.planDecisions) &&
+        planDecisions(value.planDecisions).length === value.planDecisions.length)) &&
     isNonNegativeInteger(value.iteration) &&
     typeof value.sessionKey === "string" &&
     value.sessionKey.length > 0 &&
@@ -2730,6 +2738,11 @@ export function isBuildPipeline(value: unknown): value is BuildPipeline {
       (!isRecord(value.stallWarning) ||
         !isNonBlankString(value.stallWarning.sessionId) ||
         !isIsoDate(value.stallWarning.detectedAt))) ||
+    (value.planWaiting !== undefined &&
+      (!isRecord(value.planWaiting) ||
+        !isNonBlankString(value.planWaiting.sessionKey) ||
+        !isNonBlankString(value.planWaiting.interactionId) ||
+        !isIsoDate(value.planWaiting.since))) ||
     (value.interactionRetryRequested !== undefined &&
       typeof value.interactionRetryRequested !== "boolean") ||
     (value.stageRetryRequested !== undefined && typeof value.stageRetryRequested !== "boolean") ||

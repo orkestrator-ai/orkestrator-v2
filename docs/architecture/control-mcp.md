@@ -667,7 +667,10 @@ declines it, and only the approval answers the worker through
 `answer_controller_worker_question`. Both, and
 `resolve_native_agent_interaction` itself, are refused by name to coordinator
 credentials. Approvals and permissions are never relayed; see
-[`coordinator.md`](coordinator.md#worker-surfaces).
+[`coordinator.md`](coordinator.md#worker-surfaces). A plan is the exception:
+for work it started, the main coordinator reads it in `get_tab_state` (`plan`)
+and accepts it or sends it back at once, with the same tool's `plan` field; see
+[`coordinator.md`](coordinator.md#reading-and-answering-a-workers-plan).
 It can give a tab it launched or prompted a goal (`set_worker_goal`,
 `get_worker_goal`, `pause_worker_goal`, `clear_worker_goal`); see
 [`coordinator.md`](coordinator.md#worker-goals).

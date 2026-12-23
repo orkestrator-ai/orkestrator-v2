@@ -8301,32 +8301,109 @@ describe("ActionBar auto-merge", () => {
     });
   }
 
-  test("shows the persisted failure and removes it when recovery is announced", () => {
+  const failWith = (autoMergeError: string | null) => {
     currentEnvironment = {
       ...selectedEnvironment,
       prState: "open",
       autoMerge: true,
-      autoMergeError: "GitHub refused the merge",
+      autoMergeError,
     };
+  };
+  const errorButton = () => screen.queryByRole("button", { name: "Auto-merge has a problem" });
+  const errorMessage = () => screen.queryByRole("dialog", { name: "Auto-merge has a problem" });
+  const announcement = () => document.querySelector("[data-auto-merge-announcement]");
+
+  test("shows a failure as a warning button and announces its text once", () => {
+    failWith(null);
     const view = renderInAppCommandScope(<ActionBar />);
-    expect(screen.getByText("Auto-merge: GitHub refused the merge")).toBeTruthy();
-    currentEnvironment = { ...currentEnvironment, autoMergeError: null };
+    expect(errorButton()).toBeNull();
+    // The live region is there before its text, or the text is not announced.
+    const region = announcement();
+    expect(region?.getAttribute("aria-live")).toBe("polite");
+    expect(region?.textContent).toBe("");
+
+    failWith("GitHub refused the merge");
     view.rerender(<ActionBar />);
-    expect(screen.queryByText("Auto-merge: GitHub refused the merge") === null).toBe(true);
+    expect(errorButton()).not.toBeNull();
+    expect(errorMessage()).toBeNull();
+    expect(announcement() === region).toBe(true);
+    expect(region?.textContent).toBe("Auto-merge: GitHub refused the merge");
+    expect(region?.className).toBe("sr-only");
+    expect(screen.getAllByText("Auto-merge: GitHub refused the merge")).toHaveLength(1);
   });
 
-  test("opens the whole failure in a tooltip from the keyboard", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prState: "open",
-      autoMerge: true,
-      autoMergeError: "GitHub refused the merge",
-    };
+  test("opens the whole failure on click and closes it on a second click", () => {
+    failWith("GitHub refused the merge");
     renderInAppCommandScope(<ActionBar />);
-    fireEvent.focus(screen.getByText("Auto-merge: GitHub refused the merge"));
-    await waitFor(() =>
-      expect(screen.getAllByText("Auto-merge: GitHub refused the merge")).toHaveLength(2),
-    );
+    fireEvent.click(errorButton()!);
+    expect(errorMessage()?.textContent).toContain("Auto-merge: GitHub refused the merge");
+    // Opening it is not a second announcement.
+    expect(errorMessage()!.closest("[role='status'], [aria-live]") === null).toBe(true);
+    fireEvent.click(errorButton()!);
+    expect(errorMessage()).toBeNull();
+  });
+
+  test("Escape closes the failure without reaching the chat tab's stop shortcut", async () => {
+    failWith("GitHub refused the merge");
+    renderInAppCommandScope(<ActionBar />);
+    fireEvent.click(errorButton()!);
+    const notPrevented = fireEvent.keyDown(errorMessage()!, { key: "Escape" });
+    expect(notPrevented).toBe(false);
+    expect(errorMessage()).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(errorButton()));
+  });
+
+  test("an open failure shows its replacement and goes away with the error", () => {
+    failWith("GitHub refused the merge");
+    const view = renderInAppCommandScope(<ActionBar />);
+    fireEvent.click(errorButton()!);
+
+    failWith("The base branch changed");
+    view.rerender(<ActionBar />);
+    expect(errorMessage()?.textContent).toContain("Auto-merge: The base branch changed");
+    expect(screen.queryByText("Auto-merge: GitHub refused the merge") === null).toBe(true);
+
+    failWith(null);
+    view.rerender(<ActionBar />);
+    expect(errorButton()).toBeNull();
+    expect(errorMessage()).toBeNull();
+
+    // A later error starts closed.
+    failWith("GitHub refused the merge");
+    view.rerender(<ActionBar />);
+    expect(errorButton()).not.toBeNull();
+    expect(errorMessage()).toBeNull();
+  });
+
+  test("a click inside an iframe closes the failure", () => {
+    failWith("GitHub refused the merge");
+    renderInAppCommandScope(<ActionBar />);
+    fireEvent.click(errorButton()!);
+    // The window also blurs when another app takes over; that keeps it open.
+    fireEvent.blur(window);
+    expect(errorMessage()).not.toBeNull();
+
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    try {
+      frame.focus();
+      expect(document.activeElement === frame).toBe(true);
+      fireEvent.blur(window);
+      expect(errorMessage()).toBeNull();
+    } finally {
+      frame.remove();
+    }
+  });
+
+  test("an open failure does not carry over to another environment", () => {
+    failWith("GitHub refused the merge");
+    const view = renderInAppCommandScope(<ActionBar />);
+    fireEvent.click(errorButton()!);
+    currentEnvironment = { ...currentEnvironment, id: "env-other", autoMergeError: "Other error" };
+    currentSelectedEnvironmentId = "env-other";
+    view.rerender(<ActionBar />);
+    expect(errorButton()).not.toBeNull();
+    expect(errorMessage()).toBeNull();
   });
 
   test("keeps the failure on its own row in the grid, which has no tooltips", () => {

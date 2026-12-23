@@ -100,3 +100,15 @@ how the compositor sized the buffer or whether the capture and bounds came
 from the same frame. Keep the exact assertion pending a Linux fractional
 Wayland run recording the settled renderer device-pixel box, capture and
 window content sizes together.
+
+## A different failure at a display scale of 125% (2026-12-23, still open)
+
+At `d27ab3c5f` the case failed on a signed-in Hyprland desktop (`eDP-1`, scale
+1.25) by a whole scale factor, not by a pixel: 1407 x 1049 captured, 1125 x 839
+expected, and 1125 x 1.25 is 1406.25. The spec forces a scale of 1.25, which
+the display's own scale then multiplies.
+
+Reproduced on a private headless sway 1.12 (`WLR_BACKENDS=headless`), with only
+the output's scale changed: at scale 1 it passed, at scale 1.25 it failed with
+the same four numbers. Give this case a Wayland display at scale 1. This does
+not explain the one-pixel failures above.

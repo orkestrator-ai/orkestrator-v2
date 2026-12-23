@@ -8,6 +8,7 @@ import {
   SIDEBAR_WIDTH_TRANSITION_MS,
   type SidebarPanelMode,
 } from "@/lib/sidebar-width";
+import { rootCssZoom } from "@/lib/root-zoom";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 
 /**
@@ -147,13 +148,7 @@ export function useSidebarPanelMotion(input: {
       setPins(
         sidebarMotionPins({
           sidebarFrom: sidebarElement.getBoundingClientRect().width,
-          zoom: (() => {
-            const value = getComputedStyle(document.documentElement).zoom;
-            const parsed = Number.parseFloat(value);
-            return Number.isFinite(parsed) && parsed > 0
-              ? parsed / (value.endsWith("%") ? 100 : 1)
-              : 1;
-          })(),
+          zoom: rootCssZoom(),
           sidebarTo: target,
           // The content may still be pinned by an interrupted transition.
           // Its panel is the authoritative available width.

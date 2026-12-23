@@ -9,7 +9,6 @@ import { RunGraphButton } from "@/components/graph-launch/RunGraphButton";
 import { ToPipelineButton } from "@/components/review/ToPipelineButton";
 import {
   cloneElement,
-  createContext,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -95,6 +94,8 @@ import { MOBILE_SHELL_MEDIA_QUERY, MOBILE_TOOLS_TRIGGER_SELECTOR } from "./Mobil
 import { isEditableShortcutTarget, useActionBarController } from "./useActionBarController";
 import { prMergeability, pullRequestLabel } from "@/lib/pr-target-mismatch";
 import { ProjectMachineSwitcher } from "./ProjectMachineSwitcher";
+import { AutoMergeErrorAnnouncement, AutoMergeErrorButton } from "./AutoMergeErrorButton";
+import { ToolbarTooltipsEnabledContext, ToolbarTooltipTrigger } from "./ToolbarTooltip";
 import { useAutoMergeConfirmation } from "./useAutoMergeConfirmation";
 import { useAutoMergeToggle } from "./useAutoMergeToggle";
 import { armAutoMergeCleanup } from "./auto-merge-cleanup";
@@ -158,8 +159,6 @@ const filesPanelIntent = intentPreloadHandlers(preloadFilesPanel);
 const mergeDialogIntent = launchIntent(() =>
   Promise.all([MergePrDialog.preload(), AgentLaunchDialog.preload()]),
 );
-
-const ToolbarTooltipsEnabledContext = createContext(true);
 
 function launchReturnFocus(button: HTMLButtonElement | null): HTMLButtonElement | null {
   return window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
@@ -240,81 +239,6 @@ function ToolbarContextMenuTrigger({
         </HoverTooltipContent>
       )}
     </>
-  );
-}
-
-function ToolbarTooltipTrigger({
-  align,
-  children,
-  tooltip,
-}: {
-  align?: "center" | "end";
-  children: ReactElement;
-  tooltip: ReactNode;
-}) {
-  const tooltipAnchorRef = useRef<HTMLSpanElement | null>(null);
-  const tooltipState = useHoverTooltip();
-  const tooltipsEnabled = useContext(ToolbarTooltipsEnabledContext);
-
-  return (
-    <span
-      ref={tooltipAnchorRef}
-      className="inline-flex"
-      onBlur={tooltipState.hide}
-      onFocus={tooltipsEnabled ? tooltipState.showImmediately : undefined}
-      onMouseEnter={tooltipsEnabled ? tooltipState.show : undefined}
-      onMouseLeave={tooltipState.hide}
-    >
-      {children}
-      {tooltipsEnabled && (
-        <HoverTooltipContent
-          align={align}
-          anchorRef={tooltipAnchorRef}
-          open={tooltipState.open}
-          onMouseEnter={tooltipState.show}
-          onMouseLeave={tooltipState.hide}
-        >
-          {tooltip}
-        </HoverTooltipContent>
-      )}
-    </span>
-  );
-}
-
-function AutoMergeErrorMessage({ message }: { message: string }) {
-  const contentRef = useRef<HTMLParagraphElement | null>(null);
-  return (
-    <ToolbarTooltipTrigger
-      tooltip={
-        <p ref={contentRef} className="max-h-64 max-w-96 overflow-y-auto wrap-anywhere">
-          Auto-merge: {message}
-        </p>
-      }
-    >
-      <span
-        role="status"
-        tabIndex={0}
-        onKeyDown={(event) => {
-          const content = contentRef.current;
-          if (!content) return;
-          const offsets: Record<string, number> = {
-            ArrowDown: 40,
-            ArrowUp: -40,
-            PageDown: content.clientHeight,
-            PageUp: -content.clientHeight,
-            Home: -content.scrollHeight,
-            End: content.scrollHeight,
-          };
-          const offset = offsets[event.key];
-          if (offset === undefined) return;
-          event.preventDefault();
-          content.scrollTop += offset;
-        }}
-        className="line-clamp-2 max-w-64 rounded-sm text-xs text-failure outline-none focus-hairline"
-      >
-        Auto-merge: {message}
-      </span>
-    </ToolbarTooltipTrigger>
   );
 }
 
@@ -1390,18 +1314,29 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                   )}
 
                   {!isPRFinished &&
-                    selectedEnvironment?.autoMergeError &&
                     (isGrid ? (
                       // The grid has no tooltips and a phone has no hover, so
                       // the whole message shows on its own row.
-                      <span
-                        role="status"
-                        className="order-last col-span-2 px-3 py-1 text-xs wrap-anywhere text-failure"
-                      >
-                        Auto-merge: {selectedEnvironment.autoMergeError}
-                      </span>
+                      selectedEnvironment.autoMergeError && (
+                        <span
+                          role="status"
+                          className="order-last col-span-2 px-3 py-1 text-xs wrap-anywhere text-failure"
+                        >
+                          Auto-merge: {selectedEnvironment.autoMergeError}
+                        </span>
+                      )
                     ) : (
-                      <AutoMergeErrorMessage message={selectedEnvironment.autoMergeError} />
+                      <>
+                        <AutoMergeErrorAnnouncement message={selectedEnvironment.autoMergeError} />
+                        {selectedEnvironment.autoMergeError && (
+                          // Keyed so an open message never carries over to
+                          // another environment's error.
+                          <AutoMergeErrorButton
+                            key={selectedEnvironment.id}
+                            message={selectedEnvironment.autoMergeError}
+                          />
+                        )}
+                      </>
                     ))}
                   {!isPRFinished && (
                     <ToolbarTooltipTrigger

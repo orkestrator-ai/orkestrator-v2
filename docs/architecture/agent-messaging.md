@@ -760,8 +760,9 @@ inside a container it is the container's.
   Orkestrator `version`, this environment's `environmentType` (`local` or
   `containerized`) and `machine`, the OS, size and load that `list_nodes`
   reports ([coordinator.md](coordinator.md#choosing-a-machine)). It reads the
-  backend's profile on every call, so a rename shows at once. It describes this
-  machine only, never the other connected ones.
+  backend's profile on every call, so a rename shows at once. A `nodeId` or
+  `name` that cannot be read is `null`, and the rest is still returned. It
+  describes this machine only, never the other connected ones.
 - **The server's instructions** name the machine too. A client reads them once,
   when it connects, so after a rename only the tool is right.
 

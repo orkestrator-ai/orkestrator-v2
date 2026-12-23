@@ -6,6 +6,7 @@ import type { MachineLoadReport } from "@orkestrator/protocol/machine-load";
 import { AgentToolsServer } from "./agent-tools.js";
 import { APP_VERSION } from "./constants.js";
 import { StorageService } from "./storage/service.js";
+import { WorkflowResultService } from "./workflows/result-service.js";
 
 /** `get_machine` and the instructions' machine line, over the real agent tools endpoint. */
 
@@ -82,7 +83,18 @@ async function rpc(
   params: Record<string, unknown> = {},
   tabId: string | null = "tab-1",
 ): Promise<Result> {
-  const { url, token } = server.connection(environmentId, "project-1", "host", tabId ?? undefined);
+  return await rpcOn(
+    server.connection(environmentId, "project-1", "host", tabId ?? undefined),
+    method,
+    params,
+  );
+}
+
+async function rpcOn(
+  { url, token }: { url: string; token: string },
+  method: string,
+  params: Record<string, unknown> = {},
+): Promise<Result> {
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -104,17 +116,13 @@ async function rpc(
 
 const callMachine = (environmentId: string) =>
   rpc(environmentId, "tools/call", { name: "get_machine", arguments: {} });
+const INITIALIZE_PARAMS = {
+  protocolVersion: "2025-06-18",
+  capabilities: {},
+  clientInfo: { name: "machine-test", version: "1.0.0" },
+};
 const initialize = (tabId: string | null) =>
-  rpc(
-    "env-local",
-    "initialize",
-    {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "machine-test", version: "1.0.0" },
-    },
-    tabId,
-  );
+  rpc("env-local", "initialize", INITIALIZE_PARAMS, tabId);
 
 describe("get_machine", () => {
   test("names the machine as the user does, with its OS and load", async () => {
@@ -141,6 +149,23 @@ describe("get_machine", () => {
     await callMachine("env-local");
     await rename("Studio");
     expect((await callMachine("env-local")).structuredContent).toMatchObject({ name: "Studio" });
+  });
+
+  test("still gives the OS and load when the profile and identity cannot be read", async () => {
+    const unreadable = async () => {
+      throw new Error("ENOENT /home/secret-user/profile.json");
+    };
+    server.setMachineToolHost({ nodeId: unreadable, name: unreadable, load: () => LOAD });
+    const result = await callMachine("env-local");
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      nodeId: null,
+      name: null,
+      version: APP_VERSION,
+      environmentType: "local",
+      machine: { status: "ok", ...LOAD },
+    });
+    expect(JSON.stringify(result)).not.toContain("secret");
   });
 
   test("is a read-only tool, listed only while the backend describes its machine", async () => {
@@ -173,4 +198,54 @@ describe("the server instructions", () => {
     expect(instructions).toContain("Kanban tickets");
     expect(instructions).not.toContain("runs on the machine named");
   });
+});
+
+describe("a workflow-result connection", () => {
+  // Codex gets a server of its own per result; OpenCode shares one broker.
+  test.each(["codex", "opencode"] as const)(
+    "tells a %s session nothing about the machine",
+    async (provider) => {
+      const results = new WorkflowResultService(dataDir);
+      const restricted = new AgentToolsServer(storage, "127.0.0.1", results);
+      restricted.setMachineToolHost({
+        nodeId: async () => "bk_self",
+        name: async () => "Mini",
+        load: () => LOAD,
+      });
+      try {
+        await restricted.start();
+        const resultKey = crypto.randomUUID();
+        await results.prepare({
+          resultKey,
+          kind: "feature-plan-state",
+          environmentId: "env-local",
+          projectId: "project-1",
+          provider,
+        });
+        const connection = restricted.workflowResultConnection(
+          "env-local",
+          "project-1",
+          "host",
+          resultKey,
+          provider,
+        );
+        const { instructions } = await rpcOn(connection, "initialize", INITIALIZE_PARAMS);
+        expect(instructions).toBeTruthy();
+        expect(instructions).not.toContain("Mini");
+        expect(instructions).not.toContain("get_machine");
+        const names = (await rpcOn(connection, "tools/list")).tools?.map((tool) => tool.name);
+        expect(names).toContain("get_workflow_result_status");
+        expect(names).not.toContain("get_machine");
+
+        // The same backend's general connection does carry both.
+        const general = restricted.connection("env-local", "project-1", "host", "tab-1");
+        expect((await rpcOn(general, "initialize", INITIALIZE_PARAMS)).instructions).toContain(
+          "Mini",
+        );
+      } finally {
+        await restricted.stop();
+        results.closeStorage();
+      }
+    },
+  );
 });

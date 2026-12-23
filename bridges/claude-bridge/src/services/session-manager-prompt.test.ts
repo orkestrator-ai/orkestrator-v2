@@ -5297,7 +5297,7 @@ describe("sendPrompt", () => {
     await prompt;
   }
 
-  test("a worker whose policy denies tools can still use Orkestrator's mail tools", async () => {
+  test("a worker whose policy denies tools can still use Orkestrator's mail tools and read its machine", async () => {
     mockGetMcpRuntimeConfig.mockImplementationOnce(async () => ({
       servers: { orkestrator: { type: "http", url: "http://localhost/mcp" } },
       names: new Set(["orkestrator"]),
@@ -5320,10 +5320,16 @@ describe("sendPrompt", () => {
     const call = await nextQueryCall();
 
     expect(call.options.permissionMode).toBe("default");
-    for (const tool of ["send_message", "reply_message", "check_inbox", "ack_message"]) {
+    for (const tool of [
+      "send_message",
+      "reply_message",
+      "check_inbox",
+      "ack_message",
+      "get_machine",
+    ]) {
       expect(call.options.allowedTools).toContain(`mcp__orkestrator__${tool}`);
     }
-    // Only the mail tools: Orkestrator's other tools follow the policy.
+    // Only named tools: Orkestrator's other tools follow the policy.
     expect(call.options.allowedTools).not.toContain("mcp__orkestrator__*");
     call.push({ type: "result", subtype: "success" });
     call.finish();

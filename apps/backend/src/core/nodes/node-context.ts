@@ -1,5 +1,6 @@
 import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { COMMAND_NODE_COORDINATOR_MAIL_ADDRESS } from "@orkestrator/protocol/coordinator";
+import { inlineCoordinatorContextText } from "@orkestrator/protocol/coordinator-context";
 
 /**
  * The lines a coordinator's context carries about its machine and its node's
@@ -17,6 +18,9 @@ import { COMMAND_NODE_COORDINATOR_MAIL_ADDRESS } from "@orkestrator/protocol/coo
  *   the user names, else on its own unless load or OS says otherwise, and
  *   deletes only on the user's request.
  * - Standalone: no role to add.
+ *
+ * Machine names are user-edited and the context block carries these lines
+ * verbatim, so each name is escaped here: it must not close the block.
  */
 export function coordinatorNodeContext(
   status: NodeStatus,
@@ -24,14 +28,16 @@ export function coordinatorNodeContext(
   machineName?: string,
 ): string | null {
   const machine = machineName
-    ? `This machine: you run on the machine named ${JSON.stringify(machineName)} in Orkestrator.\n`
+    ? `This machine: you run on the machine named ${JSON.stringify(inlineCoordinatorContextText(machineName))} in Orkestrator.\n`
     : "";
   return `${machine}${nodeRole(status, connectedNodes) ?? ""}` || null;
 }
 
 function nodeRole(status: NodeStatus, connectedNodes: number): string | null {
   if (status.mode === "leaf") {
-    const controllers = status.controllers.map((entry) => entry.displayName).join(", ");
+    const controllers = status.controllers
+      .map((entry) => inlineCoordinatorContextText(entry.displayName))
+      .join(", ");
     return (
       `Node mode: leaf. This node is controlled by ${controllers}, and coordination happens there. ` +
       `You are not a cross-node coordinator here: do not try to control other nodes, create environments elsewhere or transfer files to other nodes (those tools refuse). ` +

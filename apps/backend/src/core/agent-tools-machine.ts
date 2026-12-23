@@ -55,9 +55,11 @@ export function registerMachineTool(
       },
     },
     async () => {
+      // An unreadable identity or name is null, as in `list_nodes`: it must not
+      // cost the agent the OS and load, nor show it the storage error.
       const [nodeId, name, environment] = await Promise.all([
-        host.nodeId(),
-        host.name(),
+        host.nodeId().catch(() => null),
+        host.name().catch(() => null),
         storage.getEnvironment(scope.environmentId),
       ]);
       const value = {

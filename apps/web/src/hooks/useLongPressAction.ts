@@ -85,8 +85,18 @@ export function useLongPressAction(onLongPress: () => void, enabled = true): Lon
     [],
   );
 
+  const endSuppression = useCallback(() => {
+    suppressClickRef.current = false;
+    if (!suppressionTimerRef.current) return;
+    clearTimeout(suppressionTimerRef.current);
+    suppressionTimerRef.current = null;
+  }, []);
+
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
+      // The click left over from a long press comes before the next press, so
+      // from here on a click is this press's own and must act.
+      endSuppression();
       if (event.pointerType === "mouse" || !enabledRef.current) return;
       cancel();
       originRef.current = { x: event.clientX, y: event.clientY };
@@ -101,7 +111,7 @@ export function useLongPressAction(onLongPress: () => void, enabled = true): Lon
         onLongPressRef.current();
       }, pressDelayMs);
     },
-    [cancel],
+    [cancel, endSuppression],
   );
 
   const onPointerMove = useCallback(
@@ -117,13 +127,9 @@ export function useLongPressAction(onLongPress: () => void, enabled = true): Lon
 
   const shouldSuppressClick = useCallback(() => {
     if (!suppressClickRef.current) return false;
-    suppressClickRef.current = false;
-    if (suppressionTimerRef.current) {
-      clearTimeout(suppressionTimerRef.current);
-      suppressionTimerRef.current = null;
-    }
+    endSuppression();
     return true;
-  }, []);
+  }, [endSuppression]);
 
   return useMemo(
     () => ({

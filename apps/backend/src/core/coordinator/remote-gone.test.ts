@@ -2,7 +2,11 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
 
 import type { StorageService } from "../storage/index.js";
-import { readStoredValue, seedStore, withTemporaryStorage } from "../storage/test-support.js";
+import {
+  readStoredCoordinatorWorkflows,
+  seedStore,
+  withTemporaryStorage,
+} from "../storage/test-support.js";
 import type { CoordinatorRemoteAccess, RemoteWork } from "./remote.js";
 import {
   CoordinatorRemoteGone,
@@ -60,11 +64,9 @@ function seed(dataDir: string, workflows: CoordinatorWorkflowAssociation[]): voi
 }
 
 function marked(dataDir: string): string[] {
-  const stored = readStoredValue<{ workflows: CoordinatorWorkflowAssociation[] }>(
-    dataDir,
-    "coordinators.json",
-  );
-  return (stored?.workflows ?? []).filter((item) => item.remoteGoneAt).map((item) => item.id);
+  return readStoredCoordinatorWorkflows(dataDir)
+    .filter((item) => item.remoteGoneAt)
+    .map((item) => item.id);
 }
 
 type Answer = boolean | "unavailable" | Error;

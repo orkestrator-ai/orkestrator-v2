@@ -12,6 +12,7 @@ import {
   storeLayout,
 } from "./stores.js";
 import type { StorageContext } from "./context.js";
+import { keyStoredCoordinatorRecords } from "./coordinator-record-rows.js";
 import type { StorageRepositories } from "./repositories.js";
 import { StorageService } from "./service.js";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -44,9 +45,24 @@ function withDatabase<T>(dataDir: string, run: (database: StorageDatabase) => T)
   }
 }
 
-/** Replaces a store's whole value, like an external write of the old file. */
+/**
+ * Replaces a store's whole value, like an external write of the old file.
+ * `coordinators.json` may list its work records and receipts as arrays, as the
+ * file did: they are stored as the rows an upgrade makes of them.
+ */
 export function seedStore(dataDir: string, file: string, value: unknown): void {
-  withDatabase(dataDir, (database) => database.writeStore(storeName(file), value));
+  const store = storeName(file);
+  const stored = store === "coordinators" ? keyStoredCoordinatorRecords(value) : value;
+  withDatabase(dataDir, (database) => database.writeStore(store, stored));
+}
+
+/** The work records committed in a data directory, in stored order. */
+export function readStoredCoordinatorWorkflows(dataDir: string): CoordinatorWorkflowAssociation[] {
+  const stored = readStoredValue<{ workflows?: Record<string, CoordinatorWorkflowAssociation> }>(
+    dataDir,
+    "coordinators.json",
+  );
+  return Object.values(stored?.workflows ?? {});
 }
 
 /** Stores text that is not valid JSON: a store imported from a corrupt file. */
@@ -312,9 +328,10 @@ export function upgradedLaunchReceipt(
   before.close();
   const after = openBackendDatabase(directory);
   try {
-    return (
-      after.readStore("coordinators")!.value as { workflows: CoordinatorWorkflowAssociation[] }
-    ).workflows[0]!;
+    const { workflows } = after.readStore("coordinators")!.value as {
+      workflows: Record<string, CoordinatorWorkflowAssociation>;
+    };
+    return Object.values(workflows)[0]!;
   } finally {
     after.close();
   }

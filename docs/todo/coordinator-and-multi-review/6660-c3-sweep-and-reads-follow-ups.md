@@ -81,7 +81,7 @@ Since efficiency item 2001 (S-10, 2026-12-06) the readers on a 2 s timer, the ac
 
 ### Coordinator reads on a timer (task 1, efficiency 2001)
 
-Efficiency item 2001 served only the 2 s readers from a revision-keyed snapshot and left workflows as one document, as its plan decided (a row collection needs a record upgrade and its own item). That removes the per-tick walk for those readers but not the walk on a store change, on the 60 s sweep or on a read through a command, which is what task 1 measures; task 1 keeps its status (blocked on 7568).
+Efficiency item 2001 served only the 2 s readers from a revision-keyed snapshot and left workflows as one document, as its plan decided (a row collection needs a record upgrade and its own item; storage version 17 has since made the records rows, so a save writes only the ones it changes, while reads still parse all of them). That removes the per-tick walk for those readers but not the walk on a store change, on the 60 s sweep or on a read through a command, which is what task 1 measures; task 1 keeps its status (blocked on 7568).
 
 ## Related
 

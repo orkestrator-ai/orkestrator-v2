@@ -1,3 +1,4 @@
+import { createImportTracer } from "./import-tracing.js";
 import { bunFailureFingerprint } from "./validation-bun-diagnostics.js";
 
 /**
@@ -13,8 +14,9 @@ import { bunFailureFingerprint } from "./validation-bun-diagnostics.js";
  * {@link classifyValidationFailures} executes inside the environment (a local
  * worktree or a container) through `bun -e`, so it is self-contained: it uses
  * only its arguments, Node built-ins reached through `req`, and the `Bun`
- * global. Do not reference anything outside the function body; it is shipped
- * as source by {@link VALIDATION_FAILURE_CLASSIFIER_SCRIPT}. Its limits mirror
+ * global. The diagnostics fingerprint and the import tracer
+ * (`import-tracing.ts`) are passed in and shipped beside it. Do not reference
+ * anything else outside the function body; it is shipped as source by {@link VALIDATION_FAILURE_CLASSIFIER_SCRIPT}. Its limits mirror
  * the protocol's bounds, which `isValidationFailureTriage` enforces on the
  * result.
  */
@@ -47,6 +49,7 @@ export function classifyValidationFailures(
   input: ValidationFailureClassifierInput,
   req: any,
   fingerprint = bunFailureFingerprint,
+  importTracer = createImportTracer,
 ): any {
   const fs = req("node:fs");
   const path = req("node:path");
@@ -70,88 +73,29 @@ export function classifyValidationFailures(
       .trim();
   const keyOf = (runner: string, file: string | null, name: string): string =>
     `${runner}:${file ?? "?"}::${normalizeName(name)}`;
-  const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
-  const CODE_FILE = /\.(?:[cm]?[jt]sx?)$/;
-  const SKIPPED_DIRECTORIES = new Set([
-    "node_modules",
-    ".git",
-    "dist",
-    "build",
-    "out",
-    "output",
-    "coverage",
-    ".turbo",
-    ".orkestrator",
-    ".next",
-  ]);
-
   // ---------------------------------------------------------------------------
   // Repository files
   // ---------------------------------------------------------------------------
-  function listRepositoryFiles(): string[] {
-    const listed = childProcess.spawnSync(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 20_000 },
-    );
-    if (listed.status === 0 && typeof listed.stdout === "string") {
-      return listed.stdout.split("\0").filter(Boolean);
-    }
-    // Not a Git checkout (or Git is missing): walk the tree instead, bounded.
-    const files: string[] = [];
-    const pending = [""];
-    while (pending.length > 0 && files.length < 100_000 && !outOfTime()) {
-      const directory = pending.pop()!;
-      let entries: any[];
-      try {
-        entries = fs.readdirSync(path.join(root, directory), { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        const relative = directory ? `${directory}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) {
-          if (!SKIPPED_DIRECTORIES.has(entry.name)) pending.push(relative);
-        } else if (entry.isFile()) {
-          files.push(relative);
-        }
-      }
-    }
-    return files;
-  }
-  const repositoryFiles = listRepositoryFiles();
-  const repositoryFileSet = new Set(repositoryFiles);
-  const isRepositoryFile = (relative: string): boolean => repositoryFileSet.has(relative);
-  function readRepositoryText(relative: string, maxBytes = 2 * 1024 * 1024): string | null {
-    try {
-      const absolute = path.join(root, relative);
-      return fs.statSync(absolute).size <= maxBytes ? fs.readFileSync(absolute, "utf8") : null;
-    } catch {
-      return null;
-    }
-  }
+  const tracer = importTracer(root, req, outOfTime);
+  const {
+    repositoryFiles,
+    isRepositoryFile,
+    readRepositoryText,
+    packageDirectories,
+    preloads,
+    isTestFile,
+    isCodeFile,
+    isHelperFile,
+    dependenciesOf,
+    dependencyCache,
+    transpilerFor,
+  } = tracer;
   // Only the few files read more than once (titles, helpers) are cached; an
   // import graph reads thousands, once each.
   const textCache = new Map<string, string | null>();
   function cachedRepositoryText(relative: string): string | null {
     if (!textCache.has(relative)) textCache.set(relative, readRepositoryText(relative));
     return textCache.get(relative)!;
-  }
-
-  // Workspace package name -> directory, for output prefixed by a task runner
-  // (`@scope/pkg:test: ...`), whose paths are relative to that package.
-  const packageDirectories = new Map<string, string>();
-  for (const file of repositoryFiles) {
-    if (packageDirectories.size >= 500) break;
-    if (!/(?:^|\/)package\.json$/.test(file) || file.includes("node_modules/")) continue;
-    try {
-      const manifest = JSON.parse(readRepositoryText(file, 512 * 1024) ?? "{}");
-      if (typeof manifest.name === "string" && !packageDirectories.has(manifest.name)) {
-        packageDirectories.set(manifest.name, path.posix.dirname(file));
-      }
-    } catch {
-      // An unreadable manifest only loses its prefix mapping.
-    }
   }
 
   function bySuffix(candidate: string): string | null {
@@ -202,7 +146,7 @@ export function classifyValidationFailures(
   let testFiles: string[] | null = null;
   /** The one test file whose source contains the title, when exactly one does. */
   function findByTitle(name: string): string | null {
-    testFiles ??= repositoryFiles.filter((file) => TEST_FILE.test(file)).slice(0, 10_000);
+    testFiles ??= repositoryFiles.filter((file) => isTestFile(file)).slice(0, 10_000);
     const leaf = leafTitle(name);
     if (leaf.length < 8) return null;
     let found: string | null = null;
@@ -540,34 +484,7 @@ export function classifyValidationFailures(
   // Evidence: what the branch changed
   // ---------------------------------------------------------------------------
   const changed = new Set(input.changedFiles);
-  const GLOBAL_CHANGE = [
-    /(?:^|\/)package\.json$/,
-    /(?:^|\/)(?:bun\.lockb?|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/,
-    /(?:^|\/)tsconfig[^/]*\.json$/,
-    /(?:^|\/)bunfig\.toml$/,
-    /(?:^|\/)mise\.toml$/,
-    /(?:^|\/)\.env[^/]*$/,
-    /(?:^|\/)[^/]*\.config\.[cm]?[jt]s$/,
-    /(?:^|\/)tests?\/setup[^/]*$/,
-    /(?:^|\/)patches\//,
-  ];
-  // Every bun test also loads the files a bunfig.toml preloads, so their
-  // imports count as each test's own.
-  const preloads: string[] = [];
-  for (const file of repositoryFiles) {
-    if (!/(?:^|\/)bunfig\.toml$/.test(file)) continue;
-    const text = readRepositoryText(file, 256 * 1024) ?? "";
-    const directory = path.posix.dirname(file);
-    for (const match of text.matchAll(/preload\s*=\s*(\[[^\]]*\]|"[^"]*")/g)) {
-      for (const entry of match[1]!.matchAll(/"([^"]+)"/g)) {
-        const relative = path.posix.normalize(path.posix.join(directory, entry[1]!));
-        if (isRepositoryFile(relative)) preloads.push(relative);
-      }
-    }
-  }
-  const globalChanges = input.changedFiles.filter(
-    (file) => GLOBAL_CHANGE.some((pattern) => pattern.test(file)) || preloads.includes(file),
-  );
+  const globalChanges = input.changedFiles.filter((file) => tracer.isGlobalChange(file));
   if (input.changedFilesTruncated)
     note(
       "The changed-file list was too long to send in full, so no failure was classified unrelated by its imports",
@@ -576,81 +493,8 @@ export function classifyValidationFailures(
   // ---------------------------------------------------------------------------
   // Evidence: static import graph
   // ---------------------------------------------------------------------------
-  const BunRuntime = (globalThis as any).Bun;
-  const transpilers = new Map<string, any>();
-  const builtins = new Set<string>(req("node:module").builtinModules ?? []);
-  const workspaceNames = [...packageDirectories.keys()];
-  const dependencyCache = new Map<string, { deps: string[]; incomplete: boolean }>();
   let graphBudget = 40_000;
   let graphBudgetSpent = false;
-
-  function dependenciesOf(relative: string): { deps: string[]; incomplete: boolean } {
-    const cached = dependencyCache.get(relative);
-    if (cached) return cached;
-    const result = { deps: [] as string[], incomplete: false };
-    dependencyCache.set(relative, result);
-    if (!CODE_FILE.test(relative)) return result;
-    if (!BunRuntime?.Transpiler || !BunRuntime?.resolveSync) {
-      result.incomplete = true;
-      return result;
-    }
-    const text = readRepositoryText(relative);
-    if (text === null) {
-      result.incomplete = true;
-      return result;
-    }
-    // A static scan cannot prove what crosses a runtime or process boundary.
-    if (
-      /\b(?:import|require)\s*\(\s*(?![\s"'])/.test(text) ||
-      /\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(|\bBun\s*\.\s*(?:spawn|spawnSync)\b|child_process/.test(
-        text,
-      )
-    ) {
-      result.incomplete = true;
-    }
-    const loader = /\.[cm]?ts$/.test(relative) ? "ts" : "tsx";
-    let transpiler = transpilers.get(loader);
-    if (!transpiler) {
-      transpiler = new BunRuntime.Transpiler({ loader });
-      transpilers.set(loader, transpiler);
-    }
-    let imports: Array<{ path: string }>;
-    try {
-      imports = transpiler.scanImports(text);
-    } catch {
-      result.incomplete = true;
-      return result;
-    }
-    const directory = path.join(root, path.posix.dirname(relative));
-    for (const { path: specifier } of imports) {
-      if (/^(?:execa|cross-spawn|shelljs)(?:\/|$)/.test(specifier)) result.incomplete = true;
-      if (/^(?:bun|node):/.test(specifier) || builtins.has(specifier)) continue;
-      let resolved: string;
-      try {
-        resolved = BunRuntime.resolveSync(specifier, directory);
-      } catch {
-        const local =
-          specifier.startsWith(".") ||
-          specifier.startsWith("/") ||
-          workspaceNames.some((name) => specifier === name || specifier.startsWith(`${name}/`));
-        // A missing third-party package cannot be this branch's code.
-        if (local) result.incomplete = true;
-        continue;
-      }
-      if (!path.isAbsolute(resolved)) continue;
-      let real = resolved;
-      try {
-        real = fs.realpathSync(resolved);
-      } catch {
-        // Keep the unresolved spelling.
-      }
-      if (!real.startsWith(`${root}/`)) continue;
-      const dependency = real.slice(root.length + 1);
-      if (dependency.includes("node_modules/")) continue;
-      result.deps.push(dependency);
-    }
-    return result;
-  }
 
   // Mirrors the protocol's MAX_RELATED_IMPORT_HOPS (this function cannot
   // import it): a changed file further than this many import edges from the
@@ -737,14 +581,6 @@ export function classifyValidationFailures(
     "README.md",
     "AGENTS.md",
   ]);
-  const HELPER_DIRECTORY =
-    /(?:^|\/)(?:tests?|__tests__|testing|fixtures?|__fixtures__|mocks?|__mocks__|e2e)\//;
-  const HELPER_BASENAME =
-    /(?:^|[-_.])(?:tests?|testing|spec|fixtures?|mocks?|stubs?|fakes?)(?:[-_.])/;
-  const isHelperFile = (relative: string): boolean =>
-    TEST_FILE.test(relative) ||
-    HELPER_DIRECTORY.test(relative) ||
-    HELPER_BASENAME.test(path.posix.basename(relative));
   const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // One entry per distinct literal; a cheap `includes` gates each pattern.
   // `path` is what a match reports: the changed file, or the directory named.
@@ -851,15 +687,10 @@ export function classifyValidationFailures(
 
   /** Null means path evidence is unavailable, never a raw-source fallback. */
   function codeOf(relative: string, text: string): string | null {
-    if (!CODE_FILE.test(relative) || !BunRuntime?.Transpiler) return null;
+    if (!isCodeFile(relative) || !(globalThis as any).Bun?.Transpiler) return null;
     const loader = /\.[cm]?ts$/.test(relative) ? "ts" : "tsx";
     try {
-      let transpiler = transpilers.get(loader);
-      if (!transpiler) {
-        transpiler = new BunRuntime.Transpiler({ loader });
-        transpilers.set(loader, transpiler);
-      }
-      return withoutComments(transpiler.transformSync(text));
+      return withoutComments(transpilerFor(loader).transformSync(text));
     } catch {
       return null;
     }
@@ -1111,7 +942,7 @@ export function classifyValidationFailures(
       reasons.push("test-file-unknown");
     } else {
       if (changed.has(failure.file)) reasons.push("test-file-changed");
-      if (!traceable || !CODE_FILE.test(failure.file)) {
+      if (!traceable || !isCodeFile(failure.file)) {
         reasons.push("not-import-traceable");
       } else if (!changed.has(failure.file)) {
         const closure = importClosure(failure.file, failure.runner === "bun");
@@ -1138,7 +969,7 @@ export function classifyValidationFailures(
         } else if (
           closure.incomplete ||
           closure.files.some((file) => unavailableReferences.has(file)) ||
-          input.changedFiles.some((file) => !CODE_FILE.test(file) && !/^docs\/.*\.md$/.test(file))
+          input.changedFiles.some((file) => !isCodeFile(file) && !/^docs\/.*\.md$/.test(file))
         ) {
           reasons.push("dependency-graph-incomplete");
         } else {
@@ -1240,4 +1071,4 @@ export function classifyValidationFailures(
 
 /** `bun -e` source: decodes the base64 JSON input in argv[1] and prints the triage. */
 export const VALIDATION_FAILURE_CLASSIFIER_SCRIPT = `const input = JSON.parse(Buffer.from(process.argv[1], "base64").toString());
-process.stdout.write(JSON.stringify((${classifyValidationFailures.toString()})(input, require, (${bunFailureFingerprint.toString()}))));`;
+process.stdout.write(JSON.stringify((${classifyValidationFailures.toString()})(input, require, (${bunFailureFingerprint.toString()}), (${createImportTracer.toString()}))));`;

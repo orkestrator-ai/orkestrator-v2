@@ -1292,7 +1292,7 @@ stays out of the renderer's startup graph: the consolidation rule is in
 
 - **Setting.** The app setting (config.json `global.reviewTestCoverage`,
   Settings → Review) applies unless the project has its own
-  (`repositories[id].reviewTestCoverage`, project settings → Review). An absent
+  (`repositories[id].reviewTestCoverage`, project settings → Review & tests). An absent
   project value is Use app default. `resolveReviewTestCoverageMode` is the one
   place that combines them. A stored value that is neither mode is dropped when
   the config loads, for the app and for each project, so it reads as unset. The

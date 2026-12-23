@@ -7,16 +7,20 @@ import {
 import { cn } from "@/lib/utils";
 import { SETTINGS_CARD_CLASS } from "./SettingsPageLayout";
 
-type Choice<T extends string> = { id: T; label: string; description: string };
+export type SettingChoice<T extends string> = { id: T; label: string; description: string };
 
-const MODE_CHOICES: Choice<ReviewTestCoverageMode>[] = REVIEW_TEST_COVERAGE_MODES.map((id) => ({
-  id,
-  label: REVIEW_TEST_COVERAGE_LABELS[id],
-  description: REVIEW_TEST_COVERAGE_DESCRIPTIONS[id],
-}));
+const MODE_CHOICES: SettingChoice<ReviewTestCoverageMode>[] = REVIEW_TEST_COVERAGE_MODES.map(
+  (id) => ({
+    id,
+    label: REVIEW_TEST_COVERAGE_LABELS[id],
+    description: REVIEW_TEST_COVERAGE_DESCRIPTIONS[id],
+  }),
+);
 
-function TestCoverageChoices<T extends string>({
+/** A titled radio group whose every choice carries its explanation. */
+export function SettingChoices<T extends string>({
   name,
+  heading,
   description,
   choices,
   value,
@@ -24,8 +28,9 @@ function TestCoverageChoices<T extends string>({
   disabled,
 }: {
   name: string;
+  heading: string;
   description: string;
-  choices: Choice<T>[];
+  choices: SettingChoice<T>[];
   value: T;
   onChange: (value: T) => void;
   disabled?: boolean;
@@ -34,7 +39,7 @@ function TestCoverageChoices<T extends string>({
   return (
     <div>
       <h3 className="text-sm font-medium text-foreground" id={headingId}>
-        Test coverage
+        {heading}
       </h3>
       <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">{description}</p>
       <div
@@ -88,8 +93,9 @@ export function ReviewTestCoverageSetting({
   disabled?: boolean;
 }) {
   return (
-    <TestCoverageChoices
+    <SettingChoices
       name="review-test-coverage"
+      heading="Test coverage"
       description="How strongly single reviews, Multi Reviews and build pipeline reviews ask for tests. Bugs and security problems are reported the same way in both modes. A project can choose its own in its settings, and a review already running keeps the choice it started with."
       choices={MODE_CHOICES}
       value={value}
@@ -112,8 +118,9 @@ export function ProjectReviewTestCoverageSetting({
   disabled?: boolean;
 }) {
   return (
-    <TestCoverageChoices<ReviewTestCoverageMode | "app-default">
+    <SettingChoices<ReviewTestCoverageMode | "app-default">
       name="project-review-test-coverage"
+      heading="Test coverage"
       description="How strongly reviews of this project ask for tests. Bugs and security problems are reported the same way in both modes. A review already running keeps the choice it started with."
       choices={[
         {

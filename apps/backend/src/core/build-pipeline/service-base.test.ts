@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 import { promises as fs } from "node:fs";
 
@@ -71,8 +72,8 @@ describe("BuildPipelineService", () => {
 
   test("admits one equivalent start across two backend processes", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-admission-"));
-    const firstStorage = new StorageService(dataDir);
-    const secondStorage = new StorageService(dataDir);
+    const firstStorage = validatesBeforeReview(new StorageService(dataDir));
+    const secondStorage = validatesBeforeReview(new StorageService(dataDir));
     await Promise.all([firstStorage.init(), secondStorage.init()]);
     await firstStorage.addEnvironment({
       id: "env-1",
@@ -168,8 +169,8 @@ describe("BuildPipelineService", () => {
 
   test("canonicalizes immutable admission identity and ignores mutable source metadata", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-canonical-"));
-    const firstStorage = new StorageService(dataDir);
-    const secondStorage = new StorageService(dataDir);
+    const firstStorage = validatesBeforeReview(new StorageService(dataDir));
+    const secondStorage = validatesBeforeReview(new StorageService(dataDir));
     await Promise.all([firstStorage.init(), secondStorage.init()]);
     await firstStorage.addEnvironment({
       id: "env-1",
@@ -237,7 +238,7 @@ describe("BuildPipelineService", () => {
 
   test("keeps distinct immutable admission identities separate", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-distinct-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     for (const id of ["env-1", "env-2"]) {
       await storage.addEnvironment({
@@ -304,8 +305,8 @@ describe("BuildPipelineService", () => {
 
   test("admits one concurrent new-environment start and preserves its naming prompt", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-new-env-"));
-    const firstStorage = new StorageService(dataDir);
-    const secondStorage = new StorageService(dataDir);
+    const firstStorage = validatesBeforeReview(new StorageService(dataDir));
+    const secondStorage = validatesBeforeReview(new StorageService(dataDir));
     await Promise.all([firstStorage.init(), secondStorage.init()]);
     const createEnvironment = mock(async (args: Record<string, unknown>) => {
       const environment = {
@@ -362,7 +363,7 @@ describe("BuildPipelineService", () => {
 
   test("rejects a malformed snapshot returned by admission", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-malformed-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     await storage.addEnvironment({
       id: "env-1",
@@ -413,7 +414,7 @@ describe("BuildPipelineService", () => {
     const dataDir = await fs.mkdtemp(
       path.join(tmpdir(), "orkestrator-pipeline-production-provider-"),
     );
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     await storage.addEnvironment({
       id: "env-1",
@@ -1245,7 +1246,7 @@ describe("BuildPipelineService", () => {
 
   test("fails a local build cleanly when the project has no host checkout", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-no-checkout-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     // What `create_environment` now answers for a remote-only project.
     const rejection = "Project has no local path - cannot create a local worktree";
@@ -1398,7 +1399,7 @@ describe("BuildPipelineService", () => {
             return { result: "applied", sessionId, interactionId, revision: 1 };
           },
         };
-        const concurrentStorage = new StorageService(controls.dataDir);
+        const concurrentStorage = validatesBeforeReview(new StorageService(controls.dataDir));
         await concurrentStorage.init();
         const concurrentService = new BuildPipelineService(
           concurrentStorage,

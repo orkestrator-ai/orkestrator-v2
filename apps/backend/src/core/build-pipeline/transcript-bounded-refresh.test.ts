@@ -21,6 +21,7 @@ import {
   type TranscriptSummaryState,
 } from "./transcript-bounded-refresh.js";
 import { BuildPipelineTranscriptCheckpoints } from "./transcript-checkpoints.js";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 interface Row {
   id: string;
@@ -119,7 +120,7 @@ async function withCheckpoints(
   }) => Promise<void>,
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-bounded-refresh-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   const checkpoints = new BuildPipelineTranscriptCheckpoints(storage);
   const session: PipelineSession = {

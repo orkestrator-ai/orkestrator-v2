@@ -21,6 +21,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import { resolvePipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import type { TicketOperationSnapshot } from "@orkestrator/protocol/contract/domains/pipelines";
 import {
@@ -447,16 +448,21 @@ export function useBuildPipeline() {
         const reviewTestCoverage = target
           ? resolveReviewTestCoverageMode(config.global, config.repositories[ticket.projectId])
           : undefined;
+        const pipelineTestOrder = target
+          ? resolvePipelineTestOrder(config.repositories[ticket.projectId])
+          : undefined;
         const launch = (input: Parameters<LaunchesApi["launchBuildPipeline"]>[0]) =>
           routed
             ? backendForScope(launcher).launchBuildPipeline({
                 ...input,
                 ...(reviewTestCoverage ? { reviewTestCoverage } : {}),
+                ...(pipelineTestOrder ? { pipelineTestOrder } : {}),
                 nodeId: target ? (target.machine ?? null) : scope.nodeId,
               })
             : owner.launchBuildPipeline({
                 ...input,
                 ...(reviewTestCoverage ? { reviewTestCoverage } : {}),
+                ...(pipelineTestOrder ? { pipelineTestOrder } : {}),
               });
         const status = (requestId: string) =>
           owner.getTicketOperation({

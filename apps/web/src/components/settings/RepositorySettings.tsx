@@ -53,6 +53,8 @@ import { ProjectIconImage } from "@/components/federation/MachineDot";
 import type { Project, RepositoryConfig, PortMapping, PortProtocol } from "@/types";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import { SettingsPageLayout } from "./SettingsPageLayout";
+import { PipelineTestOrderSetting } from "./PipelineTestOrderSetting";
+import { resolvePipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import { ProjectReviewTestCoverageSetting } from "./ReviewTestCoverageSetting";
 import { settingChange, useSettingsSave } from "./useSettingsSave";
 import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
@@ -140,6 +142,9 @@ export function RepositorySettings({
     initialConfig.coordinatorOtherEnvironments === true,
   );
   const [reviewTestCoverage, setReviewTestCoverage] = useState(initialConfig.reviewTestCoverage);
+  const [pipelineTestOrder, setPipelineTestOrder] = useState(() =>
+    resolvePipelineTestOrder(initialConfig),
+  );
   // The record the form was loaded from: a save sends only what differs from it.
   const [baselineProject, setBaselineProject] = useState(project);
   const [baselineConfig, setBaselineConfig] = useState<RepositoryConfig>(initialConfig);
@@ -216,6 +221,7 @@ export function RepositorySettings({
       setAuthorizedMerge(repoConfig.authorizedMerge ?? "off");
       setCoordinatorOtherEnvironments(repoConfig.coordinatorOtherEnvironments === true);
       setReviewTestCoverage(repoConfig.reviewTestCoverage);
+      setPipelineTestOrder(resolvePipelineTestOrder(repoConfig));
     }
   }
   // A reset (or close) abandons any remote read still in flight.
@@ -493,6 +499,7 @@ export function RepositorySettings({
       authorizedMerge,
       coordinatorOtherEnvironments,
       reviewTestCoverage,
+      pipelineTestOrder,
     ]),
     // Advance only fields a settled receipt proves were written, whichever
     // path observed it; a partial project save may prove only the settings.
@@ -590,6 +597,7 @@ export function RepositorySettings({
         authorizedMerge,
         coordinatorOtherEnvironments: coordinatorOtherEnvironments ? true : undefined,
         reviewTestCoverage,
+        pipelineTestOrder,
       };
 
       // Only the edited fields travel; the backend merges them onto its own
@@ -643,6 +651,7 @@ export function RepositorySettings({
     setEntryPort(repoConfig.entryPort != null ? String(repoConfig.entryPort) : "");
     setAuthorizedMerge(repoConfig.authorizedMerge ?? "off");
     setReviewTestCoverage(repoConfig.reviewTestCoverage);
+    setPipelineTestOrder(resolvePipelineTestOrder(repoConfig));
     onOpenChange(false);
   };
 
@@ -667,7 +676,7 @@ export function RepositorySettings({
       label: AGENT_PLATFORM_LABELS[platform],
       icon: <AgentPlatformIcon platform={platform} accent className="h-4 w-4" />,
     })),
-    { id: "review", label: "Review", icon: <Eye className="h-4 w-4" /> },
+    { id: "review", label: "Review & tests", icon: <Eye className="h-4 w-4" /> },
     { id: "ports", label: "Ports", icon: <Network className="h-4 w-4" /> },
     { id: "files", label: "Files", icon: <FileText className="h-4 w-4" /> },
     { id: "coordinator", label: "Coordinator", icon: <Bot className="h-4 w-4" /> },
@@ -890,12 +899,19 @@ export function RepositorySettings({
         );
       case "review":
         return (
-          <ProjectReviewTestCoverageSetting
-            value={reviewTestCoverage}
-            appDefault={reviewTestCoverageMode(config.global.reviewTestCoverage)}
-            onChange={setReviewTestCoverage}
-            disabled={isSaving}
-          />
+          <div className="space-y-8">
+            <PipelineTestOrderSetting
+              value={pipelineTestOrder}
+              onChange={setPipelineTestOrder}
+              disabled={isSaving}
+            />
+            <ProjectReviewTestCoverageSetting
+              value={reviewTestCoverage}
+              appDefault={reviewTestCoverageMode(config.global.reviewTestCoverage)}
+              onChange={setReviewTestCoverage}
+              disabled={isSaving}
+            />
+          </div>
         );
       case "capabilities":
         return <ProjectCapabilitiesSection projectId={project.id} />;

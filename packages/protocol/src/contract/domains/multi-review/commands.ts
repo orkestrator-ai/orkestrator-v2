@@ -19,6 +19,7 @@ import { NullableProjectionSchema, ToolDetailsSchema } from "../native-sessions/
 import { CodeRewindPreviewSchema } from "../pipelines/schemas.js";
 import { multiReviewDomain } from "./domain.js";
 import {
+  ChangeTestScanSchema,
   GetMultiReviewWorkflowResultSchema,
   ListMultiReviewWorkflowsResultSchema,
   MultiReviewReviewerHistoryPageSchema,
@@ -149,6 +150,29 @@ export const getReviewValidationTestsCommand = defineCommand({
     resultId: Schema.String,
   }),
   result: ReviewValidationTestReportSchema,
+  critical: [],
+});
+
+/**
+ * Finds the tests a change uses directly and which earlier results its later
+ * commits may have changed (`core/test-selection/scanner.ts`). Reads the
+ * checkout only. A supervisor calls it in-process; no client does.
+ */
+export const scanChangeTestsCommand = defineCommand({
+  domain: multiReviewDomain,
+  name: "scan_change_tests",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({
+    environmentId: Schema.String,
+    targetBranch: Schema.String,
+    listed: Schema.Array(Schema.String),
+    since: Schema.Array(
+      Schema.Struct({ headRef: Schema.String, tests: Schema.Array(Schema.String) }),
+    ),
+  }),
+  result: ChangeTestScanSchema,
   critical: [],
 });
 
@@ -413,6 +437,7 @@ export const MULTI_REVIEW_COMMANDS = [
   runReviewValidationCommandNowCommand,
   getReviewValidationOutputCommand,
   getReviewValidationTestsCommand,
+  scanChangeTestsCommand,
   getMultiReviewWorkflowCommand,
   listMultiReviewWorkflowsCommand,
   getMultiReviewReviewerTranscriptCommand,

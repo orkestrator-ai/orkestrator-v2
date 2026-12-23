@@ -1,4 +1,5 @@
 import { normalizeAgentSettings } from "@orkestrator/protocol/agent-settings";
+import { DEFAULT_PIPELINE_TEST_ORDER } from "@orkestrator/protocol/pipeline-test-order";
 import { deepEqualJson } from "@/lib/chat/message-identity";
 import type { RepositoryConfig } from "@/types";
 
@@ -13,6 +14,7 @@ const EDITABLE_KEYS = [
   "coordinatorOtherEnvironments",
   "authorizedMerge",
   "reviewTestCoverage",
+  "pipelineTestOrder",
 ] as const satisfies readonly (keyof RepositoryConfig)[];
 
 /** A stored record in the exact shape the dialog would save it. */
@@ -35,6 +37,11 @@ export function editableRepositorySettings(config: RepositoryConfig): Repository
     coordinatorOtherEnvironments: config.coordinatorOtherEnvironments === true ? true : undefined,
     // Absent is "Use app default".
     reviewTestCoverage: config.reviewTestCoverage,
+    // Absent is the default order.
+    pipelineTestOrder:
+      config.pipelineTestOrder === DEFAULT_PIPELINE_TEST_ORDER
+        ? undefined
+        : config.pipelineTestOrder,
   };
 }
 

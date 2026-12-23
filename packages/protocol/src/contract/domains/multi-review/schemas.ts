@@ -207,6 +207,16 @@ export const ReviewValidationTestReportSchema = modelRecord<ReviewValidationTest
   omitted: Schema.Finite,
 });
 
+/**
+ * `scan_change_tests`: the scan behind a change's test list. The backend checks
+ * the whole value with `isChangeTestScan` before answering.
+ */
+export const ChangeTestScanSchema = Schema.Struct({
+  head: Schema.String,
+  testFileCount: Schema.Finite,
+  config: Schema.NullOr(Schema.String),
+});
+
 /** `get_review_validation_output`: one command's bounded output tails. */
 export const ReviewValidationOutputSchema = modelRecord<ReviewValidationOutput>()({
   resultId: Schema.String,

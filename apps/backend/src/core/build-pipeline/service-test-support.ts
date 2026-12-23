@@ -1,6 +1,7 @@
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import type { BuildPipelineServiceOptions } from "./context.js";
 import { expect } from "bun:test";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 import { promises as fs } from "node:fs";
 
@@ -228,6 +229,10 @@ export async function withService(
   options: {
     modelCatalog?: import("@orkestrator/protocol/native-agent").AgentModel[];
     beforeProvider?: () => void;
+    /** Leaves the project without a saved test order, so its builds test after the fixes. */
+    defaultTestOrder?: boolean;
+    /** Answers a backend command first; undefined falls through to the defaults. */
+    intercept?: (command: string, args: Record<string, unknown>) => unknown;
     realKanban?: boolean;
     toolMode?: boolean;
     workflowResultsWithoutTools?: boolean;
@@ -256,7 +261,9 @@ export async function withService(
   } = {},
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-runner-"));
-  const storage = new StorageService(dataDir);
+  const storage = options.defaultTestOrder
+    ? new StorageService(dataDir)
+    : validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   await storage.addEnvironment({
     id: "env-1",
@@ -328,6 +335,8 @@ export async function withService(
       controls.failCommandsOnce.set(command, transient - 1);
       throw new Error(`${command} failed transiently`);
     }
+    const intercepted = await options.intercept?.(command, args);
+    if (intercepted !== undefined) return intercepted as T;
     if (command === "detect_pr_local" || command === "detect_pr") {
       return controls.detection as T;
     }

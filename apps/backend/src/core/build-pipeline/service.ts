@@ -32,6 +32,7 @@ import type { ProvisionalFindingSink } from "../review/index.js";
 import type { CompletedBuildAttempt } from "./completed-build.js";
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import type { PipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import type {
   BuildPipelineCodeRewindPreview,
   BuildPipeline,
@@ -196,6 +197,8 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     reservedId?: string,
     /** The mode of the project another machine started this build for; else the settings decide. */
     launchReviewTestCoverage?: ReviewTestCoverageMode,
+    /** That project's test order; else this machine's project setting decides. */
+    launchTestOrder?: PipelineTestOrder,
   ): Promise<BuildPipeline> {
     return this.lifecycle.start(
       input,
@@ -204,6 +207,7 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
       ticketOperationId,
       reservedId,
       launchReviewTestCoverage,
+      launchTestOrder,
     );
   }
 

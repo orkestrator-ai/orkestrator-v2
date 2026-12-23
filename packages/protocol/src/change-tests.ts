@@ -1,0 +1,473 @@
+/**
+ * The tests one change needs: the list an agent hands over, the list
+ * Orkestrator checked and extended, and what each entry's run recorded.
+ *
+ * Workflow-independent on purpose. The build pipeline's Test step
+ * (`apps/backend/src/core/build-pipeline/test-step.ts`) keeps a
+ * {@link ChangeTestState} on its record; another workflow can keep its own.
+ * The logic that builds and settles a state lives in
+ * `apps/backend/src/core/test-selection/`.
+ *
+ * Browser-safe. See `docs/architecture/test-step.md`.
+ */
+
+import {
+  VALIDATION_FAILURE_VERDICTS,
+  type ValidationFailureVerdict,
+} from "./validation-failure-triage.js";
+
+export const CHANGE_TEST_LIMITS = Object.freeze({
+  /** Entries an agent may submit. */
+  submitted: 400,
+  /** Entries a checked list keeps; a longer one becomes the full suite. */
+  items: 1_500,
+  target: 1_024,
+  command: 4_096,
+  reason: 300,
+  checks: 12,
+  notes: 20,
+  note: 600,
+  runs: 20,
+});
+
+/** One test an agent says the change needs. */
+export interface SubmittedTest {
+  /** `file`: a test file's repository path. `command`: a command to run as written. */
+  kind: "file" | "command";
+  target: string;
+  reason: string;
+}
+
+/**
+ * The list a Build or Fix turn hands over. Orkestrator treats it as a claim:
+ * it adds what is missing and says what it could not check.
+ */
+export interface SubmittedTestList {
+  tests: SubmittedTest[];
+  /** The project's format, lint and type check commands. */
+  checks: string[];
+  /** How this project runs named test files, with `{files}` where they go. */
+  testFilesCommand: string | null;
+  /** The command that runs the project's whole test suite. */
+  fullSuiteCommand: string | null;
+  /** What no listed test covers. */
+  notCovered: string[];
+  /** Why the list is empty; null when it is not. */
+  noTestsReason: string | null;
+}
+
+export const SUBMITTED_TEST_LIST_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "tests",
+    "checks",
+    "testFilesCommand",
+    "fullSuiteCommand",
+    "notCovered",
+    "noTestsReason",
+  ],
+  properties: {
+    tests: {
+      type: "array",
+      description: "Every test the whole change needs, not only what this turn edited.",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["kind", "target", "reason"],
+        properties: {
+          kind: { type: "string", enum: ["file", "command"] },
+          target: {
+            type: "string",
+            description:
+              "A test file's path from the repository root, or a complete command run from the root.",
+          },
+          reason: { type: "string", description: "Why the change needs it, in one sentence." },
+        },
+      },
+    },
+    checks: {
+      type: "array",
+      items: { type: "string" },
+      description: "The project's format, lint and type check commands.",
+    },
+    testFilesCommand: {
+      type: ["string", "null"],
+      description: "How this project runs named test files, with {files} where the paths go.",
+    },
+    fullSuiteCommand: {
+      type: ["string", "null"],
+      description: "The command that runs the whole test suite. It is recorded, not run now.",
+    },
+    notCovered: { type: "array", items: { type: "string" } },
+    noTestsReason: {
+      type: ["string", "null"],
+      description: "Only for an empty list: why this change needs no test.",
+    },
+  },
+};
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const text = (value: unknown, max: number): value is string =>
+  typeof value === "string" && value.length <= max && !value.includes("\0");
+const filled = (value: unknown, max: number): value is string =>
+  text(value, max) && value.trim().length > 0;
+const uint = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0;
+const sha = (value: unknown): value is string =>
+  typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+const date = (value: unknown): value is string =>
+  typeof value === "string" && Number.isFinite(Date.parse(value));
+const optional = (value: unknown, check: (value: unknown) => boolean): boolean =>
+  value === undefined || check(value);
+
+/** A repository path that stays inside the repository. */
+export function isRepositoryTestPath(value: string): boolean {
+  return (
+    value.length > 0 &&
+    !value.startsWith("/") &&
+    !value.startsWith("-") &&
+    !value.includes("\\") &&
+    !/[\0\r\n]/.test(value) &&
+    !value.split("/").some((part) => part === ".." || part === "")
+  );
+}
+
+const clip = (value: string, max: number): string =>
+  value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+
+/** Reads a submitted list, or throws with what to correct. */
+export function parseSubmittedTestList(value: unknown): SubmittedTestList {
+  if (!record(value)) throw new Error("testList must be an object");
+  const limits = CHANGE_TEST_LIMITS;
+  if (!Array.isArray(value.tests) || value.tests.length > limits.submitted) {
+    throw new Error(`testList.tests must be an array of at most ${limits.submitted} entries`);
+  }
+  const tests = value.tests.map((entry: unknown, index): SubmittedTest => {
+    if (
+      !record(entry) ||
+      (entry.kind !== "file" && entry.kind !== "command") ||
+      !filled(entry.target, entry.kind === "file" ? limits.target : limits.command) ||
+      typeof entry.reason !== "string"
+    ) {
+      throw new Error(`testList.tests[${index}] needs a kind, a target and a reason`);
+    }
+    const target = entry.target.trim().replace(/^\.\//, "");
+    if (entry.kind === "file" && !isRepositoryTestPath(target)) {
+      throw new Error(
+        `testList.tests[${index}].target must be a path from the repository root, without ".."`,
+      );
+    }
+    return { kind: entry.kind, target, reason: clip(entry.reason.trim(), limits.reason) };
+  });
+  const commands = (list: unknown, name: string, max: number, length: number): string[] => {
+    if (!Array.isArray(list) || !list.every((entry) => typeof entry === "string")) {
+      throw new Error(`testList.${name} must be an array of strings`);
+    }
+    return (list as string[])
+      .map((entry) => clip(entry.trim(), length))
+      .filter(Boolean)
+      .slice(0, max);
+  };
+  const command = (candidate: unknown, name: string): string | null => {
+    if (candidate === null || candidate === undefined) return null;
+    if (!text(candidate, limits.command)) throw new Error(`testList.${name} is too long`);
+    return candidate.trim() || null;
+  };
+  const testFilesCommand = command(value.testFilesCommand, "testFilesCommand");
+  if (testFilesCommand && !testFilesCommand.includes("{files}")) {
+    throw new Error("testList.testFilesCommand must contain {files} where the test paths go");
+  }
+  const noTestsReason =
+    typeof value.noTestsReason === "string" && value.noTestsReason.trim()
+      ? clip(value.noTestsReason.trim(), limits.note)
+      : null;
+  return {
+    tests,
+    checks: commands(value.checks, "checks", limits.checks, limits.command),
+    testFilesCommand,
+    fullSuiteCommand: command(value.fullSuiteCommand, "fullSuiteCommand"),
+    notCovered: commands(value.notCovered, "notCovered", limits.notes, limits.note),
+    noTestsReason,
+  };
+}
+
+/** Who put an entry on the list. Orkestrator's own entries cannot be removed by an agent. */
+export const CHANGE_TEST_SOURCES = ["build", "fix", "orkestrator", "project-rule"] as const;
+export type ChangeTestSource = (typeof CHANGE_TEST_SOURCES)[number];
+
+export const CHANGE_TEST_SOURCE_LABELS: Record<ChangeTestSource, string> = {
+  build: "Build",
+  fix: "Fix",
+  orkestrator: "Orkestrator",
+  "project-rule": "Project rule",
+};
+
+/**
+ * - `pending`: has not run, or its result no longer applies.
+ * - `skipped`: it ran and every test in it skipped itself.
+ * - `unfinished`: it started, or should have, and gave no result.
+ */
+export const CHANGE_TEST_STATUSES = [
+  "pending",
+  "passed",
+  "failed",
+  "skipped",
+  "unfinished",
+] as const;
+export type ChangeTestStatus = (typeof CHANGE_TEST_STATUSES)[number];
+
+export interface ChangeTestItem {
+  /** Stable within a state. */
+  id: string;
+  /** `check` is a format, lint or type check; `command` a suite or a named command. */
+  kind: "file" | "command" | "check";
+  target: string;
+  addedBy: ChangeTestSource;
+  reason: string;
+  status: ChangeTestStatus;
+  /** The commit the result is for. */
+  headRef?: string;
+  /** The validation run and command that gave the result. */
+  runId?: string;
+  commandId?: string;
+  durationMs?: number;
+  /** Times it started. */
+  attempts?: number;
+  /** Why it ran, or has to run, more than once. */
+  rerunReason?: string;
+  /** The failure triage's worst verdict on a failed entry; `unrelated` was not caused by the change. */
+  verdict?: ValidationFailureVerdict;
+  /** What went wrong, or what the status leaves out. */
+  detail?: string;
+  /** The suite entry whose run includes this file, so it is not run on its own. */
+  coveredBy?: string;
+  /** Every failure in it also happens without the change, on the target branch. */
+  alreadyBroken?: true;
+}
+
+/** A list handed over by one step and not checked yet. */
+export interface ChangeTestHandover {
+  by: "build" | "fix";
+  list: SubmittedTestList;
+}
+
+export interface ChangeTestRun {
+  runId: string;
+  headRef: string;
+  startedAt: string;
+  completedAt?: string;
+  /** Entries it was started for. */
+  items: number;
+  /** Why this run was needed after an earlier one. */
+  reason?: string;
+}
+
+export interface ChangeTestState {
+  version: 1;
+  /** `finished` once every entry has a result, or no further run can give one. */
+  status: "listed" | "running" | "finished";
+  /** The commit the list was checked against. */
+  headRef?: string;
+  items: ChangeTestItem[];
+  /** Files the whole suite has, for the list's size against it. */
+  suiteFiles?: number;
+  /** Why the list has the size it has. */
+  notes: string[];
+  /** What no listed test covers, or could not be checked. */
+  notCovered: string[];
+  runs: ChangeTestRun[];
+  /** Runs since the last code change, bounded so a test that never ends stops the step. */
+  attempts: number;
+  /** The checked list as it was handed over: its commands say how to run the entries. */
+  submission?: SubmittedTestList;
+  /** Lists handed over since the last check, oldest first, at most one per step. */
+  handovers?: ChangeTestHandover[];
+  /** The failures the last repair was asked for, so the same ones are not sent round again. */
+  repair?: { headRef: string; targets: string[] };
+  /** What is wrong with the handed-over list, once a step was asked to correct it. */
+  listProblem?: string;
+}
+
+/** Keeps a newly handed-over list until it is checked; a step's newer list replaces its older one. */
+export function handOverTests(
+  state: ChangeTestState | undefined,
+  by: ChangeTestHandover["by"],
+  list: SubmittedTestList,
+): ChangeTestState {
+  const base = state ?? newChangeTestState();
+  return {
+    ...base,
+    handovers: [...(base.handovers ?? []).filter((entry) => entry.by !== by), { by, list }],
+  };
+}
+
+export function newChangeTestState(): ChangeTestState {
+  return {
+    version: 1,
+    status: "listed",
+    items: [],
+    notes: [],
+    notCovered: [],
+    runs: [],
+    attempts: 0,
+  };
+}
+
+function isChangeTestItem(value: unknown): value is ChangeTestItem {
+  const limits = CHANGE_TEST_LIMITS;
+  return (
+    record(value) &&
+    filled(value.id, 64) &&
+    (value.kind === "file" || value.kind === "command" || value.kind === "check") &&
+    filled(value.target, limits.command) &&
+    CHANGE_TEST_SOURCES.includes(value.addedBy as ChangeTestSource) &&
+    text(value.reason, limits.reason) &&
+    CHANGE_TEST_STATUSES.includes(value.status as ChangeTestStatus) &&
+    optional(value.headRef, sha) &&
+    optional(value.runId, (entry) => filled(entry, 200)) &&
+    optional(value.commandId, (entry) => filled(entry, 64)) &&
+    optional(value.durationMs, uint) &&
+    optional(value.attempts, uint) &&
+    optional(value.rerunReason, (entry) => text(entry, limits.reason)) &&
+    optional(value.verdict, (entry) =>
+      VALIDATION_FAILURE_VERDICTS.includes(entry as ValidationFailureVerdict),
+    ) &&
+    optional(value.detail, (entry) => text(entry, limits.note)) &&
+    optional(value.coveredBy, (entry) => filled(entry, 64)) &&
+    optional(value.alreadyBroken, (entry) => entry === true)
+  );
+}
+
+function isSubmittedTestList(value: unknown): value is SubmittedTestList {
+  try {
+    parseSubmittedTestList(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isChangeTestState(value: unknown): value is ChangeTestState {
+  const limits = CHANGE_TEST_LIMITS;
+  const notes = (list: unknown): boolean =>
+    Array.isArray(list) &&
+    list.length <= limits.notes &&
+    list.every((entry) => text(entry, limits.note));
+  return (
+    record(value) &&
+    value.version === 1 &&
+    (value.status === "listed" || value.status === "running" || value.status === "finished") &&
+    optional(value.headRef, sha) &&
+    Array.isArray(value.items) &&
+    // Suites and checks come on top of the bounded file list.
+    value.items.length <= limits.items + 100 &&
+    value.items.every(isChangeTestItem) &&
+    new Set(value.items.map((item) => item.id)).size === value.items.length &&
+    optional(value.suiteFiles, uint) &&
+    notes(value.notes) &&
+    notes(value.notCovered) &&
+    Array.isArray(value.runs) &&
+    value.runs.length <= limits.runs &&
+    value.runs.every(
+      (run) =>
+        record(run) &&
+        filled(run.runId, 200) &&
+        sha(run.headRef) &&
+        date(run.startedAt) &&
+        optional(run.completedAt, date) &&
+        uint(run.items) &&
+        optional(run.reason, (entry) => text(entry, limits.note)),
+    ) &&
+    uint(value.attempts) &&
+    optional(value.submission, isSubmittedTestList) &&
+    optional(
+      value.handovers,
+      (entries) =>
+        Array.isArray(entries) &&
+        entries.length <= 2 &&
+        entries.every(
+          (entry) =>
+            record(entry) &&
+            (entry.by === "build" || entry.by === "fix") &&
+            isSubmittedTestList(entry.list),
+        ),
+    ) &&
+    optional(
+      value.repair,
+      (entry) =>
+        record(entry) &&
+        sha(entry.headRef) &&
+        Array.isArray(entry.targets) &&
+        entry.targets.length <= limits.items + 100 &&
+        entry.targets.every((target) => filled(target, limits.command)),
+    ) &&
+    optional(value.listProblem, (entry) => text(entry, limits.note))
+  );
+}
+
+/** Entries that keep a build from passing because they gave no result. */
+export function unsettledChangeTests(state: ChangeTestState): ChangeTestItem[] {
+  return state.items.filter((item) => item.status === "pending" || item.status === "unfinished");
+}
+
+/** A failed entry the evidence says was already broken, or is not the change's. */
+export function isPreExistingChangeTestFailure(item: ChangeTestItem): boolean {
+  return item.status === "failed" && item.verdict === "unrelated";
+}
+
+/** Failures the change has to answer for, or that the evidence cannot place. */
+export function blockingChangeTestFailures(state: ChangeTestState): ChangeTestItem[] {
+  return state.items.filter(
+    (item) => item.status === "failed" && !isPreExistingChangeTestFailure(item),
+  );
+}
+
+export interface ChangeTestCounts {
+  files: number;
+  commands: number;
+  checks: number;
+  passed: number;
+  failed: number;
+  preExisting: number;
+  skipped: number;
+  unsettled: number;
+  addedByOrkestrator: number;
+}
+
+export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
+  const count = (test: (item: ChangeTestItem) => boolean) => state.items.filter(test).length;
+  return {
+    files: count((item) => item.kind === "file"),
+    commands: count((item) => item.kind === "command"),
+    checks: count((item) => item.kind === "check"),
+    passed: count((item) => item.status === "passed"),
+    failed: blockingChangeTestFailures(state).length,
+    preExisting: count(isPreExistingChangeTestFailure),
+    skipped: count((item) => item.status === "skipped"),
+    unsettled: unsettledChangeTests(state).length,
+    addedByOrkestrator: count(
+      (item) => item.addedBy === "orkestrator" || item.addedBy === "project-rule",
+    ),
+  };
+}
+
+/** "Runs 12 of 5,208 test files, 1 suite and 3 checks." */
+export function changeTestSizeText(state: ChangeTestState): string {
+  const counts = countChangeTests(state);
+  const number = (value: number) => value.toLocaleString("en-US");
+  const parts = [
+    state.suiteFiles
+      ? `${number(counts.files)} of ${number(state.suiteFiles)} test files`
+      : `${number(counts.files)} test ${counts.files === 1 ? "file" : "files"}`,
+  ];
+  if (counts.commands) {
+    parts.push(
+      `${counts.commands} ${counts.commands === 1 ? "suite or command" : "suites or commands"}`,
+    );
+  }
+  if (counts.checks) parts.push(`${counts.checks} ${counts.checks === 1 ? "check" : "checks"}`);
+  const last = parts.pop()!;
+  return parts.length ? `${parts.join(", ")} and ${last}` : last;
+}

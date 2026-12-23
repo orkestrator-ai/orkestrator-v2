@@ -19,6 +19,10 @@ import {
   type ReviewContractValidationIssue,
 } from "@orkestrator/protocol/structured-review";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
+import {
+  IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
+  parseImplementationHandover,
+} from "@orkestrator/protocol/implementation-handover";
 import { validateGraphProvenance } from "@orkestrator/protocol/graphs/provenance";
 import { SUBORK_RESULT_KIND } from "@orkestrator/protocol/suborks";
 import { validateWorkflowJsonSchema } from "@orkestrator/protocol/workflow-json-schema";
@@ -588,6 +592,10 @@ const BUILT_IN_KINDS: readonly WorkflowResultKindDefinition[] = [
       finalContent: finalAddressFindingsResult,
     },
   ),
+  builtInKind("implementation-handover", () => IMPLEMENTATION_HANDOVER_JSON_SCHEMA, {
+    validator: parses(parseImplementationHandover),
+    finalContent: finalAddressFindingsResult,
+  }),
   builtInKind("verification-result", () => VERIFICATION_VERDICT_SCHEMA, {
     // Keep the old two-field shape compatible. The consumer records every
     // omitted snapshot criterion as not checked, including on current turns.

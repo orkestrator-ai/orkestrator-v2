@@ -9,6 +9,7 @@ import {
   type TicketLaunch,
 } from "@orkestrator/protocol/contract/domains/pipelines";
 import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import type { PipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import { intentFingerprint, requestKey } from "./public-api/operation-ledger.js";
 import { type Admission, MULTIPLE_CONTROLLERS, newTicketOperation } from "./ticket-operations.js";
 import { isRecordedProcessAlive } from "./process-identity.js";
@@ -461,6 +462,7 @@ export async function admitTicket(
   launch?: TicketLaunch,
   /** The mode of the project the ticket was opened in, for a build another machine runs. */
   reviewTestCoverage?: ReviewTestCoverageMode,
+  testOrder?: PipelineTestOrder,
 ) {
   // A leaf's own board launch is admitted by its one command node, which runs
   // it here (`ticket-launch-relay.ts`); a leaf never admits one itself.
@@ -536,6 +538,7 @@ export async function admitTicket(
           source,
           launch: launch!,
           ...(reviewTestCoverage ? { reviewTestCoverage } : {}),
+          ...(testOrder ? { pipelineTestOrder: testOrder } : {}),
         })
       : (localExecute?.(row.operationId) ?? launchBuildPipeline(input, context, row.operationId)),
   );
@@ -585,6 +588,7 @@ export type OwnerTicketLaunch = (
   ticketOperationId: string,
   context: CommandContext,
   reviewTestCoverage?: ReviewTestCoverageMode,
+  testOrder?: PipelineTestOrder,
 ) => Promise<BuildPipeline>;
 
 export function registerTicketAdmission(
@@ -616,7 +620,16 @@ export function registerTicketAdmission(
   register(
     executeTicketBuildCommand,
     async (
-      { controllerId, ownerId, operationId, projectId, source, launch, reviewTestCoverage },
+      {
+        controllerId,
+        ownerId,
+        operationId,
+        projectId,
+        source,
+        launch,
+        reviewTestCoverage,
+        pipelineTestOrder,
+      },
       context,
     ) => {
       attachedController({ controllerId }, context);
@@ -632,7 +645,13 @@ export function registerTicketAdmission(
           source !== (await sourceKey(context, ownerId, ownerId, projectId, target.kind, target.id))
         )
           throw new Error("This machine's project is not the ticket's repository");
-        return await runOwnerLaunch(launch, operationId, context, reviewTestCoverage);
+        return await runOwnerLaunch(
+          launch,
+          operationId,
+          context,
+          reviewTestCoverage,
+          pipelineTestOrder,
+        );
       } catch (error) {
         const local = await findLocal(context, projectId, operationId, null);
         if (local) return local;

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 import {
   BUILD_ENVIRONMENT_DELETED_COMMENT,
@@ -41,7 +42,7 @@ async function machine(): Promise<{
 }> {
   const dir = await fs.mkdtemp(path.join(tmpdir(), "ork-ticket-lifecycle-"));
   dirs.push(dir);
-  const storage = new StorageService(dir);
+  const storage = validatesBeforeReview(new StorageService(dir));
   await storage.init();
   stores.push(storage);
   const life = await lifecycleMachine(storage, "env-1", "project-1");

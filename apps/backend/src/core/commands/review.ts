@@ -1073,6 +1073,8 @@ export async function generateReviewPackage(
     additionalLimitations?: string[];
     expectedHead?: string;
     validationPlan?: ReviewValidationPlan;
+    /** False keeps the target branch's GitHub checks out of the failure triage. */
+    targetCi?: boolean;
   } = {},
 ): Promise<ReviewPackageReference> {
   const environment = await context.storage.getEnvironment(environmentId);
@@ -1213,6 +1215,7 @@ export async function generateReviewPackage(
     baseRef,
     headRef,
     changedFiles: changedFiles.map((file) => file.path),
+    ...(options.targetCi === false ? { targetCi: false } : {}),
     resources: [
       ...new Set(
         options.validationPlan?.commands.flatMap((command) =>

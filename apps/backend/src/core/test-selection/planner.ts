@@ -1,0 +1,158 @@
+/**
+ * Turns the entries that still need a run into one plan for the existing
+ * validation worker (`review/validation-worker.ts`), which queues for the
+ * machine, keeps waiting time out of time limits and survives a backend
+ * restart.
+ *
+ * Files are run in small groups, so a time limit or a stop loses at most one
+ * group: every finished command is a checkpoint.
+ */
+import path from "node:path";
+import type { ChangeTestItem, ChangeTestState } from "@orkestrator/protocol/change-tests";
+import type { ReviewValidationPlan } from "@orkestrator/protocol/review-workflow";
+import { matchesAny, type ChangeTestConfig } from "./config.js";
+import type { ChangeTestScan } from "./scanner.js";
+
+/** Commands one plan may hold (the worker's own bound is 32). */
+export const MAX_PLAN_COMMANDS = 30;
+/** Test files per command, unless that would need more commands than fit. */
+export const FILES_PER_COMMAND = 12;
+/** A longer command names its files through a list file instead. */
+export const MAX_INLINE_COMMAND_LENGTH = 700;
+
+const MINUTE = 60_000;
+const COMMAND_TIMEOUT_MS = 120 * MINUTE;
+const CHECK_TIMEOUT_MS = 30 * MINUTE;
+
+export interface PlannedTestRun {
+  plan: ReviewValidationPlan;
+  /** The entries each plan command settles. */
+  itemsByCommand: Map<string, string[]>;
+  /** Files to write into the workspace before the run, by path. */
+  listFiles: Array<{ path: string; contents: string }>;
+  /** Entries left for a later run because the plan is full. */
+  deferred: number;
+}
+
+const quote = (value: string): string =>
+  /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
+
+interface FileGroup {
+  template: string;
+  cwd: string;
+  /** The path as the command names it. */
+  name: (file: string) => string;
+  items: ChangeTestItem[];
+}
+
+function groupFiles(
+  items: ChangeTestItem[],
+  scan: Pick<ChangeTestScan, "files">,
+  config: ChangeTestConfig,
+  testFilesCommand: string | null,
+): FileGroup[] {
+  const packages = new Map(scan.files.map((file) => [file.file, file.package]));
+  const groups = new Map<string, FileGroup>();
+  for (const item of items) {
+    const runner = config.runners.find((candidate) => matchesAny(item.target, candidate.files));
+    const template = runner?.command ?? testFilesCommand;
+    // Without a command of the project's own, `bun test` runs a file from its
+    // package, where that package's settings apply.
+    const cwd = template ? "." : (packages.get(item.target) ?? ".");
+    const key = `${template ?? "bun"}\0${cwd}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        template: template ?? "bun test {files}",
+        cwd,
+        name: template
+          ? (file) => file
+          : (file) => `./${cwd === "." ? file : path.posix.relative(cwd, file)}`,
+        items: [],
+      };
+      groups.set(key, group);
+    }
+    group.items.push(item);
+  }
+  return [...groups.values()];
+}
+
+/** The entries a run started now would settle. */
+export function runnableItems(state: ChangeTestState): ChangeTestItem[] {
+  return state.items.filter((item) => item.status === "pending" && !item.coveredBy);
+}
+
+export function planTestRun(input: {
+  state: ChangeTestState;
+  scan: Pick<ChangeTestScan, "files" | "head">;
+  config: ChangeTestConfig;
+  /** Where list files go, relative to the workspace root. */
+  listDirectory: string;
+}): PlannedTestRun | null {
+  const { state, scan, config } = input;
+  const items = runnableItems(state);
+  if (items.length === 0) return null;
+  const commands: ReviewValidationPlan["commands"] = [];
+  const itemsByCommand = new Map<string, string[]>();
+  const listFiles: PlannedTestRun["listFiles"] = [];
+  let deferred = 0;
+  const push = (
+    command: string,
+    cwd: string,
+    settles: ChangeTestItem[],
+    options: { weight: 1 | 2; timeoutMs: number; scope: "changed" | "general" },
+  ): void => {
+    if (commands.length >= MAX_PLAN_COMMANDS) {
+      deferred += settles.length;
+      return;
+    }
+    const id = `test-${String(commands.length + 1).padStart(2, "0")}`;
+    commands.push({ id, command, cwd, dependsOn: [], resources: [], ...options });
+    itemsByCommand.set(
+      id,
+      settles.map((item) => item.id),
+    );
+  };
+
+  for (const item of items.filter((entry) => entry.kind === "check")) {
+    push(item.target, ".", [item], { weight: 1, timeoutMs: CHECK_TIMEOUT_MS, scope: "general" });
+  }
+  for (const item of items.filter((entry) => entry.kind === "command")) {
+    push(item.target, ".", [item], {
+      weight: 2,
+      timeoutMs: COMMAND_TIMEOUT_MS,
+      scope: "general",
+    });
+  }
+  const files = items.filter((entry) => entry.kind === "file");
+  const groups = groupFiles(files, scan, config, state.submission?.testFilesCommand ?? null);
+  // Each group may end in one part-full command.
+  const room = Math.max(1, MAX_PLAN_COMMANDS - commands.length - groups.length);
+  const size = Math.max(FILES_PER_COMMAND, Math.ceil(files.length / room));
+  for (const group of groups) {
+    for (let start = 0; start < group.items.length; start += size) {
+      const batch = group.items.slice(start, start + size);
+      const paths = batch.map((item) => group.name(item.target));
+      let command = group.template.replaceAll("{files}", () => paths.map(quote).join(" "));
+      if (command.length > MAX_INLINE_COMMAND_LENGTH && paths.every((file) => !/\s/.test(file))) {
+        const file = `${input.listDirectory}/tests-${String(commands.length + 1).padStart(2, "0")}.txt`;
+        const fromCwd = path.posix.relative(group.cwd, file);
+        command = group.template.replaceAll("{files}", () => `$(cat ${quote(fromCwd)})`);
+        if (commands.length < MAX_PLAN_COMMANDS) {
+          listFiles.push({ path: file, contents: `${paths.join("\n")}\n` });
+        }
+      }
+      push(command, group.cwd, batch, {
+        weight: batch.length > 3 ? 2 : 1,
+        timeoutMs: Math.min(COMMAND_TIMEOUT_MS, 15 * MINUTE + batch.length * MINUTE),
+        scope: "changed",
+      });
+    }
+  }
+  return {
+    plan: { headRef: scan.head, commands, limitations: [] },
+    itemsByCommand,
+    listFiles,
+    deferred,
+  };
+}

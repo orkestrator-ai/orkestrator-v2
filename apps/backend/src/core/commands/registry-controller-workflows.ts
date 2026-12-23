@@ -17,6 +17,7 @@ import {
   type StartBuildPipelineInput,
 } from "@orkestrator/protocol/build-pipeline";
 import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import { isPipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import {
   isLaunchMultiReviewActionInput,
   isMultiReviewModelSelection,
@@ -309,6 +310,7 @@ export function registerControllerWorkflowCommands(
       undefined,
       undefined,
       isReviewTestCoverageMode(args.reviewTestCoverage) ? args.reviewTestCoverage : undefined,
+      isPipelineTestOrder(args.pipelineTestOrder) ? args.pipelineTestOrder : undefined,
     );
   });
 

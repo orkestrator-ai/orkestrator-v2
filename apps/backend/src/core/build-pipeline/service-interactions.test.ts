@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 import { promises as fs } from "node:fs";
 
@@ -208,7 +209,7 @@ async function withService(
   ) => Promise<void>,
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-runner-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   await storage.addEnvironment({
     id: "env-1",
@@ -991,7 +992,7 @@ describe("BuildPipelineService", () => {
         allowOutcomeSave = resolve;
       });
       let blockedProviderResolved = false;
-      const concurrentStorage = new StorageService(controls.dataDir);
+      const concurrentStorage = validatesBeforeReview(new StorageService(controls.dataDir));
       await concurrentStorage.init();
       storage.updateAgentInteractionResolutionJournal = async (...args) => {
         const journal = await originalUpdateJournal(...args);
@@ -1847,7 +1848,7 @@ describe("BuildPipelineService", () => {
           return { result: "applied", sessionId, interactionId, revision: 2 };
         },
       });
-      const concurrentStorage = new StorageService(controls.dataDir);
+      const concurrentStorage = validatesBeforeReview(new StorageService(controls.dataDir));
       await concurrentStorage.init();
       const originalSave = storage.saveBuildPipeline.bind(storage);
       let diverted = false;
@@ -1902,7 +1903,7 @@ describe("BuildPipelineService", () => {
           return { result: "applied", sessionId, interactionId, revision: 2 };
         },
       });
-      const concurrentStorage = new StorageService(controls.dataDir);
+      const concurrentStorage = validatesBeforeReview(new StorageService(controls.dataDir));
       await concurrentStorage.init();
       const originalSave = storage.saveBuildPipeline.bind(storage);
       let diverted = false;
@@ -2206,7 +2207,7 @@ describe("BuildPipelineService", () => {
           return { result: "applied", sessionId, interactionId, revision: 2 };
         },
       });
-      const concurrentStorage = new StorageService(controls.dataDir);
+      const concurrentStorage = validatesBeforeReview(new StorageService(controls.dataDir));
       await concurrentStorage.init();
       const originalSave = storage.saveBuildPipeline.bind(storage);
       let diverted = false;

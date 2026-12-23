@@ -11,6 +11,8 @@ import {
   type PipelineQueuedSteerDelivery,
   type PipelineSession,
   type PipelineUserSteer,
+  isTestStep,
+  testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   nativeAgentSteerRejectionMessage,
@@ -146,7 +148,12 @@ function userMessageRejection(pipeline: BuildPipeline): Error | undefined {
   ) {
     return new Error("Messages cannot be sent during a multi-model review");
   }
-  if (pipeline.validationRun && !pipeline.reviewPackage) {
+  if (isTestStep(pipeline)) {
+    return new Error(
+      "The Test step is running the listed tests and has no agent to read a message. Restart the Fix step to change the work, or wait for the next step.",
+    );
+  }
+  if (!testsRunAfterFixes(pipeline) && pipeline.validationRun && !pipeline.reviewPackage) {
     return new Error(
       "Validation is running against a fixed snapshot. Pause or cancel preparation before changing the work.",
     );
@@ -341,7 +348,7 @@ export class BuildPipelineUserMessages {
       // result authoritative either. Invalidate conservatively before delivery.
       const phase = resumablePhase(candidate.phase);
       const session = sessionForCurrentPhase(candidate);
-      if (session && preparesReviewPackage(phase)) discardPreparationResult(session);
+      if (session && preparesReviewPackage(phase, candidate)) discardPreparationResult(session);
       await this.ctx.save(candidate, candidate.backendRevision);
       const result = await this.steerLiveTurn(candidate, message.text, requestId);
       if (result.kind === "steered" && result.waiting) {
@@ -427,7 +434,7 @@ export class BuildPipelineUserMessages {
     if (active?.state !== "running") return { kind: "not-sent" };
 
     const unconfirmed = (): LiveSteerResult => {
-      if (preparesReviewPackage(phase)) discardPreparationResult(session);
+      if (preparesReviewPackage(phase, pipeline)) discardPreparationResult(session);
       return {
         kind: "unconfirmed",
         error: new Error(
@@ -452,7 +459,7 @@ export class BuildPipelineUserMessages {
     }
     switch (outcome.outcome) {
       case "applied":
-        if (preparesReviewPackage(phase)) discardPreparationResult(session);
+        if (preparesReviewPackage(phase, pipeline)) discardPreparationResult(session);
         return outcome.reading === "waiting"
           ? { kind: "steered", waiting: { sessionId: session.sdkSessionId, runId: active.runId } }
           : { kind: "steered" };

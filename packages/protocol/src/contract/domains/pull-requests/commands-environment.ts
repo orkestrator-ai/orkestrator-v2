@@ -232,12 +232,14 @@ export const generateReviewPackageCommand = defineCommand({
     targetBranch: Schema.String,
     validationPlan: optionalUnknown,
     expectedHead: optionalUnknown,
+    targetCi: Schema.optionalKey(Schema.Boolean),
   }),
   result: ReviewPackageReferenceSchema,
+  // `targetCi`: ignored, the triage reads GitHub checks it was asked not to.
   // `expectedHead`: ignored, a package of a newer head is reviewed as this one.
   // `validationPlan`, `additionalLimitations`: ignored, the package drops what
   // the reviewers were told to check and what they were told it cannot show.
-  critical: ["expectedHead", "validationPlan", "additionalLimitations"],
+  critical: ["expectedHead", "validationPlan", "additionalLimitations", "targetCi"],
 });
 
 export const verifyReviewPackageCommand = defineCommand({

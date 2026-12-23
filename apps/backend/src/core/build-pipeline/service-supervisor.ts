@@ -31,6 +31,7 @@ import {
   reviewValidationStage,
   BRANCH_PUSH_SESSION_LABEL,
   MAX_PIPELINE_USER_MESSAGES,
+  testsRunAfterFixes,
   usesReviewFanout,
   executionModeForSessionPhase,
   pipelineReviewIssueCounts,
@@ -64,7 +65,6 @@ import {
   withUnattendedPolicy,
   type BuildStepSelection,
   WORKTREE_PROBE_ATTEMPTS,
-  SESSION_LABELS,
   PreSessionStageStartError,
   executionModeOverrideForPhase,
   DEFAULT_STALL_WARNING_MS,
@@ -148,7 +148,9 @@ import {
   readOnlyReviewSendOptions,
   readsReviewPackage,
   usesPackagePreparationSession,
+  buildPipelineSessionLabel,
 } from "./stages.js";
+import { BuildPipelineTestStep, testedPackagePath } from "./test-step.js";
 import {
   pipelineReviewPreparationInstructions,
   withBuildStepInstructions,
@@ -222,6 +224,9 @@ export class BuildPipelineSupervisor {
   /** Sends the journaled `pendingPromptAttempt`, at most once. */
   private readonly promptDispatch: BuildPipelinePromptDispatch;
 
+  /** Build's and Fix's test lists and the Test step of the order that tests after its fixes. */
+  private readonly testStep: BuildPipelineTestStep;
+
   /** Polls the slow checks stages handed to the pipeline (`long-checks.ts`). */
   readonly longChecks: BuildPipelineLongChecks;
 
@@ -239,6 +244,13 @@ export class BuildPipelineSupervisor {
       this.assertReviewPackageIntegrity(environmentId, reviewPackage),
     );
     this.promptDispatch = new BuildPipelinePromptDispatch(ctx, agents);
+    this.testStep = new BuildPipelineTestStep(ctx, {
+      startStage: (pipeline, sessionPhase, phase, override) =>
+        this.startStage(pipeline, sessionPhase, phase, override),
+      dispatchPending: (pipeline, provider) => this.dispatchPending(pipeline, provider),
+      awaitStructuredResult: (pipeline, provider, session, label) =>
+        this.recovery.awaitStructuredResult(pipeline, provider, session, label),
+    });
     this.longChecks = new BuildPipelineLongChecks({
       invoke: (command, args) => ctx.invoke(command, args),
       save: async (pipeline) => {
@@ -573,6 +585,18 @@ export class BuildPipelineSupervisor {
         await this.startReviewPackagePreparation(pipeline);
         return;
       }
+      if (testsRunAfterFixes(pipeline)) {
+        if (request.kind === "validation") {
+          await this.testStep.begin(pipeline);
+          return;
+        }
+        if (request.phase === "review") {
+          // The code may have moved since the package was sealed.
+          delete pipeline.reviewPackage;
+          await this.testStep.openReview(pipeline);
+          return;
+        }
+      }
       if (request.kind === "validation") {
         pipeline.phase = "preparing-package";
         if (!pipeline.validationRun) throw new Error("Validation restart plan is missing");
@@ -586,7 +610,8 @@ export class BuildPipelineSupervisor {
     if (pipeline.skipRequest) {
       const { phase } = pipeline.skipRequest;
       delete pipeline.skipRequest;
-      if (phase === "build" || phase === "rework") {
+      const testsNext = testsRunAfterFixes(pipeline) && phase !== "build" && phase !== "verify";
+      if (!testsNext && (phase === "build" || phase === "rework")) {
         await this.startReviewPackagePreparation(pipeline);
         return;
       }
@@ -605,9 +630,12 @@ export class BuildPipelineSupervisor {
         await this.recovery.deliverVerifiedWork(pipeline);
         return;
       }
-      await this.startStage(pipeline, "verify", "verifying");
+      if (testsNext) await this.testStep.begin(pipeline);
+      else await this.startStage(pipeline, "verify", "verifying");
       return;
     }
+
+    if (await this.testStep.advance(pipeline)) return;
 
     if (
       pipeline.stageRetryRequested &&
@@ -1106,7 +1134,16 @@ export class BuildPipelineSupervisor {
           })
         )
           return;
-        if (await this.pauseUnchangedRework(pipeline, session)) return;
+        // After failed tests the Test step decides, with the results at hand.
+        if (
+          (!testsRunAfterFixes(pipeline) || pipeline.verificationResult === "fail") &&
+          (await this.pauseUnchangedRework(pipeline, session))
+        )
+          return;
+        if (testsRunAfterFixes(pipeline)) {
+          await this.testStep.finishHandover(pipeline, provider, session);
+          return;
+        }
         if (usesPackagePreparationSession(pipeline)) {
           await this.startReviewPackagePreparation(pipeline);
           return;
@@ -1120,6 +1157,10 @@ export class BuildPipelineSupervisor {
         await this.finishReview(pipeline, provider, session);
         return;
       case "addressing-findings":
+        if (testsRunAfterFixes(pipeline)) {
+          await this.testStep.finishHandover(pipeline, provider, session);
+          return;
+        }
         await this.recovery.finishAddressFindings(pipeline, provider, session);
         return;
       case "verifying":
@@ -1421,6 +1462,8 @@ export class BuildPipelineSupervisor {
   }
 
   private async startVerifiedReviewOrPrepare(pipeline: BuildPipeline): Promise<void> {
+    // A package of test results is not one to review.
+    if (testedPackagePath(pipeline)) delete pipeline.reviewPackage;
     const reviewPackage = pipeline.reviewPackage;
     if (reviewPackage && "kind" in reviewPackage) {
       const verification = await this.ctx.invoke<{ valid: boolean; reason?: string }>(
@@ -1532,7 +1575,7 @@ export class BuildPipelineSupervisor {
       session.validationPlan ??= pipeline.activePromptContext?.validationPlan;
       delete pipeline.activePromptContext;
     }
-    if (preparesReviewPackage(phase)) discardPreparationResult(session);
+    if (preparesReviewPackage(phase, pipeline)) discardPreparationResult(session);
     if (rest.length) {
       pipeline.pendingUserMessages = rest;
     } else {
@@ -1621,6 +1664,12 @@ export class BuildPipelineSupervisor {
    * structured-result recovery and package generation in one state machine.
    */
   async startReviewPackagePreparation(pipeline: BuildPipeline): Promise<void> {
+    if (testsRunAfterFixes(pipeline)) {
+      // Nothing runs before this review, so there is nothing to plan.
+      delete pipeline.reviewPackage;
+      await this.testStep.openReview(pipeline);
+      return;
+    }
     const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
     const targetBranch = defaultPrTargetBranch(repository);
     if (pipeline.validationRun) {
@@ -1677,7 +1726,7 @@ export class BuildPipelineSupervisor {
     // Doing it the other way round leaves a window in which the phase is still
     // `reviewing` with nothing to drive it, which the branch above would have
     // to recover from by re-running every reviewer.
-    await this.startStage(pipeline, next.sessionPhase, next.phase);
+    await this.startAfterReview(pipeline, next);
     // Everything downstream reads `structuredReview`, which the fan-out has
     // already written. Dropping the record keeps the snapshot from carrying a
     // completed fan-out through the rest of the run — and makes a later review
@@ -1848,7 +1897,7 @@ export class BuildPipelineSupervisor {
         override?.label ??
         (sessionPhase === "pr" && pipeline.delivery?.policy === "push-no-pr"
           ? BRANCH_PUSH_SESSION_LABEL
-          : SESSION_LABELS[sessionPhase]);
+          : buildPipelineSessionLabel(pipeline, sessionPhase));
       // Stated rather than left to each provider's own default, so the sandbox a
       // stage runs under is one decision in one place and does not move when a
       // step pins a different harness.
@@ -1903,6 +1952,7 @@ export class BuildPipelineSupervisor {
       const dispatchResultKind = this.ctx.workflowResultKind(
         phase,
         schema === REVIEW_VALIDATION_PLAN_SCHEMA,
+        pipeline,
       );
       const resultTransport =
         schema !== undefined
@@ -2034,7 +2084,11 @@ export class BuildPipelineSupervisor {
       readOnlyReview,
       policy,
     } = dispatch;
-    const resultKind = this.ctx.workflowResultKind(phase, schema === REVIEW_VALIDATION_PLAN_SCHEMA);
+    const resultKind = this.ctx.workflowResultKind(
+      phase,
+      schema === REVIEW_VALIDATION_PLAN_SCHEMA,
+      pipeline,
+    );
     if (resultTransport === "tool-v1" && resultKind && this.ctx.options.workflowResults) {
       await this.ctx.options.workflowResults.prepare({
         resultKey: requestId,
@@ -2139,7 +2193,7 @@ export class BuildPipelineSupervisor {
     if (!phase) throw new Error("Interrupted stage is not resumable");
     const validationPlan = pipeline.activePromptContext?.validationPlan === true;
     const resultKind = session.structuredRequestId
-      ? this.ctx.workflowResultKind(phase, validationPlan)
+      ? this.ctx.workflowResultKind(phase, validationPlan, pipeline)
       : undefined;
     await this.sendStageFollowUp(pipeline, provider, session, {
       phase,
@@ -2167,7 +2221,7 @@ export class BuildPipelineSupervisor {
     }
     const validationPlan = pipeline.activePromptContext?.validationPlan === true;
     const resultKind = session.structuredRequestId
-      ? this.ctx.workflowResultKind(phase, validationPlan)
+      ? this.ctx.workflowResultKind(phase, validationPlan, pipeline)
       : undefined;
     session.usageLimitResends = (session.usageLimitResends ?? 0) + 1;
     await this.sendStageFollowUp(pipeline, provider, session, {
@@ -2404,8 +2458,20 @@ export class BuildPipelineSupervisor {
     const next = stageAfterReview(report, {
       addressRecordedValidation: await this.addressesRecordedValidation(pipeline),
     });
-    await this.startStage(pipeline, next.sessionPhase, next.phase);
+    await this.startAfterReview(pipeline, next);
     await this.ctx.consumeWorkflowResult(pipeline, session, requestId);
+  }
+
+  /** Opens what a review leads to: Fix, or the Test step or Verify after a clean one. */
+  private async startAfterReview(
+    pipeline: BuildPipeline,
+    next: ReturnType<typeof stageAfterReview>,
+  ): Promise<void> {
+    if (next.sessionPhase === "verify" && testsRunAfterFixes(pipeline)) {
+      await this.testStep.begin(pipeline);
+      return;
+    }
+    await this.startStage(pipeline, next.sessionPhase, next.phase);
   }
 }
 

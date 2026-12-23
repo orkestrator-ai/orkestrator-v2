@@ -23,6 +23,7 @@ import {
   isSupersededPipelineSession,
   pipelineReachedPullRequestStage,
   pendingPrPublication,
+  testsRunAfterFixes,
   stepKeyForSessionPhase,
   pipelineReviewTestCoverage,
 } from "@orkestrator/protocol/build-pipeline";
@@ -72,6 +73,15 @@ import {
   type AddressFindingsPreExistingFailurePolicy,
 } from "@orkestrator/protocol/address-findings-pre-existing";
 import { usesPackagePreparationSession } from "./stages.js";
+import { IMPLEMENTATION_HANDOVER_JSON_SCHEMA } from "@orkestrator/protocol/implementation-handover";
+import { latestFixReport, testedPackagePath } from "./test-step.js";
+import {
+  buildThenReviewPrompt,
+  fixAfterTestPrompt,
+  fixFindingsPrompt,
+  pullRequestTestResults,
+  verifyTestedChangePrompt,
+} from "./test-step-prompts.js";
 
 /** A stage's opening prompt, its result schema and the images it is sent with. */
 export interface StagePrompt {
@@ -133,6 +143,14 @@ export class BuildPipelineStagePrompts {
     const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
     const target = defaultPrTargetBranch(repository);
     const reviewTarget = pipeline.reviewPackage?.targetBranch ?? target;
+    const testsLast = testsRunAfterFixes(pipeline);
+    if (testsLast && phase === "build") {
+      return {
+        prompt: buildThenReviewPrompt(pipeline, notes, target),
+        schema: IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
+        images: pipeline.taskSnapshot.images,
+      };
+    }
     if (phase === "build") {
       return {
         prompt: buildPrompt(pipeline, notes, target),
@@ -164,6 +182,7 @@ export class BuildPipelineStagePrompts {
             reviewInstruction: config.global.reviewInstruction,
             context: buildPipelineReviewPackageContext(pipeline, notes).context,
             testCoverage: pipelineReviewTestCoverage(pipeline),
+            testsRunLater: testsLast,
           }),
           pipeline.steps?.review?.lens,
           pipelineReviewTestCoverage(pipeline),
@@ -196,6 +215,16 @@ export class BuildPipelineStagePrompts {
       // The value in force now: a change made while this pipeline was
       // reviewing applies, and the choice is recorded with the session.
       const preExisting = addressFindingsPreExistingFailurePolicy(config.global);
+      if (testsLast) {
+        return {
+          prompt: prependReviewHandoff(
+            handoff,
+            fixFindingsPrompt(pipeline.structuredReview, pipeline.changeTests, reviewTarget),
+          ),
+          schema: IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
+          images: [],
+        };
+      }
       return {
         prompt: prependReviewHandoff(
           handoff,
@@ -207,6 +236,38 @@ export class BuildPipelineStagePrompts {
         schema: REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
         images: [],
         addressFindingsPreExistingFailures: preExisting,
+      };
+    }
+    if (testsLast && phase === "verify") {
+      const fixReport = latestFixReport(pipeline);
+      return {
+        prompt: verifyTestedChangePrompt({
+          task: pipeline.taskSnapshot,
+          notes,
+          targetBranch: reviewTarget,
+          worktree,
+          fixReport: fixReport && { kind: "address-findings-result", result: fixReport },
+          state: pipeline.changeTests,
+          packagePath: testedPackagePath(pipeline),
+        }),
+        schema: VERIFICATION_SCHEMA,
+        images: pipeline.taskSnapshot.images,
+      };
+    }
+    if (testsLast && phase === "rework") {
+      return {
+        prompt: fixAfterTestPrompt({
+          task: pipeline.taskSnapshot,
+          notes,
+          targetBranch: target,
+          verificationFeedback:
+            pipeline.verificationResult === "fail" ? pipeline.verificationFeedback : undefined,
+          state: pipeline.changeTests,
+          packagePath: testedPackagePath(pipeline),
+          preExisting: addressFindingsPreExistingFailurePolicy(config.global),
+        }),
+        schema: IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
+        images: pipeline.taskSnapshot.images,
       };
     }
     if (phase === "verify") {
@@ -281,6 +342,9 @@ export class BuildPipelineStagePrompts {
           ...(forcePushExpected ? { forcePushExpected } : {}),
           followUps,
           followUpsPath,
+          ...(testsLast && pipeline.changeTests
+            ? { testResults: pullRequestTestResults(pipeline.changeTests) }
+            : {}),
         }),
         images: [],
       };

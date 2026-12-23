@@ -9,6 +9,7 @@
  */
 import {
   REVIEW_PACKAGE_SESSION_LABEL,
+  testsRunAfterFixes,
   usesReviewFanout,
   type BuildPipeline,
   type BuildPipelineAgent,
@@ -194,6 +195,33 @@ export function sessionPhaseForBuildPhase(phase: ResumableBuildPhase): PipelineS
   return (
     SESSION_STAGES.find((stage) => stage.session!.buildPhase === phase)?.session!.phase ?? null
   );
+}
+
+/**
+ * Whether a turn in this phase hands over a test list: every turn that writes
+ * code in a build that tests after the fixes (`test-step.ts`).
+ */
+export function handsOverTests(
+  pipeline: Pick<BuildPipeline, "testOrder">,
+  phase: ResumableBuildPhase | null | undefined,
+): boolean {
+  return (
+    testsRunAfterFixes(pipeline) &&
+    (phase === "building" || phase === "reworking" || phase === "addressing-findings")
+  );
+}
+
+/** Both turns that repair code are one step, Fix, in a build that tests after them. */
+export const FIX_SESSION_LABEL = "Fix Session";
+
+/** A stage's session label in this build. */
+export function buildPipelineSessionLabel(
+  pipeline: Pick<BuildPipeline, "testOrder">,
+  phase: PipelineSessionPhase,
+): string {
+  return testsRunAfterFixes(pipeline) && (phase === "rework" || phase === "address-findings")
+    ? FIX_SESSION_LABEL
+    : BUILD_PIPELINE_SESSION_LABELS[phase];
 }
 
 /**

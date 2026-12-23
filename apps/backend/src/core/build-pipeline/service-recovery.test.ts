@@ -40,6 +40,7 @@ import {
 } from "./service-recovery-test-support.js";
 import { waitForHeldDispatch } from "./held-dispatch-handshake-test-support.js";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../../tests/default-test-timeout.js";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 describe("BuildPipelineService reconnect", () => {
   test("configures the selected agent through the nested settings contract", async () => {
@@ -160,7 +161,7 @@ describe("BuildPipelineService prompt dispatch", () => {
           stored.revision,
         );
         await service.shutdown();
-        const freshStorage = new StorageService(dataDir);
+        const freshStorage = validatesBeforeReview(new StorageService(dataDir));
         await freshStorage.init();
         provider.dispatchAnswer = answer;
         const restored = new BuildPipelineService(freshStorage, async () => undefined as never, {
@@ -220,7 +221,7 @@ describe("BuildPipelineService prompt dispatch", () => {
       expect(attempt.dispatchVersion).toBe(1);
       expect(attempt.dispatchingAt).toBeUndefined();
       await service.shutdown();
-      const freshStorage = new StorageService(dataDir);
+      const freshStorage = validatesBeforeReview(new StorageService(dataDir));
       await freshStorage.init();
       const restored = new BuildPipelineService(freshStorage, async () => undefined as never, {
         autoAdvance: false,
@@ -248,7 +249,7 @@ describe("BuildPipelineService prompt dispatch", () => {
       expect(attempt.dispatchVersion).toBe(1);
       expect(attempt.dispatchingAt).toEqual(expect.any(String));
       await service.shutdown();
-      const freshStorage = new StorageService(dataDir);
+      const freshStorage = validatesBeforeReview(new StorageService(dataDir));
       await freshStorage.init();
       const restored = new BuildPipelineService(freshStorage, async () => undefined as never, {
         autoAdvance: false,
@@ -325,7 +326,7 @@ describe("BuildPipelineService prompt dispatch", () => {
 
           // New storage and service instances read only what was committed before
           // SIGKILL. The old owner's held send could never accept or drain.
-          const freshStorage = new StorageService(dataDir);
+          const freshStorage = validatesBeforeReview(new StorageService(dataDir));
           await freshStorage.init();
           expect((await snapshot(freshStorage, staged.id)).pendingPromptAttempt).toEqual(pending);
           restarted = new BuildPipelineService(freshStorage, async () => undefined as never, {
@@ -1390,7 +1391,7 @@ describe("BuildPipelineService durability", () => {
 
   test("skips an unrestorable record instead of aborting startup", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-init-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     await storage.addEnvironment({
       id: "env-doomed",
@@ -1495,7 +1496,7 @@ describe("BuildPipelineService provider lifecycle", () => {
 describe("BuildPipelineService provider cache", () => {
   test("concurrent resolutions of one harness share a single provider", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-provider-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     const created: Array<{ dispose: () => Promise<void>; disposed: number }> = [];
     let release!: () => void;
@@ -1563,7 +1564,7 @@ describe("BuildPipelineService provider cache", () => {
 
   test("a failed creation is not cached and the next resolution retries", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-provider-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     let attempts = 0;
     const service = new BuildPipelineService(

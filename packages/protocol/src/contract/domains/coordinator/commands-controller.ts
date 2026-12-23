@@ -311,6 +311,8 @@ export const startControllerBuildPipelineCommand = defineCommand({
     coordinatorLaunchId: arg,
     /** The command node project's mode for reviews; not critical, an older node reviews strict. */
     reviewTestCoverage: arg,
+    /** That project's test order; not critical, an older node validates before review. */
+    pipelineTestOrder: arg,
   }),
   result: ControllerWorkflowSnapshotSchema,
   critical: ["coordinatorLaunchId"],

@@ -28,6 +28,8 @@ export const WORKFLOW_RESULT_KINDS = [
   "consolidated-review",
   "review-reconciliation",
   "address-findings-result",
+  /** Build's and Fix's hand-over in a build that tests after the fixes. */
+  "implementation-handover",
   "verification-result",
   "pr-result",
   /** One subork's response (`suborks.ts`). */
@@ -204,6 +206,7 @@ const WORKFLOW_RESULT_TOOL_NAMES: Record<WorkflowResultKind, string> = {
   "consolidated-review": "submit_consolidated_review",
   "review-reconciliation": "submit_review_reconciliation",
   "address-findings-result": "submit_address_findings_result",
+  "implementation-handover": "submit_implementation_handover",
   "verification-result": "submit_verification_result",
   "pr-result": "submit_pr_result",
   "graph-output": "submit_graph_output",

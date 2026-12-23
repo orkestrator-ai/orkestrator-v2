@@ -235,6 +235,8 @@ export function createDiscoveryPrompt(input: {
   context?: ReviewPackageContext;
   /** How strongly the review asks for tests; absent is `strict`. */
   testCoverage?: ReviewTestCoverageMode;
+  /** The workflow runs its tests after the fixes, so the package has no results. */
+  testsRunLater?: boolean;
 }): string {
   // A legacy inline package carries its own evidence and names no artifacts, so
   // it needs the working rules just as much as a file-backed one — only their
@@ -256,7 +258,13 @@ ${
     : JSON.stringify(input.reviewPackage, null, 2)
 }
 
-${reference ? PACKAGED_REVIEW_WORKING_RULES : INLINE_REVIEW_WORKING_RULES}
+${
+  !reference
+    ? INLINE_REVIEW_WORKING_RULES
+    : input.testsRunLater
+      ? PACKAGED_REVIEW_WORKING_RULES.replace(VALIDATION_ALREADY_RAN_RULES, TESTS_NOT_RUN_YET_RULE)
+      : PACKAGED_REVIEW_WORKING_RULES
+}
 
 ${buildReviewAnalysisSections({
   codeReviewHeading: "## Code review",
@@ -265,13 +273,25 @@ ${buildReviewAnalysisSections({
     "Review the complete range the package pins, obtained as described under How to work above.",
   clarifyingStep:
     "Do not ask clarifying questions — this is an automated review. Make your best judgment for any ambiguous points and record the assumption as a limitation.",
-  validationStep:
-    "Incorporate the package's validation evidence as described under How to work above; do not rerun the full test suite, typecheck, or build.",
+  validationStep: input.testsRunLater
+    ? "Tests have not run yet: they run once after the fixes. Do not run them, and do not report their absence."
+    : "Incorporate the package's validation evidence as described under How to work above; do not rerun the full test suite, typecheck, or build.",
   testCoverage: input.testCoverage,
 })}
 
 ${buildStructuredReviewOutputGuide()}`;
 }
+
+/** How reviewers use a package whose validation ran before the review. */
+const VALIDATION_ALREADY_RAN_RULES = `- Validation already ran once for this round. Read the package's \`validationReport\` first when it has one: its \`outcome\` \`passed-except-pre-existing\` means validation passed for this change (each failure is accounted for by merge-base or successful retry evidence and any planned changed-scope checks passed or were covered by passing changed-scope checks), \`changedTests\` is the result of the change's own tests, reported apart from every other suite, and each entry in \`failures\` carries a label, \`pre-existing\` when the same test also failed on the merge base. Each \`changedTests\` entry's \`testsRun\`, when present, is how many tests its output reported running; a changed-scope command that ran none has failed and says so in its limitation. Report the changed tests' result on its own, with that count, and do not attribute a \`pre-existing\` failure to this change. Then read each \`validation\` entry's status, exit code, duration, and limitations. Passing commands need no log ingestion. For failures, search the referenced stdout/stderr artifacts and read bounded relevant ranges; never dump entire large logs into context. These are the captured command bytes; honor any incomplete-output limitation. Read evidence instead of rerunning the command. Do not rerun the full test suite, typecheck, or build; a single targeted test is acceptable when a finding genuinely depends on it.
+- An \`incomplete\` result means validation could not finish (for example, capacity wait expired, runner crashed, or output capture failed). It is neither a passing test nor an assertion failure. Report the validation gap as a limitation, inspect any captured partial evidence, and do not invent a code defect or launch another full suite to fill the gap.`;
+
+/**
+ * The same rule for a workflow that tests after its fixes: there is no result
+ * to read, and its absence is not a finding.
+ */
+export const TESTS_NOT_RUN_YET_RULE =
+  "- Tests have not run yet. This workflow runs the tests the change needs once, after the review's findings are fixed, so the package holds no test, typecheck, lint or build result. Judge the change by reading it. Do not run tests or other checks, do not report the missing results as an issue or a test coverage gap, and do not list them as a limitation. Do report a test that is missing, wrong or would not catch the behaviour it names.";
 
 /**
  * How a reviewer is expected to work once the package stopped carrying the diff
@@ -289,8 +309,7 @@ export const PACKAGED_REVIEW_WORKING_RULES = `### How to work
 - Read any file you need. Use \`git show <headRef>:<path>\` when the worktree may have moved past the reviewed commit; where Git is refused, read the file from the worktree and record any doubt that it still matches \`headRef\` as a limitation.
 - Anchor every location to the reviewed commit. Each \`line\` you report (issues, strengths, key code changes) is the 1-based line in the file as it is at \`headRef\`: as \`git show <headRef>:<path>\` prints it, or as the new side of the package's diff numbers it. Never take a line number from a worktree, editor or later commit that may have moved past \`headRef\`. When you cannot place a finding at \`headRef\` with certainty, set \`line\` to \`null\` and name the \`symbol\` instead.
 - When the package lists \`diffChunks\`, the diff is too large to read in one pass, so it was split into numbered parts at file, hunk, or byte boundaries, each a file with the changed paths it covers. Review your share in depth: as reviewer N of a panel of M (your panel position is at the end of these instructions), your share is the parts whose \`index\` is N, N + M, N + 2M and so on; with no panel position you are the only reviewer and every part is yours. Read each part in your share in full, from its \`path\`. A file can span parts. A continuation can start inside a hunk, so read adjacent context or use \`git show <headRef>:<path>\` for its line anchors. Then read the \`files\` lists of the other parts and open them only where a change in your share depends on them; in a panel, the other reviewers cover those parts in depth. Name the parts you reviewed in depth in \`reviewScope.limitations\`, and never call the whole diff reviewed when you read only a share of it.
-- Validation already ran once for this round. Read the package's \`validationReport\` first when it has one: its \`outcome\` \`passed-except-pre-existing\` means validation passed for this change (each failure is accounted for by merge-base or successful retry evidence and any planned changed-scope checks passed or were covered by passing changed-scope checks), \`changedTests\` is the result of the change's own tests, reported apart from every other suite, and each entry in \`failures\` carries a label, \`pre-existing\` when the same test also failed on the merge base. Each \`changedTests\` entry's \`testsRun\`, when present, is how many tests its output reported running; a changed-scope command that ran none has failed and says so in its limitation. Report the changed tests' result on its own, with that count, and do not attribute a \`pre-existing\` failure to this change. Then read each \`validation\` entry's status, exit code, duration, and limitations. Passing commands need no log ingestion. For failures, search the referenced stdout/stderr artifacts and read bounded relevant ranges; never dump entire large logs into context. These are the captured command bytes; honor any incomplete-output limitation. Read evidence instead of rerunning the command. Do not rerun the full test suite, typecheck, or build; a single targeted test is acceptable when a finding genuinely depends on it.
-- An \`incomplete\` result means validation could not finish (for example, capacity wait expired, runner crashed, or output capture failed). It is neither a passing test nor an assertion failure. Report the validation gap as a limitation, inspect any captured partial evidence, and do not invent a code defect or launch another full suite to fill the gap.
+${VALIDATION_ALREADY_RAN_RULES}
 - Do not modify, create, or delete files, and do not commit, stash, reset, fetch, or switch branches. Report what you find instead of fixing it.
 - Do not ask questions or wait for input. Record anything you could not verify as a limitation.`;
 

@@ -11,7 +11,11 @@ import { adoptCompletedBuild, type CompletedBuildAttempt } from "./completed-bui
  * Each control records its intent under the pipeline lock and leaves the work to
  * the stage supervisor.
  */
-import { DEFAULT_BUILD_PIPELINE_ITERATIONS, buildPhaseForSessionPhase } from "./stages.js";
+import {
+  DEFAULT_BUILD_PIPELINE_ITERATIONS,
+  buildPhaseForSessionPhase,
+  handsOverTests,
+} from "./stages.js";
 import { createHash, randomUUID } from "node:crypto";
 import { buildPipelineKanbanUpdate } from "./kanban-lifecycle.js";
 import { BuildPipelineLongChecks } from "./long-checks.js";
@@ -38,11 +42,16 @@ import {
   type PipelineCodeRewind,
   type PipelineRestartRequest,
   type TaskSnapshot,
+  testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   reviewTestCoverageMode,
   type ReviewTestCoverageMode,
 } from "@orkestrator/protocol/review-test-coverage";
+import {
+  resolvePipelineTestOrder,
+  type PipelineTestOrder,
+} from "@orkestrator/protocol/pipeline-test-order";
 import {
   normalizeTicketContent,
   sectionsFromTicketText,
@@ -125,6 +134,8 @@ import {
   type RestartTarget,
 } from "./restart-targets.js";
 import { retainWaitingUserSteers, settleWaitingUserSteers } from "./user-steers.js";
+import { forgetTestRun, holdsReviewPackage, restartTestStep } from "./test-step.js";
+import { resumeHandoverPrompt } from "./test-step-prompts.js";
 
 const log = createLogger("build-pipeline");
 
@@ -546,6 +557,7 @@ export class BuildPipelineLifecycle {
     reservedId?: string,
     /** The mode of the project another machine started this build for. */
     launchReviewTestCoverage?: ReviewTestCoverageMode,
+    launchTestOrder?: PipelineTestOrder,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) throw new Error("Invalid build pipeline start request");
     const unqualified = unqualifiedPipelineAgent(input);
@@ -567,6 +579,7 @@ export class BuildPipelineLifecycle {
         ticketOperationId,
         reservedId,
         launchReviewTestCoverage,
+        launchTestOrder,
       );
     } finally {
       release?.();
@@ -580,6 +593,7 @@ export class BuildPipelineLifecycle {
     ticketOperationId?: string,
     reservedId?: string,
     launchReviewTestCoverage?: ReviewTestCoverageMode,
+    launchTestOrder?: PipelineTestOrder,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) {
       throw new Error("Invalid build pipeline start request");
@@ -601,6 +615,10 @@ export class BuildPipelineLifecycle {
     const steps = normalizeSteps(input.steps);
     const reviewers = normalizeReviewers(input.reviewers);
     const reviewPreparation = normalizeReviewPreparation(input.reviewPreparation);
+    // Fixed for the whole build. A record without it validates before review.
+    const testOrder =
+      launchTestOrder ??
+      resolvePipelineTestOrder(await this.ctx.storage.getRepositoryConfig(input.projectId));
     const pipeline: BuildPipeline = {
       id: reservedId ?? randomUUID(),
       ...(coordinatorLaunchId ? { coordinatorLaunchId } : {}),
@@ -619,6 +637,7 @@ export class BuildPipelineLifecycle {
       ...(reviewers ? { reviewers } : {}),
       ...(reviewPreparation ? { reviewPreparation } : {}),
       ...(launchReviewTestCoverage ? { launchReviewTestCoverage } : {}),
+      ...(testOrder === "after-fixes" ? { testOrder } : {}),
       ...(input.environmentOptions ? { environmentOptions: input.environmentOptions } : {}),
       phase: existingEnvironment ? "starting-environment" : "creating-environment",
       sessions: [],
@@ -822,7 +841,10 @@ export class BuildPipelineLifecycle {
         delete candidate.verificationFeedback;
         return;
       }
-      if (candidate.validationRun && !candidate.reviewPackage) return;
+      const testsLast = testsRunAfterFixes(candidate);
+      // The Test step, or a review about to open, has no session to prompt.
+      if (testsLast && sessionForCurrentPhase(candidate) === undefined) return;
+      if (!testsLast && candidate.validationRun && !candidate.reviewPackage) return;
       const session = sessionForCurrentPhase(candidate);
       // Persist the selected target with the resumed dispatch. Saving the
       // phase or target on its own could leave a legacy turn eligible to
@@ -835,12 +857,14 @@ export class BuildPipelineLifecycle {
           : (candidate.reviewPackage?.targetBranch ??
             defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(candidate.projectId)));
       if (phase === "creating-pr") clearPrPublication(session);
-      const resumePrompt = resumePromptFor(phase, {
-        targetBranch,
-        addressFindingsResult: session?.addressFindingsReportKind !== undefined,
-        deliveryPolicy: candidate.delivery?.policy,
-        localResolution: pendingPrPublication(candidate),
-      });
+      const resumePrompt = handsOverTests(candidate, phase)
+        ? resumeHandoverPrompt(phase, targetBranch)
+        : resumePromptFor(phase, {
+            targetBranch,
+            addressFindingsResult: session?.addressFindingsReportKind !== undefined,
+            deliveryPolicy: candidate.delivery?.policy,
+            localResolution: pendingPrPublication(candidate),
+          });
       const prompt = resumePrompt ? withUnattendedPolicy(resumePrompt) : null;
       if (prompt) {
         const requestId = randomUUID();
@@ -854,11 +878,12 @@ export class BuildPipelineLifecycle {
           phase === "preparing-package" ||
           phase === "reviewing" ||
           phase === "verifying" ||
-          (phase === "addressing-findings" && session.addressFindingsReportKind !== undefined);
+          (phase === "addressing-findings" &&
+            (testsLast || session.addressFindingsReportKind !== undefined));
         // Package preparation resumes with the validation-plan contract it
         // was opened with.
         const validationPlan = phase === "preparing-package" && session.validationPlan === true;
-        const resumeResultKind = this.ctx.workflowResultKind(phase, validationPlan);
+        const resumeResultKind = this.ctx.workflowResultKind(phase, validationPlan, candidate);
         const resultTransport =
           structuredReview && resumeResultKind
             ? this.ctx.workflowToolEnabled(sessionAgent(candidate, session), resumeResultKind)
@@ -1268,6 +1293,7 @@ export class BuildPipelineLifecycle {
         );
         return;
       }
+      const testsLast = testsRunAfterFixes(candidate);
       let selectionSlot: BuildPipelineRestartSlot | null = null;
       if (options.selection) {
         selectionSlot = named
@@ -1284,7 +1310,10 @@ export class BuildPipelineLifecycle {
       // Consolidation, or one reviewer, restarts alone while the reports it
       // needs survive. A code rewind changes what they describe, so it does not.
       const keptPanel =
-        named && !options.resetCode
+        named &&
+        !options.resetCode &&
+        // Once the Test step ran, the package holds its results, not the review's.
+        (!testsLast || holdsReviewPackage(candidate))
           ? this.stageSupervisor
               .reviewFanout()
               .panelToKeep(candidate, named, options.rerunReviewer !== undefined)
@@ -1387,6 +1416,12 @@ export class BuildPipelineLifecycle {
         }
       }
       const previousValidationRun = candidate.validationRun;
+      if (testsLast) {
+        // Finished tests stay on the list with their commit; the next Test
+        // step decides what still applies.
+        if (target.kind === "validation") restartTestStep(candidate);
+        else forgetTestRun(candidate);
+      }
       candidate.iteration = iteration;
       if (rewindsRound) {
         // Later rounds derived these from their own code. The rewound round
@@ -1422,6 +1457,11 @@ export class BuildPipelineLifecycle {
           mode: reviewTestCoverageMode(named?.reviewTestCoverage),
         };
         await this.stageSupervisor.reviewFanout().reopenPanel(candidate, keptPanel, rerun);
+      } else if (target.kind === "validation" && testsLast) {
+        candidate.restartRequest = {
+          kind: "validation",
+          implementationPhase: implementationPhase(),
+        };
       } else if (target.kind === "validation") {
         const plan = candidate.validationRun!.plan;
         candidate.validationRun = newReviewValidationRun(`review-validation-${randomUUID()}`, plan);
@@ -1476,7 +1516,14 @@ export class BuildPipelineLifecycle {
         : candidate.restartRequest!;
       const selectedPhase =
         restart.kind === "session" ? restart.phase : restart.implementationPhase;
-      const selectedOrder = PHASE_ORDER[selectedPhase];
+      const testRestart = testsLast && restart.kind === "validation";
+      const selectedOrder = testRestart
+        ? restartStepOrder(restart, candidate)
+        : PHASE_ORDER[selectedPhase];
+      if (testsLast && restart.kind === "session" && restart.phase === "build") {
+        // A new Build hands over a new list.
+        delete candidate.changeTests;
+      }
 
       if (selectedOrder <= 1) {
         delete candidate.reviewPackage;
@@ -1521,7 +1568,7 @@ export class BuildPipelineLifecycle {
         candidate,
         {
           iteration,
-          order: restartStepOrder(restart),
+          order: restartStepOrder(restart, candidate),
           // PR and resolver sessions alternate within one round: restarting
           // a named one replaces it and what followed, never the conflict
           // handoffs before it. A PR session with no handoff before it is the
@@ -1556,8 +1603,8 @@ export class BuildPipelineLifecycle {
           step: { ...restart },
           ...(named ? { sessionKey: named.sessionKey } : {}),
           supersededSessions,
-          ...(restart.kind === "validation"
-            ? { replacementValidationRunId: candidate.validationRun!.id }
+          ...(restart.kind === "validation" && candidate.validationRun
+            ? { replacementValidationRunId: candidate.validationRun.id }
             : {}),
           ...(previousValidationRun && previousValidationRun.id !== candidate.validationRun?.id
             ? { validationRun: previousValidationRun }
@@ -1617,6 +1664,12 @@ export class BuildPipelineLifecycle {
       const stagePhase = phase ? sessionPhaseFor(phase) : null;
       if (!phase || !stagePhase) {
         rejection = new Error("This build has no running step to skip");
+        return;
+      }
+      if (testsRunAfterFixes(candidate) && phase === "preparing-package") {
+        rejection = new Error(
+          "The Test step cannot be skipped: a build does not pass while a listed test did not run",
+        );
         return;
       }
       const validationTarget = reviewValidationStage(candidate, phase);

@@ -25,6 +25,7 @@ import { isBuildIntent } from "@orkestrator/protocol/environment-interaction";
 import { normalizeAgentAccountAutoSwitchSettings } from "@orkestrator/protocol/agent-account-auto-switch";
 import { sanitizeReviewLensPresets } from "@orkestrator/protocol/review-lens";
 import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import { isPipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import { normalizeDebugLogRetentionDays } from "@orkestrator/protocol/debug-logging";
 import { resolveLogDetail } from "@orkestrator/protocol/log-policy";
 import { MAX_SSH_AGENT_SOCKET_PATH_CHARS } from "@orkestrator/protocol/ssh-agent-socket";
@@ -181,23 +182,29 @@ export {
 };
 
 /**
- * Drops a project's unreadable test coverage mode, so it follows the app
- * setting. Typed config reads decode every project, so one left in place would
+ * Drops a project's unreadable review and test choices, so it follows the
+ * defaults. Typed config reads decode every project, so one left in place would
  * fail them all. Returns the original reference when nothing changed.
  */
-function withoutMalformedTestCoverage<T>(repositories: T): T {
+function withoutMalformedReviewChoices<T>(repositories: T): T {
   if (!isRecord(repositories)) return repositories;
+  const malformedCoverage = (repository: Record<string, unknown>) =>
+    repository.reviewTestCoverage !== undefined &&
+    !isReviewTestCoverageMode(repository.reviewTestCoverage);
+  const malformedOrder = (repository: Record<string, unknown>) =>
+    repository.pipelineTestOrder !== undefined &&
+    !isPipelineTestOrder(repository.pipelineTestOrder);
   const malformed = Object.entries(repositories).filter(
-    ([, repository]) =>
-      isRecord(repository) &&
-      repository.reviewTestCoverage !== undefined &&
-      !isReviewTestCoverageMode(repository.reviewTestCoverage),
+    (entry): entry is [string, Record<string, unknown>] =>
+      isRecord(entry[1]) && (malformedCoverage(entry[1]) || malformedOrder(entry[1])),
   );
   if (malformed.length === 0) return repositories;
   const next: Record<string, unknown> = { ...repositories };
   for (const [id, repository] of malformed) {
-    const { reviewTestCoverage: _malformed, ...rest } = repository as Record<string, unknown>;
-    next[id] = rest;
+    const kept = { ...repository };
+    if (malformedCoverage(kept)) delete kept.reviewTestCoverage;
+    if (malformedOrder(kept)) delete kept.pipelineTestOrder;
+    next[id] = kept;
   }
   return next as T;
 }
@@ -365,7 +372,7 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   // A repository default outranks the global one everywhere it is read, so the
   // repointing has to reach it too or the unreachable id simply survives one
   // level down. Identity is preserved when nothing moved.
-  const repositories = withoutMalformedTestCoverage(
+  const repositories = withoutMalformedReviewChoices(
     normalizeOpenCodeRepositoryDefaults(
       migratedRepositories,
       favoriteModels,

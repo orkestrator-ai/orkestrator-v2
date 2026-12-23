@@ -75,6 +75,10 @@ import { registerLinearTools } from "./linear-tools.js";
 import { registerMailTools } from "./mail-tools.js";
 import { coordinatorNodeRefused, type ControlMcpToolContext } from "./tools-shared.js";
 
+// What a role may do is described with everything else agents may do, in
+// `coordinator/agent-access.ts`.
+export { coordinatorRoleCapabilities } from "../coordinator/index.js";
+
 export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ["list_projects", "discovery"],
   ["list_agents", "discovery"],
@@ -185,29 +189,6 @@ export const RETIRED_COORDINATOR_TOOLS: ReadonlyMap<string, string> = new Map([
   ["send_node_message", "send_message with nodeId"],
   ["start_multi_review", "launch_multi_review"],
 ]);
-
-/**
- * What a conversation's credential may do. A side agent reads the project,
- * talks to the main coordinator and schedules its own reminders; it launches
- * nothing, so every worker reports to one place.
- */
-export function coordinatorRoleCapabilities(role: "main" | "side"): string[] {
-  return role === "side"
-    ? ["discovery", "mail", "schedules"]
-    : [
-        "discovery",
-        "tickets",
-        "environments",
-        "jobs",
-        "build-pipelines",
-        "multi-review",
-        "graphs",
-        "mail",
-        "schedules",
-        "accounts",
-        "github",
-      ];
-}
 
 /** Whether a coordinator scope may call `tool` (listed and granted). */
 export function coordinatorToolGranted(

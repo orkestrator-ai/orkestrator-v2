@@ -16,6 +16,7 @@ import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier
 import { COMMAND_NODE_COORDINATOR_MAIL_ADDRESS } from "@orkestrator/protocol/coordinator";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 
+import { agentMessageRule } from "./agent-access.js";
 import { MailWorld, type MailActor } from "../agent-mail-world-test-support.js";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
 import { registerCoordinatorNodeCommands } from "../commands/registry-coordinator-nodes.js";
@@ -541,6 +542,11 @@ describe("command node coordinator ↔ leaf coordinator", () => {
     // Answering it from the command node targets the leaf's coordinator.
     const asked = await world.ask("Clean the build cache.");
     expect(asked.placement).toBe("pending-inject");
+    // The one pair `agent-access-conformance.test.ts` cannot drive on a single
+    // machine: Orkestrator is told exactly this exception.
+    expect(
+      agentMessageRule("project-coordinator", "project-coordinator", "same-project"),
+    ).toMatchObject({ can: "sometimes", startsTurn: "yes" });
   });
 
   test("a reply on a leaf goes up through the outbox, not the node tools", () => {

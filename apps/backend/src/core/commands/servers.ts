@@ -119,6 +119,7 @@ import {
 import {
   coordinatorRuntimeUnavailableMessage,
   defaultCoordinatorHostCapabilities,
+  orkestratorRoleCapabilities,
   resolveCoordinatorRuntime,
   sanitizeCoordinatorError,
 } from "../coordinator/index.js";
@@ -1368,9 +1369,7 @@ async function startLocalServerAttempt(
       mailboxIncarnationId: selectedConversation.mailboxIncarnationId,
       capabilities:
         environment.projectId === ORKESTRATOR_WORKSPACE_ID
-          ? selectedConversation.role === "main"
-            ? ["home", "home-projects", "home-delegation"]
-            : ["home"]
+          ? orkestratorRoleCapabilities(selectedConversation.role === "main" ? "main" : "side")
           : coordinatorRoleCapabilities(selectedConversation.role === "side" ? "side" : "main"),
     });
     env[ORKESTRATOR_AGENT_MCP_URL_ENV] = agentToolConnection.url;

@@ -15,6 +15,7 @@ import {
   OPENCODE2_ATTACHMENT_ROOT_ENV,
   OPENCODE2_COORDINATOR_READ_REFUSAL,
   OPENCODE2_COORDINATOR_TOOL_REFUSAL,
+  OPENCODE2_HOME_TOOL_REFUSAL,
   OPENCODE2_EXECUTION_POLICY_ENV,
   buildOpenCode2CoordinatorGuardPluginSource,
 } from "./coordinator-plugin.js";
@@ -117,7 +118,9 @@ describe("the OpenCode 2 coordinator guard", () => {
     const hook = (await setup(coordinatorEnv({ ORKESTRATOR_HOME_COORDINATOR: "1" })))!;
     expect(refusal(hook, "read", { filePath: "~/sample" })).not.toBeNull();
     expect(refusal(hook, "read", { filePath: "relative" })).not.toBeNull();
-    expect(refusal(hook, "subagent", {})).not.toBeNull();
+    // Refused by what an Orkestrator conversation can offer, not a worker.
+    expect(refusal(hook, "subagent", {})).toBe(OPENCODE2_HOME_TOOL_REFUSAL);
+    expect(OPENCODE2_HOME_TOOL_REFUSAL).not.toContain("create a worker environment");
     expect(refusal(hook, "grep", { path: "~" })).not.toBeNull();
     expect(refusal(hook, "orkestrator_read_home_file", { path: "~/sample" })).toBeNull();
   });

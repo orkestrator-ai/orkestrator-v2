@@ -1,4 +1,8 @@
-import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_WORKER_OFFER,
+  ORKESTRATOR_HOME_PROCESS_ENV,
+  ORKESTRATOR_WORK_OFFER,
+} from "@orkestrator/protocol/coordinator";
 import { describe, expect, test } from "bun:test";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import {
@@ -584,6 +588,20 @@ describe("Claude coordinator read-only policy", () => {
     expect(isReadOnlyShellCommand("git", { commandSandbox: "required" }).reason).toBe(
       "Coordinator is read-only, so `git` is not available here. " + COORDINATOR_WORKER_OFFER,
     );
+  });
+
+  test("beside Orkestrator, a refusal passes the work on instead of offering a worker", () => {
+    const previous = process.env[ORKESTRATOR_HOME_PROCESS_ENV];
+    process.env[ORKESTRATOR_HOME_PROCESS_ENV] = "1";
+    try {
+      expect(isReadOnlyShellCommand("git commit -m x", { commandSandbox: "required" }).reason).toBe(
+        "Coordinator is read-only, so `git commit` is not available here. " +
+          ORKESTRATOR_WORK_OFFER,
+      );
+    } finally {
+      if (previous === undefined) delete process.env[ORKESTRATOR_HOME_PROCESS_ENV];
+      else process.env[ORKESTRATOR_HOME_PROCESS_ENV] = previous;
+    }
   });
 
   test("a read-only turn that is not a coordinator is refused in neutral words", async () => {

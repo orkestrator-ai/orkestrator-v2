@@ -1,3 +1,7 @@
+import {
+  ORKESTRATOR_HOME_PROCESS_ENV,
+  ORKESTRATOR_WORK_OFFER,
+} from "@orkestrator/protocol/coordinator";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -198,12 +202,19 @@ describe("ACP client methods under a denying policy", () => {
       acpClientMethodGrant(coordinatorProcessPolicy()),
     );
     const previous = process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
+    const previousHome = process.env[ORKESTRATOR_HOME_PROCESS_ENV];
+    delete process.env[ORKESTRATOR_HOME_PROCESS_ENV];
     process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY = "coordinator-read-only";
     try {
       await expect(methods.handle("terminal/create", {})).rejects.toThrow(
         "offer to create a worker environment",
       );
+      // Beside Orkestrator the work is passed on: it cannot create one.
+      process.env[ORKESTRATOR_HOME_PROCESS_ENV] = "1";
+      await expect(methods.handle("terminal/create", {})).rejects.toThrow(ORKESTRATOR_WORK_OFFER);
     } finally {
+      if (previousHome === undefined) delete process.env[ORKESTRATOR_HOME_PROCESS_ENV];
+      else process.env[ORKESTRATOR_HOME_PROCESS_ENV] = previousHome;
       if (previous === undefined) delete process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
       else process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY = previous;
     }

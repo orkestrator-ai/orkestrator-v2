@@ -151,6 +151,19 @@ describe("buildCoordinatorContext", () => {
     expect(block).not.toContain(COORDINATOR_MESSAGING_OFF_NOTE);
   });
 
+  test("a project's coordinator is told it cannot reach another project's, and whom to ask", () => {
+    const main = buildCoordinatorContext(input());
+    expect(main).toContain("you cannot reach another project's coordinator. Ask the user");
+    // In delegated work Orkestrator is the way through, by its own report tool.
+    expect(main).toContain("send a question with report_project_work");
+    // Without its tools it can still ask, and is not sent to one it lacks.
+    const unavailable = buildCoordinatorContext(
+      input({ delegation: { kind: "unavailable", messagingEnabled: true } }),
+    );
+    expect(unavailable).toContain("you cannot reach another project's coordinator. Ask the user.");
+    expect(unavailable).not.toContain("report_project_work");
+  });
+
   test("a side agent is told to mail only while it can", () => {
     const on = buildCoordinatorContext(
       input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } }),

@@ -7,6 +7,7 @@ import type { PortalLayout } from "@orkestrator/protocol/portal-layout";
 import { homeDirectory, homeFleet } from "../coordinator/index.js";
 import type { CoordinatorControlScope } from "./tools.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
+import { registerAgentAccessTool } from "./home-agent-access.js";
 import { addEnvironmentLinks } from "./environment-links.js";
 import { createProjectStatusReader } from "./home-status.js";
 import { readDelegatedQuestions, readWaitingOnUser } from "./home-waiting.js";
@@ -242,7 +243,7 @@ export function homeProjectTools(
       "answer_project_question",
       {
         description:
-          "Relay the user's explicit answer through Agent Mail to the coordinator who asked. Use the question's home messageId as questionId. If the intended question is unclear, ask the user. Retry an uncertain delivery only with the identical questionId and answer. Superseded means that coordinator was replaced: nothing was sent and the question is closed.",
+          "Relay the user's explicit answer through Agent Mail to the coordinator who asked. Works only while a turn the user started is running, never while handling a project's report. Use the question's home messageId as questionId. If the intended question is unclear, ask the user. Retry an uncertain delivery only with the identical questionId and answer. Superseded means that coordinator was replaced: nothing was sent and the question is closed.",
         annotations: writes,
         inputSchema: toolInput(
           Schema.Struct({
@@ -264,7 +265,7 @@ export function homeProjectTools(
       "ask_project_status",
       {
         description:
-          "Ask project main coordinators the user's status question, only when the user asks for an update from them. It gives them no permission to act. One call covers every project. scope: named asks only keys; active asks projects that are working or were active in the last 7 days and lists the rest as not asked; every also starts inactive ones, so use it only when the user says to include every project. Add keys for inactive projects the user names. Use a fresh requestId, and the same one for a retry. One combined update arrives here when all have replied or the wait ends. Tell the user who was asked, then finish your turn.",
+          "Ask project main coordinators the user's status question, only when the user asks for an update from them. Works only while a turn the user started is running, never while handling a project's report. It gives them no permission to act. One call covers every project. scope: named asks only keys; active asks projects that are working or were active in the last 7 days and lists the rest as not asked; every also starts inactive ones, so use it only when the user says to include every project. Add keys for inactive projects the user names. Use a fresh requestId, and the same one for a retry. One combined update arrives here when all have replied or the wait ends. Tell the user who was asked, then finish your turn.",
         annotations: writes,
         inputSchema: toolInput(
           Schema.Struct({
@@ -314,11 +315,12 @@ export function homeProjectTools(
           }),
         ),
     );
+    registerAgentAccessTool(server, invoke, identity, annotations);
     server.registerTool(
       "delegate_project_work",
       {
         description:
-          "Send a user-requested implementation task by Agent Mail to the current main coordinator for one visible project, starting it if needed. Use the exact key from resolve_project_coordinator. Call once per project with its own instructions and a fresh requestId. Keep that ID for retries. Report unconfirmed delivery without resending under a new ID.",
+          "Send a user-requested implementation task by Agent Mail to the current main coordinator for one visible project, starting it if needed. Use the exact key from resolve_project_coordinator. Works only while a turn the user started is running, never while handling a project's report. Call once per project with its own instructions and a fresh requestId. Keep that ID for retries. Status refused: nothing was sent; the message says why and what would make it work, then retry with the same ID. Status unconfirmed: it may have been sent; never resend it under a new ID.",
         annotations: writes,
         inputSchema: toolInput(
           Schema.Struct({
@@ -344,7 +346,7 @@ export function homeProjectTools(
             requestId,
             status: "unconfirmed",
             message:
-              "Could not confirm the handoff. Check project availability and reuse the same request ID if retrying.",
+              "Could not confirm the handoff. Check list_delegated_work, or retry with the same request ID. Do not send it again under a new request ID.",
           });
         }
       },

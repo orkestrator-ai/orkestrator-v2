@@ -641,6 +641,64 @@ export const getHomeStatusUpdateCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * What this machine's settings and coordinators allow right now: agent
+ * messaging, and each project's main coordinator. Contacts and starts
+ * nobody. Run locally and, over the node link, on each connected machine.
+ */
+export const readAgentAccessCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "read_agent_access",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({ projectIds: Schema.Array(Schema.String) }),
+  result: Schema.Struct({
+    messaging: Schema.Struct({
+      enabled: Schema.Boolean,
+      paused: Schema.Boolean,
+      /** An environment's agent may write to another project's. */
+      crossProject: Schema.Boolean,
+      /** Mail between two agents outside coordinator work starts a turn. */
+      wakePeers: Schema.Boolean,
+    }),
+    /** Whether coordinators here have Orkestrator's tools. */
+    coordinatorTools: Schema.Boolean,
+    projects: mutableArray(
+      Schema.Struct({
+        projectId: Schema.String,
+        /** False when the project is not on this machine (any more). */
+        found: Schema.Boolean,
+        /** Its repository now, so a re-pointed project is not read as the one listed. */
+        repositoryHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        /** `closed`: no main conversation is open; mail to it opens one. */
+        coordinator: Schema.Literals(["ready", "closed", "paused", "failed"]),
+        muted: Schema.Boolean,
+        /** It may also send work to environments it did not create. */
+        otherEnvironments: Schema.Boolean,
+        mergesPullRequests: Schema.Literals(["off", "on-request", "autonomous"]),
+      }),
+    ),
+  }),
+  critical: [],
+});
+
+/** The same across every machine Orkestrator sees, with what it can do itself now. */
+export const getHomeAgentAccessCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "get_home_agent_access",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({
+    ...conversation,
+    keys: Schema.optionalKey(Schema.Array(Schema.String)),
+    offset: Sequence,
+  }),
+  result: openRecord({ machines: mutableArray(openRecord({ machine: Schema.String })) }),
+  critical: [],
+});
+
 /** Every `node-mail` command definition, in registration order. */
 export const NODE_MAIL_COMMANDS = [
   deliverNodeMailCommand,
@@ -669,4 +727,6 @@ export const NODE_MAIL_COMMANDS = [
   deliverHomeStatusQuestionCommand,
   answerHomeStatusQuestionCommand,
   getHomeStatusUpdateCommand,
+  readAgentAccessCommand,
+  getHomeAgentAccessCommand,
 ] as const;

@@ -1658,7 +1658,7 @@ export class NativeAgentService {
         const context = [
           COORDINATOR_CONTEXT_OPEN_TAG,
           rules,
-          coordinatorResearchLine(research),
+          coordinatorResearchLine(research, { home: true }),
           COORDINATOR_CONTEXT_CLOSE_TAG,
         ]
           .filter(Boolean)

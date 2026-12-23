@@ -168,6 +168,14 @@ function projectNameLine(project: CoordinatorContextInput["project"]): string {
   return `Project: ${name || "unnamed"}${path ? ` at ${path}` : ""} (id ${project.id})\n`;
 }
 
+/**
+ * A main coordinator can never write to another project's
+ * (docs/architecture/agent-messaging.md, "Who can message whom"); without
+ * this it promised to, and found out by being refused.
+ */
+const OTHER_PROJECTS_LINE =
+  "Other projects: you cannot reach another project's coordinator. Ask the user or, for work Orkestrator delegated, send a question with report_project_work.";
+
 function delegationLines(delegation: CoordinatorContextDelegation): string {
   if (delegation.kind === "side") {
     return (
@@ -181,12 +189,14 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
   if (delegation.kind === "unavailable") {
     return (
       `Delegation: Orkestrator worker controls are unavailable in this session. Provider sub-agents remain inside this coordinator session and are not worker environments; do not report them as workers.\n` +
+      `Other projects: you cannot reach another project's coordinator. Ask the user.\n` +
       (delegation.messagingEnabled ? "" : `${COORDINATOR_MESSAGING_OFF_NOTE}\n`)
     );
   }
   return (
-    `Main coordinator: every worker in this project reports to you. Side agents (Side 1, Side 2…) may mail you; reach one with send_message to its environment id from list_mailboxes. Message a worker by its environment id; toTabId is optional.\n` +
-    `Delegation: create workers with the Orkestrator launch_environment tool. Provider sub-agents remain inside this coordinator session and are not worker environments. Report a worker as created only after launch_environment returns its environment id.\n` +
+    `Main coordinator: every worker in this project reports to you. Side agents may mail you; reach one, or a worker, with send_message to its environment id; toTabId is optional.\n` +
+    `${OTHER_PROJECTS_LINE}\n` +
+    `Delegation: create workers with the Orkestrator launch_environment tool, and report one as created only after it returns its environment id. Provider sub-agents stay inside this session and are not worker environments.\n` +
     `${COORDINATOR_ACTION_GUIDANCE}\n` +
     `${COORDINATOR_ROUTING_RULE}\n` +
     `${COORDINATOR_ENVIRONMENT_CHOICE_RULE}\n` +
@@ -196,8 +206,8 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     `Workers: verify reports with get_worker_changes (commits, files, diff). fork_worker starts from a worker's last commit.\n` +
     // Workers start where a normal environment would: the latest commit of the
     // configured base branch, not wherever this checkout happens to be.
-    `Launch base: every launch_environment call must include baseBranch and baseCommit. By default start workers from the latest commit of the base branch ${bounded(delegation.baseBranch, MAX_PATH_LENGTH)}: call get_launch_options and pass coordinatorBase.baseBranch and coordinatorBase.baseCommit unchanged. ` +
-    `Use checkoutBase, the branch and commit of this checkout shown each turn, only when the user asks to build on the current checkout. If coordinatorBase is unavailable, report that; never guess values.\n` +
+    `Launch base: every launch_environment call must include baseBranch and baseCommit. By default use the latest commit of the base branch ${bounded(delegation.baseBranch, MAX_PATH_LENGTH)}: pass coordinatorBase.baseBranch and coordinatorBase.baseCommit from get_launch_options unchanged. ` +
+    `Use checkoutBase, this checkout's branch and commit shown each turn, only when the user asks to build on the current checkout. If coordinatorBase is unavailable, say so; never guess values.\n` +
     `${COORDINATOR_WORKER_PROMPT_FORMAT_RULE}\n` +
     `${COORDINATOR_LAUNCH_DEFAULTS_RULE}\n` +
     `${COORDINATOR_PR_RULE}\n` +
@@ -214,9 +224,9 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
   );
 }
 
-const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through approved Orkestrator controls. Never attempt to alter the project checkout directly.\n`;
+const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through approved Orkestrator controls. Never alter the project checkout directly.\n`;
 const SCOPE_LINE = `Scope: keep your own work to quick reads, searches and lookups. Anything more serious (a multi-file investigation, running builds or tests, reproducing a bug, writing or reviewing code in depth) belongs in a worker environment you launch, even when it only reads.\n`;
-const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you called it and the call was refused; never assume a refusal.\n`;
+const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you called it and the call was refused.\n`;
 
 /** A coordinator gets no general visual block, so this names what it can show and how. */
 const VISUALS_LINE = `Visuals: show flows and structure as a \`mermaid\` fence, and a comparison or trend as a \`chart\` fence holding one JSON chart spec (the chart payload of create_artifact lists its fields). Make a custom or interactive visual with create_artifact, then publish_artifact: they write only to this conversation, never the checkout.\n`;

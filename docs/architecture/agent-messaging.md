@@ -44,6 +44,64 @@ it never becomes retention-eligible and eventually wedges the mailbox
 backlog. That is why **pull, send, and inject flip together**. There is no
 supported “inject-only” or “send-only” native provider.
 
+## Who can message whom
+
+Which agents exist, who can message whom, and who can do what. Orkestrator is
+told the same thing, so it can answer without trying.
+
+| Agent | Can message | Can do |
+| --- | --- | --- |
+| Orkestrator's main conversation | **A project's main coordinator**: yes; starts a turn: yes. delegate_project_work, ask_project_status or answer_project_question. Works only while a turn the user started is running, never while handling a project's report or other mail. Opens the coordinator if it is closed. | read home folders on connected machines; read every visible project's status and everything waiting on the user; hand work to a project's main coordinator; ask projects' main coordinators for a status; pass the user's answer to a question about delegated work |
+| A side conversation beside Orkestrator | Nobody | read home folders on connected machines |
+| A project's main coordinator | **Orkestrator's main conversation**: sometimes; starts a turn: yes. Only to report on work Orkestrator delegated to it. Its reply to a status question arrives in one combined update.<br>**A project's side agent** in the same project: yes; starts a turn: yes. Agent mail.<br>**An agent in an environment, A build pipeline step's agent** in the same project: sometimes; starts a turn: yes. Only environments it created, unless the project's settings allow others. A pipeline step's agent only until it ends. The project's own checkout needs a reason and the user's approval.<br>**A project's main coordinator** in the same project: sometimes; starts a turn: yes. Only one project's copies on this machine and on a machine it controls, in either direction. Not between two controlled machines. | read its project's environments, workers and workflows in Orkestrator; create, start and stop environments, and read the agents in them; start agents and prompts in an environment, and stop their turns; accept a plan or send it back; create and change its project's tickets; start and control build pipelines; start and control Multi Reviews; run saved graph templates; act on its project's GitHub repository with Orkestrator's own tools; list agent accounts and switch them as the user allowed; schedule its own later actions; exchange agent mail, as the messages list says |
+| A project's side agent | **A project's main coordinator** in the same project: yes; starts a turn: yes. Agent mail to its own main coordinator. | read its project's environments, workers and workflows in Orkestrator; schedule its own later actions; exchange agent mail, as the messages list says |
+| An agent in an environment | **A project's main coordinator** in the same project: yes; starts a turn: yes. Mail it sends while the coordinator waits on it arrives together when its turn ends. On a machine another controls, it can also reach the project's coordinator on the controlling machine.<br>**An agent in an environment, A build pipeline step's agent** in the same project: yes; starts a turn: sometimes. Only on the same machine. Starts a turn only with Wake peers on and neither environment created by a coordinator, or when the recipient's tab is set to be woken. Otherwise it waits in the inbox.<br>**A project's main coordinator, An agent in an environment, A build pipeline step's agent** in another project: sometimes; starts a turn: no. Only while cross-project messaging is on in that machine's Settings, and only on the same machine. It waits in the inbox. | create and change its project's tickets; schedule its own later actions; exchange agent mail, as the messages list says; change files and run builds and tests; ask short-lived helper agents inside its own environment; run commands on another connected machine; ask the user for the use of a secret, and use it once granted |
+| A build pipeline step's agent | **A project's main coordinator** in the same project: yes; starts a turn: yes. Mail it sends while the coordinator waits on it arrives together when its turn ends. On a machine another controls, it can also reach the project's coordinator on the controlling machine.<br>**An agent in an environment, A build pipeline step's agent** in the same project: yes; starts a turn: sometimes. Only on the same machine. Starts a turn only with Wake peers on and neither environment created by a coordinator, or when the recipient's tab is set to be woken. Otherwise it waits in the inbox.<br>**A project's main coordinator, An agent in an environment, A build pipeline step's agent** in another project: sometimes; starts a turn: no. Only while cross-project messaging is on in that machine's Settings, and only on the same machine. It waits in the inbox. | create and change its project's tickets (some steps); schedule its own later actions (some steps); exchange agent mail, as the messages list says; change files and run builds and tests (some steps); ask short-lived helper agents inside its own environment (some steps); run commands on another connected machine (some steps); ask the user for the use of a secret, and use it once granted (some steps) |
+| Only the user | Any conversation, by typing in it | approve a command, file, tool or access request an agent is waiting on; approve a coordinator's proposed answer to an agent's question; let an agent use a secret; approve an environment's setup commands; change Settings or a project's settings; delete an environment (a project's main coordinator can only ask); remove a project; approve a coordinator's message to the project's own checkout; set which machines agents may reach |
+
+A message or an action that is not in an agent's row is refused, and the row
+that lists it says who can do it instead. Two project coordinators cannot
+message each other; the one exception is one project's copies on a command node
+and on a machine it controls ([Node mail](#node-mail)). Cross-project messaging
+does not change that; it only lets agents in environments leave mail that
+starts nothing.
+
+**Where it comes from.** `coordinator/agent-access.ts` is the one description.
+It holds the capabilities each coordinator credential is issued with, and
+declares the rules that exist only in code. Three things read it:
+
+- Orkestrator's instructions carry a short summary on every turn, and a side
+  conversation beside it carries its own limits (`orkestratorHomeRules`).
+- `get_agent_access` returns the detail for the kinds asked about, and what is
+  true now. It contacts nobody and starts nothing.
+- The table above. `agent-access-docs.test.ts` fails when it differs.
+
+`control-mcp/agent-access-conformance.test.ts` holds the description to the
+app: it sends a message between every two kinds through the real mail store and
+coordinator command, with every permission off and then on, compares each
+capability and named tool with what the credentials grant, lists an
+environment agent's tools, and checks that every user-only command is refused
+to every coordinator. A change to what an agent may do fails it until the
+description says the same. The one pair that needs two machines is checked in
+`coordinator/node-coordinator-mail.test.ts`.
+
+**What is true now** is read when the tool is called (`get_home_agent_access`,
+`commands/registry-agent-access.ts`). For each machine: whether it is
+connected, whether its coordinators can accept plans (the
+`coordinator-worker-plans` capability its connection reports), and whether
+messaging is on, paused or off. For each visible project: whether its main
+coordinator can receive work, and if not, why (paused, failed to start, inbox
+muted, messaging or coordinator tools off). Each machine answers for itself
+through the internal `read_agent_access`. A machine that is off, did not answer
+within 8 seconds or is too old for the command is `unknown` with the reason;
+the rest of the answer stands. Error text from another machine is never
+quoted.
+
+**Size.** The summary is on every turn, so tests bound it:
+`coordinator/location.test.ts` for the instructions, and
+`control-mcp/home-agent-access.test.ts` for the tool list and the rules
+`get_agent_access` returns.
+
 ## Shared store
 
 The store lives in backend application data (`storage/agent-mail.ts`). It is
@@ -1045,6 +1103,7 @@ capability row says so.
 
 | Topic | Path |
 | --- | --- |
+| Which agents exist and what each may do | `apps/backend/src/core/coordinator/agent-access.ts`, `commands/registry-agent-access.ts`, `control-mcp/home-agent-access.ts` |
 | Protocol, flags, reading a carrier back | `packages/protocol/src/agent-mail.ts` |
 | Rendering a carrier | `packages/protocol/src/agent-mail-carrier.ts` |
 | Persist, send, inject policy | `apps/backend/src/core/storage/agent-mail.ts` |

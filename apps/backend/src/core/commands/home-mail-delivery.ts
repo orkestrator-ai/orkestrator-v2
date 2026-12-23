@@ -1,4 +1,5 @@
 import {
+  AgentMailError,
   normalizeAgentMessagingSettings,
   type AgentMailMessage,
   type AgentMailSystemSource,
@@ -12,6 +13,7 @@ import {
 import type { ResultOf } from "@orkestrator/protocol/contract/command";
 import type { deliverHomeProjectWorkCommand } from "@orkestrator/protocol/contract/domains/node-mail";
 import { projectMatchesDirectoryKey } from "../coordinator/index.js";
+import type { StorageService } from "../storage/index.js";
 import type { CommandContext } from "./context.js";
 
 export type HomeMailOutcome = ResultOf<typeof deliverHomeProjectWorkCommand>["outcome"];
@@ -20,6 +22,7 @@ export type HomeMailOutcome = ResultOf<typeof deliverHomeProjectWorkCommand>["ou
  * Outcomes where the owner confirmed it sent nothing. A delegation's receipt
  * is released on them, so the same request ID can deliver once the cause is
  * fixed; every other outcome is stored and replayed so it is never sent twice.
+ * `rejected` belongs here too when it names no message ({@link sentNothing}).
  */
 export const HOME_MAIL_NO_SEND: ReadonlySet<HomeMailOutcome> = new Set([
   "unavailable",
@@ -31,10 +34,38 @@ export const HOME_MAIL_NO_SEND: ReadonlySet<HomeMailOutcome> = new Set([
 ]);
 
 /**
+ * Whether an owner's answer proves that nothing was sent and nothing is kept
+ * under the request ID. A muted inbox answers `rejected` with no message; an
+ * older owner records a bounce and names it, and would replay that bounce for
+ * the same request ID after the inbox is unmuted.
+ */
+export function sentNothing(answer: { outcome: HomeMailOutcome; messageId?: string }): boolean {
+  return (
+    HOME_MAIL_NO_SEND.has(answer.outcome) ||
+    (answer.outcome === "rejected" && answer.messageId === undefined)
+  );
+}
+
+/** Whether the user muted this inbox. One nobody has written to yet does not exist. */
+export async function inboxMuted(
+  storage: Pick<StorageService, "getAgentMailMailbox">,
+  environmentId: string,
+  tabId: string,
+): Promise<boolean> {
+  try {
+    const { descriptor } = await storage.getAgentMailMailbox(environmentId, tabId, { limit: 1 });
+    return descriptor.mutedInbound;
+  } catch (error) {
+    if (error instanceof AgentMailError && error.code === "recipient-not-found") return false;
+    throw error;
+  }
+}
+
+/**
  * Sends Orkestrator's mail to a project's main coordinator, starting it if
  * needed. Runs on the owning backend. The mail injector owns the only prompt
  * dispatch, including the cold start. Never send a separate startup prompt.
- * `sent` is absent only for a `HOME_MAIL_NO_SEND` outcome.
+ * `sent` is absent only for an outcome that sent nothing.
  */
 export async function deliverToMainCoordinator(
   context: CommandContext,
@@ -90,6 +121,10 @@ export async function deliverToMainCoordinator(
       if (!coordinatorConversationRunnable(workspace, main)) return { outcome: "startup-failed" };
       const provider = main.agent && snapshot.providerAvailability[main.agent];
       if (!provider?.available || !provider.delegation) return { outcome: "no-agent" };
+      // Refused before the send, which would record a bounce under this
+      // request ID and answer it again after the user unmutes the inbox.
+      if (await inboxMuted(storage, coordinatorRuntimeId(workspace.id, main.id), main.tabId))
+        return { outcome: "rejected" };
     } catch {
       return { outcome: "startup-failed" };
     }

@@ -40,6 +40,14 @@ export {
   withCoordinatorReceipt,
   type CoordinatorCaller,
 } from "./action-scope.js";
+export {
+  AGENT_KINDS,
+  AGENT_KIND_NAMES,
+  USER_ONLY,
+  coordinatorRoleCapabilities,
+  describeAgentKind,
+  orkestratorRoleCapabilities,
+} from "./agent-access.js";
 export { findCoordinatorCheckoutTurn } from "./checkout-turn.js";
 export { pendingCheckoutUpdate, renderCheckoutUpdate } from "./checkout-update.js";
 export {

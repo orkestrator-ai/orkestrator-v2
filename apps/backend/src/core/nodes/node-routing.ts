@@ -120,6 +120,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "report_home_project_work",
   "ask_home_project_status",
   "get_home_status_update",
+  "get_home_agent_access",
   "answer_home_status_question",
   "send_coordinator_node_mail",
   "get_coordinator_node_mailbox",

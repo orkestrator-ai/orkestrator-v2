@@ -17,7 +17,7 @@ import {
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { CommandContext } from "./context.js";
-import { HOME_MAIL_NO_SEND, deliverToMainCoordinator } from "./home-mail-delivery.js";
+import { deliverToMainCoordinator, sentNothing } from "./home-mail-delivery.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { NodeUnavailableError, routedDomainApi, validMailBody } from "../nodes/index.js";
 import {
@@ -31,25 +31,50 @@ type Delivery = ArgsOf<typeof deliverHomeProjectWorkCommand>;
 type Outcome = ResultOf<typeof deliverHomeProjectWorkCommand>;
 
 const RETRY_SAME_ID = "Retry with the same request ID once that is resolved.";
+const NEVER_RESEND = "Do not send it again under a new request ID.";
 
-// Keep the receipt and the model's answer free of peer-supplied prose.
+/**
+ * What every outcome tells Orkestrator: the reason and, when nothing was
+ * sent, what would make it work. Fixed wording keeps the receipt and the
+ * model's answer free of peer-supplied prose.
+ */
 const messages: Record<Outcome["outcome"], string> = {
   delivered: "The main coordinator accepted the request.",
-  queued: "Mail queued. Coordinator startup or delivery is still unconfirmed. Do not resend.",
-  held: "Mail stored without confirmed delivery. Check the coordinator inbox and delivery settings.",
-  retrying: "The coordinator could not accept the request. Agent Mail will retry automatically.",
-  verifying: "Mail dispatch is awaiting confirmation. Do not resend.",
-  rejected:
-    "The coordinator's inbox is muted and rejected the request. Nothing is waiting in its inbox. Ask the user to unmute the project's main coordinator, then delegate again with a new request ID.",
-  "startup-blocked":
-    "Mail is stored, but the main coordinator failed to start. Ask the user to fix the startup error and retry that coordinator in its project; the stored request is delivered then. Do not resend.",
-  unavailable: `Project coordinator unavailable. No mail sent. ${RETRY_SAME_ID}`,
-  "messaging-disabled": `Agent Mail is disabled or paused. No mail sent. ${RETRY_SAME_ID}`,
-  paused: `The coordinator is paused or unavailable. No mail sent. ${RETRY_SAME_ID}`,
-  "controls-off": `Control MCP is unavailable on this machine. No mail sent. ${RETRY_SAME_ID}`,
+  queued: `Mail queued. Coordinator startup or delivery is still unconfirmed. ${NEVER_RESEND}`,
+  held: `Mail stored without confirmed delivery. Check the coordinator inbox and delivery settings. ${NEVER_RESEND}`,
+  retrying: `The coordinator could not accept the request yet. Agent Mail will retry automatically. ${NEVER_RESEND}`,
+  verifying: `Mail dispatch is awaiting confirmation. ${NEVER_RESEND}`,
+  rejected: `The coordinator's inbox is muted. No mail sent. Ask the user to unmute the project's main coordinator. ${RETRY_SAME_ID}`,
+  "startup-blocked": `Mail is stored, but the main coordinator failed to start. Ask the user to fix the startup error and retry that coordinator in its project; the stored request is delivered then. ${NEVER_RESEND}`,
+  unavailable: `Project coordinator unavailable: the project is no longer on that machine, its repository changed, or that machine no longer accepts this one. No mail sent. Check the project list. ${RETRY_SAME_ID}`,
+  "messaging-disabled": `Agent Mail is disabled or paused on that project's machine. No mail sent. Ask the user to turn it on in Settings there. ${RETRY_SAME_ID}`,
+  paused: `The coordinator is paused or unavailable. No mail sent. Ask the user to resume it in its project. ${RETRY_SAME_ID}`,
+  "controls-off": `Control MCP is unavailable on that project's machine. No mail sent. Ask the user to turn it on in Settings there. ${RETRY_SAME_ID}`,
   "startup-failed": `Could not open the main coordinator. Check the checkout and coordinator startup state. No mail sent. ${RETRY_SAME_ID}`,
-  "no-agent": `No eligible agent for the main coordinator. No mail sent. ${RETRY_SAME_ID}`,
+  "no-agent": `No eligible agent for the main coordinator. No mail sent. Ask the user to sign in to or enable one on that machine. ${RETRY_SAME_ID}`,
 };
+
+/**
+ * An older machine recorded the rejection under this request ID, so the same
+ * ID would answer it again after the inbox is unmuted.
+ */
+const REJECTED_BY_OLDER_MACHINE =
+  "The coordinator's inbox is muted and rejected the request. Nothing is waiting in its inbox. Ask the user to unmute the project's main coordinator, then delegate again with a new request ID.";
+
+const EARLIER_ATTEMPT = `An earlier attempt with this request ID may have been sent and is not confirmed. Retry with the same request ID to confirm it. ${NEVER_RESEND}`;
+
+/**
+ * The status one handoff is told as. `refused` proves nothing is on its way.
+ * Records and answers saved before `refused` existed say `unconfirmed` with
+ * `rejected`, and are read the same way. Records keep that form, so an older
+ * version reading them never takes a refusal for a delivery or a wait.
+ */
+export function handoffStatus(
+  result: Record<string, unknown>,
+): "delivered" | "refused" | "unconfirmed" {
+  if (result.status === "delivered") return "delivered";
+  return result.rejected === true ? "refused" : "unconfirmed";
+}
 
 /** Carries a definitive no-send answer out of the receipt, releasing it. */
 class NoSendRefusal extends Error {
@@ -147,13 +172,20 @@ async function dispatch(
           outcome.messageId.length > 256))
     )
       throw new Error("Missing delivery confirmation");
+    const noSend = sentNothing(outcome);
     return {
       status: outcome.outcome === "delivered" ? "delivered" : "unconfirmed",
-      message: messages[outcome.outcome],
+      message:
+        outcome.outcome === "rejected" && !noSend
+          ? REJECTED_BY_OLDER_MACHINE
+          : messages[outcome.outcome],
       ...(outcome.outcome === "rejected" ? { rejected: true } : {}),
       ...(outcome.homeReports === true ? { homeReports: true } : {}),
       messageId: outcome.messageId,
-      noSend: HOME_MAIL_NO_SEND.has(outcome.outcome),
+      noSend,
+      // The owner looks for a message under this ID before it checks anything
+      // else, except that the project and this controller are still there.
+      provesEarlier: noSend && outcome.outcome !== "unavailable",
     };
   } catch (error) {
     // Both answers come before the target could act: an older machine that
@@ -161,20 +193,22 @@ async function dispatch(
     if (incompatibility(error, deliverHomeProjectWorkCommand.name))
       return {
         status: "unconfirmed",
-        message: `This machine does not support delegation. Check its Orkestrator version. No mail sent. ${RETRY_SAME_ID}`,
+        message: `This machine does not support delegation. No mail sent. Ask the user to update Orkestrator on it. ${RETRY_SAME_ID}`,
         noSend: true,
+        provesEarlier: false,
       };
     if (error instanceof NodeUnavailableError)
       return {
         status: "unconfirmed",
         message: `The machine is not connected. No mail sent. ${RETRY_SAME_ID}`,
         noSend: true,
+        provesEarlier: false,
       };
     return {
       status: "unconfirmed",
-      message:
-        "Coordinator startup and mail delivery could not be confirmed. Do not send a duplicate.",
+      message: `Coordinator startup and mail delivery could not be confirmed. ${NEVER_RESEND}`,
       noSend: false,
+      provesEarlier: false,
     };
   }
 }
@@ -185,8 +219,10 @@ async function delegate(
 ) {
   const { key, coordinatorId, conversationId, instructions } = input;
   const requestId = input.requestId.trim();
+  const calledAt = Date.now();
   const identity = { key, requestId };
-  const unavailable = (message: string) => ({ ...identity, status: "unconfirmed", message });
+  /** Nothing about this call reached a coordinator. */
+  const refuse = (message: string) => ({ ...identity, status: "refused", message });
   const { nodes, nodePortal, storage } = context;
   if (
     !key.trim() ||
@@ -195,11 +231,11 @@ async function delegate(
     requestId.length > 128 ||
     !validMailBody(instructions)
   )
-    return unavailable(
-      "A project key, request ID and instructions of at most 32 KiB are required.",
+    return refuse(
+      "A project key, request ID and instructions of at most 32 KiB are required. No mail sent.",
     );
   if (!nodes || !nodePortal || (await nodes.status()).mode === "leaf")
-    return unavailable("Delegation requires the command node.");
+    return refuse("Delegation requires the command node. No mail sent.");
   const [layout, summaries, projects, profile, home, config] = await Promise.all([
     storage.nodes.getPortalLayout(),
     nodePortal.summaries(),
@@ -209,7 +245,8 @@ async function delegate(
     storage.loadConfig(),
   ]);
   const main = home && coordinatorMainConversation(home);
-  const refused = "Only a running user turn in Orkestrator's main conversation can delegate work.";
+  const onlyUser =
+    "Only a running user turn in Orkestrator's main conversation can delegate work. No mail sent. Ask the user to request it in a new message here, then retry with the same request ID.";
   if (
     !home ||
     home.id !== coordinatorId ||
@@ -217,7 +254,7 @@ async function delegate(
     main.id !== conversationId ||
     main.mailboxIncarnationId !== input.mailboxIncarnationId
   )
-    return unavailable(refused);
+    return refuse(onlyUser);
   const controllerId = summaries.selfId;
   // One id per logical project and request, even if the directory later
   // selects a different copy. The receipt binds that id to the original node.
@@ -235,10 +272,20 @@ async function delegate(
     instructions,
   });
   if (replay) return { ...replay, ...identity };
+  // A first attempt that is still running, or that a backend exit cut short,
+  // may have been sent, so no check below can say that nothing was.
+  const earlier =
+    context.runtime.coordinatorRequests.receiptAttempt(`${coordinatorId}\0${delegationId}`) !==
+      undefined || (await storage.coordinators.homeHandoffPending(coordinatorId, delegationId));
+  const refuseNow = (message: string) =>
+    earlier ? { ...identity, status: "unconfirmed", message: EARLIER_ATTEMPT } : refuse(message);
   if (!coordinatorConversationRunnable(home, main) || !userTurnActive(context, home, main))
-    return unavailable(refused);
+    return refuseNow(onlyUser);
   const settings = normalizeAgentMessagingSettings(config.global.agentMessaging);
-  if (!settings.enabled || settings.paused) return unavailable(messages["messaging-disabled"]);
+  if (!settings.enabled || settings.paused)
+    return refuseNow(
+      `Agent Mail is disabled or paused on this machine. No mail sent. Ask the user to turn it on in Settings. ${RETRY_SAME_ID}`,
+    );
   const project = homeDirectory(
     layout,
     summaries,
@@ -247,7 +294,9 @@ async function delegate(
     readCoordinatorMachineFilter(main.homeMachineFilter),
   ).find((p) => p.project.key === key)?.project;
   if (!project)
-    return unavailable("Project is no longer visible or available. No coordinator contacted.");
+    return refuseNow(
+      `Project is no longer visible or its machine is not connected. No mail sent. Check list_visible_projects for its exact key. ${RETRY_SAME_ID}`,
+    );
 
   const { nodeId, projectId } = project.coordinator;
   const delivery = { controllerId, projectId, repositoryKey: key, delegationId, instructions };
@@ -270,31 +319,41 @@ async function delegate(
         requestId: delegationId,
         payload: { nodeId, ...delivery },
       },
-      async () => {
+      async ({ createdAt }) => {
         // Outside the receipt's payload, so a retry from before this flag still matches.
-        const { noSend, ...answer } = await dispatch(context, nodes, nodePortal, nodeId, {
-          ...delivery,
-          homeReports: true,
-        });
+        const { noSend, provesEarlier, ...answer } = await dispatch(
+          context,
+          nodes,
+          nodePortal,
+          nodeId,
+          {
+            ...delivery,
+            homeReports: true,
+          },
+        );
+        // A receipt from before this call belongs to an attempt a backend exit
+        // cut short. Only a machine that looked for its message can say there
+        // is none; otherwise the doubt is what is saved.
+        if (noSend && !provesEarlier && Date.parse(createdAt) < calledAt)
+          return { ...target, status: "unconfirmed", message: EARLIER_ATTEMPT };
         if (noSend) throw new NoSendRefusal({ ...target, ...answer });
         return { ...target, ...answer };
       },
     );
-    return {
-      ...target,
-      ...result,
-      status: result.status === "delivered" ? "delivered" : "unconfirmed",
-    };
+    return { ...target, ...result, status: handoffStatus(result) };
   } catch (error) {
-    if (error instanceof NoSendRefusal)
-      return { ...target, ...error.answer, status: "unconfirmed" };
+    if (error instanceof NoSendRefusal) return { ...target, ...error.answer, status: "refused" };
+    if (error instanceof Error && error.message === COORDINATOR_REQUEST_ID_REUSED_ERROR)
+      return {
+        ...target,
+        status: "refused",
+        message:
+          "This request ID already names different instructions or a different machine, and that request stands. No new mail sent. To send these instructions as well, use a new request ID.",
+      };
     return {
       ...target,
       status: "unconfirmed",
-      message:
-        error instanceof Error && error.message === COORDINATOR_REQUEST_ID_REUSED_ERROR
-          ? "This request ID already names different instructions or a different machine. No new mail sent."
-          : "The handoff receipt could not be confirmed. Reuse the same request ID if retrying.",
+      message: `The handoff receipt could not be confirmed. Retry with the same request ID. ${NEVER_RESEND}`,
     };
   }
 }
@@ -344,11 +403,7 @@ async function storedHandoff(
     },
   });
   if (payloadHash !== receipt.payloadHash) return null;
-  return {
-    ...result,
-    replayed: true,
-    status: result.status === "delivered" ? "delivered" : "unconfirmed",
-  };
+  return { ...result, replayed: true, status: handoffStatus(result) };
 }
 
 export function registerHomeDelegation(register: CommandRegistrar) {

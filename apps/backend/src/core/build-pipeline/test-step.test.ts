@@ -87,6 +87,30 @@ describe("a build that tests after its fixes", () => {
     });
   });
 
+  test("a panel of reviewers reads one package without test results, then Test runs once", async () => {
+    const repo = repository();
+    const reviewers = [
+      { agent: "claude" as const, model: "opus" },
+      { agent: "claude" as const, model: "sonnet" },
+    ];
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        const reviewing = await build.until((value) => value.reviewFanout !== undefined);
+        expect(repo.ran).toEqual([]);
+        expect(reviewing.reviewPackage).toMatchObject({
+          id: expect.stringMatching(/^review-package-/),
+        });
+        const done = await build.until(complete);
+        expect(build.phases.filter((phase) => phase === "reviewing")).toHaveLength(1);
+        expect(stages(done).filter((phase) => phase === "review").length).toBeGreaterThan(1);
+        expect(stages(done).slice(-2)).toEqual(["verify", "pr"]);
+        expect(runs(repo, "src/app.test.ts")).toBe(1);
+      },
+      { reviewers },
+    );
+  });
+
   test("tells Review, Verify and PR what the recorded results are", async () => {
     const repo = repository();
     await withNewOrderBuild(repo, async (build) => {

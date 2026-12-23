@@ -3,12 +3,15 @@
  * §9.2).
  *
  * The template describes what the backend's build-pipeline supervisor runs
- * after Phase 0, for the default launch: a reviewer panel (the saved reviewer
- * count is 2), so package preparation and consolidation are sessions of their
- * own. The flow keeps running there (`engine: "build-pipeline"`). Where the
+ * for the default launch: a reviewer panel (the saved reviewer count is 2) and
+ * the default order, Build, Review, Fix, Test, Verify, PR
+ * (`PipelineTestOrder` "after-fixes"). A project that validates before every
+ * review runs the engine's other order, which this template does not
+ * describe. The flow keeps running there (`engine: "build-pipeline"`). Where the
  * graph model cannot say what the engine does, the template says the nearest
  * thing and the difference is recorded beside it and in
- * docs/architecture/graphs.md (built-in templates). The backend's
+ * docs/architecture/graphs.md (built-in templates): a graph has no test list
+ * for Orkestrator to check, so an agent plans the test run (`prepare`). The backend's
  * `apps/backend/src/core/graph/builtin-templates.test.ts` pins this file to the engine.
  * Browser-safe.
  */
@@ -32,13 +35,15 @@ export const BUILD_PIPELINE_TEMPLATE_ROUNDS = 3;
 export const BUILD_PIPELINE_TEMPLATE_STAGES = Object.freeze({
   setup: "setup",
   build: "build",
-  rework: "rework",
-  prepare: "preparation",
-  package: "validation",
+  package: "review",
   review: "review",
   consolidate: "consolidation",
   "has-issues": "after-review",
   "address-findings": "address-findings",
+  reviewed: "after-review",
+  rework: "rework",
+  prepare: "validation",
+  test: "validation",
   verify: "verify",
   criteria: "verify",
   verified: "after-verify",
@@ -116,23 +121,25 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
     format: "orkestrator.graph",
     formatVersion: 1,
     id: "build-pipeline",
-    revision: 2,
+    revision: 3,
     name: "Build pipeline",
     description:
-      "Build a ticket, then prepare, seal, review with a read-only panel, address and verify in rounds until Verify passes; then open the pull request and resolve merge conflicts. Runs on the build pipeline engine.",
+      "Build a ticket, review it once with a read-only panel and fix what the review found; then run the tests the change needs and verify, in rounds with a fix between them, until Verify passes; then open the pull request and resolve merge conflicts. Runs on the build pipeline engine.",
     engine: "build-pipeline",
     parameters: [],
     roles: [
       {
         key: "builder",
         label: "Build",
-        description: "The pipeline's build agent. Rework runs under Build's step and instructions.",
+        description:
+          "The pipeline's build agent. A Fix after failed tests or verification runs under Build's step and instructions.",
         multiplicity: "one",
       },
       {
         key: "preparer",
-        label: "Preparation and consolidation",
-        description: "One model prepares each round's package and consolidates the panel.",
+        label: "Consolidation and test planning",
+        description:
+          "One model consolidates the panel. In a graph it also plans the test run; the engine checks the list Build and Fix hand over instead.",
         multiplicity: "one",
         defaultsFrom: ["reviewPreparation", "review"],
       },
@@ -147,7 +154,7 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
       },
       {
         key: "addresser",
-        label: "Address Findings",
+        label: "Fix",
         multiplicity: "one",
         defaultsFrom: ["addressFindings"],
       },
@@ -216,57 +223,13 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
         outputs: [{ name: "code", type: "workspace@1" }],
       },
       {
-        id: "rework",
-        kind: "agent",
-        label: "Rework",
-        description:
-          "From round 2: fixes what Verify found unmet. Today a Rework that leaves the worktree unchanged pauses the pipeline for a person.",
-        role: "builder",
-        when: { path: "run.iteration", op: "gt", value: 1 },
-        capabilities: { profile: "builder" },
-        workspaceAccess: "write",
-        prompt: { builtIn: "pipeline-rework" },
-        inputs: [
-          { name: "ticket", type: "ticket@1", render: "markdown" },
-          { name: "feedback", type: "verification-verdict@1", render: "json-frame" },
-          { name: "code", type: "workspace@1" },
-        ],
-        outputs: [{ name: "code", type: "workspace@1" }],
-      },
-      {
-        id: "prepare",
-        kind: "agent",
-        label: "Prepare review package",
-        description:
-          "Discovers the validation plan for the committed HEAD in a session of its own (the Package Preparation Session).",
-        role: "preparer",
-        capabilities: { profile: "builder" },
-        workspaceAccess: "write",
-        prompt: { builtIn: "review-package-preparation" },
-        inputs: [
-          {
-            name: "code",
-            type: "workspace@1",
-            // Build's commit in round 1, Rework's afterwards (report §9.2).
-            firstIterationFrom: { node: "build", port: "code" },
-          },
-        ],
-        outputs: [
-          { name: "plan", type: "validation-plan@2" },
-          { name: "code", type: "workspace@1" },
-        ],
-      },
-      {
         id: "package",
         kind: "system",
-        label: "Validate and seal",
+        label: "Open review",
         description:
-          "The environment runs the plan's commands once and seals one immutable review package; Review, Address Findings and Verify re-verify its hash.",
+          "Seals the committed change into one immutable review package without running anything: the reviewers are told that no test has run yet.",
         action: "run-validation-and-seal",
-        inputs: [
-          { name: "plan", type: "validation-plan@2" },
-          { name: "code", type: "workspace@1" },
-        ],
+        inputs: [{ name: "code", type: "workspace@1" }],
         outputs: [{ name: "package", type: "review-package@2" }],
       },
       {
@@ -327,9 +290,9 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
       {
         id: "address-findings",
         kind: "agent",
-        label: "Address Findings",
+        label: "Fix",
         description:
-          "Fixes the review's findings, validates the fix and submits a typed Address Findings result for Verify. Today it also receives the end of the review session's transcript.",
+          "Fixes everything the review found, without running tests between fixes, and reports it for Verify. The engine also takes the finished test list for the whole change from this turn.",
         role: "addresser",
         capabilities: { profile: "builder" },
         workspaceAccess: "write",
@@ -345,11 +308,76 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
         ],
       },
       {
+        id: "reviewed",
+        kind: "gate",
+        label: "Reviewed",
+        description:
+          "Joins the two ways out of the review, with or without a fix. The change is not reviewed again.",
+        inputs: [{ name: "code", type: "workspace@1" }],
+        branches: [
+          { to: "code", when: { path: "code.headRef", op: "exists" }, label: "Ready to test" },
+        ],
+      },
+      {
+        id: "rework",
+        kind: "agent",
+        label: "Fix",
+        description:
+          "From round 2: repairs failed tests or what Verify found unmet. The engine returns here straight from a failed Test step; in a graph Verify judges the results first.",
+        role: "builder",
+        when: { path: "run.iteration", op: "gt", value: 1 },
+        capabilities: { profile: "builder" },
+        workspaceAccess: "write",
+        prompt: { builtIn: "pipeline-rework" },
+        inputs: [
+          { name: "ticket", type: "ticket@1", render: "markdown" },
+          { name: "feedback", type: "verification-verdict@1", render: "json-frame" },
+          { name: "code", type: "workspace@1" },
+        ],
+        outputs: [{ name: "code", type: "workspace@1" }],
+      },
+      {
+        id: "prepare",
+        kind: "agent",
+        label: "List the tests",
+        description:
+          "Names the tests the whole change needs. In the engine Build and Fix hand the list over, and Orkestrator adds the tests that use the changed code and the project's own rules.",
+        role: "preparer",
+        capabilities: { profile: "builder" },
+        workspaceAccess: "write",
+        prompt: { builtIn: "review-package-preparation" },
+        inputs: [
+          {
+            name: "code",
+            type: "workspace@1",
+            // The reviewed change in round 1, the Fix's commit afterwards.
+            firstIterationFrom: port("reviewed", "code", "code"),
+          },
+        ],
+        outputs: [
+          { name: "plan", type: "validation-plan@2" },
+          { name: "code", type: "workspace@1" },
+        ],
+      },
+      {
+        id: "test",
+        kind: "system",
+        label: "Test",
+        description:
+          "The environment runs the listed tests and the project's format, lint and type checks once and seals the results for Verify. The engine keeps results a later commit cannot affect and repeats only the rest.",
+        action: "run-validation-and-seal",
+        inputs: [
+          { name: "plan", type: "validation-plan@2" },
+          { name: "code", type: "workspace@1" },
+        ],
+        outputs: [{ name: "package", type: "review-package@2" }],
+      },
+      {
         id: "verify",
         kind: "agent",
         label: "Verify",
         description:
-          "Judges the committed change against every acceptance criterion. Its shell may write build outputs; a git guard refuses a verdict when the HEAD moved or new paths appeared. No enforcement floor: the guard protects the sources.",
+          "Judges the committed change against every acceptance criterion from the recorded test results; it runs no suite. Its shell may write build outputs; a git guard refuses a verdict when the HEAD moved or new paths appeared. No enforcement floor: the guard protects the sources.",
         role: "verifier",
         capabilities: { profile: "verifier" },
         workspaceAccess: "read",
@@ -488,17 +516,13 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
       edge("ticket-setup", { input: "ticket" }, target("setup", "ticket")),
       edge("ticket-build", { input: "ticket" }, target("build", "ticket")),
       edge("setup-build", port("setup", "code"), target("build", "code")),
-      edge("ticket-rework", { input: "ticket" }, target("rework", "ticket")),
-      edge("build-prepare", port("build", "code"), target("prepare", "code")),
-      edge("rework-prepare", port("rework", "code"), target("prepare", "code")),
-      edge("prepare-package-plan", port("prepare", "plan"), target("package", "plan")),
-      edge("prepare-package-code", port("prepare", "code"), target("package", "code")),
+      edge("build-package", port("build", "code"), target("package", "code")),
       edge("package-review", port("package", "package"), target("review", "package")),
       edge("ticket-review", { input: "ticket" }, target("review", "ticket")),
       edge("review-consolidate", port("review", "report"), target("consolidate", "reports")),
       edge("package-consolidate", port("package", "package"), target("consolidate", "package")),
       edge("consolidate-gate", port("consolidate", "report"), target("has-issues", "report")),
-      edge("prepare-gate", port("prepare", "code"), target("has-issues", "code")),
+      edge("build-gate", port("build", "code"), target("has-issues", "code")),
       edge(
         "issues-address-findings-report",
         port("has-issues", "report", "issues"),
@@ -514,19 +538,25 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
         port("package", "package"),
         target("address-findings", "package"),
       ),
-      // Two producers into verify.code, on exclusive outlets of has-issues.
+      // Two producers into reviewed.code, on exclusive outlets of has-issues.
       edge(
-        "address-findings-verify-code",
+        "address-findings-reviewed",
         port("address-findings", "code"),
-        target("verify", "code"),
+        target("reviewed", "code"),
       ),
-      edge("clean-verify-code", port("has-issues", "code", "clean"), target("verify", "code")),
+      edge("clean-reviewed", port("has-issues", "code", "clean"), target("reviewed", "code")),
+      edge("ticket-rework", { input: "ticket" }, target("rework", "ticket")),
+      edge("reviewed-prepare", port("reviewed", "code", "code"), target("prepare", "code")),
+      edge("rework-prepare", port("rework", "code"), target("prepare", "code")),
+      edge("prepare-test-plan", port("prepare", "plan"), target("test", "plan")),
+      edge("prepare-test-code", port("prepare", "code"), target("test", "code")),
+      edge("prepare-verify-code", port("prepare", "code"), target("verify", "code")),
       edge(
         "address-findings-verify-report",
         port("address-findings", "report"),
         target("verify", "addressFindings"),
       ),
-      edge("package-verify", port("package", "package"), target("verify", "package")),
+      edge("test-verify", port("test", "package"), target("verify", "package")),
       edge("ticket-verify", { input: "ticket" }, target("verify", "ticket")),
       edge("verify-criteria", port("verify", "verdict"), target("criteria", "verdict")),
       edge("verify-verified-verdict", port("verify", "verdict"), target("verified", "verdict")),
@@ -562,17 +592,7 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
       {
         id: "rounds",
         label: "Rounds",
-        nodes: [
-          "rework",
-          "prepare",
-          "package",
-          "review",
-          "consolidate",
-          "has-issues",
-          "address-findings",
-          "verify",
-          "criteria",
-        ],
+        nodes: ["rework", "prepare", "test", "verify", "criteria"],
         until: { path: "verify.verdict.complete", op: "eq", value: true },
         maxIterations: BUILD_PIPELINE_TEMPLATE_ROUNDS,
         carry: [
@@ -589,8 +609,8 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
         carry: [{ from: port("resolve", "code"), to: target("pr", "code") }],
       },
     ],
-    // build 1 + (rework, prepare, 32 reviewers, consolidate, address-findings, verify) × 3
-    // + describe-pr 1 + up to 3 conflict-resolution turns.
-    limits: { maxAgentSessions: 116, maxConcurrentAgents: MAX_BUILD_PIPELINE_REVIEWERS },
+    // build 1 + 32 reviewers + consolidate + address-findings
+    // + (rework, prepare, verify) × 3 + describe-pr 1 + up to 3 conflict-resolution turns.
+    limits: { maxAgentSessions: 48, maxConcurrentAgents: MAX_BUILD_PIPELINE_REVIEWERS },
   };
 }

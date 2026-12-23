@@ -61,6 +61,7 @@ import { type PipelineWorkerMailTurn } from "./pipeline-worker-identity.js";
 import {
   buildPipelineSessionStage,
   buildPipelineStage,
+  HANDOVER_RESULT_KIND,
   handsOverTests,
   sessionPhaseForBuildPhase,
 } from "./stages.js";
@@ -374,7 +375,7 @@ export class BuildPipelineContext {
     validationPlan = false,
     pipeline?: Pick<BuildPipeline, "testOrder">,
   ): WorkflowResultKind | undefined {
-    if (pipeline && handsOverTests(pipeline, phase)) return "implementation-handover";
+    if (pipeline && handsOverTests(pipeline, phase)) return HANDOVER_RESULT_KIND;
     // The turns that prepare the review package submit what their schema
     // asks for: the validation plan (package preparation), or review
     // preparation (Build, Rework, and a preparation turn sent again after a

@@ -182,18 +182,18 @@ test("Graphs designer shows built-ins, imports JSON and pins diagnostics", async
     await expect(
       designer.locator('[data-graph-node-id="prepare"][data-graph-diagnostics]'),
     ).toBeVisible();
-    const edge = designer.locator('.react-flow__edge[data-id="build-prepare"]');
+    const edge = designer.locator('.react-flow__edge[data-id="reviewed-prepare"]');
     const edgeLayer = () =>
       edge.evaluate((element) => getComputedStyle(element.closest("svg")!).zIndex);
     const unselectedLayer = await edgeLayer();
     await diagnostic.click();
-    await expect(inspector.getByRole("heading", { name: "Edge build-prepare" })).toBeVisible();
+    await expect(inspector.getByRole("heading", { name: "Edge reviewed-prepare" })).toBeVisible();
     await expect(edge).toHaveClass(/\bselected\b/);
     await expect(edge.locator(".react-flow__edge-path")).toHaveCSS("stroke-width", "3px");
     expect(await edgeLayer()).toBe(unselectedLayer);
     // Selecting the diagnostic brings both ends of the edge into view.
     const canvasBox = (await designer.locator("[data-graph-canvas]").boundingBox())!;
-    for (const end of ["build", "prepare"]) {
+    for (const end of ["reviewed", "prepare"]) {
       await expect
         .poll(async () => {
           const box = await designer.locator(`.react-flow__node[data-id="${end}"]`).boundingBox();

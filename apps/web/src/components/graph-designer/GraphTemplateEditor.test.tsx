@@ -115,19 +115,19 @@ describe("GraphEdgeEditor and GraphLoopEditor", () => {
   test("an edge can be zipped, given transforms as JSON, and deleted", () => {
     const template = pipeline();
     const { harness } = renderWithGraphEditor(template, () => (
-      <GraphEdgeEditor edgeId="build-prepare" diagnostics={[]} />
+      <GraphEdgeEditor edgeId="reviewed-prepare" diagnostics={[]} />
     ));
     fireEvent.click(screen.getByLabelText("Zip: branch k feeds branch k"));
-    expect(harness.current().edges.find((edge) => edge.id === "build-prepare")!.zip).toBe(true);
+    expect(harness.current().edges.find((edge) => edge.id === "reviewed-prepare")!.zip).toBe(true);
     const transforms = screen.getByLabelText(/^Transforms/) as HTMLTextAreaElement;
     fireEvent.change(transforms, { target: { value: '[{"nope": 1}]' } });
     expect(screen.getByRole("alert").textContent).toContain('"op"');
     fireEvent.change(transforms, { target: { value: '[{"op": "limit", "count": 2}]' } });
-    expect(harness.current().edges.find((edge) => edge.id === "build-prepare")!.transform).toEqual([
-      { op: "limit", count: 2 },
-    ]);
+    expect(
+      harness.current().edges.find((edge) => edge.id === "reviewed-prepare")!.transform,
+    ).toEqual([{ op: "limit", count: 2 }]);
     fireEvent.click(screen.getByRole("button", { name: /Delete edge/ }));
-    expect(harness.current().edges.some((edge) => edge.id === "build-prepare")).toBe(false);
+    expect(harness.current().edges.some((edge) => edge.id === "reviewed-prepare")).toBe(false);
   });
 
   test("a loop's bound, members and carries are editable; deleting it keeps its nodes", () => {

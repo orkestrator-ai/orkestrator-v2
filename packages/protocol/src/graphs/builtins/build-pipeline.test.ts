@@ -64,13 +64,22 @@ describe("Build Pipeline built-in ↔ the protocol's pipeline contract", () => {
     );
   });
 
-  test("worst case: Build, three full rounds of a 32-reviewer panel, PR and conflicts", () => {
-    const perRound = 1 + 1 + MAX_BUILD_PIPELINE_REVIEWERS + 1 + 1 + 1;
-    expect(compile(template).cost!.agentSessions.worst).toBe(
-      1 + perRound * BUILD_PIPELINE_TEMPLATE_ROUNDS + 4,
-    );
-    expect(template.limits.maxAgentSessions).toBe(
-      1 + perRound * BUILD_PIPELINE_TEMPLATE_ROUNDS + 4,
-    );
+  test("worst case: one review by a 32-reviewer panel, three rounds, PR and conflicts", () => {
+    const review = MAX_BUILD_PIPELINE_REVIEWERS + 1 + 1;
+    const perRound = 3;
+    const worst = 1 + review + perRound * BUILD_PIPELINE_TEMPLATE_ROUNDS + 4;
+    expect(compile(template).cost!.agentSessions.worst).toBe(worst);
+    expect(template.limits.maxAgentSessions).toBe(worst);
+  });
+
+  test("the review opens on the change alone; only Verify reads the recorded tests", () => {
+    const action = (id: string) => template.nodes.find((node) => node.id === id)!;
+    expect(action("package").inputs!.map(({ type }) => type)).toEqual(["workspace@1"]);
+    const into = (id: string) =>
+      template
+        .edges!.filter((edge) => edge.to.node === id && edge.to.port === "package")
+        .map((edge) => ("node" in edge.from ? edge.from.node : "input"));
+    expect(into("review")).toEqual(["package"]);
+    expect(into("verify")).toEqual(["test"]);
   });
 });

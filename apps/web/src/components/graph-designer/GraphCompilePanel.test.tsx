@@ -62,11 +62,13 @@ describe("GraphCompilePanel", () => {
     );
     const edgeRow = container.querySelector('[data-graph-diagnostic="edge-type-mismatch"] button')!;
     fireEvent.click(edgeRow);
-    expect(onSelect).toHaveBeenLastCalledWith({ kind: "edge", id: "build-prepare" }, true);
+    expect(onSelect).toHaveBeenLastCalledWith({ kind: "edge", id: "reviewed-prepare" }, true);
     const nodeRow = container.querySelector('[data-graph-diagnostic="workspace-unpinned"] button')!;
     fireEvent.click(nodeRow);
     expect(onSelect).toHaveBeenLastCalledWith({ kind: "node", id: "prepare" }, true);
-    expect(screen.getByRole("button", { name: /error: .*\(edge build-prepare\)/ })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: /error: .*\(edge reviewed-prepare\)/ }),
+    ).toBeDefined();
   });
 
   test("a diagnostic with no location is listed but not clickable", () => {

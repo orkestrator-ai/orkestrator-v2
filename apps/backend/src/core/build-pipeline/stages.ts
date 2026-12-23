@@ -2,8 +2,10 @@
  * The Build Pipeline's stages as one table, in the order a run meets them.
  *
  * The supervisor takes session labels, phases, result kinds and each stage's
- * workspace boundary from here. The built-in Build Pipeline template
- * (`@orkestrator/protocol/graphs/builtins`) describes the same stages, and
+ * workspace boundary from here. {@link BUILD_PIPELINE_STAGES} is the order
+ * with validation before every review; {@link TESTS_LATER_STAGES} the default
+ * one. The built-in Build Pipeline template
+ * (`@orkestrator/protocol/graphs/builtins`) describes the default order, and
  * `graph/builtin-templates.test.ts` pins the two together: a change to a
  * stage here fails that test until the template says the same.
  */
@@ -163,6 +165,34 @@ const BY_KEY = new Map(BUILD_PIPELINE_STAGES.map((stage) => [stage.key, stage]))
 export function buildPipelineStage(key: BuildPipelineStageKey): BuildPipelineStage {
   return BY_KEY.get(key)!;
 }
+
+/** What every turn that writes code submits in a build that tests after its fixes. */
+export const HANDOVER_RESULT_KIND = "implementation-handover" satisfies WorkflowResultKind;
+
+/**
+ * The same stages in a build that tests after its fixes: one review before
+ * the rounds, then Fix, Test and Verify until Verify passes. No session
+ * prepares a package; `validation` is the Test step (`test-step.ts`). The
+ * built-in template describes this order, the default one.
+ */
+export const TESTS_LATER_STAGES: readonly BuildPipelineStage[] = Object.freeze(
+  (
+    [
+      ["setup", "before"],
+      ["build", "before", HANDOVER_RESULT_KIND],
+      ["review", "before"],
+      ["consolidation", "before"],
+      ["address-findings", "before", HANDOVER_RESULT_KIND],
+      ["rework", "later", HANDOVER_RESULT_KIND],
+      ["validation", "every"],
+      ["verify", "every"],
+      ["pr", "after"],
+      ["resolve-conflicts", "after"],
+    ] satisfies Array<[BuildPipelineStageKey, BuildPipelineStageRound, WorkflowResultKind?]>
+  ).map(([key, round, result]) =>
+    Object.freeze({ ...buildPipelineStage(key), round, ...(result ? { result } : {}) }),
+  ),
+);
 
 /** The stages that run a session of their own, one per session phase. */
 const SESSION_STAGES = BUILD_PIPELINE_STAGES.filter((stage) => stage.session);

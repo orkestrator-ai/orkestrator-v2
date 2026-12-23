@@ -5,7 +5,7 @@ import path from "node:path";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import { graphBuiltInType, validateGraphArtifactValue } from "@orkestrator/protocol/graphs/types";
 import type { GraphActivationReport } from "./run-executors.js";
-import { graphValidationRunId } from "./system-validation.js";
+import { GRAPH_NO_VALIDATION_LIMITATION, graphValidationRunId } from "./system-validation.js";
 import { systemTemplate, systemWorld, type SystemWorld } from "./system-test-support.js";
 
 const worlds: SystemWorld[] = [];
@@ -279,6 +279,37 @@ describe("run-validation-and-seal", () => {
     expect(report).toMatchObject({ state: "failed", cause: "system-error" });
     expect((report as { error: string }).error).toContain("the workspace is at");
     expect(w.commands.validations.size).toBe(0);
+    expect(w.commands.packages).toHaveLength(0);
+  });
+
+  test("without a plan port it runs nothing, and the package says so", async () => {
+    const template = systemTemplate();
+    const seal = template.nodes.find((node) => node.id === "seal")!;
+    seal.inputs = seal.inputs!.filter((port) => port.type === "workspace@1");
+    template.edges = template.edges!.filter(
+      (edge) => !(edge.to.node === "seal" && edge.to.port !== "code"),
+    );
+    const w = await world({ template });
+    const activation = w.activation("seal");
+    activation.inputs = { code: activation.inputs.code! };
+    const outputs = outputsOf(await w.executor().start(w.context(activation)));
+    expect((await w.artifacts.requireVerified(w.run.id, outputs.package!)).type).toBe(
+      "review-package@2",
+    );
+    expect(w.commands.count("start_review_validation")).toBe(0);
+    const generate = w.commands.calls.find((call) => call.command === "generate_review_package")!;
+    expect(generate.args).toMatchObject({
+      expectedHead: w.head,
+      preparation: { validation: [], limitations: [GRAPH_NO_VALIDATION_LIMITATION] },
+    });
+    expect(generate.args).not.toHaveProperty("validationPlan");
+  });
+
+  test("a declared plan that did not arrive is still an error", async () => {
+    const w = await world();
+    const activation = w.activation("seal");
+    activation.inputs = { code: activation.inputs.code! };
+    expect(await w.executor().start(w.context(activation))).toMatchObject({ state: "failed" });
     expect(w.commands.packages).toHaveLength(0);
   });
 });

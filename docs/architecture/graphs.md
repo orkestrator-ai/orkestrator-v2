@@ -566,10 +566,16 @@ compile cache keyed by template digest, context and the sub-graph resolution.
 
 `builtins/` describes `multi-review`, `build-pipeline` (engines `active`) and
 `looped-review` (`retired`), each with a `stages` map from node to engine
-stage. Node ids and roles use the Rework and Address Findings names: the
-Build Pipeline's loop runs `rework` → `prepare` → … → `address-findings` →
-`verify`, Verify reads the Address Findings result on its `addressFindings`
-input, and Multi Review's `address-findings` step (role `addresser`, run when
+stage. The Build Pipeline template describes the default order
+([test-step.md](test-step.md)): one review and fix before the rounds
+(`build` → `package` → `review` → `consolidate` → `has-issues` →
+`address-findings`), then a loop of `rework` → `prepare` → `test` → `verify`.
+Node ids and roles keep the Rework and Address Findings names, and both nodes
+are labelled Fix. The engine checks the test list Build and Fix hand over; a
+graph has no such check, so its `prepare` agent plans the run, and Verify
+judges failed tests that the engine sends straight back to Fix. `package` is
+`run-validation-and-seal` without a plan port. Verify reads the Address
+Findings result on its `addressFindings` input, and Multi Review's `address-findings` step (role `addresser`, run when
 the `autoAddressFindings` parameter is true) feeds the
 `address-findings-complete` gate. Saved user templates, graph runs and their
 artifacts written under the former names (`fix`, `address`, `fixer`,
@@ -1027,7 +1033,7 @@ restart of the same position reuses the key.
 | --- | --- | --- |
 | `prepare-environment` | starts the environment (retrying every 60 s), runs setup when asked; outputs HEAD as `workspace@1` | `prepare-environment:<slot>` |
 | `run-validation` | runs a `validation-plan@2` (plan, workspace and HEAD must agree) and reports `validation-results@1` without sealing | `run-validation:<slot>:validation:<digest>` |
-| `run-validation-and-seal` | the same, then seals a `review-package@2` reference artifact | adds `:seal:<digest>` |
+| `run-validation-and-seal` | the same, then seals a `review-package@2` reference artifact. A node that declares no plan port runs nothing and seals a package that says so | adds `:seal:<digest>` |
 | `push-branch` | `git push origin <sha>:refs/heads/<branch>`; force with lease only once after a code rewind dropped upstream commits | `push:<branch>:<sha>` |
 | `open-pull-request` | pushes, then adopts or opens the branch's PR with `gh` from a `pr-description@1` (reopens a closed one, a new one after a merge); reports `pr-result@1` and `pull-request-state@1` | the push key, `pr:<branch>` |
 | `wait-for-checks` | reads the PR monitor (`timeoutMinutes`, default 60, at most 360); `passed`, `failed`, `pending` at the deadline, or `none` after 2 minutes without checks; reports `check-summary@1`. The only action without `sideEffect` | `wait-for-checks:<slot>` (holds the deadline) |

@@ -22,6 +22,7 @@ import {
   type BuildStepConfig,
   type VerificationVerdict,
 } from "@orkestrator/protocol/build-pipeline";
+import { DEFAULT_PIPELINE_TEST_ORDER } from "@orkestrator/protocol/pipeline-test-order";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import {
   graphBuiltInTemplate,
@@ -44,12 +45,12 @@ import { graphBuiltInType } from "@orkestrator/protocol/graphs/types";
 import type { StructuredReviewFindings } from "@orkestrator/protocol/structured-review";
 import type { WorkflowResultKind } from "@orkestrator/protocol/workflow-results";
 import {
-  BUILD_PIPELINE_STAGES,
   buildPipelineStage,
   buildPipelineStageTurn,
   DEFAULT_BUILD_PIPELINE_ITERATIONS,
+  HANDOVER_RESULT_KIND,
   readsReviewPackage,
-  usesPackagePreparationSession,
+  TESTS_LATER_STAGES,
   type BuildPipelineStage,
   type BuildPipelineStageKey,
 } from "../build-pipeline/stages.js";
@@ -470,19 +471,30 @@ describe("Multi Review template ↔ multi-review-service", () => {
 describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
   const { plan, stages, template } = builtIn("build-pipeline");
   const loop = plan.loops.find(({ id }) => id === "rounds")!;
-  const panel: Pick<BuildPipeline, "reviewers" | "steps" | "agentType" | "reviewPreparation"> = {
-    agentType: "claude",
-    reviewers: [{ agent: "claude" }, { agent: "codex" }],
+
+  /** The commits the review left, whichever way it went. */
+  const REVIEWED = {
+    "build.code": { headRef: "a".repeat(40) },
+    "address-findings.code": { headRef: "b".repeat(40) },
   };
 
   function stageOf(id: string): BuildPipelineStage | undefined {
     const key = stages[id];
-    return BUILD_PIPELINE_STAGES.find((stage) => stage.key === key);
+    return TESTS_LATER_STAGES.find((stage) => stage.key === key);
   }
+
+  test("describes the order a project without a saved choice runs", () => {
+    expect(DEFAULT_PIPELINE_TEST_ORDER).toBe("after-fixes");
+    // One review, before the rounds: a rejection goes back to Fix, not to Review.
+    expect(
+      TESTS_LATER_STAGES.filter(({ round }) => round === "every").map(({ key }) => key),
+    ).toEqual(["validation", "verify"]);
+    expect(TESTS_LATER_STAGES.map(({ key }) => key)).not.toContain("preparation");
+  });
 
   test("node set: every stage of a panel run is described", () => {
     const described = new Set(Object.values(stages));
-    for (const stage of BUILD_PIPELINE_STAGES) expect(described).toContain(stage.key);
+    for (const stage of TESTS_LATER_STAGES) expect(described).toContain(stage.key);
   });
 
   test("stage order and loop membership", () => {
@@ -523,24 +535,29 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
         .filter((key, index, list) => list[index - 1] !== key);
     for (const part of ["before", "every", "later", "after"] as const) {
       expect(order(plan.order.filter((id) => stageOf(id)?.round === part))).toEqual(
-        BUILD_PIPELINE_STAGES.filter((stage) => stage.round === part).map((stage) => stage.key),
+        TESTS_LATER_STAGES.filter((stage) => stage.round === part).map((stage) => stage.key),
       );
     }
   });
 
   test("result kinds per stage, for a panel run", () => {
-    // The default launch has two reviewers, so Build and Rework leave the package
-    // to the preparation session and submit nothing themselves.
-    expect(usesPackagePreparationSession(panel)).toBe(true);
+    // Known gap: every turn that writes code hands over a test list, which a
+    // graph has no checker for. There an agent plans the run instead (`prepare`).
+    for (const key of ["build", "address-findings", "rework"]) {
+      expect(TESTS_LATER_STAGES.find((stage) => stage.key === key)!.result).toBe(
+        HANDOVER_RESULT_KIND,
+      );
+    }
+    const inGraph: Record<string, WorkflowResultKind[]> = {
+      build: [],
+      rework: [],
+      "address-findings": ["address-findings-result"],
+      prepare: ["validation-plan"],
+    };
     for (const id of plan.order) {
       const stage = stageOf(id);
       if (!stage || node(plan, id).kind !== "agent") continue;
-      const expected =
-        (stage.key === "build" || stage.key === "rework") && usesPackagePreparationSession(panel)
-          ? []
-          : stage.result === null
-            ? []
-            : [stage.result];
+      const expected = inGraph[id] ?? (stage.result === null ? [] : [stage.result]);
       expect({ id, kinds: nodeResultKinds(plan, id) }).toEqual({ id, kinds: expected });
     }
     expect(node(plan, "consolidate").outputs[0]!.provenance).toBe(
@@ -562,7 +579,13 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
         else expect(["open-pull-request", "push-branch"]).toContain(entry.action);
         continue;
       }
-      // Recording criteria is part of the engine's Verify bookkeeping.
+      // The agent that plans a graph's test run stands in for the list check.
+      if (id === "prepare") {
+        expect(stage.turn).toBe("system");
+        continue;
+      }
+      // Sealing the change is part of opening Review, and recording criteria
+      // part of Verify's bookkeeping.
       if (entry.kind === "system" && stage.turn !== "system") continue;
       expect({ id, turn: nodeTurn(plan, id) }).toEqual({ id, turn: stage.turn });
     }
@@ -593,14 +616,17 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
 
   test("routing after review", () => {
     for (const report of FINDINGS) {
-      const ran = route(plan, { values: { "consolidate.report": report } });
+      const values = { "consolidate.report": report, ...REVIEWED };
+      const ran = route(plan, { values });
       expect({
         report,
         address: ran.has("address-findings"),
+        test: ran.has("test"),
         verify: ran.has("verify"),
       }).toEqual({
         report,
         address: stageAfterReview(report).sessionPhase === "address-findings",
+        test: true,
         verify: true,
       });
     }
@@ -624,7 +650,7 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
     const loopStops: VerificationVerdict[] = [];
     for (const verdict of verdicts) {
       const ships = route(plan, {
-        values: { "consolidate.report": findings(0, 0), "verify.verdict": verdict },
+        values: { "consolidate.report": findings(0, 0), ...REVIEWED, "verify.verdict": verdict },
       }).has("pr");
       expect({ verdict, ships }).toEqual({ verdict, ships: verificationPassed(verdict) });
       const stops =
@@ -638,10 +664,9 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
     expect(loopStops).toEqual([verdicts[3]!]);
   });
 
-  test("Rework runs from the second round", () => {
-    expect(buildPipelineStage("rework").round).toBe("later");
+  test("Fix runs from the second round", () => {
     expect(loop.laterOnly).toEqual(nodesFor(plan, stages, "rework"));
-    const values = { "consolidate.report": findings(0, 0) };
+    const values = { "consolidate.report": findings(0, 0), ...REVIEWED };
     expect(route(plan, { iteration: 1, values }).has("rework")).toBe(false);
     expect(route(plan, { iteration: 2, values }).has("rework")).toBe(true);
   });
@@ -663,6 +688,7 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
       const ran = route(plan, {
         values: {
           "consolidate.report": findings(0, 0),
+          ...REVIEWED,
           "verify.verdict": passed,
           "pr.state": { url: "u", state: "open", hasMergeConflicts },
         },
@@ -685,10 +711,11 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
   });
 
   test("nodes share a role exactly when their stages share a step's settings and instructions", () => {
-    // Rework runs under Build's step; preparation and consolidation share the
-    // preparation step; each reviewer reads its own `reviewers` entry.
+    // A later Fix runs under Build's step; planning a graph's test run and
+    // consolidation share the preparation step; each reviewer reads its own
+    // `reviewers` entry.
     const settingsOf = (stage: BuildPipelineStage) =>
-      stage.key === "preparation" || stage.key === "consolidation"
+      stage.key === "validation" || stage.key === "consolidation"
         ? "reviewPreparation"
         : stage.key === "review"
           ? "reviewers"

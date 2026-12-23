@@ -1140,6 +1140,35 @@ newer than the build refuses to open (`StorageDatabaseVersionError`) instead
 of being written by older code. Add a migration to `STORAGE_MIGRATIONS` in
 `storage/stores.ts` with the next version; it must be synchronous.
 
+**A slow upgrade is reported, not stopped.** A migration holds the event loop,
+so nothing else can say that the backend is alive. When a database that holds
+data has migrations to run (or JSON stores to import), `StorageDatabase` calls
+`onUpgrade` before the pre-migration snapshot, after it and after each
+migration, from inside the transaction (`storage/upgrade-progress.ts`), and once
+more with null when the upgrade has committed or failed. The snapshot counts as
+a step, and so does building the indexes that are missing. That happens after
+the migrations have committed, so a start that finds nothing to migrate but
+indexes missing, because the last one was stopped in between, reports an upgrade
+of that one step. The backend turns each call into a line on stdout and, under the service
+launcher, a small file; both hold counts only. `change-tracking.sqlite` reports
+its own upgrade the same way, after the main one. A new or current database
+reports nothing. All migrations stay in one transaction, so an upgrade that is
+stopped is rolled back and starts again at the next launch.
+
+What a starting backend is allowed:
+
+| Limit | Desktop | Service launcher | When it passes |
+| --- | --- | --- | --- |
+| To become ready, not counting time spent upgrading | 30 s | 120 s | Desktop: "Timed out waiting for the backend service". Service: a failed boot ([host-updates.md](host-updates.md#standalone-service)) |
+| All database upgrades of one start together (`DATABASE_UPGRADE_TIMEOUT_MS`) | 30 min | 30 min | The backend is stopped, and the error says that the database upgrade did not finish and where the logs are: `<dataDir>/logs`, or `<dataDir>/backend/logs/service.log` for a service |
+
+The readiness limit stands still during an upgrade and continues afterwards, so
+a stall outside one is reported as soon as ever. There is no limit per step,
+because one long migration reports nothing until it is done. Meanwhile the
+desktop's launch window says that data is being upgraded, that the app should be
+left open and how many steps are complete. A desktop attached to a service that
+is upgrading waits in the same way.
+
 A database only ever holds data written by this build or a newer one (a newer
 database refuses to open; older builds never open it). So an older record
 shape, which can only arrive through the legacy import, is upgraded **once**

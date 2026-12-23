@@ -44,6 +44,11 @@ split with `--shard=1/3` to `3/3` and run at the same time under host load 50 to
   [10057](../previews-annotations-and-gateway/10057-focus-diagnostics-host-still-focused-under-xvfb.md).
   Wayland lets a compositor refuse a window's request for focus, which fits, but
   it was not checked.
+  Checked on 2026-12-23 (`d27ab3c5f`): it failed again on a Hyprland desktop
+  with a monitor and a locked session, and on a private headless sway, unlocked.
+  On a private X11 display (rootful Xwayland, no window manager) it passed, with
+  the rest of its file. So it fails on native Wayland, whatever the monitor or
+  the lock; how the compositor answers the request was not traced.
 - **Quit signals: open.** No cause established.
 
 ## Next evidence

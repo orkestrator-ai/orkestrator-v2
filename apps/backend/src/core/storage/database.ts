@@ -1,3 +1,5 @@
+import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
+import { DatabaseUpgradeSteps } from "./upgrade-progress.js";
 import { Database } from "bun:sqlite";
 import {
   STORAGE_COLLECTION_MARKER,
@@ -32,6 +34,7 @@ import {
 } from "./database-rows.js";
 import {
   ensureRowByteTotals,
+  hasRowByteTotals,
   initializeRowBytes,
   readSelectionHeader,
   restrictCompanionFiles,
@@ -259,6 +262,14 @@ export interface StorageDatabaseOptions {
    */
   beforeMigrate?: (database: StorageDatabase, from: number, to: number) => void;
   /**
+   * Told how far the upgrade of a database that already holds data is, from
+   * inside the migration. Setup the last upgrade was stopped before finishing
+   * (indexes over every row) counts too. A new or current database reports nothing.
+   */
+  onUpgrade?: DatabaseUpgradeListener;
+  /** Whether the migrations of a new database import data from elsewhere, which is an upgrade too. */
+  importsData?: () => boolean;
+  /**
    * Observes reads, never content. `read`: stored content was decoded for a
    * caller (a whole store, one owner's rows or one row), whether its rows came
    * from the database or from this connection's revision-validated cache, or
@@ -427,11 +438,30 @@ export class StorageDatabase {
       const target = migrations.reduce((max, migration) => Math.max(max, migration.version), 0);
       const existing = this.schemaVersion();
       let step = "snapshot";
+      const beforeMigrate = existing > 0 && existing < target ? options.beforeMigrate : undefined;
+      // The indexes are built after the migrations commit, so an upgrade stopped
+      // in between leaves them to a start that has nothing to migrate.
+      const setupPending =
+        existing <= target && (this.missingIndexes().length > 0 || !hasRowByteTotals(this.db));
+      const holdsData = existing > 0 || (existing < target && options.importsData?.() === true);
+      const upgrade =
+        options.onUpgrade && holdsData && (existing < target || setupPending)
+          ? new DatabaseUpgradeSteps(
+              migrations.filter((migration) => migration.version > existing).length +
+                (beforeMigrate ? 1 : 0) +
+                (setupPending ? 1 : 0),
+              options.onUpgrade,
+            )
+          : undefined;
       try {
-        if (existing > 0 && existing < target) options.beforeMigrate?.(this, existing, target);
+        if (beforeMigrate) {
+          beforeMigrate(this, existing, target);
+          upgrade?.stepCompleted();
+        }
         step = "migrate";
-        this.migrate(dataDir, migrations);
+        this.migrate(dataDir, migrations, () => upgrade?.stepCompleted());
       } catch (error) {
+        upgrade?.end();
         log.error("migration.failed", {
           fromVersion: existing,
           toVersion: target,
@@ -440,8 +470,14 @@ export class StorageDatabase {
         });
         throw error;
       }
-      this.ensureIndexes();
-      ensureRowByteTotals(this.db);
+      try {
+        // The first open after an upgrade builds these over every row.
+        this.ensureIndexes();
+        ensureRowByteTotals(this.db);
+        if (setupPending) upgrade?.stepCompleted();
+      } finally {
+        upgrade?.end();
+      }
       this.instanceId = (
         this.db.query("SELECT value FROM storage_meta WHERE key = 'instance'").get() as {
           value: string;
@@ -509,7 +545,11 @@ export class StorageDatabase {
   /** Schema version before this open ran its migrations. */
   openedAtVersion = 0;
 
-  private migrate(dataDir: string, migrations: readonly StorageMigration[]): void {
+  private migrate(
+    dataDir: string,
+    migrations: readonly StorageMigration[],
+    onMigrated: () => void,
+  ): void {
     const supported = migrations.reduce((max, migration) => Math.max(max, migration.version), 0);
     const versions = migrations.map((migration) => migration.version);
     if (new Set(versions).size !== versions.length) {
@@ -527,6 +567,7 @@ export class StorageDatabase {
           if (migration.version <= current) continue;
           migration.up({ dataDir, db: this.db, database: this });
           this.db.exec(`PRAGMA user_version = ${migration.version}`);
+          onMigrated();
         }
       })
       .exclusive();
@@ -542,6 +583,18 @@ export class StorageDatabase {
    * on the first open after an upgrade; afterwards this reads the schema.
    */
   private ensureIndexes(): void {
+    const missing = this.missingIndexes();
+    if (missing.length === 0) return;
+    // One commit, and so one sync, for all of them.
+    this.db
+      .transaction(() => {
+        for (const statement of missing) this.db.exec(statement);
+      })
+      .immediate();
+  }
+
+  /** The statements that create the indexes this database does not have yet. */
+  private missingIndexes(): string[] {
     const present = new Set(
       (
         this.db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
@@ -566,13 +619,7 @@ export class StorageDatabase {
         `CREATE INDEX IF NOT EXISTS ${index.name} ON store_rows (key) WHERE ${index.where}`,
       );
     }
-    if (missing.length === 0) return;
-    // One commit, and so one sync, for all of them.
-    this.db
-      .transaction(() => {
-        for (const statement of missing) this.db.exec(statement);
-      })
-      .immediate();
+    return missing;
   }
 
   /**

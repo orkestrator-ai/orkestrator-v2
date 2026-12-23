@@ -101,10 +101,19 @@ from the same frame. Keep the exact assertion pending a Linux fractional
 Wayland run recording the settled renderer device-pixel box, capture and
 window content sizes together.
 
-## Different size, same test (2026-12-23)
+## A different failure at a display scale of 125% (2026-12-23, still open)
 
-Base `0fc289553933619d741a145f9b25f690f543647b`, on a Hyprland laptop whose monitor
-has scale 1.25. The capture was 938x458 where 750x366 was expected: the
-expected size times 1.25 again. The spec forces `--force-device-scale-factor=1.25`,
-so the monitor's own scale appears to apply on top of it. On a private headless
-sway display with scale 1 the unchanged test passed.
+At `d27ab3c5f` the case failed on a signed-in Hyprland desktop (`eDP-1`, scale
+1.25) by a whole scale factor, not by a pixel: 1407 x 1049 captured, 1125 x 839
+expected, and 1125 x 1.25 is 1406.25. The spec forces a scale of 1.25, which
+the display's own scale then multiplies.
+
+Reproduced on a private headless sway 1.12 (`WLR_BACKENDS=headless`), with only
+the output's scale changed: at scale 1 it passed, at scale 1.25 it failed with
+the same four numbers. Give this case a Wayland display at scale 1. This does
+not explain the one-pixel failures above.
+
+Seen again the same day at base `0fc289553933619d741a145f9b25f690f543647b`, on a
+Hyprland laptop whose monitor has scale 1.25: 938 x 458 captured, 750 x 366
+expected, the expected size times 1.25 again. On a private headless sway display
+at scale 1 the unchanged test passed.

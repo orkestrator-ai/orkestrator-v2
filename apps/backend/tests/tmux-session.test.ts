@@ -1615,7 +1615,7 @@ describe("live session read paths", () => {
       agentActivitySources?: Record<string, unknown>;
     }) {
       const writes: ActivityWrite[] = [];
-      const completions: Array<{ reason?: string; key?: string }> = [];
+      const completions: Array<{ reason?: string; key?: string; sessionKey?: string }> = [];
       const emitted: Array<{ event: string; payload: unknown }> = [];
       const context = {
         storage: {
@@ -1641,8 +1641,9 @@ describe("live session read paths", () => {
             _occurredAt: string,
             reason?: string,
             key?: string,
+            sessionKey?: string,
           ) => {
-            completions.push({ reason, key });
+            completions.push({ reason, key, sessionKey });
             return environment;
           },
         },
@@ -1658,7 +1659,7 @@ describe("live session read paths", () => {
       return { ticks, handlers: createHandlers({ sessionTiming: { pollTick: ticks.pollTick } }) };
     }
 
-    test("a Stop hook rings the aggregate's finished bell", async () => {
+    test("a Stop hook rings the finished bell once, for its own tab", async () => {
       const { ticks, handlers } = bellHandlers();
       await withFakeTmuxRuntime(async ({ environment, runtimeRoot }) => {
         const { context, writes, completions } = bellContext(environment);
@@ -1673,9 +1674,20 @@ describe("live session read paths", () => {
         await fs.writeFile(path.join(pendingDir, "Stop-t1.json"), "{}");
         await ticks.step();
         await waitFor(() => writes.at(-1)?.state === "idle");
-        expect(writes.at(-1)?.options?.completionOutcome).toBeUndefined();
-        expect(completions).toEqual([]);
+        // The idle edge itself stays quiet; the Stop is recorded for its tab.
+        expect(writes.at(-1)).toEqual({ state: "idle", options: { completionOutcome: "none" } });
+        await waitFor(() => completions.length > 0);
+        const finishedOnce = [
+          {
+            reason: "agent_finished",
+            key: undefined,
+            sessionKey: `env-${environment.id}:${args.tabId}`,
+          },
+        ];
+        expect(completions).toEqual(finishedOnce);
+        // Stopping the tab writes activity again, behind any write still queued.
         await invoke(handlers, "claude_tmux_stop", args, context);
+        expect(completions).toEqual(finishedOnce);
         await ticks.release();
       });
     }, 20_000);
@@ -1716,7 +1728,11 @@ describe("live session read paths", () => {
           );
           expect(writes.at(-1)).toEqual({ state: "idle", options: { completionOutcome: "none" } });
           expect(completions).toEqual([
-            { reason: "agent_failed", key: `claude-tmux:${status.session_id}:t1` },
+            {
+              reason: "agent_failed",
+              key: `claude-tmux:${status.session_id}:t1`,
+              sessionKey: `env-${environment.id}:${args.tabId}`,
+            },
           ]);
           const after = (await invoke(handlers, "claude_tmux_status", args, context)) as {
             busy: boolean;
@@ -1783,14 +1799,22 @@ describe("live session read paths", () => {
         const pendingDir = path.join(runtimeRoot, "sessions", status.session_id, "pending");
         await fs.writeFile(path.join(pendingDir, "Stop-away.json"), "{}");
         await ticks.step();
-        await waitFor(() => completions.length === 1);
-        expect(completions).toEqual([{ reason: undefined, key: undefined }]);
+        await waitFor(() => completions.length > 0);
+        const finishedOnce = [
+          {
+            reason: "agent_finished",
+            key: undefined,
+            sessionKey: `env-${environment.id}:${args.tabId}`,
+          },
+        ];
+        expect(completions).toEqual(finishedOnce);
 
         await fs.writeFile(path.join(pendingDir, "Stop-again.json"), "{}");
         await ticks.step();
         await delay(25);
-        expect(completions).toHaveLength(1);
+        expect(completions).toEqual(finishedOnce);
         await invoke(handlers, "claude_tmux_stop", args, context);
+        expect(completions).toEqual(finishedOnce);
         await ticks.release();
       });
     }, 20_000);

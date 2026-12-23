@@ -39,6 +39,7 @@ import path from "node:path";
 import {
   readLauncherState,
   recordBackendServed,
+  recordDatabaseUpgrade,
   standaloneLayout,
 } from "@orkestrator/protocol/node/standalone-service";
 import { createStandaloneUpdater } from "./host-standalone-updater.js";
@@ -49,7 +50,10 @@ import {
   stopStandaloneBackendLogging,
 } from "./standalone-logging.js";
 import { installBoundedConsole } from "./bounded-console.js";
-import { createBackendStartupProgress } from "./core/backend-startup-progress.js";
+import {
+  createBackendStartupProgress,
+  createDatabaseUpgradeReporter,
+} from "./core/backend-startup-progress.js";
 import {
   addEventLoopStallContext,
   startEventLoopStallMonitor,
@@ -257,6 +261,18 @@ await lifetime.start(
       emit: (event, payload) => gateway?.emit(event, payload),
       commandNode: options.commandNode,
       onStartupPhase: startupProgress,
+      onDatabaseUpgrade: createDatabaseUpgradeReporter(
+        (text) => process.stdout.write(text),
+        standaloneLayoutForService
+          ? (progress) => {
+              try {
+                recordDatabaseUpgrade(standaloneLayoutForService, progress);
+              } catch (error) {
+                log.warn("startup.upgrade-marker-failed", { error: formatLogError(error) });
+              }
+            }
+          : undefined,
+      ),
     });
 
     // Released even after a failed `init()`: `shutdown()` stops whatever it started.

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { hostMaintenanceUpdatedEvent } from "@orkestrator/protocol/contract/domains/events";
 import { randomUUID } from "node:crypto";
 import {
@@ -30,7 +31,7 @@ import type { BackendEmit } from "./backend-emit.js";
 import type { StorageDatabase } from "./storage/index.js";
 import { openBackendDatabase } from "./storage/stores.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { isNewerVersion } from "@orkestrator/protocol/node/standalone-service";
+import { isNewerVersion, standaloneLayout } from "@orkestrator/protocol/node/standalone-service";
 
 const log = createLogger("host");
 
@@ -111,6 +112,7 @@ export interface HostRollbackEvidence {
   failedVersion: string;
   restoredVersion: string;
   at: string;
+  reason?: "database-upgrade";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -446,7 +448,10 @@ export class HostMaintenanceService {
     ) {
       settle({
         state: "failed",
-        error: `${rollback.failedVersion} did not start, so the host went back to ${version}`,
+        error:
+          rollback.reason === "database-upgrade"
+            ? `The database upgrade of ${rollback.failedVersion} did not finish in time, so the host went back to ${version}. The log is ${path.join(standaloneLayout(this.options.dataDir).logs, "service.log")}`
+            : `${rollback.failedVersion} did not start, so the host went back to ${version}`,
       });
     } else {
       settle({

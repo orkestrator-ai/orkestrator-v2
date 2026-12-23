@@ -64,10 +64,14 @@ const connections: ConnectionList = {
 // and diagnostics, so its settings hold every section its kind can have.
 // `&unsaved` leaves it out of this device's list. A worker's GitHub access is
 // set up and synced; `&github=off`, or a sync state such as `&github=failed`,
-// shows the other cases.
+// shows the other cases. `&savedSync=failed` is what saving it answers with,
+// while the list keeps its old state. `&reconnecting` drops this device's own
+// connection to the machine.
 const machineMode = new URLSearchParams(window.location.search).get("machine");
 const workerMode = machineMode === "worker";
 const workerGitHubState = new URLSearchParams(window.location.search).get("github") ?? "synced";
+const savedSync = new URLSearchParams(window.location.search).get("savedSync");
+const reconnecting = new URLSearchParams(window.location.search).has("reconnecting");
 const unsavedMode = new URLSearchParams(window.location.search).has("unsaved");
 
 const deskNode = {
@@ -490,6 +494,12 @@ function installMachinesFixture() {
                 args?.args as Record<string, unknown> | undefined,
               ),
             };
+          case "set_worker_github_access":
+            return {
+              ...deskNode,
+              workerGitHub: { source: args?.source, containers: args?.containers },
+              workerGitHubSync: savedSync,
+            };
           case "add_node":
             localStorage.setItem("machines-fixture-add-node", JSON.stringify(args));
             return { ...deskNode, nodeId: "bk_new", displayName: "New" };
@@ -503,7 +513,20 @@ function installMachinesFixture() {
       list: async () =>
         fleetMode || unsavedMode
           ? { ...connections, connections: connections.connections.slice(0, 1) }
-          : connections,
+          : reconnecting
+            ? {
+                ...connections,
+                connections: connections.connections.map((connection) =>
+                  connection.kind === "remote"
+                    ? {
+                        ...connection,
+                        transport: "reconnecting",
+                        transportDetail: "Connection lost; reconnecting.",
+                      }
+                    : connection,
+                ),
+              }
+            : connections,
       probe: async () => true,
       connect: async (input: ConnectToRemoteInput) => {
         localStorage.setItem("machines-fixture-connect", JSON.stringify(input));

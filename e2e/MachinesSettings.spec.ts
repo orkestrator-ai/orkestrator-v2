@@ -237,6 +237,45 @@ for (const input of ["mouse", "keyboard"] as const) {
   });
 }
 
+for (const [sync, message] of [
+  ["synced", "On and synced"],
+  ["pending", "Waiting for this worker to sync."],
+  ["failed", /^Sync failed\./],
+] as const) {
+  test(`saving GitHub access that is then ${sync} says so and keeps the keyboard focus`, async ({
+    page,
+  }) => {
+    const section = (await openWorker(page, `&savedSync=${sync}`)).getByTestId("worker-github");
+    const edit = section.getByRole("button", { name: "Edit GitHub access" });
+    await edit.press("Enter");
+    await section.getByRole("switch", { name: "Share with containers" }).press("Space");
+    await section.getByRole("button", { name: "Save GitHub access" }).press("Enter");
+    // The fixture's list never catches up, so this is the save's own answer.
+    await expect(section.getByText(message)).toBeVisible();
+    if (sync === "synced") {
+      await expect(section).toContainText("Not shared with containers");
+      await expect(edit).toBeFocused();
+    } else {
+      await expect(edit).toHaveCount(0);
+      await expect(section.getByRole("status")).toBeFocused();
+    }
+  });
+}
+
+test("a dropped device connection shows in the folded section and still fits a laptop", async ({
+  page,
+}) => {
+  const dialog = await openWorker(page, "&reconnecting");
+  const section = dialog.getByTestId("machine-device-connection");
+  await expect(section.getByText("Connection lost; reconnecting.")).toBeInViewport({ ratio: 1 });
+  await expect(section.getByRole("button", { name: "On this device" })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  const settings = dialog.getByTestId("machine-settings");
+  expect(await settings.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0);
+});
+
 for (const access of ["summarised", "edited", "failed"] as const) {
   test(`a phone stacks the settings in one column, with Remove last and GitHub access ${access}`, async ({
     page,

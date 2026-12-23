@@ -812,6 +812,8 @@ describe("Machine settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove GitHub access" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
     expectDomAbsent(screen.queryByText("On and synced"), "summary of removed access");
+    // The save's own answer shows before the list is read again.
+    expect(screen.getByText(/Removal pending/)).toBeTruthy();
     view.rerender(<WorkerGitHubSection node={removed} onSaved={onSaved} />);
     expect(screen.getByText(/Removal pending/)).toBeTruthy();
 
@@ -831,6 +833,120 @@ describe("Machine settings", () => {
     expect(screen.getByText("On and synced").closest("p")!.textContent).toBe(
       "On and synced · Dedicated token · Not shared with containers",
     );
+  });
+
+  const DEDICATED_WORKER: NodeView = {
+    ...SYNCED_WORKER,
+    workerGitHub: { source: "dedicated", containers: false },
+  };
+
+  for (const [sync, message] of [
+    ["failed", /Sync failed/],
+    ["pending", /Waiting for this worker to sync/],
+  ] as const) {
+    test(`a replaced token whose sync is ${sync} never shows the previous success`, async () => {
+      spyOn(commandNodes, "setWorkerGithubAccess").mockResolvedValue({
+        ...DEDICATED_WORKER,
+        workerGitHubSync: sync,
+      });
+      const onSaved = mock(() => {});
+      const view = render(<WorkerGitHubSection node={DEDICATED_WORKER} onSaved={onSaved} />);
+      fireEvent.click(screen.getByRole("button", editButton));
+      fireEvent.change(screen.getByLabelText("GitHub personal access token"), {
+        target: { value: "ghp_fixture" },
+      });
+      // The list is read again mid-save and still has the old state.
+      view.rerender(<WorkerGitHubSection node={{ ...DEDICATED_WORKER }} onSaved={onSaved} />);
+      const save = screen.getByRole("button", { name: "Save GitHub access" });
+      save.focus();
+      fireEvent.click(save);
+      await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+
+      // The list has not answered since, so these are the save's own words.
+      const status = screen.getByText(message);
+      expect(document.activeElement === status).toBe(true);
+      expect(screen.getByText(/admin access to this Docker host/)).toBeTruthy();
+      expect(screen.getByRole("switch", trustSwitch)).toBeTruthy();
+      expect(screen.getByLabelText<HTMLInputElement>("GitHub personal access token").value).toBe(
+        "",
+      );
+      expectDomAbsent(screen.queryByText("On and synced"), "previous success");
+
+      // A newer list replaces the save's answer, and the focus follows the fold.
+      view.rerender(<WorkerGitHubSection node={{ ...DEDICATED_WORKER }} onSaved={onSaved} />);
+      expect(screen.getByText("On and synced")).toBeTruthy();
+      expect(document.activeElement === screen.getByRole("button", editButton)).toBe(true);
+    });
+  }
+
+  for (const [sync, target] of [
+    ["synced", () => screen.getByRole("button", editButton)],
+    ["pending", () => screen.getByText(/Waiting for this worker to sync/)],
+  ] as const) {
+    test(`saving a changed choice that is ${sync} keeps the keyboard focus in the section`, async () => {
+      const changed: NodeView = {
+        ...SYNCED_WORKER,
+        workerGitHub: { source: "command", containers: false },
+        workerGitHubSync: sync,
+      };
+      spyOn(commandNodes, "setWorkerGithubAccess").mockResolvedValue(changed);
+      const onSaved = mock(() => {});
+      const view = render(<WorkerGitHubSection node={SYNCED_WORKER} onSaved={onSaved} />);
+      fireEvent.click(screen.getByRole("button", editButton));
+      fireEvent.click(screen.getByRole("switch", { name: "Share with containers" }));
+      const save = screen.getByRole("button", { name: "Save GitHub access" });
+      save.focus();
+      fireEvent.click(save);
+      await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+      expect(document.activeElement === target()).toBe(true);
+      view.rerender(<WorkerGitHubSection node={{ ...changed }} onSaved={onSaved} />);
+      expect(document.activeElement === target()).toBe(true);
+    });
+  }
+
+  test("a save that finishes after the user moved on leaves their focus alone", async () => {
+    const saved = Promise.withResolvers<NodeView>();
+    spyOn(commandNodes, "setWorkerGithubAccess").mockReturnValue(saved.promise);
+    const onSaved = mock(() => {});
+    render(
+      <>
+        <WorkerGitHubSection node={DEDICATED_WORKER} onSaved={onSaved} />
+        <input aria-label="Elsewhere" />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", editButton));
+    fireEvent.change(screen.getByLabelText("GitHub personal access token"), {
+      target: { value: "ghp_fixture" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save GitHub access" }));
+    const elsewhere = screen.getByLabelText("Elsewhere");
+    elsewhere.focus();
+    await act(async () => saved.resolve(DEDICATED_WORKER));
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", editButton)).toBeTruthy();
+    expect(document.activeElement === elsewhere).toBe(true);
+  });
+
+  test("a sync that fails mid-edit still lets the change be cancelled", () => {
+    const view = render(<WorkerGitHubSection node={SYNCED_WORKER} onSaved={() => {}} />);
+    const containers = () => screen.getByRole("switch", { name: "Share with containers" });
+    fireEvent.click(screen.getByRole("button", editButton));
+    fireEvent.click(containers());
+    view.rerender(
+      <WorkerGitHubSection
+        node={{ ...SYNCED_WORKER, workerGitHubSync: "failed" }}
+        onSaved={() => {}}
+      />,
+    );
+    // The draft survives the failure until it is cancelled.
+    expect(containers().getAttribute("aria-checked")).toBe("false");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(containers().getAttribute("aria-checked")).toBe("true");
+    expectDomAbsent(screen.queryByRole("button", { name: "Save GitHub access" }), "saved draft");
+    expectDomAbsent(screen.queryByRole("button", editButton), "summary of a failed sync");
+    expect(document.activeElement === screen.getByText(/Sync failed/)).toBe(true);
   });
 
   test("a worker's connection sections fold, keep typed values, and open for a problem", async () => {
@@ -893,6 +1009,84 @@ describe("Machine settings", () => {
     expect(settings.getByLabelText("Connection token")).toBeTruthy();
     expect(settings.getByLabelText("Connection token on this device")).toBeTruthy();
   });
+
+  /** A worker's settings with this device's saved connection changed. */
+  async function openWithDevice(change: Partial<ConnectionList["connections"][number]>) {
+    install({ nodes: [SYNCED_WORKER] });
+    installDesktop({
+      ...desktopList,
+      connections: desktopList.connections.map((connection) =>
+        connection.id === "local" ? connection : { ...connection, ...change },
+      ),
+    });
+    await renderPage();
+    return within(within(await openSettings("Build box")).getByTestId("machine-device-connection"));
+  }
+  const deviceHeading = { name: "On this device" };
+  const savedRoute = desktopList.connections[1]!.routes![0]!;
+
+  for (const [problem, change] of [
+    ["a blocked address", { routes: [{ ...savedRoute, blockedReason: "Host key changed" }] }],
+    ["an identity conflict", { identity: "conflict" }],
+    ["a rejected token", { transport: "authentication-required" }],
+    ["an untrusted host", { transport: "trust-blocked" }],
+    ["an incompatible version", { transport: "incompatible" }],
+    ["an unreachable machine", { transport: "unreachable" }],
+  ] as const) {
+    test(`this device's connection stays open for ${problem}`, async () => {
+      const device = await openWithDevice(change as never);
+      expect(device.getByLabelText("Connection token on this device")).toBeTruthy();
+      expectDomAbsent(device.queryByRole("button", deviceHeading), "fold control");
+      if (problem === "a blocked address")
+        expect(device.getByRole("alert").textContent).toContain("Host key changed");
+    });
+  }
+
+  test("a dropped device connection says so while its section is folded", async () => {
+    const detail = "Connection lost; reconnecting.";
+    const device = await openWithDevice({ transport: "reconnecting", transportDetail: detail });
+    expect(device.getByRole("button", deviceHeading).getAttribute("aria-expanded")).toBe("false");
+    expect(device.getByText(detail)).toBeTruthy();
+    expectDomAbsent(device.queryByLabelText("Connection token on this device"), "folded token");
+    // Once, not twice, when unfolded.
+    fireEvent.click(device.getByRole("button", deviceHeading));
+    expect(device.getAllByText(detail)).toHaveLength(1);
+  });
+
+  for (const [problem, change] of [
+    ...(["degraded", "unavailable", "quarantined", "needs-update", "suspended"] as const).map(
+      (state) => [`a ${state} connection`, { connection: { state, epoch: 1 } }] as const,
+    ),
+    ["a refused attachment", { attachment: { status: "refused" } }],
+  ] as const) {
+    test(`a worker's addresses stay open for ${problem}`, async () => {
+      install({ nodes: [{ ...SYNCED_WORKER, ...change } as NodeView] });
+      await renderPage();
+      const routes = within(
+        within(await openSettings("Build box")).getByTestId("machine-node-routes"),
+      );
+      expect(routes.getByLabelText("Connection token")).toBeTruthy();
+      expectDomAbsent(
+        routes.queryByRole("button", { name: "Address and connection" }),
+        "fold control",
+      );
+    });
+  }
+
+  for (const state of ["connecting", "disabled"] as const) {
+    test(`a worker's addresses stay folded while its connection is ${state}`, async () => {
+      install({ nodes: [{ ...SYNCED_WORKER, connection: { state, epoch: 1 } }] });
+      await renderPage();
+      const routes = within(
+        within(await openSettings("Build box")).getByTestId("machine-node-routes"),
+      );
+      expect(
+        routes
+          .getByRole("button", { name: "Address and connection" })
+          .getAttribute("aria-expanded"),
+      ).toBe("false");
+    });
+  }
 
   test("only portable workers offer explicit credential transfer, off until confirmed", async () => {
     const backend = install({ nodes: [{ ...BUILD, portableWorker: true }, ZED] });

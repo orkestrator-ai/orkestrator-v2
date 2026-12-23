@@ -200,13 +200,22 @@ export function DeviceConnectionSection({
     enabled: collapsible && connection.kind === "remote",
     // The host key review is a dialog inside the section, so it opens it too.
     attention: needsAttention(connection) || tokenError !== null || review !== null,
-    summary: [
-      "This device’s own address and token for it",
-      routes.length > 1 && `${routes.length} addresses`,
-      token.trim() && "Unsaved token",
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    summary: (
+      <>
+        {/* Why it is not connected, such as a dropped connection being retried:
+            not worth unfolding the section for, but never hidden by it. */}
+        {connection.transportDetail ? (
+          <span className="block text-amber-300">{connection.transportDetail}</span>
+        ) : null}
+        {[
+          "This device’s own address and token for it",
+          routes.length > 1 && `${routes.length} addresses`,
+          token.trim() && "Unsaved token",
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </>
+    ),
   });
   return (
     <MachineSection

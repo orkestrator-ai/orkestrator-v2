@@ -1912,6 +1912,28 @@ describe("status classification and bounds", () => {
     });
   }
 
+  for (const [snapshot, headline] of [
+    [{ phase: "addressing-findings" }, "finished its review stage; now fixing"],
+    [{ phase: "preparing-package" }, "finished its review stage; now testing"],
+    [
+      { phase: "preparing-package", sessions: [{ phase: "address-findings" }] },
+      "finished its fix stage; now testing",
+    ],
+    [{ phase: "preparing-package", iteration: 1 }, "finished its fix stage; now testing"],
+    [{ phase: "reworking", iteration: 1 }, "finished its test stage; now fixing"],
+    [
+      { phase: "reworking", iteration: 1, verificationResult: "fail" },
+      "finished its verification stage; now fixing",
+    ],
+    [{ phase: "verifying" }, "finished its test stage; now verifying"],
+  ] as const) {
+    test(`a build that tests after its fixes ${headline}`, () => {
+      expect(buildPipelineStatus({ testOrder: "after-fixes", ...snapshot }, "p")?.headline).toBe(
+        headline,
+      );
+    });
+  }
+
   test("a step failure names the restart tool; a cancel or setup failure does not", () => {
     const tools = (snapshot: Record<string, unknown>) =>
       buildPipelineStatus({ phase: "failed", ...snapshot }, "p")?.tools.join(" ");

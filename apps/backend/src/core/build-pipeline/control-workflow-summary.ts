@@ -1,6 +1,8 @@
 import { multiReviewAddressFindingsIdentity } from "../review/index.js";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { pipelineWorkers } from "@orkestrator/protocol/pipeline-worker-mail";
+import { isChangeTestState } from "@orkestrator/protocol/change-tests";
+import { summarizeTestResults } from "../test-selection/index.js";
 import { buildPipelineCriteriaReport } from "./criteria-report.js";
 
 /**
@@ -38,6 +40,38 @@ function buildPipelineCriteria(
   return { criteria: tally };
 }
 
+/**
+ * What the Test step recorded, for a build that tests after its fixes. The
+ * detail read names what failed or gave no result and what was not covered.
+ */
+function buildPipelineTests(
+  workflow: Record<string, unknown>,
+  detail: boolean,
+): Record<string, unknown> {
+  const state = workflow.changeTests;
+  if (!isChangeTestState(state) || state.items.length === 0) return {};
+  const results = summarizeTestResults(state);
+  const tests = {
+    // A list that is not finished says nothing about its result yet.
+    state: state.status === "finished" ? results.outcome : state.status,
+    size: results.size,
+    ...(results.commit ? { commit: results.commit } : {}),
+  };
+  if (!detail) return { tests };
+  return {
+    tests: {
+      ...tests,
+      failed: results.failed,
+      alreadyBroken: results.alreadyBroken,
+      notCausedByChange: results.notCausedByChange,
+      ...(state.status === "finished" ? { didNotFinish: results.didNotFinish } : {}),
+      ranMoreThanOnce: results.ranMoreThanOnce,
+      whyThisSize: results.whyThisSize,
+      notCovered: results.notCovered,
+    },
+  };
+}
+
 /** Bounded control response; never include provider configuration or controller fences. */
 export function workflowSummary(
   workflow: Record<string, unknown>,
@@ -65,6 +99,7 @@ export function workflowSummary(
       ? { verificationResult: workflow.verificationResult }
       : {}),
     ...buildPipelineCriteria(workflow, options.criteriaDetail === true),
+    ...buildPipelineTests(workflow, options.criteriaDetail === true),
     ...("autoAddressFindings" in workflow || "autoPr" in workflow
       ? { automation: multiReviewAutomation(workflow) }
       : {}),

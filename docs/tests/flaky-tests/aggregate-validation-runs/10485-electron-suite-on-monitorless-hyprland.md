@@ -52,3 +52,18 @@ Run these specs on a private display, as
 [agent-testing.md](../../../development/agent-testing.md#electron-specs-and-their-display)
 asks. If one fails there, the desktop is not the cause. On a Wayland desktop,
 record `hyprctl monitors` and `hyprctl locked` with the failure.
+
+## Recurrence (2026-12-23), with a monitor attached
+
+Base `0fc289553933619d741a145f9b25f690f543647b`, branch
+`keep-awake-toggle-900a12e06478-r1`, on a Hyprland laptop whose screen is on
+(`eDP-1`, 1920x1080, scale 1.25), so a missing monitor is not needed for the
+focus failure.
+
+- `focus-loss diagnostics recognise another window in the same Electron main process`
+  failed in `mise run test:agent:electron` at `5dcab3d53`: the second window's
+  `isFocused()` stayed false for 30 s. It failed the same way on a private
+  headless sway display with Electron on native Wayland, and passed on the same
+  kind of display with Electron on X11 (`WAYLAND_DISPLAY` and
+  `ELECTRON_OZONE_PLATFORM_HINT` removed). The failure follows native Wayland,
+  not the desktop.

@@ -100,3 +100,11 @@ how the compositor sized the buffer or whether the capture and bounds came
 from the same frame. Keep the exact assertion pending a Linux fractional
 Wayland run recording the settled renderer device-pixel box, capture and
 window content sizes together.
+
+## Different size, same test (2026-12-23)
+
+Base `0fc289553933619d741a145f9b25f690f543647b`, on a Hyprland laptop whose monitor
+has scale 1.25. The capture was 938x458 where 750x366 was expected: the
+expected size times 1.25 again. The spec forces `--force-device-scale-factor=1.25`,
+so the monitor's own scale appears to apply on top of it. On a private headless
+sway display with scale 1 the unchanged test passed.

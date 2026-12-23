@@ -86,6 +86,62 @@ export function coordinatorReadOnlyTier(
   return tier && tier !== "unavailable" ? tier : null;
 }
 
+interface CoordinatorIsolationProps {
+  projectPath: string;
+  /** Absent for Orkestrator's home conversation, which has no checkout. */
+  contextRevision: number | undefined;
+  platform: string | null;
+  tier: CoordinatorReadOnlyTier | null;
+}
+
+/** Whether a tier leaves something for the user to be careful about. */
+export function isCautionTier(tier: CoordinatorReadOnlyTier | null): boolean {
+  return tier !== null && tier !== "enforced";
+}
+
+/**
+ * What the isolation badge explains. Rendered inside a menu: the badge's own,
+ * or on a phone the toolbar's "?" menu, which stands in for the badge.
+ */
+export function CoordinatorIsolationDetails({
+  projectPath,
+  contextRevision,
+  platform,
+  tier,
+}: CoordinatorIsolationProps) {
+  const home = contextRevision === undefined;
+  const caution = isCautionTier(tier);
+  const tierLabel = tier ? COORDINATOR_TIER_LABELS[tier] : null;
+  return (
+    <>
+      <p>
+        {home
+          ? "Orkestrator can list folders and read files on machines where you allow home folder access. Each machine has its own switch."
+          : "The Coordinator reads this checkout but never changes it. Builds, fixes and other changes run in build pipelines or prompt environments."}
+      </p>
+      {tier && platform ? (
+        <p className={caution ? "text-amber-200" : "text-success"}>
+          {platform}&apos;s read-only protection is {tierLabel?.toLowerCase()}.{" "}
+          {COORDINATOR_TIER_MEANINGS[tier]}
+        </p>
+      ) : null}
+      <DropdownMenuItem className="text-xs" onSelect={() => requestGlobalSettings("coordinator")}>
+        <Settings2 className="size-3.5" aria-hidden="true" />
+        {home ? "Home folder access in Settings" : "Coordinator safety level in Settings"}
+      </DropdownMenuItem>
+      <p className="break-all text-muted-foreground">
+        {home ? "Home" : "Checkout"}: <code>{projectPath}</code>
+      </p>
+      {!home && (
+        <p className="text-muted-foreground">
+          Context revision r{contextRevision}. It increases when the branch or HEAD changes, so
+          earlier analysis may describe an older revision.
+        </p>
+      )}
+    </>
+  );
+}
+
 /**
  * The header's one statement about where work happens, and the read-only tier
  * of the conversation in front. It reads as coloured text in the toolbar
@@ -104,14 +160,9 @@ export function CoordinatorIsolationBadge({
   contextRevision,
   platform,
   tier,
-}: {
-  projectPath: string;
-  contextRevision: number | undefined;
-  platform: string | null;
-  tier: CoordinatorReadOnlyTier | null;
-}) {
+}: CoordinatorIsolationProps) {
   const home = contextRevision === undefined;
-  const caution = tier !== null && tier !== "enforced";
+  const caution = isCautionTier(tier);
   const Icon = caution ? ShieldAlert : LockKeyhole;
   const tierLabel = tier ? COORDINATOR_TIER_LABELS[tier] : null;
   return (
@@ -150,30 +201,12 @@ export function CoordinatorIsolationBadge({
         className="max-w-sm space-y-1.5 p-3 text-xs text-balance"
         data-coordinator-isolation-details
       >
-        <p>
-          {home
-            ? "Orkestrator can list folders and read files on machines where you allow home folder access. Each machine has its own switch."
-            : "The Coordinator reads this checkout but never changes it. Builds, fixes and other changes run in build pipelines or prompt environments."}
-        </p>
-        {tier && platform ? (
-          <p className={caution ? "text-amber-200" : "text-success"}>
-            {platform}&apos;s read-only protection is {tierLabel?.toLowerCase()}.{" "}
-            {COORDINATOR_TIER_MEANINGS[tier]}
-          </p>
-        ) : null}
-        <DropdownMenuItem className="text-xs" onSelect={() => requestGlobalSettings("coordinator")}>
-          <Settings2 className="size-3.5" aria-hidden="true" />
-          {home ? "Home folder access in Settings" : "Coordinator safety level in Settings"}
-        </DropdownMenuItem>
-        <p className="break-all text-muted-foreground">
-          {home ? "Home" : "Checkout"}: <code>{projectPath}</code>
-        </p>
-        {!home && (
-          <p className="text-muted-foreground">
-            Context revision r{contextRevision}. It increases when the branch or HEAD changes, so
-            earlier analysis may describe an older revision.
-          </p>
-        )}
+        <CoordinatorIsolationDetails
+          projectPath={projectPath}
+          contextRevision={contextRevision}
+          platform={platform}
+          tier={tier}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );

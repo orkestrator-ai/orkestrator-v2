@@ -9,7 +9,8 @@ import { AgentModelPicker } from "../../apps/web/src/components/chat/AgentModelP
 import { COORDINATOR_COMPOSER_PLACEHOLDER } from "../../apps/web/src/components/projects/CoordinatorPanelNotices";
 import { CoordinatorIntroCard } from "../../apps/web/src/components/projects/CoordinatorIntro";
 import { CoordinatorToolbar } from "../../apps/web/src/components/projects/CoordinatorToolbar";
-import type { CoordinatorSnapshot } from "@orkestrator/protocol/coordinator";
+import type { CoordinatorSnapshot, ProjectGitStatus } from "@orkestrator/protocol/coordinator";
+import { readFailuresFreshnessNotice } from "../../apps/web/src/lib/view-freshness";
 
 const snapshot: CoordinatorSnapshot = {
   workspace: {
@@ -30,7 +31,48 @@ const snapshot: CoordinatorSnapshot = {
   providerAvailability: { codex: { tier: "enforced", available: true, delegation: true } },
 };
 
+const upToDate: ProjectGitStatus = {
+  projectId: "fixture-project",
+  repositoryRoot: "/fixture",
+  revision: 1,
+  branch: "main",
+  detached: false,
+  unborn: false,
+  headCommit: "a".repeat(40),
+  upstream: "origin/main",
+  remote: "origin",
+  ahead: 0,
+  behind: 0,
+  remoteState: "fresh",
+  fetchedAt: new Date(0).toISOString(),
+  trackedChanges: 0,
+  untrackedChanges: 0,
+  conflicts: 0,
+  mergeInProgress: false,
+  rebaseInProgress: false,
+  sequencerInProgress: false,
+  operationState: "idle",
+  repositoryOperationBlockedReason: null,
+  branches: [{ name: "main", ref: "refs/heads/main", kind: "local" }],
+  lastError: null,
+};
+
+const longBranch = "feature/a-branch-name-that-is-much-too-long-for-a-phone";
+
+/** `?git=` picks the checkout state the toolbar shows; without it, none has been read yet. */
+const GIT_STATES: Record<string, ProjectGitStatus> = {
+  "up-to-date": upToDate,
+  // Everything the row can hold at once: a long branch, a long status and Sync.
+  crowded: {
+    ...upToDate,
+    branch: longBranch,
+    behind: 128,
+    branches: [{ name: longBranch, ref: `refs/heads/${longBranch}`, kind: "local" }],
+  },
+};
+
 export function CoordinatorExplanationsFixture() {
+  const gitState = new URLSearchParams(window.location.search).get("git") ?? "";
   const [text, setText] = useState("");
   const [sent, setSent] = useState(false);
   const inputRef = useRef<MentionableInputRef>(null);
@@ -39,11 +81,13 @@ export function CoordinatorExplanationsFixture() {
     <main className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
       <CoordinatorToolbar
         snapshot={snapshot}
-        git={null}
+        git={GIT_STATES[gitState] ?? null}
         gitBusy={false}
         fetching={false}
         conversationBusy={false}
-        freshness={null}
+        freshness={
+          gitState === "crowded" ? readFailuresFreshnessNotice(4, "the coordinator") : null
+        }
         runGit={async () => {}}
         prepareSwitch={async () => {}}
         activeTurn={null}

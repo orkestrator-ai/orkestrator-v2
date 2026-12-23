@@ -32,7 +32,11 @@ test("toolbar fits and the picker shows the tier only above the provider icons",
   await page.goto("/coordinator-explanations");
   const help = page.getByRole("button", { name: "How the Coordinator works", exact: true });
   await expect(help).toBeInViewport({ timeout: 15_000 });
-  await expect(page.locator("[data-coordinator-tier-pill='enforced']")).toBeInViewport();
+  // On a phone the badge's content is in the "?" menu instead of the row.
+  const mobile = testInfo.project.name === "mobile-chromium";
+  const pill = page.locator("[data-coordinator-tier-pill='enforced']");
+  if (mobile) await expect(pill).toHaveCount(0);
+  else await expect(pill).toBeInViewport();
   await expect(page.getByRole("button", { name: "Refresh repository status" })).toBeInViewport();
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeInViewport();
   await help.click();
@@ -69,6 +73,49 @@ test("toolbar fits and the picker shows the tier only above the provider icons",
     await button.click();
     await expect(tier).toHaveText(`Read-only · ${label}`);
     await expect(tier).toBeInViewport();
+  }
+});
+
+test("a phone keeps the whole toolbar on one line, with the badge's content behind the ?", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile-chromium", "phone layout");
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const git of ["up-to-date", "crowded"]) {
+      await page.goto(`/coordinator-explanations?git=${git}`);
+      const help = page.getByRole("button", { name: "How the Coordinator works", exact: true });
+      const controls = [
+        help,
+        page.getByRole("button", { name: "Refresh repository status" }),
+        page.getByRole("combobox"),
+        ...(git === "crowded" ? [page.getByRole("button", { name: "Sync", exact: true })] : []),
+        page.getByRole("button", { name: "Pause", exact: true }),
+      ];
+      await expect(help).toBeVisible();
+      // Left to right in this order, none overlapping, all on one line and on screen.
+      let right = 0;
+      const middles: number[] = [];
+      for (const control of controls) {
+        const box = (await control.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(right);
+        right = box.x + box.width;
+        middles.push(box.y + box.height / 2);
+      }
+      expect(right).toBeLessThanOrEqual(width);
+      expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(1);
+      await page.screenshot({
+        path: path.resolve(`output/visual-previews/coordinator-toolbar-${git}-${width}.png`),
+      });
+    }
+    await page.getByRole("button", { name: "How the Coordinator works", exact: true }).click();
+    const menu = page.locator("[data-coordinator-intro-menu]");
+    await expect(menu).toContainText("read-only protection is enforced");
+    await expect(menu).toContainText("much-too-long-for-a-phone: 128 commits behind");
+    await expect(menu).toContainText("Side agents are extra read-only chats");
+    const box = (await menu.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
   }
 });
 

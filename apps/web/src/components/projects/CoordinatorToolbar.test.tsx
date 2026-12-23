@@ -1,11 +1,15 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   ORKESTRATOR_WORKSPACE_ID,
   type CoordinatorSnapshot,
 } from "@orkestrator/protocol/coordinator";
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { readFailuresFreshnessNotice, type FreshnessNotice } from "@/lib/view-freshness";
+import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
+import { onGlobalSettingsRequest } from "@/lib/settings-navigation";
+import { COORDINATOR_INTRO_LINES } from "./CoordinatorIntro";
 import { CoordinatorToolbar } from "./CoordinatorToolbar";
 
 const snapshot = {
@@ -18,6 +22,7 @@ const snapshot = {
 function renderToolbar(
   freshness: FreshnessNotice | null,
   toolbarSnapshot: CoordinatorSnapshot = snapshot,
+  selectedAgent?: AgentPlatform,
 ) {
   return render(
     <TooltipProvider>
@@ -31,7 +36,7 @@ function renderToolbar(
         runGit={async () => undefined}
         prepareSwitch={async () => undefined}
         activeTurn={null}
-        selectedAgent={undefined}
+        selectedAgent={selectedAgent}
         paused={false}
         onPause={() => undefined}
       />
@@ -101,6 +106,75 @@ describe("CoordinatorToolbar project and home controls", () => {
     expect(screen.getByRole("button", { name: /Pause/ }).getAttribute("title")).toBe(
       "Pause Orkestrator",
     );
+  });
+});
+
+describe("CoordinatorToolbar on a phone", () => {
+  const realMatchMedia = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === MOBILE_SHELL_MEDIA_QUERY,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    cleanup();
+    window.matchMedia = realMatchMedia;
+  });
+
+  const withTier = (tier: string) =>
+    ({
+      ...snapshot,
+      workspace: { projectId: "project-1", repositoryContextRevision: 7 },
+      providerAvailability: { codex: { tier, available: true, delegation: true } },
+    }) as unknown as CoordinatorSnapshot;
+
+  test("starts with ? and Refresh, and the ? menu holds what the badge explained", () => {
+    const notice = readFailuresFreshnessNotice(2, "the coordinator")!;
+    renderToolbar(notice, withTier("enforced"), "codex");
+    expect(document.querySelector("[data-coordinator-isolation-badge]") === null).toBe(true);
+    const buttons = screen.getAllByRole("button");
+    expect(buttons[0]!.getAttribute("aria-label")).toBe("How the Coordinator works");
+    expect(buttons[1]!.getAttribute("aria-label")).toBe("Refresh repository status");
+    expect(screen.getAllByRole("button", { name: "Refresh repository status" })).toHaveLength(1);
+
+    const opened: string[] = [];
+    const stop = onGlobalSettingsRequest((section) => opened.push(section));
+    try {
+      fireEvent.keyDown(buttons[0]!, { key: "Enter" });
+      const menu = screen.getByRole("menu");
+      expect(menu.textContent).toContain("Codex's read-only protection is enforced.");
+      expect(menu.textContent).toContain("/checkout");
+      expect(menu.textContent).toContain("r7");
+      expect(menu.textContent).toContain("Reading repository…");
+      expect(menu.textContent).toContain(notice.detail);
+      for (const line of COORDINATOR_INTRO_LINES) expect(menu.textContent).toContain(line);
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: "Coordinator safety level in Settings" }),
+      );
+      expect(opened).toEqual(["coordinator"]);
+    } finally {
+      stop();
+    }
+  });
+
+  test("the ? itself names a tier that is not enforced", () => {
+    renderToolbar(null, withTier("advisory"), "codex");
+    const help = screen.getByRole("button", {
+      name: "How the Coordinator works. Read-only · Advisory",
+    });
+    expect(help.className).toContain("amber");
+  });
+
+  test("Orkestrator's home has no ?, so it keeps the badge", () => {
+    renderToolbar(null, {
+      ...snapshot,
+      workspace: { projectId: ORKESTRATOR_WORKSPACE_ID, repositoryContextRevision: 1 },
+    } as unknown as CoordinatorSnapshot);
+    expect(document.querySelector("[data-coordinator-isolation-badge]") === null).toBe(false);
+    expect(screen.queryByRole("button", { name: /How the Coordinator works/ }) === null).toBe(true);
   });
 });
 

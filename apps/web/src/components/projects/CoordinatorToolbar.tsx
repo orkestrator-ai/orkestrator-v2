@@ -26,6 +26,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { FreshnessIndicator } from "@/components/freshness/FreshnessIndicator";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import type { FreshnessNotice } from "@/lib/view-freshness";
@@ -33,7 +35,10 @@ import {
   coordinatorGitErrorText,
   CoordinatorErrorDetails,
   CoordinatorIsolationBadge,
+  CoordinatorIsolationDetails,
+  COORDINATOR_TIER_LABELS,
   coordinatorReadOnlyTier,
+  isCautionTier,
 } from "./CoordinatorPanelNotices";
 import { CoordinatorIntroButton } from "./CoordinatorIntro";
 
@@ -118,21 +123,68 @@ export function CoordinatorToolbar({
     : null;
   const home = snapshot.workspace.projectId === ORKESTRATOR_WORKSPACE_ID;
   const gitError = coordinatorGitErrorText(git);
+  // A phone gives the toolbar one line: the badge's content moves into the "?"
+  // menu, and Refresh sits beside it. Orkestrator's home has no "?" and little
+  // else in the row, so it keeps the badge.
+  const compact = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY) && !home;
+  const isolation = {
+    projectPath: snapshot.projectPath,
+    contextRevision: home ? undefined : snapshot.workspace.repositoryContextRevision,
+    platform: selectedAgent ? AGENT_PLATFORM_LABELS[selectedAgent] : null,
+    tier: selectedTier,
+  };
+  const refreshButton = (
+    <Button
+      size="icon"
+      variant="ghost"
+      aria-label="Refresh repository status"
+      title="Fetch and refresh"
+      disabled={gitBusy}
+      onClick={() => void runGit("fetch")}
+    >
+      <RefreshCw className={cn("size-4", fetching && "animate-spin")} />
+    </Button>
+  );
 
   return (
     <>
       <div className="shrink-0 border-b border-border/70 bg-chrome px-3 py-2">
-        {/* On a phone the badge and the buttons keep only their icons (their
-        names stay in the accessible name), so the row rarely wraps. */}
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <CoordinatorIsolationBadge
-            projectPath={snapshot.projectPath}
-            contextRevision={home ? undefined : snapshot.workspace.repositoryContextRevision}
-            platform={selectedAgent ? AGENT_PLATFORM_LABELS[selectedAgent] : null}
-            tier={selectedTier}
-          />
-          {!home && <CoordinatorIntroButton />}
-          <div className="min-w-3 flex-1" />
+        {/* On a phone the row never wraps: the buttons keep only their icons
+        (their names stay in the accessible name), and the branch and status
+        shorten, with their full text in the "?" menu. */}
+        <div
+          className={cn("flex min-w-0 items-center", compact ? "gap-1.5" : "flex-wrap gap-2")}
+          data-coordinator-toolbar-row={compact ? "compact" : "full"}
+        >
+          {compact ? (
+            <>
+              <CoordinatorIntroButton
+                caution={
+                  selectedTier && isCautionTier(selectedTier)
+                    ? `Read-only · ${COORDINATOR_TIER_LABELS[selectedTier]}`
+                    : null
+                }
+              >
+                <CoordinatorIsolationDetails {...isolation} />
+                <p className="break-words text-muted-foreground">
+                  {git?.branch ? `Branch ${git.branch}: ` : ""}
+                  {gitSummary(git)}
+                </p>
+                {freshness ? (
+                  <p className="text-amber-300">
+                    {freshness.label}. {freshness.detail}
+                  </p>
+                ) : null}
+              </CoordinatorIntroButton>
+              {refreshButton}
+            </>
+          ) : (
+            <>
+              <CoordinatorIsolationBadge {...isolation} />
+              {!home && <CoordinatorIntroButton />}
+            </>
+          )}
+          <div className={cn("flex-1", !compact && "min-w-3")} />
           {!home && (
             <>
               {" "}
@@ -149,7 +201,11 @@ export function CoordinatorToolbar({
               >
                 <SelectTrigger
                   size="sm"
-                  className="max-w-40 sm:max-w-56"
+                  className={cn(
+                    "max-w-40 sm:max-w-56",
+                    compact &&
+                      "min-w-24 shrink-[2] gap-1.5 px-2 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate",
+                  )}
                   title={
                     activeTurnReason ??
                     (switchBlocked ? blocked : null) ??
@@ -177,6 +233,7 @@ export function CoordinatorToolbar({
               <span
                 className={cn(
                   "text-xs text-muted-foreground",
+                  compact && "min-w-0 truncate",
                   git?.remoteState === "fresh" && !git.lastError && "text-success",
                 )}
               >
@@ -195,7 +252,7 @@ export function CoordinatorToolbar({
               className="inline-flex items-center gap-1 text-xs text-amber-300"
             >
               <FreshnessIndicator notice={freshness} />
-              {freshness.label}
+              <span className={cn(compact && "sr-only")}>{freshness.label}</span>
             </span>
           ) : null}
           {!home && (
@@ -216,16 +273,7 @@ export function CoordinatorToolbar({
                   </Button>
                 </span>
               ) : null}
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label="Refresh repository status"
-                title="Fetch and refresh"
-                disabled={gitBusy}
-                onClick={() => void runGit("fetch")}
-              >
-                <RefreshCw className={cn("size-4", fetching && "animate-spin")} />
-              </Button>
+              {compact ? null : refreshButton}
             </>
           )}
           {/* While paused, the banner below the header offers Resume. */}

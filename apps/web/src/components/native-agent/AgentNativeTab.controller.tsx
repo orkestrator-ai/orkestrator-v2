@@ -286,6 +286,8 @@ import {
 import { LaunchingAgentStatus } from "./FirstPromptPending";
 import { composerShowsContent, tabDraftView } from "./sent-prompt-composer";
 import { AgentNativeComposer } from "./AgentNativeComposer";
+import { useNextAttention } from "./useNextAttention";
+import type { NextAttention } from "@/lib/next-attention";
 import { launchPromptOwnsDraft } from "./launch-prompt-draft";
 import { InlineQuestionLocation, NativeInteractionAnchor } from "./NativeInteractionAnchor";
 import { NativeAgentInteractionCard } from "./NativeAgentInteractionCard";
@@ -445,7 +447,11 @@ export function SharedNativeAgentController({
   composerPlaceholder,
   composerHint,
   sendingHeldReason: ownerHeldReason,
-}: AgentNativeTabProps) {
+  onOpeningPromptSent,
+}: AgentNativeTabProps & {
+  /** Whether the coordinator's opening prompt was accepted, once that is known. */
+  onOpeningPromptSent?: (accepted: boolean) => void;
+}) {
   const restarting = useNativeAgentProjectionStore((state) =>
     state.restarting.has(data.environmentId),
   );
@@ -2390,6 +2396,7 @@ export function SharedNativeAgentController({
   const [preflight, setPreflight] = useState<{ retryPromptId?: string } | null>(null);
   const preparingSend = preflight !== null;
   const composerLifetimeRef = useRef<object | null>(null);
+  const nextAttention = useNextAttention(data.environmentId, tabId, isActive);
   useEffect(() => {
     composerLifetimeRef.current = {};
     return () => {
@@ -2407,6 +2414,9 @@ export function SharedNativeAgentController({
       ) {
         store.updateDraft(sessionKey, { heldSubmit: undefined });
       }
+      // The user has left by themselves: a send still held must not move them later.
+      const held = nativeComposeDraft(store, sessionKey).heldSubmit;
+      if (held?.next) store.updateDraft(sessionKey, { heldSubmit: { ...held, next: undefined } });
       uncoverSentDraft(sessionKey);
     };
   }, [composeDrafts, sessionKey, uncoverSentDraft]);
@@ -2525,6 +2535,8 @@ export function SharedNativeAgentController({
         composer?: boolean;
         /** "Interrupt and send": if this steers, stop the running step first. */
         interrupt?: boolean;
+        /** "Send and go to next": kept with a held send. `submitComposer` goes there. */
+        next?: NextAttention;
       },
     ): Promise<boolean> => {
       if (queueEditPendingRef.current) return false;
@@ -2557,6 +2569,7 @@ export function SharedNativeAgentController({
             sessionId: projection?.sessionId ?? data.sessionId,
             behindSend: true,
             ...(submitOptions.interrupt ? { interrupt: true } : {}),
+            ...(submitOptions.next ? { next: submitOptions.next } : {}),
           },
         });
         return false;
@@ -2767,7 +2780,8 @@ export function SharedNativeAgentController({
         if (commandSubmission.opensPanel) {
           clearSent();
           setGoalPanelOpen(true);
-          return true;
+          // Nothing was sent: the panel needs the user here.
+          return false;
         }
         submitInFlightRef.current = true;
         setIsSubmitting(true);
@@ -2980,6 +2994,7 @@ export function SharedNativeAgentController({
             ...(modeOverride ? { modeOverride } : {}),
             literal,
             ...(submitOptions?.interrupt ? { interrupt: true } : {}),
+            ...(submitOptions?.next ? { next: submitOptions.next } : {}),
             draftText: draft.text,
             heldAt: Date.now(),
             platform,
@@ -3400,15 +3415,32 @@ export function SharedNativeAgentController({
     latestSubmitRef.current = submit;
   }, [submit]);
 
-  const sendFromComposer = useCallback(
-    (text: string, options?: { literal?: true; interrupt?: true }) => {
-      void submit(text, undefined, false, undefined, {
+  /** A composer send, and the move to the next tab once it is accepted. */
+  const submitComposer = useCallback(
+    async (
+      text: string,
+      requestId: string | undefined,
+      mode: "build" | "plan" | undefined,
+      options: { literal?: boolean; interrupt?: boolean; next?: NextAttention },
+    ) => {
+      const accepted = await submit(text, requestId, false, mode, {
         ...options,
         preflight: true,
         composer: true,
       });
+      if (accepted && options.next) nextAttention.open(options.next);
     },
-    [submit],
+    [nextAttention, submit],
+  );
+  const sendFromComposer = useCallback(
+    (text: string, options?: { literal?: true; interrupt?: true; next?: true }) => {
+      const { next, ...rest } = options ?? {};
+      void submitComposer(text, undefined, undefined, {
+        ...rest,
+        ...(next ? { next: nextAttention.choose() } : {}),
+      });
+    },
+    [nextAttention, submitComposer],
   );
 
   // Retry owns its request id independently of the composer's draft.
@@ -4096,6 +4128,7 @@ export function SharedNativeAgentController({
             : undefined);
     if (blockedReason) {
       if (claimCoordinatorOpeningPrompt(opening.requestId)) {
+        onOpeningPromptSent?.(false);
         onCoordinatorOpeningPromptSettled(opening.requestId, blockedReason);
       }
       return;
@@ -4110,12 +4143,17 @@ export function SharedNativeAgentController({
       noQueue: true,
       openingPrompt: opening,
     }).then(
-      () => onCoordinatorOpeningPromptSettled(opening.requestId),
-      (error: unknown) =>
+      (accepted) => {
+        onCoordinatorOpeningPromptSettled(opening.requestId);
+        onOpeningPromptSent?.(accepted);
+      },
+      (error: unknown) => {
         onCoordinatorOpeningPromptSettled(
           opening.requestId,
           error instanceof Error ? error.message : "The opening message could not be sent.",
-        ),
+        );
+        onOpeningPromptSent?.(false);
+      },
     );
   }, [
     authenticationRequired,
@@ -4125,6 +4163,7 @@ export function SharedNativeAgentController({
     isDispatching,
     isRunning,
     onCoordinatorOpeningPromptSettled,
+    onOpeningPromptSent,
     phase,
     preparingSend,
     sendLocked,
@@ -4179,11 +4218,10 @@ export function SharedNativeAgentController({
       let cancelled = false;
       queueMicrotask(() => {
         if (cancelled || !isCurrent()) return;
-        void submit(heldSubmit.text, heldSubmit.requestId, false, heldSubmit.modeOverride, {
+        void submitComposer(heldSubmit.text, heldSubmit.requestId, heldSubmit.modeOverride, {
           literal: heldSubmit.literal,
           ...(heldSubmit.interrupt ? { interrupt: true } : {}),
-          preflight: true,
-          composer: true,
+          ...(heldSubmit.next ? { next: heldSubmit.next } : {}),
         });
       });
       return () => {
@@ -4222,7 +4260,7 @@ export function SharedNativeAgentController({
     isDispatching,
     sessionKey,
     settleHeldSubmit,
-    submit,
+    submitComposer,
   ]);
   useEffect(() => {
     const notices = (isActive && noticeDismissalsReady ? (projection?.notices ?? []) : []).filter(
@@ -5639,6 +5677,7 @@ export function SharedNativeAgentController({
           preservePlaceholder={isBugReport}
           isLoading={isTurnActive}
           onSend={sendFromComposer}
+          offersNext={!isBugReport}
           cycleMode={cycleMode}
           onOpenMigratedAnnotation={openMigratedAnnotation}
           send={composerSendState}

@@ -19,6 +19,7 @@ import {
   type NativeComposeQueueState,
   type QueuedPromptStackHandle,
 } from "@/components/chat/QueuedPromptStack";
+import { SendButtonMenu } from "@/components/chat/SendButtonMenu";
 import { MediaGalleryDialog } from "@/components/chat/rich/MediaGallery";
 import type { GalleryItem } from "@/lib/chat/rich-markdown/media-gallery-registry";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
@@ -102,6 +103,11 @@ export interface NativeComposeBarProps {
    * otherwise wait for the step. Absent when the draft or the turn cannot.
    */
   onInterruptAndSend?: () => void | Promise<void>;
+  /**
+   * Send, then open the next tab that needs the user. With it the send button
+   * has a menu of every way to send; without it, none.
+   */
+  onSendAndGoToNext?: () => void | Promise<void>;
   footer?: ReactNode;
 }
 
@@ -146,6 +152,7 @@ export function NativeComposeBar({
   sendTitle,
   onSend,
   onInterruptAndSend,
+  onSendAndGoToNext,
   footer,
 }: NativeComposeBarProps) {
   const isMobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
@@ -211,6 +218,32 @@ export function NativeComposeBar({
     }
     onKeyDown(event);
   };
+  const sendButton = (
+    <Button
+      type="button"
+      size="icon"
+      className={cn(
+        "h-7 w-7 rounded-lg transition-colors",
+        /*
+          Queueing is still a send, so it keeps the send button's
+          shape and colour and only steps back in weight — a
+          different-coloured control here reads as a different action.
+        */
+        isLoading
+          ? "bg-primary-fill/30 text-blue-100 hover:bg-primary-fill/45"
+          : "bg-primary-fill text-primary-foreground hover:bg-primary-fill/85",
+      )}
+      disabled={sendDisabled}
+      // Clicking Send must not pull focus out of the prompt input, so
+      // the next prompt can be typed straight away.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => void onSend()}
+      title={sendTitle ?? (isLoading ? "Add to queue" : "Send message")}
+      aria-label={sendTitle ?? (isLoading ? "Add to queue" : "Send message")}
+    >
+      <ArrowUp className="h-4 w-4" />
+    </Button>
+  );
   return (
     <>
       <div className={cn(COMPOSE_COLUMN_CLASS_NAME, layout === "bottom" ? "mb-4 mt-2" : "my-0")}>
@@ -450,32 +483,19 @@ export function NativeComposeBar({
                 </Button>
               ) : null}
 
-              {showSendButton ? (
-                <Button
-                  type="button"
-                  size="icon"
-                  className={cn(
-                    "h-7 w-7 rounded-lg transition-colors",
-                    /*
-                    Queueing is still a send, so it keeps the send button's
-                    shape and colour and only steps back in weight — a
-                    different-coloured control here reads as a different action.
-                  */
-                    isLoading
-                      ? "bg-primary-fill/30 text-blue-100 hover:bg-primary-fill/45"
-                      : "bg-primary-fill text-primary-foreground hover:bg-primary-fill/85",
-                  )}
+              {!showSendButton ? null : onSendAndGoToNext ? (
+                <SendButtonMenu
                   disabled={sendDisabled}
-                  // Clicking Send must not pull focus out of the prompt input, so
-                  // the next prompt can be typed straight away.
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => void onSend()}
-                  title={sendTitle ?? (isLoading ? "Add to queue" : "Send message")}
-                  aria-label={sendTitle ?? (isLoading ? "Add to queue" : "Send message")}
+                  showShortcut={!isMobile}
+                  onSend={onSend}
+                  onSendAndGoToNext={onSendAndGoToNext}
+                  onInterruptAndSend={onInterruptAndSend}
                 >
-                  <ArrowUp className="h-4 w-4" />
-                </Button>
-              ) : null}
+                  {sendButton}
+                </SendButtonMenu>
+              ) : (
+                sendButton
+              )}
             </div>
           </div>
         </div>

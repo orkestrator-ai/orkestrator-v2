@@ -64,15 +64,20 @@ function awaitTab(row: WindowAlert) {
   pendingTab = stop;
 }
 
+/**
+ * Whether the alert's machine can be opened now. A cached leaf row must never
+ * be mistaken for a local id during reconnect.
+ */
+export function alertMachineAvailable({ nodeId }: Pick<WindowAlert, "nodeId">): boolean {
+  if (!nodeId) return true;
+  const { selfId, nodes } = portalStore.getState();
+  return !!selfId && nodes.some((node) => node.nodeId === nodeId && node.available);
+}
+
 /** Opens what the alert is about; false when its machine cannot be reached. */
 function openAlert(row: WindowAlert): boolean {
   const { nodeId, target } = row;
-  // A cached leaf row must never be mistaken for a local id during reconnect.
-  if (
-    nodeId &&
-    (!portalStore.getState().selfId ||
-      !portalStore.getState().nodes.some((node) => node.nodeId === nodeId && node.available))
-  ) {
+  if (!alertMachineAvailable(row)) {
     toast.error(`${row.machine} is unavailable`);
     return false;
   }

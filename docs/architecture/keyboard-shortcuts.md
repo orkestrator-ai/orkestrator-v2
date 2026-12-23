@@ -4,7 +4,7 @@ Two kinds of shortcut exist. **App-level** shortcuts belong to the
 application and work wherever focus is in the window: the sidebar, the main
 area, the composer, a terminal, Monaco, another node's workspace, a design
 frame or an interactive artifact. **Local** shortcuts belong to the surface
-that owns them (the composer's Enter, a terminal's copy, the design canvas's
+that owns them (the composer's Enter and ⌘↵ / Ctrl+Enter, a terminal's copy, the design canvas's
 keys, ⌘R and the other environment keys) and work only while it has focus.
 
 The app-level shortcuts are:
@@ -43,6 +43,24 @@ entry with `appShortcutEntry`. Every router reads `APP_SHORTCUTS`, and a unit
 test fails if the catalog's app-level entries and `APP_SHORTCUTS` disagree.
 The handlers for local shortcuts live next to the surfaces that own them; the
 catalog only describes them. Update the catalog when adding or changing one.
+
+### Send and go to next
+
+⌘↵ / Ctrl+Enter in an agent tab's composer sends the message as Enter does,
+queueing included, then opens the next tab that needs the user. The send
+button's menu (`SendButtonMenu`: right-click, press and hold, or Shift+F10 and
+the Menu key while the button has focus) offers the same action beside Send,
+and Interrupt and send when the session offers it. Where the tab goes is in
+[federation.md](federation.md#sidebar-presentation).
+
+- The destination is chosen from the alerts before the message goes out. The
+  tab moves only once the message was accepted (or queued), and only if the
+  user is still on it. A refused message stays in the composer.
+- With the command or file list open, the key belongs to that list and sends nothing.
+- A field with its own ⌘↵ keeps it: the queued-prompt editor saves, and
+  question cards answer.
+- The bug-report chat does not offer it; the key is a plain send there. The
+  pipeline message box and Claude's terminal mode do not offer it either.
 
 ## One routing path
 

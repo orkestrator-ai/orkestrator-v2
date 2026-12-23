@@ -147,6 +147,16 @@ describe("KeyboardShortcutsDialog", () => {
     expect(dialog.textContent).not.toMatch(/[⌘⌥]/);
   });
 
+  test.each([
+    ["mac", "Send and go to next⌘↵"],
+    ["other", "Send and go to nextCtrlEnter"],
+  ] as const)("lists Send and go to next with its key on %s", async (platform, text) => {
+    render(<KeyboardShortcutsDialog platform={platform} />);
+    pressShortcut();
+    const row = await screen.findByTestId("keyboard-shortcut-chat-send-next");
+    expect(row.textContent).toBe(text);
+  });
+
   test("clears the search when reopened", async () => {
     render(<KeyboardShortcutsDialog platform="mac" />);
     pressShortcut();

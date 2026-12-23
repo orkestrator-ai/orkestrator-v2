@@ -283,7 +283,7 @@ decision items are ticked. Their checks over a real link stay open.
 
 ### Tasks
 
-1. **Manual tests and live checks** (405 items): run each check under
+1. **Manual tests and live checks** (406 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -465,12 +465,12 @@ agent can apply it.
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
-| Cross-cutting | 115 | 5 |
+| Cross-cutting | 116 | 5 |
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 20 | 1 |
 | Transcripts, observation and bandwidth | 40 | 2 |
-| **Total** | 405 | 14 |
+| **Total** | 406 | 14 |
 
 
 ## Outstanding work
@@ -1107,6 +1107,7 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **3001 (retired) efficiency plan item: desktop launch timings on your real install.** (Background: [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings), whose recorded baselines hold the throwaway-profile before and after numbers.) Agents measured launch only on `dev:test` profiles, whose login shell, toolchain directory and permission state are not yours. On your everyday Mac, compare the last release before 3001 and the first one containing it. On each release, quit the app, then screen-record three Dock launches at the same frame rate. Count from the Dock click to the first visible main window, and divide by the recording's frames per second. Use the same display and similar system load for both releases. For the release containing 3001, also record the corresponding `[desktop.launch] complete` and `path.discovered loginShellMs` entries. On a launch when the weekly audit is due, verify that `toolchain.full-check-ready` follows `first-window-shown` and `first-window-loaded`. Record both versions, the three external timings per release, and the available launch log timings beside the recorded baselines in [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings) or as a reply to the coordinator. A slower launch on the newer release is agent work in a new efficiency item.
 - [ ] **3005 (retired) efficiency plan item: the first window while the backend starts, on your real install.** (Background: [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings), whose recorded baselines hold the throwaway-profile before and after numbers.) Agents measured only `dev:test` profiles on mini. On your everyday Mac, compare the last release before 3005 and the first one containing it. On each release, quit the app, then screen-record three Dock launches at the same frame rate. Count from the Dock click to the first visible window, and to the moment the workspace (sidebar and projects) appears, and divide by the recording's frames per second. On the release containing 3005, the first window should show "Starting Orkestrator… Connecting to your workspace…" before the workspace appears, never "Orkestrator couldn't connect"; also record its `[desktop.launch] complete` entry (`first-window-shown` and `workspace-mounted`). Use the same display and similar system load for both releases. Record both versions and the timings beside the recorded baselines in [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings) or as a reply to the coordinator. A later first window or workspace on the newer release is agent work in a new efficiency item.
 - [ ] **3001 (retired) efficiency plan item: the macOS privacy prompt path at launch.** (Background: 3001's D-3 change; the splash is now created only if the permission probe has not settled within 300 ms or reports a missing permission.) Needs a person to answer macOS's Files and Folders prompts, so agents cannot run it. On a spare macOS account (not your working one) with a release containing 3001 installed: reset its folder permissions (`tccutil reset SystemPolicyDocumentsFolder <bundle id>`, likewise `SystemPolicyDesktopFolder` and `SystemPolicyDownloadsFolder`), start Orkestrator and check that the "macOS file access" splash appears while the first prompt is open, that the prompts come one at a time, and that the main window opens only after you answer them. Then deny one folder, quit, start again, and check the splash shows briefly and the app still opens. Finally, with every folder granted, start again and check no splash appears. Record: the macOS version, the release, and pass or fail per check (screenshots without personal file names), as a reply to the coordinator. A failure is agent work on the launch path.
+- [ ] **[7568](7568-manual-test-checklist.md) ticket "Send and go to the next tab that needs you": the menu on a real phone, the key on a Mac, and a real second machine.** (Background: [Send and go to next](../../architecture/keyboard-shortcuts.md#send-and-go-to-next).) Agents checked it only in Chromium on Linux, with an emulated phone and two profiles on one host. Start with a finished or waiting tab on another machine. On an iPhone and an Android phone, type a message and press and hold the send button. Expected: the menu opens above the button, the browser's own menu does not, and nothing is sent until you choose. Choose Send and go to next. Expected: the message is sent and the other machine's tab opens. On a Mac, do the same with ⌘↵. Expected: the same, and you can type in the tab that opened. Record: device, browser and result for each.
 
 ##### 0004 Safari
 

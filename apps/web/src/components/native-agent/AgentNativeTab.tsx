@@ -30,6 +30,8 @@ import {
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { type AgentNativeTabProps, findNativeAgentAdapter } from "./adapter";
 import { UnassignedNativeAgentComposer } from "./AgentNativeTab.helpers";
+import { useNextAttention } from "./useNextAttention";
+import type { NextAttention } from "@/lib/next-attention";
 import { FirstPromptPending, type FirstPromptPendingState } from "./FirstPromptPending";
 import { SharedNativeAgentController } from "./AgentNativeTab.controller";
 import { PreviewLinkSourceContext } from "@/components/chat/link-source-context";
@@ -104,6 +106,17 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
   const [resumeRequestedPlatform, setResumeRequestedPlatform] = useState<AgentPlatform | null>(
     null,
   );
+  const nextAttention = useNextAttention(props.data.environmentId, props.tabId, props.isActive);
+  // Held until the controller has sent the coordinator's opening prompt.
+  const openingNextRef = useRef<NextAttention | null>(null);
+  const onOpeningPromptSent = useCallback(
+    (accepted: boolean) => {
+      const next = openingNextRef.current;
+      openingNextRef.current = null;
+      if (accepted && next) nextAttention.open(next);
+    },
+    [nextAttention],
+  );
   const adapter = useMemo(
     () => (props.data.platform ? findNativeAgentAdapter(props.data.platform) : undefined),
     [props.data.platform],
@@ -126,8 +139,9 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
     const request = peekNativeAgentResumeRequest(ref);
     return request && request.platform === props.data.platform ? { ref, request } : null;
   });
+  // Resolves true when it sent a prompt and the backend accepted it.
   const persistLockedPane = useCallback(
-    async (operation: "send" | "resume") => {
+    async (operation: "send" | "resume"): Promise<boolean> => {
       setAwaitingDurability(true);
       setDurabilityError(null);
       setPendingDurabilityOperation(operation);
@@ -150,8 +164,9 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             submissionError: "The locked agent tab is no longer available to save.",
           });
         }
-        return;
+        return false;
       }
+      let accepted = false;
       try {
         if (submission) {
           await persistFirstPromptDraftToLockedProvider(
@@ -185,6 +200,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             const store = composeDrafts.getState();
             const ownsDraft = store.drafts.get(sessionKey)?.requestId === submission.requestId;
             if (outcome.outcome === "accepted") {
+              accepted = true;
               discardFirstPromptDrafts(
                 props.data.environmentId,
                 sessionKey,
@@ -248,6 +264,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
           });
         }
       }
+      return accepted;
     },
     [composeDrafts, props.data.environmentId, props.tabId, scope, paneLayouts],
   );
@@ -263,6 +280,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
         executionProfileId?: string;
         approvalMode?: string;
       },
+      next?: NextAttention,
     ) => {
       setAwaitingDurability(true);
       setDurabilityError(null);
@@ -354,9 +372,18 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
         setAwaitingDurability(false);
         return;
       }
-      await persistLockedPane("send");
+      const accepted = await persistLockedPane("send");
+      if (accepted && next) nextAttention.open(next);
     },
-    [composeDrafts, persistLockedPane, props.data.environmentId, props.tabId, scope, paneLayouts],
+    [
+      composeDrafts,
+      nextAttention,
+      persistLockedPane,
+      props.data.environmentId,
+      props.tabId,
+      scope,
+      paneLayouts,
+    ],
   );
   /**
    * Bind a coordinator conversation to the platform its first prompt chose.
@@ -380,14 +407,17 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
         mode?: "build" | "plan";
         executionProfileId?: string;
       },
+      next?: NextAttention,
     ) => {
       setAwaitingDurability(true);
       setDurabilityError(null);
       setPendingDurabilityOperation("send");
+      openingNextRef.current = next ?? null;
       try {
         await props.onAssignPlatform?.(platform, prompt, options);
         setPendingDurabilityOperation(null);
       } catch (error) {
+        openingNextRef.current = null;
         setDurabilityError(
           error instanceof Error ? error.message : "This conversation could not be started.",
         );
@@ -472,10 +502,11 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             initialExecutionProfileId={props.initialExecutionProfileId}
             // A coordinator's read-only policy leaves nothing to choose.
             offerApprovalModes={!props.onAssignPlatform}
-            onSend={(platform, prompt, options) => {
+            onSend={(platform, prompt, options, sendOptions) => {
+              const next = sendOptions?.next ? nextAttention.choose() : undefined;
               void (props.onAssignPlatform
-                ? assignAndSend(platform, prompt, options)
-                : lockAndSend(platform, prompt, options));
+                ? assignAndSend(platform, prompt, options, next)
+                : lockAndSend(platform, prompt, options, next));
             }}
             // A coordinator conversation owns its provider session, so there is no
             // rollout for it to adopt.
@@ -563,6 +594,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
   const controller = (
     <SharedNativeAgentController
       {...props}
+      onOpeningPromptSent={onOpeningPromptSent}
       initialResumeOpen={resumeRequestedPlatform === props.data.platform || initialResume !== null}
       initialResume={initialResume ?? undefined}
     />

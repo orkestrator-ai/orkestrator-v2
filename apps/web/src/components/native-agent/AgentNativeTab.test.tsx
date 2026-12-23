@@ -32,6 +32,8 @@ import { build, session } from "@/components/build-pipeline/pipeline-test-fixtur
 import { getNativeAgentData } from "@/types/paneLayout";
 import { composeDraftKey } from "@/lib/compose-draft-persistence";
 import { createSessionKey } from "@/lib/utils";
+import { useAlertsStore } from "@/stores/alertsStore";
+import { uiStore } from "@/stores/uiStore";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import { installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
 import { GLOBAL_SETTINGS_REQUEST_EVENT } from "@/lib/settings-navigation";
@@ -1986,6 +1988,52 @@ describe("AgentNativeTab", () => {
       "Canvas context: inspect the heading",
     );
   });
+
+  test.each(["accepted", "rejected"] as const)(
+    "a first message sent with Ctrl+Enter goes to the next tab only when accepted (%s)",
+    async (outcome) => {
+      seedUnassignedDefaultCatalog();
+      const tabId = `tab-first-next-${outcome}`;
+      seedUnassignedPane(tabId);
+      const ui = appCommandStore(uiStore);
+      const target = { projectId: "project-2", environmentId: "env-2", tabId: "agent" };
+      useAlertsStore.getState().reconcile(
+        () => true,
+        [
+          {
+            nodeId: null,
+            title: "Waiting",
+            subtitle: "",
+            target: { kind: "question", ...target },
+          },
+        ],
+      );
+      const reply = Promise.withResolvers<void>();
+      dispatchNativeAgentIntentMock.mockImplementationOnce(async (input) => {
+        await reply.promise;
+        return { outcome, requestId: input.requestId, error: "Refused" } as never;
+      });
+      try {
+        renderInAppCommandScope(<PaneBackedAgentNativeTab tabId={tabId} />);
+        const input = await screen.findByRole("textbox");
+        fireEvent.input(input, { target: { textContent: "Start here" } });
+        fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+        await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+        expect(ui.getState().selectedEnvironmentId).not.toBe("env-2");
+        await act(async () => reply.resolve());
+        if (outcome === "accepted")
+          await waitFor(() => expect(ui.getState().selectedEnvironmentId).toBe("env-2"));
+        else {
+          await screen.findByText("Refused");
+          expect(ui.getState().selectedEnvironmentId).not.toBe("env-2");
+        }
+      } finally {
+        ui.setState({ selectedEnvironmentId: null });
+        useAlertsStore.setState(useAlertsStore.getInitialState(), true);
+        useAlertsStore.persist.clearStorage();
+      }
+    },
+  );
 
   test("clearing first-prompt annotations preserves unrelated attachments", async () => {
     seedUnassignedDefaultCatalog();

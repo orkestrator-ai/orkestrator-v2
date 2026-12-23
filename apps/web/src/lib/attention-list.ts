@@ -5,9 +5,9 @@ import type { WindowAlert } from "@/stores/alertsStore";
  * The window's list of what needs attention: which of the alerts rows belong to
  * each filter, and which of them need the user right now. The alerts pane, the
  * title-bar count and the app icon's badge are all read from here, so they
- * cannot disagree. Anything else that walks the same list (a "next one that
- * needs you" action) should use {@link rowsForFilter} with
- * {@link needsUserNow} rather than its own rule.
+ * cannot disagree. "Send and go to next" walks the same list through
+ * {@link rowsToVisitNext}; anything else that walks it should use
+ * {@link rowsForFilter} with {@link needsUserNow} rather than its own rule.
  *
  * What counts in one environment is decided by its owner's summary
  * (`@orkestrator/protocol/attention-list`); this module only sorts the rows.
@@ -60,6 +60,44 @@ export function needsUserNow(row: WindowAlert): boolean {
 /** The row is counted by its own filter: it needs the user, or is work not yet viewed. */
 export function isOutstanding(row: WindowAlert): boolean {
   return row.target.kind === "finished" ? !row.removed && !row.read : needsUserNow(row);
+}
+
+/** The agent tab a message is sent from. */
+export interface AttentionOrigin {
+  nodeId: BackendId;
+  environmentId: string;
+  tabId: string;
+}
+
+/** Someone who waits comes before a failure, and a failure before finished work. */
+const VISIT_ORDER = { question: 0, error: 1, finished: 2 } as const;
+
+/**
+ * Where "Send and go to next" can take the user from `origin`, best first:
+ * waiting, then failed, then finished, oldest first within each. Unlike the
+ * sidebar's activity order, which puts unread work above waiting work.
+ *
+ * Never the tab being sent from. A row of the same environment whose tab is
+ * unknown or only guessed is left out too: it would open that same tab. An
+ * account is no tab, so it is not a destination.
+ */
+export function rowsToVisitNext(
+  rows: readonly WindowAlert[],
+  origin: AttentionOrigin,
+  commandNodeId: BackendId,
+): WindowAlert[] {
+  const ranked = rows.flatMap((row) => {
+    const { target } = row;
+    if (target.kind === "account" || !isOutstanding(row)) return [];
+    if (
+      (row.nodeId ?? commandNodeId) === origin.nodeId &&
+      target.environmentId === origin.environmentId &&
+      (!target.tabId || target.provisional || target.tabId === origin.tabId)
+    )
+      return [];
+    return [{ row, rank: VISIT_ORDER[target.kind] }];
+  });
+  return ranked.sort((a, b) => a.rank - b.rank || a.row.at - b.row.at).map(({ row }) => row);
 }
 
 export function countAttention(rows: readonly WindowAlert[]): AttentionCounts {

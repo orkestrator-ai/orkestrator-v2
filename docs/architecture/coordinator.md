@@ -197,8 +197,14 @@ tells Orkestrator never to send the work again under a new request ID.
 A refusal is told only when nothing can be on its way. While an earlier attempt
 with the same request ID is still running, or was cut short by a backend exit,
 the answer stays `unconfirmed` unless the owning machine looked for that
-request's message and found none. Reusing a request ID for different
-instructions is refused without touching the first request. Stored receipts
+request's message and found none. When that machine cannot be asked, the receipt
+stays pending with no owner (`ReceiptUnsettledError`), so the same request asks
+again once it is back. Until then it belongs to the copy it was sent to: a
+retry goes to that copy even when the directory now prefers another, and is
+`unconfirmed`, contacting nobody, while that copy is not available. Reusing a
+request ID for different instructions is refused without touching the first
+request, or `unconfirmed` while the first is still pending, since the receipt's
+hash cannot tell other instructions from another machine. Stored receipts
 keep the older form of a refusal (`unconfirmed` with `rejected`), and
 `handoffStatus` reads it, so an older version never takes a refusal for a
 delivery and results saved before `refused` existed stay readable.
@@ -209,8 +215,9 @@ controller and the internal `deliver_home_project_work` command. An older
 leaf cannot fall back to ordinary node mail. The owner refuses a project
 whose repository no longer matches the key the command node resolved, so a
 project re-pointed under the same id never receives the old repository's work.
-A paused coordinator stays paused. A muted inbox is checked before the send, so
-nothing is stored and the same request ID delivers after the user unmutes it.
+A paused coordinator stays paused. The mail store refuses a muted inbox as it
+stores the send, so a mute at any moment before that stores nothing and the
+same request ID delivers after the user unmutes it.
 An older machine records the rejection under that ID instead and would repeat
 it, so its refusal asks for a new request ID. A main whose start recorded a
 startup error is reported blocked rather than retrying, since the drain skips

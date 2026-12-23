@@ -23,7 +23,8 @@ function table(): string {
     const messages = AGENT_MESSAGE_RULES[kind].map(({ to, scope, can, startsTurn, how }) => {
       const names = to.map((other) => AGENT_KIND_NAMES[other]).join(", ");
       const possible = can === "sometimes" ? "sometimes" : "yes";
-      return `**${names}**${scopes[scope]}: ${possible}; starts a turn: ${startsTurn}. ${how}`;
+      const wakes = startsTurn === "unless-off" ? "yes, unless off for its tab" : startsTurn;
+      return `**${names}**${scopes[scope]}: ${possible}; starts a turn: ${wakes}. ${how}`;
     });
     const can = AGENT_ABILITIES.filter((ability) => agentKindHas(kind, ability)).map(
       ({ label, environment }) =>

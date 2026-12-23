@@ -1,4 +1,4 @@
-import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
+import { AgentMailError, normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
 import {
@@ -18,8 +18,8 @@ import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { WorkTimeoutError, runWithTimeout } from "../abortable-timing.js";
 import { homeFleet } from "../coordinator/index.js";
 import { NodeUnavailableError, routedDomainApi } from "../nodes/index.js";
+import type { StorageService } from "../storage/index.js";
 import type { CommandContext } from "./context.js";
-import { inboxMuted } from "./home-mail-delivery.js";
 import { userTurnActive } from "./registry-home-delegation.js";
 import { mainMailbox } from "./registry-home-updates.js";
 import type { CommandRegistrar } from "./registry-types.js";
@@ -37,11 +37,27 @@ const NODE_TIMEOUT_MS = 8_000;
 type Access = ResultOf<typeof readAgentAccessCommand>;
 type ProjectAccess = Access["projects"][number];
 
+/** Whether the user muted this inbox. One nobody has written to yet does not exist. */
+async function inboxMuted(
+  storage: Pick<StorageService, "getAgentMailMailbox">,
+  environmentId: string,
+  tabId: string,
+): Promise<boolean> {
+  try {
+    const { descriptor } = await storage.getAgentMailMailbox(environmentId, tabId, { limit: 1 });
+    return descriptor.mutedInbound;
+  } catch (error) {
+    if (error instanceof AgentMailError && error.code === "recipient-not-found") return false;
+    throw error;
+  }
+}
+
 async function readAgentAccess(
   { projectIds }: ArgsOf<typeof readAgentAccessCommand>,
   context: CommandContext,
 ): Promise<Access> {
-  const { storage } = context;
+  const { storage, coordinators } = context;
+  if (!coordinators) throw new Error("Coordinators are unavailable");
   const config = await storage.loadConfig();
   const messaging = normalizeAgentMessagingSettings(config.global.agentMessaging);
   const projects = await Promise.all(
@@ -71,6 +87,9 @@ async function readAgentAccess(
           workspace && main
             ? await inboxMuted(storage, coordinatorRuntimeId(workspace.id, main.id), main.tabId)
             : false,
+        agentAvailable: project
+          ? await coordinators.mainCanTakeWork(projectId, main?.agent)
+          : false,
         otherEnvironments: settings?.coordinatorOtherEnvironments === true,
         mergesPullRequests: settings?.authorizedMerge ?? "off",
       };
@@ -107,6 +126,8 @@ function blocked(access: Access, project: ProjectAccess): string | null {
   if (!access.coordinatorTools) return "Coordinator tools are unavailable on its machine.";
   if (project.coordinator === "paused") return "Its coordinator is paused.";
   if (project.coordinator === "failed") return "Its coordinator failed to start.";
+  if (!project.agentAvailable)
+    return "No agent that can take the work is available for its coordinator on its machine.";
   if (project.muted) return "Its coordinator's inbox is muted.";
   return null;
 }
@@ -215,7 +236,7 @@ async function homeAgentAccess(
             }),
       };
     }),
-    projects: page.map(({ project, copies }) => {
+    projects: page.map(({ project, copies, reachable }) => {
       const access = read.get(project.coordinator.nodeId);
       const row = {
         project: project.label,
@@ -244,7 +265,11 @@ async function homeAgentAccess(
           ...unknown("It is no longer on that machine, or its repository changed."),
           canReceiveWork: false,
         };
-      const reason = blocked(access, found);
+      // The machine answered, but delegation resolves a key only from its latest
+      // project list, and that is out of date or still loading.
+      const reason = reachable
+        ? blocked(access, found)
+        : "Its machine's project list is being refreshed, so work cannot be sent there yet. Try again shortly.";
       return {
         ...row,
         coordinator: found.coordinator,

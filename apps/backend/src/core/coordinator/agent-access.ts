@@ -246,7 +246,10 @@ export const AGENT_ABILITIES: readonly AgentAbility[] = [
   },
   {
     id: "ask-agents",
-    label: "ask short-lived helper agents inside its own environment",
+    label: "ask short-lived, read-only helper agents",
+    note: "This starts no worker.",
+    capability: "discovery",
+    tool: "ask_agents",
     agentTools: ["ask_agents"],
     environment: "some-steps",
   },
@@ -372,10 +375,17 @@ export interface AgentMessageRule {
   to: readonly AgentKind[];
   scope: MessageScope | "any";
   can: "yes" | "sometimes";
-  /** Whether the message starts a turn in the recipient. */
-  startsTurn: "yes" | "sometimes" | "no";
+  /** Whether the message starts a turn in the recipient ({@link AGENT_WAKE_RULE}). */
+  startsTurn: "unless-off" | "sometimes" | "no";
   how: string;
 }
+
+/**
+ * What `unless-off` means. The mail store lets a tab's own setting win over
+ * every route (`agentMailRouteWakes`), and no rule about kinds can know it.
+ */
+export const AGENT_WAKE_RULE =
+  "unless-off: yes, unless delivery is off for the recipient's own tab, which is not shown here. Then it waits in the inbox.";
 
 const ENVIRONMENT_AGENTS = ["environment-agent", "pipeline-agent"] as const;
 
@@ -384,22 +394,22 @@ const ENVIRONMENT_AGENT_MESSAGES: readonly AgentMessageRule[] = [
     to: ["project-coordinator"],
     scope: "same-project",
     can: "yes",
-    startsTurn: "yes",
-    how: "Mail it sends while the coordinator waits on it arrives together when its turn ends. On a machine another controls, it can also reach the project's coordinator on the controlling machine.",
+    startsTurn: "unless-off",
+    how: "Mail it sends while the coordinator waits on it arrives together when its turn ends. On a machine another controls, it can also reach the project's coordinator there.",
   },
   {
     to: ENVIRONMENT_AGENTS,
     scope: "same-project",
     can: "yes",
     startsTurn: "sometimes",
-    how: "Only on the same machine. Starts a turn only with Wake peers on and neither environment created by a coordinator, or when the recipient's tab is set to be woken. Otherwise it waits in the inbox.",
+    how: "Only on the same machine. Starts a turn only when the recipient's tab is set to be woken, or with Wake peers on, its tab not off and neither environment created by a coordinator.",
   },
   {
     to: ["project-coordinator", ...ENVIRONMENT_AGENTS],
     scope: "other-project",
     can: "sometimes",
     startsTurn: "no",
-    how: "Only while cross-project messaging is on in that machine's Settings, and only on the same machine. It waits in the inbox.",
+    how: "Only while cross-project messaging is on in that machine's Settings, and only on the same machine.",
   },
 ];
 
@@ -410,7 +420,7 @@ export const AGENT_MESSAGE_RULES: Readonly<Record<AgentKind, readonly AgentMessa
       to: ["project-coordinator"],
       scope: "any",
       can: "yes",
-      startsTurn: "yes",
+      startsTurn: "unless-off",
       how: `delegate_project_work, ask_project_status or answer_project_question. ${USER_TURN_RULE} Opens the coordinator if it is closed.`,
     },
   ],
@@ -420,28 +430,28 @@ export const AGENT_MESSAGE_RULES: Readonly<Record<AgentKind, readonly AgentMessa
       to: ["orkestrator"],
       scope: "any",
       can: "sometimes",
-      startsTurn: "yes",
+      startsTurn: "unless-off",
       how: "Only to report on work Orkestrator delegated to it. Its reply to a status question arrives in one combined update.",
     },
     {
       to: ["project-side"],
       scope: "same-project",
       can: "yes",
-      startsTurn: "yes",
+      startsTurn: "unless-off",
       how: "Agent mail.",
     },
     {
       to: ENVIRONMENT_AGENTS,
       scope: "same-project",
       can: "sometimes",
-      startsTurn: "yes",
+      startsTurn: "unless-off",
       how: "Only environments it created, unless the project's settings allow others. A pipeline step's agent only until it ends. The project's own checkout needs a reason and the user's approval.",
     },
     {
       to: ["project-coordinator"],
       scope: "same-project",
       can: "sometimes",
-      startsTurn: "yes",
+      startsTurn: "unless-off",
       how: "Only one project's copies on this machine and on a machine it controls, in either direction. Not between two controlled machines.",
     },
   ],
@@ -450,8 +460,8 @@ export const AGENT_MESSAGE_RULES: Readonly<Record<AgentKind, readonly AgentMessa
       to: ["project-coordinator"],
       scope: "same-project",
       can: "yes",
-      startsTurn: "yes",
-      how: "Agent mail to its own main coordinator.",
+      startsTurn: "unless-off",
+      how: "Agent mail.",
     },
   ],
   "environment-agent": ENVIRONMENT_AGENT_MESSAGES,

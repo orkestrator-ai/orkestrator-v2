@@ -102,16 +102,29 @@ export async function coordinatorCaller(
 }
 
 /**
+ * Thrown by an action's `run` when an earlier attempt under this request ID may
+ * have acted and nobody could say. The receipt stays pending, so an identical
+ * retry asks again. Completing it would replay the doubt for good, and
+ * releasing it would let the next refusal claim that nothing was done.
+ */
+export class ReceiptUnsettledError extends Error {
+  constructor() {
+    super("An earlier attempt with this request ID is not confirmed");
+  }
+}
+
+/**
  * Run one coordinator surface action at most once per `requestId`.
  *
  * The receipt is admitted before `run` has any effect. An identical retry of
  * a completed action replays its stored result with `replayed: true`; a
  * reused `requestId` with a different payload is refused. When `run` fails
- * the pending receipt is dropped, so the same request can be retried; every
- * action passed here is itself safe to repeat after a partial run (its tab,
- * job or request identity derives from the `requestId`, or it reattaches to
- * what the earlier attempt left), so a crash between the effect and the
- * receipt's completion is recovered by the retry rather than duplicated.
+ * the pending receipt is dropped (kept pending on `ReceiptUnsettledError`), so
+ * the same request can be retried; every action passed here is itself safe to
+ * repeat after a partial run (its tab, job or request identity derives from the
+ * `requestId`, or it reattaches to what the earlier attempt left), so a crash
+ * between the effect and the receipt's completion is recovered by the retry
+ * rather than duplicated.
  */
 export async function withCoordinatorReceipt(
   context: CommandContext,
@@ -205,9 +218,12 @@ async function admitAndRun(
   try {
     result = await run({ createdAt: receipt.createdAt });
   } catch (error) {
-    await context.storage.coordinators
-      .releaseCoordinatorActionReceipt(caller.coordinatorId, requestId)
-      .catch(() => undefined);
+    const { coordinators } = context.storage;
+    await (
+      error instanceof ReceiptUnsettledError
+        ? coordinators.unclaimCoordinatorActionReceipt(caller.coordinatorId, requestId)
+        : coordinators.releaseCoordinatorActionReceipt(caller.coordinatorId, requestId)
+    ).catch(() => undefined);
     throw error;
   }
   try {

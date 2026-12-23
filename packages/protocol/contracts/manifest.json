@@ -7294,7 +7294,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:915da4d309c89aca93db9c4642f4a8d1930f776b9e1a7430b65033b0e137d3d7",
-      "resultDigest": "sha256:1eaba6ef17de620137a9531e088fa5c7b84d0e206231b97322b6103398015bf2"
+      "resultDigest": "sha256:7a9ced180f0348e9d7cd02bb17bfe779dfc383b92238060c54e817dd8e6f72cd"
     },
     "read_agent_skill": {
       "domain": "agent-servers",

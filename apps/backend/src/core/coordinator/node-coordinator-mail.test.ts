@@ -546,7 +546,7 @@ describe("command node coordinator ↔ leaf coordinator", () => {
     // machine: Orkestrator is told exactly this exception.
     expect(
       agentMessageRule("project-coordinator", "project-coordinator", "same-project"),
-    ).toMatchObject({ can: "sometimes", startsTurn: "yes" });
+    ).toMatchObject({ can: "sometimes", startsTurn: "unless-off" });
   });
 
   test("a reply on a leaf goes up through the outbox, not the node tools", () => {

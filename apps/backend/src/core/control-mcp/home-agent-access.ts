@@ -1,7 +1,12 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
-import { AGENT_KINDS, USER_ONLY, describeAgentKind } from "../coordinator/index.js";
+import {
+  AGENT_KINDS,
+  AGENT_WAKE_RULE,
+  USER_ONLY,
+  describeAgentKind,
+} from "../coordinator/index.js";
 import { int, list, str, toolInput, withDefault } from "../tool-schema.js";
 import type { JsonRecord } from "./tool-support.js";
 
@@ -40,6 +45,7 @@ export function registerAgentAccessTool(
       }).catch(() => ({ unknown: "The current state could not be read. The rules still hold." }));
       const value = {
         kinds: Array.from(new Set(kinds), describeAgentKind),
+        startsTurn: AGENT_WAKE_RULE,
         onlyTheUser: USER_ONLY.map(({ label }) => label),
         now,
       };

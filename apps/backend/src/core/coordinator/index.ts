@@ -31,6 +31,7 @@
 // importers there now reach only the light `commands/index.ts`, so
 // re-exporting them closes no cycle and they are re-exported below.
 export {
+  ReceiptUnsettledError,
   actionHash,
   coordinatorCaller,
   coordinatorLaunchIdentity,
@@ -43,6 +44,7 @@ export {
 export {
   AGENT_KINDS,
   AGENT_KIND_NAMES,
+  AGENT_WAKE_RULE,
   USER_ONLY,
   coordinatorRoleCapabilities,
   describeAgentKind,

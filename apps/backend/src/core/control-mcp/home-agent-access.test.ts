@@ -11,6 +11,7 @@ type Told = {
     canMessage: Array<{ to: string[]; scope?: string; startsTurn: string; how: string }>;
     cannotMessage: { to: string[]; inAnotherProject?: string[]; instead: string };
   }>;
+  startsTurn: string;
   onlyTheUser: string[];
   now: Record<string, unknown>;
 };
@@ -108,7 +109,15 @@ describe("get_agent_access", () => {
     expect(kind("orkestrator-side").canMessage).toEqual([]);
     for (const { canMessage } of told.kinds)
       for (const { startsTurn } of canMessage)
-        expect(["yes", "sometimes", "no"]).toContain(startsTurn);
+        expect(["unless-off", "sometimes", "no"]).toContain(startsTurn);
+    // No rule promises a turn outright: a tab's own setting can stop it.
+    expect(told.startsTurn).toStartWith("unless-off: yes, unless delivery is off");
+    // Helpers are not workers, and both project conversations have them.
+    for (const name of ["project-coordinator", "project-side"])
+      expect(kind(name).can.find((line) => line.startsWith("ask short-lived"))).toContain(
+        "This starts no worker.",
+      );
+    expect(instead("orkestrator", "ask short-lived")).toContain("A project's side agent");
   });
 
   test("still gives the rules when the current state cannot be read, and calls the state unknown", async () => {
@@ -160,8 +169,8 @@ describe("get_agent_access", () => {
         sum + Buffer.byteLength(JSON.stringify({ name, description, inputSchema })),
       0,
     );
-    const { kinds, onlyTheUser } = (await ask({ kinds: [...AGENT_KINDS] }))!;
-    const rules = Buffer.byteLength(JSON.stringify({ kinds, onlyTheUser }));
+    const { kinds, startsTurn, onlyTheUser } = (await ask({ kinds: [...AGENT_KINDS] }))!;
+    const rules = Buffer.byteLength(JSON.stringify({ kinds, startsTurn, onlyTheUser }));
     process.stdout.write(
       `Orkestrator tool surface: ${tools.length} tools, ${bytes} bytes; access rules: ${rules} bytes\n`,
     );

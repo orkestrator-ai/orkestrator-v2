@@ -51,6 +51,17 @@ import { COORDINATOR_TOOL_CAPABILITY, coordinatorToolGranted } from "./tools.js"
 
 const ORKESTRATOR_KINDS = ["orkestrator", "orkestrator-side"] as const;
 const COORDINATOR_KINDS = AGENT_KINDS.filter((kind) => agentKindCapabilities(kind));
+/** Whether the credential a coordinator kind is issued may call `tool`. */
+const granted = (kind: AgentKind, tool: string) =>
+  coordinatorToolGranted(
+    {
+      projectId: (ORKESTRATOR_KINDS as readonly string[]).includes(kind)
+        ? ORKESTRATOR_WORKSPACE_ID
+        : "project-1",
+      capabilities: agentKindCapabilities(kind)!,
+    },
+    tool,
+  );
 
 describe("what each kind of agent can do", () => {
   test("every capability a coordinator is issued has a description, and none is invented", () => {
@@ -62,38 +73,38 @@ describe("what each kind of agent can do", () => {
   test("each named tool is granted to exactly the kinds the description says", () => {
     const named = AGENT_ABILITIES.filter(({ tool }) => tool);
     expect(named.length).toBeGreaterThan(0);
-    for (const ability of named) {
-      const granted = COORDINATOR_KINDS.filter((kind) =>
-        coordinatorToolGranted(
-          {
-            projectId: (ORKESTRATOR_KINDS as readonly string[]).includes(kind)
-              ? ORKESTRATOR_WORKSPACE_ID
-              : "project-1",
-            capabilities: agentKindCapabilities(kind)!,
-          },
-          ability.tool!,
-        ),
-      );
-      expect([ability.id, granted]).toEqual([
+    for (const ability of named)
+      expect([
         ability.id,
+        COORDINATOR_KINDS.filter((kind) => granted(kind, ability.tool!)),
+      ]).toEqual([ability.id, COORDINATOR_KINDS.filter((kind) => agentKindHas(kind, ability))]);
+  });
+
+  test("a tool agents in environments share with coordinators is granted to the kinds described", () => {
+    // A tool can be granted by a broad capability while its own ability says
+    // otherwise, so each shared name is compared, not only each capability.
+    const shared = AGENT_ABILITIES.flatMap((ability) =>
+      (ability.agentTools ?? [])
+        .filter((tool) => COORDINATOR_TOOL_CAPABILITY.has(tool))
+        .map((tool) => ({ ability, tool })),
+    );
+    expect(shared.map(({ tool }) => tool)).toContain("ask_agents");
+    for (const { ability, tool } of shared)
+      expect([tool, COORDINATOR_KINDS.filter((kind) => granted(kind, tool))]).toEqual([
+        tool,
         COORDINATOR_KINDS.filter((kind) => agentKindHas(kind, ability)),
       ]);
-    }
+    expect(COORDINATOR_KINDS.filter((kind) => granted(kind, "ask_agents"))).toEqual([
+      "project-coordinator",
+      "project-side",
+    ]);
   });
 
   test("Orkestrator's conversations are granted no tool a project coordinator uses to act", () => {
     const own = new Set<string>([...HOME_CONTROL_TOOL_NAMES, ...HOME_PROJECT_TOOL_NAMES]);
     for (const kind of ORKESTRATOR_KINDS)
       for (const tool of COORDINATOR_TOOL_CAPABILITY.keys())
-        if (!own.has(tool))
-          expect([
-            kind,
-            tool,
-            coordinatorToolGranted(
-              { projectId: ORKESTRATOR_WORKSPACE_ID, capabilities: agentKindCapabilities(kind)! },
-              tool,
-            ),
-          ]).toEqual([kind, tool, false]);
+        if (!own.has(tool)) expect([kind, tool, granted(kind, tool)]).toEqual([kind, tool, false]);
   });
 
   test("what only the user can do is refused to every coordinator", () => {
@@ -293,12 +304,28 @@ class AccessWorld {
     );
   }
 
+  private recipient(from: AgentKind, to: AgentKind, scope: MessageScope): MailActor {
+    return from === to && scope === "same-project" ? this.peers[to]! : this.actors[scope][to]!;
+  }
+
+  /** The same with delivery turned off for the recipient's own tab. */
+  async attemptWithDeliveryOff(from: AgentKind, to: AgentKind, scope: MessageScope) {
+    const { environmentId, tabId } = this.recipient(from, to, scope);
+    const set = (inject: "off" | "inherit") =>
+      this.world.storage.updateAgentMailboxPolicy(environmentId, tabId, { inject });
+    await set("off");
+    try {
+      return await this.attempt(from, to, scope);
+    } finally {
+      await set("inherit");
+    }
+  }
+
   /** One message, and whether it was taken and started a turn. */
   async attempt(from: AgentKind, to: AgentKind, scope: MessageScope) {
     const { world } = this;
     const sender = this.actors["same-project"][from]!;
-    const recipient =
-      from === to && scope === "same-project" ? this.peers[to]! : this.actors[scope][to]!;
+    const recipient = this.recipient(from, to, scope);
     const before = world.wakes(recipient);
     const body = `${from} to ${to} in ${scope}`;
     try {
@@ -428,16 +455,19 @@ describe.each(AGENT_KINDS.map((kind) => [kind]))("messages from %s", (from) => {
         const can = seen(results.map(({ sent }) => sent));
         const rule = agentMessageRule(from, to, scope);
         if (relayed(from, to)) {
-          expect([can, rule?.startsTurn]).toEqual(["no", "yes"]);
+          // Their own tools' tests cover a turned-off tab.
+          expect([can, rule?.startsTurn]).toEqual(["no", "unless-off"]);
           return;
         }
         expect({ can, errors: results.map(({ error }) => error) }).toMatchObject({
           can: rule?.can ?? "no",
         });
-        if (rule)
-          expect(seen(results.filter(({ sent }) => sent).map(({ wakes }) => wakes))).toBe(
-            rule.startsTurn,
-          );
+        if (!rule) return;
+        // Last, because turning delivery back on releases what waited.
+        const off = await permissive.attemptWithDeliveryOff(from, to, scope);
+        expect(off).toMatchObject({ sent: true, wakes: false });
+        const wakes = seen(results.filter(({ sent }) => sent).map(({ wakes }) => wakes));
+        expect(wakes === "yes" ? "unless-off" : wakes).toBe(rule.startsTurn);
       });
     }
 });
@@ -485,14 +515,8 @@ test("each tool that replaces agent mail works only for that sender's main conve
         const working: AgentKind[] = [];
         for (const kind of COORDINATOR_KINDS) {
           const home = (ORKESTRATOR_KINDS as readonly string[]).includes(kind);
-          const granted = coordinatorToolGranted(
-            {
-              projectId: home ? ORKESTRATOR_WORKSPACE_ID : "project-1",
-              capabilities: agentKindCapabilities(kind)!,
-            },
-            tool,
-          );
-          if (granted && (home || !(await refusedAsNotMain(kind, tool)))) working.push(kind);
+          if (granted(kind, tool) && (home || !(await refusedAsNotMain(kind, tool))))
+            working.push(kind);
         }
         expect([tool, working]).toEqual([tool, [from]]);
       }

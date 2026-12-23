@@ -21,6 +21,7 @@ import { deliverToMainCoordinator, sentNothing } from "./home-mail-delivery.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { NodeUnavailableError, routedDomainApi, validMailBody } from "../nodes/index.js";
 import {
+  ReceiptUnsettledError,
   actionHash,
   coordinatorReceiptPayloadHash,
   homeDirectory,
@@ -60,6 +61,9 @@ const messages: Record<Outcome["outcome"], string> = {
  */
 const REJECTED_BY_OLDER_MACHINE =
   "The coordinator's inbox is muted and rejected the request. Nothing is waiting in its inbox. Ask the user to unmute the project's main coordinator, then delegate again with a new request ID.";
+
+/** The receipt holds only a hash, so it cannot say which of the two changed. */
+const EARLIER_ATTEMPT_DIFFERS = `An earlier attempt with this request ID may have been sent and is not confirmed. It had different instructions, or went to a machine that is not available now. No new mail sent. Retry the original instructions with the same request ID once that machine is back to confirm it. ${NEVER_RESEND}`;
 
 const EARLIER_ATTEMPT = `An earlier attempt with this request ID may have been sent and is not confirmed. Retry with the same request ID to confirm it. ${NEVER_RESEND}`;
 
@@ -263,20 +267,16 @@ async function delegate(
   // A completed handoff replays whatever has changed since: the turn, the
   // machine filter or the target's visibility. Answering a fresh refusal
   // instead would invite the model to resend under a new request ID.
-  const replay = await storedHandoff(context, {
-    coordinatorId,
-    conversationId,
-    controllerId,
-    key,
-    delegationId,
-    instructions,
-  });
+  const handoff = { coordinatorId, conversationId, controllerId, key, delegationId, instructions };
+  const replay = await storedHandoff(context, handoff);
   if (replay) return { ...replay, ...identity };
   // A first attempt that is still running, or that a backend exit cut short,
   // may have been sent, so no check below can say that nothing was.
+  const pending = await storage.coordinators.pendingHomeHandoff(coordinatorId, delegationId);
   const earlier =
+    pending !== null ||
     context.runtime.coordinatorRequests.receiptAttempt(`${coordinatorId}\0${delegationId}`) !==
-      undefined || (await storage.coordinators.homeHandoffPending(coordinatorId, delegationId));
+      undefined;
   const refuseNow = (message: string) =>
     earlier ? { ...identity, status: "unconfirmed", message: EARLIER_ATTEMPT } : refuse(message);
   if (!coordinatorConversationRunnable(home, main) || !userTurnActive(context, home, main))
@@ -286,26 +286,42 @@ async function delegate(
     return refuseNow(
       `Agent Mail is disabled or paused on this machine. No mail sent. Ask the user to turn it on in Settings. ${RETRY_SAME_ID}`,
     );
-  const project = homeDirectory(
+  const listed = homeDirectory(
     layout,
     summaries,
     projects,
     profile,
     readCoordinatorMachineFilter(main.homeMachineFilter),
-  ).find((p) => p.project.key === key)?.project;
-  if (!project)
+  ).find((p) => p.project.key === key);
+  if (!listed)
     return refuseNow(
       `Project is no longer visible or its machine is not connected. No mail sent. Check list_visible_projects for its exact key. ${RETRY_SAME_ID}`,
     );
 
-  const { nodeId, projectId } = project.coordinator;
+  // An unconfirmed attempt belongs to the copy it was sent to, even when the
+  // directory now prefers another: only that machine can say whether it arrived.
+  const { project, copies } = listed;
+  const sentTo =
+    pending &&
+    copies.find(
+      ({ project: { ref } }) =>
+        handoffPayloadHash(handoff, { nodeId: ref.backendId, projectId: ref.projectId }) ===
+        pending.payloadHash,
+    );
+  const { nodeId, projectId, machine } = sentTo
+    ? {
+        nodeId: sentTo.project.ref.backendId,
+        projectId: sentTo.project.ref.projectId,
+        machine: sentTo.machine,
+      }
+    : project.coordinator;
   const delivery = { controllerId, projectId, repositoryKey: key, delegationId, instructions };
   const caller = { projectId: ORKESTRATOR_WORKSPACE_ID, coordinatorId, conversationId };
   const target = {
     ...identity,
     mailboxIncarnationId: main.mailboxIncarnationId,
     label: project.label,
-    machine: project.coordinator.machine,
+    machine,
     nodeId,
     projectId,
     delegationId,
@@ -317,7 +333,7 @@ async function delegate(
       {
         action: "delegate-project-work",
         requestId: delegationId,
-        payload: { nodeId, ...delivery },
+        payload: handoffPayload(handoff, { nodeId, projectId }),
       },
       async ({ createdAt }) => {
         // Outside the receipt's payload, so a retry from before this flag still matches.
@@ -333,9 +349,9 @@ async function delegate(
         );
         // A receipt from before this call belongs to an attempt a backend exit
         // cut short. Only a machine that looked for its message can say there
-        // is none; otherwise the doubt is what is saved.
+        // is none. Otherwise the receipt stays open for a retry to ask again.
         if (noSend && !provesEarlier && Date.parse(createdAt) < calledAt)
-          return { ...target, status: "unconfirmed", message: EARLIER_ATTEMPT };
+          throw new ReceiptUnsettledError();
         if (noSend) throw new NoSendRefusal({ ...target, ...answer });
         return { ...target, ...answer };
       },
@@ -343,13 +359,23 @@ async function delegate(
     return { ...target, ...result, status: handoffStatus(result) };
   } catch (error) {
     if (error instanceof NoSendRefusal) return { ...target, ...error.answer, status: "refused" };
-    if (error instanceof Error && error.message === COORDINATOR_REQUEST_ID_REUSED_ERROR)
+    if (error instanceof ReceiptUnsettledError)
+      return { ...target, status: "unconfirmed", message: EARLIER_ATTEMPT };
+    if (error instanceof Error && error.message === COORDINATOR_REQUEST_ID_REUSED_ERROR) {
+      // The same request may have completed on another machine while this call waited.
+      const settled = await storedHandoff(context, handoff);
+      if (settled) return { ...settled, ...identity };
+      // Not settled, so nothing says whether these are the instructions it had.
+      // Advice to use a new request ID could start the same work twice.
+      if (await storage.coordinators.pendingHomeHandoff(coordinatorId, delegationId))
+        return { ...identity, status: "unconfirmed", message: EARLIER_ATTEMPT_DIFFERS };
       return {
         ...target,
         status: "refused",
         message:
-          "This request ID already names different instructions or a different machine, and that request stands. No new mail sent. To send these instructions as well, use a new request ID.",
+          "This request ID already names different instructions, and that request stands. No new mail sent. To send these instructions as well, use a new request ID.",
       };
+    }
     return {
       ...target,
       status: "unconfirmed",
@@ -357,6 +383,29 @@ async function delegate(
     };
   }
 }
+
+interface Handoff {
+  coordinatorId: string;
+  conversationId: string;
+  controllerId: string;
+  key: string;
+  delegationId: string;
+  instructions: string;
+}
+
+/** What a handoff's receipt binds: the instructions and the one copy they went to. */
+function handoffPayload(
+  { controllerId, key, delegationId, instructions }: Handoff,
+  { nodeId, projectId }: { nodeId: string; projectId: string },
+) {
+  return { nodeId, controllerId, projectId, repositoryKey: key, delegationId, instructions };
+}
+
+const handoffPayloadHash = (handoff: Handoff, copy: { nodeId: string; projectId: string }) =>
+  coordinatorReceiptPayloadHash({
+    action: "delegate-project-work",
+    payload: handoffPayload(handoff, copy),
+  });
 
 /**
  * The stored answer for this exact handoff, when one completed. The payload
@@ -366,16 +415,9 @@ async function delegate(
  */
 async function storedHandoff(
   context: CommandContext,
-  input: {
-    coordinatorId: string;
-    conversationId: string;
-    controllerId: string;
-    key: string;
-    delegationId: string;
-    instructions: string;
-  },
+  handoff: Handoff,
 ): Promise<(Record<string, unknown> & { status: string }) | null> {
-  const { coordinatorId, conversationId, controllerId, key, delegationId, instructions } = input;
+  const { coordinatorId, conversationId, delegationId } = handoff;
   const receipt = await context.storage.coordinators.getCompletedCoordinatorActionReceipt(
     coordinatorId,
     delegationId,
@@ -391,16 +433,9 @@ async function storedHandoff(
     typeof result.projectId !== "string"
   )
     return null;
-  const payloadHash = coordinatorReceiptPayloadHash({
-    action: "delegate-project-work",
-    payload: {
-      nodeId: result.nodeId,
-      controllerId,
-      projectId: result.projectId,
-      repositoryKey: key,
-      delegationId,
-      instructions,
-    },
+  const payloadHash = handoffPayloadHash(handoff, {
+    nodeId: result.nodeId,
+    projectId: result.projectId,
   });
   if (payloadHash !== receipt.payloadHash) return null;
   return { ...result, replayed: true, status: handoffStatus(result) };

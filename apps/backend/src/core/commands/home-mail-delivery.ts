@@ -13,7 +13,6 @@ import {
 import type { ResultOf } from "@orkestrator/protocol/contract/command";
 import type { deliverHomeProjectWorkCommand } from "@orkestrator/protocol/contract/domains/node-mail";
 import { projectMatchesDirectoryKey } from "../coordinator/index.js";
-import type { StorageService } from "../storage/index.js";
 import type { CommandContext } from "./context.js";
 
 export type HomeMailOutcome = ResultOf<typeof deliverHomeProjectWorkCommand>["outcome"];
@@ -44,21 +43,6 @@ export function sentNothing(answer: { outcome: HomeMailOutcome; messageId?: stri
     HOME_MAIL_NO_SEND.has(answer.outcome) ||
     (answer.outcome === "rejected" && answer.messageId === undefined)
   );
-}
-
-/** Whether the user muted this inbox. One nobody has written to yet does not exist. */
-export async function inboxMuted(
-  storage: Pick<StorageService, "getAgentMailMailbox">,
-  environmentId: string,
-  tabId: string,
-): Promise<boolean> {
-  try {
-    const { descriptor } = await storage.getAgentMailMailbox(environmentId, tabId, { limit: 1 });
-    return descriptor.mutedInbound;
-  } catch (error) {
-    if (error instanceof AgentMailError && error.code === "recipient-not-found") return false;
-    throw error;
-  }
 }
 
 /**
@@ -119,16 +103,21 @@ export async function deliverToMainCoordinator(
       if (!snapshot.controlMcp.running) return { outcome: "controls-off" };
       const { workspace, main } = await coordinators.ensureMainConversation(projectId);
       if (!coordinatorConversationRunnable(workspace, main)) return { outcome: "startup-failed" };
-      const provider = main.agent && snapshot.providerAvailability[main.agent];
-      if (!provider?.available || !provider.delegation) return { outcome: "no-agent" };
-      // Refused before the send, which would record a bounce under this
-      // request ID and answer it again after the user unmutes the inbox.
-      if (await inboxMuted(storage, coordinatorRuntimeId(workspace.id, main.id), main.tabId))
-        return { outcome: "rejected" };
+      if (!main.agent || !(await coordinators.mainCanTakeWork(projectId, main.agent)))
+        return { outcome: "no-agent" };
     } catch {
       return { outcome: "startup-failed" };
     }
-    sent = await storage.sendAgentMail(sender, mail);
+    try {
+      sent = await storage.sendAgentMail(sender, mail);
+    } catch (error) {
+      // A muted inbox: the one policy that refuses this sender at a project's
+      // main. The store checks it as it stores the send and keeps nothing, so
+      // the same request ID delivers after the user unmutes the inbox.
+      if (error instanceof AgentMailError && error.code === "policy-denied")
+        return { outcome: "rejected" };
+      throw error;
+    }
   }
   if (sent.placement === "pending-inject") {
     try {
@@ -139,7 +128,7 @@ export async function deliverToMainCoordinator(
     }
   }
   if (sent.placement === "injected") return { outcome: "delivered", sent };
-  // A muted inbox keeps nothing: the bounce lives only in the send record.
+  // Recorded by an older version, whose bounce answers this request ID for good.
   if (sent.placement === "bounced") return { outcome: "rejected", sent };
   if (sent.placement !== "pending-inject") return { outcome: "held", sent };
   const reason = sent.placementReason;

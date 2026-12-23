@@ -116,6 +116,7 @@ export const SHARD_IGNORED_PATHS = {
       "apps/web/src/lib/native-session-read-policy.ts",
       "apps/web/src/lib/native/terminal-websocket-client.ts",
       "apps/web/src/lib/terminal-osc52.ts",
+      "docs/architecture/agent-messaging.md",
       "e2e/fixture/data-saving-gateway-server.ts",
       "e2e/fixture/sse-gzip-gateway-server.ts",
       "tests/unit/gnu-shell-tools.ts",

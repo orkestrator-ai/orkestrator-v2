@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { NATIVE_AGENT_MAIL_CAPABILITIES } from "@orkestrator/protocol/agent-mail";
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import { coordinatorMainConversation } from "@orkestrator/protocol/coordinator";
 import type { MailWorld } from "../agent-mail-world-test-support.js";
@@ -182,6 +184,69 @@ describe("get_home_agent_access", () => {
       mutedInbound: true,
     });
     await agree("muted");
+    await world.leaf.storage.updateAgentMailboxPolicy(main.environmentId, main.tabId, {
+      mutedInbound: false,
+    });
+    // A kept link answers, but its project list is not its latest.
+    for (const freshness of ["stale", "catching-up"]) {
+      world.remoteNode.freshness = freshness;
+      expect((await read()).remote).toMatchObject({
+        coordinator: "ready",
+        canReceiveWork: false,
+        reason: expect.stringContaining("being refreshed"),
+      });
+      await agree(freshness);
+    }
+    world.remoteNode.freshness = "current";
+    await agree("current again");
+  });
+
+  test("a coordinator with no agent that can take work is not reported as able to", async () => {
+    const world = await setup();
+    const { leaf } = world;
+    const read = await reader(world);
+    const platforms = async (enabledAgentPlatforms: AgentPlatform[]) => {
+      const config = await leaf.storage.loadConfig();
+      await leaf.storage.updateGlobalConfig({ ...config.global, enabledAgentPlatforms });
+    };
+    const refused = async (requestId: string) => {
+      expect((await read()).remote).toMatchObject({
+        canReceiveWork: false,
+        reason: expect.stringContaining("No agent"),
+      });
+      expect(await world.send(remoteKey, "Build", requestId)).toMatchObject({
+        status: "refused",
+        message: expect.stringContaining("No eligible agent"),
+      });
+    };
+    // Its own agent is turned off; another enabled one does not replace it.
+    await platforms(["opencode"]);
+    await refused("disabled");
+    // Closed, so the preferred agent decides, and none here may coordinate.
+    await leaf.closeMain();
+    await platforms(["antigravity"]);
+    expect((await read()).remote).toMatchObject({ coordinator: "closed" });
+    await refused("none-qualified");
+    // Reading assigned and opened nothing; an agent being back is enough.
+    await platforms(["codex"]);
+    expect((await read()).remote).toMatchObject({ canReceiveWork: true });
+    expect(await world.send(remoteKey, "Build", "back")).toMatchObject({ status: "delivered" });
+  });
+
+  test("an agent that cannot receive replies is not reported as able to take work", async () => {
+    const world = await setup();
+    const codex = NATIVE_AGENT_MAIL_CAPABILITIES.codex;
+    const canInject = codex.canInject;
+    codex.canInject = false;
+    try {
+      expect((await (await reader(world))()).remote).toMatchObject({ canReceiveWork: false });
+      expect(await world.send(remoteKey, "Build")).toMatchObject({
+        status: "refused",
+        message: expect.stringContaining("No eligible agent"),
+      });
+    } finally {
+      codex.canInject = canInject;
+    }
   });
 
   test("answers while a project's report is being handled, and says nothing can be sent", async () => {

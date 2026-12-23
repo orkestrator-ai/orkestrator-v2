@@ -521,6 +521,26 @@ export class CoordinatorsRepository {
     });
   }
 
+  /**
+   * Leave a pending receipt pending but owned by nobody: an earlier attempt may
+   * have acted and this one could not find out. An identical retry claims it
+   * again, with its original admission time, and nothing else takes its ID.
+   */
+  async unclaimCoordinatorActionReceipt(coordinatorId: string, requestId: string): Promise<void> {
+    await this.enqueueCoordinatorMutation(async () => {
+      const store = await this.loadCoordinatorStore();
+      const receipt = store.actionReceipts.find(
+        (item) =>
+          item.coordinatorId === coordinatorId &&
+          item.requestId === requestId &&
+          item.state === "pending",
+      );
+      if (!receipt) return;
+      delete receipt.claimPid;
+      await this.saveCoordinatorChange(store, { receipts: [receipt] });
+    });
+  }
+
   async getCoordinatorWorkspace(projectId: string): Promise<CoordinatorWorkspace | null> {
     return (await this.loadCoordinatorStore()).workspaces[projectId] ?? null;
   }
@@ -545,14 +565,19 @@ export class CoordinatorsRepository {
     );
   }
 
-  /** Whether a handoff is still being dispatched, so a fast report can wait for it. */
-  async homeHandoffPending(coordinatorId: string, delegationId: string) {
-    return (await this.loadCoordinatorStore()).actionReceipts.some(
-      (r) =>
-        r.coordinatorId === coordinatorId &&
-        r.requestId === delegationId &&
-        r.action === "delegate-project-work" &&
-        r.state === "pending",
+  /** A handoff still being dispatched or not yet confirmed, so a fast report can wait for it. */
+  async pendingHomeHandoff(
+    coordinatorId: string,
+    delegationId: string,
+  ): Promise<CoordinatorActionReceipt | null> {
+    return (
+      (await this.loadCoordinatorStore()).actionReceipts.find(
+        (r) =>
+          r.coordinatorId === coordinatorId &&
+          r.requestId === delegationId &&
+          r.action === "delegate-project-work" &&
+          r.state === "pending",
+      ) ?? null
     );
   }
 
@@ -1904,12 +1929,13 @@ export type CoordinatorsStorage = Pick<
   | "admitCoordinatorActionReceipt"
   | "withHomeReport"
   | "homeHandoffs"
-  | "homeHandoffPending"
+  | "pendingHomeHandoff"
   | "findHomeQuestion"
   | "recordHomeWork"
   | "getCompletedCoordinatorActionReceipt"
   | "completeCoordinatorActionReceipt"
   | "releaseCoordinatorActionReceipt"
+  | "unclaimCoordinatorActionReceipt"
 >;
 
 /** Adds a new record, last. Its id is its row's key, so one already stored would be overwritten. */

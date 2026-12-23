@@ -253,3 +253,15 @@ Open on Linux at `fc552f5`. The reflow owner passed in the three-worker web
 selection. Need the remount and convergence callback order when the outcome stays
 null and navigation timings from the stalled browser run. The shorter component
 batch reached completion.
+
+## Scroll return recurrence during agent access review (2026-12-23)
+
+On Linux, validated commit `b6e2bb7de8025599ea713466c9310691b23aed30`, base
+`2c8a70e4396ce66cf3d8a0413e322c467384fbc2`,
+`mise run test:logged -- --name review-default-tests -- mise run test` failed.
+The remount-after-reflow test in
+`apps/web/src/hooks/useVirtuosoScrollState.return.test.ts:134` saw
+`lastOutcome` null instead of `"converged"` (121.85 ms). The aggregate runner
+reran the owning file alone with one worker slot and it passed (1.0 s). It also
+passed on a checkout of the merge base. The branch changes nothing under
+`apps/web`. The cause was not investigated.

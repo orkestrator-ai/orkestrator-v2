@@ -674,6 +674,8 @@ export const readAgentAccessCommand = defineCommand({
         /** `closed`: no main conversation is open; mail to it opens one. */
         coordinator: Schema.Literals(["ready", "closed", "paused", "failed"]),
         muted: Schema.Boolean,
+        /** An agent that can take work holds the main, or would when mail opens one. */
+        agentAvailable: Schema.Boolean,
         /** It may also send work to environments it did not create. */
         otherEnvironments: Schema.Boolean,
         mergesPullRequests: Schema.Literals(["off", "on-request", "autonomous"]),

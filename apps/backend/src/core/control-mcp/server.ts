@@ -68,7 +68,7 @@ const MAX_COORDINATOR_CREDENTIALS = 512;
  * which the status tool supplies only from the freshly filtered directory.
  */
 const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
-  home: ["list_nodes", "get_node_status", "read_orkestrator_home"],
+  home: ["list_nodes", "get_node_status", "get_backend_profile", "read_orkestrator_home"],
   "home-projects": [
     "get_node_status",
     "get_portal_layout",

@@ -528,6 +528,7 @@ export class OrkestratorBackend {
         AgentToolsServer,
         | "setGoalToolHost"
         | "setSuborkToolHost"
+        | "setMachineToolHost"
         | "setCredentialToolHost"
         | "setAutoPipelineToolHost"
         | "revokeTab"
@@ -613,6 +614,7 @@ export class OrkestratorBackend {
           AgentToolsServer,
           | "setGoalToolHost"
           | "setSuborkToolHost"
+          | "setMachineToolHost"
           | "setCredentialToolHost"
           | "setAutoPipelineToolHost"
           | "revokeTab"
@@ -1180,6 +1182,11 @@ export class OrkestratorBackend {
     context.remoteAccess = new RemoteAccess(this.nodes, storage);
     if (this.agentTools instanceof AgentToolsServer)
       this.agentTools.setRemoteAccess(context.remoteAccess);
+    this.agentTools.setMachineToolHost?.({
+      nodeId: () => this.nodes.selfIdentity(),
+      name: async () => (await this.nodes.selfProfile()).displayName,
+      load: () => this.machineLoad.report(),
+    });
     this.usageSync = new NodeUsageSync({
       selfId: () => this.nodes.selfIdentity(),
       isCommandNode: () => this.nodes.mode() === "command",
@@ -1709,10 +1716,14 @@ export class OrkestratorBackend {
         artifactDispatch,
         coordinatorNodeContext: async () => {
           const status = await this.nodes.status();
-          const list = await this.nodes.listNodes();
+          const [list, profile] = await Promise.all([
+            this.nodes.listNodes(),
+            this.nodes.selfProfile().catch(() => null),
+          ]);
           return coordinatorNodeContext(
             status,
             list.nodes.filter((node) => node.connection.state === "connected").length,
+            profile?.displayName,
           );
         },
         coordinatorDelegationAvailable: (platform) =>

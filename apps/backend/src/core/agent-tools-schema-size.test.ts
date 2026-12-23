@@ -24,8 +24,10 @@ import { StorageService } from "./storage/service.js";
 // 34,781 bytes once update_artifact and update_ticket took a patch that
 // points at create_artifact's and create_ticket's shapes instead of
 // publishing them again (network-bytes 2031).
-const MAX_TOOLS = 41;
-const MAX_SCHEMA_BYTES = 34_800;
+// 2026-12-23: 42 tools and 34,991 bytes with get_machine
+// (docs/architecture/agent-messaging.md, "Which machine an agent is on").
+const MAX_TOOLS = 42;
+const MAX_SCHEMA_BYTES = 35_010;
 /** Keywords the published lists leave to the backend's own validation. */
 const STRIPPED = ["$schema", "minLength", "maxLength", "minItems", "maxItems"];
 
@@ -68,6 +70,7 @@ beforeEach(async () => {
   server.setCredentialToolHost({} as never);
   server.setRichInteractionService({} as never);
   server.setSuborkToolHost({} as never);
+  server.setMachineToolHost({} as never);
   server.setWebAnnotationToolHost({} as never);
   await server.start();
 });

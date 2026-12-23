@@ -129,6 +129,24 @@ test("convert_to_pipeline is auto-allowed under an asking policy, because it onl
   }
 });
 
+test("get_machine is auto-allowed under an asking policy, because it only reads the machine", async () => {
+  const root = await tempRoot("pi-machine-policy-");
+  setPiMcpTransportForTests({
+    async connect() {
+      return connectionFor([{ name: "get_machine" }]);
+    },
+  });
+  const state = newSessionState();
+  state.status = "running";
+  state.agentMcp = { url: "http://127.0.0.1:4567/mcp", token: "test-token" };
+  await preparePiMcp(state, { agentDir: join(root, "agent"), cwd: root, env: {} });
+  try {
+    expect(await requestToolApproval(state, "ask", "get_machine", {})).toEqual({ block: false });
+  } finally {
+    await closePiMcp(state);
+  }
+});
+
 test("native ask_agents is registered and auto-allowed; result-only credentials refuse nesting", async () => {
   const root = await tempRoot("pi-subork-policy-");
   for (const resultOnly of [false, true]) {

@@ -27,7 +27,7 @@ export const SETTINGS_SECTION_LABELS: Record<GlobalSettingsSection, string> = {
   "mcp-servers": "MCP servers",
   mcp: "Control MCP",
   messaging: "Messaging",
-  schedules: "Schedules",
+  schedules: "Automations",
   "self-improvement": "Self-improvement",
   permissions: "Permissions",
   "remote-access": "Remote access",

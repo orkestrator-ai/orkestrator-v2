@@ -54,7 +54,7 @@ export function ScheduleGraphFields({
 }: {
   form: GraphScheduleForm;
   projects: ReadonlyArray<{ id: string; name: string }>;
-  /** The schedule belongs to one project (its Scheduling tab), which cannot change. */
+  /** The schedule belongs to one project (its Automations tab), which cannot change. */
   projectLocked?: boolean;
   onChange: (update: (current: GraphScheduleForm) => GraphScheduleForm) => void;
 }) {
@@ -65,7 +65,7 @@ export function ScheduleGraphFields({
   const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [optionsError, setOptionsError] = useState<string | null>(null);
   const { projectId, ref, options, draft } = form;
-  // The project's own node: a project's Scheduling tab may show another node.
+  // The project's own node: a project's Automations tab may show another node.
   const scope = useNodeScope();
   const launchApi = useMemo(
     () => backendApiForScope(scope, createGraphLaunchApi, { getGraphLaunchOptions }),

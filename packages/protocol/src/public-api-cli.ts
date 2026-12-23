@@ -118,6 +118,7 @@ export const PUBLIC_ACTION_CLI_COMMANDS: Readonly<Record<PublicActionName, strin
     "permission.rule.list": "orkestrator permissions rules list",
     "permission.rule.remove": "orkestrator permissions rules remove",
     "schedule.get": "orkestrator schedule get",
+    "schedule.events": "orkestrator schedule events",
     "schedule.create": "orkestrator schedule create",
     "schedule.update": "orkestrator schedule update",
     "schedule.pause": "orkestrator schedule pause",

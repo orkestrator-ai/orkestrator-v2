@@ -57,6 +57,7 @@ export const RECURRING_JOB_KINDS = [
   "tab-cleanup",
   "node-summary-reconcile",
   "scheduled-job-tick",
+  "automation-event-sweep",
   "public-operation-reconcile",
   // Backend: workflows.
   "build-supervisor-tick",
@@ -327,6 +328,17 @@ export const RECURRING_JOB_CATALOGUE: Readonly<Record<RecurringJobKind, Recurrin
     "progress",
     30_000,
     "skip-while-running",
+    "storage-reconcile",
+    false,
+  ),
+  // Every 60 s, and soon after a source hints at a change, while an active
+  // automation waits for one of its events.
+  "automation-event-sweep": backend(
+    "B32",
+    "interval",
+    "progress",
+    60_000,
+    "trailing-rerun",
     "storage-reconcile",
     false,
   ),

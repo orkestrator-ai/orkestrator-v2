@@ -43,6 +43,7 @@ import { runCommand } from "../shell.js";
 import { ProjectCheckoutMergeFollower } from "../project-checkout-merge-follow.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { deliverPrMergeTabNotices } from "./pr-merge-tab-notices.js";
+import { pullRequestOpenerTab } from "./pr-opener.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { LinearMergedLabels } from "../linear/index.js";
 
@@ -388,6 +389,27 @@ export class PrMonitorRuntime {
     });
   }
 
+  /** The opener of a pull request not seen before. Best effort: it never holds up saving one. */
+  private async findOpener(
+    environmentId: string,
+    url: string,
+    unseenSince: string | null,
+  ): Promise<string | null> {
+    try {
+      const storage = this.requireStorage();
+      const known = await storage.getEnvironment(environmentId);
+      if (!known || known.prUrl === url) return null;
+      return pullRequestOpenerTab(
+        await storage.listNativeAgentSessions(),
+        environmentId,
+        unseenSince,
+      );
+    } catch (error) {
+      log.warn("monitor.opener-lookup-failed", { environmentId, error: formatLogError(error) });
+      return null;
+    }
+  }
+
   /**
    * The service's terminal follow-up, called once the terminal state is
    * persisted and the linked task is reconciled, so a cleanup deletion can no
@@ -633,9 +655,12 @@ export class PrMonitorRuntime {
           // A pending watch can also come from a client or a pre-upgrade run.
           return phase !== "creating-pr" && phase !== "resolving-conflicts";
         },
-        persistPr: async (environmentId, detection) => {
-          await this.requireStorage().updateEnvironment(environmentId, {
+        persistPr: async (environmentId, detection, unseenSince) => {
+          const storage = this.requireStorage();
+          const opener = await this.findOpener(environmentId, detection.url, unseenSince);
+          await storage.updateEnvironment(environmentId, {
             prUrl: detection.url,
+            ...(opener ? { prOpenedByTab: opener } : {}),
             prBaseBranch: detection.baseBranch ?? null,
             prState: detection.state,
             hasMergeConflicts: detection.hasMergeConflicts,

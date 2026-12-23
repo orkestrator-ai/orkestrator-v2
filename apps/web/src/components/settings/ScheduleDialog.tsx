@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { MailboxDescriptor } from "@orkestrator/protocol/agent-mail";
 import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
+import type { AutomationTemplate } from "@orkestrator/protocol/automation-templates";
 import { formatInstantInZone, hostTimeZone } from "@orkestrator/protocol/schedule-time";
 import {
   nextScheduleSlot,
@@ -11,6 +12,24 @@ import {
   type ScheduleAction,
   type ScheduledJob,
 } from "@orkestrator/protocol/scheduled-jobs";
+import {
+  AutomationTemplateFields,
+  initialTemplateValues,
+  missingTemplateInput,
+  templateUse,
+  type TemplateValues,
+} from "@/components/automations/AutomationTemplateFields";
+import { AutomationTellFields } from "@/components/automations/AutomationTellFields";
+import {
+  AutomationTriggerFields,
+  useAutomationCatalogue,
+} from "@/components/automations/AutomationTriggerFields";
+import {
+  initialTriggerForm,
+  sharedTargets,
+  triggerInput,
+  type TriggerForm,
+} from "@/components/automations/trigger-form";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -31,6 +50,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Z_FULLSCREEN_DIALOG, Z_FULLSCREEN_DIALOG_POPOVER } from "@/constants/z-index";
+import { cn } from "@/lib/utils";
 import { useProjectStore } from "@/stores";
 import {
   graphScheduleRequest,
@@ -41,8 +61,8 @@ import type { ScheduleApi } from "./schedule-api";
 import { ScheduleGraphFields } from "./ScheduleGraphFields";
 
 /**
- * The create and edit dialog of a schedule, shared by Settings → Schedules
- * and a project's Scheduling tab. With `projectId` the dialog works inside
+ * The create and edit dialog of an automation, at a time or on an event, shared by Settings → Automations
+ * and a project's Automations tab. With `projectId` the dialog works inside
  * that project: a new schedule launches into it by default, its agent tabs
  * are the only targets offered and the project cannot be changed, so
  * whatever is created is listed with the project.
@@ -52,11 +72,15 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-type TimingMode = "once" | "cron" | "interval";
+/** The dialog's own fields, rather than a ready-made automation. */
+const BLANK = "blank";
+
+type TimingMode = "once" | "cron" | "interval" | "event";
 /** `graph`: a scheduled graph launch (item 214), edited in {@link ScheduleGraphFields}. */
-type ActionMode = "mail" | "prompt" | "launch" | "action" | "graph";
+type ActionMode = "tell" | "mail" | "prompt" | "launch" | "action" | "graph";
 
 const ACTION_MODE_LABELS: Record<ActionMode, string> = {
+  tell: "Tell an agent or me",
   mail: "Send agent mail",
   prompt: "Prompt an agent tab",
   launch: "Launch an environment",
@@ -72,8 +96,11 @@ const ACTION_MODE_LABELS: Record<ActionMode, string> = {
 export function scheduleActionModes(options: {
   projectId?: string;
   current?: ActionMode;
+  /** It waits for an event, which is what there is to tell someone about. */
+  event?: boolean;
 }): ActionMode[] {
   const modes: ActionMode[] = ["mail", "prompt", "launch", "graph"];
+  if (options.event) modes.unshift("tell");
   if (!options.projectId || options.current === "action") modes.push("action");
   return modes;
 }
@@ -96,6 +123,8 @@ interface FormState {
   baseBranch: string;
   actionName: string;
   actionInput: string;
+  tellTo: string;
+  ifGone: "alert" | "launch";
 }
 
 export function initialForm(job: ScheduledJob | undefined, projectId?: string): FormState {
@@ -118,6 +147,8 @@ export function initialForm(job: ScheduledJob | undefined, projectId?: string): 
     baseBranch: "",
     actionName: "",
     actionInput: "{}",
+    tellTo: "owner",
+    ifGone: "alert",
   };
   if (!job) return base;
   if (job.trigger.kind === "once") base.at = job.trigger.at;
@@ -129,6 +160,7 @@ export function initialForm(job: ScheduledJob | undefined, projectId?: string): 
       everyMinutes: String(Math.round(job.trigger.everySeconds / 60)),
     });
   }
+  if (job.trigger.kind === "event") base.timing = "event";
   const action = job.action;
   if (action.kind === "prompt") {
     Object.assign(base, {
@@ -146,6 +178,23 @@ export function initialForm(job: ScheduledJob | undefined, projectId?: string): 
     });
   } else if (action.kind === "graph") {
     Object.assign(base, { actionMode: "graph" });
+  } else if (action.kind === "tell") {
+    const { to, launch } = action;
+    Object.assign(base, {
+      actionMode: "tell",
+      body: action.message,
+      tellTo: to.kind === "event" ? `role:${to.role}` : to.kind,
+      ...(to.kind === "tab" ? { mailbox: `${to.environmentId}\n${to.tabId}` } : {}),
+      ...(launch
+        ? {
+            ifGone: "launch",
+            projectId: launch.projectId,
+            agent: launch.agent,
+            prompt: launch.prompt,
+            baseBranch: launch.baseBranch ?? "",
+          }
+        : {}),
+    });
   } else if (action.action === "mail.send" && typeof action.input.toTabId === "string") {
     Object.assign(base, {
       actionMode: "mail",
@@ -161,6 +210,44 @@ export function initialForm(job: ScheduledJob | undefined, projectId?: string): 
     });
   }
   return base;
+}
+
+function launchAction(
+  form: FormState,
+  original: ScheduleAction | undefined,
+): Extract<ScheduleAction, { kind: "launch" }> {
+  if (!form.projectId) throw new Error("Choose a project");
+  const kept = original?.kind === "launch" ? original : undefined;
+  return {
+    ...kept,
+    kind: "launch",
+    projectId: form.projectId,
+    agent: form.agent,
+    prompt: form.prompt,
+    type: kept?.type ?? "local",
+    baseBranch: form.baseBranch.trim() || undefined,
+  };
+}
+
+function tellAction(form: FormState, original: ScheduleAction | undefined): ScheduleAction {
+  const [environmentId = "", tabId = ""] = form.mailbox.split("\n");
+  if (form.tellTo === "tab" && (!environmentId || !tabId)) throw new Error("Choose an agent tab");
+  return {
+    kind: "tell",
+    to:
+      form.tellTo === "owner"
+        ? { kind: "owner" }
+        : form.tellTo === "tab"
+          ? { kind: "tab", environmentId, tabId }
+          : { kind: "event", role: form.tellTo.slice("role:".length) },
+    message: form.body,
+    ...(form.tellTo !== "owner" && form.ifGone === "launch"
+      ? {
+          ifGone: "launch",
+          launch: launchAction(form, original?.kind === "tell" ? original.launch : undefined),
+        }
+      : {}),
+  };
 }
 
 function buildAction(
@@ -192,16 +279,9 @@ function buildAction(
         prompt: form.prompt,
       };
     case "launch":
-      if (!form.projectId) throw new Error("Choose a project");
-      return {
-        ...(original?.kind === "launch" ? original : {}),
-        kind: "launch",
-        projectId: form.projectId,
-        agent: form.agent,
-        prompt: form.prompt,
-        type: original?.kind === "launch" ? original.type : "local",
-        baseBranch: form.baseBranch.trim() || undefined,
-      };
+      return launchAction(form, original);
+    case "tell":
+      return tellAction(form, original);
     case "graph":
       return { kind: "graph", request: graphScheduleRequest(graph) };
     case "action": {
@@ -223,7 +303,8 @@ function buildAction(
   }
 }
 
-function timingInput(form: FormState) {
+function timingInput(form: FormState, trigger: TriggerForm) {
+  if (form.timing === "event") return { on: triggerInput(trigger) };
   if (form.timing === "once") return { at: form.at.trim() };
   if (form.timing === "cron") return { cron: form.cron.trim() };
   return { everySeconds: Math.round(Number(form.everyMinutes) * 60) };
@@ -231,10 +312,11 @@ function timingInput(form: FormState) {
 
 /** The next few fires, computed here only to preview; the backend recomputes. */
 function previewFires(form: FormState): { fires: string[]; error: string | null } {
+  if (form.timing === "event") return { fires: [], error: null };
   try {
     const zone = normalizeTimeZone(form.timeZone.trim() || undefined, hostTimeZone());
     const now = Date.now();
-    const trigger = normalizeScheduleTrigger(timingInput(form), zone, now);
+    const trigger = normalizeScheduleTrigger(timingInput(form, initialTriggerForm()), zone, now);
     const fires: string[] = [];
     let cursor = now;
     for (let index = 0; index < 3; index += 1) {
@@ -257,7 +339,7 @@ export function ScheduleDialog({
 }: {
   job?: ScheduledJob;
   api: ScheduleApi;
-  /** The project the dialog works in (a project's Scheduling tab). */
+  /** The project the dialog works in (a project's Automations tab). */
   projectId?: string;
   onClose: (changed: boolean) => void;
 }) {
@@ -266,6 +348,20 @@ export function ScheduleDialog({
     const initial = initialGraphScheduleForm(job?.action);
     return projectId && !initial.projectId ? { ...initial, projectId } : initial;
   });
+  const savedTrigger = job?.trigger.kind === "event" ? job.trigger : undefined;
+  const [trigger, setTrigger] = useState<TriggerForm>(() => initialTriggerForm(savedTrigger));
+  const onEvent = form.timing === "event";
+  // A new one may also start from a ready-made automation.
+  const catalogue = useAutomationCatalogue(api, onEvent || !job);
+  const [templateId, setTemplateId] = useState<string | null>(null);
+  const [templateValues, setTemplateValues] = useState<TemplateValues>({});
+  const template = catalogue.templates.find((item) => item.id === templateId);
+  const chooseTemplate = (id: string) => {
+    const chosen = catalogue.templates.find((item) => item.id === id);
+    setProblem(null);
+    setTemplateId(chosen?.id ?? null);
+    setTemplateValues(chosen ? initialTemplateValues(chosen) : {});
+  };
   const [mailboxes, setMailboxes] = useState<MailboxDescriptor[]>([]);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -274,9 +370,15 @@ export function ScheduleDialog({
     () => (projectId ? allProjects.filter((project) => project.id === projectId) : allProjects),
     [allProjects, projectId],
   );
+  // A project's own page fills the project in, so nothing there looks its name up.
+  const labels = {
+    ...(projectId && projects[0] ? { [projectId]: projects[0].name } : {}),
+    ...savedTrigger?.labels,
+  };
   const actionModes = scheduleActionModes({
     projectId,
     current: job ? initialForm(job).actionMode : undefined,
+    event: onEvent,
   });
   // Inside a project only its own agent tabs, plus the one a stored schedule
   // already names.
@@ -294,6 +396,31 @@ export function ScheduleDialog({
   // The action always runs as its owner; the app may only change its own.
   const actionLocked = Boolean(job && job.owner.kind !== "operator");
   const update = (patch: Partial<FormState>) => setForm((current) => ({ ...current, ...patch }));
+  const changeTiming = (timing: TimingMode) => {
+    const change: Partial<FormState> = { timing };
+    // Telling someone is what an event is most often for, and needs one.
+    if (!actionLocked) {
+      if (timing === "event" && !job) change.actionMode = "tell";
+      if (timing !== "event" && form.actionMode === "tell") {
+        change.actionMode = initialForm(undefined, projectId).actionMode;
+      }
+    }
+    update(change);
+  };
+  const changeTrigger = (next: TriggerForm) => {
+    setTrigger(next);
+    // A role the new events do not name cannot be told.
+    const targets = sharedTargets(next, catalogue.types ?? []);
+    if (
+      form.tellTo.startsWith("role:") &&
+      !targets.some((target) => form.tellTo === `role:${target.role}`)
+    ) {
+      update({ tellTo: "owner" });
+    }
+  };
+  const launches =
+    form.actionMode === "launch" ||
+    (form.actionMode === "tell" && form.tellTo !== "owner" && form.ifGone === "launch");
   const preview = useMemo(() => previewFires(form), [form]);
 
   useEffect(() => {
@@ -303,8 +430,30 @@ export function ScheduleDialog({
       .catch(() => setMailboxes([]));
   }, [api, projectId]);
 
+  const saveTemplate = async (chosen: AutomationTemplate) => {
+    const use = templateUse(chosen, templateValues, catalogue.types ?? [], projectId);
+    const missing = missingTemplateInput(chosen, use);
+    if (missing) {
+      setProblem(`Fill in ${missing.label}`);
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.createScheduledJob({
+        on: use,
+        ...(form.name.trim() ? { name: form.name.trim() } : {}),
+      });
+      onClose(true);
+    } catch (error) {
+      setProblem(errorText(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const save = async () => {
     setProblem(null);
+    if (template) return saveTemplate(template);
     const original = job ? initialForm(job, projectId) : null;
     const actionFields: (keyof FormState)[] = [
       "actionMode",
@@ -317,6 +466,8 @@ export function ScheduleDialog({
       "baseBranch",
       "actionName",
       "actionInput",
+      "tellTo",
+      "ifGone",
     ];
     const actionChanged =
       !original ||
@@ -329,19 +480,24 @@ export function ScheduleDialog({
       setProblem(errorText(error));
       return;
     }
-    // An edit sends the time only when it changed, so saving a rename never
-    // moves the next fire.
+    if (onEvent && trigger.events.concat(trigger.until).some(({ event }) => !event)) {
+      setProblem("Choose what happens");
+      return;
+    }
+    // An edit sends the time or event only when it changed, so saving a rename
+    // never moves the next fire or starts the waiting over.
     const retimed =
       !original ||
-      JSON.stringify(timingInput(form)) !== JSON.stringify(timingInput(original)) ||
+      JSON.stringify(timingInput(form, trigger)) !==
+        JSON.stringify(timingInput(original, initialTriggerForm(savedTrigger))) ||
       form.timing !== original.timing;
     const timing = {
-      ...(retimed ? timingInput(form) : {}),
+      ...(retimed ? timingInput(form, trigger) : {}),
       ...(form.name.trim() ? { name: form.name.trim() } : {}),
       ...(form.timeZone.trim() && form.timeZone.trim() !== original?.timeZone
         ? { timeZone: form.timeZone.trim() }
         : {}),
-      catchUpMinutes: Number(form.catchUpMinutes),
+      ...(onEvent ? {} : { catchUpMinutes: Number(form.catchUpMinutes) }),
     };
     setSaving(true);
     try {
@@ -400,7 +556,7 @@ export function ScheduleDialog({
         overlayClassName={Z_FULLSCREEN_DIALOG}
       >
         <DialogHeader>
-          <DialogTitle>{job ? "Edit schedule" : "New schedule"}</DialogTitle>
+          <DialogTitle>{job ? "Edit automation" : "New automation"}</DialogTitle>
           <DialogDescription>
             {job
               ? `Owned by ${job.ownerLabel}; it runs with their permissions.`
@@ -410,258 +566,325 @@ export function ScheduleDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
+          {!job && catalogue.templates.length > 0 ? (
+            <div className="space-y-1.5">
+              <Label>Start from</Label>
+              <Select value={templateId ?? BLANK} onValueChange={chooseTemplate}>
+                <SelectTrigger aria-label="Start from" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
+                  <SelectItem value={BLANK}>Your own time or event</SelectItem>
+                  {catalogue.templates.map((item) => (
+                    <SelectItem key={item.id} value={item.id}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
           <div className="space-y-1.5">
             <Label htmlFor="schedule-name">Name</Label>
             <Input
               id="schedule-name"
+              placeholder={template?.name}
               value={form.name}
               onChange={(event) => update({ name: event.target.value })}
             />
           </div>
-          <div className="grid grid-cols-[10rem_1fr] gap-3">
-            <div className="space-y-1.5">
-              <Label>When</Label>
-              <Select
-                value={form.timing}
-                onValueChange={(timing) => update({ timing: timing as TimingMode })}
-              >
-                <SelectTrigger aria-label="When">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
-                  <SelectItem value="once">Once</SelectItem>
-                  <SelectItem value="cron">Cron</SelectItem>
-                  <SelectItem value="interval">Every</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="schedule-time">
-                {form.timing === "once"
-                  ? "Time"
-                  : form.timing === "cron"
-                    ? "Cron expression"
-                    : "Minutes"}
-              </Label>
-              {form.timing === "once" ? (
-                <Input
-                  id="schedule-time"
-                  placeholder="03:12, 2026-10-26T03:12 or +30m"
-                  value={form.at}
-                  onChange={(event) => update({ at: event.target.value })}
-                />
-              ) : form.timing === "cron" ? (
-                <Input
-                  id="schedule-time"
-                  className="font-mono"
-                  placeholder="0 9 * * 1-5"
-                  value={form.cron}
-                  onChange={(event) => update({ cron: event.target.value })}
-                />
-              ) : (
-                <Input
-                  id="schedule-time"
-                  type="number"
-                  min={1}
-                  value={form.everyMinutes}
-                  onChange={(event) => update({ everyMinutes: event.target.value })}
-                />
-              )}
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="schedule-zone">Time zone</Label>
-              <Input
-                id="schedule-zone"
-                placeholder={`Backend default (here ${hostTimeZone()})`}
-                value={form.timeZone}
-                onChange={(event) => update({ timeZone: event.target.value })}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="schedule-catch-up">Catch-up window (minutes)</Label>
-              <Input
-                id="schedule-catch-up"
-                type="number"
-                min={0}
-                max={SCHEDULED_JOB_LIMITS.maxCatchUpMinutes}
-                value={form.catchUpMinutes}
-                onChange={(event) => update({ catchUpMinutes: event.target.value })}
-              />
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground" data-testid="schedule-preview">
-            {preview.error
-              ? preview.error
-              : preview.fires.length > 0
-                ? `Next: ${preview.fires.join(" · ")}`
-                : "No future fire time"}
-          </p>
-
-          <div className="space-y-1.5">
-            <Label>Action</Label>
-            <Select
-              value={form.actionMode}
-              onValueChange={(actionMode) => update({ actionMode: actionMode as ActionMode })}
-              disabled={actionLocked}
-            >
-              <SelectTrigger aria-label="Action">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
-                {actionModes.map((mode) => (
-                  <SelectItem key={mode} value={mode}>
-                    {ACTION_MODE_LABELS[mode]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {actionLocked ? (
-              <p className="text-xs text-muted-foreground">
-                The action belongs to {job?.ownerLabel} and always runs as them, so only they can
-                change it.
-              </p>
-            ) : null}
-          </div>
-
-          {form.actionMode === "mail" ? (
+          {template ? (
+            <AutomationTemplateFields
+              // Another template asks for other things.
+              key={template.id}
+              template={template}
+              values={templateValues}
+              types={catalogue.types ?? []}
+              api={api}
+              projectId={projectId}
+              labels={labels}
+              onChange={setTemplateValues}
+            />
+          ) : (
             <>
-              {mailboxSelect("To")}
-              <div className="space-y-1.5">
-                <Label htmlFor="schedule-subject">Subject</Label>
-                <Input
-                  id="schedule-subject"
-                  value={form.subject}
-                  disabled={actionLocked}
-                  onChange={(event) => update({ subject: event.target.value })}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="schedule-body">Message</Label>
-                <Textarea
-                  id="schedule-body"
-                  rows={4}
-                  value={form.body}
-                  disabled={actionLocked}
-                  onChange={(event) => update({ body: event.target.value })}
-                />
-              </div>
-            </>
-          ) : null}
-          {form.actionMode === "prompt" ? (
-            <>
-              {mailboxSelect("Agent tab")}
-              <div className="space-y-1.5">
-                <Label htmlFor="schedule-prompt">Prompt</Label>
-                <Textarea
-                  id="schedule-prompt"
-                  rows={4}
-                  value={form.prompt}
-                  disabled={actionLocked}
-                  onChange={(event) => update({ prompt: event.target.value })}
-                />
-              </div>
-            </>
-          ) : null}
-          {form.actionMode === "launch" ? (
-            <>
-              <div className="grid grid-cols-2 gap-3">
+              <div className={cn("grid gap-3", !onEvent && "grid-cols-[10rem_1fr]")}>
                 <div className="space-y-1.5">
-                  <Label>Project</Label>
+                  <Label>When</Label>
                   <Select
-                    value={form.projectId}
-                    onValueChange={(chosen) => update({ projectId: chosen })}
-                    disabled={actionLocked || Boolean(projectId)}
+                    value={form.timing}
+                    onValueChange={(timing) => changeTiming(timing as TimingMode)}
                   >
-                    <SelectTrigger aria-label="Project">
-                      <SelectValue placeholder="Choose a project" />
-                    </SelectTrigger>
-                    <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
-                      {projects.map((project) => (
-                        <SelectItem key={project.id} value={project.id}>
-                          {project.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Agent</Label>
-                  <Select
-                    value={form.agent}
-                    onValueChange={(agent) => update({ agent })}
-                    disabled={actionLocked}
-                  >
-                    <SelectTrigger aria-label="Agent">
+                    <SelectTrigger aria-label="When">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
-                      {AGENT_PLATFORMS.map((agent) => (
-                        <SelectItem key={agent} value={agent}>
-                          {agent}
-                        </SelectItem>
-                      ))}
+                      {/* A saved one keeps its kind: the backend does not turn a time into an event. */}
+                      {!savedTrigger ? (
+                        <>
+                          <SelectItem value="once">Once</SelectItem>
+                          <SelectItem value="cron">Cron</SelectItem>
+                          <SelectItem value="interval">Every</SelectItem>
+                        </>
+                      ) : null}
+                      {!job || savedTrigger ? (
+                        <SelectItem value="event">When something happens</SelectItem>
+                      ) : null}
                     </SelectContent>
                   </Select>
                 </div>
+                {onEvent ? null : (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-time">
+                      {form.timing === "once"
+                        ? "Time"
+                        : form.timing === "cron"
+                          ? "Cron expression"
+                          : "Minutes"}
+                    </Label>
+                    {form.timing === "once" ? (
+                      <Input
+                        id="schedule-time"
+                        placeholder="03:12, 2026-10-26T03:12 or +30m"
+                        value={form.at}
+                        onChange={(event) => update({ at: event.target.value })}
+                      />
+                    ) : form.timing === "cron" ? (
+                      <Input
+                        id="schedule-time"
+                        className="font-mono"
+                        placeholder="0 9 * * 1-5"
+                        value={form.cron}
+                        onChange={(event) => update({ cron: event.target.value })}
+                      />
+                    ) : (
+                      <Input
+                        id="schedule-time"
+                        type="number"
+                        min={1}
+                        value={form.everyMinutes}
+                        onChange={(event) => update({ everyMinutes: event.target.value })}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="schedule-branch">Base branch</Label>
-                <Input
-                  id="schedule-branch"
-                  placeholder="Repository default; its newest commit when it fires"
-                  value={form.baseBranch}
-                  disabled={actionLocked}
-                  onChange={(event) => update({ baseBranch: event.target.value })}
+              {onEvent ? (
+                <AutomationTriggerFields
+                  form={trigger}
+                  api={api}
+                  catalogue={catalogue}
+                  projectId={projectId}
+                  labels={labels}
+                  onChange={changeTrigger}
                 />
-              </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="schedule-zone">Time zone</Label>
+                      <Input
+                        id="schedule-zone"
+                        placeholder={`Backend default (here ${hostTimeZone()})`}
+                        value={form.timeZone}
+                        onChange={(event) => update({ timeZone: event.target.value })}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="schedule-catch-up">Catch-up window (minutes)</Label>
+                      <Input
+                        id="schedule-catch-up"
+                        type="number"
+                        min={0}
+                        max={SCHEDULED_JOB_LIMITS.maxCatchUpMinutes}
+                        value={form.catchUpMinutes}
+                        onChange={(event) => update({ catchUpMinutes: event.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground" data-testid="schedule-preview">
+                    {preview.error
+                      ? preview.error
+                      : preview.fires.length > 0
+                        ? `Next: ${preview.fires.join(" · ")}`
+                        : "No future fire time"}
+                  </p>
+                </>
+              )}
+
               <div className="space-y-1.5">
-                <Label htmlFor="schedule-launch-prompt">Initial prompt</Label>
-                <Textarea
-                  id="schedule-launch-prompt"
-                  rows={4}
-                  value={form.prompt}
+                <Label>Action</Label>
+                <Select
+                  value={form.actionMode}
+                  onValueChange={(actionMode) => update({ actionMode: actionMode as ActionMode })}
                   disabled={actionLocked}
-                  onChange={(event) => update({ prompt: event.target.value })}
-                />
+                >
+                  <SelectTrigger aria-label="Action">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
+                    {actionModes.map((mode) => (
+                      <SelectItem key={mode} value={mode}>
+                        {ACTION_MODE_LABELS[mode]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {actionLocked ? (
+                  <p className="text-xs text-muted-foreground">
+                    The action belongs to {job?.ownerLabel} and always runs as them, so only they
+                    can change it.
+                  </p>
+                ) : null}
               </div>
+
+              {form.actionMode === "tell" ? (
+                <AutomationTellFields
+                  form={form}
+                  targets={sharedTargets(trigger, catalogue.types ?? [])}
+                  disabled={actionLocked}
+                  tabPicker={mailboxSelect("Agent tab")}
+                  onChange={update}
+                />
+              ) : null}
+              {form.actionMode === "mail" ? (
+                <>
+                  {mailboxSelect("To")}
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-subject">Subject</Label>
+                    <Input
+                      id="schedule-subject"
+                      value={form.subject}
+                      disabled={actionLocked}
+                      onChange={(event) => update({ subject: event.target.value })}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-body">Message</Label>
+                    <Textarea
+                      id="schedule-body"
+                      rows={4}
+                      value={form.body}
+                      disabled={actionLocked}
+                      onChange={(event) => update({ body: event.target.value })}
+                    />
+                  </div>
+                </>
+              ) : null}
+              {form.actionMode === "prompt" ? (
+                <>
+                  {mailboxSelect("Agent tab")}
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-prompt">Prompt</Label>
+                    <Textarea
+                      id="schedule-prompt"
+                      rows={4}
+                      value={form.prompt}
+                      disabled={actionLocked}
+                      onChange={(event) => update({ prompt: event.target.value })}
+                    />
+                  </div>
+                </>
+              ) : null}
+              {launches ? (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label>Project</Label>
+                      <Select
+                        value={form.projectId}
+                        onValueChange={(chosen) => update({ projectId: chosen })}
+                        disabled={actionLocked || Boolean(projectId)}
+                      >
+                        <SelectTrigger aria-label="Project">
+                          <SelectValue placeholder="Choose a project" />
+                        </SelectTrigger>
+                        <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
+                          {projects.map((project) => (
+                            <SelectItem key={project.id} value={project.id}>
+                              {project.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Agent</Label>
+                      <Select
+                        value={form.agent}
+                        onValueChange={(agent) => update({ agent })}
+                        disabled={actionLocked}
+                      >
+                        <SelectTrigger aria-label="Agent">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
+                          {AGENT_PLATFORMS.map((agent) => (
+                            <SelectItem key={agent} value={agent}>
+                              {agent}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-branch">Base branch</Label>
+                    <Input
+                      id="schedule-branch"
+                      placeholder="Repository default; its newest commit when it fires"
+                      value={form.baseBranch}
+                      disabled={actionLocked}
+                      onChange={(event) => update({ baseBranch: event.target.value })}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-launch-prompt">Initial prompt</Label>
+                    <Textarea
+                      id="schedule-launch-prompt"
+                      rows={4}
+                      value={form.prompt}
+                      disabled={actionLocked}
+                      onChange={(event) => update({ prompt: event.target.value })}
+                    />
+                  </div>
+                </>
+              ) : null}
+              {form.actionMode === "graph" && !actionLocked ? (
+                <ScheduleGraphFields
+                  form={graph}
+                  projects={projects}
+                  projectLocked={Boolean(projectId)}
+                  onChange={setGraph}
+                />
+              ) : null}
+              {form.actionMode === "action" ? (
+                <>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-action-name">Action</Label>
+                    <Input
+                      id="schedule-action-name"
+                      className="font-mono"
+                      placeholder="ticket.comment"
+                      value={form.actionName}
+                      disabled={actionLocked}
+                      onChange={(event) => update({ actionName: event.target.value })}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-action-input">Input (JSON)</Label>
+                    <Textarea
+                      id="schedule-action-input"
+                      className="font-mono"
+                      rows={5}
+                      value={form.actionInput}
+                      disabled={actionLocked}
+                      onChange={(event) => update({ actionInput: event.target.value })}
+                    />
+                  </div>
+                </>
+              ) : null}
             </>
-          ) : null}
-          {form.actionMode === "graph" && !actionLocked ? (
-            <ScheduleGraphFields
-              form={graph}
-              projects={projects}
-              projectLocked={Boolean(projectId)}
-              onChange={setGraph}
-            />
-          ) : null}
-          {form.actionMode === "action" ? (
-            <>
-              <div className="space-y-1.5">
-                <Label htmlFor="schedule-action-name">Action</Label>
-                <Input
-                  id="schedule-action-name"
-                  className="font-mono"
-                  placeholder="ticket.comment"
-                  value={form.actionName}
-                  disabled={actionLocked}
-                  onChange={(event) => update({ actionName: event.target.value })}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="schedule-action-input">Input (JSON)</Label>
-                <Textarea
-                  id="schedule-action-input"
-                  className="font-mono"
-                  rows={5}
-                  value={form.actionInput}
-                  disabled={actionLocked}
-                  onChange={(event) => update({ actionInput: event.target.value })}
-                />
-              </div>
-            </>
-          ) : null}
+          )}
           {problem ? (
             <p className="text-sm text-failure" role="alert">
               {problem}

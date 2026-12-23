@@ -1,5 +1,6 @@
 import { parseCronExpression, previousCronFire } from "@orkestrator/protocol/schedule-time";
 import {
+  EVENT_JOB_RECORD_VERSION,
   SCHEDULED_JOB_LIMITS,
   SCHEDULED_JOB_RECORD_VERSION,
   isScheduleFireSettled,
@@ -9,6 +10,15 @@ import {
   type SchedulePauseReason,
   type ScheduledJob,
 } from "@orkestrator/protocol/scheduled-jobs";
+import {
+  advanceEventJob,
+  disarm,
+  eventAttentionAt,
+  isEventJob,
+  pushNotice,
+  type EventFeed,
+  type EventJob,
+} from "./event-model.js";
 
 /**
  * Pure state transitions of one scheduled job. Every function here runs inside
@@ -29,8 +39,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Accepts a stored row; anything that does not look like a current record is ignored. */
 export function parseScheduledJob(value: unknown): ScheduledJob | null {
   if (!isRecord(value)) return null;
-  if (value.version !== SCHEDULED_JOB_RECORD_VERSION) return null;
   if (typeof value.id !== "string" || !isRecord(value.owner) || !isRecord(value.trigger)) {
+    return null;
+  }
+  // An event trigger and its record version always go together.
+  const event = value.trigger.kind === "event" && isRecord(value.watch);
+  if (value.version !== (event ? EVENT_JOB_RECORD_VERSION : SCHEDULED_JOB_RECORD_VERSION)) {
     return null;
   }
   if (!isRecord(value.action) || !Array.isArray(value.fires)) return null;
@@ -61,6 +75,10 @@ function activeFire(job: ScheduledJob): ScheduleFire | undefined {
 }
 
 function finishIfDone(job: ScheduledJob): void {
+  if (isEventJob(job)) {
+    if (job.state === "active" && job.watch.finished && !activeFire(job)) job.state = "completed";
+    return;
+  }
   if (job.state === "active" && job.nextFireAt === null && !activeFire(job)) {
     job.state = "completed";
   }
@@ -94,8 +112,15 @@ export interface ClaimResult {
  *    is later than the catch-up window (never less than the on-time
  *    tolerance) it is recorded as skipped instead. Either way the next slot
  *    moves strictly past `nowMs`, so missed ticks are never replayed.
+ *
+ * An event automation shares 1 and 2; its own step 3 is `advanceEventJob`.
  */
-export function claimDueFire(job: ScheduledJob, nowMs: number, token: string): ClaimResult {
+export function claimDueFire(
+  job: ScheduledJob,
+  nowMs: number,
+  token: string,
+  feed?: EventFeed,
+): ClaimResult {
   const next = cloneJob(job);
   const running = next.fires.find((fire) => fire.state === "running");
   if (running) {
@@ -110,6 +135,7 @@ export function claimDueFire(job: ScheduledJob, nowMs: number, token: string): C
         message: `The backend running this fire stopped ${running.interruptions} times before it finished`,
       };
       delete running.claimedBy;
+      if (isEventJob(next)) noteFailure(next, running, running.error.message, nowMs);
       finishIfDone(next);
       touch(next, nowMs);
       return { job: next, fire: null };
@@ -136,6 +162,17 @@ export function claimDueFire(job: ScheduledJob, nowMs: number, token: string): C
   }
 
   if (activeFire(next)) return { job: null, fire: null };
+
+  if (isEventJob(next)) {
+    if (!feed) return { job: null, fire: null };
+    const { fire, change } = advanceEventJob(next, { feed, nowMs, token });
+    if (change === "none") return { job: null, fire: null };
+    if (change === "job") {
+      finishIfDone(next);
+      touch(next, nowMs);
+    }
+    return { job: next, fire };
+  }
 
   if (next.state !== "active" || next.nextFireAt === null) return { job: null, fire: null };
   const slot = Date.parse(next.nextFireAt);
@@ -209,6 +246,26 @@ export function claimDueFire(job: ScheduledJob, nowMs: number, token: string): C
   return { job: next, fire };
 }
 
+/** The event is spent, so an action that failed for good must not go unseen. */
+function noteFailure(
+  job: EventJob,
+  fire: ScheduleFire,
+  message: string,
+  nowMs: number,
+  paused = false,
+): void {
+  const what = fire.cause?.events.at(-1)?.summary;
+  pushNotice(
+    job,
+    {
+      kind: paused ? "paused" : "result",
+      title: paused ? `“${job.name}” was paused` : `“${job.name}” could not act`,
+      body: `${what ? `It fired for: ${what}. ` : ""}${message}`,
+    },
+    nowMs,
+  );
+}
+
 /** Refreshes the heartbeat of a fire this backend still holds. */
 export function heartbeatFire(
   job: ScheduledJob,
@@ -224,8 +281,18 @@ export function heartbeatFire(
   return next;
 }
 
+/** Something to show or tell because of a firing. */
+export interface FireNotice {
+  title: string;
+  body: string;
+  /** Shown to a person even when an agent made the automation. */
+  channel?: "alerts";
+  environmentId?: string;
+  projectId?: string;
+}
+
 export type FireResult =
-  | { ok: true; outcome: ScheduleFireOutcome }
+  | { ok: true; outcome: ScheduleFireOutcome; notice?: FireNotice }
   | {
       ok: false;
       error: { code: string; message: string };
@@ -257,6 +324,9 @@ export function settleFire(
     fire.finishedAt = iso(nowMs);
     delete fire.error;
     fire.outcome = { ...fire.outcome, ...result.outcome };
+    if (result.notice && isEventJob(next)) {
+      pushNotice(next, { kind: "result", ...result.notice }, nowMs);
+    }
   } else {
     const retryAt = nowMs + SCHEDULED_JOB_LIMITS.busyRetryDelayMs;
     const deadline =
@@ -271,6 +341,9 @@ export function settleFire(
       fire.finishedAt = iso(nowMs);
     }
     if (result.pause) pauseJob(next, result.pause, result.error.message, nowMs, false);
+    if (isEventJob(next) && (fire.state as string) !== "pending") {
+      noteFailure(next, fire, result.error.message, nowMs, result.pause !== undefined);
+    }
   }
   finishIfDone(next);
   touch(next, nowMs);
@@ -307,6 +380,15 @@ export class ScheduleStateError extends Error {}
 /** Resumes from the next slot after now: time spent paused is never caught up. */
 export function resumeJob(job: ScheduledJob, nowMs: number): ScheduledJob {
   const next = cloneJob(job);
+  if (isEventJob(next)) {
+    // Like a timed schedule, it never catches up on the time it was paused.
+    disarm(next);
+    next.state = "active";
+    delete next.pausedReason;
+    delete next.pausedMessage;
+    touch(next, nowMs);
+    return next;
+  }
   const slot = nextScheduleSlot(next.trigger, next.timeZone, nowMs);
   if (slot === null) {
     throw new ScheduleStateError(
@@ -336,14 +418,30 @@ export function requestManualFire(
     scheduledFor: iso(nowMs),
     state: "pending",
     attempts: 0,
+    ...(isEventJob(next)
+      ? {
+          cause: {
+            reason: "manual" as const,
+            events: next.watch.lastEvent ? [next.watch.lastEvent] : [],
+            total: next.watch.lastEvent ? 1 : 0,
+            chain: [next.id],
+          },
+        }
+      : {}),
   };
   next.fires.push(fire);
   touch(next, nowMs);
   return { job: next, fire };
 }
 
-/** When this job next needs the scheduler's attention, or null when never. */
-export function nextAttentionAt(job: ScheduledJob): number | null {
+/**
+ * When this job next needs the scheduler's attention, or null when never.
+ * `events` says how far this backend has already looked for an event job.
+ */
+export function nextAttentionAt(
+  job: ScheduledJob,
+  events: { seenHead: number; head: number } = { seenHead: 0, head: 0 },
+): number | null {
   let earliest: number | null = null;
   const consider = (value: number) => {
     if (Number.isFinite(value) && (earliest === null || value < earliest)) earliest = value;
@@ -357,8 +455,12 @@ export function nextAttentionAt(job: ScheduledJob): number | null {
       );
     }
   }
-  if (!activeFire(job) && job.state === "active" && job.nextFireAt)
-    consider(Date.parse(job.nextFireAt));
+  if (!activeFire(job) && job.state === "active") {
+    if (isEventJob(job)) {
+      const at = eventAttentionAt(job, events.seenHead, events.head);
+      if (at !== null) consider(at);
+    } else if (job.nextFireAt) consider(Date.parse(job.nextFireAt));
+  }
   return earliest;
 }
 

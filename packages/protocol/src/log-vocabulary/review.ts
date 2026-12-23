@@ -68,6 +68,8 @@ export const REVIEW_LOG_AREAS = defineLogAreas({
       "monitor.stale-reading-ignored":
         "A non-merged reading (`state`) for a pull request already merged was ignored as stale.",
       "monitor.state-persist-failed": "A pull request's observed state could not be saved.",
+      "monitor.opener-lookup-failed":
+        "Which agent tab opened a newly found pull request could not be looked up; it is saved without.",
       "monitor.state-clear-failed": "A pull request's saved state could not be cleared.",
       "monitor.task-reconcile-failed":
         "Updating the Kanban task of a merged or closed (`state`) pull request failed.",

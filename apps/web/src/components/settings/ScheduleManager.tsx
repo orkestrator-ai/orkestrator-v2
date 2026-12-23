@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { automationRoleLabelKey } from "@orkestrator/protocol/automation-events";
 import { formatInstantInZone } from "@orkestrator/protocol/schedule-time";
 import {
   describeScheduleTrigger,
@@ -19,6 +20,7 @@ import {
   schedulerPausedMessage,
   type ScheduleAction,
   type ScheduleFire,
+  type ScheduleTrigger,
   type ScheduledJob,
   type ScheduledJobSummary,
   type SchedulerStatus,
@@ -52,10 +54,10 @@ import { ScheduleDialog } from "./ScheduleDialog";
 import { SETTINGS_CARD_CLASS } from "./SettingsPageLayout";
 
 /**
- * A list of scheduled jobs: who owns each, when it fires next and how its
- * last fire went, with create, edit, run, pause, resume, history and delete.
- * Settings → Schedules shows every schedule on the window's machine; a
- * project's Scheduling tab shows that project's (`projectId`). The backend
+ * A list of automations: who owns each, when it fires next or what it waits
+ * for, whether that can be checked and how its last fire went, with create, edit, run, pause, resume, history and delete.
+ * Settings → Automations shows every one on the window's machine; a
+ * project's Automations tab shows that project's (`projectId`). The backend
  * owns timing; this view only reads the authoritative list (on mount, on
  * every `scheduled-job` change and on view safety checks) and sends edits.
  */
@@ -72,6 +74,11 @@ const OUTCOME_STYLES: Record<ScheduleFire["state"], string> = {
   skipped: "border-zinc-600 text-zinc-400",
 };
 
+const PAUSED_REASONS: Partial<Record<NonNullable<ScheduledJob["pausedReason"]>, string>> = {
+  "limit-reached": "limit reached",
+  "source-unreadable": "cannot be checked",
+};
+
 function OutcomeBadge({ fire }: { fire: ScheduleFire | null }) {
   if (!fire) return <span className="text-xs text-muted-foreground">Never fired</span>;
   return (
@@ -80,7 +87,7 @@ function OutcomeBadge({ fire }: { fire: ScheduleFire | null }) {
       title={fire.error ? `${fire.error.code}: ${fire.error.message}` : undefined}
     >
       {fire.state}
-      {fire.kind !== "scheduled" ? ` (${fire.kind})` : ""}
+      {fire.kind !== "scheduled" && fire.kind !== "event" ? ` (${fire.kind})` : ""}
     </span>
   );
 }
@@ -153,7 +160,11 @@ interface ActionNames {
 
 const RAW_NAMES: ActionNames = { project: (id) => id, environment: (id) => id };
 
-export function actionLabel(action: ScheduleAction, names: ActionNames = RAW_NAMES): string {
+export function actionLabel(
+  action: ScheduleAction,
+  names: ActionNames = RAW_NAMES,
+  trigger?: ScheduleTrigger,
+): string {
   switch (action.kind) {
     case "action":
       return action.action === "mail.send" || action.action === "send_message"
@@ -167,7 +178,20 @@ export function actionLabel(action: ScheduleAction, names: ActionNames = RAW_NAM
       const ref = action.request.ref;
       return `Run graph ${ref.scope === "project" ? ref.path : ref.id} in ${names.project(action.request.projectId)}`;
     }
+    case "tell":
+      return action.to.kind === "tab"
+        ? `Tell ${names.environment(action.to.environmentId)}`
+        : action.to.kind === "event"
+          ? `Tell ${roleName(action.to.role, trigger)}`
+          : "Tell its owner";
   }
+}
+
+/** A role in the words its event declares, as they were when it was made. */
+function roleName(role: string, trigger?: ScheduleTrigger): string {
+  const label =
+    trigger?.kind === "event" ? trigger.labels[automationRoleLabelKey(role)] : undefined;
+  return label ? `${label.charAt(0).toLowerCase()}${label.slice(1)}` : role;
 }
 
 function useActionNames(): ActionNames {
@@ -185,9 +209,9 @@ export interface ScheduleManagerProps {
   projectId?: string;
   /** The node scope whose resource changes re-read the list (default: the app's). */
   scope?: NodeScope;
-  /** What the list shows when there are no schedules. */
+  /** What the list shows when there are none. */
   emptyText: ReactNode;
-  /** Lays out the "New schedule" button and the list. */
+  /** Lays out the "New automation" button and the list. */
   frame: (parts: { actions: ReactNode; children: ReactNode }) => ReactNode;
 }
 
@@ -247,7 +271,7 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
     try {
       setEditing({ job: await api.getScheduledJob(job.id) });
     } catch (cause) {
-      toast.error("Could not open the schedule", { description: errorText(cause) });
+      toast.error("Could not open the automation", { description: errorText(cause) });
     }
   };
 
@@ -262,7 +286,7 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
   const actions = (
     <Button size="sm" onClick={() => void openEditor()}>
       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-      New schedule
+      New automation
     </Button>
   );
 
@@ -275,7 +299,7 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
       ) : null}
 
       {schedules === null && !error ? (
-        <div className="flex justify-center py-10" role="status" aria-label="Loading schedules">
+        <div className="flex justify-center py-10" role="status" aria-label="Loading automations">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
       ) : null}
@@ -314,28 +338,26 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
                     <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-300">
                       {job.state}
                       {job.pausedReason && job.pausedReason !== "user"
-                        ? `: ${job.pausedReason}`
+                        ? `: ${PAUSED_REASONS[job.pausedReason] ?? job.pausedReason}`
                         : ""}
                     </span>
                   ) : null}
                 </div>
                 <p className="truncate text-xs text-muted-foreground">
                   {describeScheduleTrigger(job.trigger, job.timeZone)} ·{" "}
-                  {actionLabel(job.action, names)} ·{" "}
+                  {actionLabel(job.action, names, job.trigger)} ·{" "}
                   <span data-testid="schedule-owner">{job.ownerLabel}</span>
                 </p>
+                {job.state === "active" && job.watch?.health.state === "unreadable" ? (
+                  <p className="text-xs text-amber-300" data-testid="automation-health">
+                    Cannot be checked right now. {job.watch.health.message}
+                  </p>
+                ) : null}
                 {job.pausedMessage ? (
                   <p className="text-xs text-amber-300">{job.pausedMessage}</p>
                 ) : null}
               </div>
-              <div className="w-48 text-right text-xs">
-                <div className="text-muted-foreground">Next</div>
-                <div data-testid="schedule-next">
-                  {job.nextFireAt && job.state === "active"
-                    ? formatInstantInZone(Date.parse(job.nextFireAt), job.timeZone)
-                    : "—"}
-                </div>
-              </div>
+              <NextFire job={job} />
               <div className="w-28 text-right">
                 <OutcomeBadge fire={job.activeFire ?? job.lastFire} />
               </div>
@@ -344,7 +366,7 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
                   label={`Run ${job.name} now`}
                   disabled={busy === job.id}
                   onClick={() =>
-                    void act(job, "run the schedule", () => api.runScheduledJob(job.id))
+                    void act(job, "run the automation", () => api.runScheduledJob(job.id))
                   }
                 >
                   <RotateCw className="h-3.5 w-3.5" />
@@ -354,7 +376,7 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
                     label={`Pause ${job.name}`}
                     disabled={busy === job.id}
                     onClick={() =>
-                      void act(job, "pause the schedule", () => api.pauseScheduledJob(job.id))
+                      void act(job, "pause the automation", () => api.pauseScheduledJob(job.id))
                     }
                   >
                     <Pause className="h-3.5 w-3.5" />
@@ -364,7 +386,7 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
                     label={`Resume ${job.name}`}
                     disabled={busy === job.id}
                     onClick={() =>
-                      void act(job, "resume the schedule", () => api.resumeScheduledJob(job.id))
+                      void act(job, "resume the automation", () => api.resumeScheduledJob(job.id))
                     }
                   >
                     <Play className="h-3.5 w-3.5" />
@@ -402,7 +424,7 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
         />
       ) : null}
 
-      {history ? <HistoryDialog job={history} onClose={() => setHistory(null)} /> : null}
+      {history ? <HistoryDialog job={history} api={api} onClose={() => setHistory(null)} /> : null}
 
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent className={Z_FULLSCREEN_DIALOG} overlayClassName={Z_FULLSCREEN_DIALOG}>
@@ -418,7 +440,8 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
               onClick={() => {
                 const job = deleting;
                 setDeleting(null);
-                if (job) void act(job, "delete the schedule", () => api.deleteScheduledJob(job.id));
+                if (job)
+                  void act(job, "delete the automation", () => api.deleteScheduledJob(job.id));
               }}
             >
               Delete
@@ -430,6 +453,61 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
   );
 
   return frame({ actions, children });
+}
+
+/** When it runs next: a time, or how far what it waits for has got. */
+function NextFire({ job }: { job: ScheduledJobSummary }) {
+  const { trigger, watch } = job;
+  const waiting = trigger.kind === "event" && job.state === "active";
+  return (
+    <div className="w-48 text-right text-xs">
+      <div className="text-muted-foreground">Next</div>
+      <div data-testid="schedule-next">
+        {waiting
+          ? watch?.health.state === "unreadable"
+            ? "Unknown"
+            : "When it happens"
+          : job.nextFireAt && job.state === "active"
+            ? formatInstantInZone(Date.parse(job.nextFireAt), job.timeZone)
+            : "—"}
+      </div>
+      {waiting && watch && watch.done.length > 0 ? (
+        <div className="text-muted-foreground">{watch.done.length} happened so far</div>
+      ) : null}
+      {waiting && watch?.deadlineAt ? (
+        <div className="text-muted-foreground">
+          by {formatInstantInZone(Date.parse(watch.deadlineAt), job.timeZone)}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** What one firing of an event automation was about. */
+function FireCause({ fire }: { fire: ScheduleFire }) {
+  const { cause } = fire;
+  if (!cause) return null;
+  const more = cause.total - cause.events.length;
+  return (
+    <div className="mt-1">
+      {cause.reason === "already-true" ? <div>Already so when it was first checked.</div> : null}
+      {cause.reason === "deadline" ? (
+        <div className="text-amber-300">
+          Time ran out.
+          {cause.outstanding?.length || !cause.unchecked?.length
+            ? ` Had not happened: ${cause.outstanding?.join(", ") || "nothing listed"}.`
+            : null}
+          {cause.unchecked?.length
+            ? ` Could not be checked, so it may have happened: ${cause.unchecked.join(", ")}.`
+            : null}
+        </div>
+      ) : null}
+      {cause.events.map((event) => (
+        <div key={`${event.seq}:${event.type}:${event.subject}`}>{event.summary}</div>
+      ))}
+      {more > 0 ? <div className="text-muted-foreground">and {more} more</div> : null}
+    </div>
+  );
 }
 
 function IconButton({
@@ -458,7 +536,21 @@ function IconButton({
   );
 }
 
-function HistoryDialog({ job, onClose }: { job: ScheduledJob; onClose: () => void }) {
+function HistoryDialog({
+  job: opened,
+  api,
+  onClose,
+}: {
+  job: ScheduledJob;
+  api: ScheduleApi;
+  onClose: () => void;
+}) {
+  const [job, setJob] = useState(opened);
+  const notices = job.watch?.notices ?? [];
+  const dismiss = (noticeId: string) =>
+    void api.dismissAutomationNotice(job.id, noticeId).then(setJob, (cause: unknown) => {
+      toast.error("Could not dismiss it", { description: errorText(cause) });
+    });
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
@@ -473,8 +565,33 @@ function HistoryDialog({ job, onClose }: { job: ScheduledJob; onClose: () => voi
             {job.ownerLabel}.
           </DialogDescription>
         </DialogHeader>
+        {notices.length > 0 ? (
+          <ul className="max-h-48 space-y-2 overflow-y-auto text-xs" aria-label="Reported">
+            {notices.toReversed().map((notice) => (
+              <li
+                key={notice.id}
+                className="flex items-start gap-2 rounded border border-amber-500/40 p-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{notice.title}</div>
+                  <div className="whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+                    {notice.body}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => dismiss(notice.id)}
+                >
+                  Dismiss
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {job.fires.length === 0 ? (
-          <p className="text-sm text-muted-foreground">This schedule has not fired yet.</p>
+          <p className="text-sm text-muted-foreground">It has not run yet.</p>
         ) : (
           <ul className="max-h-96 space-y-2 overflow-y-auto text-xs" data-testid="schedule-history">
             {[...job.fires].reverse().map((fire) => (
@@ -492,6 +609,7 @@ function HistoryDialog({ job, onClose }: { job: ScheduledJob; onClose: () => voi
                     ? ` · ${fire.missed} earlier slot${fire.missed === 1 ? "" : "s"} missed`
                     : ""}
                 </div>
+                <FireCause fire={fire} />
                 {fire.error ? <div className="mt-1 text-failure">{fire.error.message}</div> : null}
                 {fire.outcome?.summary ? <div className="mt-1">{fire.outcome.summary}</div> : null}
               </li>

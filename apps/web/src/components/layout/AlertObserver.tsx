@@ -40,6 +40,7 @@ import {
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { projectStore, useProjectStore } from "@/stores/projectStore";
 import { useConfigStore } from "@/stores/configStore";
+import { AutomationObserver, type OnAutomationRead } from "./AutomationAlertObserver";
 
 interface Owner {
   nodeId: BackendId | null;
@@ -390,6 +391,7 @@ function EnvironmentObserver({
         (row) =>
           row.nodeId === nodeId &&
           row.target.kind !== "account" &&
+          row.target.kind !== "automation" &&
           (complete || known.has(row.target.environmentId)) &&
           (row.target.kind !== "question" ||
             !!row.target.request ||
@@ -406,11 +408,16 @@ function EnvironmentObserver({
  */
 function useAttentionReads(
   accountReads: Readonly<Record<string, AccountRead>>,
+  automationReads: Readonly<Record<string, AccountRead>>,
   nodes: ReturnType<typeof useRemoteMachineViews>,
 ): void {
   const scope = useNodeScope();
   const api = useScopeBackend();
   const configFailed = useConfigStore((state) => !state.hasLoaded && state.error !== null);
+  // Before the settings are known, this machine may still have some to read.
+  const automationsWanted = useConfigStore((state) =>
+    state.hasLoaded ? state.config.global.experimentalScheduling === true : state.error === null,
+  );
   const setConfig = useConfigStore((state) => state.setConfig);
   const projects = useProjectStore((state) => state.projects);
   const projectsLoaded = useProjectStore((state) => state.hasLoaded);
@@ -429,6 +436,15 @@ function useAttentionReads(
       partial: [] as string[],
     };
     const accounts = { loading: !portalLoaded, failed: [] as string[] };
+    // A machine with automations turned off has none to read, and says nothing here.
+    const automations = {
+      loading: automationsWanted && !automationReads[""],
+      failed: Object.entries(automationReads).flatMap(([key, read]) =>
+        read !== "failed"
+          ? []
+          : [key ? (nodes.find((node) => node.backendId === key)?.name ?? key) : "this machine"],
+      ),
+    };
     const unavailable: UnavailableMachine[] = [];
     if (projectsFailed) environments.failed.push("this machine");
     else if (!projectsLoaded) environments.loading = true;
@@ -468,9 +484,11 @@ function useAttentionReads(
       if (node.truncated) environments.partial.push(node.name);
       if (node.transport === "connected") account(node.backendId, node.name);
     }
-    return { environments, accounts, unavailable };
+    return { environments, accounts, automations, unavailable };
   }, [
     accountReads,
+    automationReads,
+    automationsWanted,
     configFailed,
     nodes,
     projects,
@@ -517,6 +535,17 @@ function useAttentionReads(
   ]);
 }
 
+function withRead(
+  held: Readonly<Record<string, AccountRead>>,
+  nodeId: BackendId | null,
+  read: AccountRead | null,
+): Readonly<Record<string, AccountRead>> {
+  const key = nodeId ?? "";
+  if ((held[key] ?? null) === read) return held;
+  const { [key]: _replaced, ...others } = held;
+  return read ? { ...others, [key]: read } : others;
+}
+
 /** One window subscription, independent of selection, filters, drawer and panel. */
 export function AlertObserver() {
   const scope = useNodeScope();
@@ -526,15 +555,16 @@ export function AlertObserver() {
   const authoritative = useEnvironmentStore((state) => state.authoritativeProjectIds);
   const nodes = useRemoteMachineViews();
   const [accountReads, setAccountReads] = useState<Readonly<Record<string, AccountRead>>>({});
-  const onRead = useCallback<OnAccountRead>((nodeId, read) => {
-    const key = nodeId ?? "";
-    setAccountReads((held) => {
-      if ((held[key] ?? null) === read) return held;
-      const { [key]: _replaced, ...others } = held;
-      return read ? { ...others, [key]: read } : others;
-    });
-  }, []);
-  useAttentionReads(accountReads, nodes);
+  const onRead = useCallback<OnAccountRead>(
+    (nodeId, read) => setAccountReads((held) => withRead(held, nodeId, read)),
+    [],
+  );
+  const [automationReads, setAutomationReads] = useState<Readonly<Record<string, AccountRead>>>({});
+  const onAutomationRead = useCallback<OnAutomationRead>(
+    (nodeId, read) => setAutomationReads((held) => withRead(held, nodeId, read)),
+    [],
+  );
+  useAttentionReads(accountReads, automationReads, nodes);
   const complete = loaded && projects.every((project) => authoritative.has(project.id));
   useEffect(() => subscribeAlertsAcrossWindows(), []);
   // A machine removed from the roster has no observer left to resolve its
@@ -562,11 +592,17 @@ export function AlertObserver() {
   return (
     <>
       <AccountObserver nodeId={null} onRead={onRead} />
+      <AutomationObserver nodeId={null} onRead={onAutomationRead} />
       <EnvironmentObserver nodeId={null} issues={local} complete={complete} />
       {nodes
         .filter((node) => node.transport === "connected")
         .map((node) => (
-          <RemoteObserver key={node.backendId} node={node} onRead={onRead} />
+          <RemoteObserver
+            key={node.backendId}
+            node={node}
+            onRead={onRead}
+            onAutomationRead={onAutomationRead}
+          />
         ))}
     </>
   );
@@ -575,9 +611,11 @@ export function AlertObserver() {
 function RemoteObserver({
   node,
   onRead,
+  onAutomationRead,
 }: {
   node: ReturnType<typeof useRemoteMachineViews>[number];
   onRead: OnAccountRead;
+  onAutomationRead: OnAutomationRead;
 }) {
   const issues = useMemo(
     () =>
@@ -594,6 +632,7 @@ function RemoteObserver({
   return (
     <>
       <AccountObserver nodeId={node.backendId} machine={node.name} onRead={onRead} />
+      <AutomationObserver nodeId={node.backendId} machine={node.name} onRead={onAutomationRead} />
       {node.freshness === "current" && (
         <EnvironmentObserver nodeId={node.backendId} issues={issues} complete={!node.truncated} />
       )}

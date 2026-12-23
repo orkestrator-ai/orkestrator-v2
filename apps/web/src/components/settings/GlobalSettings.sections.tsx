@@ -2613,15 +2613,15 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
           </SettingField>
           <SettingField setting="experimental.scheduling" explanationClassName="px-4 pb-3 -mt-1">
             <SettingsRow
-              label="Scheduling"
+              label="Automations"
               htmlFor="experimental-scheduling"
               description={
                 <>
-                  Schedules run an action, a prompt to an agent tab or an environment launch at a
-                  set time, once or on a cron or interval. Turning this on adds Settings →
-                  Schedules, the <code>orkestrator schedule</code> commands and the agents&apos; and
-                  Coordinators&apos; schedule tools. While it is off, saved schedules are kept but
-                  do not fire.
+                  An automation tells an agent, launches an environment or runs another action, at a
+                  set time or when something happens. Turning this on adds Settings → Automations,
+                  each project&apos;s Automations tab, the <code>orkestrator schedule</code>{" "}
+                  commands and the agents&apos; and Coordinators&apos; schedule tools. While it is
+                  off, saved automations are kept but do nothing.
                 </>
               }
             >
@@ -2629,7 +2629,7 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
                 id="experimental-scheduling"
                 checked={experimentalScheduling}
                 onCheckedChange={setExperimentalScheduling}
-                aria-label="Enable scheduling"
+                aria-label="Enable automations"
               />
             </SettingsRow>
           </SettingField>

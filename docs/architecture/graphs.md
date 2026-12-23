@@ -1385,7 +1385,7 @@ defaults). `graph_run_launch` launches as `user`.
   when the schedule is created, and fires as `schedule` with `requestId`
   `sched:<fireId>`, so a replayed fire finds its run
   ([scheduled-jobs.md](scheduled-jobs.md)). It is created and edited in
-  Settings → Schedules ("Run a graph": template, environment, inputs, and
+  Settings → Automations ("Run a graph": template, environment, inputs, and
   either the saved launch defaults at fire time or pinned roles and
   parameters; `ScheduleGraphFields.tsx`, `graph-schedule-model.ts`) and by
   `orkestrator schedule create|update --graph TEMPLATE` with the flags of

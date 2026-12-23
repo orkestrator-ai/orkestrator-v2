@@ -6,12 +6,15 @@ import { createScheduledJobsApi } from "@/lib/backend/scheduled-jobs";
 import { useNodeScope } from "@/lib/node-scope/providers";
 
 /**
- * The commands a schedule list and its dialog use. Settings → Schedules
+ * The commands a schedule list and its dialog use. Settings → Automations
  * passes the `@/lib/backend` named exports (the window's own machine); a
- * project's Scheduling tab uses {@link useScheduleApi}, the project's node.
+ * project's Automations tab uses {@link useScheduleApi}, the project's node.
  */
 export type ScheduleApi = Pick<
   typeof backend,
+  | "listAutomationEvents"
+  | "listAutomationEventChoices"
+  | "dismissAutomationNotice"
   | "listScheduledJobs"
   | "getScheduledJob"
   | "createScheduledJob"
@@ -38,6 +41,9 @@ function scheduleApiForScope(scope: ReturnType<typeof useNodeScope>): ScheduleAp
   const schedules = backendApiForScope(scope, createScheduledJobsApi, backend);
   const mail = backendApiForScope(scope, createAgentMailApi, backend);
   return {
+    listAutomationEvents: schedules.listAutomationEvents,
+    listAutomationEventChoices: schedules.listAutomationEventChoices,
+    dismissAutomationNotice: schedules.dismissAutomationNotice,
     listScheduledJobs: schedules.listScheduledJobs,
     getScheduledJob: schedules.getScheduledJob,
     createScheduledJob: schedules.createScheduledJob,

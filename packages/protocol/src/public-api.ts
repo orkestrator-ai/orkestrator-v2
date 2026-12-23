@@ -933,6 +933,15 @@ export const PUBLIC_ACTIONS = {
     milestone: "D",
     summary: "Read one scheduled job with its bounded fire history.",
   },
+  "schedule.events": {
+    version: 1,
+    mutation: false,
+    effects: [],
+    observation: "immediate",
+    milestone: "D",
+    summary:
+      "List the events an automation can wait for, with their fields and who they can lead to, or the current values of one field.",
+  },
   "schedule.create": {
     version: 1,
     mutation: true,
@@ -940,7 +949,7 @@ export const PUBLIC_ACTIONS = {
     observation: "receipt",
     milestone: "D",
     summary:
-      "Schedule an action, a prompt to an agent tab or an environment launch, once or on a cron or interval.",
+      "Schedule an action, a prompt to an agent tab or an environment launch: once, on a cron or interval, or when an event happens.",
   },
   "schedule.update": {
     version: 1,
@@ -948,7 +957,7 @@ export const PUBLIC_ACTIONS = {
     effects: ["metadata"],
     observation: "receipt",
     milestone: "D",
-    summary: "Change a scheduled job's name, time, time zone, catch-up window or action.",
+    summary: "Change a scheduled job's name, time or event, time zone, catch-up window or action.",
   },
   "schedule.pause": {
     version: 1,

@@ -17,6 +17,7 @@ export const ATTENTION_FILTERS = [
   "questions",
   "failures",
   "accounts",
+  "automations",
   "finished",
 ] as const;
 
@@ -34,6 +35,7 @@ const FILTER_FOR_KIND: Record<
   question: "questions",
   error: "failures",
   account: "accounts",
+  automation: "automations",
   finished: "finished",
 };
 
@@ -48,7 +50,8 @@ export function rowsForFilter(rows: readonly WindowAlert[], filter: AttentionFil
 
 /**
  * The row still asks something of the user. A question asks until it is
- * answered, however often it was opened; a failure or an account until it is
+ * answered, however often it was opened; a failure, an account or something an
+ * automation reported until it is
  * read or cleared; finished work never does.
  */
 export function needsUserNow(row: WindowAlert): boolean {
@@ -72,10 +75,11 @@ export interface AttentionOrigin {
 /**
  * Opening the row can reach a tab: it names one, or an agent's wait will once
  * the owner's registry answers. Setup approval, an environment's own failure
- * and work no tab owns would open the environment alone.
+ * and work no tab owns would open the environment alone, and what an
+ * automation reported opens in a dialog.
  */
 export function leadsToTab({ target }: WindowAlert): boolean {
-  if (target.kind === "account") return false;
+  if (target.kind === "account" || target.kind === "automation") return false;
   return !!target.tabId || (target.kind === "question" && !target.request);
 }
 
@@ -98,7 +102,8 @@ export function rowsToVisitNext(
 ): WindowAlert[] {
   const ranked = rows.flatMap((row) => {
     const { target } = row;
-    if (target.kind === "account" || !isOutstanding(row) || !leadsToTab(row)) return [];
+    if (target.kind === "account" || target.kind === "automation") return [];
+    if (!isOutstanding(row) || !leadsToTab(row)) return [];
     if (
       (row.nodeId ?? commandNodeId) === origin.nodeId &&
       target.environmentId === origin.environmentId &&
@@ -116,6 +121,7 @@ export function countAttention(rows: readonly WindowAlert[]): AttentionCounts {
     questions: 0,
     failures: 0,
     accounts: 0,
+    automations: 0,
     finished: 0,
   };
   for (const row of rows) {
@@ -128,8 +134,9 @@ export function countAttention(rows: readonly WindowAlert[]): AttentionCounts {
 
 /**
  * The environments behind {@link needsUserNow}, each once however many of its
- * agents wait. An account belongs to a machine rather than an environment, so
- * it is not one. Keys name the machine by its real id, so two windows that
+ * agents wait. An account belongs to a machine rather than an environment, and
+ * an automation reports something without an environment waiting, so neither is
+ * one. Keys name the machine by its real id, so two windows that
  * reach one environment by different routes report the same key.
  */
 export function environmentsNeedingUser(
@@ -138,7 +145,8 @@ export function environmentsNeedingUser(
 ): string[] {
   const keys = new Set<string>();
   for (const row of rows) {
-    if (row.target.kind === "account" || !needsUserNow(row)) continue;
+    if (row.target.kind === "account" || row.target.kind === "automation" || !needsUserNow(row))
+      continue;
     keys.add(environmentKey(environmentRef(row.nodeId ?? commandNodeId, row.target.environmentId)));
   }
   return Array.from(keys).sort();

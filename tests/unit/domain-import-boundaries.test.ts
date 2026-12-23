@@ -18,6 +18,11 @@ const domains = [
     exceptions: ["store-layout.js"],
   },
   {
+    name: "automation-events",
+    privateLeaves: ["service.js", "ledger.js"],
+    exceptions: ["layout.js"],
+  },
+  {
     name: "scheduled-jobs",
     privateLeaves: ["service.js", "store.js"],
     exceptions: ["layout.js", "tools.js"],

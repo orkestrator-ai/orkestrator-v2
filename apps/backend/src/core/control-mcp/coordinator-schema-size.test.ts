@@ -64,6 +64,9 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // (docs/architecture/coordinator.md, "Status questions"), the one reply a
 // status question's turn may send. It stays separate from report_project_work
 // so that turn can be refused everything that reports or changes work.
+// 2026-12-23: 113,518 bytes with `on` and the `tell` action on create_schedule
+// and update_schedule (docs/architecture/automations.md); the schedule tools'
+// other texts were trimmed to pay for them.
 const MAX_TOOLS = 104;
 const MAX_SCHEMA_BYTES = 113_758;
 

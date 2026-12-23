@@ -78,8 +78,11 @@ export {
 } from "./node-reconnect-wakes.js";
 export { prepareRemoteBuildTicket, registerCoordinatorNodeTicketCommands } from "./node-tickets.js";
 export {
+  type CoordinatorPrHealth,
   coordinatorPrFields,
   nodePrHealth,
+  prChecks,
+  prCondition,
   prReadingFrom,
   pullRequestFollowSummary,
   summaryPrHealth,
@@ -123,6 +126,7 @@ export {
   type CoordinatorStatus,
   type CoordinatorWaiting,
   lastAssistantText,
+  multiReviewStatus,
   waitingBlocker,
 } from "./status-wakes.js";
 export { registerCoordinatorSuborkActions } from "./subork-actions.js";

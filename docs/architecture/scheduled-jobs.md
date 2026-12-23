@@ -10,6 +10,11 @@ owns the timing. Nothing depends on an agent session staying alive, awake or
 connected, so a coordinator can say "wake me at 03:12 and I will resume the
 stalled workers" in one durable tool call and end its turn.
 
+The app calls these automations, together with those that fire when something
+happens instead of at a time. This page covers timing and everything the two
+share (records, claims, actions, authority, surfaces);
+[automations.md](automations.md) covers events.
+
 | File | Purpose |
 | --- | --- |
 | `packages/protocol/src/scheduled-jobs.ts` | Record types, limits, trigger normalization, next-slot maths, owner keys |
@@ -22,23 +27,23 @@ stalled workers" in one durable tool call and end its turn.
 | `apps/backend/src/core/mcp-in-process.ts` | Calls one MCP tool of a scoped server in-process |
 | `apps/backend/src/core/public-api/actions-schedules.ts` | The `schedule.*` public actions (CLI, Control MCP operator credentials) |
 | `apps/backend/src/core/commands/registry-scheduled-jobs.ts` | Registry commands the UI and the coordinator tools call |
-| `apps/web/src/components/settings/SchedulesSettings.tsx` | Settings → Schedules |
-| `apps/web/src/components/settings/ScheduleManager.tsx`, `ScheduleDialog.tsx`, `schedule-api.ts` | The schedule list and create/edit dialog shared by Settings → Schedules and a project's Scheduling tab |
-| `apps/web/src/components/projects/ProjectSchedulesView.tsx` | A project's Scheduling tab |
+| `apps/web/src/components/settings/SchedulesSettings.tsx` | Settings → Automations |
+| `apps/web/src/components/settings/ScheduleManager.tsx`, `ScheduleDialog.tsx`, `schedule-api.ts` | The schedule list and create/edit dialog shared by Settings → Automations and a project's Automations tab |
+| `apps/web/src/components/projects/ProjectSchedulesView.tsx` | A project's Automations tab |
 | `packages/cli/src/client/commands/schedule.ts` | `orkestrator schedule …` |
 
 ## Experimental switch
 
-Scheduling is experimental and off by default. `global.experimentalScheduling`
-(Settings → Experimental → Scheduling) turns it on for that backend. The
+Automations are experimental and off by default. `global.experimentalScheduling`
+(Settings → Experimental → Automations) turns it on for that backend. The
 switch is shown only when Settings is editing the window's own machine; the
-Schedules menu and actions use that same backend. While it is off:
+Automations page and its actions use that same backend. While it is off:
 
-- Settings → Schedules is not offered, and a project's Scheduling tab shows
+- Settings → Automations is not offered, and a project's Automations tab shows
   a notice instead of the list. On the window machine it opens Settings →
   Experimental; on a remote node it enables scheduling there with a scoped
   `patch_global_config` call, preserving other settings and the command node.
-- Every `*_scheduled_job` registry command and every `schedule.*` public
+- Every `*_scheduled_job` and `*_automation_*` registry command and every `schedule.*` public
   action (so `orkestrator schedule …` and operator Control MCP calls) is
   refused, the public actions with `capability-unavailable`.
 - Agents and coordinators are not offered `create_schedule`,
@@ -60,8 +65,9 @@ A schedule (`ScheduledJob`) records:
   fire runs with (see [Authority](#authority)). `ownerKey` is the indexed row
   owner (`operator`, `control-mcp:<id>`, `env:<environmentId>`,
   `coordinator:<id>` or `coordinator:<id>:<conversation>` for a side agent).
-- **trigger**: `{kind: "once", at}`, `{kind: "cron", expression}` or
-  `{kind: "interval", everySeconds, anchorAt}`, normalized at creation.
+- **trigger**: `{kind: "once", at}`, `{kind: "cron", expression}`,
+  `{kind: "interval", everySeconds, anchorAt}` or
+  [`{kind: "event", …}`](automations.md#event-triggers), normalized at creation.
 - **timeZone**: an IANA zone, always stored. It defaults to the backend
   host's zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`, `UTC` when
   the runtime cannot name one); a coordinator's `create_schedule` defaults to
@@ -70,13 +76,16 @@ A schedule (`ScheduledJob`) records:
 - **catchUpMinutes**: the per-schedule missed-fire window (default 15, 0 to
   10 080).
 - **state**: `active`, `paused` (with `pausedReason`: `user`,
-  `target-deleted` or `authority-lost`, and a message) or `completed` (a
+  `target-deleted`, `authority-lost`, and for events `limit-reached` or
+  `source-unreadable`, and a message) or `completed` (a
   one-shot that fired, or a schedule with no future slot).
+- **watch**: an event trigger's progress ([automations.md](automations.md#from-a-change-to-a-firing)).
 - **nextFireAt**, **revision**, **fireCount**, and **fires**: the bounded
   history (20 fires; pending and running fires are never dropped).
 
 Each **fire** has a stable `fireId`: `<scheduleId>@<slot epoch ms>` for a
-scheduled slot and `<scheduleId>@run-<n>` for a manual run. Its state is
+scheduled slot, `<scheduleId>@run-<n>` for a manual run and
+`<scheduleId>@event-<n>` for an event. Its state is
 `pending`, `running`, `succeeded`, `failed` or `skipped`, with the attempt
 count, a separate count of stale-claim interruptions, the claiming backend's token and heartbeat, start and finish times,
 the number of coalesced missed slots, an `{code, message}` error and a small,
@@ -158,7 +167,7 @@ after now.
   and edit schedules; the writer picks the change up within one safety tick.
   `list_scheduled_jobs` answers whether this backend fires in `scheduler`
   (`{ firing: true }`, or `firing: false` with `writer-lease-lost`,
-  `another-backend` or `newer-data-directory`), and Settings → Schedules
+  `another-backend` or `newer-data-directory`), and Settings → Automations
   shows a notice from `schedulerPausedMessage` when it does not and there are
   schedules. The public `schedule.list` result carries the same `scheduler`
   (omitted, like the command's, after a clean lease release), and
@@ -206,6 +215,8 @@ after now.
 | `prompt` | `session.prompt` to an idle session | Refused | `send_prompt_to_tab` (with `nodeId`) |
 | `launch` | `environment.launch` | Refused | `launch_environment` (with `nodeId`) |
 | `graph` | Operator only: the graph launch service | Refused | Refused: schedule its own `launch_graph` (`kind: "action"`) |
+
+An event automation can also use [`tell`](automations.md#telling-someone).
 
 `mail.send` is accepted on every surface and means "send agent mail as the
 owner": external, inbox-only mail for the operator; the agent's or
@@ -264,7 +275,7 @@ is `Self-timer: <body>`, so the inbox subject says what it is for.
   promote it to a user turn. The fired reminder says what the permission
   covers and that it lasts `selfTimerGrantWindowMs` (2 hours) after delivery;
   `switch_provider_account` checks the timer's newest succeeded fire against
-  that window. Settings → Schedules badges a timer that carries it ("May
+  that window. Settings → Automations badges a timer that carries it ("May
   switch Claude accounts when it fires", "… until <time>", then "… lapsed"),
   with the user's words in its tooltip, and a switch it allowed is recorded
   and listed with the account. See
@@ -296,7 +307,7 @@ run, and its status wakes, are its own; agents and Control MCP credentials
 cannot. Never authoring. Roles and parameters left out of the request take
 the template's saved launch defaults for the project when the schedule
 fires (then the settings' and the template's own); inputs, the ticket and
-the environment are always in the request. Settings → Schedules creates and
+the environment are always in the request. Settings → Automations creates and
 edits one ("Run a graph", with **Use the saved launch defaults** or pinned
 roles and parameters), and so does `orkestrator schedule create|update
 --graph TEMPLATE --project P (--environment ENV | --new-worktree |
@@ -392,16 +403,18 @@ since it always runs as the owner.
   (`schedule_create`, …) and through `run_action`, under the new
   `schedules` capability (in `full` and `read-only`, not in `voice`).
 - **CLI**: `orkestrator schedule list | get | create | update | pause |
-  resume | run | delete` ([public-cli.md](public-cli.md#command-surface));
+  resume | run | delete | events` ([public-cli.md](public-cli.md#command-surface));
   `create` and `update` build mail (`--mail`), prompt (`--session`), launch
-  (`--launch-project`), graph (`--graph`) and other (`--action`) actions.
-- **UI**: Settings → Schedules lists every schedule with its owner, when it
-  fires next (in its zone), its state and last outcome; creates and edits
+  (`--launch-project`), graph (`--graph`) and other (`--action`) actions, and `--on` waits for an
+  event ([automations.md](automations.md#where-automations-are-made)).
+- **UI**: Settings → Automations lists every automation with its owner, when it
+  fires next (in its zone) or what it waits for and whether that can be
+  checked, its state and last outcome; creates and edits
   every action kind, a graph launch included (with a client-side preview of
   the next three fires), pauses, resumes, runs now, shows history and
   deletes. It reads `list_scheduled_jobs` on mount, on
   every `scheduled-job` resource change and on view safety checks.
-- **UI, per project**: the project page's **Scheduling** tab (after
+- **UI, per project**: the project page's **Automations** tab (after
   Coordinator) lists that project's schedules with the same list and dialog,
   on the project's own node. A project's schedules are those its agents or
   coordinator own and those whose action names the project (`launch`,
@@ -524,9 +537,9 @@ Each decision lists the options, the choice and its trade-offs.
     generator). Agent and coordinator surfaces get three tools in their own
     vocabulary (`type: "send_message"`, `everyMinutes`).
 15. **UI placement.** Options: a project board tab; a Settings section.
-    **Chosen: both.** Settings → Schedules, a command-node section, lists
+    **Chosen: both.** Settings → Automations, a command-node section, lists
     this backend's schedules across projects (operator schedules need not
-    belong to a project). A project's Scheduling tab lists and creates that
+    belong to a project). A project's Automations tab lists and creates that
     project's schedules on the project's own node, sharing the list and
     dialog components. Membership is derived from the owner and the action
     rather than stored, so existing schedules need no migration and an agent's

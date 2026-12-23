@@ -1,14 +1,23 @@
 /**
- * Scheduled jobs: durable, backend-timed actions.
+ * Scheduled jobs: durable, backend-timed actions. The app calls them
+ * automations.
  *
- * A schedule says *when* (a one-shot time, a cron expression or an interval,
- * in an explicit time zone) and *what* (an internal action, a prompt to an
- * existing agent tab, or a new environment launch). The backend owns the
+ * A job says *when* (a one-shot time, a cron expression or an interval in an
+ * explicit time zone, or an event: `automation-events.ts`) and *what* (an
+ * internal action, a prompt to an existing agent tab, a new environment
+ * launch, or telling someone). The backend owns the
  * timing; nothing depends on an agent session staying alive. Each fire runs
  * with the authority of the schedule's owner, through the same surface the
  * owner used to create it. See `docs/architecture/scheduled-jobs.md`.
  */
 
+import {
+  AUTOMATION_LIMITS,
+  describeAutomationTrigger,
+  type AutomationEventTrigger,
+  type AutomationFireCause,
+  type AutomationWatchState,
+} from "./automation-events.js";
 import type { GraphLaunchRequest } from "./graphs/launch.js";
 import { decodePublicSessionId } from "./public-api-resources.js";
 import {
@@ -20,6 +29,13 @@ import {
 } from "./schedule-time.js";
 
 export const SCHEDULED_JOB_RECORD_VERSION = 1;
+
+/**
+ * The version of a record with an event trigger. A backend from before events
+ * skips records of a version it does not know, so it never reads one of these
+ * as a timed schedule; timed schedules stay at version 1 and keep running there.
+ */
+export const EVENT_JOB_RECORD_VERSION = 2;
 
 export const SCHEDULED_JOB_LIMITS = Object.freeze({
   /** Schedules in one data directory. */
@@ -119,7 +135,11 @@ export function scheduleAccountSwitchGrant(
 export type ScheduleTrigger =
   | { kind: "once"; at: string }
   | { kind: "cron"; expression: string }
-  | { kind: "interval"; everySeconds: number; anchorAt: string };
+  | { kind: "interval"; everySeconds: number; anchorAt: string }
+  | AutomationEventTrigger;
+
+/** The triggers a clock drives. */
+export type TimedScheduleTrigger = Exclude<ScheduleTrigger, AutomationEventTrigger>;
 
 /**
  * Who created a schedule. A fire runs as this owner, re-checked at fire time:
@@ -170,6 +190,8 @@ export type ScheduleOwner =
  *   launch service as `requestedBy: "schedule"`. The operator's only (the
  *   app, the CLI); a coordinator schedules its own `launch_graph` tool with
  *   `kind: "action"`. Never authoring.
+ * - `tell`: a message about the event that fired it. Only with an event
+ *   trigger, since who is told can depend on the event.
  */
 export type ScheduleAction =
   | { kind: "action"; action: string; input: Record<string, unknown> }
@@ -195,7 +217,33 @@ export type ScheduleAction =
       baseCommit?: string;
       nodeId?: string;
     }
-  | { kind: "graph"; request: ScheduleGraphLaunch };
+  | { kind: "graph"; request: ScheduleGraphLaunch }
+  | ScheduleTellAction;
+
+/**
+ * Who a `tell` reaches:
+ *
+ * - `event`: a role the event type declares, worked out when it fires.
+ * - `tab`: one agent tab.
+ * - `owner`: whoever made the automation: the agent or coordinator's own
+ *   inbox, or the alerts pane for a person.
+ */
+export type ScheduleTellTarget =
+  | { kind: "event"; role: string }
+  | { kind: "tab"; environmentId: string; tabId: string }
+  | { kind: "owner" };
+
+export interface ScheduleTellAction {
+  kind: "tell";
+  to: ScheduleTellTarget;
+  message: string;
+  /**
+   * What to do when the target is gone: show the result in the alerts pane
+   * (the default), or launch an environment with `launch`.
+   */
+  ifGone?: "alert" | "launch";
+  launch?: Extract<ScheduleAction, { kind: "launch" }>;
+}
 
 /**
  * A scheduled graph launch: a launch request without its idempotency key
@@ -207,14 +255,16 @@ export type ScheduleState = "active" | "paused" | "completed";
 
 /**
  * Why a schedule is paused: by a person, because what it targets was
- * deleted, or because its owner's authority could not be re-established at
- * fire time (a revoked credential, a closed side conversation).
+ * deleted, because its owner's authority could not be re-established at
+ * fire time (a revoked credential, a closed side conversation), because it
+ * reached one of its limits, or because what it watches could not be read.
  */
-export type SchedulePauseReason = "user" | "target-deleted" | "authority-lost";
+export type SchedulePauseReason =
+  "user" | "target-deleted" | "authority-lost" | "limit-reached" | "source-unreadable";
 
 export type ScheduleFireState = "pending" | "running" | "succeeded" | "failed" | "skipped";
 
-export type ScheduleFireKind = "scheduled" | "catch-up" | "manual";
+export type ScheduleFireKind = "scheduled" | "catch-up" | "manual" | "event";
 
 export interface ScheduleFireOutcome {
   /** Public operation (`run get`) when the fire went through a public action. */
@@ -231,7 +281,7 @@ export interface ScheduleFireOutcome {
 }
 
 export interface ScheduleFire {
-  /** Stable: `<scheduleId>@<slot epoch ms>` or `<scheduleId>@run-<n>`. */
+  /** Stable: `<scheduleId>@<slot epoch ms>`, `@run-<n>` or `@event-<n>`. */
   fireId: string;
   kind: ScheduleFireKind;
   /** The slot this fire stands for (the request time for a manual run). */
@@ -251,10 +301,12 @@ export interface ScheduleFire {
   retryAt?: string;
   error?: { code: string; message: string };
   outcome?: ScheduleFireOutcome;
+  /** What an event automation fired for. */
+  cause?: AutomationFireCause;
 }
 
 export interface ScheduledJob {
-  version: typeof SCHEDULED_JOB_RECORD_VERSION;
+  version: typeof SCHEDULED_JOB_RECORD_VERSION | typeof EVENT_JOB_RECORD_VERSION;
   id: string;
   name: string;
   owner: ScheduleOwner;
@@ -281,6 +333,10 @@ export interface ScheduledJob {
   updatedAt: string;
   /** sha256 of the creator's request key and intent; replays return the schedule. */
   createRequest?: { key: string; fingerprint: string };
+  /** Progress of an event trigger; present exactly when `trigger` is one. */
+  watch?: AutomationWatchState;
+  /** The ready-made template it was made from. */
+  template?: string;
 }
 
 /** The list projection: the schedule without its full history. */
@@ -323,11 +379,11 @@ export type SchedulerStatus = { firing: true } | { firing: false; reason: Schedu
 export function schedulerPausedMessage(reason: SchedulerPausedReason): string {
   switch (reason) {
     case "writer-lease-lost":
-      return "Schedules have stopped firing on this backend. It lost control of its data directory, usually to another Orkestrator using the same directory. Close the other one and restart Orkestrator to resume them.";
+      return "Automations have stopped firing on this backend. It lost control of its data directory, usually to another Orkestrator using the same directory. Close the other one and restart Orkestrator to resume them.";
     case "another-backend":
-      return "Schedules fire in another Orkestrator that is using this data directory, not in this one. They run while that one is running.";
+      return "Automations fire in another Orkestrator that is using this data directory, not in this one. They run while that one is running.";
     case "newer-data-directory":
-      return "Schedules do not fire on this backend because a newer Orkestrator wrote its data directory. Update Orkestrator to run them here.";
+      return "Automations do not fire on this backend because a newer Orkestrator wrote its data directory. Update Orkestrator to run them here.";
   }
 }
 
@@ -355,6 +411,7 @@ export function scheduleOwnerProjectId(owner: ScheduleOwner): string | undefined
 export function scheduleActionProjectId(action: ScheduleAction): string | undefined {
   if (action.kind === "launch") return action.projectId;
   if (action.kind === "graph") return action.request.projectId;
+  if (action.kind === "tell") return action.launch?.projectId;
   if (action.kind === "action" && typeof action.input.projectId === "string") {
     return action.input.projectId;
   }
@@ -369,6 +426,7 @@ export function scheduleActionEnvironmentIds(action: ScheduleAction): string[] {
       ? [action.request.environment.environmentId]
       : [];
   }
+  // A `tell` says what to do when its target is gone, so it is never paused for it.
   if (action.kind !== "action") return [];
   const ids: string[] = [];
   for (const key of ["environmentId", "toEnvironmentId"]) {
@@ -401,7 +459,7 @@ export function normalizeScheduleTrigger(
   input: ScheduleTriggerInput,
   timeZone: string,
   nowMs: number,
-): ScheduleTrigger {
+): TimedScheduleTrigger {
   const given = [
     input.at !== undefined,
     input.cron !== undefined,
@@ -470,12 +528,16 @@ export function nextScheduleSlot(
       const steps = Math.floor((afterMs - anchor) / every) + 1;
       return anchor + steps * every;
     }
+    case "event":
+      return null;
   }
 }
 
 /** Plain-language description of a trigger, for lists and tool results. */
 export function describeScheduleTrigger(trigger: ScheduleTrigger, timeZone: string): string {
   switch (trigger.kind) {
+    case "event":
+      return describeAutomationTrigger(trigger);
     case "once":
       return `once at ${trigger.at}`;
     case "cron":
@@ -497,4 +559,59 @@ export function describeScheduleTrigger(trigger: ScheduleTrigger, timeZone: stri
 
 export function isScheduleFireSettled(fire: ScheduleFire): boolean {
   return fire.state === "succeeded" || fire.state === "failed" || fire.state === "skipped";
+}
+
+/**
+ * Validates a `tell` action's own shape. Who may be told, and whether the
+ * role exists, is the executor's question.
+ */
+export function normalizeTellAction(
+  action: Record<string, unknown>,
+  launch: (raw: unknown) => ScheduleAction,
+): ScheduleTellAction {
+  const raw = action.to ?? { kind: "owner" };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ScheduleInputError("action.to must say who to tell");
+  }
+  const target = raw as Record<string, unknown>;
+  const text = (value: unknown, field: string, max = 200): string => {
+    if (typeof value !== "string" || !value.trim() || value.length > max) {
+      throw new ScheduleInputError(`${field} is required, at most ${max} characters`);
+    }
+    return value.trim();
+  };
+  let to: ScheduleTellTarget;
+  if (target.kind === "event") {
+    to = { kind: "event", role: text(target.role, "action.to.role") };
+  } else if (target.kind === "tab") {
+    to = {
+      kind: "tab",
+      environmentId: text(target.environmentId, "action.to.environmentId"),
+      tabId: text(target.tabId, "action.to.tabId"),
+    };
+  } else if (target.kind === "owner") {
+    to = { kind: "owner" };
+  } else {
+    throw new ScheduleInputError("action.to.kind must be event, tab or owner");
+  }
+  const ifGone = action.ifGone ?? "alert";
+  if (ifGone !== "alert" && ifGone !== "launch") {
+    throw new ScheduleInputError("action.ifGone must be alert or launch");
+  }
+  let fallback: Extract<ScheduleAction, { kind: "launch" }> | undefined;
+  if (ifGone === "launch") {
+    const normalized = launch({
+      ...(typeof action.launch === "object" && action.launch !== null ? action.launch : {}),
+      kind: "launch",
+    });
+    if (normalized.kind !== "launch") throw new ScheduleInputError("action.launch is not a launch");
+    fallback = normalized;
+  }
+  return {
+    kind: "tell",
+    to,
+    message: text(action.message, "action.message", AUTOMATION_LIMITS.tellMessageMaxChars),
+    ...(ifGone === "launch" ? { ifGone } : {}),
+    ...(fallback ? { launch: fallback } : {}),
+  };
 }

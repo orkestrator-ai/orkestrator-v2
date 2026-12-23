@@ -41,6 +41,7 @@ import {
   type PrMonitorWakeReason,
   type PrObservationPolicy,
 } from "./pr-monitor-policy.js";
+import { nextPrSighting, type PrSighting } from "./pr-opener.js";
 
 /**
  * Owns pull-request polling for every environment, for every connected client.
@@ -218,7 +219,12 @@ export interface PrMonitorEffects {
   ) => Promise<PrDetection | null>;
   /** A workflow can own publication while the monitor continues to observe. */
   canApplyDetection?: (environmentId: string) => Promise<boolean>;
-  persistPr: (environmentId: string, detection: PrDetection) => Promise<void>;
+  /** `unseenSince`: when the last check that did not see this pull request began. */
+  persistPr: (
+    environmentId: string,
+    detection: PrDetection,
+    unseenSince: string | null,
+  ) => Promise<void>;
   clearPr: (environmentId: string) => Promise<void>;
   findTaskForEnvironment: (environmentId: string) => Promise<PrMonitorKanbanTask | null>;
   /** Moves the task to done for this merged pull request; the store skips a task already closed by it. */
@@ -350,6 +356,7 @@ interface PrMonitorEntry {
   lastEmitted?: PrMonitorEnvironmentState;
   /** ISO time of the last detection GitHub answered (distinct from `lastCheckAt`). */
   lastSuccessfulCheckAt: string | null;
+  sighting: PrSighting | null;
   /**
    * What the in-progress action is doing. `waiting` means queued for an
    * admission slot and not yet asking GitHub, so a new wake is already served
@@ -796,6 +803,7 @@ export class PrMonitorService {
       lastCheckSummaryAt: null,
       viewerCanMerge: null,
       lastSuccessfulCheckAt: null,
+      sighting: null,
       phase: "idle",
       wake: behaviour.wake ?? null,
       admissionWait: null,
@@ -1293,6 +1301,7 @@ export class PrMonitorService {
         }
         entry.lastSuccessfulCheckAt = this.options.now();
         entry.lastSuccessfulCheckStartedAt = checkStartedAt;
+        entry.sighting = nextPrSighting(entry.sighting, detection?.url ?? null, checkStartedAt);
         if (detection) transition = await this.applyDetection(entry, detection, generation);
         else await this.applyNotFound(entry, generation);
         this.metrics.outcome("pr-detection", transition ? "changed" : "unchanged");
@@ -1564,7 +1573,11 @@ export class PrMonitorService {
     let persisted = !changed;
     if (changed) {
       try {
-        await this.options.effects.persistPr(entry.target.environmentId, detection);
+        await this.options.effects.persistPr(
+          entry.target.environmentId,
+          detection,
+          entry.sighting?.since ?? null,
+        );
         if (!this.isCurrent(entry, generation)) return undefined;
         entry.target = {
           ...entry.target,

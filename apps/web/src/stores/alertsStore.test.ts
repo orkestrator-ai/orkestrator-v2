@@ -164,7 +164,7 @@ test("a failure whose clear is rolled back keeps its decision, and a later failu
 test("an unread failure retired by a clear that did not commit returns unread, a read one read", () => {
   sync(failure("t1", "a"), failure("t1", "b"));
   alerts().markRead(
-    alerts().rows.find((row) => row.target.kind !== "account" && row.target.tabId === "b")!.id,
+    alerts().rows.find((row) => "tabId" in row.target && row.target.tabId === "b")!.id,
   );
   sync();
   expect(alerts().counts["needs-you"]).toBe(0);
@@ -172,7 +172,7 @@ test("an unread failure retired by a clear that did not commit returns unread, a
   expect(alerts().rows).toHaveLength(2);
   expect(alerts().counts["needs-you"]).toBe(1);
   const byTab = (tab: string) =>
-    alerts().rows.find((row) => row.target.kind !== "account" && row.target.tabId === tab)!;
+    alerts().rows.find((row) => "tabId" in row.target && row.target.tabId === tab)!;
   expect(byTab("a")).toMatchObject({ active: true, read: false });
   expect(byTab("b")).toMatchObject({ active: true, read: true });
 });
@@ -208,7 +208,7 @@ test("a placeholder cannot take another row's request", () => {
   sync(question("b", "q2"), question("c", "q3"));
   const active = alerts().rows.filter((row) => row.active);
   expect(
-    active.map((row) => row.target.kind !== "account" && row.target.interactionId).sort(),
+    active.map((row) => "interactionId" in row.target && row.target.interactionId).sort(),
   ).toEqual(["q2", "q3"]);
 });
 
@@ -231,7 +231,7 @@ test("another window's dismissal survives this window's later write", () => {
     sync(failure("q", "a"), failure("r", "b"));
     const saved = JSON.parse(localStorage.getItem(key)!) as { state: { rows: WindowAlert[] } };
     expect(
-      saved.state.rows.find((row) => row.target.kind !== "account" && row.target.failureAt === "q"),
+      saved.state.rows.find((row) => "failureAt" in row.target && row.target.failureAt === "q"),
     ).toMatchObject({
       removed: true,
     });

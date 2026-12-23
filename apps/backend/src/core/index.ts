@@ -90,6 +90,7 @@ import {
   mcpRolloutLoader,
 } from "./commands/registry-mcp.js";
 import { createCommandRegistry } from "./commands/registry.js";
+import { requireGitHubToken } from "./commands/index.js";
 import {
   scheduleMergeCleanupRecovery,
   tmuxLocalClaudeConfigDirectory,
@@ -105,6 +106,9 @@ import {
 import { createPipelineEnvironmentGit, verifyEnvironmentReviewPackage } from "./commands/review.js";
 import type { SelfImprovementService } from "./self-improvement/index.js";
 import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
+import { createAutomationEvents } from "./automation-events/index.js";
+import { createEventSources } from "./automation-events/sources/index.js";
+import { AUTOMATION_TEMPLATES } from "./automation-events/templates/index.js";
 import { AgentHumanPromptMonitor } from "./agent-human-prompt-monitor.js";
 import { readTaskOutputTail } from "./task-output-tail.js";
 import { HumanPromptRegistry } from "./human-prompt-registry.js";
@@ -374,7 +378,9 @@ import {
 } from "./workspace-code-rewind.js";
 import { WorkspaceWriters } from "./workspace-writers.js";
 import {
+  getGitHubPullRequest,
   pullRequestChangesRequested,
+  readFailedChecks,
   resolveGitHubToken,
   resolveGitHubTokenStrict,
   resolveOutcome,
@@ -544,6 +550,8 @@ export class OrkestratorBackend {
       >
     >;
   private readonly scheduledJobs: ScheduledJobService;
+  /** Told when an agent starts, stops or waits (the turn events). */
+  private readonly agentActivityListeners = new Set<() => void>();
   private readonly richInteractions: RichInteractionService;
   /** Agent credentials; set once the vault opens during `init`. */
   private credentials: CredentialService | null = null;
@@ -1472,6 +1480,7 @@ export class OrkestratorBackend {
                 }
               : {}),
           });
+          for (const listener of this.agentActivityListeners) listener();
           // An agent that just ended a turn may have run `gh pr create` itself,
           // and an environment with no stored PR carries no polling timer that
           // would ever notice. Probe once here rather than standing one up.
@@ -2744,7 +2753,7 @@ export class OrkestratorBackend {
     // Exclusive container mutation for this data directory. A second backend,
     // or one older than the directory's schema marker, keeps serving reads
     // while every container mutation is refused.
-    // Schedules stop with the lease; Settings → Schedules reads why. A lease
+    // Schedules stop with the lease; Settings → Automations reads why. A lease
     // won late, from a holder that stopped refreshing it (a crash just before
     // this start), runs the writer-only startup work then instead of never,
     // with the won lease, and only once it settles do schedules fire and
@@ -3554,7 +3563,46 @@ export class OrkestratorBackend {
     const handlers = publicActionHandlers();
     const controlMcp = this.controlMcp;
     const agentTools = this.agentTools;
+    // The registry writer lease is the data directory's single-writer
+    // guard: a second backend sharing it never fires schedules.
+    const isWriter = () => this.context.registryWriterLease?.isHeld() ?? true;
+    const enabled = () => schedulingEnabled(storage);
+    const { prMonitor } = this.runtime;
+    const sources = createEventSources({
+      storage,
+      activity: (session) =>
+        this.nativeAgents.sessionTurnActivitySnapshot(
+          session.environmentId,
+          session.agent,
+          session.logicalSessionKey,
+        ),
+      onActivity: (listener) => {
+        this.agentActivityListeners.add(listener);
+        return () => this.agentActivityListeners.delete(listener);
+      },
+      monitor: {
+        announcedStates: () => prMonitor.announcedStates(),
+        relayedHealth: (environment, announced) => prMonitor.relayedHealth(environment, announced),
+        onEvent: (listener) => prMonitor.onEvent(listener),
+      },
+      github: {
+        token: () => requireGitHubToken(this.context),
+        pullRequest: (token, ref) => getGitHubPullRequest(token, ref),
+        failedChecks: (token, ref, detail) =>
+          readFailedChecks(token, ref, detail.headSha, detail.checks),
+      },
+    });
+    const { events, delivery } = createAutomationEvents(storage, sources, {
+      isWriter,
+      enabled,
+      log: ({ event, source }, error) =>
+        scheduledLog.warn(event, {
+          source,
+          ...(error === undefined ? {} : { error: formatLogError(error) }),
+        }),
+    });
     const executor = new ScheduledJobExecutor({
+      events: delivery,
       invoke: (command, args) => this.invoke(command, args ?? {}),
       storage: {
         sendAgentMail: (sender, input) => storage.sendAgentMail(sender, input),
@@ -3590,10 +3638,10 @@ export class OrkestratorBackend {
     return new ScheduledJobService({
       store: storage.scheduledJobStore(),
       executor,
-      // The registry writer lease is the data directory's single-writer
-      // guard: a second backend sharing it never fires schedules.
-      isWriter: () => this.context.registryWriterLease?.isHeld() ?? true,
-      enabled: () => schedulingEnabled(storage),
+      events,
+      templates: AUTOMATION_TEMPLATES,
+      isWriter,
+      enabled,
       ownerLabel: async (owner) => {
         if (owner.kind === "control-mcp") {
           const credential = controlMcp

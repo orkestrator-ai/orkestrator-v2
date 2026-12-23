@@ -104,6 +104,7 @@ import {
 import { createPipelineEnvironmentGit, verifyEnvironmentReviewPackage } from "./commands/review.js";
 import type { SelfImprovementService } from "./self-improvement/index.js";
 import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
+import { createAutomationEvents } from "./automation-events/index.js";
 import { AgentHumanPromptMonitor } from "./agent-human-prompt-monitor.js";
 import { readTaskOutputTail } from "./task-output-tail.js";
 import { HumanPromptRegistry } from "./human-prompt-registry.js";
@@ -3532,7 +3533,21 @@ export class OrkestratorBackend {
     const handlers = publicActionHandlers();
     const controlMcp = this.controlMcp;
     const agentTools = this.agentTools;
+    // The registry writer lease is the data directory's single-writer
+    // guard: a second backend sharing it never fires schedules.
+    const isWriter = () => this.context.registryWriterLease?.isHeld() ?? true;
+    const enabled = () => schedulingEnabled(storage);
+    const { events, delivery } = createAutomationEvents(storage, [], {
+      isWriter,
+      enabled,
+      log: ({ event, source }, error) =>
+        scheduledLog.warn(event, {
+          source,
+          ...(error === undefined ? {} : { error: formatLogError(error) }),
+        }),
+    });
     const executor = new ScheduledJobExecutor({
+      events: delivery,
       invoke: (command, args) => this.invoke(command, args ?? {}),
       storage: {
         sendAgentMail: (sender, input) => storage.sendAgentMail(sender, input),
@@ -3568,10 +3583,9 @@ export class OrkestratorBackend {
     return new ScheduledJobService({
       store: storage.scheduledJobStore(),
       executor,
-      // The registry writer lease is the data directory's single-writer
-      // guard: a second backend sharing it never fires schedules.
-      isWriter: () => this.context.registryWriterLease?.isHeld() ?? true,
-      enabled: () => schedulingEnabled(storage),
+      events,
+      isWriter,
+      enabled,
       ownerLabel: async (owner) => {
         if (owner.kind === "control-mcp") {
           const credential = controlMcp

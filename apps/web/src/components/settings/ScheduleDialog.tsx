@@ -146,6 +146,8 @@ export function initialForm(job: ScheduledJob | undefined, projectId?: string): 
     });
   } else if (action.kind === "graph") {
     Object.assign(base, { actionMode: "graph" });
+  } else if (action.kind === "tell") {
+    Object.assign(base, { body: action.message });
   } else if (action.action === "mail.send" && typeof action.input.toTabId === "string") {
     Object.assign(base, {
       actionMode: "mail",

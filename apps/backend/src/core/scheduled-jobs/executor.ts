@@ -25,6 +25,8 @@ import {
   type ScheduleFire,
   type ScheduleFireOutcome,
   type ScheduleOwner,
+  type ScheduleTellAction,
+  type ScheduleTrigger,
   type ScheduledJob,
 } from "@orkestrator/protocol/scheduled-jobs";
 import type {
@@ -40,7 +42,17 @@ import type { InProcessToolInfo, InProcessToolResult } from "../mcp-in-process.j
 import { withPublicAuthority } from "../public-api/dispatch.js";
 import { controlMcpAuthority, type PublicAuthority } from "../public-api/operation-ledger.js";
 import type { PublicActionHandler } from "../public-api/index.js";
-import type { FireResult } from "./model.js";
+import { eventActionRefusal } from "./event-action-policy.js";
+import {
+  eventFacts,
+  eventText,
+  planTell,
+  withEventText,
+  type EventDeliveryPort,
+} from "./event-delivery.js";
+import type { EventDetails } from "../automation-events/index.js";
+import { isEventJob } from "./event-model.js";
+import type { FireNotice, FireResult } from "./model.js";
 import { isReminderToSelf } from "./reminders.js";
 
 /**
@@ -98,6 +110,8 @@ export interface ScheduledJobRuntime {
     ): Promise<InProcessToolResult>;
     listCoordinatorTools(scope: CoordinatorControlScope): Promise<InProcessToolInfo[]>;
   };
+  /** Event automations: who to tell and what happened. Absent: none can fire. */
+  events?: EventDeliveryPort;
   /** The graph launch service (item 214), for `graph` actions. */
   graphs?: {
     launch(request: GraphLaunchRequest, origin: GraphLaunchOrigin): Promise<GraphLaunchResult>;
@@ -193,7 +207,9 @@ function publicCall(
     case "launch":
       return { action: "environment.launch", input: launchInput(action) };
     case "graph":
-      // A graph launch goes through the graph launch service, not `public_action`.
+    case "tell":
+      // A graph launch goes through the graph launch service, and a `tell` is
+      // turned into another action first; neither is a `public_action` itself.
       return null;
   }
 }
@@ -221,7 +237,12 @@ function launchInput(action: Extract<ScheduleAction, { kind: "launch" }>): Recor
   };
 }
 
+/** Firings whose outside text is held for a repeated attempt. */
+const FETCHED_FIRES = 20;
+
 export class ScheduledJobExecutor {
+  private readonly fetched = new Map<string, Map<string, Promise<EventDetails | null>>>();
+
   constructor(private readonly runtime: ScheduledJobRuntime) {}
 
   // -------------------------------------------------------------------------
@@ -232,7 +253,23 @@ export class ScheduledJobExecutor {
    * every fire (the owner's rights may have changed since), so this is the
    * early, friendly half of the check.
    */
-  async validate(owner: ScheduleOwner, action: ScheduleAction): Promise<void> {
+  async validate(
+    owner: ScheduleOwner,
+    action: ScheduleAction,
+    trigger?: ScheduleTrigger,
+  ): Promise<void> {
+    if (trigger?.kind === "event") {
+      const refusal = eventActionRefusal(action);
+      if (refusal) throw new ScheduleAuthorityError(refusal);
+      if (!this.runtime.events) throw new ScheduleAuthorityError("Events are unavailable");
+    }
+    if (action.kind === "tell") {
+      if (trigger?.kind !== "event") {
+        throw new ScheduleAuthorityError("Only an automation that fires on an event can tell");
+      }
+      await this.validateTell(owner, action, trigger);
+      return;
+    }
     if (isReminderToSelf(owner, action)) return;
     if (action.kind === "graph") {
       await this.validateGraph(owner, action);
@@ -278,6 +315,36 @@ export class ScheduledJobExecutor {
         return;
       }
     }
+  }
+
+  /** Whoever it tells, its owner has to be able to tell them directly. */
+  private async validateTell(
+    owner: ScheduleOwner,
+    action: ScheduleTellAction,
+    trigger: ScheduleTrigger,
+  ): Promise<void> {
+    if (action.to.kind !== "owner") {
+      await this.validate(
+        owner,
+        this.tellAsMail(owner, { environmentId: "environment", tabId: "tab" }, "subject", "body"),
+        trigger,
+      );
+    }
+    if (action.launch) await this.validate(owner, action.launch, trigger);
+  }
+
+  /** A message to a tab, on the surface its owner sends messages with. */
+  private tellAsMail(
+    owner: ScheduleOwner,
+    tab: { environmentId: string; tabId: string },
+    subject: string,
+    body: string,
+  ): Extract<ScheduleAction, { kind: "action" }> {
+    return {
+      kind: "action",
+      action: owner.kind === "agent" || owner.kind === "coordinator" ? "send_message" : "mail.send",
+      input: { toEnvironmentId: tab.environmentId, toTabId: tab.tabId, subject, body },
+    };
   }
 
   /**
@@ -409,6 +476,169 @@ export class ScheduledJobExecutor {
     fire: ScheduleFire,
     persistBase: PersistLaunchBase,
   ): Promise<FireResult> {
+    if (!isEventJob(job)) return this.dispatch(job, fire, persistBase);
+    if (!this.runtime.events) {
+      return {
+        ok: false,
+        error: { code: "unavailable", message: "Events are unavailable" },
+        retry: true,
+      };
+    }
+    const events = this.eventsFor(fire, this.runtime.events);
+    let result: FireResult;
+    try {
+      // Checked again: what an owner may do can have changed since it was made.
+      const refusal = eventActionRefusal(job.action);
+      if (refusal) throw new ScheduleAuthorityError(refusal);
+      result =
+        job.action.kind === "tell"
+          ? await this.tell(job, job.action, fire, events, persistBase)
+          : await this.dispatch(
+              { ...job, action: await withEventText(job, fire, job.action, events) },
+              fire,
+              persistBase,
+            );
+    } catch (error) {
+      result = failedFire(error);
+    }
+    if (!result.ok && alreadySent(result.error, fire)) result = ALREADY_SENT;
+    if (result.ok || !result.retry) this.fetched.delete(fire.fireId);
+    await this.recordCauses(fire, result, events);
+    return result;
+  }
+
+  /**
+   * `events` with the outside text of one firing read once, so an attempt
+   * repeated because its target was busy sends the same message again.
+   */
+  private eventsFor(fire: ScheduleFire, events: EventDeliveryPort): EventDeliveryPort {
+    const kept = this.fetched.get(fire.fireId) ?? new Map<string, Promise<EventDetails | null>>();
+    this.fetched.delete(fire.fireId);
+    this.fetched.set(fire.fireId, kept);
+    for (const oldest of this.fetched.keys()) {
+      if (this.fetched.size <= FETCHED_FIRES) break;
+      this.fetched.delete(oldest);
+    }
+    return {
+      ...events,
+      details: (event, maxChars) => {
+        const key = `${event.seq}:${event.type}:${event.subject}:${maxChars}`;
+        const known = kept.get(key) ?? events.details(event, maxChars);
+        kept.set(key, known);
+        return known;
+      },
+    };
+  }
+
+  private async tell(
+    job: ScheduledJob,
+    action: ScheduleTellAction,
+    fire: ScheduleFire,
+    events: EventDeliveryPort,
+    persistBase: PersistLaunchBase,
+  ): Promise<FireResult> {
+    const plan = await planTell(action, fire, events);
+    const { owner } = job;
+    const person = owner.kind === "operator" || owner.kind === "control-mcp";
+    if (plan.to === "tab") {
+      const body = await eventText(job, fire, action.message, events, "mail");
+      if (owner.kind === "operator") return this.notice(job, fire, plan.tab, body);
+      const mail = this.tellAsMail(owner, plan.tab, job.name, body);
+      return this.dispatch({ ...job, action: mail }, fire, persistBase);
+    }
+    if (plan.to === "gone" && action.launch) {
+      const prompt = await eventText(
+        job,
+        fire,
+        `${action.launch.prompt}\n\n${action.message}`,
+        events,
+        "prompt",
+      );
+      return this.dispatch({ ...job, action: { ...action.launch, prompt } }, fire, persistBase);
+    }
+    if (plan.to === "owner" && !person) {
+      const body = await eventText(job, fire, action.message, events, "mail");
+      return this.sendReminder(job, fireRequestId(fire), job.name, body);
+    }
+    const event = fire.cause?.events.at(-1);
+    const notice: FireNotice = {
+      title: job.name,
+      body: [
+        action.message,
+        ...eventFacts(fire),
+        ...(plan.to === "gone" ? [`${plan.why} Nothing was started.`] : []),
+      ].join("\n"),
+      channel: "alerts",
+      ...(event?.environmentId ? { environmentId: event.environmentId } : {}),
+      ...(event ? { projectId: event.projectId } : {}),
+    };
+    return { ok: true, outcome: { summary: "shown in alerts" }, notice };
+  }
+
+  /**
+   * The operator's automation tells a tab: a backend notice, like the other
+   * notices about workflows, so it wakes an idle agent and waits for a busy one.
+   */
+  private async notice(
+    job: ScheduledJob,
+    fire: ScheduleFire,
+    tab: { environmentId: string; tabId: string },
+    body: string,
+  ): Promise<FireResult> {
+    const projectId = fire.cause?.events.at(-1)?.projectId ?? "";
+    const message = await this.runtime.storage.sendAgentMail(
+      { kind: "system", projectId, source: "workflow", resourceId: `automation:${job.id}` },
+      {
+        requestId: fireRequestId(fire),
+        toEnvironmentId: tab.environmentId,
+        toTabId: tab.tabId,
+        subject: job.name,
+        body,
+      },
+    );
+    return {
+      ok: true,
+      outcome: {
+        messageId: message.id,
+        environmentId: message.toEnvironmentId,
+        summary: "message sent",
+      },
+    };
+  }
+
+  /** Remembers what this firing set in motion, so it is not set off by it. */
+  private async recordCauses(
+    fire: ScheduleFire,
+    result: FireResult,
+    events: EventDeliveryPort,
+  ): Promise<void> {
+    const outcome = result.outcome;
+    const causes = [`request:${fireRequestId(fire)}`];
+    if (outcome?.operationId) causes.push(`request:${outcome.operationId}`);
+    if (outcome?.messageId) causes.push(`request:mail-inject-${outcome.messageId}`);
+    if (outcome?.environmentId) {
+      const createdAt = await events.environmentCreatedAt(outcome.environmentId).catch(() => null);
+      // Only an environment this firing started is its doing for good.
+      if (createdAt && fire.startedAt && createdAt >= fire.startedAt) {
+        causes.push(`environment:${outcome.environmentId}`);
+      }
+    }
+    events.recordCauses(causes, fire.cause?.chain ?? []);
+  }
+
+  /** Tells the agent or coordinator that made an automation something about it. */
+  async tellOwner(
+    job: ScheduledJob,
+    notice: { id: string; title: string; body: string },
+  ): Promise<void> {
+    await this.sendReminder(job, `automation:${notice.id}`, notice.title, notice.body);
+  }
+
+  private async dispatch(
+    job: ScheduledJob,
+    fire: ScheduleFire,
+    persistBase: PersistLaunchBase,
+  ): Promise<FireResult> {
     try {
       if (job.owner.kind === "agent" && this.runtime.agentTools) {
         try {
@@ -454,21 +684,7 @@ export class ScheduledJobExecutor {
           return await this.runCoordinatorTool(job, fire, job.owner, persistBase);
       }
     } catch (error) {
-      if (error instanceof ScheduleAuthorityError) {
-        return {
-          ok: false,
-          error: { code: "authority-lost", message: errorMessage(error) },
-          pause: "authority-lost",
-        };
-      }
-      if (error instanceof OwnerUnavailableError) {
-        return {
-          ok: false,
-          error: { code: "owner-unavailable", message: errorMessage(error) },
-          retry: true,
-        };
-      }
-      return { ok: false, error: { code: "fire-failed", message: errorMessage(error) } };
+      return failedFire(error);
     }
   }
 
@@ -601,6 +817,8 @@ export class ScheduledJobExecutor {
       args = { ...action.input, requestId };
     } else if (action.kind === "graph") {
       throw new ScheduleAuthorityError(GRAPH_OWNER_REFUSAL);
+    } else if (action.kind === "tell") {
+      throw new Error("A tell is turned into another action before it is dispatched");
     } else if (action.kind === "prompt") {
       tool = "send_prompt_to_tab";
       args = {
@@ -748,9 +966,27 @@ export class ScheduledJobExecutor {
   /** A reminder to the owner's own mailbox, as a backend notice. */
   private async remind(job: ScheduledJob, fire: ScheduleFire): Promise<FireResult> {
     if (job.action.kind !== "action") throw new Error("Only mail can be a reminder");
-    const owner = job.owner;
     const body = stringField(job.action.input.body) ?? job.name;
     const subject = stringField(job.action.input.subject) ?? `Scheduled reminder: ${job.name}`;
+    const grant = scheduleAccountSwitchGrant(job.action);
+    const grantNote = grant
+      ? `\n\nThe user asked for this in their own words: "${grant.userInstruction}". This timer carries their permission to switch the active ${grant.platforms.join(" or ")} account${grant.nodeIds?.length ? ` (also on node ${grant.nodeIds.join(", ")})` : ""} without asking again, for ${SCHEDULED_JOB_LIMITS.selfTimerGrantWindowMs / 3_600_000} hours after this reminder was delivered: pass scheduleId ${job.id} to switch_provider_account.`
+      : "";
+    return this.sendReminder(
+      job,
+      fireRequestId(fire),
+      subject,
+      `${body}${grantNote}\n\n(Scheduled by you: ${job.name}, schedule ${job.id}.)`,
+    );
+  }
+
+  private async sendReminder(
+    job: ScheduledJob,
+    requestId: string,
+    subject: string,
+    body: string,
+  ): Promise<FireResult> {
+    const owner = job.owner;
     let destination: { projectId: string; environmentId: string; tabId: string };
     if (owner.kind === "agent") {
       destination = {
@@ -781,10 +1017,6 @@ export class ScheduledJobExecutor {
     } else {
       throw new Error("Only agents and coordinators send reminders to themselves");
     }
-    const grant = scheduleAccountSwitchGrant(job.action);
-    const grantNote = grant
-      ? `\n\nThe user asked for this in their own words: "${grant.userInstruction}". This timer carries their permission to switch the active ${grant.platforms.join(" or ")} account${grant.nodeIds?.length ? ` (also on node ${grant.nodeIds.join(", ")})` : ""} without asking again, for ${SCHEDULED_JOB_LIMITS.selfTimerGrantWindowMs / 3_600_000} hours after this reminder was delivered: pass scheduleId ${job.id} to switch_provider_account.`
-      : "";
     const message = await this.runtime.storage.sendAgentMail(
       // The session's own text comes back as its own note, not as Orkestrator's.
       {
@@ -794,11 +1026,11 @@ export class ScheduledJobExecutor {
         resourceId: job.id,
       },
       {
-        requestId: fireRequestId(fire),
+        requestId,
         toEnvironmentId: destination.environmentId,
         toTabId: destination.tabId,
         subject,
-        body: `${body}${grantNote}\n\n(Scheduled by you: ${job.name}, schedule ${job.id}.)`,
+        body,
       },
     );
     return {
@@ -813,6 +1045,42 @@ export class ScheduledJobExecutor {
 }
 
 export class OwnerUnavailableError extends Error {}
+
+const ALREADY_SENT: FireResult = {
+  ok: true,
+  outcome: { summary: "already sent before the backend restarted" },
+};
+
+/**
+ * Whether a refusal means an earlier attempt of this firing went through
+ * before the backend running it stopped. The outside text in a message is read
+ * again after a restart, so the repeated message can differ from the first and
+ * be refused under the same request key.
+ */
+function alreadySent(error: { code: string; message: string }, fire: ScheduleFire): boolean {
+  return (
+    (fire.interruptions ?? 0) > 0 &&
+    (/conflict/.test(error.code) || /was already used/i.test(error.message))
+  );
+}
+
+function failedFire(error: unknown): FireResult {
+  if (error instanceof ScheduleAuthorityError) {
+    return {
+      ok: false,
+      error: { code: "authority-lost", message: errorMessage(error) },
+      pause: "authority-lost",
+    };
+  }
+  if (error instanceof OwnerUnavailableError) {
+    return {
+      ok: false,
+      error: { code: "owner-unavailable", message: errorMessage(error) },
+      retry: true,
+    };
+  }
+  return { ok: false, error: { code: "fire-failed", message: errorMessage(error) } };
+}
 
 function idsFrom(result: unknown): ScheduleFireOutcome {
   if (!isRecord(result)) return {};

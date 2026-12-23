@@ -4,8 +4,18 @@ import { canonicalJson } from "@orkestrator/protocol/public-api";
 import { parseGraphLaunchRequest } from "@orkestrator/protocol/graphs/launch";
 import { hostTimeZone } from "@orkestrator/protocol/schedule-time";
 import {
+  AutomationInputError,
+  automationTriggerEvents,
+  newAutomationWatchState,
+  normalizeAutomationTrigger,
+  type AutomationNotice,
+  type AutomationTriggerInput,
+} from "@orkestrator/protocol/automation-events";
+import {
+  EVENT_JOB_RECORD_VERSION,
   nextScheduleSlot,
   normalizeScheduleTrigger,
+  normalizeTellAction,
   normalizeTimeZone,
   SCHEDULED_JOB_LIMITS,
   SCHEDULED_JOB_RECORD_VERSION,
@@ -20,11 +30,23 @@ import {
   type ScheduleGraphLaunch,
   type ScheduleOwner,
   type ScheduleState,
+  type ScheduleTrigger,
   type ScheduleTriggerInput,
   type ScheduledJob,
   type ScheduledJobSummary,
 } from "@orkestrator/protocol/scheduled-jobs";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import type { AutomationEventService, EventRefresh } from "../automation-events/index.js";
+import {
+  armEventJob,
+  disarm,
+  eventJobProblem,
+  isEventJob,
+  outstandingItems,
+  recordHealth,
+  type EventFeed,
+  type EventJob,
+} from "./event-model.js";
 import { requestDigest, ScheduleAuthorityError, type ScheduledJobExecutor } from "./executor.js";
 import {
   claimDueFire,
@@ -65,6 +87,10 @@ const MAX_CONCURRENT_FIRES = 4;
 export type ScheduleActor = ScheduleOwner;
 
 export interface ScheduleCreateInput extends ScheduleTriggerInput {
+  /** An event trigger, instead of a time. */
+  on?: AutomationTriggerInput;
+  /** The template it was made from. */
+  template?: string;
   name?: string;
   timeZone?: string;
   catchUpMinutes?: number;
@@ -73,6 +99,7 @@ export interface ScheduleCreateInput extends ScheduleTriggerInput {
 }
 
 export interface ScheduleUpdateInput extends ScheduleTriggerInput {
+  on?: AutomationTriggerInput;
   name?: string;
   timeZone?: string;
   catchUpMinutes?: number;
@@ -104,6 +131,8 @@ export class ScheduleConflictError extends Error {}
 export interface ScheduledJobServiceOptions {
   store: ScheduledJobStore;
   executor: ScheduledJobExecutor;
+  /** Saved events and their sources. Absent: only timed schedules exist. */
+  events?: AutomationEventService;
   /** Whether this backend holds the single-writer lease and may fire. */
   isWriter?: () => boolean;
   /**
@@ -125,7 +154,12 @@ export interface ScheduledJobServiceOptions {
  */
 export interface ScheduledJobWarning {
   event:
-    "tick.failed" | "job.claim-failed" | "fire.heartbeat-failed" | "fire.outcome-record-failed";
+    | "tick.failed"
+    | "job.claim-failed"
+    | "job.refresh-failed"
+    | "fire.heartbeat-failed"
+    | "fire.outcome-record-failed"
+    | "notice.delivery-failed";
   jobId?: string;
   fireId?: string;
 }
@@ -167,9 +201,16 @@ export class ScheduledJobService {
   /** The last tick's reading of `enabled`. */
   private enabled = true;
   private readonly inFlight = new Map<string, Promise<void>>();
+  /** The newest saved event each event job was last held against. */
+  private readonly seenHead = new Map<string, number>();
+  private telling: Promise<void> | null = null;
 
   constructor(private readonly options: ScheduledJobServiceOptions) {
     this.now = options.now ?? Date.now;
+    options.events?.attach(
+      () => this.eventInterest(),
+      (refresh) => this.eventsRefreshed(refresh),
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -179,6 +220,7 @@ export class ScheduledJobService {
     if (this.started) return;
     this.started = true;
     this.stopping = false;
+    this.options.events?.start();
     this.wake();
   }
 
@@ -188,12 +230,21 @@ export class ScheduledJobService {
     this.stopping = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    await this.options.events?.stop();
     await this.ticking?.catch(() => undefined);
+    await this.telling;
     await Promise.allSettled(this.inFlight.values());
   }
 
   /** Re-evaluates now, e.g. after a change or a host resume. */
   wake(): void {
+    if (!this.started) return;
+    // What the feature was switched off for is forgotten at the next refresh.
+    this.options.events?.hint();
+    this.reevaluate();
+  }
+
+  private reevaluate(): void {
     if (!this.started) return;
     if (this.ticking) {
       this.rerun = true;
@@ -207,7 +258,7 @@ export class ScheduledJobService {
         this.ticking = null;
         if (this.rerun) {
           this.rerun = false;
-          this.wake();
+          this.reevaluate();
         } else {
           this.arm();
         }
@@ -220,30 +271,172 @@ export class ScheduledJobService {
     this.enabled = (await this.options.enabled?.()) ?? true;
     if (!this.enabled) return;
     const now = this.now();
-    for (const job of this.options.store.list()) {
+    const feed = this.eventFeed();
+    const jobs = this.options.store.list();
+    this.forgetSeen(jobs);
+    this.tellOwners(jobs);
+    for (const job of jobs) {
       if (this.inFlight.size >= MAX_CONCURRENT_FIRES) break;
       if (this.inFlight.has(job.id)) continue;
-      const attention = nextAttentionAt(job);
+      const attention = nextAttentionAt(job, this.eventProgress(job, feed));
       if (attention === null || attention > now) continue;
       let claimed: ScheduleFire | null = null;
       try {
         claimed = this.options.store.mutate(job.id, (current) => {
           if (!current) return { result: null };
-          const claim = claimDueFire(current, now, this.token);
+          const claim = claimDueFire(current, now, this.token, feed);
           return claim.job ? { result: claim.fire, value: claim.job } : { result: null };
         });
       } catch (error) {
         this.options.log?.({ event: "job.claim-failed", jobId: job.id }, error);
         continue;
       }
-      if (claimed) this.startFire(job.id, claimed);
+      if (claimed) {
+        // The rest of a burst is looked at once this firing is over.
+        this.seenHead.delete(job.id);
+        this.startFire(job.id, claimed);
+      } else if (feed) {
+        this.seenHead.set(job.id, feed.head);
+      }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Events
+
+  private eventFeed(): EventFeed | undefined {
+    const events = this.options.events;
+    if (!events) return undefined;
+    return {
+      types: events.types(),
+      head: events.head(),
+      since: (cursor) => events.since(cursor),
+      sweptAt: (types) => events.sweptAt(types),
+      changedSince: (subject, since) => events.changedSince(subject, since),
+    };
+  }
+
+  private eventProgress(
+    job: ScheduledJob,
+    feed: EventFeed | undefined,
+  ): { seenHead: number; head: number } | undefined {
+    if (!feed) return undefined;
+    return { seenHead: this.seenHead.get(job.id) ?? -1, head: feed.head };
+  }
+
+  private forgetSeen(jobs: readonly ScheduledJob[]): void {
+    if (this.seenHead.size <= jobs.length) return;
+    const known = new Set(jobs.map((job) => job.id));
+    for (const id of this.seenHead.keys()) if (!known.has(id)) this.seenHead.delete(id);
+  }
+
+  /** The event types something active is waiting for. */
+  private eventInterest(): ReadonlySet<string> {
+    const wanted = new Set<string>();
+    for (const job of this.options.store.list()) {
+      if (job.state !== "active" || job.trigger.kind !== "event") continue;
+      for (const type of automationTriggerEvents(job.trigger)) wanted.add(type);
+    }
+    return wanted;
+  }
+
+  /**
+   * Gives new and resumed automations their starting point, notes which can
+   * be checked, and looks at what was published.
+   */
+  private async eventsRefreshed(refresh: EventRefresh): Promise<void> {
+    const feed = this.eventFeed();
+    if (!feed) return;
+    for (const job of this.options.store.list()) {
+      if (!isEventJob(job) || job.state !== "active" || job.watch.finished) continue;
+      try {
+        const problem = await this.eventProblem(job, refresh, feed);
+        const now = this.now();
+        const fire = this.options.store.mutate<ScheduleFire | null>(job.id, (current) => {
+          if (!current || !isEventJob(current)) return { result: null };
+          const next = cloneJob(current) as EventJob;
+          // A running fire keeps its automation's place until it is over.
+          const busy = next.fires.some((item) => item.state === "running");
+          const armed = busy
+            ? null
+            : armEventJob(next, refresh.sources, { feed, nowMs: now, token: this.token });
+          const changed = recordHealth(next, problem, now);
+          if (!armed && !changed) return { result: null };
+          finishJobIfDone(next);
+          touchJob(next, now);
+          return { result: armed?.fire ?? null, value: next };
+        });
+        if (fire) this.startFire(job.id, fire);
+      } catch (error) {
+        this.options.log?.({ event: "job.refresh-failed", jobId: job.id }, error);
+      }
+    }
+    // Deadlines wait for a sweep, so look again even when nothing was published.
+    this.seenHead.clear();
+    this.reevaluate();
+  }
+
+  private async eventProblem(
+    job: EventJob,
+    refresh: EventRefresh,
+    feed: EventFeed,
+  ): Promise<{ message: string; failedRead: boolean } | null> {
+    const unread = eventJobProblem(job, refresh.sources, feed.types);
+    if (unread) return { message: unread, failedRead: true };
+    for (const item of outstandingItems(job, feed.types)) {
+      const exists = await this.options.events?.exists(item.event, item.field!, item.value!);
+      if (exists === false) {
+        return {
+          message: `${item.label} no longer exists, so it cannot happen.`,
+          failedRead: false,
+        };
+      }
+    }
+    return null;
+  }
+
+  /** Mails agents and coordinators what their automations have to say. */
+  private tellOwners(jobs: readonly ScheduledJob[]): void {
+    const waiting = jobs.flatMap((job) =>
+      isEventJob(job)
+        ? job.watch.notices
+            .filter((notice) => notice.channel === "owner")
+            .map((notice) => ({ job, notice }))
+        : [],
+    );
+    if (waiting.length === 0 || this.telling) return;
+    this.telling = (async () => {
+      for (const { job, notice } of waiting) await this.tellOwner(job, notice);
+    })().finally(() => {
+      this.telling = null;
+    });
+  }
+
+  private async tellOwner(job: ScheduledJob, notice: AutomationNotice): Promise<void> {
+    let told = true;
+    try {
+      await this.options.executor.tellOwner(job, notice);
+    } catch (error) {
+      this.options.log?.({ event: "notice.delivery-failed", jobId: job.id }, error);
+      told = false;
+    }
+    this.options.store.mutate(job.id, (current) => {
+      if (!current || !isEventJob(current)) return { result: undefined };
+      const next = cloneJob(current) as EventJob;
+      // An owner that cannot be reached any more: a person sees it instead.
+      next.watch.notices = next.watch.notices.flatMap((item) =>
+        item.id !== notice.id ? [item] : told ? [] : [{ ...item, channel: "alerts" as const }],
+      );
+      touchJob(next, this.now());
+      return { result: undefined, value: next };
+    });
   }
 
   /** Resolves when every fire started so far has settled. Tests only. */
   async idle(): Promise<void> {
-    while (this.ticking || this.inFlight.size > 0) {
+    while (this.ticking || this.telling || this.inFlight.size > 0) {
       await this.ticking?.catch(() => undefined);
+      await this.telling;
       await Promise.allSettled(this.inFlight.values());
     }
   }
@@ -256,10 +449,17 @@ export class ScheduledJobService {
       this.enabled &&
       (this.options.isWriter?.() ?? true) &&
       this.inFlight.size < MAX_CONCURRENT_FIRES;
+    const feed = this.eventFeed();
     for (const job of canClaim ? this.options.store.list() : []) {
       if (this.inFlight.has(job.id)) continue;
-      const attention = nextAttentionAt(job);
-      if (attention !== null) delay = Math.min(delay, Math.max(0, attention - now));
+      const attention = nextAttentionAt(job, this.eventProgress(job, feed));
+      if (attention === null) continue;
+      if (isEventJob(job) && attention <= now && this.seenHead.get(job.id) === feed?.head) {
+        // A deadline passed and waits for a sweep from after it.
+        this.options.events?.refresh();
+        continue;
+      }
+      delay = Math.min(delay, Math.max(0, attention - now));
     }
     this.timer = setTimeout(() => this.wake(), Math.max(delay, 50));
     (this.timer as { unref?: () => void }).unref?.();
@@ -268,7 +468,7 @@ export class ScheduledJobService {
   private startFire(scheduleId: string, fire: ScheduleFire): void {
     const run = this.runFire(scheduleId, fire).finally(() => {
       this.inFlight.delete(scheduleId);
-      this.wake();
+      this.reevaluate();
     });
     this.inFlight.set(scheduleId, run);
   }
@@ -378,6 +578,7 @@ export class ScheduledJobService {
         timeZone: input.timeZone ?? null,
         catchUpMinutes: input.catchUpMinutes ?? null,
         paused: input.paused ?? false,
+        ...(input.on === undefined ? {} : { on: input.on }),
         action,
       }),
     );
@@ -388,13 +589,16 @@ export class ScheduledJobService {
       const prior = this.options.store.get(id);
       if (prior) return this.replay(prior, fingerprint);
     }
-    const trigger = normalizeScheduleTrigger(input, timeZone, now);
+    const trigger = input.on
+      ? await this.eventTrigger(input)
+      : normalizeScheduleTrigger(input, timeZone, now);
     assertSelfTimerDelay(owner, action, trigger, now);
-    await this.options.executor.validate(owner, action);
+    this.assertRole(action, trigger);
+    await this.options.executor.validate(owner, action, trigger);
     const ownerLabel = (await this.options.ownerLabel?.(owner)) ?? defaultOwnerLabel(owner);
     const nextFireAt = nextScheduleSlot(trigger, timeZone, now);
     const job: ScheduledJob = {
-      version: SCHEDULED_JOB_RECORD_VERSION,
+      version: trigger.kind === "event" ? EVENT_JOB_RECORD_VERSION : SCHEDULED_JOB_RECORD_VERSION,
       id,
       name: (input.name?.trim() || defaultName(action)).slice(0, SCHEDULED_JOB_LIMITS.nameMaxChars),
       owner,
@@ -413,14 +617,57 @@ export class ScheduledJobService {
       createdAt: iso(now),
       updatedAt: iso(now),
       ...(requestKey ? { createRequest: { key: requestKey, fingerprint } } : {}),
+      ...(trigger.kind === "event" ? { watch: newAutomationWatchState() } : {}),
+      ...(input.template ? { template: input.template.slice(0, 80) } : {}),
     };
     const outcome = this.options.store.mutate(id, (current) => {
       if (current) return { result: { job: current, inserted: false } };
       return { result: { job, inserted: true }, value: job };
     });
-    this.wake();
+    this.wakeFor(outcome.job);
     if (!outcome.inserted) return this.replay(outcome.job, fingerprint);
     return { job: this.strip(outcome.job), replayed: false };
+  }
+
+  private async eventTrigger(
+    input: ScheduleTriggerInput & { on?: AutomationTriggerInput },
+  ): Promise<ScheduleTrigger> {
+    if (
+      input.at !== undefined ||
+      input.cron !== undefined ||
+      input.everySeconds !== undefined ||
+      input.startAt !== undefined
+    ) {
+      throw new ScheduleInputError("Give either a time or an event to fire on, not both");
+    }
+    const events = this.options.events;
+    if (!events) throw new ScheduleInputError("Events are unavailable on this backend");
+    try {
+      return await events.labelled(normalizeAutomationTrigger(input.on, events.types()));
+    } catch (error) {
+      if (error instanceof AutomationInputError) throw new ScheduleInputError(error.message);
+      throw error;
+    }
+  }
+
+  /** A role to tell has to exist on every event that can fire the automation. */
+  private assertRole(action: ScheduleAction, trigger: ScheduleTrigger): void {
+    if (action.kind !== "tell" || action.to.kind !== "event" || trigger.kind !== "event") return;
+    const { role } = action.to;
+    for (const { event } of trigger.on) {
+      const type = this.options.events?.types().find((item) => item.name === event);
+      if (type?.targets.some((target) => target.role === role)) continue;
+      const roles = type?.targets.map((target) => target.role).join(", ");
+      throw new ScheduleInputError(
+        `${event} has no "${role}" to tell. ${roles ? `It has: ${roles}` : "Tell a tab or the owner instead"}`,
+      );
+    }
+  }
+
+  /** Looks at a changed job now, reading its events first when it has any. */
+  private wakeFor(job: ScheduledJob): void {
+    if (job.trigger.kind === "event") this.options.events?.refresh();
+    this.wake();
   }
 
   private replay(
@@ -441,16 +688,24 @@ export class ScheduledJobService {
     const existing = this.requireManageable(actor, scheduleId);
     const now = this.now();
     const action = input.action ? normalizeAction(input.action) : undefined;
+    const retimed =
+      input.at !== undefined || input.cron !== undefined || input.everySeconds !== undefined;
+    const onEvents = existing.trigger.kind === "event";
+    if (input.on ? !onEvents : onEvents && (retimed || input.startAt !== undefined)) {
+      throw new ScheduleInputError(
+        "An automation cannot change between a time and an event; create a new one instead",
+      );
+    }
+    const trigger = input.on ? await this.eventTrigger(input) : undefined;
+    if (action || trigger) this.assertRole(action ?? existing.action, trigger ?? existing.trigger);
     if (action) {
       if (scheduleOwnerKey(actor) !== existing.ownerKey) {
         throw new ScheduleAuthorityError(
           "Only the schedule's owner can change its action; it always runs as its owner",
         );
       }
-      await this.options.executor.validate(existing.owner, action);
+      await this.options.executor.validate(existing.owner, action, trigger ?? existing.trigger);
     }
-    const retimed =
-      input.at !== undefined || input.cron !== undefined || input.everySeconds !== undefined;
     const job = this.options.store.mutate(scheduleId, (current) => {
       if (!current) throw new ScheduleNotFoundError("Schedule not found");
       if (input.expectedRevision !== undefined && current.revision !== input.expectedRevision) {
@@ -469,6 +724,11 @@ export class ScheduledJobService {
       if (input.catchUpMinutes !== undefined)
         next.catchUpMinutes = normalizeCatchUp(input.catchUpMinutes);
       if (action) next.action = action;
+      if (trigger && isEventJob(next)) {
+        next.trigger = trigger as EventJob["trigger"];
+        disarm(next);
+        if (next.state === "completed") next.state = "active";
+      }
       if (retimed) {
         next.trigger = normalizeScheduleTrigger(input, next.timeZone, now);
         assertSelfTimerDelay(next.owner, next.action, next.trigger, now);
@@ -478,7 +738,7 @@ export class ScheduledJobService {
         // A new action can make the schedule a self-timer, with its delay limit.
         assertSelfTimerDelay(next.owner, next.action, next.trigger, now);
       }
-      if (retimed || input.timeZone !== undefined) {
+      if ((retimed || input.timeZone !== undefined) && !isEventJob(next)) {
         const slot = nextScheduleSlot(next.trigger, next.timeZone, now);
         next.nextFireAt = slot === null ? null : iso(slot);
         // A finished one-shot given a new time runs again.
@@ -488,7 +748,22 @@ export class ScheduledJobService {
       touchJob(next, now);
       return { result: next, value: next };
     });
-    this.wake();
+    this.wakeFor(job);
+    return this.strip(job);
+  }
+
+  /** Clears something an automation showed to a person. */
+  dismissNotice(actor: ScheduleActor, scheduleId: string, noticeId: string): ScheduledJob {
+    this.requireManageable(actor, scheduleId);
+    const job = this.options.store.mutate(scheduleId, (current) => {
+      if (!current) throw new ScheduleNotFoundError("Schedule not found");
+      if (!isEventJob(current)) return { result: current };
+      const next = cloneJob(current) as EventJob;
+      next.watch.notices = next.watch.notices.filter((notice) => notice.id !== noticeId);
+      if (next.watch.notices.length === current.watch.notices.length) return { result: current };
+      touchJob(next, this.now());
+      return { result: next, value: next };
+    });
     return this.strip(job);
   }
 
@@ -515,7 +790,7 @@ export class ScheduledJobService {
       const next = markedByActor(resumeJob(current, this.now()), actor);
       return { result: next, value: next };
     });
-    this.wake();
+    this.wakeFor(job);
     return this.strip(job);
   }
 
@@ -678,7 +953,14 @@ function matches(job: ScheduledJob, filter: ScheduleListFilter): boolean {
     const targetsEnvironment =
       environments !== undefined &&
       scheduleActionEnvironmentIds(job.action).some((id) => environments.has(id));
-    if (!projects.includes(filter.projectId) && !targetsEnvironment) return false;
+    const watches =
+      job.trigger.kind === "event" &&
+      job.trigger.on.some((condition) =>
+        Object.values(condition.where ?? {}).some((values) =>
+          values.some((value) => value === filter.projectId || environments?.has(value)),
+        ),
+      );
+    if (!projects.includes(filter.projectId) && !targetsEnvironment && !watches) return false;
   }
   if (filter.environmentId) {
     const owned = job.owner.kind === "agent" && job.owner.environmentId === filter.environmentId;
@@ -816,8 +1098,10 @@ export function normalizeAction(raw: unknown): ScheduleAction {
       }
       return { kind: "graph", request };
     }
+    case "tell":
+      return normalizeTellAction(action, normalizeAction);
     default:
-      throw new ScheduleInputError("action.kind must be action, prompt, launch or graph");
+      throw new ScheduleInputError("action.kind must be action, prompt, launch, graph or tell");
   }
 }
 
@@ -834,6 +1118,10 @@ function defaultName(action: ScheduleAction): string {
     case "graph": {
       const ref = action.request.ref;
       return `Graph ${ref.scope === "project" ? ref.path : ref.id}`;
+    }
+    case "tell": {
+      const line = action.message.split("\n", 1)[0]!.trim();
+      return line.length > 60 ? `${line.slice(0, 59)}…` : line;
     }
   }
 }

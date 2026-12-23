@@ -35,6 +35,7 @@ import type {
   CoordinatorWakeAttentionEvent,
   EnvironmentAttentionEvent,
 } from "@orkestrator/protocol/environment-attention";
+import type { EventLedger } from "../automation-events/index.js";
 import type { ScheduledJobStore } from "../scheduled-jobs/index.js";
 import type { PermissionRuleStore } from "../permission-rules/index.js";
 import type { RichInteractionStore } from "../rich-interactions/index.js";
@@ -369,6 +370,10 @@ export class StorageService {
 
   scheduledJobStore(): ScheduledJobStore {
     return this.repos.scheduledJobs.store();
+  }
+
+  automationEventLedger(): EventLedger {
+    return this.repos.scheduledJobs.eventLedger();
   }
 
   /** Orkestrator's own permission rules (todo 0723 (retired)); per machine. */

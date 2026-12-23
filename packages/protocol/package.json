@@ -11,6 +11,7 @@
     "./backend-startup": "./src/backend-startup.ts",
     "./capacity-retry": "./src/capacity-retry.ts",
     "./agent-accounts": "./src/agent-accounts.ts",
+    "./automation-events": "./src/automation-events.ts",
     "./artifact-theme-defaults": "./src/artifact-theme-defaults.ts",
     "./agent-credentials": "./src/agent-credentials.ts",
     "./agent-account-shared-usage": "./src/agent-account-shared-usage.ts",

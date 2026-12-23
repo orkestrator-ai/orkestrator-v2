@@ -10,6 +10,11 @@ owns the timing. Nothing depends on an agent session staying alive, awake or
 connected, so a coordinator can say "wake me at 03:12 and I will resume the
 stalled workers" in one durable tool call and end its turn.
 
+The app calls these automations, together with those that fire when something
+happens instead of at a time. This page covers timing and everything the two
+share (records, claims, actions, authority, surfaces);
+[automations.md](automations.md) covers events.
+
 | File | Purpose |
 | --- | --- |
 | `packages/protocol/src/scheduled-jobs.ts` | Record types, limits, trigger normalization, next-slot maths, owner keys |
@@ -60,8 +65,9 @@ A schedule (`ScheduledJob`) records:
   fire runs with (see [Authority](#authority)). `ownerKey` is the indexed row
   owner (`operator`, `control-mcp:<id>`, `env:<environmentId>`,
   `coordinator:<id>` or `coordinator:<id>:<conversation>` for a side agent).
-- **trigger**: `{kind: "once", at}`, `{kind: "cron", expression}` or
-  `{kind: "interval", everySeconds, anchorAt}`, normalized at creation.
+- **trigger**: `{kind: "once", at}`, `{kind: "cron", expression}`,
+  `{kind: "interval", everySeconds, anchorAt}` or
+  [`{kind: "event", …}`](automations.md#event-triggers), normalized at creation.
 - **timeZone**: an IANA zone, always stored. It defaults to the backend
   host's zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`, `UTC` when
   the runtime cannot name one); a coordinator's `create_schedule` defaults to
@@ -70,13 +76,16 @@ A schedule (`ScheduledJob`) records:
 - **catchUpMinutes**: the per-schedule missed-fire window (default 15, 0 to
   10 080).
 - **state**: `active`, `paused` (with `pausedReason`: `user`,
-  `target-deleted` or `authority-lost`, and a message) or `completed` (a
+  `target-deleted`, `authority-lost`, and for events `limit-reached` or
+  `source-unreadable`, and a message) or `completed` (a
   one-shot that fired, or a schedule with no future slot).
+- **watch**: an event trigger's progress ([automations.md](automations.md#from-a-change-to-a-firing)).
 - **nextFireAt**, **revision**, **fireCount**, and **fires**: the bounded
   history (20 fires; pending and running fires are never dropped).
 
 Each **fire** has a stable `fireId`: `<scheduleId>@<slot epoch ms>` for a
-scheduled slot and `<scheduleId>@run-<n>` for a manual run. Its state is
+scheduled slot, `<scheduleId>@run-<n>` for a manual run and
+`<scheduleId>@event-<n>` for an event. Its state is
 `pending`, `running`, `succeeded`, `failed` or `skipped`, with the attempt
 count, a separate count of stale-claim interruptions, the claiming backend's token and heartbeat, start and finish times,
 the number of coalesced missed slots, an `{code, message}` error and a small,
@@ -206,6 +215,8 @@ after now.
 | `prompt` | `session.prompt` to an idle session | Refused | `send_prompt_to_tab` (with `nodeId`) |
 | `launch` | `environment.launch` | Refused | `launch_environment` (with `nodeId`) |
 | `graph` | Operator only: the graph launch service | Refused | Refused: schedule its own `launch_graph` (`kind: "action"`) |
+
+An event automation can also use [`tell`](automations.md#telling-someone).
 
 `mail.send` is accepted on every surface and means "send agent mail as the
 owner": external, inbox-only mail for the operator; the agent's or

@@ -347,6 +347,14 @@
               },
               {
                 "group": [
+                  "**/automation-events/*",
+                  "!**/automation-events/index.js",
+                  "!**/automation-events/layout.js"
+                ],
+                "message": "Import the automation-events domain through automation-events/index.js."
+              },
+              {
+                "group": [
                   "**/scheduled-jobs/*",
                   "!**/scheduled-jobs/index.js",
                   "!**/scheduled-jobs/layout.js",
@@ -727,6 +735,13 @@
                   "!**/backend/src/core/transcript-artifacts/index.js"
                 ],
                 "message": "Import the transcript-artifacts domain through transcript-artifacts/index.js."
+              },
+              {
+                "group": [
+                  "**/backend/src/core/automation-events/*",
+                  "!**/backend/src/core/automation-events/index.js"
+                ],
+                "message": "Import the automation-events domain through automation-events/index.js."
               },
               {
                 "group": [

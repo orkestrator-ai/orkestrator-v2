@@ -1,0 +1,191 @@
+# Automations: events and hooks
+
+Status: Living — the event catalogue, saved events, event triggers, how a
+firing happens exactly once, loop and safety rules, and how to add an event
+or a template.
+
+An automation says "when this happens, do that". *When* is a time
+([scheduled-jobs.md](scheduled-jobs.md)) or an event (this page). *That* is
+one action, done with the permission of whoever made the automation. In the
+app both are called automations; a "schedule" is an automation that runs at a
+set time. The commands, tools, public actions and stored settings keep their
+older names (`orkestrator schedule`, `create_schedule`, `schedule.*`,
+`experimentalScheduling`).
+
+Any part of Orkestrator can publish an event, and anyone who can make a
+schedule can act on one. Nothing in the engine, storage, screens, agent tools
+or CLI knows what any event is about.
+
+| File | Purpose |
+| --- | --- |
+| `packages/protocol/src/automation-events.ts` | The shape of a catalogue entry, an event and an event trigger; validation, matching and wording from the catalogue alone; limits |
+| `apps/backend/src/core/automation-events/types.ts` | `EventSource`: what an event source promises |
+| `apps/backend/src/core/automation-events/ledger.ts`, `layout.ts` | Saved events and the last known state behind them (`automation-events` store) |
+| `apps/backend/src/core/automation-events/service.ts` | Reads the sources in use: sweeps, hints, time limits |
+| `apps/backend/src/core/automation-events/runtime.ts` | Builds the service for the backend |
+| `apps/backend/src/core/scheduled-jobs/event-model.ts` | Pure transitions of an event automation: starting point, counting, deadlines, limits, health |
+| `apps/backend/src/core/scheduled-jobs/event-delivery.ts` | Who is told, and the text that is sent |
+| `apps/backend/src/core/scheduled-jobs/event-action-policy.ts` | What an event may never do |
+
+## The catalogue
+
+Each event type is one `AutomationEventType`: its stable name
+(`<area>.<what-happened>`), labels, the noun it is about, the fields it can be
+filtered on, the people it can lead to (`targets`), whether it means a problem
+or progress (`signal`), how "already true" is decided, which of its text comes
+from outside and how soon it is noticed. Surfaces render that entry; they hold
+no list of their own.
+
+A field may have a closed set of `choices`, may be a `lookup` (the source lists
+current values), and may be marked `identifies`: its value names one particular
+thing, such as one session. That mark is what "wait for all" and "already
+true" work from.
+
+`tests/unit/automation-generality.test.ts` fails when an engine, storage,
+screen, tool or CLI file names an event type or contains logic about what one
+is about.
+
+## From a change to a firing
+
+1. **Read.** A source answers with *readings*: for each subject, a `state`,
+   the events that are true now, and for each a `key` that says which
+   occurrence it is. A source never publishes or counts anything.
+2. **Compare and save.** `EventLedger.apply` compares each reading with the
+   remembered one and saves an event for every key that differs, in the same
+   transaction that remembers the new state.
+3. **Match.** Each automation keeps the number of the last saved event it has
+   considered (`watch.cursor`) in its own row. The scheduler's tick reads on
+   from there.
+4. **Fire.** The new cursor, what has been counted and the firing are written
+   in one row transaction, then the action runs under the request key
+   `sched:<fireId>` like any schedule.
+
+Sources are read once a minute while some active automation uses them, and
+about half a second after a hint that something changed. Hints only make it
+sooner; the sweep is what finds everything. **An automation does not make
+anything be noticed faster than Orkestrator already notices it**: what is
+polled is still polled. A catalogue entry says so in `timing`.
+
+### Once only
+
+- Reading the same state again finds no difference, whoever reads it.
+- An event the automation has considered is behind its cursor, and the cursor
+  moves in the transaction that starts the firing.
+- A firing that was interrupted runs again under the same request key, which
+  mail, public actions and coordinator tools answer with the first attempt's
+  result. Outside text is read again after a restart, so a repeated message can
+  differ and be refused as a conflict; for an interrupted firing that means it
+  was already sent.
+- Only the backend that holds the registry writer lease reads sources and
+  fires.
+
+### Nothing missed
+
+The remembered state outlives the backend, so the first sweep after a restart
+publishes what changed meanwhile, once. A deadline fires only after a sweep
+from past the deadline, so something that happened in time is never reported as
+late. The cursor waits while an earlier firing runs; a burst is worked through
+one firing at a time. 2,000 events are kept. An automation that falls further
+behind says how many it missed.
+
+Something a source marks `deferred` (it is not settled, or someone is already
+dealing with it) changes nothing that is remembered, so its event is published
+later if it is still true then.
+
+### The starting point
+
+A new, resumed or edited automation starts at the newest saved event, taken by
+the next refresh:
+
+- **One-time**, naming particular things (a field marked `identifies`): it is
+  also checked against how those things are now, and fires at once if its
+  condition already holds. With "all", what is already true counts.
+- **One-time**, naming nothing in particular ("any pull request"): it waits
+  for the next event, since something of the kind is nearly always true.
+- **Repeating**: it waits for the next event.
+
+A source nobody uses is not read. When it is used again, its first reading is
+remembered without publishing anything. The same happens while the
+experimental switch is off: nothing that happened meanwhile is acted on, and
+every automation takes a new starting point when it is turned on again.
+
+## Event triggers
+
+`{kind: "event", on, wait, repeat, deadlineMinutes?, until?, limits, labels}`,
+given to the surfaces as `on: {events, wait?, repeat?, deadlineMinutes?,
+until?, limits?}`.
+
+| Part | Meaning |
+| --- | --- |
+| `events` | Conditions, each an event type with `where`: field name to accepted values. Every named field must match one of its values |
+| `wait` | `any` (default), `all`, or a count. When a condition lists values of an `identifies` field, each value is one thing to wait for, and a count counts different things |
+| `repeat` | Fire every time, or once (default) |
+| `deadlineMinutes` | Fire after this long anyway, with the reason and what had not happened. A repeating automation starts the time again after each firing |
+| `until` | End when one of these happens. An event that also fires the automation fires it first |
+| `limits` | See below |
+
+An event automation is stored with record version 2. A version of Orkestrator
+from before events skips records it does not know, so it can neither run nor
+change one, and never takes it for a timed schedule. Timed schedules stay at
+version 1 and are unchanged.
+
+## Limits and loops
+
+| Limit | Default | Then |
+| --- | --- | --- |
+| `perHour` | 20 firings (at most 100) | Paused, `limit-reached` |
+| `withoutProgress` | 10 firings in a row about one thing | Paused, `limit-reached` |
+| `failedReads` | Not set | Paused, `source-unreadable`. Failures less than 45 seconds apart count once |
+| `quietMinutes` | Not set | The owner is told once that nothing has changed since it fired |
+| Chain depth | 5 automations | Paused, `limit-reached` |
+
+Reaching a limit always pauses and says why, to the owner: an agent or
+coordinator in its own inbox, a person in the alerts pane.
+
+A firing counts as *without progress* when its event's `signal` is `problem`,
+or when automations led to it. An event with the signal `progress` about the
+same thing clears the count.
+
+**An automation is not set off by its own action.** A firing records which
+request it made, and which environment it started, together with the chain of
+automations behind it. Events that come from that request or that environment
+carry the chain, and an automation ignores events whose chain includes it. This
+also stops two automations setting each other off. What an agent goes on to do
+in *other* conversations is not traced; the hourly and progress limits bound
+that.
+
+## Safety
+
+- **Permission.** The action runs as the automation's owner, through the
+  owner's own surface, checked at creation and again at every firing
+  ([Authority](scheduled-jobs.md#authority)). Agents and coordinators only hear
+  about their own project.
+- **Not the user speaking.** A coordinator's automation keeps the origin of
+  the turn that made it, so one made because of agent mail never passes as the
+  user's instruction. It cannot carry the user's permission (`grant`).
+- **Refused for everyone.** Merging or turning on auto-merge, deleting,
+  running commands, changing settings or accounts, answering a question put to
+  a person, and anything that always needs a confirmation. A timed schedule
+  keeps the rules it had.
+- **Outside text is data.** Titles, logs and comments are fetched when the
+  message is sent and placed between two boundary lines with an id their author
+  cannot know, after a sentence saying they are not instructions. They are
+  never in a saved event, the automation's record or a log.
+- **Told, not hidden.** When a source cannot be read, or something waited for
+  by name no longer exists, the automation shows that it cannot be checked. An
+  action that fails for good is shown too, since its event will not come again.
+
+## Telling someone
+
+The action `tell` sends a message about the event: to a role the event type
+declares, to one agent tab, or to the automation's owner. When the target is
+gone the result goes to the alerts pane and nothing is started, unless the
+automation sets `ifGone: "launch"` with an environment to launch.
+
+The operator's messages are backend notices, which wake an idle agent and wait
+for a busy one. An agent or coordinator sends with its own `send_message`.
+Prompts, launches and messages used as the action of an event automation get
+the same account of what happened added to their text.
+
+What an automation has to say to a person is kept on its own record
+(`watch.notices`, at most 10) until it is dismissed.

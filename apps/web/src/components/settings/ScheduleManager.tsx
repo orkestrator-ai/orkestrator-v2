@@ -167,6 +167,12 @@ export function actionLabel(action: ScheduleAction, names: ActionNames = RAW_NAM
       const ref = action.request.ref;
       return `Run graph ${ref.scope === "project" ? ref.path : ref.id} in ${names.project(action.request.projectId)}`;
     }
+    case "tell":
+      return action.to.kind === "tab"
+        ? `Tell ${names.environment(action.to.environmentId)}`
+        : action.to.kind === "event"
+          ? `Tell ${action.to.role}`
+          : "Tell its owner";
   }
 }
 

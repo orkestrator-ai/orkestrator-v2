@@ -27,6 +27,7 @@ import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import {
   graphBuiltInTemplate,
   graphBuiltInTemplates,
+  multiReviewValidateFirstTemplate,
   type GraphBuiltInTemplateId,
 } from "@orkestrator/protocol/graphs/builtins";
 import {
@@ -64,15 +65,18 @@ import {
 import { multiReviewDefaultRows } from "../coordinator/launch-defaults.js";
 import {
   addressFindingsResultCompletes,
+  consolidatedReportIsClean,
   multiReviewAutoAddressFindingsDue,
   queueAutoPr,
   queueCleanReviewAutoPr,
+  queueTestedAutoPr,
 } from "../review/auto-pr.js";
 import {
   MULTI_REVIEW_INTERACTIVE_ADDRESS_FINDINGS,
   MULTI_REVIEW_REVIEWER_RESULT_KIND,
   MULTI_REVIEW_STAGE_KEYS,
   MULTI_REVIEW_STEP_TURNS,
+  multiReviewStepResultKind,
 } from "../review/steps.js";
 import { REVIEW_RECONCILIATION_RESULT_JSON_SCHEMA } from "../review/prompts.js";
 import { REVIEW_FANOUT_FAN_IN, reviewFanoutReviewerMode } from "../review/fanout.js";
@@ -341,6 +345,9 @@ describe("Multi Review template ↔ multi-review-service", () => {
   });
 
   test("result kinds per step", () => {
+    // Preparation hands over the first test list. The graph's nearest value is
+    // the plan the Test node runs after the fixes.
+    expect(multiReviewStepResultKind("prepare", true)).toBe("implementation-handover");
     expect(nodeResultKinds(plan, "plan")).toEqual([MULTI_REVIEW_STEP_TURNS.prepare.result]);
     expect(nodeResultKinds(plan, "review")).toEqual([MULTI_REVIEW_REVIEWER_RESULT_KIND]);
     expect(nodeResultKinds(plan, "consolidate")).toEqual([
@@ -382,9 +389,10 @@ describe("Multi Review template ↔ multi-review-service", () => {
   });
 
   test("automatic Address Findings reads the sealed package's recorded validation", () => {
-    // The engine's Address Findings carries the round's recorded validation
-    // (multiReviewAddressFindingsValidationInstruction); the graph node gets it
-    // from the package the reviewers read, through the built-in's package input.
+    // In the older order the engine's Address Findings carries the round's
+    // recorded validation (multiReviewAddressFindingsValidationInstruction). The
+    // graph node gets what the package records, in this order that nothing ran,
+    // through the built-in's package input.
     const address = agent(plan, "address-findings");
     expect(address.prompt).toEqual({ builtIn: "address-findings" });
     const packagePort = address.inputs.find((port) => port.name === "package");
@@ -401,7 +409,56 @@ describe("Multi Review template ↔ multi-review-service", () => {
     expect(reports.collect).toEqual({ ...REVIEW_FANOUT_FAN_IN });
   });
 
-  test("auto Address Findings and auto-PR routing", () => {
+  test("Address Findings, the tests and the pull request follow the engine's decisions", () => {
+    for (const autoFix of [false, true]) {
+      for (const autoPr of [false, true]) {
+        for (const report of FINDINGS) {
+          for (const state of ["passed", "failed", "incomplete"] as const) {
+            const workflow = {
+              autoAddressFindings: autoFix,
+              autoPr,
+              consolidatedReport: report,
+              testing: {
+                order: "after-fixes",
+                outcome: state === "passed" ? "passed" : "blocked",
+              },
+            } as MultiReviewWorkflow;
+            const clean = consolidatedReportIsClean(workflow);
+            const fixes = multiReviewAutoAddressFindingsDue(workflow);
+            // With findings and no automatic Address Findings, nothing is
+            // tested until the user starts something.
+            const tests = clean || fixes;
+            workflow.phase = fixes ? "interactive" : "ready";
+            if (tests) queueTestedAutoPr(workflow);
+            const ran = route(plan, {
+              params: { autoAddressFindings: autoFix, autoPr },
+              values: {
+                "plan.code": { headRef: "1" },
+                "consolidate.report": report,
+                "address-findings.result": { complete: true },
+                "address-findings.code": { headRef: "2" },
+                "test.results": { state },
+              },
+            });
+            expect({
+              fix: ran.has("address-findings"),
+              test: ran.has("test"),
+              pr: ran.has("pr"),
+              description: ran.has("describe-pr"),
+            }).toEqual({
+              fix: fixes,
+              test: tests,
+              pr: workflow.autoPrLaunch?.state === "pending",
+              description: workflow.autoPrLaunch?.state === "pending",
+            });
+          }
+        }
+      }
+    }
+  });
+
+  test("the older order: auto Address Findings and auto-PR routing", () => {
+    const older = compile(multiReviewValidateFirstTemplate()).plan!;
     for (const autoFix of [false, true]) {
       for (const autoPr of [false, true]) {
         for (const report of FINDINGS) {
@@ -415,7 +472,7 @@ describe("Multi Review template ↔ multi-review-service", () => {
             if (!fixes) queueCleanReviewAutoPr(workflow);
             else if (addressFindingsResultCompletes({ complete })) queueAutoPr(workflow);
             const engine = { fix: fixes, pr: workflow.autoPrLaunch?.state === "pending" };
-            const ran = route(plan, {
+            const ran = route(older, {
               params: { autoAddressFindings: autoFix, autoPr },
               values: { "consolidate.report": report, "address-findings.result": { complete } },
             });

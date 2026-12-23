@@ -87,6 +87,16 @@ describe("how another engine uses a checkout", () => {
     expect(multiReviewWorkspaceUse(bespokeReview("w1", "reviewing"))).toBe("read");
     expect(multiReviewWorkspaceUse(bespokeReview("w1", "cancelled"))).toBeNull();
     expect(multiReviewWorkspaceUse(graphReview("w2"))).toBeNull();
+    // Its graph run is over, and the review runs its own tests.
+    const testing = graphReview("w3");
+    expect(
+      multiReviewWorkspaceUse({
+        ...testing,
+        phase: "preparing",
+        graphRun: { ...testing.graphRun, settled: true },
+        testing: { order: "after-fixes", active: true },
+      }),
+    ).toBe("write");
     expect(multiReviewWorkspaceUse({ phase: "addressing-findings" })).toBeNull();
   });
 });

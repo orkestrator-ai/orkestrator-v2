@@ -3,12 +3,13 @@ import {
   readReviewValidationOutput,
   readReviewValidationTests,
 } from "../review/validation-service.js";
-import { scanEnvironmentTests } from "../test-selection/index.js";
+import { scanEnvironmentTests } from "../test-selection/scan-service.js";
 import { projectionWithoutMessages, readOmitMessages } from "../native-agent/index.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import type { RendererWorkflowRecord } from "./terminal.js";
 import {
   addressMultiReviewCommand,
+  runMultiReviewTestsCommand,
   cancelMultiReviewCommand,
   cancelReviewValidationCommand,
   deleteMultiReviewWorkflowCommand,
@@ -339,6 +340,12 @@ export function registerReviewWorkflowCommands(
     if (!context.multiReviews) throw new Error("Multi review supervisor is unavailable");
     const id = asNonBlankString(workflowId, "workflowId");
     return context.multiReviews.address(id).then(stripWorkflowSnapshotSecrets);
+  });
+  register(runMultiReviewTestsCommand, ({ workflowId, all }, context) => {
+    if (!context.multiReviews) throw new Error("Multi review supervisor is unavailable");
+    return context.multiReviews
+      .runTests(asNonBlankString(workflowId, "workflowId"), asRequiredBoolean(all, "all"))
+      .then(stripWorkflowSnapshotSecrets);
   });
   register(startMultiReviewCustomFixCommand, (args, context) => {
     if (!context.multiReviews) throw new Error("Multi review supervisor is unavailable");

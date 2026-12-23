@@ -1,0 +1,341 @@
+/**
+ * Runs a change's checked test list and records what it gave, for any workflow
+ * that keeps a {@link ChangeTestState} on its record: the build pipeline's Test
+ * step and Multi Review's.
+ *
+ * The run is the detached validation worker's: it queues for the machine,
+ * survives a backend restart and keeps finished commands. Everything needed is
+ * on the workflow's record, which a {@link ChangeTestSubject} reads and
+ * writes, so each pass re-derives what to do next. What a workflow does with
+ * the results (another fix, verification, a pull request) is its own.
+ */
+import { randomUUID } from "node:crypto";
+import { newChangeTestState, type ChangeTestState } from "@orkestrator/protocol/change-tests";
+import { formatLogError, type Logger } from "@orkestrator/protocol/logger";
+import {
+  isReviewValidationRun,
+  newReviewValidationRun,
+  type ReviewPackageReference,
+  type ReviewValidationRun,
+  type ReviewValidationTestReport,
+} from "@orkestrator/protocol/review-workflow";
+import { parseReviewPackageReference } from "../review/index.js";
+import { validationPreparation } from "../review/validation-service.js";
+import { checkTestList, earlierResults, listedTestFiles } from "./checker.js";
+import { parseChangeTestConfig } from "./config.js";
+import { planTestRun, runnableItems } from "./planner.js";
+import type { ChangeTestScan } from "./scanner.js";
+import {
+  markRunStarted,
+  MAX_TEST_RUN_ATTEMPTS,
+  requeueUnfinished,
+  settleTestRun,
+} from "./settle.js";
+
+/** Id prefix of a Test step's run and of the package that seals its results. */
+export const TEST_RUN_PREFIX = "change-tests-";
+
+/** The parts of a workflow's record the runner reads and writes. */
+export interface ChangeTestSubject {
+  readonly environmentId: string;
+  /** The round the sealed package names. */
+  readonly round: number;
+  tests: ChangeTestState | undefined;
+  /** The run in progress, or the newest one. */
+  run: ReviewValidationRun | undefined;
+  /** The sealed results of the newest finished run. */
+  resultPackage: ReviewPackageReference | undefined;
+  /** Drops the run, or a stopped copy of it, keeping whatever history the workflow keeps. */
+  archiveRun(run?: ReviewValidationRun): void;
+  save(): Promise<unknown>;
+  targetBranch(): Promise<string>;
+  /** What the package has to say beside the run's own limitations. */
+  limitations(): Promise<string[]>;
+  /**
+   * Set when the workflow goes on without a list from an agent, as long as
+   * Orkestrator or the project's rules found something to run. Says why.
+   */
+  readonly withoutList?: string;
+}
+
+export interface ChangeTestRunIo {
+  invoke<T>(command: string, args: Record<string, unknown>): Promise<T>;
+  /** Writes one file under `.orkestrator/review-artifacts/` in the workspace. */
+  writeArtifact(environmentId: string, path: string, contents: Buffer): Promise<void>;
+  log: Pick<
+    Logger<"test-step.run-started" | "test-step.commit-moved" | "test-step.report-unavailable">,
+    "info" | "warn"
+  >;
+  /** Names the workflow in log lines. */
+  logFields: Record<string, string>;
+}
+
+/**
+ * - `waiting`: a run is in progress, or starts on the next pass.
+ * - `settled`: every entry has its result, or no further run can give one.
+ * - `list-problem`: the list cannot run until someone corrects it; `repeated`
+ *   once a correction was asked for and did not help.
+ */
+export type ChangeTestAdvance =
+  | { kind: "waiting" }
+  | { kind: "settled" }
+  | { kind: "list-problem"; problem: string; repeated: boolean };
+
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** Whether a sealed package holds a Test step's results. */
+export function isTestRunPackage(reference: { id: string } | undefined): boolean {
+  return reference?.id.startsWith(TEST_RUN_PREFIX) === true;
+}
+
+/**
+ * Drops the run a restart, a retry or a new step replaces. Its entries go back
+ * to the queue unless they already have a result.
+ */
+export function forgetChangeTestRun(
+  subject: Pick<ChangeTestSubject, "tests" | "run" | "archiveRun">,
+  run: ReviewValidationRun | undefined = subject.run,
+): void {
+  const entry = subject.tests?.runs.find((candidate) => candidate.runId === run?.id);
+  if (entry) entry.completedAt ??= new Date().toISOString();
+  subject.archiveRun(run);
+}
+
+/** A person asked for the Test step again: every entry runs again, and says so. */
+export function requeueEveryTest(state: ChangeTestState | undefined): void {
+  if (!state) return;
+  for (const item of state.items) {
+    if (item.status !== "pending") item.rerunReason = "The Test step was started again.";
+    item.status = "pending";
+    delete item.coveredBy;
+  }
+  state.attempts = 0;
+  state.status = "listed";
+  delete state.repair;
+  delete state.listProblem;
+}
+
+/** Stops a run the workflow no longer waits for and keeps what it finished. */
+export async function stopChangeTestRun(
+  subject: ChangeTestSubject,
+  io: Pick<ChangeTestRunIo, "invoke">,
+): Promise<void> {
+  const run = subject.run;
+  if (!run) return;
+  let stopped = run;
+  if (run.status === "planned" || run.status === "running") {
+    const cancelled = await io.invoke<unknown>("cancel_review_validation", {
+      environmentId: subject.environmentId,
+      run,
+    });
+    if (isReviewValidationRun(cancelled)) stopped = cancelled;
+  }
+  forgetChangeTestRun(subject, stopped);
+}
+
+/** One pass of the Test step: check the list, start its run, follow it, or record it. */
+export async function advanceChangeTests(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+): Promise<ChangeTestAdvance> {
+  const state = (subject.tests ??= newChangeTestState());
+  const run = subject.run;
+  const started = run && state.runs.find((entry) => entry.runId === run.id);
+  if (run && started && !started.completedAt) return advanceRun(subject, io, state, run);
+  return startRun(subject, io, state);
+}
+
+/**
+ * Checks the list against the committed change and starts a run for what it
+ * still needs.
+ */
+async function startRun(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+  current: ChangeTestState,
+): Promise<ChangeTestAdvance> {
+  const { environmentId } = subject;
+  const scan = await io.invoke<ChangeTestScan>("scan_change_tests", {
+    environmentId,
+    targetBranch: await subject.targetBranch(),
+    listed: listedTestFiles(current),
+    since: earlierResults(current),
+  });
+  // Between two runs of one step on one commit the list is already checked.
+  const continues =
+    current.status === "running" && current.headRef === scan.head && !current.handovers?.length;
+  let state = current;
+  let config = parseChangeTestConfig(scan.config);
+  if (!continues) {
+    const checked = checkTestList({ state: current, scan, withoutList: subject.withoutList });
+    subject.tests = checked.state;
+    if (checked.problem) {
+      const repeated = current.listProblem !== undefined;
+      if (!repeated) checked.state.listProblem = checked.problem;
+      return { kind: "list-problem", problem: checked.problem, repeated };
+    }
+    ({ state, config } = checked);
+  }
+  if (runnableItems(state).length === 0) return { kind: "settled" };
+
+  const runId = `${TEST_RUN_PREFIX}${randomUUID()}`;
+  const planned = planTestRun({
+    state,
+    scan,
+    config,
+    listDirectory: `.orkestrator/review-artifacts/${runId}-files`,
+  })!;
+  for (const file of planned.listFiles) {
+    await io.writeArtifact(environmentId, file.path, Buffer.from(file.contents));
+  }
+  subject.archiveRun();
+  const run = newReviewValidationRun(runId, planned.plan);
+  markRunStarted(state, run, planned.itemsByCommand, runReason(state));
+  subject.run = run;
+  subject.resultPackage = undefined;
+  // The run is on the record before the worker starts, so a restart between
+  // the two finds it and starts it once.
+  await subject.save();
+  io.log.info("test-step.run-started", {
+    ...io.logFields,
+    runId,
+    commands: planned.plan.commands.length,
+    entries: state.runs.at(-1)?.items ?? 0,
+  });
+  return { kind: "waiting" };
+}
+
+/** Why there is more than one run, for the reader. */
+function runReason(state: ChangeTestState): string | undefined {
+  if (state.runs.length === 0) return undefined;
+  return runnableItems(state).some((item) => item.rerunReason)
+    ? "Some listed tests had to run again; each says why."
+    : "It runs listed tests that had not run yet.";
+}
+
+/** Follows the run and records it once it ends. */
+async function advanceRun(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+  state: ChangeTestState,
+  current: ReviewValidationRun,
+): Promise<ChangeTestAdvance> {
+  let run = current;
+  if (run.status === "planned" || run.status === "running") {
+    const next = await io.invoke<ReviewValidationRun>(
+      run.status === "planned" ? "start_review_validation" : "status_review_validation",
+      { environmentId: subject.environmentId, run },
+    );
+    // A long list makes a large record: write it only when something moved.
+    const changed = JSON.stringify(next) !== JSON.stringify(run);
+    run = next;
+    subject.run = run;
+    if (changed) await subject.save();
+    if (run.status === "planned" || run.status === "running") return { kind: "waiting" };
+  }
+  if (subject.resultPackage?.id !== run.id && !(await sealRun(subject, io, state, run))) {
+    return { kind: "waiting" };
+  }
+  settleTestRun(state, run, await testReports(subject, io, run));
+  // A stop or a pause is not the tests' doing.
+  if (run.status === "cancelled") state.attempts = Math.max(0, state.attempts - 1);
+  const produced = run.results.some(
+    (result) => result.status === "passed" || result.status === "failed",
+  );
+  if (run.status === "failed" && !produced && state.attempts >= MAX_TEST_RUN_ATTEMPTS) {
+    await subject.save();
+    throw new Error(run.error ?? "The test runner stopped before any listed test finished");
+  }
+  requeueUnfinished(state);
+  await subject.save();
+  return runnableItems(state).length === 0 ? { kind: "settled" } : { kind: "waiting" };
+}
+
+/**
+ * Seals the run's evidence and classifies its failures against the merge
+ * base, without asking GitHub. Resolves false when the commit moved under the
+ * run, which makes its results nobody's.
+ */
+async function sealRun(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+  state: ChangeTestState,
+  run: ReviewValidationRun,
+): Promise<boolean> {
+  const targetBranch = await subject.targetBranch();
+  const { round } = subject;
+  let generated: unknown;
+  try {
+    generated = await io.invoke<unknown>("generate_review_package", {
+      environmentId: subject.environmentId,
+      packageId: run.id,
+      round,
+      targetBranch,
+      // Whatever ended the run, its finished commands count.
+      preparation: validationPreparation(
+        run.status === "completed" ? run : { ...run, status: "cancelled" },
+        { allowCancelled: true },
+      ),
+      expectedHead: run.plan.headRef,
+      validationPlan: run.plan,
+      additionalLimitations: await subject.limitations(),
+      targetCi: false,
+    });
+  } catch (error) {
+    if (!/HEAD changed/.test(errorMessage(error)) || state.attempts >= MAX_TEST_RUN_ATTEMPTS) {
+      throw error;
+    }
+    io.log.warn("test-step.commit-moved", {
+      ...io.logFields,
+      runId: run.id,
+      error: formatLogError(error),
+    });
+    for (const item of state.items) {
+      if (item.runId === run.id && item.status === "pending") {
+        item.rerunReason = "The branch got a new commit while it ran.";
+      }
+    }
+    forgetChangeTestRun(subject, run);
+    await subject.save();
+    return false;
+  }
+  subject.resultPackage = parseReviewPackageReference(generated, {
+    id: run.id,
+    round,
+    targetBranch,
+  });
+  // The per-test reader finds the package through the saved record.
+  await subject.save();
+  return true;
+}
+
+async function testReports(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+  run: ReviewValidationRun,
+): Promise<Map<string, ReviewValidationTestReport>> {
+  const reports = new Map<string, ReviewValidationTestReport>();
+  for (const result of run.results) {
+    if (!result.stdoutPath) continue;
+    try {
+      reports.set(
+        result.id,
+        await io.invoke<ReviewValidationTestReport>("get_review_validation_tests", {
+          environmentId: subject.environmentId,
+          runId: run.id,
+          resultId: result.id,
+        }),
+      );
+    } catch (error) {
+      // The exit status still decides; only the detail per test is missing.
+      io.log.warn("test-step.report-unavailable", {
+        ...io.logFields,
+        runId: run.id,
+        resultId: result.id,
+        error: formatLogError(error),
+      });
+    }
+  }
+  return reports;
+}

@@ -324,6 +324,16 @@ export const startMultiReviewCommand = workflowCommand(
 
 export const addressMultiReviewCommand = workflowCommand("address_multi_review", workflowArgs);
 
+/**
+ * Starts the Test step of a review that tests after its fixes: from the
+ * report, which accepts its findings as they are, or again after it ended.
+ * `all` repeats the tests that passed too. An older backend does not know it.
+ */
+export const runMultiReviewTestsCommand = workflowCommand(
+  "run_multi_review_tests",
+  Schema.Struct({ workflowId: Schema.String, all: Schema.Boolean }),
+);
+
 export const startMultiReviewCustomFixCommand = workflowCommand(
   "start_multi_review_custom_fix",
   // `StartMultiReviewCustomAddressFindingsInput`, checked by its guard.
@@ -448,6 +458,7 @@ export const MULTI_REVIEW_COMMANDS = [
   getMultiReviewReviewerHistoryPageCommand,
   startMultiReviewCommand,
   addressMultiReviewCommand,
+  runMultiReviewTestsCommand,
   startMultiReviewCustomFixCommand,
   retryMultiReviewCommand,
   recoverMultiReviewFixSessionCommand,

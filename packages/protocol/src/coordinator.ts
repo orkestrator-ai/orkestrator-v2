@@ -981,16 +981,15 @@ export const COORDINATOR_PR_RULE =
   "Pull requests: workers never raise them. Ask each worker to commit and report, and tell it not to open a pull request. For a prompt environment, a Multi Review with auto-address findings and auto-PR raises the PR itself; otherwise use create_pr only after the review and Address Findings have finished. A pipeline environment (one a build pipeline runs, from start_build_pipeline or a Build button) has its own PR step. You are woken when a pull request you raised opens, conflicts, fails checks, becomes ready, merges or closes. On conflict call resolve_conflicts. Follow Authorized merge.";
 
 /**
- * Who runs full validation, told to every main coordinator verbatim.
+ * Who runs the tests, told to every main coordinator verbatim.
  *
  * Coordinators otherwise closed a worker's brief with "run the full suite once
- * and report", then started a Multi Review whose first step runs the same suite
- * against the same commit. Build pipelines already avoid this through
- * `test-step-prompts.ts` or, in the order with validation before review,
- * `IMPLEMENTATION_VALIDATION_HANDOFF`; this is the coordinator's equivalent.
+ * and report", then started a Multi Review that tests the same change itself.
+ * Build pipelines already avoid this through `test-step-prompts.ts` or, in the
+ * order with validation before review, `IMPLEMENTATION_VALIDATION_HANDOFF`; this is the coordinator's equivalent.
  */
 export const COORDINATOR_VALIDATION_RULE =
-  "Validation: Multi Review first runs the project's full validation; a build pipeline runs the tests its change needs after its fixes, so when review comes next never ask a worker for a full test suite, typecheck, lint or build pass, even in a last message before the review. Ask for the focused checks that cover its changes, with results in its report. State in every worker prompt whether review follows. When no review follows, explicitly ask the worker to run all validation required by the repository before handoff. When review follows, ask for a full run only if the user asks for one or its result is what you need, such as when diagnosing a suite failure.";
+  "Validation: Multi Review and build pipelines run the tests a change needs after their fixes, so when review comes next never ask a worker for a full test suite, typecheck, lint or build pass, even in a last message before the review. Ask for the focused checks that cover its changes, with results in its report. State in every worker prompt whether review follows. When no review follows, explicitly ask the worker to run all validation required by the repository before handoff. When review follows, ask for a full run only if the user asks for one or its result is what you need, such as when diagnosing a suite failure.";
 
 /**
  * How workers and verifiers report checks, in a main coordinator's Control MCP

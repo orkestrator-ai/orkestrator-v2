@@ -126,10 +126,23 @@ function scriptReport(h: Harness, findings: boolean): void {
   );
 }
 
+/** The inlined review's Test step, whose example result is a failure. */
+function scriptTests(h: Harness, state: "passed" | "failed"): void {
+  const example = graphTypeExample(h.plan, "validation-results@1") as Record<string, unknown>;
+  h.world.fakes.scripts.set("review/test", ({ port }) =>
+    port === "results"
+      ? state === "failed"
+        ? example
+        : { ...example, state, failures: [] }
+      : undefined,
+  );
+}
+
 describe("the §9.3 design bake-off with Multi Review inlined (item 402)", () => {
   test("findings are fixed inside the sub-graph and the parent opens the pull request", async () => {
     const h = await harness();
     scriptReport(h, true);
+    scriptTests(h, "passed");
     const run = await finish(h, (await launch(h)).id);
     expect(run.status).toBe("complete");
 
@@ -159,8 +172,13 @@ describe("the §9.3 design bake-off with Multi Review inlined (item 402)", () =>
     const build = only(run, "build");
     expect(only(run, "review/plan").inputs.code).toBe(build.outputs.code);
     const fixed = only(run, "review/address-findings").outputs.code;
-    expect(only(run, "describe-pr").inputs.code).toBe(fixed);
-    expect(only(run, "pr").inputs.code).toBe(fixed);
+    // The tests ran on the Fix's commit, and the parent ships what they passed on.
+    expect(only(run, "review/ready-to-test").inputs.code).toBe(fixed);
+    expect(only(run, "review/test").inputs.code).toBe(fixed);
+    expect(only(run, "review/tested").outlet).toBe("fixed");
+    const tested = only(run, "review/test").outputs.code;
+    expect(only(run, "describe-pr").inputs.code).toBe(tested);
+    expect(only(run, "pr").inputs.code).toBe(tested);
     expect(run.status === "complete" && only(run, "pr").outputs.pr).toBeDefined();
 
     // Child roles ran on the parent's bindings: reviewers on the reviewer
@@ -184,13 +202,27 @@ describe("the §9.3 design bake-off with Multi Review inlined (item 402)", () =>
   test("a clean review ships the reviewed branch through the sub-graph's clean output", async () => {
     const h = await harness();
     scriptReport(h, false);
+    scriptTests(h, "passed");
     const run = await finish(h, (await launch(h)).id);
     expect(run.status).toBe("complete");
     expect(only(run, "review/has-findings").outlet).toBe("clean");
     expect(states(run, "review/address-findings")).toEqual(["skipped"]);
     const reviewed = only(run, "review/plan").outputs.code;
-    expect(only(run, "pr").inputs.code).toBe(reviewed);
+    expect(only(run, "review/test").inputs.code).toBe(reviewed);
+    expect(only(run, "review/tested").outlet).toBe("clean");
+    expect(only(run, "pr").inputs.code).toBe(only(run, "review/test").outputs.code);
     expect(states(run, "pr")).toEqual(["complete"]);
+  });
+
+  test("failed tests end the review on neither output, so the parent opens no pull request", async () => {
+    const h = await harness();
+    scriptReport(h, false);
+    scriptTests(h, "failed");
+    const run = await finish(h, (await launch(h)).id);
+    expect(run.status).toBe("complete");
+    expect(states(run, "review/test")).toEqual(["complete"]);
+    expect(only(run, "review/tested").outlet).toBeUndefined();
+    expect(states(run, "pr")).toEqual(["skipped"]);
   });
 
   test("the parent's autoAddressFindings parameter passes through to the inlined Fix", async () => {

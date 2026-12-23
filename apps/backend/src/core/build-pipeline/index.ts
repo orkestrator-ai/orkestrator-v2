@@ -66,6 +66,16 @@ export {
 } from "./pipeline-worker-identity.js";
 export { observeUnattendedSession } from "./pass-observation.js";
 export {
+  currentListSection,
+  failedTestRules,
+  FINDING_LINES,
+  NO_TESTS_BETWEEN_FIXES,
+  pullRequestTestResults,
+  SHORTER_LIST_RULE,
+  TEST_LIST_RULES,
+  testResultsSection,
+} from "./test-step-prompts.js";
+export {
   addressFindingsPrompt,
   addressFindingsReportPrompt,
   addressFindingsValidationGuidance,
@@ -75,6 +85,7 @@ export {
   MULTI_REVIEW_STRUCTURED_VALIDATION_REPORTING,
   type ObservedWorktreeSnapshot,
   pullRequestDescriptionPrompt,
+  REFERENCE_UPDATE_RULE,
   resolveConflictsLocallyPrompt,
   REVIEW_PREPARATION_OUTPUT_CONTRACT,
   type ReviewWorktreeSnapshot,

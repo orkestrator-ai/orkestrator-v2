@@ -133,7 +133,7 @@ export function registerOperatorWorkflowTools(server: McpServer, caller: Control
     {
       title: "Read a Multi Review",
       description:
-        "One Multi Review's phase, error, Address Findings handoff and auto-address findings/auto-PR state. Check back with it rather than polling.",
+        "One Multi Review's phase, error, Address Findings handoff, tests and auto-address findings/auto-PR state. Check back with it rather than polling.",
       inputSchema: toolInput(Schema.Struct({ workflowId, nodeId: nodeIdField })),
       annotations: readAnnotations(),
     },

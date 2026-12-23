@@ -160,6 +160,8 @@ export interface GraphBuiltInPromptContext {
   addressFindingsPreExisting?: AddressFindingsPreExistingFailurePolicy;
   /** How strongly the run's reviews ask for tests; absent is `strict`. */
   reviewTestCoverage?: ReviewTestCoverageMode;
+  /** The review package was sealed without running anything: tests come after the fixes. */
+  testsRunLater?: boolean;
   /** Project notes, when the project has any. */
   notes?: string;
   /** The node's lens (replicated over lenses). */
@@ -259,7 +261,7 @@ export function graphBuiltInPromptText(context: GraphBuiltInPromptContext): stri
           (context.reviewInstruction?.trim() ? context.reviewInstruction : instruction),
       );
     case "consolidation":
-      return consolidationText(inputs, target, context.validationPlan, context.reviewTestCoverage);
+      return consolidationText(inputs, context);
     case "address-findings":
       inputs.optional("code");
       return addressFindingsText(
@@ -350,6 +352,7 @@ function discoveryReviewText(
     reviewPackage,
     reviewInstruction: instruction,
     testCoverage: context.reviewTestCoverage,
+    testsRunLater: context.testsRunLater,
     // The ticket context the Build Pipeline attaches to its reviewers.
     ...(task
       ? { context: buildPipelineReviewPackageContext({ taskSnapshot: task }, notes).context }
@@ -374,12 +377,7 @@ function discoveryReviewText(
   );
 }
 
-function consolidationText(
-  inputs: BuiltInInputs,
-  target: string,
-  validationPlan?: ReviewValidationPlan,
-  testCoverage?: ReviewTestCoverageMode,
-): string {
+function consolidationText(inputs: BuiltInInputs, context: GraphBuiltInPromptContext): string {
   const reports = inputs.list("reports").map((entry) => ({
     reviewerId: entry.artifactId,
     agent: entry.reviewer?.agent ?? UNKNOWN_REVIEWER_LABEL,
@@ -400,9 +398,10 @@ function consolidationText(
     // submission tool already fits the node's port tools.
     return createMultiReviewConsolidationPrompt({
       reports,
-      targetBranch: target,
-      validationPlan,
-      testCoverage,
+      targetBranch: context.targetBranch,
+      validationPlan: context.validationPlan,
+      testCoverage: context.reviewTestCoverage,
+      testsRunLater: context.testsRunLater,
       ...(reviewPackage ? { reviewPackage } : {}),
     });
   } catch (error) {

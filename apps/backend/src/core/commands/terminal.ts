@@ -12,7 +12,11 @@ import type {
 } from "../environments/index.js";
 import type { TerminalOutputBuffer, TerminalSessionConfig } from "../terminals/index.js";
 import { createLogger, type LogEventOf, type LogFields } from "@orkestrator/protocol/logger";
-import { omitMultiReviewListDetail } from "@orkestrator/protocol/multi-review";
+import {
+  omitMultiReviewListDetail,
+  omitMultiReviewTestDetail,
+  splitMultiReviewTesting,
+} from "@orkestrator/protocol/multi-review";
 import {
   extractMultiReviewLive,
   omitMultiReviewLive,
@@ -149,11 +153,12 @@ export function conditionalSnapshot<T>(
 export type RendererWorkflowRecord = Omit<
   PersistedMultiReviewWorkflow,
   "snapshot" | "controllerLease" | "addressFindingsRepair"
-> & { snapshot?: unknown };
+> & { snapshot?: unknown; testing?: unknown };
 
 /**
  * Project the renderer record without the controller lease, fence token
- * or Address Findings launch metadata.
+ * or Address Findings launch metadata. A Test step moves from the snapshot to
+ * the record, where an older client ignores it (`splitMultiReviewTesting`).
  */
 export function stripWorkflowRendererSecrets(
   workflow: PersistedMultiReviewWorkflow,
@@ -164,7 +169,10 @@ export function stripWorkflowRendererSecrets(
     ...rendererWorkflow
   } = workflow;
   if (workflow.snapshot === undefined) return rendererWorkflow;
-  return { ...rendererWorkflow, snapshot: stripWorkflowSnapshotSecrets(workflow.snapshot) };
+  return {
+    ...rendererWorkflow,
+    ...splitMultiReviewTesting(stripWorkflowSnapshotSecrets(workflow.snapshot)),
+  };
 }
 
 /**
@@ -197,7 +205,12 @@ export function workflowListRow(
 ): RendererWorkflowRecord & { detailOmitted?: true } {
   const row = stripWorkflowRendererSecrets(workflow);
   if (!omitDetail || row.snapshot === undefined) return row;
-  return { ...row, snapshot: omitMultiReviewListDetail(row.snapshot), detailOmitted: true };
+  return {
+    ...row,
+    snapshot: omitMultiReviewListDetail(row.snapshot),
+    ...(row.testing === undefined ? {} : { testing: omitMultiReviewTestDetail(row.testing) }),
+    detailOmitted: true,
+  };
 }
 
 /**

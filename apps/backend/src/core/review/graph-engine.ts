@@ -20,7 +20,14 @@
  * | `addresser` | `addressFindingsModel` |
  * | `describer` | the saved pull request default (the bespoke PR tab's) |
  *
- * Parameters: `autoAddressFindings`, `autoPr` and `targetBranch`. The review instruction
+ * A review that tests after its fixes (`workflow.testing`) runs only the
+ * review itself on the graph: preparation, sealing, the panel and
+ * consolidation. The service then continues with the same Address Findings,
+ * Test step and pull request as a bespoke review, so both engines give the
+ * same results, and `addresser` and `describer` have no node to bind to.
+ *
+ * Parameters: `autoAddressFindings`, `autoPr` (the older order only) and
+ * `targetBranch`. The review instruction
  * is the optional `reviewInstruction` run input (`markdown@1`), which the
  * discovery review's built-in writes where today's reviewer prompt has it.
  * The run id is derived from the workflow id (`multi-review-<id>`), so a
@@ -46,6 +53,7 @@ import {
   multiReviewGraphInstructionValue,
 } from "./graph-template.js";
 import { projectMultiReviewGraphRun } from "./graph-projection.js";
+import { isSupervisedPhase } from "./scheduling.js";
 import type { GraphRunsStorage } from "../storage/index.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
@@ -110,7 +118,7 @@ function binding(selection: MultiReviewModelSelection): GraphModelBinding {
 export function multiReviewGraphRoles(
   workflow: Pick<
     MultiReviewWorkflow,
-    "reviewers" | "reviewModel" | "consolidationModel" | "addressFindingsModel"
+    "reviewers" | "reviewModel" | "consolidationModel" | "addressFindingsModel" | "testing"
   >,
 ): Record<string, GraphModelBinding | GraphModelBinding[]> {
   const preparer = workflow.reviewModel ?? workflow.addressFindingsModel;
@@ -118,17 +126,24 @@ export function multiReviewGraphRoles(
     preparer: binding(preparer),
     reviewer: workflow.reviewers.map((reviewer) => binding(reviewer)),
     consolidator: binding(workflow.consolidationModel ?? preparer),
-    addresser: binding(workflow.addressFindingsModel),
+    ...(workflow.testing ? {} : { addresser: binding(workflow.addressFindingsModel) }),
   };
 }
 
 /** The parameter values a workflow's launch input gives the template. */
 export function multiReviewGraphParams(
-  workflow: Pick<MultiReviewWorkflow, "autoAddressFindings" | "autoPr" | "targetBranch">,
+  workflow: Pick<
+    MultiReviewWorkflow,
+    "autoAddressFindings" | "autoPr" | "targetBranch" | "testing"
+  >,
 ): Record<string, string | boolean> {
   return {
-    autoAddressFindings: workflow.autoAddressFindings === true,
-    autoPr: workflow.autoPr === true,
+    ...(workflow.testing
+      ? {}
+      : {
+          autoAddressFindings: workflow.autoAddressFindings === true,
+          autoPr: workflow.autoPr === true,
+        }),
     [MULTI_REVIEW_GRAPH_TARGET_BRANCH_PARAM]: workflow.targetBranch,
   };
 }
@@ -161,7 +176,10 @@ export class MultiReviewGraphEngine {
           params: multiReviewGraphParams(workflow),
           inputs: multiReviewGraphInputs(workflow),
         },
-        multiReviewGraphEngineTemplate({ targetBranch: workflow.targetBranch }),
+        multiReviewGraphEngineTemplate({
+          targetBranch: workflow.targetBranch,
+          testOrder: workflow.testing ? "after-fixes" : "before-review",
+        }),
         workflow.graphRun?.runId ?? multiReviewGraphRunId(workflow.id),
         // The review's own recorded mode, whatever the settings say by now.
         { requestedBy: "user", reviewTestCoverage: workflow.reviewTestCoverage ?? "strict" },
@@ -200,6 +218,12 @@ export interface MultiReviewGraphPassHost {
   ): Promise<{ workflow: MultiReviewWorkflow; token: string } | null>;
   save(workflow: MultiReviewWorkflow, token: string): Promise<MultiReviewWorkflow>;
   release(workflow: MultiReviewWorkflow, token: string): Promise<void>;
+  /**
+   * Decides what follows the report of a review that tests after its fixes:
+   * its graph run ends there, and the service runs Address Findings, the Test
+   * step and the pull request as it does for a bespoke review.
+   */
+  continueAfterReport(workflow: MultiReviewWorkflow, token: string): Promise<void>;
   /**
    * Run id → the revision this process last projected with nothing to save.
    * Process-local: a restart re-projects once.
@@ -283,6 +307,11 @@ export async function advanceMultiReviewGraph(
     }
   }
   host.projected.delete(runId);
+  if (next.testing && next.graphRun?.settled && next.phase === "ready") {
+    await host.continueAfterReport(next, token);
+  }
   const saved = await host.save(next, token);
-  if (saved.graphRun?.settled) await host.release(saved, token);
+  if (saved.graphRun?.settled && !isSupervisedPhase(saved.phase)) {
+    await host.release(saved, token);
+  }
 }

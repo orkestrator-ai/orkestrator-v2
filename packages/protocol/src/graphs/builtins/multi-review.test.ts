@@ -9,12 +9,20 @@ import {
 } from "../../review-fanout.js";
 import { compile, type GraphPlanAgentNode } from "../compile.js";
 import { GRAPH_TEMPLATE_BOUNDS } from "../grammar.js";
-import { MULTI_REVIEW_TEMPLATE_STAGES, multiReviewBuiltInTemplate } from "./multi-review.js";
+import {
+  MULTI_REVIEW_REVIEW_NODES,
+  MULTI_REVIEW_TEMPLATE_STAGES,
+  multiReviewBuiltInTemplate,
+  multiReviewValidateFirstTemplate,
+} from "./multi-review.js";
 
 // The engine-side pins (steps, routing, turns, role defaults) are in
 // apps/backend/src/core/graph/builtin-templates.test.ts.
-describe("Multi Review built-in ↔ the protocol's Multi Review contract", () => {
-  const template = multiReviewBuiltInTemplate();
+describe.each([
+  { order: "tests after the fixes", build: multiReviewBuiltInTemplate },
+  { order: "validates before the review", build: multiReviewValidateFirstTemplate },
+])("Multi Review template that $order ↔ the protocol's contract", ({ build }) => {
+  const template = build();
   const plan = compile(template).plan!;
 
   test("the panel is today's reviewer panel, 1 to 32", () => {
@@ -58,19 +66,38 @@ describe("Multi Review built-in ↔ the protocol's Multi Review contract", () =>
     const review = template.nodes.find((node) => node.id === "review");
     expect(review).toMatchObject({ replicate: { over: "panel", role: "reviewer" } });
   });
+});
+
+describe("the built-in Multi Review template", () => {
+  const template = multiReviewBuiltInTemplate();
 
   test("each stage is described by the nodes the stage map names", () => {
-    expect(new Set(Object.values(MULTI_REVIEW_TEMPLATE_STAGES))).toEqual(
+    expect(new Set<string>(Object.values(MULTI_REVIEW_TEMPLATE_STAGES))).toEqual(
       new Set([
         "prepare",
-        "validation",
+        "seal",
         "reviewer",
         "consolidate",
         "after-consolidation",
         "address-findings",
         "after-fix",
+        "test",
+        "after-test",
         "pr",
       ]),
     );
+  });
+
+  test("the review's own nodes come first, and nothing in them runs a test", () => {
+    const plan = compile(template).plan!;
+    expect(plan.order.slice(0, MULTI_REVIEW_REVIEW_NODES.length)).toEqual([
+      ...MULTI_REVIEW_REVIEW_NODES,
+    ]);
+    const seal = plan.nodes.find((node) => node.id === "package")!;
+    expect(seal.inputs.map((port) => port.type)).toEqual(["workspace@1"]);
+    const runners = plan.nodes.filter(
+      (node) => node.kind === "system" && node.inputs.some(({ name }) => name === "plan"),
+    );
+    expect(runners.map((node) => node.id)).toEqual(["test"]);
   });
 });

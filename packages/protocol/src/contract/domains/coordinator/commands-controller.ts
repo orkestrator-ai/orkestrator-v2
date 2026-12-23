@@ -330,6 +330,7 @@ export const launchControllerMultiReviewCommand = defineCommand({
     reservedId: arg,
     /** As on `start_controller_build_pipeline`. */
     reviewTestCoverage: arg,
+    pipelineTestOrder: arg,
   }),
   result: MultiReviewActionResultSchema,
   critical: ["reservedId"],

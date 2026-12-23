@@ -684,6 +684,7 @@ export function addressFindingsPrompt(
   findings: unknown,
   validationInstruction = "",
   tail = ADDRESS_FINDINGS_TAIL,
+  implementationMode: string = MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION,
 ): string {
   return `${wrapSystemInstructions(
     STRUCTURED_REVIEW_FINDINGS_FRAME_INSTRUCTION,
@@ -694,7 +695,7 @@ ${STRUCTURED_REVIEW_FINDINGS_FRAME_CLOSE}`,
 
 ${STRUCTURED_REVIEW_FINDINGS_PROMPT_CONTINUATION}
 
-${wrapSystemInstructions(tail, validationInstruction, MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION)}`;
+${wrapSystemInstructions(tail, validationInstruction, implementationMode)}`;
 }
 
 /** Maximum characters per legacy diagnostic stream in an inline prompt. */

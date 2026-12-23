@@ -22,6 +22,9 @@ export const PR_CHECK_CLAIMS_RULE =
  * - `reviewed-commits`: Multi Review's auto-PR after a clean report. The PR is
  *   exactly the reviewed commits; nothing uncommitted was reviewed, so nothing
  *   uncommitted is added.
+ * - `tested-commits`: Multi Review's auto-PR after its Test step. The PR is
+ *   exactly the commits the change's tests passed on, so nothing uncommitted is
+ *   added, whether or not Address Findings ran.
  * - `address-findings`: Multi Review's auto-PR after Address Findings. An
  *   uncommitted change is added only with evidence that it belongs to that
  *   work, and never one review preparation recorded as excluded.
@@ -33,6 +36,7 @@ export const PR_CHECK_CLAIMS_RULE =
 export type PRStagingPolicy =
   | { kind: "manual" }
   | { kind: "reviewed-commits"; reviewPackagePath?: string }
+  | { kind: "tested-commits"; reviewPackagePath?: string }
   | { kind: "address-findings"; reviewPackagePath?: string };
 
 /**
@@ -59,6 +63,8 @@ function preflightInventoryStep(targetBranch: string, policy: PRStagingPolicy): 
       return `1. Run \`git status --porcelain\` to find uncommitted changes. It shows a new directory as one entry, so also run \`${PR_ORKESTRATOR_FILES_LISTING}\` to list untracked Orkestrator \`.orkdes\` design files anywhere in the repository and an untracked \`orkestrator-ai.json\` project configuration at the repository root. Treat \`.orkdes\` design files and the repository-root \`orkestrator-ai.json\` as relevant by default, even when untracked. Either file alone is enough for a PR with no code changes or commits ahead of \`${targetBranch}\`. An \`orkestrator-ai.json\` below the repository root is an ordinary file with no default relevance.`;
     case "reviewed-commits":
       return `1. Run \`git status --porcelain\` to see the working tree. This PR follows a clean Multi Review, so it contains exactly the reviewed commits. No uncommitted change is relevant, including \`.orkdes\` design files and \`orkestrator-ai.json\`: each was either left out of review or changed after it. Leave them all untouched.${excludedPathsRule(policy.reviewPackagePath)}`;
+    case "tested-commits":
+      return `1. Run \`git status --porcelain\` to see the working tree. This PR follows a Multi Review whose tests passed on the current commit, so it contains exactly the committed change. No uncommitted change is relevant, including \`.orkdes\` design files and \`orkestrator-ai.json\`: none of it was tested. Leave them all untouched and name them in your report.${excludedPathsRule(policy.reviewPackagePath)}`;
     case "address-findings":
       return `1. Run \`git status --porcelain\` to find uncommitted changes. This PR follows Multi Review and Address Findings, which commits its own fixes. An uncommitted change is relevant only with evidence that it belongs to that Address Findings work, for example a diff that fixes one of the review's findings. \`.orkdes\` design files and \`orkestrator-ai.json\` get no default relevance here. When unsure, leave the change uncommitted and name it in your report.${excludedPathsRule(policy.reviewPackagePath)}`;
   }
@@ -70,6 +76,8 @@ function stagingDecisionStep(policy: PRStagingPolicy): string {
       return `2. ${PR_FILE_INSPECTION_RULE} Stage \`.orkdes\` design files and the repository-root \`orkestrator-ai.json\` unless they are explicitly excluded, clearly unrelated, or contain a secret or credential; leave such a file uncommitted and report it. Stage every other file, including an \`orkestrator-ai.json\` below the repository root, only when it clearly belongs to the completed workflow.`;
     case "reviewed-commits":
       return "2. Stage nothing: the PR is the reviewed commits. Skip Steps 1 and 2 and continue from Step 3.";
+    case "tested-commits":
+      return "2. Stage nothing: the PR is the tested commits. Skip Steps 1 and 2 and continue from Step 3.";
     case "address-findings":
       return `2. ${PR_FILE_INSPECTION_RULE} Stage a file only with evidence that it belongs to the Address Findings work and only when it contains no secret or credential. Never stage a path the review package excluded.`;
   }

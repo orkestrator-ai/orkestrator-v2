@@ -800,3 +800,21 @@ test("a recorded excuse policy, or none, dispatches today's prompt on every path
   expect(excuse).toEqual(none);
   for (const prompt of none) expect(prompt).not.toContain("Pre-existing repair");
 });
+
+test("a review that tests after its fixes sends its own prompt in a session of its own", async () => {
+  const agents = acceptingAgents("provider-fix-new");
+  const read = mock(verifiedPackage);
+  await dispatchMultiReviewAddressFindingsPrompt(
+    agents,
+    { ...packagedWorkflow, testing: { order: "after-fixes" } } as MultiReviewWorkflow,
+    undefined,
+    false,
+    read as typeof verifiedPackage,
+  );
+  const sent = agents.dispatchIntent.mock.calls[0]![0];
+  expect(sent.prompt).toContain("Packaged finding");
+  expect(sent.prompt).toContain("orkestrator-test-list");
+  // No validation ran before the review, so there is no evidence to hand over.
+  expect(sent.prompt).not.toContain("**Recorded validation**");
+  expect(read).not.toHaveBeenCalled();
+});

@@ -6,6 +6,7 @@ import {
   createResolveConflictsPrompt,
   type PRStagingPolicy,
 } from "@orkestrator/protocol/pr-prompt";
+import { pullRequestTestResults } from "../build-pipeline/index.js";
 import type { StorageService } from "../storage/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -146,16 +147,48 @@ export function addressFindingsResultCompletes(result: { complete: boolean }): b
 }
 
 /**
+ * Records the auto-PR intent of a review that tests after its fixes, in the
+ * same save as its passed Test step. Findings the user accepted count as a
+ * clean report: they ran the tests instead of addressing them.
+ */
+export function queueTestedAutoPr(workflow: MultiReviewWorkflow): void {
+  const testing = workflow.testing;
+  if (workflow.autoPr !== true || testing?.outcome !== "passed") return;
+  if (testing.autoPrProblem) {
+    skipAutoPr(workflow, testing.autoPrProblem);
+    return;
+  }
+  if (workflow.phase !== "ready") {
+    queueAutoPr(workflow);
+    return;
+  }
+  if (!testing.accepted && !consolidatedReportIsClean(workflow)) return;
+  const state = workflow.autoPrLaunch?.state;
+  if (state === "pending" || state === "launched") return;
+  workflow.autoPrLaunch = {
+    basis: "clean-review",
+    state: "pending",
+    requestId: `multi-review-pr:${workflow.id}`,
+  };
+}
+
+/**
  * Records the auto-PR intent in the same save as a consolidated report with
  * nothing to fix. No Address Findings runs, so the reviewed branch goes straight to the PR,
  * whether the review was started by the button, a coordinator, or any other
- * caller that turned auto-PR on.
+ * caller that turned auto-PR on. A review that tests after its fixes waits for
+ * its Test step instead ({@link queueTestedAutoPr}).
  */
 export function queueCleanReviewAutoPr(
   workflow: MultiReviewWorkflow,
   validationNeedsAttention = false,
 ): void {
-  if (workflow.autoPr !== true || validationNeedsAttention || !consolidatedReportIsClean(workflow))
+  if (
+    workflow.autoPr !== true ||
+    workflow.testing ||
+    validationNeedsAttention ||
+    !consolidatedReportIsClean(workflow)
+  )
     return;
   const state = workflow.autoPrLaunch?.state;
   if (state === "pending" || state === "launched") return;
@@ -257,15 +290,19 @@ export type AutoPrLaunchOutcome =
  * What the automatic PR may add beyond the reviewed commits. Unlike a Create
  * PR click, nobody asked for the tree's local edits: a clean review publishes
  * only the reviewed commits, and after Address Findings an uncommitted change
- * needs evidence that it belongs to that work. Both name the review package,
- * whose `uncommittedFiles` record what preparation left out of review.
+ * needs evidence that it belongs to that work. A review that tested its result
+ * publishes only the tested commits. All name the review package, whose
+ * `uncommittedFiles` record what preparation left out of review.
  */
 export function multiReviewAutoPrStagingPolicy(
-  workflow: Pick<MultiReviewWorkflow, "autoPrLaunch" | "reviewPackage">,
+  workflow: Pick<MultiReviewWorkflow, "autoPrLaunch" | "reviewPackage" | "testing">,
 ): PRStagingPolicy {
   const reviewPackagePath = workflow.reviewPackage?.filePath;
-  const kind =
-    workflow.autoPrLaunch?.basis === "clean-review" ? "reviewed-commits" : "address-findings";
+  const kind = workflow.testing
+    ? "tested-commits"
+    : workflow.autoPrLaunch?.basis === "clean-review"
+      ? "reviewed-commits"
+      : "address-findings";
   return reviewPackagePath ? { kind, reviewPackagePath } : { kind };
 }
 
@@ -290,6 +327,9 @@ export async function launchMultiReviewAutoPr(
       requestId,
       missingEnvironmentMessage: "Review environment no longer exists",
       stagingPolicy: multiReviewAutoPrStagingPolicy(workflow),
+      ...(workflow.testing?.tests
+        ? { testResults: pullRequestTestResults(workflow.testing.tests, "Multi Review") }
+        : {}),
     },
     beforeLaunch,
   );
@@ -315,6 +355,8 @@ export async function launchPrAgent(
     missingEnvironmentMessage?: string;
     /** Absent for a Create PR request, which stages as the button does. */
     stagingPolicy?: PRStagingPolicy;
+    /** What the launching workflow's own Test step recorded, for the description. */
+    testResults?: string;
   },
   beforeLaunch?: () => Promise<AutoPrLaunchOutcome | undefined>,
 ): Promise<AutoPrLaunchOutcome> {
@@ -339,7 +381,9 @@ export async function launchPrAgent(
       requestId,
       environmentId,
       agent: action.agent,
-      prompt: createPRPrompt(targetBranch, input.stagingPolicy),
+      prompt: [createPRPrompt(targetBranch, input.stagingPolicy), input.testResults]
+        .filter(Boolean)
+        .join("\n\n"),
       title: MULTI_REVIEW_AUTO_PR_TAB_TITLE,
       conversationMode: "build",
       // Automatic follow-ups never take focus; only a foreground click does.

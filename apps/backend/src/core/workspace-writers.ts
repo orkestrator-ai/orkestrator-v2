@@ -125,13 +125,14 @@ export function buildPipelineWorkspaceUse(snapshot: unknown): WorkspaceUse | nul
  * How a bespoke Multi Review uses its checkout: preparation (validation and
  * the package) and the backend Fix turn write; reviewers and consolidation
  * read. A graph-engine review (item 301) runs as a graph run and holds the
- * graph lock instead, so it is not counted twice. The interactive Fix tab is
+ * graph lock instead, so it is not counted twice; once that run settled, the
+ * Test step it goes on to is the review's own. The interactive Fix tab is
  * a person's agent tab and is not tracked.
  */
 export function multiReviewWorkspaceUse(snapshot: unknown): WorkspaceUse | null {
   if (!isMultiReviewWorkflow(snapshot)) return null;
   const workflow: MultiReviewWorkflow = snapshot;
-  if (workflow.engine === "graph") return null;
+  if (workflow.engine === "graph" && !workflow.graphRun?.settled) return null;
   switch (workflow.phase) {
     case "preparing":
     case "addressing-findings":

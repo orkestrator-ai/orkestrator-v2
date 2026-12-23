@@ -13,6 +13,7 @@ import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import {
   buildPipelineBuiltInTemplate,
   multiReviewBuiltInTemplate,
+  multiReviewValidateFirstTemplate,
 } from "@orkestrator/protocol/graphs/builtins";
 import {
   compile,
@@ -172,7 +173,9 @@ function scenario(names: {
   role: string;
   param: string;
 }) {
-  const plan = compile(multiReviewGraphEngineTemplate({ targetBranch: "main" })).plan!;
+  const plan = compile(
+    multiReviewGraphEngineTemplate({ targetBranch: "main", testOrder: "before-review" }),
+  ).plan!;
   const target = artifact({
     type: "workspace@1",
     producer: {
@@ -441,7 +444,8 @@ describe("graph vocabulary upgrade", () => {
   });
 
   test("the exact former built-in pin and saved child mock preset still compile", () => {
-    const builtin = multiReviewBuiltInTemplate();
+    // The template the pin named, before the built-in took its later order.
+    const builtin = multiReviewValidateFirstTemplate();
     const old = wrapper(
       "root",
       {

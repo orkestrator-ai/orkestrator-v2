@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1210,
-    "defined": 1210,
+    "commands": 1211,
+    "defined": 1211,
     "untyped": 0,
     "events": 49
   },
@@ -4631,7 +4631,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:4dd82d9f83b022290bda8b09fabfacec538bae963eca48ba8207f910b9187d71",
-      "resultDigest": "sha256:aac80fa22b6530b080ed6f70c0e9a9fd7e15b9f3e48203ea24c2e198c25db939"
+      "resultDigest": "sha256:931a27b69e376d2ea4a756541604384deeadcd9f604780a6aed687c9b8719ef9"
     },
     "get_native_agent_auth_status": {
       "domain": "native-sessions",
@@ -5872,7 +5872,7 @@
       "access": "internal",
       "read": false,
       "critical": ["reservedId"],
-      "argsDigest": "sha256:982fc4d1215fca653874d3449888a57730993b166544526fe91cd84857e90ff2",
+      "argsDigest": "sha256:43ca3d879f25e54a9a283925ebd44df524e6fc5af6ac3bf96cdad89410ef60c6",
       "resultDigest": "sha256:941dc72849ec5c916ec590504c3876143758e3c60b32358837af60d8cf6aca10"
     },
     "launch_controller_terminal": {
@@ -6422,7 +6422,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:0b2e499f47df3647e7e2ef688807367c7d3560a9fb0a0d23d61ba6af89c6bd38",
-      "resultDigest": "sha256:ae538d5db49fe5cf7a91e16eafc7b33c15de307aa82b75533e524d9f52199b28"
+      "resultDigest": "sha256:452735d5e6fe2a95bb49e11826611c7f2c20bdbb3ff0aab25bedc0f9a8e27049"
     },
     "list_native_agent_branches": {
       "domain": "native-sessions",
@@ -8654,6 +8654,15 @@
       "critical": [],
       "argsDigest": "sha256:fea22a198eeed53b67808ccb284d7098e7f6c0924968398a6cdcb3c85f614641",
       "resultDigest": "sha256:1b3f774aa813c844d15eec254eebc42f2a09e38f727d4e27e8b7bff3b9e22df0"
+    },
+    "run_multi_review_tests": {
+      "domain": "multi-review",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:948f79d48ba435d45d90f91592f9297b1d9de3dd835b9e1b0ec8fef272353d7c",
+      "resultDigest": "sha256:0555c595774d7825555cf7363a3f4214b227e6d0ae2cce9308e35aa18ec6112b"
     },
     "run_review_validation_command_now": {
       "domain": "multi-review",

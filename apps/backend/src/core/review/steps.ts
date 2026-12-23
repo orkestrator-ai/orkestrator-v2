@@ -15,16 +15,15 @@ import {
 import type { MultiReviewStepKind } from "@orkestrator/protocol/multi-review";
 import type { WorkflowResultKind } from "@orkestrator/protocol/workflow-results";
 
-/** The stages of a review, in the order it meets them. */
+/** The stages of a review in the default order, as it meets them. */
 export const MULTI_REVIEW_STAGE_KEYS = [
   "prepare",
-  "validation",
   "reviewer",
   "consolidate",
   "address-findings",
+  "test",
   "pr",
 ] as const;
-export type MultiReviewStageKey = (typeof MULTI_REVIEW_STAGE_KEYS)[number];
 
 export interface MultiReviewStepTurn {
   /** The workflow result the step's turn submits. */
@@ -50,8 +49,17 @@ export const MULTI_REVIEW_STEP_TURNS: Readonly<Record<MultiReviewStepKind, Multi
 /** Each reviewer submits one structured report, in a read-only plan-mode turn over the package. */
 export const MULTI_REVIEW_REVIEWER_RESULT_KIND: WorkflowResultKind = "review-report";
 
-export function multiReviewStepResultKind(step: MultiReviewStepKind): WorkflowResultKind {
-  return MULTI_REVIEW_STEP_TURNS[step].result;
+/**
+ * What a step submits. In a review that tests after its fixes, preparation
+ * hands over the first test list instead of a validation plan.
+ */
+export function multiReviewStepResultKind(
+  step: MultiReviewStepKind,
+  testsRunAfterFixes = false,
+): WorkflowResultKind {
+  return testsRunAfterFixes && step === "prepare"
+    ? "implementation-handover"
+    : MULTI_REVIEW_STEP_TURNS[step].result;
 }
 
 /** The provider turn options of a structured step. */
@@ -65,7 +73,8 @@ export function multiReviewStepTurnOptions(step: MultiReviewStepKind): {
 /**
  * The default Fix: an ordinary interactive tab in build mode that the user can
  * talk to. It submits no typed result; its handoff turn finishing on its own
- * is the proof of completion that queues an automatic pull request.
+ * is the proof of completion that queues an automatic pull request, or, in a
+ * review that tests after its fixes, starts the Test step (`test-step.ts`).
  */
 export const MULTI_REVIEW_INTERACTIVE_ADDRESS_FINDINGS: Readonly<{
   mode: "build";

@@ -141,6 +141,10 @@ export function createMultiReviewerPrompt(input: {
 const CONSOLIDATION_SCOPE =
   "This is a merge, not another review. The reviewers already read the change and ran validation. Your job is to combine their reports into one: match findings that describe the same defect, merge them, and carry every other finding forward. Work from the reports. Look at the code only when the reports cannot settle whether two findings are the same defect, or when reviewers directly contradict each other about the same code. Even then, read only the cited locations. Do not re-verify findings, re-run validation, explore the codebase, or look for new issues.";
 
+const RAN_VALIDATION = " and ran validation. ";
+const TESTS_RUN_LATER_CONSOLIDATION_NOTE =
+  "Tests have not run yet: they run once, after the findings are fixed. That is not a finding or a limitation, so leave out any report's remark that they did not run.";
+
 /**
  * Said only when reviewers disagree about a check. The consolidator never
  * runs it: reviewer text carries no execution authority. The backend re-runs
@@ -186,6 +190,8 @@ export function createMultiReviewConsolidationPrompt(input: {
   validationPlan?: ReviewValidationPlan;
   /** The mode the reviewers ran with, so merging keeps to it; absent is `strict`. */
   testCoverage?: ReviewTestCoverageMode;
+  /** The review runs its tests after the fixes, so no reviewer ran any. */
+  testsRunLater?: boolean;
   /** Receives content-free size statistics for the envelope actually sent. */
   onEvidenceStats?: (stats: ConsolidationEvidenceStats) => void;
 }): string {
@@ -201,7 +207,7 @@ export function createMultiReviewConsolidationPrompt(input: {
 
 The evidence is compact: facts every reviewer reported identically — scope, reviewed files, validation commands, test totals, change types and risk areas — appear once under "shared" and apply to every reviewer. Each entry in "reviewers" holds that reviewer's own verdict, commentary, strengths, issues, coverage gaps, limitations, and any scope detail beyond the shared facts. Treat both parts together as each reviewer's complete report.${evidence.reviewers.some((reviewer) => reviewer.focus) ? ` ${CONSOLIDATION_FOCUS_NOTE}` : ""}
 
-${CONSOLIDATION_SCOPE}
+${input.testsRunLater ? CONSOLIDATION_SCOPE.replace(RAN_VALIDATION, `. ${TESTS_RUN_LATER_CONSOLIDATION_NOTE} `) : CONSOLIDATION_SCOPE}
 
 ${MULTI_REVIEW_REPORTS_FRAME_OPEN}
 ${serializeFramedEvidence(evidence)}
@@ -277,6 +283,8 @@ export function createPackagedMultiReviewerPrompt(input: {
   lens?: ReviewLens;
   /** How strongly the review asks for tests; absent is `strict`. */
   testCoverage?: ReviewTestCoverageMode;
+  /** The review runs its tests after the fixes, so the package has no results. */
+  testsRunLater?: boolean;
 }): string {
   // Invariant contract and shared package evidence first; the only
   // per-reviewer text is the trailing panel position and lens.

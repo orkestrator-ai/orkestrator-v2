@@ -83,6 +83,7 @@ import { isStatusBackfill } from "./status-backfill.js";
 import { CoordinatorWorkerOutcomes } from "./worker-outcomes.js";
 import type { Environment } from "../models.js";
 import { buildPipelineStatus } from "./build-pipeline-status.js";
+import { reviewTestNotice } from "./review-test-status.js";
 export { buildPipelineStatus };
 import { hash, MAX_DETAILS, record, stalledSession, text } from "./status-support.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -210,6 +211,10 @@ export const MULTI_REVIEW_CANCELLED_NOTICE =
  * state, read on the next observation), or `pr-failed`. Closed, merged and
  * unknown PR states are reported as such. A skipped PR is reported on
  * `fix-done` with its reason.
+ *
+ * A review that tests after its fixes goes on from a clean report or a finished
+ * Address Findings to its Test step, so neither is news until the tests ended;
+ * a result that holds the review is `tests-failed`.
  */
 export function multiReviewStatus(
   snapshot: unknown,
@@ -224,8 +229,11 @@ export function multiReviewStatus(
     ? snapshot.addressFindingsSession
     : undefined;
   const autoPr = snapshot.autoPr === true;
-  // On the graph engine (item 301) a system step opens the pull request.
-  const graphEngine = snapshot.engine === "graph";
+  const tests = reviewTestNotice(snapshot);
+  const testLines = tests ? [boundedLine(tests.line)] : [];
+  // On the graph engine (item 301) a system step opens the pull request, unless
+  // the review tests after its fixes: then its graph run ends with consolidation.
+  const graphEngine = snapshot.engine === "graph" && !tests;
   const recordedPrLaunch =
     autoPr && record(snapshot.autoPrLaunch) ? snapshot.autoPrLaunch : undefined;
   // A clean report's PR speaks for the review only while it rests on that
@@ -238,7 +246,7 @@ export function multiReviewStatus(
     (cleanReviewPr
       ? phase === "ready" &&
         record(snapshot.consolidatedReport) &&
-        findingCounts(snapshot.consolidatedReport).total === 0
+        (tests !== undefined || findingCounts(snapshot.consolidatedReport).total === 0)
       : recordedPrLaunch.addressFindingsIdentity === undefined
         ? recordedPrLaunch.state !== "launched"
         : recordedPrLaunch.addressFindingsIdentity ===
@@ -251,7 +259,13 @@ export function multiReviewStatus(
   const prUrl = text(environment.prUrl);
   /** The PR step's own status once it settled, keyed to Address Findings or clean report that queued it. */
   const prStatus = (addressFindingsKey: string): CoordinatorStatus | null => {
-    const finished = cleanReviewPr ? "found nothing to fix" : "fix finished";
+    const finished = `${
+      !cleanReviewPr
+        ? "fix finished"
+        : findingCounts(snapshot.consolidatedReport).total === 0
+          ? "found nothing to fix"
+          : "findings were accepted"
+    }${tests ? ", its tests passed" : ""}`;
     if (prLaunch?.state === "launched") {
       const tab = text(prLaunch.tabId);
       const tools = [
@@ -322,6 +336,31 @@ export function multiReviewStatus(
         mode: "settled",
       };
     return null;
+  };
+  /** The Test step ended and no pull request speaks for the review. */
+  const testStatus = (base: string, details: string[], tools: string[]): CoordinatorStatus => {
+    const passed = tests!.outcome === "passed";
+    return {
+      key: `${passed ? "tests-passed" : "tests-failed"}:${base}${tests!.key}`,
+      state: passed ? "tests-passed" : "tests-failed",
+      tone: passed ? "success" : "attention",
+      terminal: false,
+      headline: passed ? "tests passed" : "tests are not passing",
+      details: [
+        ...details,
+        ...testLines,
+        // A blocked step's own line already gives the reason.
+        ...(passed && autoPr && recordedPrLaunch?.state === "skipped"
+          ? [
+              `No PR session started${text(recordedPrLaunch.message) ? `: ${boundedLine(recordedPrLaunch.message as string)}` : "."}`,
+            ]
+          : autoPr && !passed
+            ? ["No PR session started."]
+            : []),
+      ],
+      tools,
+      mode: "settled",
+    };
   };
   const reviewSession = record(snapshot.reviewSession)
     ? snapshot.reviewSession
@@ -421,6 +460,20 @@ export function multiReviewStatus(
       const pr = prStatus(readyKey);
       if (pr) return pr;
     }
+    // A clean report goes straight to its tests.
+    if (tests && !tests.outcome && findings.total === 0) return null;
+    if (tests?.outcome) {
+      return testStatus(
+        readyKey,
+        [`Consolidated report: ${findings.line}.`],
+        [
+          read,
+          ...(tests.outcome === "blocked" || findings.total > 0
+            ? [`address_multi_review { "workflowId": "${workflowId}" }`]
+            : []),
+        ],
+      );
+    }
     return {
       // A restarted consolidation reaches `ready` again with a new report.
       key: `ready:${readyKey}`,
@@ -430,6 +483,7 @@ export function multiReviewStatus(
       headline: findings.total > 0 ? "is ready to address" : "found nothing to fix",
       details: [
         `Consolidated report: ${findings.line}.`,
+        ...testLines,
         ...(cleanReviewPr && prLaunch
           ? [`No PR session started${prLaunchMessage ? `: ${prLaunchMessage}` : "."}`]
           : recordedPrLaunch?.state === "launched"
@@ -442,7 +496,7 @@ export function multiReviewStatus(
                 ]
               : autoPr
                 ? [
-                    "Auto-PR is on: once an Address Findings run started with address_multi_review completes, a PR session starts automatically.",
+                    `Auto-PR is on: once an Address Findings run started with address_multi_review completes${tests ? " and its tests pass" : ""}, a PR session starts automatically.`,
                   ]
                 : []),
       ],
@@ -459,6 +513,13 @@ export function multiReviewStatus(
       if (prLaunch?.state === "pending") return null;
       const pr = prStatus(addressFindingsKey);
       if (pr) return pr;
+      if (tests?.outcome) {
+        return testStatus(
+          addressFindingsKey,
+          [],
+          [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+        );
+      }
       return {
         key: `fix-done:${addressFindingsKey}`,
         state: "fix-done",
@@ -467,6 +528,7 @@ export function multiReviewStatus(
         headline: "Address Findings session finished its turn",
         details: [
           "The interactive Address Findings turn ended. Read its tab to confirm every finding was addressed.",
+          ...(tests ? ["Its tests did not run, because the turn did not finish."] : []),
           ...(recordedPrLaunch?.state === "launched" && !prLaunch
             ? [
                 "An earlier PR session started; its pull request does not confirm inclusion of this Address Findings run's changes. Review Address Findings and update the PR manually.",

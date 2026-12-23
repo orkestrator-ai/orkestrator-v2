@@ -1390,7 +1390,8 @@ places the user acts:
   carried over. Dismissal is a per-user view preference in the UI store
   (`coordinatorIntroDismissed`), not per project, since the model does not
   vary by project. The toolbar's **?** shows the same lines as a menu
-  whatever the conversation's state.
+  whatever the conversation's state. On a phone that menu also holds the
+  toolbar badge's content (see **The read-only tier** below).
 - **Side agents.** **New side agent**'s tooltip and a side composer's hint
   say that a side agent can read the project and talk to the main but cannot
   launch workers. On desktop a side composer has its own placeholder ("Ask a question
@@ -1421,6 +1422,11 @@ places the user acts:
   table below, the checkout path and context revision, and a link to
   **Settings → Coordinator**, where the safety level is set. Orkestrator's
   badge shows the home path and links to the home folder switch in that section.
+  On a phone a project coordinator's toolbar has no badge, so that it stays on
+  one line: the **?** menu shows the badge's content above the first-run
+  lines, and the **?** turns amber and names the tier in its accessible name
+  when the tier is not `enforced`. Orkestrator's home has no **?** and keeps
+  the badge.
   In the picker,
   each platform button keeps the tier in its accessible name and tooltip,
   and a platform with a qualification reason keeps its amber dot on the
@@ -2465,7 +2471,10 @@ it with `git show 0265e7882:docs/todo/coordinator-and-multi-review/4420-coordina
 ## Repository toolbar
 
 The toolbar shows the canonical path, branch, upstream freshness, ahead/behind
-state, local changes, and any retained Git error. **Refresh** fetches remote
+state, local changes, and any retained Git error. On a phone it is a single
+line that never wraps: **?**, Refresh, the branch, its status, Sync when it
+applies, and Pause. The branch and status shorten to fit, and the **?** menu
+shows both in full. **Refresh** fetches remote
 state. **Sync** performs only a fast-forward pull. Branch switching and sync are
 disabled for conflicted repositories, an ongoing merge or rebase, an occupied
 worktree branch, or an active coordinator turn. A dirty checkout blocks sync,

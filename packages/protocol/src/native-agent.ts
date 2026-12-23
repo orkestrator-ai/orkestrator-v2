@@ -890,6 +890,11 @@ export interface NativeAgentWaitingSteer {
   requestId: string;
   text: string;
   createdAt: string;
+  /**
+   * The agent gave it back unread. It returns to the queue once every steer
+   * beside it is decided, so there is nothing left to interrupt for.
+   */
+  unread?: true;
 }
 
 /**
@@ -1094,6 +1099,12 @@ export interface NativeAgentCapabilities {
      * ("Interrupt and send"). Without it a steer waits for that step.
      */
     interruptAndSend?: boolean;
+    /**
+     * The same for a steer that is already waiting (`waitingSteers`), through
+     * `interrupt_native_agent_waiting_steer`. Absent on a backend or bridge
+     * that predates it.
+     */
+    interruptWaitingSteer?: boolean;
     /** The backend's `/goal` loop runs on this platform (`docs/architecture/goals.md`). */
     goal?: boolean;
     /** `/subork` and the `ask_agents` tool work on this platform (`docs/architecture/suborks.md`). */
@@ -1282,6 +1293,7 @@ function platformCapabilities(agent: AgentPlatform): NativeAgentCapabilities {
         rewindFiles: true,
         steer: true,
         interruptAndSend: true,
+        interruptWaitingSteer: true,
       },
       // Questions through `AskUserQuestion`, plan approvals through
       // `ExitPlanMode`, tool approvals through `canUseTool` (raised only

@@ -91,6 +91,8 @@ ENV TZ="$TZ"
 # Essential in Debian and already present; it is named so the privilege drop's
 # dependency is explicit and stays in this one apt layer. libatomic1 is a shared
 # library the official Node.js 26 binary links against and the base image lacks.
+# python3 is Debian's interpreter with its standard library only: no pip, venv or
+# `python` command. A project that needs those declares them (aptPackages, mise).
 RUN apt-get update && apt-get install -y --no-install-recommends \
   ca-certificates \
   curl \
@@ -122,6 +124,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   locales \
   util-linux \
   libatomic1 \
+  python3 \
   && apt-get clean && rm -rf /var/lib/apt/lists/* \
   && sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen
 

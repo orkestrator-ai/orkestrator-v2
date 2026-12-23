@@ -33,7 +33,7 @@ export class HttpBridgeSteerQualification {
   private readonly logScope: string;
   private readonly qualified = new Map<
     string,
-    { generation: string; until: number; interrupt: boolean }
+    { generation: string; until: number; interrupt: boolean; interruptWaiting: boolean }
   >();
 
   constructor(
@@ -55,6 +55,13 @@ export class HttpBridgeSteerQualification {
     return (await this.supported(sessionId)) && this.qualified.get(sessionId)?.interrupt === true;
   }
 
+  /** Whether it can do that for a steer already waiting to be read. */
+  async waitingInterruptSupported(sessionId: string): Promise<boolean> {
+    return (
+      (await this.supported(sessionId)) && this.qualified.get(sessionId)?.interruptWaiting === true
+    );
+  }
+
   async supported(sessionId: string): Promise<boolean> {
     const generation = `${this.connection.baseUrl}\0${this.connection.authToken}`;
     const cached = this.qualified.get(sessionId);
@@ -66,6 +73,7 @@ export class HttpBridgeSteerQualification {
         generation,
         until: this.now() + STEER_QUALIFICATION_POSITIVE_TTL_MS,
         interrupt: answer.interrupt,
+        interruptWaiting: answer.interruptWaiting,
       });
       while (this.qualified.size > STEER_QUALIFICATION_CACHE_MAX_SESSIONS) {
         const oldest = this.qualified.keys().next().value;
@@ -76,7 +84,9 @@ export class HttpBridgeSteerQualification {
     return answer !== null;
   }
 
-  private async probe(sessionId: string): Promise<{ interrupt: boolean } | null> {
+  private async probe(
+    sessionId: string,
+  ): Promise<{ interrupt: boolean; interruptWaiting: boolean } | null> {
     const response = await bridgeFetch(
       this.connection,
       `/session/${encodeURIComponent(sessionId)}/steer/dispatch` +
@@ -108,7 +118,10 @@ export class HttpBridgeSteerQualification {
       return null;
     }
     log.recovered("steer.qualification-failed", this.logScope);
-    return { interrupt: body.interrupt === true };
+    return {
+      interrupt: body.interrupt === true,
+      interruptWaiting: body.interruptWaiting === true,
+    };
   }
 
   private noteRefused(kind: string, status: number): void {

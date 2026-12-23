@@ -387,3 +387,80 @@ for (const width of [1280, 390]) {
     await expect(page.getByTestId("native-steered")).toHaveText("");
   });
 }
+
+for (const width of [1280, 390]) {
+  test(`a waiting message has its own Interrupt and send at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/native-compose?interrupt&running");
+    const previewDir = path.resolve("output/visual-previews");
+    await mkdir(previewDir, { recursive: true });
+    const strip = page.getByTestId("compose-queue-strip");
+    const screenshot = (state: string) =>
+      page.screenshot({
+        path: path.join(
+          previewDir,
+          `waiting-interrupt-${state}-${width}-${test.info().project.name}.png`,
+        ),
+      });
+    const first = page.getByRole("button", {
+      name: "Interrupt and send waiting message 1 of 2: Check the staging logs before you change anything else",
+      exact: true,
+    });
+    await expect(first).toBeVisible();
+    // Words on a desktop; the icon alone, with room for a finger, on a phone.
+    await expect(first.getByText("Interrupt and send")).toBeVisible({ visible: width > 640 });
+    const box = (await first.boundingBox())!;
+    const bounds = (await strip.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+    if (width < 640) {
+      expect(box.width).toBeGreaterThanOrEqual(40);
+      expect(box.height).toBeGreaterThanOrEqual(40);
+    }
+    await screenshot("offered");
+
+    // With the keyboard: reached by Tab, pressed with Enter. The message leaves
+    // once it is read, and focus goes to the one after it.
+    const second = page.getByRole("button", { name: /then compare them with production$/i });
+    await first.focus();
+    await page.keyboard.press("Tab");
+    await expect(second).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(first).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("native-interrupted")).toHaveText("steer-waiting");
+    await expect(page.getByTestId("compose-waiting-message")).toHaveCount(1);
+    await expect(second).toBeFocused();
+
+    // An interrupt that is not confirmed keeps the message, with the reason in full.
+    await page.keyboard.press("Enter");
+    const problem = page.getByTestId("compose-waiting-message-problem");
+    await expect(problem).toContainText("still waiting for its current step");
+    expect(await problem.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await expect(second).toBeFocused();
+    await screenshot("unconfirmed");
+
+    await page.getByRole("button", { name: "Finish turn" }).click();
+    await expect(second).toHaveCount(0);
+    await expect(page.getByTestId("compose-waiting-message")).toHaveCount(1);
+  });
+}
+
+for (const width of [1280, 390]) {
+  test(`a message withdrawn for another one has no interrupt at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/native-compose?interrupt&running&returning");
+    const rows = page.getByTestId("compose-waiting-message");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText("Goes back to the queue");
+    await expect(rows.first().getByRole("button")).toHaveCount(0);
+    await expect(rows.last().getByRole("button")).toHaveCount(1);
+    const previewDir = path.resolve("output/visual-previews");
+    await mkdir(previewDir, { recursive: true });
+    await page.screenshot({
+      path: path.join(
+        previewDir,
+        `waiting-interrupt-returning-${width}-${test.info().project.name}.png`,
+      ),
+    });
+  });
+}

@@ -46,13 +46,21 @@ async function fixture(
     key: string;
     queueKey: string;
     steers: ReturnType<typeof mock>;
+    /** "Interrupt and send" for a steer that already waits. */
+    interrupts: ReturnType<
+      typeof mock<NonNullable<NativeAgentRuntimeProvider["interruptForWaitingSteer"]>>
+    >;
     sent: () => Array<{ text: string; requestId: string | undefined }>;
     /** What the provider says of every steer, or only of the one with this text. */
     answer: (status: ProviderSteerDispatchStatus, text?: string) => void;
     turn: (status: "running" | "idle") => void;
     asked: () => number;
   }) => Promise<void>,
-  options: { agent?: Agent; interruptSupported?: boolean } = {},
+  options: {
+    agent?: Agent;
+    interruptSupported?: boolean;
+    waitingInterruptSupported?: boolean;
+  } = {},
 ): Promise<void> {
   const agent = options.agent ?? "claude";
   const identity = { environmentId: "env-1", agent, logicalSessionKey: "env-env-1:waiting" };
@@ -77,7 +85,21 @@ async function fixture(
       reading: "waiting",
     }),
   );
+  const interrupts = mock(
+    async (
+      _sessionId: string,
+      requestId: string,
+      _expectedRunId: string,
+    ): Promise<NativeAgentSessionActionOutcome> => ({
+      outcome: "applied",
+      requestId,
+      reading: "waiting",
+      interrupted: true,
+    }),
+  );
   Object.assign(stub.provider, {
+    waitingSteerInterruptSupported: async () => options.waitingInterruptSupported ?? true,
+    interruptForWaitingSteer: interrupts,
     activeSteerRun: async () =>
       status === "running" ? { state: "running", runId: "run-1" } : { state: "idle" },
     steerInterruptSupported: async () => options.interruptSupported ?? true,
@@ -103,6 +125,7 @@ async function fixture(
         key,
         queueKey: `${agent}\0${identity.logicalSessionKey}`,
         steers,
+        interrupts,
         sent: () =>
           stub.send.mock.calls.map(([, text, sendOptions]) => ({
             text,
@@ -593,6 +616,134 @@ describe("interrupt and send", () => {
         ).rejects.toThrow("cannot stop its current step");
         expect(steers).not.toHaveBeenCalled();
         expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([item]);
+      }, options);
+    });
+  }
+});
+
+describe("interrupt and send for a steer that already waits", () => {
+  type Context = Parameters<Parameters<typeof fixture>[0]>[0];
+  const steer = async ({ service, identity }: Context, ...texts: string[]) => {
+    for (const text of texts) {
+      await service.performProjectionAction({ ...identity, action: { kind: "steer", text } });
+    }
+  };
+  const waitingIds = async ({ storage, key }: Context) =>
+    ((await storage.getNativeAgentSession(key))?.waitingSteers ?? []).map(
+      ({ requestId }) => requestId,
+    );
+
+  test("names the message and its run to the bridge, and sends no second copy", async () => {
+    await fixture(async (context) => {
+      const { service, storage, identity, key, steers, interrupts, answer, sent } = context;
+      expect((await service.getProjection(identity))?.capabilities?.actions).toMatchObject({
+        interruptWaitingSteer: true,
+      });
+      await steer(context, "Use bun instead");
+      const [requestId] = await waitingIds(context);
+      expect(await service.interruptWaitingSteer({ ...identity, requestId: requestId! })).toEqual({
+        outcome: "applied",
+        requestId,
+        reading: "waiting",
+        interrupted: true,
+      });
+      const { providerSessionId } = (await storage.getNativeAgentSession(key))!;
+      expect(interrupts.mock.calls).toEqual([[providerSessionId, requestId!, "run-1"]]);
+      // Still followed as waiting until the provider says it was read.
+      expect(await waitingIds(context)).toEqual([requestId!]);
+      answer("dispatched");
+      await until(async () => (await waitingIds(context)).length === 0);
+      // Pressed on a row that has just been read.
+      expect(
+        await service.interruptWaitingSteer({ ...identity, requestId: requestId! }),
+      ).toBeNull();
+      expect(interrupts).toHaveBeenCalledTimes(1);
+      expect(steers).toHaveBeenCalledTimes(1);
+      expect(sent()).toEqual([]);
+    });
+  });
+
+  test("keeps the others in their order, ahead of what was queued", async () => {
+    await fixture(async (context) => {
+      const { service, storage, identity, queueKey, interrupts, answer } = context;
+      await steer(context, "first", "second", "third");
+      await storage.enqueuePromptQueueMessage(queueKey, "env-1", tail);
+      const ids = await waitingIds(context);
+      interrupts.mockImplementationOnce(async (_session, requestId) => {
+        // The bridge withdrew the others for it, and reports them one by one.
+        answer("absent", "third");
+        answer("absent", "first");
+        return { outcome: "applied", requestId, reading: "waiting", interrupted: true };
+      });
+      await service.interruptWaitingSteer({ ...identity, requestId: ids[1]! });
+      answer("dispatched", "second");
+      await until(async () => (await waitingIds(context)).length === 0);
+      expect((await storage.getPromptQueue(queueKey))?.messages).toMatchObject([
+        { text: "first" },
+        { text: "third" },
+        { id: tail.id },
+      ]);
+    });
+  });
+
+  for (const outcome of ["unknown", "mismatch"] as const) {
+    test(`leaves it waiting, unsent, when the answer is ${outcome}`, async () => {
+      await fixture(async (context) => {
+        const { service, storage, identity, key, queueKey, steers, interrupts, sent } = context;
+        await steer(context, "Use bun instead");
+        const [requestId] = await waitingIds(context);
+        interrupts.mockImplementationOnce(async () => ({ outcome }));
+        expect(await service.interruptWaitingSteer({ ...identity, requestId: requestId! })).toEqual(
+          { outcome },
+        );
+        expect(await waitingIds(context)).toEqual([requestId!]);
+        expect((await storage.getNativeAgentSession(key))?.pendingSteer).toBeUndefined();
+        expect((await storage.getPromptQueue(queueKey))?.messages ?? []).toEqual([]);
+        expect(steers).toHaveBeenCalledTimes(1);
+        expect(sent()).toEqual([]);
+      });
+    });
+  }
+
+  test("does not interrupt for one already proven unread, which is on its way to the queue", async () => {
+    await fixture(async (context) => {
+      const { service, storage, identity, key, interrupts, answer } = context;
+      await steer(context, "first", "second");
+      const [first] = await waitingIds(context);
+      answer("absent", "first");
+      await until(async () =>
+        Boolean((await storage.getNativeAgentSession(key))?.waitingSteers?.[0]?.unread),
+      );
+      // Its row says so, and offers no interrupt; the other still waits.
+      await until(async () =>
+        Boolean((await service.getProjection(identity))?.waitingSteers?.[0]?.unread),
+      );
+      expect((await service.getProjection(identity))?.waitingSteers?.[1]).not.toHaveProperty(
+        "unread",
+      );
+      expect(await service.interruptWaitingSteer({ ...identity, requestId: first! })).toEqual({
+        outcome: "idle",
+        requestId: first,
+      });
+      expect(interrupts).not.toHaveBeenCalled();
+    });
+  });
+
+  for (const [name, options] of [
+    ["a bridge that predates it", { waitingInterruptSupported: false }],
+    ["another agent", { agent: "cursor" }],
+  ] as const) {
+    test(`is neither offered nor tried on ${name}`, async () => {
+      await fixture(async (context) => {
+        const { service, identity, interrupts } = context;
+        const actions = (await service.getProjection(identity))?.capabilities?.actions;
+        expect(actions?.interruptWaitingSteer ?? false).toBe(false);
+        await steer(context, "Use bun instead");
+        const [requestId] = await waitingIds(context);
+        await expect(
+          service.interruptWaitingSteer({ ...identity, requestId: requestId! }),
+        ).rejects.toThrow("cannot stop its current step for a waiting message");
+        expect(interrupts).not.toHaveBeenCalled();
       }, options);
     });
   }

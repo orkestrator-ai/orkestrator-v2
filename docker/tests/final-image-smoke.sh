@@ -5,6 +5,8 @@
 #   bash docker/tests/final-image-smoke.sh <image>
 #
 # - the real entrypoint reaches ready for this boot as the node user;
+# - `python3` and its standard library work for the node user, declaring it in
+#   `aptPackages` changes nothing, and a project's own mise Python comes first;
 # - the manifest exists and every agent/runtime version it names is the one
 #   the installed CLI reports;
 # - every bridge the manifest lists starts from its built entry point and
@@ -63,6 +65,48 @@ echo "ok   entrypoint ready (node)"
 in_container() {
     docker exec -u node "$RUN" bash -c "$1"
 }
+
+# Debian's python3, standard library only. Checked by name first, so an image
+# built without it says which tool is missing.
+in_container 'command -v python3 >/dev/null' || fail "the image is missing python3"
+python_version="$(in_container 'python3 --version')" || fail "python3 is not runnable"
+docker exec -i -u node "$RUN" python3 -I - <<'PYTHON' || fail "python3's standard library does not work for node"
+import io, json, sqlite3, ssl, subprocess, sys, zipfile
+
+assert json.loads(json.dumps({"a": [1]})) == {"a": [1]}
+assert sqlite3.connect(":memory:").execute("select 1 + 1").fetchone() == (2,)
+assert ssl.create_default_context().get_ca_certs(), "no CA certificates loaded"
+archive = io.BytesIO()
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as target:
+    target.writestr("a.txt", "zipped")
+with zipfile.ZipFile(archive) as source:
+    assert source.read("a.txt") == b"zipped"
+child = subprocess.run([sys.executable, "-c", "print('child')"], capture_output=True, text=True, check=True)
+assert child.stdout == "child\n"
+PYTHON
+# A project that already lists python3 in aptPackages: setup calls this
+# installer, which has nothing to do and needs no network.
+in_container 'sudo -n /usr/local/bin/orkestrator-apt-install python3' >/dev/null \
+    || fail "the aptPackages installer refused the installed python3"
+# A project's own mise Python (a stand-in, since there is no network) wins over
+# the image's, through the PATH every backend-launched process gets.
+docker run --rm -i --network none --user node --label "orkestrator-image-smoke=$RUN" \
+    --entrypoint bash "$IMAGE" -s <<'MISE_PYTHON' >/dev/null || fail "a project's mise Python does not come before the image's python3"
+set -euo pipefail
+install=$(mktemp -d)
+mkdir "$install/bin"
+printf '#!/bin/sh\necho "Python 3.0.0-project"\n' >"$install/bin/python3"
+chmod +x "$install/bin/python3"
+mise link python@3.0.0 "$install"
+cd "$(mktemp -d)"
+printf '[tools]\npython = "3.0.0"\n' >mise.toml
+mise trust
+mise reshim
+. /usr/local/bin/orkestrator-runtime-env.sh
+orkestrator_source_runtime_env
+test "$(python3 --version)" = "Python 3.0.0-project"
+MISE_PYTHON
+echo "ok   python3 (${python_version#Python }, standard library, node)"
 
 manifest="$(docker exec "$RUN" cat "$MANIFEST")" || fail "no image manifest at $MANIFEST"
 field() {

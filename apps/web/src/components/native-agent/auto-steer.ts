@@ -189,6 +189,56 @@ export function deliveredSteerMessage(
     : delivered;
 }
 
+/** On a message withdrawn for another one: it is queued again once that one is read. */
+export const RETURNING_TO_QUEUE_NOTE = "Goes back to the queue";
+
+/**
+ * What to tell the user after "Interrupt and send" on a message that was
+ * already waiting. `problem` belongs on the message's own row, which is still
+ * there: nothing was confirmed to have stopped, and nothing was sent again.
+ * `null` means it no longer waited when the backend looked.
+ */
+export function waitingInterruptNotice(
+  outcome: NativeAgentSessionActionOutcome | null,
+  label: string,
+): NonNullable<AutoSteerNotice> | { problem: string } {
+  switch (outcome?.outcome) {
+    case undefined:
+      return {
+        tone: "info",
+        message: "That message was no longer waiting, so nothing was interrupted.",
+      };
+    case "applied":
+      if (outcome.interrupted) {
+        return { tone: "success", message: deliveredSteerMessage(outcome, label, "") };
+      }
+      return outcome.reading === "waiting"
+        ? {
+            problem: `${label} did not confirm that it stopped. This message is still waiting for its current step.`,
+          }
+        : {
+            tone: "info",
+            message: `${label} had just read your message, so nothing was interrupted.`,
+          };
+    case "idle":
+      return {
+        tone: "info",
+        message: `${label} did not read this message, so it goes back to the queue.`,
+      };
+    case "mismatch":
+      return {
+        problem: "The turn this message was sent to is not running, so nothing was interrupted.",
+      };
+    default:
+      return { problem: unconfirmedWaitingInterrupt() };
+  }
+}
+
+/** The answer was lost: the row stays, and the backend follows what became of it. */
+export function unconfirmedWaitingInterrupt(reason?: string): string {
+  return `The interrupt could not be confirmed${reason ? ` (${reason})` : ""}. This message was not sent again.`;
+}
+
 /**
  * What to tell the user after auto-steering a just-queued message. `null`
  * outcome means the message had already left the queue (the turn ended and the

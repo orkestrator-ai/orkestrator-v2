@@ -596,6 +596,16 @@ export function createWorkflowsApi(client: BackendClient) {
     return asWebModel(native().steer_native_agent_queued_prompt(input));
   }
 
+  /** Only where `capabilities.actions.interruptWaitingSteer` is set. */
+  async function interruptNativeAgentWaitingSteer(input: {
+    environmentId: string;
+    agent: NativeAgentClientPlatform;
+    logicalSessionKey: string;
+    requestId: string;
+  }): Promise<NativeAgentSessionActionOutcome | null> {
+    return asWebModel(native().interrupt_native_agent_waiting_steer(input));
+  }
+
   async function performNativeAgentSessionAction(input: {
     environmentId: string;
     agent: NativeAgentClientPlatform;
@@ -1094,6 +1104,7 @@ export function createWorkflowsApi(client: BackendClient) {
     forkNativeAgentSession,
     updateNativeAgentControls,
     steerNativeAgentQueuedPrompt,
+    interruptNativeAgentWaitingSteer,
     performNativeAgentSessionAction,
     listNativeAgentBranches,
     performNativeAgentMcpAction,
@@ -1166,6 +1177,7 @@ export const {
   forkNativeAgentSession,
   updateNativeAgentControls,
   steerNativeAgentQueuedPrompt,
+  interruptNativeAgentWaitingSteer,
   performNativeAgentSessionAction,
   listNativeAgentBranches,
   performNativeAgentMcpAction,

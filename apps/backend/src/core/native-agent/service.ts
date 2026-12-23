@@ -2620,6 +2620,13 @@ export class NativeAgentService {
     return this.promptDispatch.steerQueuedPrompt(input);
   }
 
+  /** Stop the running step so a steer that is already waiting is read next. */
+  interruptWaitingSteer(
+    input: NativeAgentProjectionInput & { requestId: string },
+  ): Promise<NativeAgentSessionActionOutcome | null> {
+    return this.promptDispatch.interruptWaitingSteer(input);
+  }
+
   async updateProjectionControls(
     input: NativeAgentProjectionInput & {
       update: NativeAgentControlUpdate;

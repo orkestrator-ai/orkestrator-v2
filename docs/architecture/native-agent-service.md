@@ -340,6 +340,19 @@ The urgent message goes ahead of steers already waiting, which return to the
 queue. The outcome carries `interrupted: true` only when the CLI confirmed that
 it stopped the step.
 
+A steer that already waits has the same button on its own row. That is a
+separate command, `interrupt_native_agent_waiting_steer`, because the message
+must not be sent as a new one: it names the waiting steer, and the bridge takes
+that steer back, interrupts and sends it again. It is offered as
+`capabilities.actions.interruptWaitingSteer`, which the bridge has to confirm
+(`interruptWaiting` on its steer-dispatch answer), so an older bridge or backend
+shows no button. The answer never removes the record. The steer stays in
+`waitingSteers` until the reads above say what became of it, so a lost reply can
+neither lose the message nor send it twice; the row then says that Claude did
+not confirm it stopped. A steer withdrawn for another one stays listed, marked
+`unread`, until every steer beside it is decided; its row says that it goes back
+to the queue and has no button.
+
 Build pipeline and review workers have no session record. Each owner of their
 messages follows an unread steer itself, with the same three answers:
 
@@ -351,7 +364,8 @@ messages follows an unread steer itself, with the same three answers:
   mail store, and the drain asks about it (see
   [agent-messaging.md](agent-messaging.md)).
 
-"Interrupt and send" is not offered in the pipeline message box yet (to-do
+"Interrupt and send" is not offered in the pipeline message box yet, on a queued
+message or a waiting one (to-do
 [8395](../todo/coordinator-and-multi-review/8395-worker-steer-unread-at-stop.md)).
 
 ## Resume and the tab that holds a conversation

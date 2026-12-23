@@ -41,6 +41,7 @@ const STEER_UUID = "22222222-2222-4222-8222-222222222222";
 const STEER_TEXT = "STEER-MARK";
 const EARLIER_UUID = "33333333-3333-4333-8333-333333333333";
 const EARLIER_TEXT = "EARLIER-MARK";
+const AGAIN_UUID = "44444444-4444-4444-8444-444444444444";
 const COMMAND_SECONDS = 8;
 const STEER_AT_MS = 1_000;
 const ACT_AT_MS = 3_500;
@@ -59,7 +60,13 @@ type Scenario = {
     // "Interrupt and send": the message is written once the interrupt is
     // answered. `withdraw` first takes back the message written before it.
     | "interrupt-then-send"
-    | "withdraw-interrupt-then-send";
+    | "withdraw-interrupt-then-send"
+    // The same for a message that is already waiting: it and one written
+    // before it are taken back together, and it is written again.
+    | "take-back-interrupt-send-again"
+    // The command is moved to the background, so the message is read, and is
+    // then asked back.
+    | "take-back-once-read";
   /**
    * The command runs in the continuation a finished background task starts,
    * which no message of the client asked for.
@@ -85,6 +92,8 @@ export type SteerPriorityOutcome = {
   results: Array<{ subtype: string; terminalReason: string | null; answers: string[] }>;
   /** The CLI's own record of the message, in order. */
   steerLifecycle: string[];
+  /** With "send again": its record under the uuid it was sent again with. */
+  againLifecycle?: string[];
   /** The control request's answer, or the error it threw. */
   act?: string;
   /** With `withdraw`: the CLI's record of the message written before the steer. */
@@ -135,6 +144,16 @@ export const STEER_PRIORITY_SCENARIOS = {
     batch: [slow],
     priority: "next",
     act: "withdraw-interrupt-then-send",
+  },
+  "two waiting, both withdrawn, interrupt, then the second again": {
+    batch: [slow],
+    priority: "next",
+    act: "take-back-interrupt-send-again",
+  },
+  "next, withdrawn once read": {
+    batch: [slow],
+    priority: "next",
+    act: "take-back-once-read",
   },
   "continuation, interrupt, then next": {
     batch: [slow],
@@ -233,6 +252,9 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
     reloadShowsSteer: false,
     ...(scenario.act === "withdraw-interrupt-then-send"
       ? { earlierLifecycle: [], earlierCopies: 0 }
+      : {}),
+    ...(scenario.act === "take-back-interrupt-send-again"
+      ? { againLifecycle: [], earlierLifecycle: [], earlierCopies: 0 }
       : {}),
   };
   let commandAsked = false;
@@ -353,6 +375,14 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
                 if (commandStartedAt || !commandAsked) return {};
                 commandStartedAt = Date.now();
                 const sendsLater = scenario.act?.endsWith("then-send") === true;
+                if (scenario.act === "take-back-interrupt-send-again") {
+                  timers.push(
+                    setTimeout(
+                      () => push(EARLIER_TEXT, EARLIER_UUID, scenario.priority),
+                      STEER_AT_MS / 2,
+                    ),
+                  );
+                }
                 if (!sendsLater || scenario.act === "withdraw-interrupt-then-send") {
                   timers.push(
                     setTimeout(
@@ -397,13 +427,23 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
         outcome.act = String(await control.backgroundTasks("toolu_fixture_0"));
         return;
       }
+      // In the SDK's runtime but not its declarations, like `cancelQueued`.
+      const takeBack = (uuid: string): Promise<boolean> =>
+        (
+          control as unknown as { cancelAsyncMessage: (uuid: string) => Promise<boolean> }
+        ).cancelAsyncMessage(uuid);
+      if (scenario.act === "take-back-once-read") {
+        await control.backgroundTasks("toolu_fixture_0");
+        while (!steerSeen) await Bun.sleep(5);
+        outcome.act = `withdrawn: ${String(await takeBack(STEER_UUID))}`;
+        return;
+      }
       let withdrawn = "";
       if (scenario.act === "withdraw-interrupt-then-send") {
-        // In the SDK's runtime but not its declarations, like `cancelQueued`.
-        const { cancelAsyncMessage } = control as unknown as {
-          cancelAsyncMessage: (uuid: string) => Promise<boolean>;
-        };
-        withdrawn = `withdrawn: ${String(await cancelAsyncMessage.call(control, EARLIER_UUID))}; `;
+        withdrawn = `withdrawn: ${String(await takeBack(EARLIER_UUID))}; `;
+      } else if (scenario.act === "take-back-interrupt-send-again") {
+        const both = await Promise.all([takeBack(STEER_UUID), takeBack(EARLIER_UUID)]);
+        withdrawn = `withdrawn: ${both.join(",")}; `;
       }
       // `cancelQueued` is in the SDK's runtime but not its declarations.
       const interrupt = control.interrupt.bind(control) as (options?: {
@@ -414,6 +454,7 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
       );
       const names = (uuids?: string[]) => (uuids ?? []).map(inputName).join(",") || "none";
       if (scenario.act.endsWith("then-send")) push(STEER_TEXT, STEER_UUID, scenario.priority);
+      if (scenario.act.endsWith("send-again")) push(STEER_TEXT, AGAIN_UUID, scenario.priority);
       outcome.act = `${withdrawn}still queued: ${names(receipt?.still_queued)}; cancelled: ${names(receipt?.cancelled)}`;
     } catch (error) {
       outcome.act = `threw: ${error instanceof Error ? error.message : String(error)}`;
@@ -427,6 +468,7 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
         sessionId = frame.session_id;
       if (frame.type === "command_lifecycle") {
         if (frame.command_uuid === STEER_UUID) outcome.steerLifecycle.push(String(frame.state));
+        if (frame.command_uuid === AGAIN_UUID) outcome.againLifecycle?.push(String(frame.state));
         if (frame.command_uuid === EARLIER_UUID)
           outcome.earlierLifecycle?.push(String(frame.state));
       } else if (frame.type === "result") {
@@ -466,6 +508,7 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
 function inputName(uuid: string): string {
   if (uuid === PROMPT_UUID) return "prompt";
   if (uuid === STEER_UUID) return "steer";
+  if (uuid === AGAIN_UUID) return "steer again";
   return uuid === EARLIER_UUID ? "earlier" : "other";
 }
 

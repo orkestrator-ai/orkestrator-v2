@@ -504,3 +504,25 @@ merge base `7bfd213d3`, on a shared 12-core Linux host.
 - The unchanged spec then passed alone on both projects (24.2 s).
 - The branch moves this hook's reading of the root zoom into a shared helper
   that returns the same value. No assertion, deadline, retry or skip changed.
+
+## Recurrence (2026-12-23) during phone Coordinator toolbar review
+
+On `mobile-layout-5c7961c55232-r1`, merge base `bd810837c`, on a shared Linux
+host. `mise run flaky:recurrence -- 6460` reported this case open.
+
+- Desktop `closing a OpenCode tab keeps the conversation; resume restores it
+  and the next prompt continues it` (`e2e/CloseRetention.spec.ts:338`) still
+  found one `Close` button after the reload, for the full 30 s, at line 388.
+  This was in `mise run test:browser` on `0e6591c4b` (2,476 passed, 194
+  skipped, one unrelated failure); the runner's retry passed.
+- **Host load does not explain it.** The same assertion failed again with one
+  worker and no retries, with load averages of 1.6 to 6.2 read just after the
+  run: `mise run test:logged -- --name close-ret -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts --project desktop-chromium --workers=1 --retries=0`
+  (19 passed, one failed). The case alone, with
+  `--grep "closing a OpenCode tab keeps" --repeat-each 3`, failed one of three,
+  then passed three of three.
+- The test reloads right after an OpenCode close: the other platforms first
+  wait for their bridge's close request, OpenCode waits for nothing. Whether
+  the reload overtakes saving the closed tab is **not proven**; start there.
+- The branch changes only the Coordinator toolbar. No assertion, deadline,
+  retry or skip changed.

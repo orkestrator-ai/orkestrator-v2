@@ -441,7 +441,11 @@ export const CONTRACT_SCENARIOS = [
       expect(status).toBe(200);
       // A bridge that can tell whether the model read a steer also reports
       // `reading`, which claims no more about an unknown one than `dispatch`.
-      const { interrupt: _interrupt, ...answer } = body as Record<string, unknown>;
+      const {
+        interrupt: _interrupt,
+        interruptWaiting: _interruptWaiting,
+        ...answer
+      } = body as Record<string, unknown>;
       expect(answer).toEqual({
         dispatch: "unknown",
         ...("reading" in answer ? { reading: "unknown" } : {}),

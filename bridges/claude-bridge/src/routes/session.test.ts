@@ -120,6 +120,11 @@ const mockResolveClaudeCommandInvocation = mock<
 const mockReadSessionMcpServers = mock(async () => []);
 const mockPerformSessionMcpAction = mock(async () => ({ ok: true }));
 const mockSteerClaudeSession = mock(async () => "applied" as const);
+const mockInterruptForWaitingClaudeSteer = mock(async (..._args: unknown[]) => ({
+  outcome: "applied" as const,
+  reading: "waiting" as const,
+  interrupted: true,
+}));
 const mockAnswerIdleSteerPrompt = mock(async () => "There is no active Claude turn to steer.");
 const mockReadClaudeSteerDispatch = mock(() => "dispatched" as const);
 const mockReadClaudeSteerReading = mock(async () => "waiting" as const);
@@ -248,6 +253,7 @@ mock.module("../services/session-manager.js", () => ({
   readClaudeSteerDispatch: mockReadClaudeSteerDispatch,
   readClaudeSteerReading: mockReadClaudeSteerReading,
   claudeSteerInterrupted: mockClaudeSteerInterrupted,
+  interruptForWaitingClaudeSteer: mockInterruptForWaitingClaudeSteer,
   configureClaudeSession: mockConfigureClaudeSession,
   refreshClaudeContextUsage: mockRefreshClaudeContextUsage,
   assertClaudeRuntimeAccepts: mockAssertClaudeRuntimeAccepts,
@@ -2642,7 +2648,26 @@ describe("session routes", () => {
         dispatch: "dispatched",
         reading: "waiting",
         interrupt: true,
+        interruptWaiting: true,
       });
+    });
+
+    test("interrupts for a waiting steer by its id and run", async () => {
+      const send = (body: Record<string, unknown>) =>
+        jsonRequest("POST", "/session/s-1/steer/interrupt", body);
+      const res = await send({ requestId: "steer-1", expectedRunId: "run-1" });
+      expect(res.status).toBe(200);
+      expect(await jsonBody(res)).toEqual({
+        outcome: "applied",
+        reading: "waiting",
+        interrupted: true,
+      });
+      expect(mockInterruptForWaitingClaudeSteer.mock.calls).toEqual([["s-1", "steer-1", "run-1"]]);
+      expect((await send({ requestId: "steer-1" })).status).toBe(400);
+      expect((await send({ expectedRunId: "run-1" })).status).toBe(400);
+      // Valid JSON without fields to read.
+      expect((await jsonRequest("POST", "/session/s-1/steer/interrupt", null)).status).toBe(400);
+      expect(mockInterruptForWaitingClaudeSteer).toHaveBeenCalledTimes(1);
     });
 
     test("returns the definitive capacity refusal contract", async () => {

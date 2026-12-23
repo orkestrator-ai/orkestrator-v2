@@ -170,6 +170,23 @@ export function reserveInterruptingSteer(
   return reserved;
 }
 
+/** Stop waiting for the result of a steer the CLI does not have. */
+export function releaseSteerInput(turn: TurnState, uuid: string): void {
+  turn.steerUuids.delete(uuid);
+  turn.unansweredSteerUuids.delete(uuid);
+}
+
+/**
+ * Count `next` in place of a steer the CLI gave back, which no result will
+ * name, ahead of an interrupt. In one step: a result that arrived between the
+ * two would end the turn, or leave it waiting for a message never sent.
+ */
+export function replaceSteerInput(turn: TurnState, withdrawn: string, next: string): boolean {
+  if (!turn.runtime || turn.runtime.latestTurn !== turn.thisTurn) return false;
+  releaseSteerInput(turn, withdrawn);
+  return reserveInterruptingSteer(turn, next) === true;
+}
+
 export function pushSteerInput(
   turn: TurnState,
   message: SDKUserMessage,

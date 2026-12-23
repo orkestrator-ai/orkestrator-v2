@@ -5,6 +5,7 @@ import type {
   NormalizedMessage,
   PermissionMode,
   PromptOptions,
+  SdkResultMessage,
   SessionState,
 } from "../types/index.js";
 import type { ClaudeAccountSwitchRefusal } from "./claude-account-switch.js";
@@ -174,6 +175,12 @@ export interface TurnState {
   latestSteerUuid: string | undefined;
   /** The steer the running step was interrupted for, until that step's result. */
   interruptingSteerUuid: string | undefined;
+  /**
+   * The last result, when it was skipped because a steer was still to run and
+   * nothing has run since. If that steer then never runs, no other result is
+   * due, and this one ends the turn (`settleSupersededResult`).
+   */
+  supersededResult: SdkResultMessage | undefined;
   receivedResult: boolean;
   /**
    * Unlike `receivedResult`, never reset: a task notification re-arms the turn
@@ -315,6 +322,7 @@ export function createTurnState(
     awaitingContinuation: false,
     latestSteerUuid: undefined,
     interruptingSteerUuid: undefined,
+    supersededResult: undefined,
     receivedResult: false,
     receivedPromptResult: false,
     settlingResult: false,

@@ -1,14 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { controlOnlyQuery } from "./control-only-query.js";
-import type { McpServerStatus, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { McpServerStatus, Query } from "@anthropic-ai/claude-agent-sdk";
 import type {
   NativeAgentMcpServer,
   NativeAgentMcpServerAction,
   NativeAgentSteerRejectedOutcome,
 } from "@orkestrator/protocol/native-agent";
 import { idleSteerPromptReply } from "@orkestrator/protocol/agent-slash-commands";
-import { createLogger } from "@orkestrator/protocol/logger";
-import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { mcpScope, type McpServerLayers } from "./mcp-runtime-status.js";
 import {
@@ -28,15 +26,17 @@ import {
   awaitSteerReading,
   currentRolloutOffset,
   durableClaudeSessionId,
+  outcomeOfReading,
   persistSteerJournal,
   rememberSteer,
   readClaudeSteerReading,
+  steerInputMessage,
   steerInputUuid,
   trackWaitingSteer,
   untrackWaitingSteer,
 } from "./claude-steer-delivery.js";
+import { interruptForSteer, withdrawEarlierSteers } from "./claude-steer-interrupt.js";
 import { idleSteerUserMessageId, recordPromptDispatch } from "./session-manager-lifecycle.js";
-import { diagnosticErrorClass } from "./session-manager-prompt-turn-lifecycle.js";
 import { ultracodeFlagSetting } from "./ultracode.js";
 import type {
   ClaudeQueryControl,
@@ -45,9 +45,8 @@ import type {
   SessionState,
 } from "../types/index.js";
 
-const log = createLogger("bridge.claude");
-
 export { readClaudeSteerReading } from "./claude-steer-delivery.js";
+export { interruptForWaitingClaudeSteer } from "./claude-steer-interrupt.js";
 export { readClaudeAuthStatus } from "./claude-sign-in.js";
 
 export function resetClaudeCatalogCachesForTesting(): void {
@@ -368,54 +367,6 @@ export async function performSessionMcpAction(
   }
 }
 
-/** How long an "Interrupt and send" waits for each of the CLI's answers. */
-const STEER_INTERRUPT_WAIT_MS = 2_000;
-
-/**
- * Stop the current step for a steer that is about to be pushed. Best effort:
- * where it fails, the steer waits for the step like any other. Whether the CLI
- * confirmed it is what the user is told, so a timeout is not a success.
- *
- * Not `priority: "now"`: a running command ignores that and runs to its end,
- * while an interrupt stops it at once (`test-fixtures/claude-steer-priority.json`).
- * The turn is not marked as stopped by the user: the steer continues it, and
- * the interrupted result is skipped as superseded.
- */
-async function interruptForSteer(control: ClaudeQueryControl): Promise<boolean> {
-  if (!control.interrupt) return false;
-  try {
-    return (await boundedWait(control.interrupt(), STEER_INTERRUPT_WAIT_MS)).settled;
-  } catch (error) {
-    log.warn("steer.interrupt-failed", { errorClass: diagnosticErrorClass(error) });
-    return false;
-  }
-}
-
-/**
- * Take back the steers the CLI has not read, so the urgent one is what Claude
- * reads next. The CLI reports each as `cancelled`, which makes it `unread`, and
- * the backend returns it to the queue. One it is already reading stays.
- *
- * One at a time by id rather than `interrupt({ cancelQueued: true })`: that
- * also drops the report of a background command that has just finished, which
- * a stop can afford and a turn that continues cannot.
- */
-async function withdrawEarlierSteers(
-  session: SessionState,
-  control: ClaudeQueryControl,
-): Promise<void> {
-  const waiting = Array.from(session.waitingSteers?.keys() ?? []);
-  if (!waiting.length || !control.cancelAsyncMessage) return;
-  try {
-    await boundedWait(
-      Promise.all(waiting.map((uuid) => control.cancelAsyncMessage!(uuid))),
-      STEER_INTERRUPT_WAIT_MS,
-    );
-  } catch (error) {
-    log.warn("steer.withdraw-failed", { errorClass: diagnosticErrorClass(error) });
-  }
-}
-
 /**
  * Write `text` into the running turn as a mid-turn message.
  *
@@ -505,15 +456,7 @@ export async function steerClaudeSession(
   await steerTestHooks?.afterPersistPrepared?.();
   if (!preparedOk) return "unknown";
 
-  const message: SDKUserMessage = {
-    type: "user",
-    message: { role: "user", content: [{ type: "text", text }] },
-    parent_tool_use_id: null,
-    priority: "next",
-    uuid: uuid as SDKUserMessage["uuid"],
-    session_id: session.sdkSessionId,
-    ...(options.relayed === true ? { isSynthetic: true } : {}),
-  };
+  const message = steerInputMessage(session, uuid, text, options.relayed === true);
   await steerTestHooks?.beforePushInput?.();
   // Every await above and below can outlast the turn. The turn that follows is
   // another run: it must neither be interrupted nor be handed this steer.
@@ -564,13 +507,6 @@ export async function steerClaudeSession(
     return "unknown";
   }
   return outcomeOfReading(entry.reading);
-}
-
-/** A steer already settled when its sender is answered must not read as delivered. */
-function outcomeOfReading(
-  reading: ClaudeSteerJournalEntry["reading"],
-): "applied" | "idle" | "unknown" {
-  return reading === "unread" ? "idle" : reading === "unknown" ? "unknown" : "applied";
 }
 
 /** Whether the CLI confirmed the interrupt an "Interrupt and send" asked for. */

@@ -54,6 +54,8 @@ describe("createOrkestratorScriptPrompt", () => {
       expect(prompt).toContain("at most 32 names");
       expect(prompt).toContain("no versions (`name=1.2`)");
       expect(prompt).toContain("Move an existing `root` step that only runs `apt-get install`");
+      expect(prompt).toContain("Python 3 (`python3` with its standard library only)");
+      expect(prompt).toContain("list `python3-pip` or `python3-venv` when the project needs one");
     }
   });
 

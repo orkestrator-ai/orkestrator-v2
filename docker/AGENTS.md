@@ -114,8 +114,8 @@ then the bridge bundles, then the small scripts. Declare each version `ARG`
 just before the step that uses it, never in a block above earlier steps: every
 `RUN` after an `ARG` carries its value in the cache key, so a block of agent
 pins above the browser rebuilt (and re-pulled) Chromium on every CLI bump. Each global `npm install -g`
-ends with `npm cache clean --force` in the same `RUN`, and there is one apt
-layer; add packages to it rather than running `apt-get update` again.
+ends with `npm cache clean --force` in the same `RUN`. Keep one apt layer:
+add packages to it, never a second `apt-get update`.
 
 Developer tooling:
 - Git, GitHub CLI (`gh`), git-delta, and SSH with GitHub/GitLab/Bitbucket host
@@ -124,9 +124,10 @@ Developer tooling:
   trusted mise config path because repository setup already runs inside the
   container boundary. The `node` user's interactive zsh loads the hook, and
   backend-launched processes promote mise shims through the shared runtime-env
-  helper; root terminals have the CLI but do not load the interactive hook.
-- Playwright CLI plus its pinned Chromium build (see below).
-- ripgrep, fzf, jq, tmux, nano, vim, less, curl, wget, and `en_US.UTF-8`.
+  helper; root terminals have the CLI but not the hook.
+- Playwright CLI and pinned Chromium (below).
+- ripgrep, fzf, jq, tmux, nano, vim, less, curl, wget, `en_US.UTF-8` and
+  `python3` (standard library only, no pip or venv).
 - `workspace-setup.sh` clones from the project's read-only Git mirror when the
   backend names one in `ORKESTRATOR_GIT_MIRROR` (`git-mirror=1`). It must never
   stop setup: any problem falls through to the ordinary clone

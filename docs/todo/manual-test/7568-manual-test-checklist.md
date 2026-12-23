@@ -281,9 +281,13 @@ user's real install.
 Updated 2026-12-22: the user approved network-bytes 3001 and 3002, so their two
 decision items are ticked. Their checks over a real link stay open.
 
+Updated 2026-12-23 for ork-1144. Task 1 gained the keep-awake flame's check on
+computers that really go to sleep, under Cross-cutting, and its item count was
+recounted.
+
 ### Tasks
 
-1. **Manual tests and live checks** (405 items): run each check under
+1. **Manual tests and live checks** (409 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -967,6 +971,7 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 
 #### Cross-cutting
 
+- [ ] **[1144](../../architecture/keep-awake.md) Kanban ticket ork-1144: the keep-awake flame on computers that really sleep.** Agents tested only the request and its release, never a real sleep. On a Mac, a Windows PC and a Linux desktop with GNOME or KDE (each a machine you can leave alone), set the system to sleep after a few minutes idle and the screen to turn off sooner. With the flame out, leave the computer idle: it must sleep. Light the flame and leave it idle for twice that time: the screen must turn off and the computer must stay awake (a `while :; do date; sleep 30; done` log has no gap; on macOS `pmset -g assertions` lists the app). Quit with the flame lit: the computer must sleep again. Reopen: the flame is lit and the computer stays awake. On a laptop on battery, close the lid with the flame lit and note what happens. On Hyprland or Sway, click it: expect the "no power service" message and an unlit flame. Then restore your power settings. Record: the app version, OS and desktop, and the result of each step; reply to the coordinator (a failure becomes a new to-do).
 - [ ] **1202 (retired) task 1: `gh-spawn` per hour for the PR monitor (BG-6 batching, BG-13).** You need a `gh` login that can see a repository with open PRs: ideally three or more on one GitHub host, at least one with pending checks and one quiet (no pending checks, auto-merge off). Use your own install, or a `mise run dev:test` profile you sign `gh` into. Run Orkestrator idle for one hour on `0bd214ee` and for one hour on current `main`, each from its own worktree, with the same environments and PRs. At the start and end of each hour, read the `gh-spawn` counter per job kind from `get_recurring_work_diagnostics` (or the `recurringWork` block of `/__orkestrator/metrics`). Record: `gh-spawn` per hour per job kind on both commits, the number of open PRs and how many were quiet, and any rate-limit cooldown seen. Reply to the coordinator. The behaviour is described in [recurring-work.md](../../architecture/recurring-work.md#inventory) ("Per-pass skips", B01) and [github-pull-requests.md](../../architecture/github-pull-requests.md#when-github-rate-limits-the-monitor).
 - [ ] **1202 (retired) task 1: BG-12 live, container Claude login keeper.** On a host with your real Claude login, use the Claude credential source handed to containers. Run one or more container environments with the login unchanged, and leave them idle for 10 minutes on `0bd214ee` and for 10 minutes on current `main`. Meanwhile run `docker events --filter event=exec_start`, or read `docker-exec` in `get_recurring_work_diagnostics`. Expected: on `0bd214ee` each keeper pass costs one login-marker `docker exec` per container; on `main` it costs none while the pushed digest matches the keeper's handover. Record: login-marker execs per container per minute on both commits, the number of containers, and whether the login was refreshed during the window. Reply to the coordinator. The behaviour is described in [recurring-work.md](../../architecture/recurring-work.md#inventory) ("Per-pass skips").
 

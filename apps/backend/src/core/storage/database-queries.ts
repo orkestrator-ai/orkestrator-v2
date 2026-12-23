@@ -124,13 +124,19 @@ export function rowBytesExpression(db: Pick<Database, "query">): string {
   }
 }
 
+export function hasRowByteTotals(db: Database): boolean {
+  return (
+    db.query("SELECT 1 FROM sqlite_master WHERE name = 'store_row_byte_totals'").get() !== null
+  );
+}
+
 /**
  * Additive quota metadata. SQLite maintains it even for writes from older
  * builds. Track only stores that opt into a byte limit. Use SQL available on
  * every supported SQLite, since other connections also run the triggers.
  */
 export function ensureRowByteTotals(db: Database): void {
-  if (db.query("SELECT 1 FROM sqlite_master WHERE name = 'store_row_byte_totals'").get()) return;
+  if (hasRowByteTotals(db)) return;
   db.transaction(() => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS store_row_byte_totals (

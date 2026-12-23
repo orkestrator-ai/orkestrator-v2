@@ -34,6 +34,7 @@ import {
 } from "./database-rows.js";
 import {
   ensureRowByteTotals,
+  hasRowByteTotals,
   initializeRowBytes,
   readSelectionHeader,
   restrictCompanionFiles,
@@ -262,7 +263,8 @@ export interface StorageDatabaseOptions {
   beforeMigrate?: (database: StorageDatabase, from: number, to: number) => void;
   /**
    * Told how far the upgrade of a database that already holds data is, from
-   * inside the migration. A new or current database reports nothing.
+   * inside the migration. Setup the last upgrade was stopped before finishing
+   * (indexes over every row) counts too. A new or current database reports nothing.
    */
   onUpgrade?: DatabaseUpgradeListener;
   /** Whether the migrations of a new database import data from elsewhere, which is an upgrade too. */
@@ -437,11 +439,17 @@ export class StorageDatabase {
       const existing = this.schemaVersion();
       let step = "snapshot";
       const beforeMigrate = existing > 0 && existing < target ? options.beforeMigrate : undefined;
+      // The indexes are built after the migrations commit, so an upgrade stopped
+      // in between leaves them to a start that has nothing to migrate.
+      const setupPending =
+        existing <= target && (this.missingIndexes().length > 0 || !hasRowByteTotals(this.db));
+      const holdsData = existing > 0 || (existing < target && options.importsData?.() === true);
       const upgrade =
-        options.onUpgrade && existing < target && (existing > 0 || options.importsData?.())
+        options.onUpgrade && holdsData && (existing < target || setupPending)
           ? new DatabaseUpgradeSteps(
               migrations.filter((migration) => migration.version > existing).length +
-                (beforeMigrate ? 1 : 0),
+                (beforeMigrate ? 1 : 0) +
+                (setupPending ? 1 : 0),
               options.onUpgrade,
             )
           : undefined;
@@ -466,6 +474,7 @@ export class StorageDatabase {
         // The first open after an upgrade builds these over every row.
         this.ensureIndexes();
         ensureRowByteTotals(this.db);
+        if (setupPending) upgrade?.stepCompleted();
       } finally {
         upgrade?.end();
       }
@@ -574,6 +583,18 @@ export class StorageDatabase {
    * on the first open after an upgrade; afterwards this reads the schema.
    */
   private ensureIndexes(): void {
+    const missing = this.missingIndexes();
+    if (missing.length === 0) return;
+    // One commit, and so one sync, for all of them.
+    this.db
+      .transaction(() => {
+        for (const statement of missing) this.db.exec(statement);
+      })
+      .immediate();
+  }
+
+  /** The statements that create the indexes this database does not have yet. */
+  private missingIndexes(): string[] {
     const present = new Set(
       (
         this.db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
@@ -598,13 +619,7 @@ export class StorageDatabase {
         `CREATE INDEX IF NOT EXISTS ${index.name} ON store_rows (key) WHERE ${index.where}`,
       );
     }
-    if (missing.length === 0) return;
-    // One commit, and so one sync, for all of them.
-    this.db
-      .transaction(() => {
-        for (const statement of missing) this.db.exec(statement);
-      })
-      .immediate();
+    return missing;
   }
 
   /**

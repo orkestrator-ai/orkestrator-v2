@@ -1146,7 +1146,10 @@ data has migrations to run (or JSON stores to import), `StorageDatabase` calls
 `onUpgrade` before the pre-migration snapshot, after it and after each
 migration, from inside the transaction (`storage/upgrade-progress.ts`), and once
 more with null when the upgrade has committed or failed. The snapshot counts as
-a step. The backend turns each call into a line on stdout and, under the service
+a step, and so does building the indexes that are missing. That happens after
+the migrations have committed, so a start that finds nothing to migrate but
+indexes missing, because the last one was stopped in between, reports an upgrade
+of that one step. The backend turns each call into a line on stdout and, under the service
 launcher, a small file; both hold counts only. `change-tracking.sqlite` reports
 its own upgrade the same way, after the main one. A new or current database
 reports nothing. All migrations stay in one transaction, so an upgrade that is

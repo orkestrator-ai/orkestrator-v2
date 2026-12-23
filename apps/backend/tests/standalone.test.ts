@@ -135,15 +135,17 @@ describe("standalone backend service", () => {
       }),
       start(),
     ]);
-    expect(upgraded.slice(0, 5)).toEqual([
-      { completed: 0, total: 3 },
-      { completed: 1, total: 3 },
-      { completed: 2, total: 3 },
-      { completed: 3, total: 3 },
+    // The safety copy, two migrations, and the partial indexes only the backend asks for.
+    expect(upgraded.slice(0, 6)).toEqual([
+      { completed: 0, total: 4 },
+      { completed: 1, total: 4 },
+      { completed: 2, total: 4 },
+      { completed: 3, total: 4 },
+      { completed: 4, total: 4 },
       null,
     ]);
     // The change-tracking database: its own safety copy and one migration.
-    expect(upgraded.slice(5)).toEqual([
+    expect(upgraded.slice(6)).toEqual([
       { completed: 0, total: 2 },
       { completed: 1, total: 2 },
       { completed: 2, total: 2 },

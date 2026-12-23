@@ -95,7 +95,10 @@ export const BACKEND_UPGRADE_LINE_TYPE = "orkestrator-backend-upgrade";
  */
 export const DATABASE_UPGRADE_TIMEOUT_MS = 30 * 60_000;
 
-/** Steps of a running upgrade: the safety copy, when one is taken, and each migration. */
+/**
+ * Steps of a running upgrade: the safety copy, when one is taken, each migration,
+ * and building the indexes, when some are missing.
+ */
 export interface DatabaseUpgradeProgress {
   completed: number;
   total: number;

@@ -38,3 +38,15 @@ This supports the hypothesis above.
 [10490](10490-environment-rebuild-hidden-poll-read-count.md) had that cause and
 was fixed by waiting for the poll to start. The same wait has not been tried
 here, so this case stays open.
+
+## Recurrence, 2026-12-23 (`update-backend-tests`)
+
+- **Branch and base:** `update-backend-tests-ca95bffad3cc-r1` at `675fc0954`,
+  base `0fc289553`. `flaky:recurrence` verdict: open.
+- **Command:** `mise run test` on a 12-CPU x64 Linux host, load average 36 just
+  before it started.
+- **Failure:** the same assertion, expected to contain 2000 and received an
+  empty list (19.49 ms). Case 10490's test, fixed on this branch, passed in the
+  same run.
+- **Isolated rerun:** the runner's one-file rerun passed (`PASSED ALONE`,
+  1.4 s).

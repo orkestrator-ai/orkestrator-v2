@@ -253,7 +253,7 @@ describe("restored directory mentions", () => {
         machines: [...machines, { nodeId: "bk_b", name: "Beta (old)" }],
       }),
     ).toBe(
-      '@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
+      '@project (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
         '{"identity":{"projectKey":"github.com/org/app","nodeIds":["bk_a","bk_b"]},' +
         '"display":{"name":"org/app","machines":["Alpha","Beta (old)"]}})',
     );

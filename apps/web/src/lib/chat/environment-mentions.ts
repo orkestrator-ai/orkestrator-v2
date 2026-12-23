@@ -161,13 +161,14 @@ export function withEnvironmentMentions(
 }
 
 /**
- * What the agent reads for an environment mention: the name the user typed,
- * marked as an Orkestrator environment, with the id its tools take and the
- * branch. Plain text, so no transcript renderer mistakes it for a file link.
+ * What the agent reads for an environment mention: its name, marked as an
+ * Orkestrator environment, with the id its tools take and the branch. Plain
+ * text, so no transcript renderer mistakes it for a file link.
  *
- * A home mention names a project and machine another node reported. Those
- * are free text, so they travel as one JSON value the model reads as data,
- * apart from the identity it resolves by (`formatDirectoryReference`).
+ * A home mention's names (environment, project and machine) may come from
+ * another node and are refreshed when the message is sent. They are free text,
+ * so they travel only in one JSON value the model reads as data, apart from
+ * the identity it resolves by (`formatDirectoryReference`).
  *
  * The user's own bubble shows only `@name`: every display folds the reference
  * back (`foldMentionReferences` in `@orkestrator/protocol/mention-references`).
@@ -175,7 +176,6 @@ export function withEnvironmentMentions(
 export function describeEnvironmentMention(target: EnvironmentMentionTarget): string {
   if (target.project) {
     return formatDirectoryReference(
-      target.name,
       "environment",
       {
         projectKey: target.project.key,
@@ -254,7 +254,6 @@ export function isProjectMention(
 
 export function describeProjectMention(target: ProjectMentionTarget): string {
   return formatDirectoryReference(
-    target.name,
     "project",
     { projectKey: target.key, nodeIds: target.machines.map((machine) => machine.nodeId) },
     { name: target.name, machines: target.machines.map((machine) => machine.name) },
@@ -281,7 +280,6 @@ export function isMachineMention(
 /** The machine's node ID, which coordinator tools take, apart from its untrusted name. */
 export function describeMachineMention(target: MachineMentionTarget): string {
   return formatDirectoryReference(
-    target.name,
     "machine",
     { nodeId: target.nodeId },
     { name: target.name },

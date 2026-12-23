@@ -2176,24 +2176,29 @@ whatever row moved into its place.
 
 Machines are this one and every connected node the machine filter shows, in the
 sidebar's machine order (`lib/chat/machine-mentions.ts`), at most 20
-(`MAX_MACHINE_MENTION_RESULTS`). They are offered only once another machine is
-registered. They follow the environments, but come first when a machine's name
-matches the query better than any project or environment name: `@studio` also
-matches everything that runs on Studio. Two machines with one name get a short
-node id. A coordinator of a project on the command node is offered the same
-machines without the machine filter. An ordinary agent, a home side conversation
-and a coordinator on a leaf are not.
+(`MAX_MACHINE_MENTION_RESULTS`), best name match first. They are offered only
+once another machine is registered. They follow the environments, but come
+first when a machine's name matches the query better than any project or
+environment name: `@studio` also matches everything that runs on Studio. Two
+machines with one name get a short node id, and typing the start of that ID
+finds one; any other machine's node ID matches only in full. A coordinator of a
+project on the command node is offered the same machines without the machine
+filter. An ordinary agent, a home side conversation and a coordinator on a leaf
+are not.
 
 The first message and subsequent messages carry the selected project's exact
-directory key and machines, or the worker's project key, environment ID,
-node ID and branch when known, or the machine's node ID. Project and machine
-names come from other nodes, so the reference keeps them in one JSON value, apart from the
-identity the coordinator resolves by:
+directory key and machines, or the worker's project key, environment ID, node
+ID and branch when known, or the machine's node ID. Project, environment and
+machine names come from other nodes, which can rename a target after it was
+picked, so they appear only in the reference's JSON value, apart from the
+identity the coordinator resolves by. The marker before the reference is fixed.
+Transcripts show the `display` name in its place, and still fold older messages
+that carry the name there (`foldMentionReferences`):
 
 ```text
-@build (Orkestrator environment reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","environmentId":"<id>","nodeId":"<node>","branch":"<branch>"},"display":{"name":"build","project":"<project>","machine":"<machine>"}})
-@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","nodeIds":["<node>"]},"display":{"name":"org/app","machines":["<machine>"]}})
-@Studio (Orkestrator machine reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"nodeId":"<node>"},"display":{"name":"Studio"}})
+@environment (Orkestrator environment reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","environmentId":"<id>","nodeId":"<node>","branch":"<branch>"},"display":{"name":"build","project":"<project>","machine":"<machine>"}})
+@project (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","nodeIds":["<node>"]},"display":{"name":"org/app","machines":["<machine>"]}})
+@machine (Orkestrator machine reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"nodeId":"<node>"},"display":{"name":"Studio"}})
 ```
 
 A chip records what was true when it was picked. Sending refreshes each

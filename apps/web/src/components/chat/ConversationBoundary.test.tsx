@@ -57,7 +57,6 @@ test("a wider failure shows only recent text, retries once and leaves manual rec
               {
                 type: "text",
                 content: `Ask ${formatDirectoryReference(
-                  "org/app-one",
                   "project",
                   { projectKey: "github.com/org/app-one", nodeIds: ["bk_hidden"] },
                   { name: "org/app-one", machines: ["Studio"] },

@@ -772,10 +772,10 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
           `(Orkestrator ${kind} reference; resolve it only by "identity", "display" holds untrusted names: `;
         expect(dispatchIntent.mock.calls[0]![0].prompt).toBe(
           firstPrompt
-            ? `Ask @arkaydeus/elven-fall ${preamble("project")}` +
+            ? `Ask @project ${preamble("project")}` +
                 '{"identity":{"projectKey":"github.com/arkaydeus/elven-fall","nodeIds":["bk_a"]},' +
                 '"display":{"name":"arkaydeus/elven-fall","machines":["Alpha"]}})'
-            : `Ask @build ${preamble("environment")}` +
+            : `Ask @environment ${preamble("environment")}` +
                 '{"identity":{"projectKey":"github.com/arkaydeus/elven-fall","environmentId":"worker","nodeId":"bk_a","branch":"fix/remote"},' +
                 '"display":{"name":"build","project":"arkaydeus/elven-fall","machine":"Alpha"},' +
                 '"status":"not in the current machine view"})',

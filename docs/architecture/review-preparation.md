@@ -2,6 +2,12 @@
 
 Status: Living — multi-review pipeline; queue wait is 30 minutes.
 
+Build pipelines prepare a review this way only in projects that chose full
+validation before every review. By default a build reviews first and runs the
+tests its change needs after the fixes ([the Test step](test-step.md)); what
+this page says about a pipeline's validation, Address Findings and Verify
+describes the other order. Multi Review always works as described here.
+
 Manual multi-review and pipeline review preparation use the same three stages:
 
 1. An agent commits the relevant safe changes and discovers a validation plan.

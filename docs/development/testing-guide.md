@@ -14,10 +14,11 @@ with [agent-testing.md](agent-testing.md).
 | --- | --- | --- |
 | Test one file | `mise run test:logged -- --name focused -- bun test ./path/to/file.test.ts --parallel=1 --only-failures` | First feedback while editing one owner |
 | Test named files anywhere in the repository | `mise run test:files -- <path>...` | Runs each file from its owning package by explicit path, reports tests run per file, and fails when any file runs none. Use it for focused and review "changed" commands |
+| Run named browser specs | `mise run test:browser:files -- e2e/<name>.spec.ts` (`test:browser:public-files` for `e2e/public-site/`) | The fixture server and network isolation of `test:browser`, for the named files only. Playwright options may follow the paths |
 | Show that a bug fix's new test catches its bug | `mise run test:prove -- <file> --test "<name>"` | Once per bug fix, when it is finished ([Prove a bug-fix test](#prove-a-bug-fix-test)). Never part of a suite, CI or a validation plan |
 | Test root unit tests | `mise run test:logged -- --name root-unit -- mise run test:unit` | Root `tests/unit` only |
 | Test changed code | `mise run test:changed` | Fast local feedback across affected packages and files |
-| Test the repository | `mise run test` | Authoritative default, non-iOS validation before handoff; excludes the [slow tier](#test-tiers). Only pre-review implementation workers skip it when Multi Review or a build pipeline comes next; review preparation must schedule it when applicable |
+| Test the repository | `mise run test` | Authoritative default, non-iOS validation before handoff; excludes the [slow tier](#test-tiers). Only pre-review implementation workers skip it when Multi Review or a build pipeline comes next; review preparation must schedule it when applicable. A build pipeline in its default order runs a checked list instead ([Change test rules](#change-test-rules)) |
 | Test the slow tier | `mise run test:slow` | On demand only: tests that wait on real processes, servers, or wall-clock time |
 | Test both tiers | `mise run test:full` | What CI runs; default and slow tiers |
 | Test everything, including iOS | `mise run test:all` | Release-sensitive or iOS validation on a Mac with Xcode |
@@ -49,13 +50,17 @@ A normal code implementation loop is:
 
 Only a pre-review implementation worker whose branch goes to Multi Review or
 a build pipeline next runs only focused checks: the tests that own its changes
-and static checks on the files it touched. Review preparation runs the plan
-below once against the committed branch, so a full pass just before it repeats the same work. Run `mise run test`
+and static checks on the files it touched. Multi Review's preparation runs the
+plan below once against the committed branch, and a build pipeline's Test step
+runs the tests the change needs once after its fixes, so a full pass just
+before either repeats the same work. Run `mise run test`
 yourself when no review follows, when you are told to, or when the suite's result
 is what you are investigating.
 
-Review preparation (the Build pipeline's package preparation and Multi Review)
-must discover and schedule every applicable validation command below, including
+A build pipeline in its default order does not use the plan below: its Build and
+Fix steps hand over a test list, and [the change test rules](#change-test-rules)
+extend it. Review preparation (Multi Review, and a build pipeline of a project
+that chose full validation before every review) must discover and schedule every applicable validation command below, including
 `mise run test` when required, once against the committed branch. The pre-review
 implementation-worker exemption does not apply to review preparation; it must
 not defer validation to a later review. Scale the plan to what the changed paths
@@ -104,6 +109,33 @@ can affect instead of always running every suite:
   reason in the PR (the failing case, why it is unrelated, and the todo that
   tracks it), before the PR is ready to merge. Review preparation checks the
   PR's latest run of it whenever one exists.
+
+### Change test rules
+
+A build pipeline runs Build, Review, Fix, Test, Verify, PR by default and runs
+only the tests its change needs ([the Test step](../architecture/test-step.md)).
+`.orkestrator-change-tests.json` holds this repository's rules for that list:
+
+- Every change to code runs `format:check`, `lint`, `typecheck` and `guards`
+  once. A documentation-only change runs `format:check`, `guards` and
+  `tests/unit/docs/instruction-links.test.ts`.
+- Dependencies, lockfiles, `mise.toml`, Turbo, the root `tsconfig.json`, the
+  test runner and test setup add `mise run test`.
+- A change to the command contract adds `contract:check` and `contract:ci`.
+- The suites with an `onDemand.when` rule in
+  `.orkestrator-test-scheduler.json` apply as they do for review.
+- Other `packages/protocol` source is traced like any code. It does not add the
+  full suite, unlike the plan above.
+- Specs that need a running profile (`e2e/agent-testing/`, `e2e/preview/`) are
+  never run by file.
+
+A Build or Fix step lists the tests that own its change, and the browser specs
+of a screen it changed, because those cannot be traced from the code.
+
+After changing `scripts/test-tiers.ts`, run `bun scripts/change-test-rules.ts`:
+the file repeats the slow tier so that a listed slow test is not taken for one
+`mise run test` covers. `tests/unit/change-test-rules.test.ts` fails when the
+two differ.
 
 ### Test tiers
 

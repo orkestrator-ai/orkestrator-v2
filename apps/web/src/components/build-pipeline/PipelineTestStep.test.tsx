@@ -83,7 +83,7 @@ describe("the Test step in the pipeline tab", () => {
     expect(graphNode("Test").textContent).toContain("2 of 5,208 test files");
     expect(inspector().textContent).toContain("Orkestrator is checking the list of tests");
     expect(inspector().textContent).toContain("tests/unit/invoice.test.ts");
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("textbox") === null).toBe(true);
   });
 
   test("shows what a Build session handed over", () => {

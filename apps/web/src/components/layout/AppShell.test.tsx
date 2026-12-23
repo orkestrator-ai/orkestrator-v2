@@ -345,6 +345,31 @@ describe("AppShell", () => {
     expect(screen.getByText("Files panel")).toBeTruthy();
   });
 
+  test("the desktop title bar has keep-awake between alerts and agent info, only in the desktop app", () => {
+    isMobile = false;
+    const original = window.orkestrator;
+    try {
+      const inBrowser = renderInAppCommandScope(<AppShell>Workspace</AppShell>);
+      expect(screen.queryByRole("button", { name: "Keep this computer awake" })).toBeNull();
+      inBrowser.unmount();
+      window.orkestrator = {
+        ...original,
+        keepAwake: {
+          get: () => new Promise(() => {}),
+          set: () => new Promise(() => {}),
+          onChange: () => () => undefined,
+        },
+      } as unknown as Window["orkestrator"];
+      renderInAppCommandScope(<AppShell>Workspace</AppShell>);
+      const keepAwake = screen.getByRole("button", { name: "Keep this computer awake" });
+      expect(keepAwake.previousElementSibling?.getAttribute("aria-label")).toBe("Alerts");
+      expect(keepAwake.nextElementSibling).toBe(screen.getByTestId("agent-info-button"));
+    } finally {
+      cleanup();
+      window.orkestrator = original;
+    }
+  });
+
   test("derives the mobile title and uses the grid action presentation", () => {
     const { container } = renderInAppCommandScope(<AppShell>Workspace</AppShell>);
 

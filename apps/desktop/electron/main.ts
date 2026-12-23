@@ -16,6 +16,7 @@ import {
   net,
   Notification,
   powerMonitor,
+  powerSaveBlocker,
   protocol,
   safeStorage,
   session,
@@ -208,6 +209,7 @@ import {
 } from "./command-handover.js";
 import { findCleanupCoordinator } from "./cleanup-coordinator.js";
 import { AttentionBadge } from "./attention-badge.js";
+import { createDesktopKeepAwake } from "./keep-awake.js";
 import { ArtifactHostManager } from "./artifact-host-manager.js";
 import {
   followAnnouncedSleeps,
@@ -595,6 +597,11 @@ const attentionBadge = new AttentionBadge({
   platform: process.platform,
   setBadgeCount: (count) => app.setBadgeCount(count),
   lookup: (id) => webContents.fromId(id),
+});
+const keepAwake = createDesktopKeepAwake({
+  app,
+  powerSaveBlocker,
+  windows: () => BrowserWindow.getAllWindows(),
 });
 
 const keyboardShortcuts = new KeyboardShortcutsController();
@@ -1335,6 +1342,7 @@ function registerIpc(): void {
       rendererDebugTools.reportSender(event, enabled, (id) => webContents.fromId(id));
     },
     attentionBadge,
+    keepAwake,
     ipc: ipcMain,
     clipboardApi: clipboard,
     createClipboardItem: (items) => new ClipboardItem(items),
@@ -1783,6 +1791,7 @@ async function startApplication(): Promise<void> {
   // The startup document's preload reads its connection over IPC as it loads.
   createMenu();
   registerIpc();
+  void keepAwake.restore();
   const weeklyCheck =
     toolchainFullCheckDeferred && toolchainBinDir
       ? schedulePeriodicToolchainFullCheck({

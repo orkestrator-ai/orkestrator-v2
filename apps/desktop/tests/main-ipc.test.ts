@@ -160,6 +160,10 @@ function createHarness(
     claim: mock(() => false),
     share: mock(() => undefined),
   };
+  const keepAwake = {
+    get: mock(async () => ({ enabled: false })),
+    set: mock(async (enabled: unknown) => ({ enabled: enabled === true })),
+  };
   const browserPreviewState = {
     tabId: "browser-1",
     url: "http://localhost:3000/",
@@ -243,6 +247,7 @@ function createHarness(
       : {}),
     setRendererDebugLogging,
     attentionBadge,
+    keepAwake,
     trustedRendererUrl,
   });
 
@@ -308,6 +313,7 @@ function createHarness(
     routedPreview,
     setRendererDebugLogging,
     attentionBadge,
+    keepAwake,
   };
 }
 
@@ -602,6 +608,20 @@ describe("main IPC registration", () => {
     expect(harness.attentionBadge.report).toHaveBeenCalledTimes(1);
     expect(harness.attentionBadge.claim).toHaveBeenCalledTimes(1);
     expect(harness.attentionBadge.share).toHaveBeenCalledTimes(1);
+  });
+
+  test("switches keep-awake only for a trusted renderer", async () => {
+    const harness = createHarness();
+    await expect(harness.invoke("orkestrator:keep-awake:get")).resolves.toEqual({ enabled: false });
+    await expect(harness.invoke("orkestrator:keep-awake:set", true)).resolves.toEqual({
+      enabled: true,
+    });
+    for (const channel of ["get", "set"])
+      await expect(
+        harness.invokeFrom("https://evil.example/", `orkestrator:keep-awake:${channel}`, true),
+      ).rejects.toThrow("untrusted renderer");
+    expect(harness.keepAwake.get).toHaveBeenCalledTimes(1);
+    expect(harness.keepAwake.set.mock.calls).toEqual([[true]]);
   });
 
   test("validates zoom factors and reports a missing main window", async () => {

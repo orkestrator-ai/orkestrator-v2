@@ -1,4 +1,5 @@
 import { createAttentionApi } from "./attention-ipc.js";
+import { createKeepAwakeApi } from "./keep-awake-ipc.js";
 import type { GatewayTokenSettings, WebClientStatus } from "@orkestrator/protocol/web-client";
 import type {
   BrowserPreviewCaptureApi,
@@ -887,6 +888,9 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
     },
 
     artifactHost: createArtifactHostApi(ipcRenderer),
+
+    /** Whether this computer (not the node a window shows) is kept awake. */
+    keepAwake: createKeepAwakeApi(ipcRenderer),
   };
 }
 

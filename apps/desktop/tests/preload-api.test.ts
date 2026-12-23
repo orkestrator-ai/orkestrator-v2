@@ -49,6 +49,23 @@ test("the other windows' settled alerts reach every listener, the current ones a
   expect(late).toEqual([settled, []]);
 });
 
+test("keep-awake asks main and hears every window's change until stopped", async () => {
+  const { ipc, invoke, emit } = createIpcMock();
+  const { keepAwake } = createOrkestratorElectronApi(ipc);
+  await keepAwake.get();
+  await keepAwake.set(true);
+  expect(invoke.mock.calls.filter(([channel]) => String(channel).includes("keep-awake"))).toEqual([
+    ["orkestrator:keep-awake:get"],
+    ["orkestrator:keep-awake:set", true],
+  ] as never);
+  const heard: boolean[] = [];
+  const stop = keepAwake.onChange((enabled) => heard.push(enabled));
+  emit("orkestrator:keep-awake:changed", true as never, undefined);
+  stop();
+  emit("orkestrator:keep-awake:changed", false as never, undefined);
+  expect(heard).toEqual([true]);
+});
+
 describe("capture images across IPC", () => {
   const png = new Uint8Array(0x8000 + 3).map((_, index) => index % 251);
   const dataUrl = `data:image/png;base64,${Buffer.from(png).toString("base64")}`;

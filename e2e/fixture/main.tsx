@@ -151,6 +151,7 @@ import { TiptapMarkdownEditor } from "../../apps/web/src/components/markdown/Tip
 import { MonacoConflictFixture } from "./MonacoConflictFixture";
 import { MonacoFileEditor } from "../../apps/web/src/components/terminal/MonacoFileEditor";
 import { ChangedFileItem } from "../../apps/web/src/components/files-panel/ChangedFileItem";
+import { installKeepAwakeFixture, KeepAwakeFixture } from "./KeepAwakeFixture";
 import { MobileAppShellLayout } from "../../apps/web/src/components/layout/MobileAppShellLayout";
 import {
   PullRequestCheckStatus,
@@ -2607,6 +2608,10 @@ function fixtureForPath() {
         <MarkdownEditorDiagramFixture />
       </Suspense>
     );
+  if (window.location.pathname === "/keep-awake") {
+    installKeepAwakeFixture();
+    return <KeepAwakeFixture />;
+  }
   if (window.location.pathname === "/system-usage") {
     installSystemUsageFixture();
     return <SystemUsageFixture />;

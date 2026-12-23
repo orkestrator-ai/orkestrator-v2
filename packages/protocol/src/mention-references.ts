@@ -1,6 +1,6 @@
 /**
- * The plain-text references an `@` mention of a project or environment becomes
- * when a prompt is sent, and the display fold that reverses them.
+ * The plain-text references an `@` mention of a project, environment or machine
+ * becomes when a prompt is sent, and the display fold that reverses them.
  *
  * The agent reads the full reference: the identity it resolves the target by
  * and, for directory mentions, the untrusted names kept apart in a `display`
@@ -25,7 +25,7 @@ export const MENTION_REFERENCE_STATUS_NOTES: Readonly<Record<MentionReferenceSta
   "outside-view": "not in the current machine view",
 };
 
-export type DirectoryReferenceKind = "project" | "environment";
+export type DirectoryReferenceKind = "project" | "environment" | "machine";
 
 type ReferenceFields = Record<string, string | string[]>;
 
@@ -179,6 +179,10 @@ function canonicalDirectoryReference(
       identity: { projectKey: identity.projectKey, nodeIds: identity.nodeIds },
       display: { name: display.name, machines: display.machines },
     };
+  } else if (kind === "machine") {
+    if (!hasExactKeys(identity, ["nodeId"]) || !hasExactKeys(display, ["name"])) return null;
+    if (!isNonEmptyString(identity.nodeId)) return null;
+    canonical = { identity: { nodeId: identity.nodeId }, display: { name: display.name } };
   } else {
     // The send path never writes a directory environment without its machine.
     if (!hasExactKeys(identity, ["projectKey", "environmentId", "nodeId"], ["branch"])) return null;
@@ -364,6 +368,7 @@ export function foldMentionReferences(
   const candidates = nonOverlapping([
     ...directoryReferenceMatches(text, "project"),
     ...directoryReferenceMatches(text, "environment"),
+    ...directoryReferenceMatches(text, "machine"),
     ...projectEnvironmentMatches(text),
   ]);
   if (candidates.length === 0) return text;

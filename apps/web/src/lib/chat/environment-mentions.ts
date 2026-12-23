@@ -1,5 +1,5 @@
 /**
- * `@` mentions of projects and environments.
+ * `@` mentions of projects, environments and machines.
  *
  * The composer's `@` menu lists environments above files. Picking one inserts
  * `@name` like a file, but the mention carries the environment's id, and
@@ -20,6 +20,7 @@ import type {
   EnvironmentMentionTarget,
   FileCandidate,
   FileMention,
+  MachineMentionTarget,
   ProjectMentionTarget,
 } from "@/types";
 
@@ -99,6 +100,14 @@ export function remoteEnvironmentMentions(
   return targets;
 }
 
+/** How well a name matches a lower-case query: 0 exact, 1 prefix, 2 substring, -1 not at all. */
+export function mentionNameRank(name: string, needle: string): number {
+  const value = name.toLowerCase();
+  if (value === needle) return 0;
+  if (value.startsWith(needle)) return 1;
+  return value.includes(needle) ? 2 : -1;
+}
+
 /**
  * The environments matching what follows `@`: exact name first, then a name prefix, then a name
  * containing the query, then a branch containing it. An empty query keeps
@@ -114,21 +123,17 @@ export function searchEnvironmentMentions(
   if (!needle) return targets.slice(0, limit);
   const ranked: Array<{ target: EnvironmentMentionTarget; rank: number; index: number }> = [];
   targets.forEach((target, index) => {
-    const name = target.name.toLowerCase();
+    const nameRank = mentionNameRank(target.name, needle);
     const rank =
-      name === needle
-        ? 0
-        : name.startsWith(needle)
-          ? 1
-          : name.includes(needle)
-            ? 2
-            : target.branch?.toLowerCase().includes(needle)
-              ? 3
-              : target.project &&
-                  (target.project.name.toLowerCase().includes(needle) ||
-                    target.nodeName?.toLowerCase().includes(needle))
-                ? 4
-                : -1;
+      nameRank >= 0
+        ? nameRank
+        : target.branch?.toLowerCase().includes(needle)
+          ? 3
+          : target.project &&
+              (target.project.name.toLowerCase().includes(needle) ||
+                target.nodeName?.toLowerCase().includes(needle))
+            ? 4
+            : -1;
     if (rank >= 0) ranked.push({ target, rank, index });
   });
   ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
@@ -257,16 +262,51 @@ export function describeProjectMention(target: ProjectMentionTarget): string {
   );
 }
 
-/** Whether a mention names a project or environment from the home directory. */
+export function isMachineMention(
+  mention: Pick<FileMention, "machine">,
+): mention is FileMention & { machine: MachineMentionTarget } {
+  const { machine } = mention;
+  return (
+    typeof machine === "object" &&
+    machine !== null &&
+    typeof machine.nodeId === "string" &&
+    !!machine.nodeId &&
+    typeof machine.name === "string" &&
+    !!machine.name &&
+    isOptionalString(machine.hint) &&
+    (machine.status === undefined || machine.status === "outside-view")
+  );
+}
+
+/** The machine's node ID, which coordinator tools take, apart from its untrusted name. */
+export function describeMachineMention(target: MachineMentionTarget): string {
+  return formatDirectoryReference(
+    target.name,
+    "machine",
+    { nodeId: target.nodeId },
+    { name: target.name },
+    target.status,
+  );
+}
+
+/** Whether a mention names something in Orkestrator rather than a workspace file. */
+export function isNamedMention(mention: FileMention): boolean {
+  return isProjectMention(mention) || isEnvironmentMention(mention) || isMachineMention(mention);
+}
+
+/** Whether a mention names a project, environment or machine the home directory can refresh. */
 export function isDirectoryMention(mention: FileMention): boolean {
   return (
-    isProjectMention(mention) || (isEnvironmentMention(mention) && !!mention.environment.project)
+    isProjectMention(mention) ||
+    isMachineMention(mention) ||
+    (isEnvironmentMention(mention) && !!mention.environment.project)
   );
 }
 
 /** A stable identity for a menu row, so a highlighted row survives a live list update. */
 export function mentionCandidateKey(file: FileCandidate): string {
   if (file.project) return `project:${file.project.key}`;
+  if (file.machine) return `machine:${file.machine.nodeId}`;
   if (file.environment)
     return `environment:${file.environment.nodeId ?? ""}:${file.environment.id}`;
   return `file:${file.relativePath}`;
@@ -276,8 +316,10 @@ export function mentionCandidateKey(file: FileCandidate): string {
 export function directoryMentionDetail(target: {
   project?: ProjectMentionTarget | undefined;
   environment?: EnvironmentMentionTarget | undefined;
+  machine?: MachineMentionTarget | undefined;
 }): string | undefined {
-  const { project, environment } = target;
+  const { project, environment, machine } = target;
+  if (machine) return machine.hint;
   if (project)
     return [project.machines.map((machine) => machine.name).join(", "), project.hint]
       .filter(Boolean)
@@ -297,22 +339,24 @@ export function directoryMentionDetail(target: {
 export function mentionLabel(target: {
   project?: ProjectMentionTarget | undefined;
   environment?: EnvironmentMentionTarget | undefined;
+  machine?: MachineMentionTarget | undefined;
 }): string | undefined {
-  const { project, environment } = target;
+  const { project, environment, machine } = target;
+  if (machine) return `Machine ${machine.name}${machine.hint ? ` (${machine.hint})` : ""}`;
   if (project) {
     const hint = project.hint ? ` (${project.hint})` : "";
     return `Project ${project.name} on ${project.machines.map((machine) => machine.name).join(", ")}${hint}`;
   }
   if (environment) {
     const location = environment.project ? ` in ${environment.project.name}` : "";
-    const machine = environment.nodeName ? ` on ${environment.nodeName}` : "";
+    const owner = environment.nodeName ? ` on ${environment.nodeName}` : "";
     // Home rows show no separate detail, so the label carries what tells them apart.
     const extra = [
       environment.project && environment.branch ? `branch ${environment.branch}` : undefined,
       environment.hint,
       environment.status === "unconfirmed" ? "last known" : undefined,
     ].filter(Boolean);
-    return `Environment ${environment.name}${location}${machine}${extra.length ? ` (${extra.join(", ")})` : ""}`;
+    return `Environment ${environment.name}${location}${owner}${extra.length ? ` (${extra.join(", ")})` : ""}`;
   }
   return undefined;
 }

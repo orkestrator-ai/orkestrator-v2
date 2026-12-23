@@ -715,6 +715,25 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
         ]);
         act(() => useMachineViewStore.getState().setMachineFilter([]));
         expect(reads()).toBe(before);
+        const query = (text: string) => {
+          input.textContent = text;
+          caret.selectNodeContents(input);
+          caret.collapse(false);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(caret);
+          fireEvent.input(input);
+        };
+        // A machine's own name leads what merely runs on it.
+        query("Ask @beta");
+        await waitFor(() =>
+          expect(options()).toEqual([
+            "Machine Beta",
+            "Project Elven tools on Beta",
+            "Environment build in Elven tools on Beta (branch tools/release)",
+          ]),
+        );
+        query("Ask @ELV");
+        await waitFor(() => expect(options()).toHaveLength(5));
         const steps = firstPrompt ? 1 : 3;
         for (let i = 0; i < steps; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
         const chosen = firstPrompt

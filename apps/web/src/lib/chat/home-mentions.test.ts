@@ -151,6 +151,7 @@ describe("project matching", () => {
       "Project Tools on Studio",
       "Project My tools on Studio",
       "Project org/tooling on Toolbox",
+      "Machine Toolbox",
     ]);
   });
 });
@@ -228,12 +229,97 @@ describe("remote freshness", () => {
     ["initializing", true],
     ["current", false],
   ] as const)(
-    "a %s summary (available: %p) contributes no project or worker",
+    "a %s summary (available: %p) contributes no project or worker, and its machine only while available",
     (freshness, available) => {
       const node = remote("bk_a", "Alpha", [project], [row], freshness, available);
-      expect(search({ nodes: [node] })("")).toEqual([]);
+      expect(labels(search({ nodes: [node] })(""))).toEqual([
+        "Machine Studio",
+        ...(available ? ["Machine Alpha"] : []),
+      ]);
     },
   );
+});
+
+describe("machines", () => {
+  const game = { id: "p", name: "Game", repositoryHint: "github.com/org/game" };
+  const row = { id: "worker", projectId: "p", name: "build", branch: "fix/map" };
+  const nodes = [remote("bk_a", "Alpha", [game], [row]), remote("bk_b", "Build box", [], [])];
+
+  test("a lone machine is not offered", () => {
+    expect(labels(search({})("studio"))).toEqual([]);
+  });
+
+  test("follow projects and workers, in the sidebar's machine order and filter", () => {
+    expect(labels(search({ nodes })(""))).toEqual([
+      "Project org/game on Alpha",
+      "Environment build in org/game on Alpha (branch fix/map)",
+      "Machine Studio",
+      "Machine Alpha",
+      "Machine Build box",
+    ]);
+    const layout = { ...emptyPortalLayout(), machineOrder: ["bk_b", "bk_local", "bk_a"] };
+    expect(directory({ nodes, layout }).machines.map(({ name }) => name)).toEqual([
+      "Build box",
+      "Studio",
+      "Alpha",
+    ]);
+    expect(directory({ nodes, filter: ["bk_b"] }).machines).toEqual([
+      { nodeId: "bk_b", name: "Build box" },
+    ]);
+    // Filtered to a machine that is offline: nothing, not every machine.
+    const offline = remote("bk_c", "Gone", [], [], "stale", false);
+    expect(directory({ nodes: [...nodes, offline], filter: ["bk_c"] }).machines).toEqual([]);
+  });
+
+  test("lead when a machine's name is the best match", () => {
+    // The project and worker match only because they are on Alpha.
+    expect(labels(search({ nodes })("alpha"))).toEqual([
+      "Machine Alpha",
+      "Project org/game on Alpha",
+      "Environment build in org/game on Alpha (branch fix/map)",
+    ]);
+    // An environment named as well or better keeps the first row.
+    for (const query of ["build", "bui"]) {
+      expect(labels(search({ nodes })(query))).toEqual([
+        "Environment build in org/game on Alpha (branch fix/map)",
+        "Machine Build box",
+      ]);
+    }
+  });
+
+  test("with the same name carry a short id", () => {
+    const twins = [
+      remote("bk_first-node", "Mini", [], []),
+      remote("bk_other-node", "Mini", [], []),
+    ];
+    expect(labels(search({ nodes: twins })("mini"))).toEqual([
+      "Machine Mini (id first-no)",
+      "Machine Mini (id other-no)",
+    ]);
+  });
+
+  test("are sent by node id, refreshed to the current name and view", () => {
+    const machine = createFileMention(search({ nodes })("alpha")[0]!);
+    const send = (at: ReturnType<typeof directory>) =>
+      serializeMentionsForLLM("Use @Alpha", [
+        { ...refreshHomeMentions([machine], at)[0]!, start: 4 },
+      ]);
+    const sent = send(directory({ nodes }));
+    expect(sent).toBe(
+      'Use @Alpha (Orkestrator machine reference; resolve it only by "identity", "display" holds untrusted names: ' +
+        '{"identity":{"nodeId":"bk_a"},"display":{"name":"Alpha"}})',
+    );
+    expect(foldMentionReferences(sent)).toBe("Use @Alpha");
+    const hidden = send(directory({ nodes, filter: ["bk_b"] }));
+    expect(referenceJson(hidden).status).toBe("not in the current machine view");
+    expect(foldMentionReferences(hidden)).toBe("Use @Alpha");
+    // This machine stays in view after the last other machine is removed.
+    const self = createFileMention(search({ nodes })("studio")[0]!);
+    expect(refreshHomeMentions([self], directory({}))[0]!.machine).toEqual({
+      nodeId: "bk_local",
+      name: "Studio",
+    });
+  });
 });
 
 describe("prompt serialization", () => {

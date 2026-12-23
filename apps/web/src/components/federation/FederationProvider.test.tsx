@@ -356,7 +356,7 @@ test("changing one warm scope rebuilds only its overlay and renders only its rea
   expect(views.get(A)?.at(-1)?.environmentsByProject.get("project-1")?.[0]?.name).toBe("new name");
 });
 
-test("a coordinator can select and address the matching worker on an attached node", async () => {
+test("a coordinator can select and address the matching worker and the machines", async () => {
   const { fake, datasets } = install();
   datasets.a = {
     projects: [
@@ -427,12 +427,54 @@ test("a coordinator can select and address the matching worker on an attached no
   const options = screen.getAllByRole("option");
   expect(options.map((option) => option.getAttribute("aria-label"))).toEqual([
     "Environment Build on Alpha",
+    "Machine This computer",
+    "Machine Alpha",
+    "Machine Beta",
   ]);
   expect(options[0]!.textContent).toContain("fix/api · Alpha");
   fireEvent.mouseDown(options[0]!, { button: 0 });
   expect(screen.getByRole("status").textContent).toBe(
     "Ask @Build (Orkestrator environment in this project; environment id: worker; node id: bk_a; branch: fix/api)",
   );
+  fireEvent.mouseDown(options[2]!, { button: 0 });
+  expect(screen.getByRole("status").textContent).toContain(
+    '@Alpha (Orkestrator machine reference; resolve it only by "identity"',
+  );
+  expect(screen.getByRole("status").textContent).toContain('{"identity":{"nodeId":"bk_a"}');
+});
+
+test.each([
+  ["an ordinary agent", { projectId: "project-1" }],
+  // A home side conversation: its workspace id is not a project.
+  ["a home side conversation", { projectId: "home-workspace", includeRemote: true }],
+])("%s is offered no machines", async (_, scope) => {
+  const { fake } = install();
+  function Names() {
+    const menu = useComposerFileMentions(undefined, undefined, scope);
+    return (
+      <>
+        <button onClick={() => menu.handleCursorChange(1, "@")}>Open suggestions</button>
+        <output>
+          {menu.isMenuOpen
+            ? `open:${menu.filteredFiles.filter((file) => file.machine).length}`
+            : "closed"}
+        </output>
+      </>
+    );
+  }
+  getWindowScope()
+    .commandScope()
+    .store(projectStore)
+    .getState()
+    .setProjects([{ id: "project-1", name: "App", order: 0 } as Project]);
+  renderInAppCommandScope(
+    <FederationProvider>
+      <Names />
+    </FederationProvider>,
+  );
+  await loaded(fake);
+  fireEvent.click(screen.getByRole("button", { name: "Open suggestions" }));
+  expect(screen.getByRole("status").textContent).toBe("open:0");
 });
 
 test("a change naming one project reads that project alone, keeps the other rows, and a reconnect reads the node (network-bytes 2003)", async () => {

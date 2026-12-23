@@ -5,6 +5,7 @@ import {
   describeProjectMention,
   isDirectoryMention,
   isEnvironmentMention,
+  isMachineMention,
   isProjectMention,
   mentionCandidateKey,
   mentionableEnvironments,
@@ -255,6 +256,25 @@ describe("restored directory mentions", () => {
       '@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
         '{"identity":{"projectKey":"github.com/org/app","nodeIds":["bk_a","bk_b"]},' +
         '"display":{"name":"org/app","machines":["Alpha","Beta (old)"]}})',
+    );
+  });
+
+  test("a restored machine mention needs a node id and a name", () => {
+    const machine = { nodeId: "bk_a", name: "Alpha" };
+    expect(isMachineMention({ machine })).toBe(true);
+    expect(isDirectoryMention({ id: "m", filename: "Alpha", relativePath: "", machine })).toBe(
+      true,
+    );
+    for (const broken of [
+      { name: "Alpha" },
+      { nodeId: "", name: "Alpha" },
+      { nodeId: "bk_a" },
+      3,
+    ]) {
+      expect(isMachineMention({ machine: broken as never })).toBe(false);
+    }
+    expect(mentionCandidateKey({ filename: "Alpha", relativePath: "", machine })).toBe(
+      "machine:bk_a",
     );
   });
 

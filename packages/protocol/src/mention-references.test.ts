@@ -68,6 +68,27 @@ describe("producers", () => {
 });
 
 describe("foldMentionReferences", () => {
+  test("folds a machine reference and leaves one with other fields in full", () => {
+    const machine = (name: string, status?: "outside-view") =>
+      formatDirectoryReference(name, "machine", { nodeId: "bk_a" }, { name }, status);
+    expect(foldMentionReferences(`Run it on ${machine("Build box")}, please`)).toBe(
+      "Run it on @Build box, please",
+    );
+    expect(foldMentionReferences(machine('Mini"}) (x', "outside-view"))).toBe('@Mini"}) (x');
+    for (const text of [
+      formatDirectoryReference("Mini", "machine", { nodeId: "" }, { name: "Mini" }),
+      formatDirectoryReference(
+        "Mini",
+        "machine",
+        { nodeId: "a", projectKey: "k" },
+        { name: "Mini" },
+      ),
+      formatDirectoryReference("Mini", "machine", { nodeId: "a" }, { name: "Mini", project: "p" }),
+    ]) {
+      expect(foldMentionReferences(text)).toBe(text);
+    }
+  });
+
   test("folds a project on several machines to the mention", () => {
     expect(foldMentionReferences(`Can you ask ${projectReference()} to add tabs?`)).toBe(
       "Can you ask @orkestrator-ai/orkestrator-v2 to add tabs?",

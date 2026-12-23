@@ -111,3 +111,43 @@ export async function sendBridgeSteer(
     ...(action.interrupt && payload?.interrupted === true ? { interrupted: true as const } : {}),
   };
 }
+
+/**
+ * Ask the bridge to stop the running step for a steer it already holds. A
+ * reply that is lost or makes no sense is `unknown`: the steer is still on the
+ * waiting list, and what became of it is read from there.
+ */
+export async function interruptBridgeWaitingSteer(
+  target: BridgeSteerTarget,
+  requestId: string,
+  expectedRunId: string,
+): Promise<NativeAgentSessionActionOutcome> {
+  let payload: Record<string, unknown> | null;
+  try {
+    const response = await bridgeFetch(
+      target.connection,
+      `${sessionPath(target)}/steer/interrupt`,
+      { method: "POST", body: JSON.stringify({ requestId, expectedRunId }) },
+      target.fetchImpl,
+    );
+    payload = response.ok
+      ? asRecord(await boundedJson(response, `${target.agent} steer interrupt`))
+      : null;
+  } catch {
+    payload = null;
+  }
+  switch (payload?.outcome) {
+    case "applied":
+      return {
+        outcome: "applied",
+        requestId,
+        ...(payload.reading === "waiting" ? { reading: "waiting" as const } : {}),
+        ...(payload.interrupted === true ? { interrupted: true as const } : {}),
+      };
+    case "idle":
+    case "mismatch":
+      return { outcome: payload.outcome, requestId };
+    default:
+      return { outcome: "unknown", requestId };
+  }
+}

@@ -260,6 +260,57 @@
       "earlierCopies": 0,
       "act": "withdrawn: true; still queued: none; cancelled: none"
     },
+    "two waiting, both withdrawn, interrupt, then the second again": {
+      "firstCommandFinished": false,
+      "toolResults": [
+        "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_strin"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": false,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "error_during_execution",
+          "terminalReason": "aborted_tools",
+          "answers": ["prompt"]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": ["steer again"]
+        }
+      ],
+      "steerLifecycle": ["queued", "cancelled"],
+      "reloadShowsSteer": true,
+      "againLifecycle": ["queued", "started", "completed"],
+      "earlierLifecycle": ["queued", "cancelled"],
+      "earlierCopies": 0,
+      "act": "withdrawn: true,true; still queued: none; cancelled: none"
+    },
+    "next, withdrawn once read": {
+      "firstCommandFinished": true,
+      "toolResults": [
+        "Command was manually backgrounded by user with ID: <id>. Output is being written to: <output file> If it is still runnin"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": true,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": ["prompt", "steer"]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": []
+        }
+      ],
+      "steerLifecycle": ["queued", "started", "completed"],
+      "reloadShowsSteer": true,
+      "act": "withdrawn: false"
+    },
     "continuation, interrupt, then next": {
       "firstCommandFinished": false,
       "toolResults": [

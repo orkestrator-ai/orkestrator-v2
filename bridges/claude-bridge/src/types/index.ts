@@ -489,6 +489,10 @@ export interface ClaudeQueryControl {
    * interrupt sent first cannot settle the turn between the two.
    */
   reserveInput?: (uuid: string) => boolean | "capacity-exceeded";
+  /** Hold it for `next` instead of a steer that was taken back. */
+  replaceInput?: (withdrawn: string, next: string) => boolean;
+  /** Stop holding it for a steer that will not be pushed after all. */
+  releaseInput?: (uuid: string) => void;
   /**
    * Take back one message the CLI has not read. True when it did, and a
    * `cancelled` lifecycle frame then follows. In the SDK's runtime, not in its
@@ -1035,6 +1039,12 @@ export interface ClaudeSteerJournalEntry {
   requestId: string;
   /** The uuid the CLI was given, when not the request id. See `steerInputUuid`. */
   inputUuid?: string;
+  /**
+   * The uuid an "Interrupt and send" is about to give it instead. Saved before
+   * the message is taken back, so after a crash the rollout is searched for
+   * both and a delivery under either is found.
+   */
+  nextInputUuid?: string;
   inputDigest: string;
   expectedRunId: string;
   state: "prepared" | "dispatched" | "absent" | "unknown" | "capacity-exceeded";
@@ -1057,6 +1067,12 @@ export interface ClaudeWaitingSteer {
   runtime: import("../services/session-manager-runtime.js").ClaudeRuntime | undefined;
   /** Text the user did not write. The CLI names it in no result. */
   relayed?: true;
+  /** An "Interrupt and send" for this steer that has not finished. */
+  interrupting?: Promise<import("../services/claude-steer-interrupt.js").WaitingSteerInterrupt>;
+  /** Taken back by the CLI for that interrupt: it will not be read under this uuid. */
+  withdrawn?: true;
+  /** Told once when it is read, or will not be. */
+  onSettled?: () => void;
 }
 
 export interface SessionRateLimitWindow {

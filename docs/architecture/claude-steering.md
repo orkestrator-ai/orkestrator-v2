@@ -30,12 +30,15 @@ slow tier; record again and read the diff on a CLI bump. It shows:
   started. The interrupted result names no input.
 - **`cancelAsyncMessage(uuid)` withdraws one queued message** and leaves the
   rest, task notifications included. The SDK has it at runtime but not in its
-  types.
+  types. It answers `true` for a message still unread and `false` for one
+  already read, so the answer is proof either way. Two waiting messages
+  withdrawn together, an interrupt, and the second sent again under a new uuid:
+  the command was killed and the model read that one message, once.
 
 ## Rules for a change
 
 When touching steering (in `bridges/claude-bridge/src/services/`: `claude-steer-delivery.ts`,
-`claude-steer-background.ts`, `steerClaudeSession`):
+`claude-steer-background.ts`, `claude-steer-interrupt.ts`, `steerClaudeSession`):
 
 - **`applied` means the CLI holds the steer, not that Claude read it.** The
   transcript row (`steer:<requestId>`) is added when the CLI's
@@ -62,6 +65,18 @@ When touching steering (in `bridges/claude-bridge/src/services/`: `claude-steer-
   one before the interrupt, so the urgent message is read first; the backend
   queues them again. Not `cancelQueued`: it would also drop a finished
   background command's report.
+- **Interrupting for a steer that already waits takes it back first**
+  (`claude-steer-interrupt.ts`, `POST /session/:id/steer/interrupt`). The
+  chosen steer and the others waiting are withdrawn, then the step is
+  interrupted, then the chosen one is pushed again under a new uuid. Its
+  request id and its `waiting` reading stay throughout, so nobody else sends
+  it. The others settle `unread` and the backend queues them again in order.
+  - Claude refusing the withdrawal means it has read the message: nothing is
+    interrupted, so a later step is never stopped.
+  - The new uuid is journaled (`nextInputUuid`) before the withdrawal, so after
+    a crash the rollout is searched for both.
+  - Pressing twice joins the interrupt under way, and the user's own Stop wins
+    over it.
 - **Check the run again after every await in a steer.** Another turn can have
   replaced the one it was for. A steer that reserved, interrupted and pushed
   nothing answers `idle`, and the new turn is never interrupted.

@@ -116,6 +116,7 @@ import { readBridgeResumableSessions } from "./resumable-sessions.js";
 import { readBridgeSessionBranches, switchBridgeSessionBranch } from "./session-branches.js";
 import { readBridgeHumanPrompts } from "./human-prompts.js";
 import {
+  interruptBridgeWaitingSteer,
   readBridgeSteerStatus,
   sendBridgeSteer,
   type BridgeSteerTarget,
@@ -402,6 +403,18 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
 
   steerInterruptSupported(sessionId: string): Promise<boolean> {
     return this.steerQualification.interruptSupported(sessionId);
+  }
+
+  waitingSteerInterruptSupported(sessionId: string): Promise<boolean> {
+    return this.steerQualification.waitingInterruptSupported(sessionId);
+  }
+
+  interruptForWaitingSteer(
+    sessionId: string,
+    requestId: string,
+    expectedRunId: string,
+  ): Promise<NativeAgentSessionActionOutcome> {
+    return interruptBridgeWaitingSteer(this.steerTarget(sessionId), requestId, expectedRunId);
   }
 
   async steerStatus(

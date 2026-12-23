@@ -349,3 +349,16 @@ test("a session can interrupt for a steer only when its bridge says so", async (
     expect(requests).toHaveLength(body.dispatch === "unknown" ? 1 : 2);
   }
 });
+
+test("and for a waiting steer only when it says that too", async () => {
+  for (const [body, expected] of [
+    [{ dispatch: "unknown", interrupt: true, interruptWaiting: true }, true],
+    // A bridge from before that action.
+    [{ dispatch: "unknown", interrupt: true }, false],
+  ] as const) {
+    const { provider, requests } = httpProvider(() => Response.json(body), claudeConnection);
+    await expect(provider.waitingSteerInterruptSupported!(SESSION_ID)).resolves.toBe(expected);
+    await expect(provider.steerInterruptSupported!(SESSION_ID)).resolves.toBe(true);
+    expect(requests).toHaveLength(1);
+  }
+});

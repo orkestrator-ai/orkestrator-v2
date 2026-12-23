@@ -70,6 +70,10 @@ export interface NativeComposeWaitingMessage {
   id: string;
   text: string;
   note: string;
+  /** Why the last attempt to interrupt for it did not work. */
+  problem?: string;
+  /** Stop the running step so this is read next. Absent when the agent cannot. */
+  onInterrupt?: () => void | Promise<void>;
 }
 
 export const INTERRUPT_AND_SEND_LABEL = "Interrupt and send";
@@ -196,6 +200,10 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
   function QueuedPromptStack({ queue, onExit }, ref) {
     const [pending, setPending] = useState(false);
     const [activeId, setActiveId] = useState<string | null>(null);
+    const [interruptingId, setInterruptingId] = useState<string | null>(null);
+    const waitingListRef = useRef<HTMLUListElement>(null);
+    /** The waiting message whose button holds focus. It can be read, and leave, at any time. */
+    const waitingFocusRef = useRef<string | null>(null);
     const listRef = useRef<HTMLUListElement>(null);
     const rows = useRef(new Map<string, HTMLLIElement>());
     const ownedFocusRef = useRef<OwnedFocus | null>(null);
@@ -302,6 +310,9 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
           ownedFocusRef.current = null;
           pendingFocusRef.current = null;
         }
+        if (event.target instanceof Node && !waitingListRef.current?.contains(event.target)) {
+          waitingFocusRef.current = null;
+        }
       };
       document.addEventListener("focusin", releaseFocus);
       return () => document.removeEventListener("focusin", releaseFocus);
@@ -351,6 +362,30 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
     };
 
     const waiting = queue.waiting ?? [];
+    const interruptFor = async (message: NativeComposeWaitingMessage) => {
+      if (!message.onInterrupt || pending) return;
+      setPending(true);
+      setInterruptingId(message.id);
+      try {
+        await message.onInterrupt();
+      } finally {
+        setInterruptingId(null);
+        setPending(false);
+      }
+    };
+    const onWaitingChange = useEffectEvent(() => {
+      if (waitingFocusRef.current === null || !focusIsLost()) return;
+      waitingFocusRef.current = null;
+      const next = waitingListRef.current?.querySelector("button");
+      if (next) next.focus();
+      else onExit("restore");
+    });
+    const waitingSignature = JSON.stringify(
+      waiting.map((message) => [message.id, !!message.onInterrupt]),
+    );
+    useEffect(() => {
+      onWaitingChange();
+    }, [waitingSignature]);
     if (length === 0 && !queue.editor && waiting.length === 0) return null;
     const actionClass =
       "shrink-0 rounded text-muted-foreground outline-none transition-colors focus-hairline focus-hairline-outset aria-disabled:cursor-wait aria-disabled:opacity-50";
@@ -556,14 +591,24 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
         </ul>
         {waiting.length > 0 ? (
           <ul
+            ref={waitingListRef}
             aria-label="Messages waiting to be read"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              // Handled here so the tab's Escape-to-stop does not also fire.
+              event.preventDefault();
+              waitingFocusRef.current = null;
+              onExit("restore");
+            }}
             className={cn(
               "max-h-28 overflow-y-auto pb-0.5",
               (length > 0 || queue.editor) && "border-t border-border/40",
             )}
           >
-            {waiting.map((message) => {
+            {waiting.map((message, index) => {
               const display = queuedPromptDisplay(message.text);
+              const preview =
+                display.text || display.attachments.map((attachment) => attachment.name).join(", ");
               return (
                 <li
                   key={message.id}
@@ -586,10 +631,46 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
                       ) : null}
                       <QueuedPromptAttachments attachments={display.attachments} />
                     </span>
-                    <span role="status" className="truncate text-[11px] text-muted-foreground/80">
-                      {message.note}
+                    <span role="status" className="flex min-w-0 flex-col text-[11px]">
+                      <span className="truncate text-muted-foreground/80">
+                        {interruptingId === message.id
+                          ? "Interrupting the current step…"
+                          : message.note}
+                      </span>
+                      {message.problem && interruptingId !== message.id ? (
+                        // Not truncated: it is the only place that says why.
+                        <span
+                          data-testid="compose-waiting-message-problem"
+                          className="text-failure"
+                        >
+                          {message.problem}
+                        </span>
+                      ) : null}
                     </span>
                   </span>
+                  {message.onInterrupt ? (
+                    <button
+                      type="button"
+                      // A mouse press keeps focus in the prompt input.
+                      onMouseDown={(event) => event.preventDefault()}
+                      onFocus={() => (waitingFocusRef.current = message.id)}
+                      onClick={() => void interruptFor(message)}
+                      // Not `disabled`: that would drop keyboard focus.
+                      aria-disabled={pending || undefined}
+                      aria-busy={interruptingId === message.id}
+                      aria-label={`${INTERRUPT_AND_SEND_LABEL} waiting message ${index + 1} of ${waiting.length}: ${labelPreview(preview)}`}
+                      title={INTERRUPT_AND_SEND_TITLE}
+                      className={cn(
+                        actionClass,
+                        "flex items-center justify-center gap-1 px-0.5 hover:text-foreground",
+                        // The icon alone on a phone, with room for a finger.
+                        "max-sm:-my-1 max-sm:size-10 pointer-coarse:min-h-10",
+                      )}
+                    >
+                      <Zap className="h-3.5 w-3.5 max-sm:h-4 max-sm:w-4" aria-hidden="true" />
+                      <span className="hidden sm:inline">{INTERRUPT_AND_SEND_LABEL}</span>
+                    </button>
+                  ) : null}
                 </li>
               );
             })}

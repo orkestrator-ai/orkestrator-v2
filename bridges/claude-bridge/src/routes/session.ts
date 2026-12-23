@@ -72,6 +72,7 @@ import {
   readClaudeSteerDispatch,
   readClaudeSteerReading,
   claudeSteerInterrupted,
+  interruptForWaitingClaudeSteer,
   configureClaudeSession,
   gracefulInterruptClaudeSession,
   refreshClaudeContextUsage,
@@ -711,8 +712,9 @@ session.post("/:id/mcp/:serverId/:action", async (c) => {
 });
 
 // `reading` says whether the model has read a dispatched steer, and
-// `interrupt: true` that `POST /:id/steer` takes `interrupt`. A backend reads
-// their absence as a bridge that predates both.
+// `interrupt: true` that `POST /:id/steer` takes `interrupt`, and
+// `interruptWaiting: true` that `POST /:id/steer/interrupt` exists. A backend
+// reads the absence of each as a bridge that predates it.
 session.get("/:id/steer/dispatch", async (c) => {
   const id = c.req.param("id");
   const requestId = c.req.query("requestId")?.trim();
@@ -721,7 +723,21 @@ session.get("/:id/steer/dispatch", async (c) => {
     dispatch: requestId ? readClaudeSteerDispatch(id, requestId, runId) : "unknown",
     reading: requestId ? await readClaudeSteerReading(id, requestId, runId) : "unknown",
     interrupt: true,
+    interruptWaiting: true,
   });
+});
+
+// "Interrupt and send" for a steer that is already waiting to be read. It
+// names the message and the run it was sent to, and never carries its text:
+// what is sent is what the CLI gave back.
+session.post("/:id/steer/interrupt", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const requestId = typeof body.requestId === "string" ? body.requestId.trim() : "";
+  const expectedRunId = typeof body.expectedRunId === "string" ? body.expectedRunId.trim() : "";
+  if (!requestId || !expectedRunId) {
+    return c.json({ error: "requestId and expectedRunId are required" }, 400);
+  }
+  return c.json(await interruptForWaitingClaudeSteer(c.req.param("id"), requestId, expectedRunId));
 });
 
 session.post("/:id/steer", async (c) => {

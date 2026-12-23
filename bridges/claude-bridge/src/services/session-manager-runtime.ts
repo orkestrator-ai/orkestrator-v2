@@ -69,6 +69,9 @@ export interface ClaudeRuntimeTurn {
   pushSteerInput(message: SDKUserMessage): boolean | "capacity-exceeded";
   /** Hold the turn open for a steer that is about to be pushed. */
   reserveSteerInput(uuid: string): boolean | "capacity-exceeded";
+  /** The same, in place of a steer the CLI gave back. */
+  replaceSteerInput(withdrawn: string, next: string): boolean;
+  releaseSteerInput(uuid: string): void;
   canUseTool: CanUseTool;
   recordBackgroundTaskHook: HookCallback;
   recordPreCompact: HookCallback;

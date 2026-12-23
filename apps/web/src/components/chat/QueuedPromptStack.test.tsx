@@ -532,4 +532,93 @@ describe("QueuedPromptStack interrupt and waiting messages", () => {
     rerender(<QueuedPromptStack queue={{ length: 0, items: [] }} onExit={() => {}} />);
     expect(screen.queryByTestId("compose-queue-strip") === null).toBe(true);
   });
+
+  const waitingRow = (id: string, text: string, onInterrupt?: () => void | Promise<void>) => ({
+    id,
+    text,
+    note: "Waiting for Claude's current step",
+    onInterrupt,
+  });
+
+  test("a waiting message has its own Interrupt and send, named after it", async () => {
+    let finish!: () => void;
+    const interrupt = mock(() => new Promise<void>((resolve) => (finish = resolve)));
+    const other = mock(() => {});
+    render(
+      <QueuedPromptStack
+        queue={{
+          length: 0,
+          items: [],
+          waiting: [
+            waitingRow("w1", "Check the logs", interrupt),
+            waitingRow("w2", "Then the docs", other),
+            waitingRow("w3", "No action here"),
+          ],
+        }}
+        onExit={() => {}}
+      />,
+    );
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Interrupt and send waiting message 1 of 3: Check the logs",
+      "Interrupt and send waiting message 2 of 3: Then the docs",
+    ]);
+    // In the tab order, so a keyboard reaches it.
+    expect(buttons.every((button) => button.tabIndex === 0)).toBe(true);
+    fireEvent.click(buttons[0]!);
+    // One at a time, and it does not claim to have interrupted yet.
+    fireEvent.click(buttons[0]!);
+    fireEvent.click(buttons[1]!);
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+    expect(screen.getByText("Interrupting the current step…")).toBeTruthy();
+    await act(async () => finish());
+    expect(screen.queryByText("Interrupting the current step…") === null).toBe(true);
+    fireEvent.click(buttons[1]!);
+    expect(other).toHaveBeenCalledTimes(1);
+    await act(async () => {});
+  });
+
+  test("shows why an interrupt did not work beside the waiting note", () => {
+    render(
+      <QueuedPromptStack
+        queue={{
+          length: 0,
+          items: [],
+          waiting: [
+            { ...waitingRow("w1", "Check the logs", () => {}), problem: "Claude did not confirm." },
+          ],
+        }}
+        onExit={() => {}}
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Waiting for Claude's current step");
+    expect(status.textContent).toContain("Claude did not confirm.");
+  });
+
+  test("keyboard focus moves on when the message it was on has been read", () => {
+    const onExit = mock(() => {});
+    const stack = (...ids: string[]) => (
+      <QueuedPromptStack
+        queue={{
+          length: 0,
+          items: [],
+          waiting: ids.map((id) => waitingRow(id, `Message ${id}`, () => {})),
+        }}
+        onExit={onExit}
+      />
+    );
+    const { rerender } = render(stack("w1", "w2"));
+    screen.getByRole("button", { name: /Message w1$/ }).focus();
+    rerender(stack("w2"));
+    const left = screen.getByRole("button", { name: /Message w2$/ });
+    expect(document.activeElement === left).toBe(true);
+    fireEvent.keyDown(left, { key: "Escape" });
+    expect(onExit).toHaveBeenCalledTimes(1);
+    left.blur();
+    left.focus();
+    rerender(stack());
+    expect(onExit).toHaveBeenCalledTimes(2);
+  });
 });

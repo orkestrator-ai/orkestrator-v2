@@ -4301,6 +4301,21 @@ export function useNativeAgentSession<TMessage = unknown>({
     },
     [scope, identity, refresh],
   );
+  /** "Interrupt and send" for a message already waiting; `requestId` is its steer's. */
+  const interruptWaitingSteer = useCallback(
+    async (requestId: string): Promise<NativeAgentSessionActionOutcome | null> => {
+      try {
+        return await backendForScope(scope).interruptNativeAgentWaitingSteer({
+          ...identity,
+          requestId,
+        });
+      } finally {
+        // The answer stands on its own; a failed refresh must not replace it.
+        await refresh().catch(() => undefined);
+      }
+    },
+    [scope, identity, refresh],
+  );
   const moveQueued = useCallback(
     async (messageId: string, direction: "up" | "down") => {
       await backendForScope(scope).movePromptQueueMessage(
@@ -4991,6 +5006,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     enqueue,
     removeQueued,
     steerQueued,
+    interruptWaitingSteer,
     moveQueued,
     beginQueuedEdit,
     renewQueuedEdit,

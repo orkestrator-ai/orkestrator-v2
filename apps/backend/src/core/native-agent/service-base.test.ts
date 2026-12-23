@@ -3089,13 +3089,13 @@ describe("NativeAgentService", () => {
       expect(sent.match(/<orkestrator-coordinator-context>/g)).toHaveLength(1);
       expect(sent).toContain("Inspect this");
       expect(sent).toContain("create workers with the Orkestrator launch_environment tool");
-      expect(sent).toContain("Provider sub-agents remain inside this coordinator session");
+      expect(sent).toContain("Provider sub-agents stay inside this session");
       // Workers default to the base branch's latest commit, not this checkout.
       expect(sent).toContain(
-        "By default start workers from the latest commit of the base branch main: call get_launch_options and pass coordinatorBase.baseBranch and coordinatorBase.baseCommit unchanged.",
+        "By default use the latest commit of the base branch main: pass coordinatorBase.baseBranch and coordinatorBase.baseCommit from get_launch_options unchanged.",
       );
       expect(sent).toContain(
-        "Use checkoutBase, the branch and commit of this checkout shown each turn, only when the user asks to build on the current checkout.",
+        "Use checkoutBase, this checkout's branch and commit shown each turn, only when the user asks to build on the current checkout.",
       );
       expect(sent).toContain("Branch: main");
       expect(sent).toContain(`Commit: ${"a".repeat(40)}`);
@@ -3123,7 +3123,7 @@ describe("NativeAgentService", () => {
       expect(sent).toContain(COORDINATOR_ROUTING_RULE);
       // The coordinator does the work through others, but never in the checkout.
       expect(sent).toContain("You get the project's work done");
-      expect(sent).toContain("Never attempt to alter the project checkout directly.");
+      expect(sent).toContain("Never alter the project checkout directly.");
       // Without this a coordinator asks for the suite Multi Review is about to run.
       expect(sent).toContain(COORDINATOR_VALIDATION_RULE);
       // Worker prompts are shown verbatim in the worker transcript.
@@ -3239,9 +3239,7 @@ describe("NativeAgentService", () => {
       expect(sentUnknownBase).toContain("Branch: unknown");
       expect(sentUnknownBase).toContain("Commit: unknown");
       // A detached checkout no longer blocks launches from the base branch.
-      expect(sentUnknownBase).toContain(
-        "By default start workers from the latest commit of the base branch main",
-      );
+      expect(sentUnknownBase).toContain("By default use the latest commit of the base branch main");
       const userPromptBeforeMail = (await storage.coordinators.getCoordinatorWorkspace(project.id))!
         .conversations[0]?.lastUserTurnStartedAt;
       expect(userPromptBeforeMail).toEqual(expect.any(String));

@@ -1,4 +1,7 @@
-import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_WORKER_OFFER,
+  ORKESTRATOR_WORK_OFFER,
+} from "@orkestrator/protocol/coordinator";
 import {
   coordinatorWebResearchSetting,
   normalizeCoordinatorResearchMcpServers,
@@ -40,9 +43,15 @@ export async function loadCoordinatorResearch(storage: {
  * Grok and Pi have no hosted search a coordinator may use, Grok loads no
  * research servers, and a server that did not connect is simply absent, so
  * the agent has to check rather than be promised a tool it does not have.
+ *
+ * `home` is one of Orkestrator's own conversations, which cannot create the
+ * environment a project coordinator is told to offer.
  */
-export function coordinatorResearchLine(research: CoordinatorResearch): string {
-  const base = `Network: commands have no network access and fetching live web pages is off. ${COORDINATOR_WORKER_OFFER}`;
+export function coordinatorResearchLine(
+  research: CoordinatorResearch,
+  { home = false }: { home?: boolean } = {},
+): string {
+  const base = `Network: commands have no network access and fetching live web pages is off. ${home ? ORKESTRATOR_WORK_OFFER : COORDINATOR_WORKER_OFFER}`;
   if (research.mode === "off") {
     return `${base} Web search and research servers are also off.\n`;
   }

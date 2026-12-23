@@ -1,4 +1,5 @@
 import {
+  AgentMailError,
   normalizeAgentMessagingSettings,
   type AgentMailMessage,
   type AgentMailSystemSource,
@@ -20,6 +21,7 @@ export type HomeMailOutcome = ResultOf<typeof deliverHomeProjectWorkCommand>["ou
  * Outcomes where the owner confirmed it sent nothing. A delegation's receipt
  * is released on them, so the same request ID can deliver once the cause is
  * fixed; every other outcome is stored and replayed so it is never sent twice.
+ * `rejected` belongs here too when it names no message ({@link sentNothing}).
  */
 export const HOME_MAIL_NO_SEND: ReadonlySet<HomeMailOutcome> = new Set([
   "unavailable",
@@ -31,10 +33,23 @@ export const HOME_MAIL_NO_SEND: ReadonlySet<HomeMailOutcome> = new Set([
 ]);
 
 /**
+ * Whether an owner's answer proves that nothing was sent and nothing is kept
+ * under the request ID. A muted inbox answers `rejected` with no message; an
+ * older owner records a bounce and names it, and would replay that bounce for
+ * the same request ID after the inbox is unmuted.
+ */
+export function sentNothing(answer: { outcome: HomeMailOutcome; messageId?: string }): boolean {
+  return (
+    HOME_MAIL_NO_SEND.has(answer.outcome) ||
+    (answer.outcome === "rejected" && answer.messageId === undefined)
+  );
+}
+
+/**
  * Sends Orkestrator's mail to a project's main coordinator, starting it if
  * needed. Runs on the owning backend. The mail injector owns the only prompt
  * dispatch, including the cold start. Never send a separate startup prompt.
- * `sent` is absent only for a `HOME_MAIL_NO_SEND` outcome.
+ * `sent` is absent only for an outcome that sent nothing.
  */
 export async function deliverToMainCoordinator(
   context: CommandContext,
@@ -88,12 +103,21 @@ export async function deliverToMainCoordinator(
       if (!snapshot.controlMcp.running) return { outcome: "controls-off" };
       const { workspace, main } = await coordinators.ensureMainConversation(projectId);
       if (!coordinatorConversationRunnable(workspace, main)) return { outcome: "startup-failed" };
-      const provider = main.agent && snapshot.providerAvailability[main.agent];
-      if (!provider?.available || !provider.delegation) return { outcome: "no-agent" };
+      if (!main.agent || !(await coordinators.mainCanTakeWork(projectId, main.agent)))
+        return { outcome: "no-agent" };
     } catch {
       return { outcome: "startup-failed" };
     }
-    sent = await storage.sendAgentMail(sender, mail);
+    try {
+      sent = await storage.sendAgentMail(sender, mail);
+    } catch (error) {
+      // A muted inbox: the one policy that refuses this sender at a project's
+      // main. The store checks it as it stores the send and keeps nothing, so
+      // the same request ID delivers after the user unmutes the inbox.
+      if (error instanceof AgentMailError && error.code === "policy-denied")
+        return { outcome: "rejected" };
+      throw error;
+    }
   }
   if (sent.placement === "pending-inject") {
     try {
@@ -104,7 +128,7 @@ export async function deliverToMainCoordinator(
     }
   }
   if (sent.placement === "injected") return { outcome: "delivered", sent };
-  // A muted inbox keeps nothing: the bounce lives only in the send record.
+  // Recorded by an older version, whose bounce answers this request ID for good.
   if (sent.placement === "bounced") return { outcome: "rejected", sent };
   if (sent.placement !== "pending-inject") return { outcome: "held", sent };
   const reason = sent.placementReason;

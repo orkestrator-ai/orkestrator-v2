@@ -42,6 +42,7 @@ import {
   ORKESTRATOR_HOME_PROCESS_ENV,
   COORDINATOR_CONTROL_TOOL_NAMES,
   COORDINATOR_WORKER_OFFER,
+  ORKESTRATOR_WORK_OFFER,
   COORDINATOR_EXECUTION_POLICY,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
 } from "@orkestrator/protocol/coordinator";
@@ -56,7 +57,10 @@ export const OPENCODE2_ATTACHMENT_ROOT_ENV = "ORKESTRATOR_BRIDGE_ATTACHMENT_ROOT
 
 export const OPENCODE2_COORDINATOR_GUARD_PLUGIN_ID = "orkestrator-coordinator-guard";
 
-export const OPENCODE2_COORDINATOR_TOOL_REFUSAL = `Coordinators are read-only: this tool is not available to them. ${COORDINATOR_WORKER_OFFER}`;
+const NOT_AVAILABLE = "Coordinators are read-only: this tool is not available to them.";
+export const OPENCODE2_COORDINATOR_TOOL_REFUSAL = `${NOT_AVAILABLE} ${COORDINATOR_WORKER_OFFER}`;
+/** In one of Orkestrator's own conversations, which cannot create an environment. */
+export const OPENCODE2_HOME_TOOL_REFUSAL = `${NOT_AVAILABLE} ${ORKESTRATOR_WORK_OFFER}`;
 
 export const OPENCODE2_COORDINATOR_READ_REFUSAL =
   "Coordinators cannot read Orkestrator's data directory, which holds credentials with wider authority than this conversation.";
@@ -99,6 +103,7 @@ const BUILTIN = ${JSON.stringify(OPENCODE2_COORDINATOR_BUILTIN_TOOLS)};
 const SEARCH = ${JSON.stringify(OPENCODE2_COORDINATOR_SEARCH_TOOLS)};
 const CONTROL = ${JSON.stringify(openCode2CoordinatorControlToolIds())};
 const TOOL_REFUSAL = ${JSON.stringify(OPENCODE2_COORDINATOR_TOOL_REFUSAL)};
+const HOME_TOOL_REFUSAL = ${JSON.stringify(OPENCODE2_HOME_TOOL_REFUSAL)};
 const READ_REFUSAL = ${JSON.stringify(OPENCODE2_COORDINATOR_READ_REFUSAL)};
 const PATH_ARGUMENTS = { read: ["path", "filePath"], grep: ["path"], glob: ["path"], list: ["path"] };
 const SEARCHES = new Set(["grep", "glob", "list"]);
@@ -188,7 +193,7 @@ export default {
 
     await ctx.tool.hook("execute.before", (event) => {
       const tool = event?.tool;
-      if (!permitted(tool)) throw new Error(TOOL_REFUSAL);
+      if (!permitted(tool)) throw new Error(home ? HOME_TOOL_REFUSAL : TOOL_REFUSAL);
       const keys = PATH_ARGUMENTS[tool];
       if (!keys) return;
       if (!deny) throw new Error(READ_REFUSAL);

@@ -186,8 +186,9 @@ export async function endWorkerTurn(
   storage: StorageService,
   ctx: BuildPipelineContext,
   session: PipelineSession,
+  pipelineId = PIPELINE_ID,
 ): Promise<{ started: boolean; pipeline: BuildPipeline; sent: string[] }> {
-  const record = await storage.getBuildPipeline(PIPELINE_ID);
+  const record = await storage.getBuildPipeline(pipelineId);
   const pipeline = record!.snapshot as BuildPipeline;
   pipeline.backendRevision = record!.revision;
   const current = pipeline.sessions.find((item) => item.sessionKey === session.sessionKey)!;

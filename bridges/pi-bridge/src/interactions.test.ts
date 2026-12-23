@@ -1,3 +1,7 @@
+import {
+  ORKESTRATOR_HOME_PROCESS_ENV,
+  ORKESTRATOR_WORK_OFFER,
+} from "@orkestrator/protocol/coordinator";
 import { describe, expect, test } from "bun:test";
 import { coordinatorProcessPolicy, newSessionState } from "./agent-session.js";
 import {
@@ -50,6 +54,17 @@ test("only coordinators offer workers on read-only refusals", async () => {
     block: true,
     reason: expect.stringContaining("offer to create a worker environment"),
   });
+  const previous = process.env[ORKESTRATOR_HOME_PROCESS_ENV];
+  process.env[ORKESTRATOR_HOME_PROCESS_ENV] = "1";
+  try {
+    expect(await requestToolApproval(state, "orkestrator", "bash", {})).toEqual({
+      block: true,
+      reason: `This coordinator is read-only. ${ORKESTRATOR_WORK_OFFER}`,
+    });
+  } finally {
+    if (previous === undefined) delete process.env[ORKESTRATOR_HOME_PROCESS_ENV];
+    else process.env[ORKESTRATOR_HOME_PROCESS_ENV] = previous;
+  }
 });
 
 describe("permissive default", () => {

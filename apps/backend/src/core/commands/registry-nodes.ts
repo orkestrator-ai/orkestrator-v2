@@ -97,6 +97,7 @@ import {
   returnNodeOutboxMailCommand,
 } from "@orkestrator/protocol/contract/domains/node-mail";
 
+import { registerAgentAccess } from "./registry-agent-access.js";
 import { registerHomeUpdates } from "./registry-home-updates.js";
 import { registerHomeStatus } from "./registry-home-status.js";
 import { registerHomeDelegation } from "./registry-home-delegation.js";
@@ -184,6 +185,7 @@ export function registerNodeCommands(register: CommandRegistrar): void {
   registerHomeDelegation(register);
   registerHomeUpdates(register);
   registerHomeStatus(register);
+  registerAgentAccess(register);
   register(getNodeStatusCommand, async (_args, context) => {
     return nodes(context).status();
   });

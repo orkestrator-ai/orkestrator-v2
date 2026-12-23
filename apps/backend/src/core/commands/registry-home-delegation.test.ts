@@ -16,6 +16,7 @@ import {
   refusingInvoke,
 } from "../native-agent/service-projection-test-support.js";
 import { receiveHomeReport } from "../nodes/index.js";
+import { handoffStatus } from "./registry-home-delegation.js";
 import {
   disposeHomeDelegationWorlds,
   localKey,
@@ -65,7 +66,10 @@ test("one request across visible projects reaches only each main, once across co
     replayed: true,
     messageId: remote.messageId,
   });
-  expect(await send(remoteKey, "Different work")).toMatchObject({ status: "unconfirmed" });
+  expect(await send(remoteKey, "Different work")).toMatchObject({
+    status: "refused",
+    message: expect.stringContaining("different instructions"),
+  });
   expect(routed).toHaveLength(1);
   await leaf.finishTurn(other);
   await replayLeaf();
@@ -166,17 +170,17 @@ test("mail turns, filters, stale summaries and detached controllers cannot start
   const { turn, remoteNode, send, routed, leaf, link } = await setup();
   await leaf.closeMain();
   await turn("mail");
-  expect(await send(remoteKey, "Build")).toMatchObject({ status: "unconfirmed" });
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "refused" });
   await turn("user", ["bk_command"]);
-  expect(await send(remoteKey, "Build")).toMatchObject({ status: "unconfirmed" });
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "refused" });
   await turn("user");
   remoteNode.freshness = "stale";
-  expect(await send(remoteKey, "Build")).toMatchObject({ status: "unconfirmed" });
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "refused" });
   expect(routed).toHaveLength(0);
   remoteNode.freshness = "current";
   link.attached = false;
   expect(await send(remoteKey, "Build")).toMatchObject({
-    status: "unconfirmed",
+    status: "refused",
     message: expect.stringContaining("No mail sent"),
   });
   expect(routed).toHaveLength(1);
@@ -207,7 +211,7 @@ test("a bridge refusal or missing checkout is never confirmed", async () => {
     createProject("https://github.com/example/missing.git"),
   );
   expect(await send("github.com/example/missing", "Try missing")).toMatchObject({
-    status: "unconfirmed",
+    status: "refused",
     projectId: missing.id,
     message: expect.stringContaining("No mail sent"),
   });
@@ -226,7 +230,7 @@ test("a pause on the target is respected independently of other handoffs", async
   const { command, leaf, send } = await setup();
   await leaf.coordinator.setPaused(leaf.projectId, true);
   expect(await send(remoteKey, "Wait")).toMatchObject({
-    status: "unconfirmed",
+    status: "refused",
     message: expect.stringContaining("paused"),
   });
   expect(await send(localKey, "Build")).toMatchObject({ status: "delivered" });
@@ -244,7 +248,7 @@ test("disabled messaging on the leaf blocks startup before assigning a coordinat
   });
   expect(await send(remoteKey, "Build")).toMatchObject({
     key: remoteKey,
-    status: "unconfirmed",
+    status: "refused",
     message: expect.stringContaining("disabled"),
   });
   expect(
@@ -258,7 +262,7 @@ test("a definitive no-send refusal can be retried under the same request ID once
   const { leaf, send, routed } = await setup();
   await leaf.coordinator.setPaused(leaf.projectId, true);
   expect(await send(remoteKey, "Wait")).toMatchObject({
-    status: "unconfirmed",
+    status: "refused",
     message: expect.stringContaining("same request ID"),
   });
   await leaf.coordinator.setPaused(leaf.projectId, false);
@@ -277,7 +281,7 @@ test("an older machine without the command is refused before contact and can be 
   const { leaf, link, send } = await setup();
   link.olderNode = true;
   expect(await send(remoteKey, "Build")).toMatchObject({
-    status: "unconfirmed",
+    status: "refused",
     message: expect.stringContaining("does not support delegation"),
   });
   expect(leaf.received(await leaf.main())).toEqual([]);
@@ -286,21 +290,237 @@ test("an older machine without the command is refused before contact and can be 
   expect(leaf.received(await leaf.main())).toEqual(["Build"]);
 });
 
-test("a muted main's inbox rejects the request and says so", async () => {
-  const { leaf, send } = await setup();
+test("a muted main's inbox refuses the request, and the same request delivers once unmuted", async () => {
+  const { leaf, send, routed } = await setup();
   const main = await leaf.main();
-  await leaf.storage.updateAgentMailboxPolicy(main.environmentId, main.tabId, {
-    mutedInbound: true,
-  });
+  const mute = (mutedInbound: boolean) =>
+    leaf.storage.updateAgentMailboxPolicy(main.environmentId, main.tabId, { mutedInbound });
+  await mute(true);
   const result = await send(remoteKey, "Build");
   expect(result).toMatchObject({
-    status: "unconfirmed",
-    message: expect.stringContaining("muted and rejected"),
+    status: "refused",
+    message: expect.stringContaining("inbox is muted. No mail sent."),
   });
-  expect(String(result.message)).toContain("new request ID");
+  expect(String(result.message)).toContain("Ask the user to unmute");
+  expect(String(result.message)).toContain("same request ID");
   expect(await leaf.undelivered(main)).toEqual([]);
   expect(leaf.received(main)).toEqual([]);
   expect(leaf.wakes(main)).toBe(0);
+  await mute(false);
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered" });
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered", replayed: true });
+  expect(routed).toHaveLength(2);
+  expect(leaf.received(main)).toEqual(["Build"]);
+});
+
+test("a mute that lands just before the send is refused without spending the request ID", async () => {
+  const { leaf, send } = await setup();
+  const main = await leaf.main();
+  const mute = (mutedInbound: boolean) =>
+    leaf.storage.updateAgentMailboxPolicy(main.environmentId, main.tabId, { mutedInbound });
+  const sendAgentMail = leaf.storage.sendAgentMail.bind(leaf.storage);
+  leaf.storage.sendAgentMail = async (...args) => {
+    leaf.storage.sendAgentMail = sendAgentMail;
+    await mute(true);
+    return sendAgentMail(...args);
+  };
+  const refused = await send(remoteKey, "Build");
+  expect(refused).toMatchObject({
+    status: "refused",
+    message: expect.stringContaining("same request ID"),
+  });
+  expect(refused.messageId).toBeUndefined();
+  await mute(false);
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered" });
+  expect(leaf.received(main)).toEqual(["Build"]);
+});
+
+test("delegated work waits without starting a turn while the coordinator's delivery is off", async () => {
+  const { leaf, send } = await setup();
+  const main = await leaf.main();
+  await leaf.storage.updateAgentMailboxPolicy(main.environmentId, main.tabId, { inject: "off" });
+  expect(await send(remoteKey, "Build")).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("Mail stored"),
+  });
+  expect(leaf.wakes(main)).toBe(0);
+});
+
+test("an older machine's recorded bounce is a refusal that needs a new request ID", async () => {
+  const { command, home, link, send } = await setup();
+  // An older machine names the bounce it keeps under this request ID.
+  link.bounced = true;
+  const refused = await send(remoteKey, "Build");
+  expect(refused).toMatchObject({
+    status: "refused",
+    messageId: "bounced-message",
+    message: expect.stringContaining("new request ID"),
+  });
+  expect(String(refused.message)).not.toContain("same request ID");
+  // Stored in the form an older version already reads: never delivered, and
+  // not a new status it does not know.
+  const receipt = await command.storage.coordinators.getCompletedCoordinatorActionReceipt(
+    home.id,
+    String(refused.delegationId),
+  );
+  expect(receipt?.result).toMatchObject({ status: "unconfirmed", rejected: true });
+  link.bounced = false;
+  // The same ID replays the refusal, as the older machine itself would.
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "refused", replayed: true });
+  expect(await send(remoteKey, "Build", "build-2")).toMatchObject({ status: "delivered" });
+});
+
+test("a saved unconfirmed handoff from an earlier version is still read as unconfirmed", async () => {
+  const { command, link, send, home, tasks } = await setup();
+  link.dropReply = true;
+  const first = await send(remoteKey, "Build");
+  link.dropReply = false;
+  const receipt = await command.storage.coordinators.getCompletedCoordinatorActionReceipt(
+    home.id,
+    String(first.delegationId),
+  );
+  expect(receipt?.result).toMatchObject({ status: "unconfirmed" });
+  expect(receipt?.result).not.toHaveProperty("rejected");
+  expect(await tasks()).toMatchObject([{ delivery: "unconfirmed" }]);
+  expect(handoffStatus({ status: "unconfirmed" })).toBe("unconfirmed");
+  expect(handoffStatus({ status: "unconfirmed", rejected: true })).toBe("refused");
+  expect(handoffStatus({ status: "delivered" })).toBe("delivered");
+});
+
+test("an attempt still in flight is never answered as refused", async () => {
+  const { command, homeTurn, send, link, routed, leaf } = await setup();
+  const contacted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  link.beforeRoute = async () => {
+    contacted.resolve();
+    await release.promise;
+  };
+  const first = send(remoteKey, "Build");
+  await contacted.promise;
+  // The user's turn ends while the first attempt is still on its way.
+  homeTurn.state = "idle";
+  expect(await send(remoteKey, "Build")).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("may have been sent"),
+  });
+  release.resolve();
+  expect(await first).toMatchObject({ status: "delivered" });
+  // Told as it was, whatever the turn is now.
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered", replayed: true });
+  expect(routed).toHaveLength(1);
+  expect(leaf.received(await leaf.main())).toEqual(["Build"]);
+  expect(command.wakes(await command.main())).toBe(0);
+});
+
+test("an attempt a backend exit cut short is told from what its machine can prove", async () => {
+  const { leaf, link, send, exitBeforeSaving } = await setup();
+  const main = await leaf.main();
+
+  // It arrived: the machine still has the message, so it is not sent again.
+  const arrived = await send(remoteKey, "First", "first");
+  await leaf.finishTurn(main);
+  await exitBeforeSaving(arrived.delegationId);
+  expect(await send(remoteKey, "First", "first")).toMatchObject({ status: "delivered" });
+  expect(leaf.received(main)).toEqual(["First"]);
+
+  // It never arrived, and the machine looked: refused, then delivered once.
+  link.bounced = true;
+  const lost = await send(remoteKey, "Second", "second");
+  link.bounced = false;
+  await exitBeforeSaving(lost.delegationId);
+  await leaf.coordinator.setPaused(leaf.projectId, true);
+  expect(await send(remoteKey, "Second", "second")).toMatchObject({ status: "refused" });
+  await leaf.coordinator.setPaused(leaf.projectId, false);
+  expect(await send(remoteKey, "Second", "second")).toMatchObject({ status: "delivered" });
+  await leaf.finishTurn(main);
+  expect(leaf.received(main)).toEqual(["First", "Second"]);
+
+  // The machine cannot be asked: nobody knows, so it is never called refused.
+  const unknown = await send(remoteKey, "Third", "third");
+  await exitBeforeSaving(unknown.delegationId);
+  link.offline = true;
+  for (let attempt = 0; attempt < 2; attempt += 1)
+    expect(await send(remoteKey, "Third", "third")).toMatchObject({
+      status: "unconfirmed",
+      message: expect.stringContaining("may have been sent"),
+    });
+  // Once it can be asked, the same request is confirmed, and was sent only once.
+  link.offline = false;
+  expect(await send(remoteKey, "Third", "third")).toMatchObject({
+    status: "delivered",
+    messageId: unknown.messageId,
+  });
+  await leaf.finishTurn(main);
+  expect(leaf.received(main)).toEqual(["First", "Second", "Third"]);
+});
+
+test("a cut-short attempt that never arrived delivers once its machine is back", async () => {
+  const { command, home, leaf, link, send, exitBeforeSaving } = await setup();
+  link.bounced = true;
+  const lost = await send(remoteKey, "Build");
+  link.bounced = false;
+  await exitBeforeSaving(lost.delegationId);
+  link.offline = true;
+  // Still unconfirmed the second time: the first doubt is not forgotten.
+  for (let attempt = 0; attempt < 2; attempt += 1)
+    expect(await send(remoteKey, "Build")).toMatchObject({ status: "unconfirmed" });
+  const id = String(lost.delegationId);
+  const { coordinators } = command.storage;
+  expect(await coordinators.getCompletedCoordinatorActionReceipt(home.id, id)).toBeNull();
+  expect((await coordinators.pendingHomeHandoff(home.id, id))?.claimPid).toBeUndefined();
+  link.offline = false;
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered" });
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered", replayed: true });
+  expect(leaf.received(await leaf.main())).toEqual(["Build"]);
+});
+
+test("a cut-short attempt stays with its own machine when another copy is chosen", async () => {
+  const { command, leaf, remoteNode, routed, send, exitBeforeSaving } = await setup();
+  const first = await send(remoteKey, "Build");
+  expect(first).toMatchObject({ status: "delivered", nodeId: "bk_leaf" });
+  await exitBeforeSaving(first.delegationId);
+  // The directory now prefers the command node's own copy.
+  await command.storage.updateProject(command.projectId, {
+    gitUrl: "https://" + remoteKey + ".git",
+  });
+  remoteNode.freshness = "stale";
+  for (const instructions of ["Build", "Something else"]) {
+    const answer = await send(remoteKey, instructions);
+    expect(answer).toMatchObject({
+      status: "unconfirmed",
+      message: expect.stringContaining("may have been sent"),
+    });
+    expect(String(answer.message)).not.toContain("use a new request ID");
+  }
+  expect(routed).toHaveLength(1);
+  // Its machine is listed again, so that machine is asked, not the other copy.
+  remoteNode.freshness = "current";
+  expect(await send(remoteKey, "Build")).toMatchObject({
+    status: "delivered",
+    nodeId: "bk_leaf",
+    machine: "Build",
+    messageId: first.messageId,
+  });
+  expect(leaf.received(await leaf.main())).toEqual(["Build"]);
+  expect(command.received(await command.main())).toEqual([]);
+  // Settled, so other instructions are known to be different ones.
+  expect(await send(remoteKey, "Something else")).toMatchObject({
+    status: "refused",
+    message: expect.stringContaining("different instructions"),
+  });
+});
+
+test("a machine that is not connected is refused, and the same request delivers once it is", async () => {
+  const { leaf, link, send, routed } = await setup();
+  link.offline = true;
+  expect(await send(remoteKey, "Build")).toMatchObject({
+    status: "refused",
+    message: expect.stringContaining("not connected. No mail sent."),
+  });
+  expect(routed).toHaveLength(0);
+  link.offline = false;
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered" });
+  expect(leaf.received(await leaf.main())).toEqual(["Build"]);
 });
 
 test("a coordinator whose start recorded an error is reported blocked, then delivers once", async () => {
@@ -342,7 +562,7 @@ test("a leaf project whose repository changed under the same id receives nothing
     gitUrl: "https://github.com/example/replacement.git",
   });
   expect(await send(remoteKey, "Build server")).toMatchObject({
-    status: "unconfirmed",
+    status: "refused",
     message: expect.stringContaining("No mail sent"),
   });
   expect(routed).toHaveLength(1);
@@ -358,7 +578,7 @@ test("delegation needs the user's turn to still be running", async () => {
   for (const state of ["idle", "unknown"] as const) {
     homeTurn.state = state;
     expect(await send(remoteKey, "Late", `late-${state}`)).toMatchObject({
-      status: "unconfirmed",
+      status: "refused",
       message: expect.stringContaining("running user turn"),
     });
   }
@@ -384,7 +604,7 @@ test("a completed handoff replays after the turn, filter or visibility changes",
   });
   // Different instructions under the same ID never replay the stored answer.
   expect(await send(remoteKey, "Something else")).toMatchObject({
-    status: "unconfirmed",
+    status: "refused",
     message: expect.stringContaining("running user turn"),
   });
   expect(routed).toHaveLength(1);

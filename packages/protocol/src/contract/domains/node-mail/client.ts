@@ -37,6 +37,7 @@ import {
   getNodeProjectCoordinatorCommand,
   listNodeActionRequestsCommand,
   prepareNodeMailAttachmentsCommand,
+  readAgentAccessCommand,
   resolveNodeActionRequestCommand,
   returnNodeOutboxMailCommand,
 } from "./commands.js";
@@ -50,6 +51,8 @@ export interface NodeMailApi {
   /** Hands a project's main coordinator a status question, never work. */
   deliverHomeStatusQuestion: Call<typeof deliverHomeStatusQuestionCommand>;
   homeStatusTargets: Call<typeof getHomeStatusTargetsCommand>;
+  /** What a machine's settings and coordinators allow right now. */
+  agentAccess: Call<typeof readAgentAccessCommand>;
   deliver: Call<typeof deliverNodeMailCommand>;
   projectCoordinator: Call<typeof getNodeProjectCoordinatorCommand>;
   collectOutbox: Call<typeof collectNodeOutboxCommand>;
@@ -69,6 +72,7 @@ function currentApi(call: CommandCall): NodeMailApi {
     deliverHomeWork: (args) => call(deliverHomeProjectWorkCommand, args),
     deliverHomeStatusQuestion: (args) => call(deliverHomeStatusQuestionCommand, args),
     homeStatusTargets: (args) => call(getHomeStatusTargetsCommand, args),
+    agentAccess: (args) => call(readAgentAccessCommand, args),
     deliver: (args) => call(deliverNodeMailCommand, args),
     projectCoordinator: (args) => call(getNodeProjectCoordinatorCommand, args),
     collectOutbox: (args) => call(collectNodeOutboxCommand, args),

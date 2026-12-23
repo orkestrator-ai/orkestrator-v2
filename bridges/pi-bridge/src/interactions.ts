@@ -16,7 +16,7 @@
  * parses for a non-Claude, non-ACP bridge. Answering it identically is what
  * lets Pi approvals render through the same cards as every other platform's.
  */
-import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
+import { coordinatorWorkOffer } from "@orkestrator/protocol/coordinator";
 import { randomBytes } from "node:crypto";
 import {
   InteractionDeadline,
@@ -97,7 +97,7 @@ export async function requestToolApproval(
       block: true,
       reason:
         state.policy?.id === "coordinator-read-only"
-          ? `This coordinator is read-only. ${COORDINATOR_WORKER_OFFER}`
+          ? `This coordinator is read-only. ${coordinatorWorkOffer(process.env)}`
           : "This review session is read-only. Read the supplied package; commands, edits, and extension tools are disabled.",
     };
   }

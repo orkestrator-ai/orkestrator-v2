@@ -10,6 +10,15 @@ export const COORDINATOR_EXECUTION_POLICY = "coordinator-read-only" as const;
 export const COORDINATOR_WORKER_OFFER =
   "If you can delegate and the task needs edits, commands or network access you lack, offer to create a worker environment. Say what it will do and specify full network access if needed. Launch once the user agrees or clearly asks you to do the work.";
 
+/**
+ * The same moment in one of Orkestrator's own conversations, which can never
+ * create an environment (docs/architecture/agent-messaging.md, "Who can
+ * message whom"). It fits the main and its side conversations: a bridge
+ * cannot tell them apart.
+ */
+export const ORKESTRATOR_WORK_OFFER =
+  "You cannot create environments. If the task needs edits, commands or network access you lack, offer to have that project's main coordinator do it, which can create one; Orkestrator's main conversation passes the work on when the user asks.";
+
 export const COORDINATOR_RUNTIME_PREFIX = "coordinator:" as const;
 
 /**
@@ -704,6 +713,13 @@ export const HOME_CONTROL_TOOL_NAMES = [
 ] as const;
 export const ORKESTRATOR_HOME_PROCESS_ENV = "ORKESTRATOR_HOME_COORDINATOR";
 
+/** What a coordinator's refusal offers instead, for the conversation whose process has `env`. */
+export function coordinatorWorkOffer(env: Readonly<Record<string, string | undefined>>): string {
+  return env[ORKESTRATOR_HOME_PROCESS_ENV] === "1"
+    ? ORKESTRATOR_WORK_OFFER
+    : COORDINATOR_WORKER_OFFER;
+}
+
 /** A filter narrows the backend directory. Never accept client-supplied project records. */
 export function readCoordinatorMachineFilter(value: unknown): string[] {
   if (value === undefined) return [];
@@ -740,6 +756,7 @@ export const HOME_DELEGATION_TOOL_NAMES = Object.freeze([
   "ack_project_update",
   "ask_project_status",
   "get_status_update",
+  "get_agent_access",
 ] as const);
 
 /** A tool call refused because its turn only answers Orkestrator's status question. */

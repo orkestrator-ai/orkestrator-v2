@@ -3,12 +3,14 @@ import {
   coordinatorMainConversation,
   coordinatorRuntimeId,
 } from "@orkestrator/protocol/coordinator";
+import type { CoordinatorActionReceipt } from "@orkestrator/protocol/coordinator-surfaces";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { toNodeProjectSummary } from "@orkestrator/protocol/node-summaries";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { LeafNodeMail, emptyNodeMailState, type NodeMailState } from "../nodes/node-mail.js";
 import { NodeMailCollector } from "../nodes/node-mail-collector.js";
-import { receiveCollectedHomeReport } from "../nodes/index.js";
+import { NodeUnavailableError, receiveCollectedHomeReport } from "../nodes/index.js";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registrarFrom } from "./registry-contracts.js";
@@ -63,7 +65,20 @@ export async function setupHomeDelegation() {
     loadedAt: 1,
     projects: [toNodeProjectSummary("bk_leaf" as BackendId, { ...remote }, 0)!],
   };
-  const link = { attached: true, dropReply: false, wrongReceipt: false, olderNode: false };
+  const link = {
+    attached: true,
+    dropReply: false,
+    wrongReceipt: false,
+    olderNode: false,
+    /** The connection is gone, so nothing sent over it is even written. */
+    offline: false,
+    /** An older leaf's muted inbox: it keeps the bounce under the request ID. */
+    bounced: false,
+    /** What the leaf's connection says it supports. */
+    capabilities: {} as Record<string, number>,
+    /** Runs once the command node has decided to contact the leaf. */
+    beforeRoute: undefined as (() => Promise<void>) | undefined,
+  };
   // The home main's live turn, as the native activity observer reports it.
   const homeTurn = { state: "working" as "working" | "waiting" | "idle" | "unknown" };
   const routed: Record<string, unknown>[] = [];
@@ -86,19 +101,40 @@ export async function setupHomeDelegation() {
       runtime: { coordinatorRequests: world.coordinatorRequests },
       drainAgentMail: () => world.mail.drainInjects(),
       nativeAgents: { sessionTurnActivitySnapshot: () => homeTurn.state },
+      controlMcp: { getSettings: () => ({ running: true }) },
       nodeCoordination: { leafMail },
       nodes: {
         selfIdentity: async () => (world === command ? "bk_command" : "bk_leaf"),
         status: async () => ({ nodeId: "bk_command", mode: "command" }),
         listControllers: () => (link.attached ? [{ controllerId: "bk_command" }] : []),
-        link: () => ({ hello: { domains: { "node-mail": { min: 1, max: 1 } } } }),
+        link: () =>
+          link.offline
+            ? null
+            : {
+                hello: {
+                  domains: { "node-mail": { min: 1, max: 1 } },
+                  capabilities: link.capabilities,
+                },
+              },
       },
       nodePortal: {
         summaries: async () => ({ selfId: "bk_command", nodes: [remoteNode] }),
         invokeOnNode: async (input: { command: string; args: Record<string, unknown> }) => {
+          if (link.offline) throw new NodeUnavailableError("bk_leaf");
           routed.push(input.args);
+          await link.beforeRoute?.();
           // An older leaf advertises node-mail v1 without this command.
           if (link.olderNode) throw new Error(unknownBackendCommandMessage(input.command));
+          if (link.bounced)
+            return {
+              outcome: "ok",
+              result: {
+                projectId: input.args.projectId,
+                delegationId: input.args.delegationId,
+                outcome: "rejected",
+                messageId: "bounced-message",
+              },
+            };
           const result = await commands.get(input.command)!(input.args, context(leaf));
           if (link.wrongReceipt)
             return {
@@ -189,7 +225,28 @@ export async function setupHomeDelegation() {
     );
   };
   const collect = () => collector.collect("bk_leaf" as BackendId);
+  /**
+   * The command node's backend exited after contacting the machine and before
+   * it saved the answer: the handoff's receipt is pending, under a dead owner.
+   */
+  const exitBeforeSaving = async (delegationId: unknown) => {
+    const store = command.storage.coordinators as unknown as {
+      loadCoordinatorStore(): Promise<{ actionReceipts: CoordinatorActionReceipt[] }>;
+      saveCoordinatorChange(
+        store: unknown,
+        change: { receipts: CoordinatorActionReceipt[] },
+      ): Promise<void>;
+    };
+    const loaded = await store.loadCoordinatorStore();
+    const receipt = loaded.actionReceipts.find((item) => item.requestId === delegationId)!;
+    receipt.state = "pending";
+    receipt.claimPid = fakePid(1);
+    receipt.createdAt = new Date(0).toISOString();
+    delete receipt.result;
+    await store.saveCoordinatorChange(loaded, { receipts: [receipt] });
+  };
   return {
+    exitBeforeSaving,
     commands,
     context,
     home,

@@ -8,6 +8,10 @@ import type {
   PermissionResult,
 } from "@anthropic-ai/claude-agent-sdk";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
+import {
+  ORKESTRATOR_HOME_PROCESS_ENV,
+  ORKESTRATOR_WORK_OFFER,
+} from "@orkestrator/protocol/coordinator";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_SUBORK_TOOL_NAMES } from "@orkestrator/protocol/suborks";
 import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "@orkestrator/protocol/auto-pipeline-tool";
@@ -563,7 +567,11 @@ export function claudeQueryOptions(
       preset: "claude_code",
       append: [
         coordinatorReadOnly
-          ? "You are a read-only coordinator. Inspect the checkout with reading tools and use the trusted research tools available for this turn. Delegate all mutations of files, branches and other shared state to worker environments through Orkestrator tools. Present findings directly in your response, with a visual where it helps; the Orkestrator artifact tools, when you have them, write only to this conversation. Load the `dataviz` skill, when it is listed, before you make a chart."
+          ? `You are a read-only coordinator. Inspect the checkout with reading tools and use the trusted research tools available for this turn. ${
+              process.env[ORKESTRATOR_HOME_PROCESS_ENV] === "1"
+                ? ORKESTRATOR_WORK_OFFER
+                : "Delegate all mutations of files, branches and other shared state to worker environments through Orkestrator tools."
+            } Present findings directly in your response, with a visual where it helps; the Orkestrator artifact tools, when you have them, write only to this conversation. Load the \`dataviz\` skill, when it is listed, before you make a chart.`
           : claudeSystemPromptAppend(queryEnvironment, plan.gitHubRepository),
         ...(coordinatorReadOnly ? [FINAL_MESSAGE_INSTRUCTION] : []),
         // The fixed coordinator rules (network-bytes 3007). The route accepts

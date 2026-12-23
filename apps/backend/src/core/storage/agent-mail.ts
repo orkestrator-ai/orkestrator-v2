@@ -1064,9 +1064,17 @@ export class AgentMailRepository {
                   }),
         revision: 1,
       };
-      // A report or clarification keeps its request ID for the retry after
-      // the user unmutes, so it is refused without a stored bounce.
-      if (recipient.mutedInbound && sender.kind === "system" && sender.recipientIncarnation)
+      // Mail between Orkestrator and a project's coordinator keeps its request
+      // ID for the retry after the user unmutes, so it is refused without a
+      // stored bounce. Decided here, as the send is stored, so a mute that lands
+      // at any moment before it is seen.
+      if (
+        recipient.mutedInbound &&
+        sender.kind === "system" &&
+        (sender.recipientIncarnation ||
+          sender.source === "home-delegation" ||
+          sender.source === "home-status-question")
+      )
         throw new AgentMailError("policy-denied", "Recipient inbox is muted");
       if (recipient.mutedInbound) {
         message.placement = "bounced";

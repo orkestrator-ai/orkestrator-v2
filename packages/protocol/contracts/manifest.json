@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1206,
-    "defined": 1206,
+    "commands": 1208,
+    "defined": 1208,
     "untyped": 0,
     "events": 49
   },
@@ -4219,6 +4219,15 @@
       "argsDigest": "sha256:f493da9f72d3dc75f5e6e7fd7756c35e9778c09efc2ffeea75a01d5dc1042d8f",
       "resultDigest": "sha256:3defb64458c11094c39da897e3d9b41d85186825ea10eaac0070845e2be6e791"
     },
+    "get_home_agent_access": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:cc075be6f4fdaf1ad069620efe469e361834cee9740edc7f7a0bf45c502479ba",
+      "resultDigest": "sha256:87ad1ef4934596832b04380139370e7718bc6914c0d94f29f4190775f7550b65"
+    },
     "get_home_status_targets": {
       "domain": "node-mail",
       "since": 1,
@@ -7304,6 +7313,15 @@
       "critical": [],
       "argsDigest": "sha256:7d60bc9ca0aaa7b1123fc67e80a7d117e372c42a43ef3c84b7ba00de26154425",
       "resultDigest": "sha256:39ff58fcafb899bde40ae9b87218a9aff9e0eeba5ee5b890efb256c9c82f56d3"
+    },
+    "read_agent_access": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:915da4d309c89aca93db9c4642f4a8d1930f776b9e1a7430b65033b0e137d3d7",
+      "resultDigest": "sha256:7a9ced180f0348e9d7cd02bb17bfe779dfc383b92238060c54e817dd8e6f72cd"
     },
     "read_agent_skill": {
       "domain": "agent-servers",

@@ -519,6 +519,21 @@ export class CoordinatorService {
     return firstEnabledAgentPlatform(fallback, configured);
   }
 
+  /**
+   * Whether work sent to the project's main would find an agent that can take
+   * it: the main's own, or the one `ensureMainConversation` would give a main
+   * without one. A read: it opens and assigns nothing.
+   */
+  async mainCanTakeWork(projectId: string, agent?: AgentPlatform): Promise<boolean> {
+    const platform = agent ?? (await this.preferredAgent(projectId).catch(() => undefined));
+    if (!platform) return false;
+    const { available, delegation } = coordinatorProviderQualification(
+      platform,
+      await this.qualificationOptions(projectId),
+    );
+    return available && delegation;
+  }
+
   private serialize<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.projectOperations.get(projectId) ?? Promise.resolve();
     const next = previous.then(operation, operation);

@@ -1,4 +1,4 @@
-import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
+import { coordinatorWorkOffer } from "@orkestrator/protocol/coordinator";
 import { readOnlyRefusalRole } from "./read-only-policy.js";
 import type { CanUseTool } from "@anthropic-ai/claude-agent-sdk";
 import { InteractionDeadline } from "@orkestrator/protocol/agent-interaction-deadline";
@@ -476,7 +476,7 @@ export async function turnCanUseTool(
   const toolDenied = session.executionPolicy?.toolPolicy?.deny?.includes(toolName);
   const refusalMessage = (message: string) =>
     readOnlyRefusalRole(session.executionPolicy, turn.options?.readOnly === true) === "coordinator"
-      ? `${message} ${COORDINATOR_WORKER_OFFER}`
+      ? `${message} ${coordinatorWorkOffer(process.env)}`
       : message;
   if (needsPerson && toolDenied) {
     return {

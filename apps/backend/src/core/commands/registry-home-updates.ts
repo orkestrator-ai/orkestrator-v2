@@ -24,7 +24,7 @@ import {
   validMailBody,
 } from "../nodes/index.js";
 import type { CommandContext } from "./context.js";
-import { userTurnActive } from "./registry-home-delegation.js";
+import { handoffStatus, userTurnActive } from "./registry-home-delegation.js";
 import type { CommandRegistrar } from "./registry-types.js";
 
 export type Scope = { coordinatorId: string; conversationId: string; mailboxIncarnationId: string };
@@ -294,9 +294,13 @@ async function answerQuestion(
     const settings = normalizeAgentMessagingSettings(
       (await storage.loadConfig()).global.agentMessaging,
     );
-    if (!settings.enabled || settings.paused || !userTurnActive(context, workspace, main))
+    if (!userTurnActive(context, workspace, main))
       throw new Error(
-        "Only a running user turn with Agent Mail enabled can answer a project question",
+        "Refused: only a running user turn can answer a project question. Nothing was sent. Ask the user to answer in a new message here, then pass it on.",
+      );
+    if (!settings.enabled || settings.paused)
+      throw new Error(
+        "Refused: Agent Mail is disabled or paused on this machine. Nothing was sent. Retry the same answer once the user turns it on in Settings.",
       );
     const delivery: Answer = {
       controllerId,
@@ -372,7 +376,7 @@ export function registerHomeUpdates(register: CommandRegistrar) {
         project: result?.label,
         machine: result?.machine,
         requestId: result?.requestId,
-        delivery: result?.status,
+        delivery: result && handoffStatus(result),
         // An older machine confirmed the request without offering updates.
         // A lost delivery reply leaves support unknown, so it stays outstanding.
         status: result?.rejected

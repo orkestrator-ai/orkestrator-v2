@@ -116,6 +116,15 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "requestId",
     "offset",
   ],
+  // What agents may do on each machine, defined new.
+  read_agent_access: ["projectIds"],
+  get_home_agent_access: [
+    "coordinatorId",
+    "conversationId",
+    "mailboxIncarnationId",
+    "keys",
+    "offset",
+  ],
   get_node_project_coordinator: ["projectId"],
   get_worker_request_state: ["environmentId", "tabId"],
   record_node_environment_origin: [
@@ -296,7 +305,7 @@ describe("pilot definitions", () => {
 
   it("decode tolerantly: an unknown key is dropped, never refused (§11.4)", () => {
     for (const def of ALL) {
-      const required = /_home_|^list_waiting_on_user$/u.test(def.name)
+      const required = /_home_|^list_waiting_on_user$|^read_agent_access$/u.test(def.name)
         ? Object.fromEntries(
             FORMER_KEYS[def.name]!.map((key) => [
               key,

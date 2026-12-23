@@ -121,8 +121,10 @@ also carries the project directory (`home-projects`) and delegation
 (`home-delegation`). The directory adds four read-only tools, `list_visible_projects`,
 `resolve_project_coordinator`, `get_project_status` and `list_waiting_on_user`. Delegation adds
 `delegate_project_work`, `list_delegated_work`, `ack_project_update`,
-`answer_project_question`, `ask_project_status` and `get_status_update`
-(below), served by the same home server. A side
+`answer_project_question`, `ask_project_status`, `get_status_update`
+(below) and the read-only `get_agent_access`
+([who can message whom](agent-messaging.md#who-can-message-whom)), served by
+the same home server. A side
 conversation's credential carries neither, and Control MCP refuses one that
 does with 401. Each directory read rebuilds the directory from
 the command node's projects, connected and loaded remote summaries and the
@@ -180,10 +182,32 @@ machine filter. A coordinator action receipt binds the request for this
 logical project to its machine, project, repository key and instruction hash
 before delivery. A matching retry replays the handoff result, including an
 uncertain one. It cannot silently send work to another copy. The exception is
-an answer that proves nothing was sent (paused, messaging disabled, no
-agent, startup refused, project unavailable, a machine that is not connected
-or lacks the command, a detached controller): its receipt is released, so the
-same request ID delivers once the cause is fixed.
+an answer that proves nothing was sent (paused, messaging disabled, a muted
+inbox, no agent, startup refused, project unavailable, a machine that is not
+connected or lacks the command, a detached controller): its receipt is
+released, so the same request ID delivers once the cause is fixed.
+
+Each result has one of three statuses. `delivered` means the coordinator
+accepted the request. `refused` means nothing was sent: the message says why
+and what would make it work. The checks before contact (no running user turn,
+messaging off on the command node, a project no longer visible) are refusals
+too. `unconfirmed` is everything else, such as queued mail or a lost reply, and
+tells Orkestrator never to send the work again under a new request ID.
+
+A refusal is told only when nothing can be on its way. While an earlier attempt
+with the same request ID is still running, or was cut short by a backend exit,
+the answer stays `unconfirmed` unless the owning machine looked for that
+request's message and found none. When that machine cannot be asked, the receipt
+stays pending with no owner (`ReceiptUnsettledError`), so the same request asks
+again once it is back. Until then it belongs to the copy it was sent to: a
+retry goes to that copy even when the directory now prefers another, and is
+`unconfirmed`, contacting nobody, while that copy is not available. Reusing a
+request ID for different instructions is refused without touching the first
+request, or `unconfirmed` while the first is still pending, since the receipt's
+hash cannot tell other instructions from another machine. Stored receipts
+keep the older form of a refusal (`unconfirmed` with `rejected`), and
+`handoffStatus` reads it, so an older version never takes a refusal for a
+delivery and results saved before `refused` existed stay readable.
 
 The owning backend creates a first workspace or opens the current main with
 the project's preferred eligible agent. On a leaf this requires an attached
@@ -191,10 +215,13 @@ controller and the internal `deliver_home_project_work` command. An older
 leaf cannot fall back to ordinary node mail. The owner refuses a project
 whose repository no longer matches the key the command node resolved, so a
 project re-pointed under the same id never receives the old repository's work.
-A paused coordinator stays paused. A muted inbox rejects the request (nothing
-is stored), and a main whose start recorded a startup error is reported
-blocked rather than retrying, since the drain skips it until the user retries
-that conversation.
+A paused coordinator stays paused. The mail store refuses a muted inbox as it
+stores the send, so a mute at any moment before that stores nothing and the
+same request ID delivers after the user unmutes it.
+An older machine records the rejection under that ID instead and would repeat
+it, so its refusal asks for a new request ID. A main whose start recorded a
+startup error is reported blocked rather than retrying, since the drain skips
+it until the user retries that conversation.
 Agent Mail starts the turn through its normal injector, including when no
 window has opened the project. Only an accepted injection counts as delivered.
 The result identifies the project, request and delegation, plus the mail ID
@@ -343,7 +370,11 @@ nothing.
 Home conversations have no project coordinator directives or general mail
 or project action tools. A side conversation
 gets no project directory or delegation and is told it is a side agent beside
-Orkestrator (`orkestratorHomeRules`). Pull request links it shows
+Orkestrator (`orkestratorHomeRules`), with what it cannot do and who can. Neither kind of
+home conversation can create an environment, so where a project coordinator is
+told to offer a worker, both are told to pass the work to the project's main
+coordinator (`ORKESTRATOR_WORK_OFFER`, `coordinatorWorkOffer`). Pull request
+links it shows
 are not watched. The renderer skips the report and the backend answers
 `no-repository` in band.
 
@@ -1162,7 +1193,7 @@ banner saying the mail is waiting.
 Every other conversation is a **side agent**, named Side 1, Side 2… (the lowest
 free number). A side agent reads the project and Orkestrator state (its
 credential carries only the `discovery`, `mail` and `schedules` capabilities
-(`coordinatorRoleCapabilities` in `control-mcp/tools.ts`), so it launches
+(`coordinatorRoleCapabilities` in `coordinator/agent-access.ts`), so it launches
 nothing, graphs included; `ask_agents` is on `discovery` because a subork is
 read-only and answers only its asker), and exchanges mail with the main coordinator only:
 the mail store refuses side ↔ worker and side ↔ peer mail in both
@@ -1583,7 +1614,8 @@ hosted X search tools (`x_keyword_search`, `x_semantic_search`,
 1.0.52 ends its turn on any answer except allow, so the bridge then sends the
 same session a fixed continuation saying the call was refused and must not be
 retried (`POLICY_DENIAL_CONTINUATION`, `acp-prompt.ts`). Only a coordinator
-also gets the worker offer in that continuation. The continuation
+also gets the worker offer in that continuation (one beside Orkestrator, the
+offer to pass the work on). The continuation
 counts as part of the same turn, and a turn gets at most eight. Without it, a
 Grok coordinator stopped at its first refused tool and never answered.
 Nothing keeps a Grok coordinator's own reading tools out of the data

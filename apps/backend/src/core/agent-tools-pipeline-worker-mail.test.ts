@@ -11,6 +11,7 @@ import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import { BUILD_PIPELINE_VERSION } from "@orkestrator/protocol/build-pipeline";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { AgentToolsServer } from "./agent-tools.js";
+import { AGENT_ABILITIES } from "./coordinator/agent-access.js";
 import {
   authenticatePipelineWorkerMailCapability,
   pipelineWorkerMailCapability,
@@ -119,6 +120,10 @@ describe("a pipeline worker's mail tools on its workflow-result server", () => {
     );
     for (const name of AGENT_MAIL_TOOL_NAMES) expect(names).toContain(name);
     expect(names).toContain("submit_address_findings_result");
+    // What Orkestrator is told only some pipeline steps can do, this one cannot.
+    for (const { environment, agentTools } of AGENT_ABILITIES)
+      if (environment === "some-steps")
+        for (const tool of agentTools ?? []) expect(names).not.toContain(tool);
 
     const listed = await rpc(connection.url, connection.token, "tools/call", {
       name: "list_mailboxes",

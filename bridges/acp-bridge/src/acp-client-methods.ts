@@ -17,7 +17,7 @@ import type {
   WriteTextFileRequest,
   WriteTextFileResponse,
 } from "@agentclientprotocol/sdk";
-import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
+import { coordinatorWorkOffer } from "@orkestrator/protocol/coordinator";
 import {
   processExecutionPolicyIsCoordinator,
   FULL_ACP_CLIENT_METHOD_GRANT,
@@ -297,7 +297,7 @@ export class UnsupportedClientMethodError extends Error {}
 export class ClientMethodRefusedError extends Error {
   constructor(method: string) {
     super(
-      `ACP ${method} is refused by this session's execution policy${processExecutionPolicyIsCoordinator() ? `. ${COORDINATOR_WORKER_OFFER}` : ""}`,
+      `ACP ${method} is refused by this session's execution policy${processExecutionPolicyIsCoordinator() ? `. ${coordinatorWorkOffer(process.env)}` : ""}`,
     );
   }
 }

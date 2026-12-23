@@ -15,7 +15,7 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import {
   ORKESTRATOR_HOME_PROCESS_ENV,
-  COORDINATOR_WORKER_OFFER,
+  coordinatorWorkOffer,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
   type CoordinatorCommandSandbox,
 } from "@orkestrator/protocol/coordinator";
@@ -741,39 +741,41 @@ export function readOnlyRefusalRole(
   return !readOnlyTurn && isCoordinatorReadOnlyPolicy(sessionPolicy) ? "coordinator" : "read-only";
 }
 
-/** The refusal sentences, per role. Only the wording differs; the decisions are the same. */
+/**
+ * The refusal sentences, per role. Only the wording differs; the decisions are the same.
+ * A coordinator is offered what its conversation can do instead (`coordinatorWorkOffer`).
+ */
 const REFUSALS = {
-  coordinator: {
+  coordinator: (offer: string) => ({
     composition:
       "Coordinator shells cannot use globs, variables, redirection, substitution, backslash escapes outside quotes or background `&`, because the command that runs would not be the one checked. Quoted arguments, `;`, `&&`, `||` and plain pipes between reading commands are allowed, as is `cd` within this checkout. " +
-      COORDINATOR_WORKER_OFFER,
+      offer,
     byPath: (program: string) =>
-      `Coordinator shells run reading programs by name only, so \`${program}\` is not available here. Use the program name. ${COORDINATOR_WORKER_OFFER}`,
-    gitSandbox: `Coordinator Git commands require the command sandbox because Git configuration can run helpers. Use reading tools when possible. ${COORDINATOR_WORKER_OFFER}`,
-    gitRepository: `Coordinator Git commands must use the session's checkout repository. ${COORDINATOR_WORKER_OFFER}`,
+      `Coordinator shells run reading programs by name only, so \`${program}\` is not available here. Use the program name. ${offer}`,
+    gitSandbox: `Coordinator Git commands require the command sandbox because Git configuration can run helpers. Use reading tools when possible. ${offer}`,
+    gitRepository: `Coordinator Git commands must use the session's checkout repository. ${offer}`,
     unavailable: (described: string) =>
-      `Coordinator is read-only, so \`${described}\` is not available here. ${COORDINATOR_WORKER_OFFER}`,
+      `Coordinator is read-only, so \`${described}\` is not available here. ${offer}`,
     gitArgument: (described: string) =>
-      `Coordinator is read-only, so \`${described}\` cannot be used with an argument that writes a file or runs another program. ${COORDINATOR_WORKER_OFFER}`,
+      `Coordinator is read-only, so \`${described}\` cannot be used with an argument that writes a file or runs another program. ${offer}`,
     gitGlobalOption: (option: string) =>
-      `Coordinator Git commands run against this checkout only, so the Git option \`${option}\` is not available before the subcommand. ${COORDINATOR_WORKER_OFFER}`,
+      `Coordinator Git commands run against this checkout only, so the Git option \`${option}\` is not available before the subcommand. ${offer}`,
     directory: (described: string) =>
-      `Coordinator commands run within this checkout only, so \`${described}\` is not available here: name an existing directory inside the checkout. ${COORDINATOR_WORKER_OFFER}`,
+      `Coordinator commands run within this checkout only, so \`${described}\` is not available here: name an existing directory inside the checkout. ${offer}`,
     argument: (program: string) =>
-      `Coordinator is read-only, so \`${program}\` cannot be used with an argument that writes or runs another program. ${COORDINATOR_WORKER_OFFER}`,
+      `Coordinator is read-only, so \`${program}\` cannot be used with an argument that writes or runs another program. ${offer}`,
     program: (program: string) =>
-      `Coordinator is read-only, so \`${program}\` is not available here. ${COORDINATOR_WORKER_OFFER}`,
+      `Coordinator is read-only, so \`${program}\` is not available here. ${offer}`,
     network: (described: string) =>
-      `Coordinator commands have no network access, so \`${described}\` is not available here. ${COORDINATOR_WORKER_OFFER}`,
-    tool: (tool: string) =>
-      `Coordinator is read-only, so ${tool} is not available. ${COORDINATOR_WORKER_OFFER}`,
+      `Coordinator commands have no network access, so \`${described}\` is not available here. ${offer}`,
+    tool: (tool: string) => `Coordinator is read-only, so ${tool} is not available. ${offer}`,
     waiting: (tool: string) =>
       `Coordinator turns do not wait, so ${tool} is not available. Delegated work reports back by waking this conversation with a message when it finishes; end your turn instead.`,
-    mcp: (tool: string) => `This coordinator cannot use ${tool}. ${COORDINATOR_WORKER_OFFER}`,
-    unsandboxed: `Coordinator commands may not run outside the sandbox. ${COORDINATOR_WORKER_OFFER}`,
+    mcp: (tool: string) => `This coordinator cannot use ${tool}. ${offer}`,
+    unsandboxed: `Coordinator commands may not run outside the sandbox. ${offer}`,
     dataDirectory:
       "Coordinators cannot read Orkestrator's data directory, which holds credentials with wider authority than this conversation. A search or listing rooted at a directory that contains it (such as the home directory) is refused too: give Grep or Glob a path to a specific subdirectory instead. This conversation's own tool results, memory and attachments stay readable.",
-  },
+  }),
   "read-only": {
     composition:
       "Shell commands in this session cannot use globs, variables, redirection, substitution, backslash escapes outside quotes or background `&`, because the command that runs would not be the one checked. Quoted arguments, `;`, `&&`, `||` and plain pipes between reading commands are allowed, as is `cd` within this checkout.",
@@ -806,6 +808,12 @@ const REFUSALS = {
       "This session cannot read Orkestrator's data directory, which holds credentials with wider authority than this session. Its own tool results, memory and attachments stay readable.",
   },
 } as const satisfies Record<ReadOnlyRefusalRole, unknown>;
+
+function refusalsFor(role: ReadOnlyRefusalRole) {
+  return role === "coordinator"
+    ? REFUSALS.coordinator(coordinatorWorkOffer(process.env))
+    : REFUSALS["read-only"];
+}
 
 /**
  * What a turn without the command sandbox does with an admitted Git read.
@@ -865,7 +873,7 @@ export function isReadOnlyShellCommand(
   command: string,
   options: ReadOnlyCommandOptions = {},
 ): CommandVerdict {
-  const refusals = REFUSALS[options.role ?? "coordinator"];
+  const refusals = refusalsFor(options.role ?? "coordinator");
   const trimmed = command.trim();
   if (!trimmed) return { allowed: true, stages: [] };
   const items = parseReadOnlyShell(trimmed);
@@ -942,7 +950,7 @@ function isReadOnlyCommandStage(
   options: ReadOnlyCommandOptions,
   context: StageContext,
 ): StageVerdict {
-  const refusals = REFUSALS[options.role ?? "coordinator"];
+  const refusals = refusalsFor(options.role ?? "coordinator");
   const first = tokens[0] ?? "";
   if (!first) return { allowed: false, reason: refusals.program(first) };
   // `bin/cat` is whatever the checkout put at that path, not `cat`.
@@ -1182,7 +1190,7 @@ export function createCoordinatorReadOnlyHook(
   ),
   options: ReadOnlyCommandOptions = {},
 ): HookCallback {
-  const refusals = REFUSALS[options.role ?? "coordinator"];
+  const refusals = refusalsFor(options.role ?? "coordinator");
   const deniedTools = new Set(claudeDeniedTools(policy));
   const deniedMcpPrefixes = [...deniedTools]
     .filter((tool) => tool.startsWith("mcp__") && tool.endsWith("__*"))

@@ -1,3 +1,7 @@
+import {
+  ORKESTRATOR_HOME_PROCESS_ENV,
+  ORKESTRATOR_WORK_OFFER,
+} from "@orkestrator/protocol/coordinator";
 import { describe, expect, test } from "bun:test";
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 
@@ -61,6 +65,33 @@ describe("read-only refusal wording", () => {
     } finally {
       if (previous === undefined) delete process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
       else process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY = previous;
+    }
+  });
+
+  test("one of Orkestrator's own conversations is never told it can create a worker", async () => {
+    const names = ["ORKESTRATOR_BRIDGE_EXECUTION_POLICY", ORKESTRATOR_HOME_PROCESS_ENV] as const;
+    const previous = names.map((name) => process.env[name]);
+    process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY = "coordinator-read-only";
+    process.env[ORKESTRATOR_HOME_PROCESS_ENV] = "1";
+    try {
+      const session = createSession("read-only-wording-orkestrator");
+      track(session.id);
+      session.executionPolicy = coordinatorProcessPolicy({});
+      const prompt = sendPrompt(session.id, "Look around", {});
+      const call = await nextQueryCall();
+      const { hooks, systemPrompt } = call.options;
+      call.push({ type: "result", subtype: "success" });
+      call.finish();
+      await prompt;
+      expect(await refusalOf(hooks, "Write")).toContain(ORKESTRATOR_WORK_OFFER);
+      const told = JSON.stringify(systemPrompt);
+      expect(told).toContain(ORKESTRATOR_WORK_OFFER);
+      expect(told).not.toContain("to worker environments");
+    } finally {
+      names.forEach((name, index) => {
+        if (previous[index] === undefined) delete process.env[name];
+        else process.env[name] = previous[index];
+      });
     }
   });
 });

@@ -163,8 +163,10 @@ describe("delegated work on its handoff receipt", () => {
       action: "delegate-project-work",
       payloadHash: "hash",
     });
-    expect(await storage.coordinators.homeHandoffPending("home", "home-1")).toBe(true);
+    expect(await storage.coordinators.pendingHomeHandoff("home", "home-1")).toMatchObject({
+      payloadHash: "hash",
+    });
     await storage.coordinators.completeCoordinatorActionReceipt("home", "home-1", {});
-    expect(await storage.coordinators.homeHandoffPending("home", "home-1")).toBe(false);
+    expect(await storage.coordinators.pendingHomeHandoff("home", "home-1")).toBeNull();
   });
 });

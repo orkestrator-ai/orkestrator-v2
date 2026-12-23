@@ -79,7 +79,7 @@ export async function receiveHomeReport(
       home.id,
       delegationId,
     );
-    if (!receipt && (await storage.coordinators.homeHandoffPending(home.id, delegationId)))
+    if (!receipt && (await storage.coordinators.pendingHomeHandoff(home.id, delegationId)))
       throw new HomeReportPendingError("The handoff is still being confirmed");
     const target = receipt?.result;
     if (

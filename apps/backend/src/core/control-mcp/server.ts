@@ -85,6 +85,7 @@ const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
     "ack_home_project_update",
     "ask_home_project_status",
     "get_home_status_update",
+    "get_home_agent_access",
   ],
 };
 /** What the status and waiting tools ask a connected node for, through `invoke_on_node`. */
@@ -94,7 +95,88 @@ const HOME_ROUTED_READS: ReadonlySet<string> = new Set([
   ...HOME_STATUS_READS,
 ]);
 
-function homeCommandGranted(
+/**
+ * What a project coordinator's tools can never reach, whatever its
+ * capabilities. The user-only part is described to Orkestrator by `USER_ONLY`
+ * in `coordinator/agent-access.ts`.
+ */
+export const COORDINATOR_DENIED_COMMANDS: ReadonlySet<string> = new Set([
+  // Home delegation is Orkestrator's main's alone (HOME_CAPABILITY_COMMANDS).
+  "delegate_home_project_work",
+  "deliver_home_project_work",
+  "deliver_home_project_answer",
+  "answer_home_project_question",
+  "list_home_project_work",
+  "ack_home_project_update",
+  // Status questions and the fleet's waiting list likewise. A project
+  // coordinator only answers one (`answer_home_status_question`).
+  "ask_home_project_status",
+  "deliver_home_status_question",
+  "get_home_status_targets",
+  "get_home_status_update",
+  "list_waiting_on_user",
+  "get_home_agent_access",
+  "read_agent_access",
+  "read_orkestrator_home",
+  // Settings and the project's settings are the user's, the origin check's
+  // above all.
+  "update_global_config",
+  "patch_global_config",
+  "update_repository_config",
+  "patch_repository_settings",
+  "remove_project",
+  "start_git_workflow",
+  "get_git_workflow",
+  "start_project_removal",
+  "get_project_removal",
+  "create_complete_ticket",
+  "get_ticket_operation",
+  "launch_ticket_build",
+  "merge_environment_pr",
+  // Arming auto-merge is merge authority by another name.
+  "set_environment_auto_merge",
+  "delete_environment",
+  "write_file",
+  "move_file",
+  // Only the user approves a request; a coordinator only creates one.
+  "resolve_node_action_request",
+  // Runs only from the user's approval of an `apply-root-changes` request.
+  "apply_project_root_changes",
+  "apply_controller_root_patch",
+  // Runs only from the user's approval of an `update-agents-md` request.
+  "open_project_agents_md_pr",
+  // Run only from the user's approval of an `answer-worker-question`
+  // request; a coordinator never answers a worker's interaction itself.
+  "answer_project_worker_question",
+  "answer_controller_worker_question",
+  // Reached only through `answer_coordinator_worker_plan`, which checks
+  // that this coordinator started the work.
+  "answer_controller_worker_plan",
+  "resolve_native_agent_interaction",
+  // Runs only from the user's approval of a `message-project-home` request.
+  "send_approved_project_home_message",
+  // A coordinator names its attachments; only the backend's own send
+  // commands write them for a recipient.
+  "prepare_node_mail_attachments",
+  "place_node_mail_attachments",
+  // Setup commands run on the host; only the user approves them.
+  "approve_environment_setup",
+  "approve_project_setup_commands",
+  "approve_setup_commands_on_nodes",
+  // Agent credentials: only a person grants access to a secret or
+  // stores one (docs/architecture/agent-credentials.md).
+  ...CREDENTIAL_HUMAN_ONLY_COMMANDS,
+  // Remote shells: only the user sets the policy or answers a request,
+  // and only the command node's own service speaks to a target.
+  "manage_remote_access",
+  "remote_shell_exchange",
+  // The pull request viewer's writes name any owner/repo. A
+  // coordinator changes GitHub only through the project-bound
+  // commands behind github_write (coordinator.md, "GitHub").
+  ...GITHUB_ANY_REPOSITORY_WRITE_COMMANDS,
+]);
+
+export function homeCommandGranted(
   capabilities: readonly string[],
   command: string,
   args: Record<string, unknown>,
@@ -668,81 +750,14 @@ export class ControlMcpServer {
           }
         }
       }
-      const denied = new Set([
-        // Home delegation is Orkestrator's main's alone (HOME_CAPABILITY_COMMANDS).
-        "delegate_home_project_work",
-        "deliver_home_project_work",
-        "deliver_home_project_answer",
-        "answer_home_project_question",
-        "list_home_project_work",
-        "ack_home_project_update",
-        // Status questions and the fleet's waiting list likewise. A project
-        // coordinator only answers one (`answer_home_status_question`).
-        "ask_home_project_status",
-        "deliver_home_status_question",
-        "get_home_status_targets",
-        "get_home_status_update",
-        "list_waiting_on_user",
-        "read_orkestrator_home",
-        "update_config",
-        // The project's settings are the user's, the origin check's above all.
-        "update_repository_config",
-        "patch_repository_settings",
-        "remove_project",
-        "start_git_workflow",
-        "get_git_workflow",
-        "start_project_removal",
-        "get_project_removal",
-        "create_complete_ticket",
-        "get_ticket_operation",
-        "launch_ticket_build",
-        "merge_environment_pr",
-        // Arming auto-merge is merge authority by another name.
-        "set_environment_auto_merge",
-        "delete_environment",
-        "write_file",
-        "move_file",
-        // Only the user approves a request; a coordinator only creates one.
-        "resolve_node_action_request",
-        // Runs only from the user's approval of an `apply-root-changes` request.
-        "apply_project_root_changes",
-        "apply_controller_root_patch",
-        // Runs only from the user's approval of an `update-agents-md` request.
-        "open_project_agents_md_pr",
-        // Run only from the user's approval of an `answer-worker-question`
-        // request; a coordinator never answers a worker's interaction itself.
-        "answer_project_worker_question",
-        "answer_controller_worker_question",
-        // Reached only through `answer_coordinator_worker_plan`, which checks
-        // that this coordinator started the work.
-        "answer_controller_worker_plan",
-        "resolve_native_agent_interaction",
-        // Runs only from the user's approval of a `message-project-home` request.
-        "send_approved_project_home_message",
-        // A coordinator names its attachments; only the backend's own send
-        // commands write them for a recipient.
-        "prepare_node_mail_attachments",
-        "place_node_mail_attachments",
-        // Setup commands run on the host; only the user approves them.
-        "approve_environment_setup",
-        "approve_project_setup_commands",
-        "approve_setup_commands_on_nodes",
-        // Agent credentials: only a person grants access to a secret or
-        // stores one (docs/architecture/agent-credentials.md).
-        ...CREDENTIAL_HUMAN_ONLY_COMMANDS,
-        // Remote shells: only the user sets the policy or answers a request,
-        // and only the command node's own service speaks to a target.
-        "manage_remote_access",
-        "remote_shell_exchange",
-        // The pull request viewer's writes name any owner/repo. A
-        // coordinator changes GitHub only through the project-bound
-        // commands behind github_write (coordinator.md, "GitHub").
-        ...GITHUB_ANY_REPOSITORY_WRITE_COMMANDS,
-      ]);
-      if (denied.has(command)) throw new Error("Coordinator capability denied");
+      if (COORDINATOR_DENIED_COMMANDS.has(command))
+        throw new Error("Coordinator capability denied");
       // A command routed to a connected node is held to the same list, so a
       // denied command cannot reach a leaf by being wrapped.
-      if (command === "invoke_on_node" && denied.has(String(args.command ?? "")))
+      if (
+        command === "invoke_on_node" &&
+        COORDINATOR_DENIED_COMMANDS.has(String(args.command ?? ""))
+      )
         throw new Error("Coordinator capability denied");
       return this.invoke<T>(command, args, options);
     };

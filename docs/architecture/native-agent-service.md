@@ -349,7 +349,9 @@ that steer back, interrupts and sends it again. It is offered as
 shows no button. The answer never removes the record. The steer stays in
 `waitingSteers` until the reads above say what became of it, so a lost reply can
 neither lose the message nor send it twice; the row then says that Claude did
-not confirm it stopped.
+not confirm it stopped. A steer withdrawn for another one stays listed, marked
+`unread`, until every steer beside it is decided; its row says that it goes back
+to the queue and has no button.
 
 Build pipeline and review workers have no session record. Each owner of their
 messages follows an unread steer itself, with the same three answers:

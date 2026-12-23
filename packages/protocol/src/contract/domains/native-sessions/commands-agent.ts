@@ -617,7 +617,7 @@ export const steerNativeAgentQueuedPromptCommand = defineCommand({
 export const interruptNativeAgentWaitingSteerCommand = defineCommand({
   domain: nativeSessionsDomain,
   name: "interrupt_native_agent_waiting_steer",
-  since: 1,
+  since: 9,
   access: "workspace",
   read: false,
   args: Schema.Struct({ ...sessionKey, requestId: Schema.String }),

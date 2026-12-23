@@ -2665,6 +2665,8 @@ describe("session routes", () => {
       expect(mockInterruptForWaitingClaudeSteer.mock.calls).toEqual([["s-1", "steer-1", "run-1"]]);
       expect((await send({ requestId: "steer-1" })).status).toBe(400);
       expect((await send({ expectedRunId: "run-1" })).status).toBe(400);
+      // Valid JSON without fields to read.
+      expect((await jsonRequest("POST", "/session/s-1/steer/interrupt", null)).status).toBe(400);
       expect(mockInterruptForWaitingClaudeSteer).toHaveBeenCalledTimes(1);
     });
 

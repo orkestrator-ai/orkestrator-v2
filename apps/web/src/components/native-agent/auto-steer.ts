@@ -189,6 +189,9 @@ export function deliveredSteerMessage(
     : delivered;
 }
 
+/** On a message withdrawn for another one: it is queued again once that one is read. */
+export const RETURNING_TO_QUEUE_NOTE = "Goes back to the queue";
+
 /**
  * What to tell the user after "Interrupt and send" on a message that was
  * already waiting. `problem` belongs on the message's own row, which is still
@@ -220,7 +223,7 @@ export function waitingInterruptNotice(
     case "idle":
       return {
         tone: "info",
-        message: `The turn ended before ${label} read your message, so it goes back to the queue.`,
+        message: `${label} did not read this message, so it goes back to the queue.`,
       };
     case "mismatch":
       return {

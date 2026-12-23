@@ -213,6 +213,7 @@ import {
   directSteerNotice,
   recoveredSteerNotice,
   queuedSteerNote,
+  RETURNING_TO_QUEUE_NOTE,
   shouldAutoSteer,
   steerRefusalNote,
   unconfirmedWaitingInterrupt,
@@ -4912,11 +4913,15 @@ export function SharedNativeAgentController({
     .map((steer) => ({
       id: steer.requestId,
       text: steer.text,
-      note: `Waiting for ${label}'s current step`,
-      problem: waitingInterruptProblems.get(steer.requestId),
-      onInterrupt: waitingInterruptAvailable
-        ? () => interruptForWaitingMessage(steer.requestId)
-        : undefined,
+      ...(steer.unread
+        ? { note: RETURNING_TO_QUEUE_NOTE }
+        : {
+            note: `Waiting for ${label}'s current step`,
+            problem: waitingInterruptProblems.get(steer.requestId),
+            onInterrupt: waitingInterruptAvailable
+              ? () => interruptForWaitingMessage(steer.requestId)
+              : undefined,
+          }),
     }));
   const composerSendState = {
     sendingHeld,

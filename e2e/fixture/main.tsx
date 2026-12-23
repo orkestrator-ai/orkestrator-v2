@@ -199,6 +199,7 @@ import {
   attachmentsSteerByPath,
   queuedPromptSteerable,
   queuedSteerNote,
+  RETURNING_TO_QUEUE_NOTE,
   waitingInterruptNotice,
 } from "../../apps/web/src/components/native-agent/auto-steer";
 import { queuedPromptAttachments } from "../../apps/web/src/lib/chat/queued-prompt-text";
@@ -690,6 +691,7 @@ const attachmentQueuePrompts: Array<{ id: string; text: string; attachments?: un
 /**
  * A running Claude turn (`?interrupt`): two queued prompts and two unread
  * steers. Interrupting for the second is never confirmed, so it keeps waiting.
+ * With `&returning`, the first was already withdrawn for the second.
  */
 const interruptQueuePrompts: typeof attachmentQueuePrompts = [
   { id: "queued-schema", text: "Use the new schema for the export instead of the old one" },
@@ -721,7 +723,12 @@ function NativeComposeFixture() {
   const attachmentQueue = new URLSearchParams(window.location.search).has("attachment-queue");
   const interruptible = new URLSearchParams(window.location.search).has("interrupt");
   const [interrupted, setInterrupted] = useState<string[]>([]);
-  const [waiting, setWaiting] = useState<readonly NativeComposeWaitingMessage[]>(interruptWaiting);
+  const returning = new URLSearchParams(window.location.search).has("returning");
+  const [waiting, setWaiting] = useState<readonly NativeComposeWaitingMessage[]>(() =>
+    interruptWaiting.map((message, index) =>
+      returning && index === 0 ? { ...message, note: RETURNING_TO_QUEUE_NOTE } : message,
+    ),
+  );
   const interruptForWaiting = async (id: string) => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     setInterrupted((current) => [...current, id]);
@@ -794,9 +801,10 @@ function NativeComposeFixture() {
               ? {
                   waiting: waiting.map((message) => ({
                     ...message,
-                    onInterrupt: steeringAvailable
-                      ? () => interruptForWaiting(message.id)
-                      : undefined,
+                    onInterrupt:
+                      steeringAvailable && message.note !== RETURNING_TO_QUEUE_NOTE
+                        ? () => interruptForWaiting(message.id)
+                        : undefined,
                   })),
                 }
               : {}),

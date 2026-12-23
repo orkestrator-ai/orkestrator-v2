@@ -13,7 +13,7 @@ import { handleAssistantMessage } from "./assistant.js";
 import type { PromptMessageHandler } from "./context.js";
 import { handleInitMessage } from "./init.js";
 import { LEAF_MESSAGE_HANDLERS } from "./leaf.js";
-import { handleResultMessage } from "./result.js";
+import { handleResultMessage, settleSupersededResult } from "./result.js";
 import { handleSystemMessage } from "./system.js";
 import { handleUserMessage } from "./user.js";
 
@@ -22,6 +22,22 @@ function handleSystemFrame(turn: TurnState, message: SDKMessage): Promise<void> 
   return message.type === "system" && message.subtype === "init"
     ? handleInitMessage(turn, message)
     : handleSystemMessage(turn, message);
+}
+
+/** What became of a steer, and the end of a turn that was waiting only for it. */
+function handleLifecycleFrame(turn: TurnState, message: SDKMessage): Promise<void> | undefined {
+  handleSteerLifecycle(turn, message);
+  return settleSupersededResult(turn);
+}
+
+/**
+ * Whether the CLI has gone on after its last result: it took an input, or its
+ * root loop resumed by itself. A result of that work is then still to come.
+ */
+function startsRootWork(message: SDKMessage): boolean {
+  const frame = message as { type: string; state?: unknown; parent_tool_use_id?: unknown };
+  if (frame.type === "command_lifecycle") return frame.state === "started";
+  return (frame.type === "assistant" || frame.type === "stream_event") && !frame.parent_tool_use_id;
 }
 
 /**
@@ -54,7 +70,7 @@ const MESSAGE_HANDLERS: Partial<
   user: handleUserMessage,
   result: handleResultMessage,
   // Outside the SDK's union, see `KNOWN_INTERNAL_SDK_MESSAGE_TYPES`.
-  command_lifecycle: handleSteerLifecycle,
+  command_lifecycle: handleLifecycleFrame,
 };
 
 /** The handler for one SDK frame, by its `type`. */
@@ -93,6 +109,7 @@ export async function handleTurnMessage(turn: TurnState, message: SDKMessage): P
   if (message.type !== "stream_event") stream.flushStreamedAssistantMessage();
 
   noteSteerStepFrame(turn.session, message);
+  if (startsRootWork(message)) turn.supersededResult = undefined;
 
   // Await handlers that must complete work before processing the next frame.
   const handled = promptMessageHandler(message.type)(turn, message);

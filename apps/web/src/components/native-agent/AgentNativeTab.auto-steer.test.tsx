@@ -766,6 +766,19 @@ describe("AgentNativeTab interrupt and send", () => {
     expect(steerNativeAgentQueuedPromptMock).not.toHaveBeenCalled();
   });
 
+  test("a message already given back has no button, and says where it goes", async () => {
+    projectionExtras = { waitingSteers: [{ ...twoWaiting[0]!, unread: true }, twoWaiting[1]!] };
+    await renderTab("tab-waiting-unread", "claude", "");
+    const rows = await screen.findAllByTestId("compose-waiting-message");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Goes back to the queue"),
+      expect.stringContaining("Waiting for Claude's current step"),
+    ]);
+    expect(waitingButtons().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Interrupt and send waiting message 2 of 2: then the docs",
+    ]);
+  });
+
   test.each([
     ["a bridge or backend without the action", "claude", "running"],
     ["another agent", "cursor", "running"],

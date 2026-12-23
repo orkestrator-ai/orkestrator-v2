@@ -444,3 +444,23 @@ for (const width of [1280, 390]) {
     await expect(page.getByTestId("compose-waiting-message")).toHaveCount(1);
   });
 }
+
+for (const width of [1280, 390]) {
+  test(`a message withdrawn for another one has no interrupt at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/native-compose?interrupt&running&returning");
+    const rows = page.getByTestId("compose-waiting-message");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText("Goes back to the queue");
+    await expect(rows.first().getByRole("button")).toHaveCount(0);
+    await expect(rows.last().getByRole("button")).toHaveCount(1);
+    const previewDir = path.resolve("output/visual-previews");
+    await mkdir(previewDir, { recursive: true });
+    await page.screenshot({
+      path: path.join(
+        previewDir,
+        `waiting-interrupt-returning-${width}-${test.info().project.name}.png`,
+      ),
+    });
+  });
+}

@@ -714,6 +714,13 @@ describe("interrupt and send for a steer that already waits", () => {
       await until(async () =>
         Boolean((await storage.getNativeAgentSession(key))?.waitingSteers?.[0]?.unread),
       );
+      // Its row says so, and offers no interrupt; the other still waits.
+      await until(async () =>
+        Boolean((await service.getProjection(identity))?.waitingSteers?.[0]?.unread),
+      );
+      expect((await service.getProjection(identity))?.waitingSteers?.[1]).not.toHaveProperty(
+        "unread",
+      );
       expect(await service.interruptWaitingSteer({ ...identity, requestId: first! })).toEqual({
         outcome: "idle",
         requestId: first,

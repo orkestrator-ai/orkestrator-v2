@@ -351,6 +351,108 @@ describe("Interrupt and send for a waiting message", () => {
     turn.call.finish();
   });
 
+  test("a stop pressed after the stopped step's result, before the interrupt is answered, ends the turn", async () => {
+    const turn = await startTurn("Stopped late", [FIRST]);
+    Object.assign(turn.control, {
+      interrupt: async () => {
+        const prompt = turn.session.messages.find((message) => message.role === "user")!;
+        expect(prompt.sdkUuid).toBeUndefined();
+        turn.stopped();
+        // Handled, and skipped for the message about to be sent.
+        await waitFor(() => prompt.sdkUuid === turn.promptUuid);
+        expect(turn.session.status).toBe("running");
+        turn.session.interruptRequestedGeneration = turn.session.latestTurnGeneration;
+        return { still_queued: [] };
+      },
+    });
+    expect(await turn.interruptFor(FIRST)).toMatchObject({ outcome: "idle", reading: "unread" });
+    // The idle CLI has nothing more to say.
+    await turn.prompt;
+    expect(turn.session.status).toBe("idle");
+    expect(turn.session.error).toBeUndefined();
+    expect(turn.session.interruptRequestedGeneration).toBeUndefined();
+    expect(userTexts(turn)).toEqual(["Run the tests"]);
+    turn.call.finish();
+  });
+
+  test("a stop that withdraws it before it is asked for leaves it unread and untouched", async () => {
+    const turn = await startTurn("Stopped early", [FIRST]);
+    const interrupting = turn.interruptFor(FIRST);
+    // While the new uuid is being saved.
+    turn.session.interruptRequestedGeneration = turn.session.latestTurnGeneration;
+    turn.lifecycle("cancelled", FIRST);
+    expect(await interrupting).toEqual({ outcome: "idle", reading: "unread", interrupted: false });
+    expect(turn.log).toEqual([]);
+    expect(turn.session.waitingSteers?.size).toBe(0);
+    turn.stopped();
+    await turn.prompt;
+    expect(turn.session.status).toBe("idle");
+    expect(turn.session.error).toBeUndefined();
+    turn.call.finish();
+  });
+
+  // The new copy is dropped while its record is still being saved: refused by
+  // the CLI, or withdrawn by the user's stop.
+  for (const [state, stop] of [
+    ["refused", false],
+    ["discarded", false],
+    ["cancelled", true],
+  ] as const) {
+    for (const resultFirst of [true, false]) {
+      test(`${state} right after it is sent again, it is unread and the turn ends (result first: ${resultFirst})`, async () => {
+        const turn = await startTurn(`Dropped ${state} ${resultFirst}`, [FIRST]);
+        const push = turn.control.pushInput!;
+        Object.assign(turn.control, {
+          pushInput: (message: SDKUserMessage) => {
+            const accepted = push(message);
+            if (resultFirst) turn.stopped();
+            if (stop) {
+              turn.session.interruptRequestedGeneration = turn.session.latestTurnGeneration;
+            }
+            turn.lifecycle(state, message.uuid!);
+            return accepted;
+          },
+        });
+        expect(await turn.interruptFor(FIRST)).toMatchObject({
+          outcome: "idle",
+          reading: "unread",
+        });
+        expect(turn.session.waitingSteers?.size).toBe(0);
+        if (!resultFirst) turn.stopped();
+        await turn.prompt;
+        expect(turn.session.status).toBe("idle");
+        expect(turn.session.error).toBeUndefined();
+        expect(userTexts(turn)).toEqual(["Run the tests"]);
+        turn.call.finish();
+      });
+    }
+  }
+
+  test("nothing is interrupted while an older message may still be read first", async () => {
+    const turn = await startTurn("Older one stays", [FIRST, SECOND]);
+    const takeBack = turn.control.cancelAsyncMessage!;
+    Object.assign(turn.control, {
+      cancelAsyncMessage: async (uuid: string) => {
+        if (uuid === FIRST) throw new Error("no answer");
+        return takeBack(uuid);
+      },
+    });
+    expect(await turn.interruptFor(SECOND)).toEqual({
+      outcome: "applied",
+      reading: "waiting",
+      interrupted: false,
+    });
+    expect(turn.log).toEqual(["take back second message", "send second message"]);
+    expect(turn.queued.map(({ text }) => text)).toEqual(["first message", "second message"]);
+    expect(await turn.reading(FIRST)).toBe("waiting");
+    // Both are read at the end of the step, in the order they were sent.
+    turn.result([turn.promptUuid, ...turn.readAll()]);
+    await turn.prompt;
+    expect(turn.session.error).toBeUndefined();
+    expect(userTexts(turn)).toEqual(["Run the tests", "first message", "second message"]);
+    turn.call.finish();
+  });
+
   test("after a bridge restart either uuid proves it was read, and neither proves nothing", async () => {
     const turn = await startTurn("Restart", [FIRST]);
     // The bridge dies after saving the new uuid: with the message taken back,

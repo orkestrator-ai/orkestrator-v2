@@ -1,6 +1,7 @@
 import { replayRecorder } from "./replay-recorder.js";
 import { recordClaudePermissionDecision } from "./change-evidence.js";
 import { handleTurnMessage } from "./session-manager-prompt-handlers/dispatch.js";
+import { settleSupersededResult } from "./session-manager-prompt-handlers/result.js";
 import { planToolRefusal, turnCanUseTool } from "./session-manager-prompt-can-use-tool.js";
 import {
   applyCommandChanges,
@@ -18,7 +19,18 @@ import {
   stopWaitingForContinuation,
 } from "./session-manager-prompt-turn-lifecycle.js";
 import type { TurnState } from "./session-manager-prompt-turn.js";
-import type { ClaudeRuntimeTurn } from "./session-manager-runtime.js";
+import { drainClaudeRuntime, type ClaudeRuntimeTurn } from "./session-manager-runtime.js";
+
+/** Stop waiting for a steer that was not sent, and end a turn that waited only for it. */
+function releaseUnsentSteer(turn: TurnState, uuid: string): void {
+  releaseSteerInput(turn, uuid);
+  // Outside the frame consumer, so a failure ends the process from here, as a
+  // frame handler's would (`consumeClaudeRuntime`).
+  settleSupersededResult(turn)?.catch((error: unknown) => {
+    turn.rejectTurnEnded(error);
+    if (turn.runtime?.state === "open") drainClaudeRuntime(turn.runtime);
+  });
+}
 
 /** This turn as its runtime sees it: the boundary the runtime calls into. */
 export function createClaudeRuntimeTurn(turn: TurnState): ClaudeRuntimeTurn {
@@ -28,7 +40,7 @@ export function createClaudeRuntimeTurn(turn: TurnState): ClaudeRuntimeTurn {
     pushSteerInput: (message) => pushSteerInput(turn, message),
     reserveSteerInput: (uuid) => reserveInterruptingSteer(turn, uuid),
     replaceSteerInput: (withdrawn, next) => replaceSteerInput(turn, withdrawn, next),
-    releaseSteerInput: (uuid) => releaseSteerInput(turn, uuid),
+    releaseSteerInput: (uuid) => releaseUnsentSteer(turn, uuid),
     canUseTool: async (toolName, input, permissionContext) => {
       // The SDK hides the CLI's permission request behind this callback;
       // recorded in the request's own wire shape for the replay suite.

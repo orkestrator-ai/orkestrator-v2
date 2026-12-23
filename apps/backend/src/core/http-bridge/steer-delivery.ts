@@ -138,6 +138,10 @@ export async function interruptBridgeWaitingSteer(
   }
   switch (payload?.outcome) {
     case "applied":
+      // Without a reading, `applied` tells the user that the agent read it.
+      if (payload.reading !== "read" && payload.reading !== "waiting") {
+        return { outcome: "unknown", requestId };
+      }
       return {
         outcome: "applied",
         requestId,

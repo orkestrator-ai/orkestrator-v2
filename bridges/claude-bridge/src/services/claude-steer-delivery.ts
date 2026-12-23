@@ -215,15 +215,15 @@ export function handleSteerLifecycle(turn: TurnState, message: SDKMessage): void
     // "Interrupt and send" took it back to send it again, and says what became
     // of it (`claude-steer-interrupt.ts`). Reported as unread meanwhile, the
     // backend would queue a second copy.
-    if (waiting.interrupting) waiting.withdrawn = true;
+    if (waiting.takingBack) waiting.withdrawn = true;
     else withdrawSteer(turn, uuid);
   }
 }
 
 /**
  * The CLI will never deliver this steer, so the turn no longer waits for its
- * result. The frame saying so precedes the interrupted turn's result, which
- * then ends the turn.
+ * result. The interrupted turn's result then ends the turn, or, when it came
+ * first and was skipped for this steer, `settleSupersededResult` does.
  */
 function withdrawSteer(turn: TurnState, uuid: string): void {
   turn.unansweredSteerUuids.delete(uuid);

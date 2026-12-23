@@ -1069,6 +1069,12 @@ export interface ClaudeWaitingSteer {
   relayed?: true;
   /** An "Interrupt and send" for this steer that has not finished. */
   interrupting?: Promise<import("../services/claude-steer-interrupt.js").WaitingSteerInterrupt>;
+  /**
+   * That interrupt has asked the CLI for it back and not yet acted on the
+   * answer. Only then is a `cancelled` frame its own doing; at any other time
+   * the frame means that the CLI dropped the steer.
+   */
+  takingBack?: true;
   /** Taken back by the CLI for that interrupt: it will not be read under this uuid. */
   withdrawn?: true;
   /** Told once when it is read, or will not be. */

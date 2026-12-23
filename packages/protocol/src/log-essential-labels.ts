@@ -210,7 +210,6 @@ export const CODEX_ROUTE_TEMPLATES: ReadonlySet<string> = new Set([
   "/session/:id/status",
   "/session/:id/steer",
   "/session/:id/steer/dispatch",
-  "/session/:id/steer/interrupt",
   "/session/:id/structured-output",
   "/session/:id/title",
   "/session/:id/transcript",

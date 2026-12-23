@@ -731,7 +731,8 @@ session.get("/:id/steer/dispatch", async (c) => {
 // names the message and the run it was sent to, and never carries its text:
 // what is sent is what the CLI gave back.
 session.post("/:id/steer/interrupt", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  // `null` is valid JSON, and has no fields to read.
+  const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
   const requestId = typeof body.requestId === "string" ? body.requestId.trim() : "";
   const expectedRunId = typeof body.expectedRunId === "string" ? body.expectedRunId.trim() : "";
   if (!requestId || !expectedRunId) {

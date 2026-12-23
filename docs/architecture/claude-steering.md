@@ -71,12 +71,24 @@ When touching steering (in `bridges/claude-bridge/src/services/`: `claude-steer-
   interrupted, then the chosen one is pushed again under a new uuid. Its
   request id and its `waiting` reading stay throughout, so nobody else sends
   it. The others settle `unread` and the backend queues them again in order.
+  - When Claude does not say that it let one of the others go, that one could be
+    read first. Nothing is interrupted then: the chosen one is sent again to
+    wait behind it, and the answer has `interrupted: false`.
+  - A `cancelled` frame is the interrupt's own doing only between asking for the
+    message and acting on the answer (`takingBack`). Before and after that it
+    means the CLI dropped the message, by the user's Stop or a refusal, and the
+    message is `unread` at once.
   - Claude refusing the withdrawal means it has read the message: nothing is
     interrupted, so a later step is never stopped.
   - The new uuid is journaled (`nextInputUuid`) before the withdrawal, so after
     a crash the rollout is searched for both.
   - Pressing twice joins the interrupt under way, and the user's own Stop wins
     over it.
+- **A result skipped for a steer still ends the turn if that steer never runs.**
+  The CLI is idle after it and sends no other. The turn keeps it
+  (`supersededResult`) until the CLI starts something else, and
+  `settleSupersededResult` ends the turn on it when the last unanswered steer is
+  given back, dropped or never sent.
 - **Check the run again after every await in a steer.** Another turn can have
   replaced the one it was for. A steer that reserved, interrupted and pushed
   nothing answers `idle`, and the new turn is never interrupted.

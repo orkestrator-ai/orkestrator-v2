@@ -51,15 +51,22 @@ export async function interruptForSteer(control: ClaudeQueryControl): Promise<bo
   }
 }
 
-/** Ask the CLI for one unread message back. True only when it confirmed. */
-async function takeBack(control: ClaudeQueryControl, uuid: string): Promise<boolean> {
-  if (!control.cancelAsyncMessage) return false;
+/**
+ * Ask the CLI for one unread message back. `refused` means that it has read the
+ * message; `unknown`, no answer, that it may still hold it.
+ */
+async function takeBack(
+  control: ClaudeQueryControl,
+  uuid: string,
+): Promise<"given-back" | "refused" | "unknown"> {
+  if (!control.cancelAsyncMessage) return "unknown";
   try {
     const answer = await boundedWait(control.cancelAsyncMessage(uuid), STEER_INTERRUPT_WAIT_MS);
-    return answer.settled && answer.value === true;
+    if (!answer.settled) return "unknown";
+    return answer.value === true ? "given-back" : "refused";
   } catch (error) {
     log.warn("steer.withdraw-failed", { errorClass: diagnosticErrorClass(error) });
-    return false;
+    return "unknown";
   }
 }
 
@@ -74,15 +81,25 @@ async function takeBack(control: ClaudeQueryControl, uuid: string): Promise<bool
  *
  * A steer with an interrupt of its own is left to that one: its new uuid may
  * not have been written yet, and the CLI silently drops a uuid cancelled first.
+ *
+ * True when the CLI is proven to hold none of them any more. Otherwise one may
+ * still be read ahead of the urgent message.
  */
 export async function withdrawEarlierSteers(
   session: SessionState,
   control: ClaudeQueryControl,
-): Promise<void> {
-  const waiting = Array.from(session.waitingSteers ?? []).filter(
-    ([, steer]) => !steer.interrupting,
+  urgent?: ClaudeWaitingSteer,
+): Promise<boolean> {
+  const others = Array.from(session.waitingSteers ?? []).filter(([, steer]) => steer !== urgent);
+  const gone = await Promise.all(
+    others.map(async ([uuid, steer]) => {
+      if (steer.interrupting) return false;
+      const answer = await takeBack(control, uuid);
+      // Without an answer, its lifecycle frame may still have settled it.
+      return answer !== "unknown" || session.waitingSteers?.get(uuid) !== steer;
+    }),
   );
-  await Promise.all(waiting.map(([uuid]) => takeBack(control, uuid)));
+  return gone.every(Boolean);
 }
 
 export interface WaitingSteerInterrupt {
@@ -106,7 +123,8 @@ export interface WaitingSteerInterrupt {
  * is refused, and the step that reads it is not interrupted. It is then sent
  * again under a new uuid. The steers beside it are withdrawn in the same
  * breath, so none is read in between, and return to the queue as for a new
- * urgent message.
+ * urgent message. When the CLI does not say that it let one of them go, that
+ * one could be read first, so nothing is interrupted and this one waits again.
  *
  * All along it stays `waiting` under its request id, so nobody else sends it.
  * A repeated request joins the running one.
@@ -154,7 +172,8 @@ async function interruptForWaiting(
   const control = controlOfThisRun();
   /** Taken back and not sent again: the backend returns it to the queue. */
   const notSent = async (uuid: string) => {
-    // The turn no longer waits for a result that names it.
+    // The turn no longer waits for a result that names it, and ends now if the
+    // stopped step's result has already come.
     control?.releaseInput?.(uuid);
     if (isWaiting(uuid)) settleSteer(session, uuid, "unread");
     return settledOutcome(await reading());
@@ -173,11 +192,14 @@ async function interruptForWaiting(
   }
 
   // Written in one go, this one first: the CLI answers them in order.
-  const takingBack = takeBack(control, uuid);
-  const [confirmed] = await Promise.all([takingBack, withdrawEarlierSteers(session, control)]);
+  waiting.takingBack = true;
+  const [answer, othersGone] = await Promise.all([
+    takeBack(control, uuid),
+    withdrawEarlierSteers(session, control, waiting),
+  ]);
   // Its process ended, or it was read, while the CLI answered.
   if (!isWaiting(uuid)) return settledOutcome(await reading());
-  if (!confirmed && !waiting.withdrawn) {
+  if (answer !== "given-back" && !waiting.withdrawn) {
     // Most likely it is being read right now, and the frame that says so is on
     // its way. Without an answer it simply goes on waiting.
     await boundedWait(
@@ -185,22 +207,25 @@ async function interruptForWaiting(
       STEER_READ_FRAME_WAIT_MS,
     );
     if (!waiting.withdrawn || !isWaiting(uuid)) {
+      waiting.takingBack = undefined;
       entry.nextInputUuid = undefined;
       return settledOutcome(await reading());
     }
   }
 
   // From here the CLI does not have it. The turn is held open by the old uuid
-  // up to this line and by the new one after it.
+  // up to this line and by the new one after it. Whatever the CLI says of the
+  // new uuid is no longer this interrupt's doing, and counts at once.
   if (controlOfThisRun() !== control || !control.replaceInput(uuid, nextUuid)) return notSent(uuid);
   session.waitingSteers?.delete(uuid);
+  waiting.takingBack = undefined;
   waiting.withdrawn = undefined;
   waiting.runtime = session.claudeRuntime;
   session.waitingSteers?.set(nextUuid, waiting);
   entry.inputUuid = nextUuid;
   entry.nextInputUuid = undefined;
 
-  const interrupted = await interruptForSteer(control);
+  const interrupted = othersGone && (await interruptForSteer(control));
   if (controlOfThisRun() !== control || !isWaiting(nextUuid)) return notSent(nextUuid);
   if (interrupted) entry.interrupted = true;
   const message = steerInputMessage(session, nextUuid, waiting.text, waiting.relayed === true);

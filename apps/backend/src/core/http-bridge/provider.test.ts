@@ -1861,6 +1861,12 @@ describe("HTTP bridge provider", () => {
     [Response.json({ outcome: "mismatch", reading: "waiting" }), { outcome: "mismatch" }],
     [Response.json({ outcome: "unknown", reading: "unknown" }), { outcome: "unknown" }],
     // Nothing below says what happened, so none of it may read as a result.
+    [Response.json({ outcome: "applied" }), { outcome: "unknown" }],
+    [
+      Response.json({ outcome: "applied", reading: "unknown", interrupted: true }),
+      { outcome: "unknown" },
+    ],
+    [Response.json({ outcome: "applied", reading: "unread" }), { outcome: "unknown" }],
     [
       Response.json({ outcome: "applied", interrupted: true }, { status: 500 }),
       { outcome: "unknown" },

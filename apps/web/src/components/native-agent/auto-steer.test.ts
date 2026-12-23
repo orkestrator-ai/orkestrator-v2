@@ -399,5 +399,10 @@ describe("waitingInterruptNotice", () => {
     for (const outcome of [null, { outcome: "applied" }, { outcome: "idle" }] as const) {
       expect(waitingInterruptNotice(outcome, "Claude")).toMatchObject({ tone: "info" });
     }
+    // The turn can still be running: the message was taken back for another one.
+    expect(waitingInterruptNotice({ outcome: "idle" }, "Claude")).toEqual({
+      tone: "info",
+      message: "Claude did not read this message, so it goes back to the queue.",
+    });
   });
 });

@@ -890,6 +890,11 @@ export interface NativeAgentWaitingSteer {
   requestId: string;
   text: string;
   createdAt: string;
+  /**
+   * The agent gave it back unread. It returns to the queue once every steer
+   * beside it is decided, so there is nothing left to interrupt for.
+   */
+  unread?: true;
 }
 
 /**

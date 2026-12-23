@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Box, Folder, GitFork } from "lucide-react";
+import { Box, Folder, GitFork, Monitor } from "lucide-react";
 import {
   directoryMentionDetail,
   mentionCandidateKey,
@@ -73,19 +73,27 @@ function FileMentionPopup({
 
   const projects = files.filter((file) => file.project);
   const environments = files.filter((file) => file.environment);
-  const workspaceFiles = files.filter((file) => !file.environment && !file.project);
-  const directoryCount = projects.length + environments.length;
+  const machines = files.filter((file) => file.machine);
+  const workspaceFiles = files.filter(
+    (file) => !file.environment && !file.project && !file.machine,
+  );
+  const directoryCount = projects.length + environments.length + machines.length;
   const hasDirectoryEntries = directoryCount > 0;
-  const suggestionsLabel =
-    homeDirectory || projects.length
-      ? "Project, environment, file and folder suggestions"
-      : environments.length
-        ? "Environment, file and folder suggestions"
-        : "File and folder suggestions";
+  const showsProjects = homeDirectory || projects.length > 0;
+  const kinds = [
+    showsProjects && "project",
+    (showsProjects || environments.length > 0) && "environment",
+    machines.length > 0 && "machine",
+    "file",
+  ].filter((kind) => kind !== false);
+  const suggestions = `${kinds.join(", ")} and folder suggestions`;
+  const suggestionsLabel = suggestions.charAt(0).toUpperCase() + suggestions.slice(1);
+  // The search puts machines first when one is the best match for the query.
+  const machinesFirst = files[0]?.machine !== undefined;
 
   const renderOption = (file: FileCandidate, index: number) => {
     const isSelected = index === selectedIndex;
-    const { project, environment } = file;
+    const { project, environment, machine } = file;
     // Machines, branch and, where two rows would read the same, a short id.
     const directoryDetail = directoryMentionDetail(file);
     const lastSlashIndex = file.relativePath.lastIndexOf("/");
@@ -102,7 +110,9 @@ function FileMentionPopup({
         role="option"
         aria-selected={isSelected}
         aria-label={mentionLabel(file)}
-        data-mention-kind={project ? "project" : environment ? "environment" : "file"}
+        data-mention-kind={
+          project ? "project" : environment ? "environment" : machine ? "machine" : "file"
+        }
         onMouseDown={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();
@@ -128,6 +138,8 @@ function FileMentionPopup({
             className="h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-400"
             aria-hidden="true"
           />
+        ) : machine ? (
+          <Monitor className="h-4 w-4 shrink-0 text-violet-400" aria-hidden="true" />
         ) : file.isDirectory ? (
           <Folder
             className="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-400"
@@ -192,8 +204,14 @@ function FileMentionPopup({
           aria-label={onRetry ? suggestionsLabel : undefined}
           className={cn((hasDirectoryEntries || showFiles) && "p-1", onRetry && "pb-0")}
         >
-          {section("Projects", projects, 0)}
-          {section("Environments", environments, projects.length)}
+          {machinesFirst && section("Machines", machines, 0)}
+          {section("Projects", projects, machinesFirst ? machines.length : 0)}
+          {section(
+            "Environments",
+            environments,
+            projects.length + (machinesFirst ? machines.length : 0),
+          )}
+          {!machinesFirst && section("Machines", machines, projects.length + environments.length)}
           {showFiles
             ? section("Files & Folders", workspaceFiles, directoryCount)
             : !onRetry &&
@@ -209,7 +227,7 @@ function FileMentionPopup({
                   {loading
                     ? LOADING_MESSAGE
                     : homeDirectory
-                      ? "No matching projects, environments, files or folders"
+                      ? "No matching projects, environments, machines, files or folders"
                       : "No files or folders found"}
                 </div>
               )}

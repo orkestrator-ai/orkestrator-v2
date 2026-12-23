@@ -715,6 +715,25 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
         ]);
         act(() => useMachineViewStore.getState().setMachineFilter([]));
         expect(reads()).toBe(before);
+        const query = (text: string) => {
+          input.textContent = text;
+          caret.selectNodeContents(input);
+          caret.collapse(false);
+          window.getSelection()!.removeAllRanges();
+          window.getSelection()!.addRange(caret);
+          fireEvent.input(input);
+        };
+        // A machine's own name leads what merely runs on it.
+        query("Ask @beta");
+        await waitFor(() =>
+          expect(options()).toEqual([
+            "Machine Beta",
+            "Project Elven tools on Beta",
+            "Environment build in Elven tools on Beta (branch tools/release)",
+          ]),
+        );
+        query("Ask @ELV");
+        await waitFor(() => expect(options()).toHaveLength(5));
         const steps = firstPrompt ? 1 : 3;
         for (let i = 0; i < steps; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
         const chosen = firstPrompt
@@ -753,10 +772,10 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
           `(Orkestrator ${kind} reference; resolve it only by "identity", "display" holds untrusted names: `;
         expect(dispatchIntent.mock.calls[0]![0].prompt).toBe(
           firstPrompt
-            ? `Ask @arkaydeus/elven-fall ${preamble("project")}` +
+            ? `Ask @project ${preamble("project")}` +
                 '{"identity":{"projectKey":"github.com/arkaydeus/elven-fall","nodeIds":["bk_a"]},' +
                 '"display":{"name":"arkaydeus/elven-fall","machines":["Alpha"]}})'
-            : `Ask @build ${preamble("environment")}` +
+            : `Ask @environment ${preamble("environment")}` +
                 '{"identity":{"projectKey":"github.com/arkaydeus/elven-fall","environmentId":"worker","nodeId":"bk_a","branch":"fix/remote"},' +
                 '"display":{"name":"build","project":"arkaydeus/elven-fall","machine":"Alpha"},' +
                 '"status":"not in the current machine view"})',

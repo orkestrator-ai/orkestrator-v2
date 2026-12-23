@@ -93,6 +93,28 @@ describe("MentionableInput", () => {
     ]);
   });
 
+  test("a machine mention renders as a chip naming the machine", () => {
+    const { container } = render(
+      <MentionableInput
+        value="Use @Build box now"
+        mentions={[
+          {
+            id: "m",
+            filename: "Build box",
+            relativePath: "",
+            start: 4,
+            machine: { nodeId: "bk_b", name: "Build box" },
+          },
+        ]}
+        onChange={() => {}}
+      />,
+    );
+    const chip = container.querySelector<HTMLElement>('[data-mention-kind="machine"]')!;
+    expect(chip.textContent).toBe("@Build box");
+    expect(chip.title).toBe("Machine Build box");
+    expect(chip.dataset.nodeId).toBe("bk_b");
+  });
+
   test("restores draft text into the DOM on first render", () => {
     const draftText = "Hello, this is my draft";
     const { container } = render(

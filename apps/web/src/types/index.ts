@@ -250,6 +250,17 @@ export interface ProjectMentionTarget {
   status?: "outside-view";
 }
 
+/** A machine named through `@`: this one or a node it controls. */
+export interface MachineMentionTarget {
+  /** The node ID coordinator tools take. */
+  nodeId: string;
+  name: string;
+  /** Shown only when another machine has the same name (a short id). */
+  hint?: string;
+  /** No longer in the window's machine view when sent (never stored). */
+  status?: "outside-view";
+}
+
 /** A file mention inserted via @ reference */
 export interface FileMention {
   /** Unique ID for React keys */
@@ -258,7 +269,7 @@ export interface FileMention {
   filename: string;
   /**
    * Full relative path (e.g., "src/components/chat/NativeComposeBar.tsx").
-   * Empty for environment and project mentions.
+   * Empty for environment, project and machine mentions.
    */
   relativePath: string;
   /** UTF-16 offset of the selected token in the draft. Older drafts lack this. */
@@ -266,6 +277,7 @@ export interface FileMention {
   /** Set when the mention names an environment rather than a file. */
   environment?: EnvironmentMentionTarget;
   project?: ProjectMentionTarget;
+  machine?: MachineMentionTarget;
 }
 
 /** A file candidate for the @ mention dropdown */
@@ -280,4 +292,5 @@ export interface FileCandidate {
   isDirectory?: boolean;
   environment?: EnvironmentMentionTarget;
   project?: ProjectMentionTarget;
+  machine?: MachineMentionTarget;
 }

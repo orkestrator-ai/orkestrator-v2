@@ -46,7 +46,7 @@ import {
 } from "./file-sync-model";
 
 const LazyFileSyncDiffPreview = lazy(async () => ({
-  default: (await import("./FileSyncDiffPreview")).FileSyncDiffPreview,
+  default: (await import("@/components/terminal/text-comparisons")).FileSyncDiffPreview,
 }));
 
 function errorText(error: unknown): string {

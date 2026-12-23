@@ -165,10 +165,10 @@ const LazyRepositorySettings = lazyWithPreload(
 // Each of these shows only once its action is chosen, so it loads then (startup
 // closure, WEB-9).
 const LazyAddToFolderDialog = lazyWithPreload(
-  async () => (await import("@/components/projects/AddToFolderDialog")).AddToFolderDialog,
+  async () => (await import("./sidebar-dialogs")).AddToFolderDialog,
 );
 const LazyBulkRestartDialog = lazyWithPreload(
-  async () => (await import("./BulkRestartDialog")).BulkRestartDialog,
+  async () => (await import("./sidebar-dialogs")).BulkRestartDialog,
 );
 
 /**

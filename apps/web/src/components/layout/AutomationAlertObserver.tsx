@@ -1,18 +1,13 @@
-import { lazy, Suspense, useEffect } from "react";
+import { useEffect } from "react";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 import type { ScheduledJobSummary } from "@orkestrator/protocol/scheduled-jobs";
+import { AutomationNoticeDialog } from "@/components/automations/AutomationNoticeDialog";
 import { automationApiOn, useAutomationNoticeStore } from "@/lib/automation-alerts";
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { useAlertsStore, type AlertSource } from "@/stores/alertsStore";
 import { useConfigStore } from "@/stores/configStore";
 import { useProjectStore } from "@/stores/projectStore";
-
-const AutomationNoticeDialog = lazy(() =>
-  import("@/components/automations/AutomationNoticeDialog").then((module) => ({
-    default: module.AutomationNoticeDialog,
-  })),
-);
 
 /** null once nobody reads the machine any more. */
 export type OnAutomationRead = (nodeId: BackendId | null, read: "read" | "failed" | null) => void;
@@ -94,13 +89,11 @@ export function AutomationObserver({
   return nodeId === null ? <OpenNotice /> : null;
 }
 
+// Imported directly: the alert observer itself loads on demand, and this 2 KB
+// dialog is too small for a chunk of its own.
 function OpenNotice() {
   const row = useAutomationNoticeStore((state) => state.row);
-  return row ? (
-    <Suspense fallback={null}>
-      <AutomationNoticeDialog key={row.id} row={row} />
-    </Suspense>
-  ) : null;
+  return row ? <AutomationNoticeDialog key={row.id} row={row} /> : null;
 }
 
 function reconcile(nodeId: BackendId | null, sources: AlertSource[]) {

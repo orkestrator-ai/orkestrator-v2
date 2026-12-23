@@ -62,9 +62,12 @@ const connections: ConnectionList = {
 
 // `?machine=node` or `?machine=worker`: the other machine answers with accounts
 // and diagnostics, so its settings hold every section its kind can have.
-// `&unsaved` leaves it out of this device's list.
+// `&unsaved` leaves it out of this device's list. A worker's GitHub access is
+// set up and synced; `&github=off`, or a sync state such as `&github=failed`,
+// shows the other cases.
 const machineMode = new URLSearchParams(window.location.search).get("machine");
 const workerMode = machineMode === "worker";
+const workerGitHubState = new URLSearchParams(window.location.search).get("github") ?? "synced";
 const unsavedMode = new URLSearchParams(window.location.search).has("unsaved");
 
 const deskNode = {
@@ -92,8 +95,12 @@ const deskNode = {
   ...(workerMode
     ? {
         portableWorker: true,
-        workerGitHub: { source: "command", containers: true },
-        workerGitHubSync: "synced",
+        ...(workerGitHubState === "off"
+          ? {}
+          : {
+              workerGitHub: { source: "command", containers: true },
+              workerGitHubSync: workerGitHubState,
+            }),
       }
     : {}),
 };

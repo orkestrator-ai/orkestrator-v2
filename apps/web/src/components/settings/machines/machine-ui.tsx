@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { Eye, EyeOff, KeyRound } from "lucide-react";
+import { ChevronRight, Eye, EyeOff, KeyRound } from "lucide-react";
 import type { ConnectionList } from "@orkestrator/protocol/connections";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { machineDotClass, machineOutlineClass } from "@/lib/federation/machine-colors";
 import { cn } from "@/lib/utils";
@@ -114,6 +115,38 @@ export function TokenInput({
   );
 }
 
+/** How a section folds to its title and one line; see `useSectionDisclosure`. */
+export interface SectionDisclosure {
+  open: boolean;
+  /** Something inside needs attention, so it cannot be folded away. */
+  locked: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Takes the description's place while the section is folded. */
+  summary: ReactNode;
+}
+
+/**
+ * Folds a section until the user opens it. While `attention` holds (an error,
+ * or setup that is missing something) the section is open and stays so; it is
+ * left open afterwards, so it never closes under someone fixing it. Undefined,
+ * and so always open, unless `enabled`.
+ */
+export function useSectionDisclosure({
+  enabled,
+  attention,
+  summary,
+}: {
+  enabled: boolean;
+  attention: boolean;
+  summary: ReactNode;
+}): SectionDisclosure | undefined {
+  const [open, setOpen] = useState(attention);
+  if (attention && !open) setOpen(true);
+  return enabled
+    ? { open: open || attention, locked: attention, onOpenChange: setOpen, summary }
+    : undefined;
+}
+
 /** A titled block inside the machine dialogs. */
 export function MachineSection({
   title,
@@ -121,26 +154,57 @@ export function MachineSection({
   action,
   children,
   testId,
+  disclosure,
 }: {
   title: string;
-  description?: string;
+  description?: ReactNode;
   action?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
   testId?: string;
+  disclosure?: SectionDisclosure | undefined;
 }) {
-  return (
-    <section className="space-y-3" {...(testId ? { "data-testid": testId } : {})}>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h4 className="text-sm font-medium text-zinc-100">{title}</h4>
-          {description ? (
-            <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">{description}</p>
-          ) : null}
-        </div>
-        {action}
+  const text = disclosure && !disclosure.open ? disclosure.summary : description;
+  const header = (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h4 className="text-sm font-medium text-zinc-100">
+          {disclosure && !disclosure.locked ? (
+            <CollapsibleTrigger className="group -ml-1 flex items-center gap-1 rounded-sm pr-1 focus-hairline">
+              <ChevronRight
+                className="size-4 shrink-0 text-zinc-500 transition-transform group-hover:text-zinc-200 group-data-[state=open]:rotate-90"
+                aria-hidden="true"
+              />
+              {title}
+            </CollapsibleTrigger>
+          ) : (
+            title
+          )}
+        </h4>
+        {text ? (
+          <p className="mt-0.5 text-xs leading-relaxed text-zinc-500 [overflow-wrap:anywhere]">
+            {text}
+          </p>
+        ) : null}
       </div>
-      {children}
-    </section>
+      {action}
+    </div>
+  );
+  const testProps = testId ? { "data-testid": testId } : {};
+  if (!disclosure) {
+    return (
+      <section className="space-y-3" {...testProps}>
+        {header}
+        {children}
+      </section>
+    );
+  }
+  return (
+    <Collapsible asChild open={disclosure.open} onOpenChange={disclosure.onOpenChange}>
+      <section className="space-y-3" {...testProps}>
+        {header}
+        <CollapsibleContent className="space-y-3">{children}</CollapsibleContent>
+      </section>
+    </Collapsible>
   );
 }
 

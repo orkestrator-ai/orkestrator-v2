@@ -39,6 +39,7 @@ import {
   TokenInput,
   errorText,
   nativeTokenEntry,
+  useSectionDisclosure,
 } from "./machine-ui";
 import type { ConnectionsApi } from "./useMachines";
 
@@ -49,18 +50,34 @@ interface HostKeyReview {
   fingerprints: Array<{ type: string; fingerprint: string }>;
 }
 
+/** Whether this device cannot use the connection until someone acts on it. */
+function needsAttention(connection: ConnectionSummary): boolean {
+  return (
+    connection.requiresToken ||
+    connection.identity === "conflict" ||
+    connection.transport === "authentication-required" ||
+    connection.transport === "trust-blocked" ||
+    connection.transport === "incompatible" ||
+    connection.transport === "unreachable" ||
+    (connection.routes ?? []).some((route) => route.blockedReason)
+  );
+}
+
 /**
  * This device's saved connection: the routes it uses to
  * open the machine in a window or switch this window to it, and the token it
  * keeps for that. Nothing here changes what the command node uses.
+ * `collapsible` folds it to one line while nothing in it needs attention.
  */
 export function DeviceConnectionSection({
   api,
   connection,
+  collapsible = false,
   current,
 }: {
   api: ConnectionsApi;
   connection: ConnectionSummary;
+  collapsible?: boolean;
   /** This window is connected to it. */
   current: boolean;
 }) {
@@ -179,11 +196,24 @@ export function DeviceConnectionSection({
   };
 
   const disabled = busy !== null;
+  const disclosure = useSectionDisclosure({
+    enabled: collapsible && connection.kind === "remote",
+    // The host key review is a dialog inside the section, so it opens it too.
+    attention: needsAttention(connection) || tokenError !== null || review !== null,
+    summary: [
+      "This device’s own address and token for it",
+      routes.length > 1 && `${routes.length} addresses`,
+      token.trim() && "Unsaved token",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
   return (
     <MachineSection
       title="On this device"
       description="This device's own connection, used to open the machine in a window or switch this window to it. Saved on this device only."
       testId="machine-device-connection"
+      disclosure={disclosure}
       action={
         !current ? (
           <Button

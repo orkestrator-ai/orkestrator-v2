@@ -1,4 +1,4 @@
-import { useId, useState, useEffect, useRef } from "react";
+import { useCallback, useId, useState, useEffect, useRef } from "react";
 import type {
   NodeView,
   WorkerGitHubAccess,
@@ -30,21 +30,106 @@ export function syncMessage(node: NodeView) {
   }
 }
 
-export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved: () => void }) {
+/**
+ * A worker's GitHub access: one line with an Edit button while it is set up
+ * and synced, and the whole form otherwise, so an unfinished or failing setup
+ * is never out of sight.
+ */
+export function WorkerGitHubSection({
+  node,
+  startEditing = false,
+  onSaved,
+}: {
+  node: NodeView;
+  /** Open on the form even when access works, for a request to change it. */
+  startEditing?: boolean | undefined;
+  onSaved: () => void;
+}) {
+  const access = node.workerGitHub;
+  const policy = JSON.stringify(access);
+  const [formPolicy, setFormPolicy] = useState(policy);
+  // Also true once a draft is started, so a sync that finishes meanwhile does
+  // not fold the form over it.
+  const [editing, setEditing] = useState(startEditing);
+  const keepEditing = useCallback(() => setEditing(true), []);
+  if (policy !== formPolicy) {
+    // The saved choice changed, here or on another client: the form restarts from it.
+    setFormPolicy(policy);
+    setEditing(false);
+  }
+
+  const container = useRef<HTMLDivElement>(null);
+  const focusNext = useRef<string | null>(null);
+  // Edit and Cancel each remove themselves; hand the focus to what replaces them.
+  useEffect(() => {
+    if (!focusNext.current) return;
+    container.current?.querySelector<HTMLElement>(focusNext.current)?.focus();
+    focusNext.current = null;
+  }, [editing]);
+
+  const working = access && node.workerGitHubSync === "synced" ? access : null;
+  const finishEditing = () => {
+    if (working) focusNext.current = "[data-worker-github-edit]";
+    setEditing(false);
+  };
   return (
-    <MachineSection
-      title="GitHub access"
-      testId="worker-github"
-      description="Allow this portable worker to use private repositories and run pull request steps."
-    >
-      <WorkerGitHubForm node={node} onSaved={onSaved} />
-    </MachineSection>
+    <div ref={container}>
+      {working && !editing ? (
+        <MachineSection
+          title="GitHub access"
+          testId="worker-github"
+          description={
+            <>
+              <span className="text-success">On and synced</span>
+              {working.source === "dedicated" ? " · Dedicated token" : " · Command node credential"}
+              {working.containers ? " · Shared with containers" : " · Not shared with containers"}
+            </>
+          }
+          action={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              data-worker-github-edit=""
+              aria-label="Edit GitHub access"
+              onClick={() => {
+                focusNext.current = "[data-worker-github-trust]";
+                setEditing(true);
+              }}
+            >
+              Edit
+            </Button>
+          }
+        />
+      ) : (
+        <MachineSection
+          title="GitHub access"
+          testId="worker-github"
+          description="Allow this portable worker to use private repositories and run pull request steps."
+        >
+          <WorkerGitHubForm
+            key={policy}
+            node={node}
+            onDraft={keepEditing}
+            onSaved={(updated) => {
+              // A new choice restarts the form once the list has it; until then
+              // the summary would still describe the old one.
+              if (JSON.stringify(updated.workerGitHub) === policy) finishEditing();
+              onSaved();
+            }}
+            {...(working ? { onSkip: finishEditing, skipLabel: "Cancel" } : {})}
+          />
+        </MachineSection>
+      )}
+    </div>
   );
 }
 
 export function WorkerGitHubForm({
   node,
   onSaved,
+  onDraft,
   copying = false,
   onSkip,
   skipLabel = "Copy without sharing",
@@ -52,6 +137,8 @@ export function WorkerGitHubForm({
 }: {
   node: NodeView;
   onSaved: (updated: NodeView, requested: WorkerGitHubAccess) => void;
+  /** Runs when the form starts to differ from what is saved. */
+  onDraft?: () => void;
   copying?: boolean;
   onSkip?: () => void;
   skipLabel?: string;
@@ -78,6 +165,9 @@ export function WorkerGitHubForm({
     (trusted && (source !== saved?.source || containers !== saved?.containers || !!token.trim()));
   const dedicated = trusted && source === "dedicated";
   const needsToken = dedicated && saved?.source !== "dedicated" && !token.trim();
+  useEffect(() => {
+    if (dirty) onDraft?.();
+  }, [dirty, onDraft]);
   async function save() {
     setSaving(true);
     setError(false);
@@ -98,8 +188,15 @@ export function WorkerGitHubForm({
     }
   }
   const message = syncMessage(node);
+  const syncProblem = node.workerGitHubSync === "failed" || node.workerGitHubSync === "unavailable";
   return (
     <div className="space-y-3 rounded-md border border-zinc-800 p-3 text-xs text-zinc-300">
+      {/* First, so a failed sync shows without scrolling to the end of the form. */}
+      {!copying && message && (
+        <p role="status" className={syncProblem ? "text-failure" : undefined}>
+          {message}
+        </p>
+      )}
       <p id={`${id}-worker-risk`} className="leading-relaxed text-amber-300">
         Anyone with admin access to this Docker host can read the token and use its GitHub
         permissions.
@@ -190,11 +287,10 @@ export function WorkerGitHubForm({
           copied it.
         </p>
       )}
-      {!copying && message && !dirty && <p role="status">{message}</p>}
       {error && (
         <FormError message="Could not save GitHub access. Check the token and the command node connection." />
       )}
-      <div className={copying ? "flex flex-wrap justify-end gap-2" : "contents"}>
+      <div className={copying || onSkip ? "flex flex-wrap justify-end gap-2" : "contents"}>
         {onSkip && (
           <Button type="button" size="sm" variant="outline" disabled={saving} onClick={onSkip}>
             {skipLabel}

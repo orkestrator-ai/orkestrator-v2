@@ -27,7 +27,9 @@ import {
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { useAppDialogStore } from "@/stores/appDialogStore";
 import { uiStore } from "@/stores/uiStore";
+import * as commandNodes from "@/lib/backend/command-nodes";
 import { MachinesSettings } from "./MachinesSettings";
+import { WorkerGitHubSection } from "./WorkerGitHubSection";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { appCommandStore } from "@/test/app-command-store";
 
@@ -706,6 +708,7 @@ describe("Machine settings", () => {
     });
     await renderPage();
     const settings = within(await openSettings("Build box"));
+    fireEvent.click(settings.getByRole("button", { name: "Edit GitHub access" }));
     const toggle = settings.getByRole("switch", { name: "Trust this host with GitHub access" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
@@ -717,6 +720,178 @@ describe("Machine settings", () => {
         trusted: false,
       }),
     );
+  });
+
+  const SYNCED_WORKER: NodeView = {
+    ...BUILD,
+    portableWorker: true,
+    workerGitHub: { source: "command", containers: true },
+    workerGitHubSync: "synced",
+  };
+  const trustSwitch = { name: "Trust this host with GitHub access" };
+  const editButton = { name: "Edit GitHub access" };
+
+  test("working GitHub access is one line; Edit shows every option and Cancel folds it again", async () => {
+    install({ nodes: [SYNCED_WORKER] });
+    await renderPage();
+    const section = within(within(await openSettings("Build box")).getByTestId("worker-github"));
+    expect(section.getByText("On and synced").closest("p")!.textContent).toBe(
+      "On and synced · Command node credential · Shared with containers",
+    );
+    expectDomAbsent(section.queryByRole("switch", trustSwitch), "form behind the summary");
+
+    fireEvent.click(section.getByRole("button", editButton));
+    const toggle = section.getByRole("switch", trustSwitch);
+    expect(document.activeElement === toggle).toBe(true);
+    expect(section.getByText(/admin access to this Docker host/)).toBeTruthy();
+    expect(section.getByRole("button", { name: "Dedicated token" })).toBeTruthy();
+    fireEvent.click(section.getByRole("switch", { name: "Share with containers" }));
+    expect(section.getByRole("button", { name: "Save GitHub access" })).toBeTruthy();
+
+    fireEvent.click(section.getByRole("button", { name: "Cancel" }));
+    expectDomAbsent(section.queryByRole("switch", trustSwitch), "cancelled form");
+    expect(document.activeElement === section.getByRole("button", editButton)).toBe(true);
+    // The cancelled change is gone, not waiting in the form.
+    fireEvent.click(section.getByRole("button", editButton));
+    expect(
+      section.getByRole("switch", { name: "Share with containers" }).getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  for (const [sync, message] of [
+    ["pending", /Waiting for this worker to sync/],
+    ["failed", /Sync failed/],
+    ["unavailable", /No usable GitHub credential/],
+  ] as const) {
+    test(`GitHub access that is ${sync} shows its state and options without expanding`, async () => {
+      install({ nodes: [{ ...SYNCED_WORKER, workerGitHubSync: sync }] });
+      await renderPage();
+      const section = within(within(await openSettings("Build box")).getByTestId("worker-github"));
+      expect(section.getByText(message)).toBeTruthy();
+      expect(section.getByText(/admin access to this Docker host/)).toBeTruthy();
+      expect(section.getByRole("switch", trustSwitch)).toBeTruthy();
+      expectDomAbsent(section.queryByRole("button", editButton), "summary");
+    });
+  }
+
+  test("a request for a worker's GitHub controls opens the form even when access works", async () => {
+    install({ nodes: [SYNCED_WORKER] });
+    requestWorkerGitHubSettings(BUILD.nodeId);
+    await renderPage();
+    const section = within(await screen.findByTestId("worker-github"));
+    const toggle = section.getByRole("switch", trustSwitch);
+    await waitFor(() => expect(document.activeElement === toggle).toBe(true));
+  });
+
+  test("a sync that finishes mid-edit keeps the draft, and one that fails replaces the summary", () => {
+    const pending: NodeView = { ...SYNCED_WORKER, workerGitHubSync: "pending" };
+    const view = render(<WorkerGitHubSection node={pending} onSaved={() => {}} />);
+    fireEvent.click(screen.getByRole("switch", { name: "Share with containers" }));
+    view.rerender(<WorkerGitHubSection node={SYNCED_WORKER} onSaved={() => {}} />);
+    expect(screen.getByRole("button", { name: "Save GitHub access" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", editButton)).toBeTruthy();
+
+    view.rerender(
+      <WorkerGitHubSection
+        node={{ ...SYNCED_WORKER, workerGitHubSync: "failed" }}
+        onSaved={() => {}}
+      />,
+    );
+    expect(screen.getByText(/Sync failed/)).toBeTruthy();
+    expectDomAbsent(screen.queryByRole("button", editButton), "summary of a failed sync");
+  });
+
+  test("saving never shows the old choice as a summary, and a synced change folds the form", async () => {
+    const removed: NodeView = { ...BUILD, portableWorker: true, workerGitHubSync: "pending" };
+    const save = spyOn(commandNodes, "setWorkerGithubAccess").mockResolvedValue(removed);
+    const onSaved = mock(() => {});
+    const view = render(<WorkerGitHubSection node={SYNCED_WORKER} onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", editButton));
+    fireEvent.click(screen.getByRole("switch", trustSwitch));
+    fireEvent.click(screen.getByRole("button", { name: "Remove GitHub access" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expectDomAbsent(screen.queryByText("On and synced"), "summary of removed access");
+    view.rerender(<WorkerGitHubSection node={removed} onSaved={onSaved} />);
+    expect(screen.getByText(/Removal pending/)).toBeTruthy();
+
+    // A replaced token leaves the choice as it was, so the save itself folds the form.
+    const dedicated: NodeView = {
+      ...SYNCED_WORKER,
+      workerGitHub: { source: "dedicated", containers: false },
+    };
+    save.mockResolvedValue(dedicated);
+    view.rerender(<WorkerGitHubSection node={dedicated} onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", editButton));
+    fireEvent.change(screen.getByLabelText("GitHub personal access token"), {
+      target: { value: "ghp_fixture" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save GitHub access" }));
+    await waitFor(() => expect(screen.getByRole("button", editButton)).toBeTruthy());
+    expect(screen.getByText("On and synced").closest("p")!.textContent).toBe(
+      "On and synced · Dedicated token · Not shared with containers",
+    );
+  });
+
+  test("a worker's connection sections fold, keep typed values, and open for a problem", async () => {
+    install({ nodes: [SYNCED_WORKER] });
+    installDesktop();
+    await renderPage();
+    const settings = within(await openSettings("Build box"));
+    const routes = within(settings.getByTestId("machine-node-routes"));
+    const device = within(settings.getByTestId("machine-device-connection"));
+    const heading = routes.getByRole("button", { name: "Address and connection" });
+    expect(heading.getAttribute("aria-expanded")).toBe("false");
+    expect(routes.getByText("https://build.tailnet.ts.net")).toBeTruthy();
+    expectDomAbsent(routes.queryByLabelText("Connection token"), "folded token field");
+    // Switching this window needs no unfolding.
+    expect(device.getByRole("button", { name: "Connect this window" })).toBeTruthy();
+    fireEvent.click(device.getByRole("button", { name: "On this device" }));
+    expect(device.getByLabelText("Connection token on this device")).toBeTruthy();
+
+    fireEvent.click(heading);
+    fireEvent.change(routes.getByLabelText("Connection token"), { target: { value: "tok-9" } });
+    fireEvent.click(heading);
+    expect(routes.getByText("https://build.tailnet.ts.net · Unsaved changes")).toBeTruthy();
+    fireEvent.click(heading);
+    expect((routes.getByLabelText("Connection token") as HTMLInputElement).value).toBe("tok-9");
+
+    // A failed save cannot be folded away.
+    const originalInvoke = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args: Record<string, unknown>) =>
+      command === "update_node"
+        ? Promise.reject(new Error("Route refused"))
+        : originalInvoke(command, args),
+    );
+    fireEvent.click(routes.getByRole("button", { name: "Save connection" }));
+    expect((await routes.findByRole("alert")).textContent).toContain("Route refused");
+    expectDomAbsent(
+      routes.queryByRole("button", { name: "Address and connection" }),
+      "fold control beside an error",
+    );
+  });
+
+  test("a worker's connection sections start open when they need attention", async () => {
+    install({
+      nodes: [
+        {
+          ...SYNCED_WORKER,
+          hasCredential: false,
+          connection: { state: "needs-credential", epoch: 1 },
+          workerGitHubSync: "pending",
+        },
+      ],
+    });
+    installDesktop({
+      ...desktopList,
+      connections: desktopList.connections.map((connection) =>
+        connection.id === "local" ? connection : { ...connection, requiresToken: true },
+      ),
+    });
+    await renderPage();
+    const settings = within(await openSettings("Build box"));
+    expect(settings.getByLabelText("Connection token")).toBeTruthy();
+    expect(settings.getByLabelText("Connection token on this device")).toBeTruthy();
   });
 
   test("only portable workers offer explicit credential transfer, off until confirmed", async () => {

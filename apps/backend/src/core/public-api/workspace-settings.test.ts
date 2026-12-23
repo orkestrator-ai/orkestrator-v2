@@ -52,6 +52,17 @@ test("a project's test coverage mode is saved, cleared to the app default, and v
   expect(await mode()).toBeUndefined();
 });
 
+test("a project's pipeline test order is saved, cleared to the default, and validated", async () => {
+  const { h, project } = await fixture();
+  const form = client(h, "project", project.id);
+  const order = async () => (await h.storage.getRepositoryConfig(project.id)).pipelineTestOrder;
+  await expect(form.save("bad", [change("pipelineTestOrder", null, "never")])).rejects.toThrow();
+  await form.save("set", [change("pipelineTestOrder", null, "before-review")]);
+  expect(await order()).toBe("before-review");
+  await form.save("clear", [change("pipelineTestOrder", "before-review", null)]);
+  expect(await order()).toBeUndefined();
+});
+
 test("authorized merge stays local to the project and only accepts known modes", async () => {
   const { h, project } = await fixture();
   const other = await h.storage.addProject(createProject(h.root + "/other.git"));

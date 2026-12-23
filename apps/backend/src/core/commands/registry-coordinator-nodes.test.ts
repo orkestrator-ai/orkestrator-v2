@@ -968,7 +968,10 @@ describe("workflows on a node", () => {
 
   test("a build pipeline is reserved here and started on the node's copy", async () => {
     const { run, scope, routed, associations, world } = await setup();
-    await world.storage.patchRepositoryConfig(scope.projectId, { reviewTestCoverage: "lenient" });
+    await world.storage.patchRepositoryConfig(scope.projectId, {
+      reviewTestCoverage: "lenient",
+      pipelineTestOrder: "before-review",
+    });
     const workflow = await run("start_coordinator_node_build_pipeline", {
       scope,
       requestId: "build-1",
@@ -982,10 +985,10 @@ describe("workflows on a node", () => {
       },
     });
     expect(workflow).toMatchObject({ id: "pipeline-leaf" });
-    // The build reviews in the mode of the project it was started for.
+    // The build reviews and tests as the project it was started for says.
     expect(
       routed.find((entry) => entry.command === "start_controller_build_pipeline")!.args,
-    ).toMatchObject({ reviewTestCoverage: "lenient" });
+    ).toMatchObject({ reviewTestCoverage: "lenient", pipelineTestOrder: "before-review" });
     const replay = await run("start_coordinator_node_build_pipeline", {
       scope,
       requestId: "build-1",

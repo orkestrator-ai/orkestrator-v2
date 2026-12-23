@@ -8,6 +8,7 @@ import {
   type TaskSnapshot,
 } from "@orkestrator/protocol/build-pipeline";
 import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import type { PipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import {
   githubIssueBuildTicket,
   linearIssueBuildTicket,
@@ -359,11 +360,12 @@ async function admit(
   start: StartBuildPipelineInput,
   ticketOperationId?: string,
   reviewTestCoverage?: ReviewTestCoverageMode,
+  testOrder?: PipelineTestOrder,
 ) {
   const service = ctx.command.buildPipelines;
   const id = operation.current().resolved?.pipelineId;
   if (!service || typeof id !== "string") throw new Error("Build supervisor unavailable");
-  return service.start(start, undefined, ticketOperationId, id, reviewTestCoverage);
+  return service.start(start, undefined, ticketOperationId, id, reviewTestCoverage, testOrder);
 }
 
 const LEAF_BUILD = "Start ticket builds through the command node";
@@ -557,6 +559,7 @@ async function launchOnOwner(
   args: Launch,
   ticketOperationId?: string,
   reviewTestCoverage?: ReviewTestCoverageMode,
+  testOrder?: PipelineTestOrder,
 ): Promise<BuildPipeline> {
   if (
     (args.installationId !== undefined || args.namespace !== undefined) &&
@@ -589,7 +592,14 @@ async function launchOnOwner(
             if (active && incompatibleActiveBuild(active, start))
               return refused(ACTIVE_BUILD_DIFFERS);
             await persistPolicy(ctx, start, input.revision, input.includeComments);
-            admitted = await admit(ctx, operation, start, ticketOperationId, reviewTestCoverage);
+            admitted = await admit(
+              ctx,
+              operation,
+              start,
+              ticketOperationId,
+              reviewTestCoverage,
+              testOrder,
+            );
           } catch {
             return refused("Build could not start. Check the ticket and environment setup.");
           }
@@ -627,9 +637,10 @@ export async function launchTicketOnOwner(
   launch: Launch,
   ticketOperationId: string,
   reviewTestCoverage?: ReviewTestCoverageMode,
+  testOrder?: PipelineTestOrder,
 ): Promise<BuildPipeline> {
   const owner = await ownerContext(command, dependencies);
-  return launchOnOwner(owner, launch, ticketOperationId, reviewTestCoverage);
+  return launchOnOwner(owner, launch, ticketOperationId, reviewTestCoverage, testOrder);
 }
 
 export function registerTicketOperations(
@@ -648,26 +659,31 @@ export function registerTicketOperations(
       throw new Error(response.error.message);
     return snapshot(ctx, args);
   });
-  register(launchTicketBuildCommand, async ({ nodeId, reviewTestCoverage, ...launch }, command) => {
-    const ctx = await owner(command);
-    const mode = command.nodes?.mode();
-    if (isBoardLaunch(launch.source) && mode && mode !== "standalone") {
-      // The command node admits a Kanban or Linear build before any machine
-      // runs it (docs/architecture/backend-operations.md, "Ticket build
-      // admission"); a leaf refuses it. The owner still resolves the content.
-      const pipeline = await admitTicket(
-        command,
-        launch,
-        nodeId ?? null,
-        launch.requestId,
-        (ticketOperationId) => launchOnOwner(ctx, launch, ticketOperationId, reviewTestCoverage),
-        launch,
-        reviewTestCoverage,
-      );
-      return withoutImages(pipeline);
-    }
-    if (nodeId != null && nodeId !== ctx.installationId)
-      throw new Error("Only a command node runs a build on another machine");
-    return launchOnOwner(ctx, launch, undefined, reviewTestCoverage);
-  });
+  register(
+    launchTicketBuildCommand,
+    async ({ nodeId, reviewTestCoverage, pipelineTestOrder, ...launch }, command) => {
+      const ctx = await owner(command);
+      const mode = command.nodes?.mode();
+      if (isBoardLaunch(launch.source) && mode && mode !== "standalone") {
+        // The command node admits a Kanban or Linear build before any machine
+        // runs it (docs/architecture/backend-operations.md, "Ticket build
+        // admission"); a leaf refuses it. The owner still resolves the content.
+        const pipeline = await admitTicket(
+          command,
+          launch,
+          nodeId ?? null,
+          launch.requestId,
+          (ticketOperationId) =>
+            launchOnOwner(ctx, launch, ticketOperationId, reviewTestCoverage, pipelineTestOrder),
+          launch,
+          reviewTestCoverage,
+          pipelineTestOrder,
+        );
+        return withoutImages(pipeline);
+      }
+      if (nodeId != null && nodeId !== ctx.installationId)
+        throw new Error("Only a command node runs a build on another machine");
+      return launchOnOwner(ctx, launch, undefined, reviewTestCoverage, pipelineTestOrder);
+    },
+  );
 }

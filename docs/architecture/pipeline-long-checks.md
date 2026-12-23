@@ -10,6 +10,10 @@ Build) turn and were cut off partway: a browser suite timed out after 91 of
 215 tests, parity runs were stopped with thousands of rows pending, and the
 verdict was accepted on a subset with the key criterion left for a person.
 
+In a build that tests after its fixes ([the Test step](test-step.md)) Verify
+runs nothing and starts no long check; a slow suite the change needs belongs on
+the test list instead.
+
 A long check moves the run out of the turn. The stage agent starts it; the
 pipeline owns it from then on.
 

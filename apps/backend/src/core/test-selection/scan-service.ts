@@ -1,0 +1,78 @@
+/** Runs the test scan (`scanner.ts`) in the environment that holds the change. */
+import { gzipSync } from "node:zlib";
+import { validateGitRefName } from "../commands/agent-support.js";
+import type { CommandContext } from "../commands/index.js";
+import { executeInEnvironment } from "../validation-failure-triage-service.js";
+import {
+  CHANGE_TEST_SCAN_SCRIPT,
+  type ChangeTestScan,
+  type ChangeTestScanInput,
+} from "./scanner.js";
+
+/** One shell argument inside a container holds 128 KiB with the script beside it. */
+const MAX_PAYLOAD_BYTES = 64_000;
+const MAX_SCAN_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+export function scanPayload(input: ChangeTestScanInput): string {
+  const payload = gzipSync(JSON.stringify(input)).toString("base64");
+  if (payload.length > MAX_PAYLOAD_BYTES) {
+    throw new Error("The test list is too long to check in the environment");
+  }
+  return payload;
+}
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const strings = (value: unknown): boolean =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string");
+const entries = (value: unknown, ...keys: string[]): boolean =>
+  Array.isArray(value) &&
+  value.every((entry) => record(entry) && keys.every((key) => typeof entry[key] === "string"));
+
+export function isChangeTestScan(value: unknown): value is ChangeTestScan {
+  return (
+    record(value) &&
+    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(String(value.head)) &&
+    entries(value.changedFiles, "path") &&
+    strings(value.globalChanges) &&
+    typeof value.testFileCount === "number" &&
+    typeof value.browserTestCount === "number" &&
+    entries(value.direct, "file", "via", "reason") &&
+    strings(value.untested) &&
+    entries(value.files, "file", "package", "runner") &&
+    strings(value.missing) &&
+    entries(value.directories, "path") &&
+    entries(value.since, "headRef") &&
+    record(value.config) &&
+    [value.config.rules, value.config.scheduler].every(
+      (source) => source === null || typeof source === "string",
+    )
+  );
+}
+
+export async function scanEnvironmentTests(
+  environmentId: string,
+  input: { targetBranch: string; listed: string[]; since: ChangeTestScanInput["since"] },
+  context: CommandContext,
+): Promise<ChangeTestScan> {
+  const environment = await context.storage.getEnvironment(environmentId);
+  if (!environment) throw new Error(`Environment not found: ${environmentId}`);
+  const root = environment.environmentType === "local" ? environment.worktreePath : "/workspace";
+  if (!root) throw new Error("The workspace is unavailable");
+  const stdout = await executeInEnvironment(
+    environment,
+    context,
+    CHANGE_TEST_SCAN_SCRIPT,
+    scanPayload({
+      root,
+      baseRef: `origin/${validateGitRefName(input.targetBranch, "target branch")}`,
+      listed: input.listed,
+      since: input.since,
+    }),
+    process.env,
+    { maxOutputBytes: MAX_SCAN_OUTPUT_BYTES },
+  );
+  const scan: unknown = JSON.parse(stdout);
+  if (!isChangeTestScan(scan)) throw new Error("The test scan returned an invalid result");
+  return scan;
+}

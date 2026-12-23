@@ -8,6 +8,7 @@ export const LINEAR_FILE_WRITE_RESULT_KINDS: readonly WorkflowResultKind[] = [
   "review-preparation",
   "validation-plan",
   "address-findings-result",
+  "implementation-handover",
 ];
 
 /** Attempt-scoped connection presented only to a writable OpenCode turn. */

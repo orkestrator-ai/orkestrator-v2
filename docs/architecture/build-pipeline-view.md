@@ -300,7 +300,9 @@ a transcript.
   Address Findings, Rework, conflict resolution and extra review passes appear
   when they start. During local resolution the next PR attempt is drawn ahead.
   A finished or cancelled pipeline has nothing ahead.
-- **After review.** One rule routes both review paths (`stageAfterReview` in
+- **After review.** This and the next two items describe the order with full
+  validation before review; the [default order](#a-build-that-tests-after-its-fixes)
+  goes to Test where they say Verify. One rule routes both review paths (`stageAfterReview` in
   `build-pipeline/service-helpers.ts`): the accepted report, a single
   reviewer's or the panel's consolidated one, goes to Address Findings when it has
   issues or test coverage gaps, and straight to Verify when it has neither. So
@@ -388,6 +390,30 @@ Node colours and edge states follow Multi Review. Columns have a fixed width
 (`pipelineFlowLayout`); a long pipeline scrolls sideways and a short one is
 centred. The graph's own height starts at 240 px and its divider height is
 remembered separately from Multi Review's.
+
+### A build that tests after its fixes
+
+The default order ([the Test step](test-step.md)) is Build, Review, Fix, Test,
+Verify, PR. `pipeline-test-step.ts` holds its wording and
+`pipelineFlowModel` its placement:
+
+- The Prepare node is the **Test** step, drawn after Fix and before Verify, and
+  among the steps ahead from the start. Nothing is drawn between Build and
+  Review.
+- Address Findings and Rework are both **Fix** and share one numbering ("Fix",
+  "Fix 2"), in the header, the retry and restart controls and the ticket card
+  too. The card reads "Fixing" and "Testing".
+- Runs with no other step between them are one Test node: a run that was cut
+  off and the one that finished what it left. Test also has a node when nothing
+  had to run, and while the list is checked before the first run.
+- Test is complete once its results let the build go on, and failed when they
+  sent it back to Fix.
+- The newest Test node opens on the checked list
+  (`PipelineTestStep.tsx`): its size against the whole suite, why it has that
+  size, each entry with who added it, why, its result, time and any repeat,
+  and what was not covered. The run's commands and output follow.
+- Build and Fix show the report they handed over. Test offers "Restart tests"
+  and no skip, and takes no message.
 
 ### Node faces
 
@@ -855,7 +881,8 @@ checks and seals the review package with the results they had (a paused,
 already-cancelled run included), and the Tests view's "Stop tests and
 continue" does the same. Skipping an agent step stops its session and opens the
 next one: Build or Rework goes to review preparation, a review or Address Findings to
-Verify, and Verify to delivery. Review preparation and the PR steps cannot be
+Verify, and Verify to delivery. In the default order Build goes to Review, a
+review or Fix to Test, and Test cannot be skipped. Review preparation and the PR steps cannot be
 skipped; skipping Verify still follows the ticket's delivery policy. The skipped
 node reads "Skipped".
 
@@ -1369,7 +1396,8 @@ bound and that test fails until the template says the same.
 
 Package preparation has phases of its own. Its session is
 `package-preparation` (labelled "Package Preparation Session"), and the
-pipeline is `preparing-package` while that session and the validation run it
+pipeline is `preparing-package` (in the default order that phase is only ever
+the [Test step](#a-build-that-tests-after-its-fixes)) while that session and the validation run it
 plans are in progress, in the first round as in later ones; the header shows
 "Preparing review package". The label is display text only: code tells
 preparation apart by the phase. Retry, restart, resume and recovery of the
@@ -1393,8 +1421,8 @@ session while the pipeline was `reworking`;
   fingerprint they hold (`knownDetailFingerprint`, `""` for none). The detail
   is the record's heavy, slow-changing fields, listed in
   `@orkestrator/protocol/build-pipeline-detail` (task snapshot, structured
-  review, validation run, round review reports, key information, per-session
-  review reports and fix results, and so on); measured on 2026-11-14 they were
+  review, validation run, checked test list, round review reports, key
+  information, per-session review reports and fix results, and so on); measured on 2026-11-14 they were
   75–85% of six completed records of 122–212 KB, which were rewritten 2,700 to
   6,700 times each. The backend fingerprints the detail when it saves a record
   (and on first read of one another process wrote) and, when the caller's

@@ -318,6 +318,20 @@ env = { NODE_ENV = false }
 # 1422/4423, which another checkout or a dev server may hold (--free-port).
 run = "bun check -p e2e/tsconfig.json && bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts && bun scripts/loopback-network.ts --free-port ORKESTRATOR_PUBLIC_E2E_PORT -- bunx playwright test --config e2e/public-site/playwright.config.ts"
 
+[tasks."test:browser:files"]
+description = "Run the given component browser specs (e2e/*.spec.ts), with the same fixture server and network isolation as test:browser"
+raw_args = true
+depends = ["playwright:install"]
+env = { NODE_ENV = false }
+run = "bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts"
+
+[tasks."test:browser:public-files"]
+description = "Run the given public-site browser specs (e2e/public-site/*.spec.ts), as test:browser runs them"
+raw_args = true
+depends = ["playwright:install"]
+env = { NODE_ENV = false }
+run = "bun scripts/loopback-network.ts --free-port ORKESTRATOR_PUBLIC_E2E_PORT -- bunx playwright test --config e2e/public-site/playwright.config.ts"
+
 [tasks."test:agent:browser"]
 description = "Run browser agent tests against an already-running profile (use test:agent:browser:isolated for one-shot validation)"
 depends = ["build:cli:test", "playwright:install"]

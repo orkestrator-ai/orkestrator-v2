@@ -61,6 +61,8 @@ import { type PipelineWorkerMailTurn } from "./pipeline-worker-identity.js";
 import {
   buildPipelineSessionStage,
   buildPipelineStage,
+  HANDOVER_RESULT_KIND,
+  handsOverTests,
   sessionPhaseForBuildPhase,
 } from "./stages.js";
 import type { BuildPipelineProvider, ProviderDependencies } from "./provider.js";
@@ -371,7 +373,9 @@ export class BuildPipelineContext {
   workflowResultKind(
     phase: ResumableBuildPhase,
     validationPlan = false,
+    pipeline?: Pick<BuildPipeline, "testOrder">,
   ): WorkflowResultKind | undefined {
+    if (pipeline && handsOverTests(pipeline, phase)) return HANDOVER_RESULT_KIND;
     // The turns that prepare the review package submit what their schema
     // asks for: the validation plan (package preparation), or review
     // preparation (Build, Rework, and a preparation turn sent again after a
@@ -395,7 +399,9 @@ export class BuildPipelineContext {
       ?.binding({ environmentId: pipeline.environmentId, projectId: pipeline.projectId }, resultKey)
       .catch(() => null);
     const kind = binding?.kind;
-    return kind === this.workflowResultKind(phase, kind === "validation-plan") ? kind : undefined;
+    return kind === this.workflowResultKind(phase, kind === "validation-plan", pipeline)
+      ? kind
+      : undefined;
   }
 
   async workflowAgentMcp(

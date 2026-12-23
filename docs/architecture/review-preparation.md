@@ -2,6 +2,12 @@
 
 Status: Living — multi-review pipeline; queue wait is 30 minutes.
 
+Build pipelines prepare a review this way only in projects that chose full
+validation before every review. By default a build reviews first and runs the
+tests its change needs after the fixes ([the Test step](test-step.md)); what
+this page says about a pipeline's validation, Address Findings and Verify
+describes the other order. Multi Review always works as described here.
+
 Manual multi-review and pipeline review preparation use the same three stages:
 
 1. An agent commits the relevant safe changes and discovers a validation plan.
@@ -1292,7 +1298,7 @@ stays out of the renderer's startup graph: the consolidation rule is in
 
 - **Setting.** The app setting (config.json `global.reviewTestCoverage`,
   Settings → Review) applies unless the project has its own
-  (`repositories[id].reviewTestCoverage`, project settings → Review). An absent
+  (`repositories[id].reviewTestCoverage`, project settings → Review & tests). An absent
   project value is Use app default. `resolveReviewTestCoverageMode` is the one
   place that combines them. A stored value that is neither mode is dropped when
   the config loads, for the app and for each project, so it reads as unset. The

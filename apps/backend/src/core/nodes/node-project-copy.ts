@@ -70,6 +70,7 @@ const COPIED_REPOSITORY_SETTINGS = [
   "entryPort",
   "agentSettings",
   "reviewTestCoverage",
+  "pipelineTestOrder",
 ] as const;
 
 export interface NodeProjectCopiesOptions {

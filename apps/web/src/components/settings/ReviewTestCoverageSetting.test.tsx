@@ -91,7 +91,7 @@ function openProject(app: ReviewTestCoverageMode | undefined, own?: ReviewTestCo
   spyOn(backend, "getRepositoryConfig").mockResolvedValue(config.repositories[project.id]!);
   const save = spyOn(backend, "saveWorkspaceSettings").mockResolvedValue(receipt);
   renderInAppCommandScope(<RepositorySettings project={project} open onOpenChange={() => {}} />);
-  fireEvent.click(screen.getByRole("button", { name: "Review" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review & tests" }));
   return save;
 }
 

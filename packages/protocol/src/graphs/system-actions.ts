@@ -191,13 +191,17 @@ export const GRAPH_SYSTEM_ACTION_SPECS: Readonly<Record<GraphSystemAction, Graph
       action: "run-validation-and-seal",
       label: "Validate and seal",
       description:
-        "Runs the validation plan once, then seals one immutable, hash-verified review package (`generate_review_package`) every reviewer shares.",
+        "Runs the validation plan once, then seals one immutable, hash-verified review package (`generate_review_package`) every reviewer shares. Without a plan input it runs nothing and the package says so.",
       sideEffect: true,
       idempotency:
         "One validation run and one package per run, node, iteration and plan; a retry or restart reads them back.",
       params: { targetBranch: TARGET_BRANCH },
       inputs: [
-        port("validation-plan@2", true, "The commands to run, for the commit they name."),
+        port(
+          "validation-plan@2",
+          false,
+          "The commands to run, for the commit they name. Leave the port out to review before any test runs.",
+        ),
         port("workspace@1", true, "The commit to validate; it must be the environment's HEAD."),
       ],
       outputs: [port("review-package@2", false, "The sealed package, by reference.")],

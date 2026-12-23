@@ -986,10 +986,11 @@ export const COORDINATOR_PR_RULE =
  * Coordinators otherwise closed a worker's brief with "run the full suite once
  * and report", then started a Multi Review whose first step runs the same suite
  * against the same commit. Build pipelines already avoid this through
+ * `test-step-prompts.ts` or, in the order with validation before review,
  * `IMPLEMENTATION_VALIDATION_HANDOFF`; this is the coordinator's equivalent.
  */
 export const COORDINATOR_VALIDATION_RULE =
-  "Validation: Multi Review and build pipelines start by running the project's full validation once against the committed branch, so when review comes next never ask a worker for a full test suite, typecheck, lint or build pass, even in a last message before the review. Ask for the focused checks that cover its changes, with results in its report. State in every worker prompt whether review follows. When no review follows, explicitly ask the worker to run all validation required by the repository before handoff. When review follows, ask for a full run only if the user asks for one or its result is what you need, such as when diagnosing a suite failure.";
+  "Validation: Multi Review first runs the project's full validation; a build pipeline runs the tests its change needs after its fixes, so when review comes next never ask a worker for a full test suite, typecheck, lint or build pass, even in a last message before the review. Ask for the focused checks that cover its changes, with results in its report. State in every worker prompt whether review follows. When no review follows, explicitly ask the worker to run all validation required by the repository before handoff. When review follows, ask for a full run only if the user asks for one or its result is what you need, such as when diagnosing a suite failure.";
 
 /**
  * How workers and verifiers report checks, in a main coordinator's Control MCP

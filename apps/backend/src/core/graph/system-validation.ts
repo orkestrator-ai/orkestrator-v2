@@ -53,6 +53,10 @@ const RESULTS_OUTPUT_BUDGET = 300 * 1024;
 const MAX_LIMITATIONS = 32;
 const MAX_LIMITATION_CHARS = 2_000;
 
+/** What a package sealed without a plan says about its evidence. */
+export const GRAPH_NO_VALIDATION_LIMITATION =
+  "No test or check has run on this change yet; a later step runs them.";
+
 interface ValidationInputs {
   plan: ReviewValidationPlan;
   workspace: GraphWorkspaceValue;
@@ -114,8 +118,7 @@ async function validationInputs(
     if (error instanceof GraphSystemActionError) throw error;
     throw new GraphSystemActionError("The validation plan is invalid", "invalid-result");
   }
-  const workspace = await ctx.requireInput<GraphWorkspaceValue>("workspace@1");
-  const environment = await ctx.environment();
+  const { workspace, environment } = await workspaceInputs(ctx);
   if (plan.headRef !== workspace.headRef) {
     if (
       !options.acceptAncestorPlan ||
@@ -129,6 +132,22 @@ async function validationInputs(
     }
     plan = { ...plan, headRef: workspace.headRef };
   }
+  await requireHead(ctx, environment, workspace);
+  return { plan, workspace, environment, digest: digestOf(plan) };
+}
+
+async function workspaceInputs(
+  ctx: GraphSystemActionContext,
+): Promise<Pick<ValidationInputs, "workspace" | "environment">> {
+  const workspace = await ctx.requireInput<GraphWorkspaceValue>("workspace@1");
+  return { workspace, environment: await ctx.environment() };
+}
+
+async function requireHead(
+  ctx: GraphSystemActionContext,
+  environment: Environment,
+  workspace: GraphWorkspaceValue,
+): Promise<void> {
   const head = (
     await ctx.deps.shell.git(environment, ["rev-parse", "--verify", "HEAD^{commit}"])
   ).trim();
@@ -137,6 +156,17 @@ async function validationInputs(
       `The environment's HEAD is ${head.slice(0, 12)}, not the commit to validate (${workspace.headRef.slice(0, 12)})`,
     );
   }
+}
+
+/** The inputs of a node without a plan: the commit to seal, and nothing to run. */
+async function unplannedInputs(ctx: GraphSystemActionContext): Promise<ValidationInputs> {
+  const { workspace, environment } = await workspaceInputs(ctx);
+  await requireHead(ctx, environment, workspace);
+  const plan: ReviewValidationPlan = {
+    headRef: workspace.headRef,
+    commands: [],
+    limitations: [GRAPH_NO_VALIDATION_LIMITATION],
+  };
   return { plan, workspace, environment, digest: digestOf(plan) };
 }
 
@@ -321,29 +351,49 @@ export const runValidationAction: GraphSystemActionHandler = {
 export const runValidationAndSealAction: GraphSystemActionHandler = {
   action: "run-validation-and-seal",
   async run(ctx) {
-    const inputs = await validationInputs(ctx, { acceptAncestorPlan: false });
+    // Only a node that declares no plan port seals without validation: a
+    // declared plan that did not arrive is still an error.
+    const planned = (ctx.node.inputs ?? []).some((port) =>
+      port.type.startsWith("validation-plan@"),
+    );
+    const inputs = planned
+      ? await validationInputs(ctx, { acceptAncestorPlan: false })
+      : await unplannedInputs(ctx);
     const { targetBranch } = await ctx.effect(ctx.slotKey(`target:${inputs.digest}`), async () => ({
       targetBranch: await ctx.prTargetBranch(),
     }));
     // The branch identifies the diff the worker uses for on-demand checks.
     // A legacy run without a pinned target cannot supply this round's evidence.
     inputs.digest = digestOf(inputs.plan, targetBranch);
-    const run = await validate(ctx, inputs, targetBranch);
+    const evidence = planned
+      ? await validate(ctx, inputs, targetBranch).then((run) => ({
+          id: run.id,
+          preparation: validationPreparation(run),
+          validationPlan: inputs.plan,
+        }))
+      : {
+          id: graphValidationRunId(ctx.run.id, ctx.slot, inputs.digest, 1),
+          preparation: {
+            validation: [],
+            uncommittedFiles: [],
+            limitations: inputs.plan.limitations,
+          },
+        };
+    const { id: packageId, ...recorded } = evidence;
     const round = ctx.activation.iteration;
     const reference = await ctx.effect<{ reference: ReviewPackageReference }>(
       ctx.slotKey(`seal:${inputs.digest}`),
       async () => {
         const generated = await ctx.deps.invoke<unknown>("generate_review_package", {
           environmentId: inputs.environment.id,
-          packageId: run.id,
+          packageId,
           round,
           targetBranch,
-          preparation: validationPreparation(run),
           expectedHead: inputs.plan.headRef,
-          validationPlan: inputs.plan,
+          ...recorded,
         });
         return {
-          reference: parseReviewPackageReference(generated, { id: run.id, round, targetBranch }),
+          reference: parseReviewPackageReference(generated, { id: packageId, round, targetBranch }),
         };
       },
     );

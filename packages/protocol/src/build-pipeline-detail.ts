@@ -29,6 +29,7 @@ export const BUILD_PIPELINE_DETAIL_FIELDS = [
   "structuredReview",
   "validationRun",
   "validationHistory",
+  "changeTests",
   "roundReviewReports",
   "keyInformation",
   "verificationFeedback",
@@ -41,6 +42,7 @@ export const BUILD_PIPELINE_DETAIL_FIELDS = [
 export const BUILD_PIPELINE_SESSION_DETAIL_FIELDS = [
   "reviewReport",
   "addressFindingsResult",
+  "implementationReport",
   "acceptanceCriteriaResults",
   "verificationFeedback",
   "interactionTranscript",

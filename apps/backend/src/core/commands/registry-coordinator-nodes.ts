@@ -63,6 +63,7 @@ import {
 } from "@orkestrator/protocol/multi-review";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import { resolvePipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import { isBackendId } from "@orkestrator/protocol/federation";
 import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
@@ -1115,6 +1116,9 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
           throw new Error("Build pipeline creation is already in progress; retry this requestId");
         }
         const reviewTestCoverage = await projectReviewTestCoverage(context, caller.projectId);
+        const pipelineTestOrder = resolvePipelineTestOrder(
+          await context.storage.getRepositoryConfig(caller.projectId),
+        );
         // An uncertain start is recovered by association id without resending it.
         // The node checks the ticket is one of its own and snapshots it.
         const workflow = await coordinateLaunch(
@@ -1132,6 +1136,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
                 {
                   coordinatorLaunchId: receipt.association.id,
                   reviewTestCoverage,
+                  pipelineTestOrder,
                   input: {
                     ...input,
                     projectId: target.projectId,

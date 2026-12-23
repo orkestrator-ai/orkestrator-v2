@@ -1,0 +1,338 @@
+import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
+import type { SubmittedTestList } from "@orkestrator/protocol/change-tests";
+import type {
+  ReviewValidationResult,
+  ReviewValidationRun,
+  ReviewValidationTestReport,
+} from "@orkestrator/protocol/review-workflow";
+import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
+import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
+import type { StorageService } from "../storage/service.js";
+import type { ChangeTestScan } from "../test-selection/index.js";
+import type { BuildPipelineService } from "./service.js";
+import {
+  cleanReview,
+  pipeline,
+  startInput,
+  withService,
+  type FakeProvider,
+} from "./service-test-support.js";
+import { testGeneratedReviewPackage } from "./test-fixtures.js";
+
+export const commit = (value: string): string => value.repeat(40);
+
+export function testList(
+  files: string[],
+  overrides: Partial<SubmittedTestList> = {},
+): SubmittedTestList {
+  return {
+    tests: files.map((target) => ({ kind: "file" as const, target, reason: "Covers the change." })),
+    checks: ["bun run lint"],
+    testFilesCommand: "bun test {files}",
+    fullSuiteCommand: "bun run test",
+    notCovered: [],
+    noTestsReason: files.length === 0 ? "Nothing to test." : null,
+    ...overrides,
+  };
+}
+
+export const reviewWithFinding: StructuredReviewReport = {
+  ...cleanReview,
+  issues: [
+    {
+      severity: "P2",
+      confidence: 80,
+      category: "correctness",
+      title: "Off by one",
+      file: "src/app.ts",
+      line: 1,
+      symbol: "run",
+      description: "The loop stops early.",
+      evidence: "The bound excludes the last entry.",
+      suggestion: "Fix the bound.",
+      verification: "Run the test.",
+    },
+  ],
+  verdict: { ready: "with-fixes", reasoning: "One bug." },
+};
+
+type Outcome = "passed" | "failed" | "failed-on-target" | "hangs" | "skips-itself";
+
+/**
+ * A repository, its test runner and its agents, without any of them: what the
+ * Test step sees of a change through backend commands, and what a scripted
+ * agent hands over at the end of each turn.
+ */
+export class FakeRepository {
+  head = commit("1");
+  changed = ["src/app.ts"];
+  /** What the import scan finds using the change. */
+  direct: ChangeTestScan["direct"] = [];
+  globalChanges: string[] = [];
+  missing: string[] = [];
+  rules: string | null = null;
+  suiteFiles = 500;
+  /** Tests a commit after `from` affects. */
+  affected: Array<{ from: string; file: string; via: string }> = [];
+  outcomes = new Map<string, Outcome>();
+  /** Every command the runner started, in order, with the commit. */
+  readonly ran: Array<{ command: string; head: string }> = [];
+  /** Commands the validation worker skips, with the reason it records. */
+  workerSkips = new Map<string, string>();
+  /** How many more runs end with the runner itself failing, before any result. */
+  runnerCrashes = 0;
+  /** Holds a started run open until cleared. */
+  holdRuns = false;
+  reviews: StructuredReviewReport[] = [];
+  verdicts: Array<{ complete: boolean; rationale: string }> = [];
+  /** One per Build or Fix turn, in order; the last one repeats. */
+  handovers: Array<{ list: SubmittedTestList | null; commit?: string }> = [];
+  private readonly answered = new Map<string, unknown>();
+
+  scan(args: Record<string, unknown>): ChangeTestScan {
+    const listed = args.listed as string[];
+    const since = args.since as Array<{ headRef: string; tests: string[] }>;
+    const files = [...new Set([...listed, ...this.direct.map((use) => use.file)])];
+    return {
+      head: this.head,
+      mergeBase: commit("0"),
+      changedFiles: this.changed.map((path) => ({ path, deleted: false })),
+      globalChanges: this.globalChanges,
+      testFileCount: this.suiteFiles,
+      browserTestCount: 0,
+      bunProject: true,
+      direct: this.direct,
+      untested: [],
+      files: files.map((file) => ({ file, package: ".", runner: "bun" })),
+      missing: this.missing.filter((file) => listed.includes(file)),
+      directories: [],
+      since: since.map(({ headRef }) => ({
+        headRef,
+        ancestor: true,
+        changedFiles: headRef === this.head ? [] : ["src/app.ts"],
+        globalChanges: [],
+        affected: this.affected
+          .filter((entry) => entry.from === headRef && headRef !== this.head)
+          .map(({ file, via }) => ({ file, via, reason: "imports" })),
+      })),
+      config: { rules: this.rules, scheduler: null },
+      incomplete: false,
+    };
+  }
+
+  private outcome(command: string): Array<{ file: string; outcome: Outcome }> {
+    return command
+      .split(/\s+/)
+      .filter((word) => word.endsWith(".test.ts"))
+      .map((file) => ({ file, outcome: this.outcomes.get(file) ?? "passed" }));
+  }
+
+  private finish(run: ReviewValidationRun, stopped = false): ReviewValidationRun {
+    const results = run.results.map((result): ReviewValidationResult => {
+      if (result.status === "passed" || result.status === "failed") return result;
+      const reason = stopped ? undefined : this.workerSkips.get(result.command);
+      if (reason) return { ...result, status: "skipped", exitCode: null, limitation: reason };
+      const files = this.outcome(result.command);
+      const own = this.outcomes.get(result.command) ?? "passed";
+      const hangs = own === "hangs" || files.some((entry) => entry.outcome === "hangs");
+      const failed =
+        own.startsWith("failed") || files.some((entry) => entry.outcome.startsWith("failed"));
+      return {
+        ...result,
+        status: stopped ? "skipped" : hangs ? "incomplete" : failed ? "failed" : "passed",
+        exitCode: stopped || hangs ? null : failed ? 1 : 0,
+        durationMs: 1_200,
+        stdoutPath: `out/${result.id}.txt`,
+        limitation: hangs && !stopped ? "Stopped at its time limit." : null,
+      };
+    });
+    return {
+      ...run,
+      status: stopped ? "cancelled" : "completed",
+      completedAt: new Date().toISOString(),
+      results,
+    };
+  }
+
+  report(run: ReviewValidationRun, resultId: string): ReviewValidationTestReport {
+    const result = run.results.find((entry) => entry.id === resultId)!;
+    const files = this.outcome(result.command);
+    return {
+      resultId,
+      status: result.status,
+      ...(files.length
+        ? {
+            summary: {
+              passed: files.filter((entry) => entry.outcome === "passed").length,
+              failed: files.filter((entry) => entry.outcome.startsWith("failed")).length,
+              skipped: files.filter((entry) => entry.outcome === "skips-itself").length,
+              source: "junit" as const,
+              ...(result.status === "incomplete" ? { partial: true } : {}),
+            },
+          }
+        : {}),
+      tests:
+        result.status === "skipped"
+          ? []
+          : files
+              .filter((entry) => entry.outcome !== "hangs")
+              .map(({ file, outcome }) => ({
+                file,
+                groups: [],
+                name: `${file} works`,
+                status:
+                  outcome === "passed"
+                    ? ("passed" as const)
+                    : outcome === "skips-itself"
+                      ? ("skipped" as const)
+                      : ("failed" as const),
+                durationMs: 10,
+                runner: "junit",
+              })),
+      omitted: 0,
+      verdicts: files
+        .filter((entry) => entry.outcome.startsWith("failed"))
+        .map(({ file, outcome }) => ({
+          file,
+          name: `${file} works`,
+          outcome: "failed" as const,
+          verdict: outcome === "failed" ? ("related" as const) : ("unrelated" as const),
+          reasons: [outcome === "failed" ? "imports-changed-code" : "failed-on-merge-base"],
+        })),
+    };
+  }
+
+  private currentRun: ReviewValidationRun | undefined;
+
+  intercept = (command: string, args: Record<string, unknown>): unknown => {
+    switch (command) {
+      case "scan_change_tests":
+        return this.scan(args);
+      case "generate_review_package":
+        if (args.expectedHead && args.expectedHead !== this.head) {
+          throw new Error("Repository HEAD changed after validation; prepare it again");
+        }
+        return { ...testGeneratedReviewPackage(args), headRef: this.head };
+      case "start_review_validation": {
+        const run = args.run as ReviewValidationRun;
+        for (const planned of run.plan.commands) {
+          this.ran.push({ command: planned.command, head: run.plan.headRef });
+        }
+        this.currentRun = { ...run, status: "running" };
+        return this.currentRun;
+      }
+      case "status_review_validation": {
+        const run = args.run as ReviewValidationRun;
+        if (this.runnerCrashes > 0) {
+          this.runnerCrashes -= 1;
+          this.currentRun = { ...run, status: "failed", error: "The test runner was killed" };
+          return this.currentRun;
+        }
+        this.currentRun = this.holdRuns ? run : this.finish(run);
+        return this.currentRun;
+      }
+      case "cancel_review_validation": {
+        this.currentRun = this.finish(args.run as ReviewValidationRun, true);
+        return this.currentRun;
+      }
+      case "get_review_validation_tests":
+        return this.report(this.currentRun!, String(args.resultId));
+      case "get_environment_uncommitted_paths":
+        return { head: this.head, paths: [] };
+      case "get_environment_commit_ancestry":
+        return { isAncestor: true };
+      default:
+        return undefined;
+    }
+  };
+
+  /** Answers a finished turn. A Build or Fix turn commits as its answer is first read. */
+  answer(phase: PipelineSession["phase"], requestId: string): unknown {
+    if (this.answered.has(requestId)) return this.answered.get(requestId);
+    const next = <T>(queue: T[], fallback: T): T => (queue.length > 0 ? queue.shift()! : fallback);
+    let value: unknown;
+    if (phase === "review") value = next(this.reviews, cleanReview);
+    else if (phase === "verify") {
+      value = {
+        ...next(this.verdicts, { complete: true, rationale: "Every criterion is met." }),
+        acceptanceCriteria: [],
+      };
+    } else {
+      const turn = this.handovers.length > 1 ? this.handovers.shift()! : this.handovers[0]!;
+      if (turn.commit) this.head = turn.commit;
+      value = {
+        complete: true,
+        summary: `Finished ${phase}.`,
+        filesChanged: this.changed,
+        commandsRun: [],
+        notes: [],
+        limitations: [],
+        testList: turn.list,
+      };
+    }
+    this.answered.set(requestId, value);
+    return value;
+  }
+}
+
+export interface NewOrderBuild {
+  service: BuildPipelineService;
+  storage: StorageService;
+  provider: FakeProvider;
+  repo: FakeRepository;
+  id: string;
+  /** The phases the build went through since it started, without repeats. */
+  phases: string[];
+  read(): Promise<BuildPipeline>;
+  /** One supervisor pass. */
+  pass(): Promise<BuildPipeline>;
+  /** Passes until the predicate holds; fails when it never does. */
+  until(predicate: (pipeline: BuildPipeline) => boolean): Promise<BuildPipeline>;
+}
+
+/** Runs a complete build in the default order with scripted agents and no provider. */
+export async function withNewOrderBuild(
+  repo: FakeRepository,
+  run: (build: NewOrderBuild) => Promise<void>,
+  overrides: Parameters<typeof startInput>[0] = {},
+): Promise<void> {
+  await withService(
+    async (service, storage, provider) => {
+      provider.structured = async <T>(sessionId: string, requestId: string) =>
+        ({
+          ok: true,
+          provider: "claude",
+          requestId,
+          value: repo.answer(provider.phases.get(sessionId)!, requestId),
+        }) as StructuredOutputResult<T>;
+      const started = await service.start(startInput(overrides));
+      const phases: string[] = [];
+      const read = () => pipeline(storage, started.id);
+      const pass = async () => {
+        await service.advanceNow(started.id);
+        const current = await read();
+        if (phases.at(-1) !== current.phase) phases.push(current.phase);
+        return current;
+      };
+      await run({
+        service,
+        storage,
+        provider,
+        repo,
+        id: started.id,
+        phases,
+        read,
+        pass,
+        async until(predicate) {
+          let current = await read();
+          for (let count = 0; count < 60 && !predicate(current); count += 1) current = await pass();
+          if (!predicate(current)) {
+            throw new Error(`Stuck in ${current.phase}: ${current.error ?? phases.join(" > ")}`);
+          }
+          return current;
+        },
+      });
+    },
+    { defaultTestOrder: true, intercept: repo.intercept },
+  );
+}

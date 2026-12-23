@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 import { promises as fs } from "node:fs";
 
@@ -498,7 +499,7 @@ async function withService(
   options: { toolMode?: boolean; structuredResultDeadlineMs?: number } = {},
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-runner-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   await storage.addEnvironment({
     id: "env-1",

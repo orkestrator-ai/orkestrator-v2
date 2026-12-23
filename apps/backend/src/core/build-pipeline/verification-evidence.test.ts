@@ -14,6 +14,7 @@ import { BuildPipelineInteractions } from "./service-interactions.js";
 import { BuildPipelineSupervisor } from "./service-supervisor.js";
 import { StorageService } from "../storage/service.js";
 import { ADDRESS_FINDINGS_RESULT_FRAME_OPEN } from "@orkestrator/protocol/review-evidence-frames";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 function session(phase: PipelineSessionPhase, key: string, iteration = 0): PipelineSession {
   return {
@@ -62,7 +63,7 @@ async function withSupervisor(
   },
 ) {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "pipeline-verification-evidence-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   const ctx = new BuildPipelineContext(
     storage,

@@ -31,6 +31,7 @@ import {
   type PipelineCriterionResult,
   type BuildPipeline,
   type PipelineSession,
+  testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   PIPELINE_LONG_CHECK_LIMITS,
@@ -184,6 +185,11 @@ export function longCheckOwnerSession(
 ): PipelineSession & { phase: PipelineLongCheckPhase } {
   if (!isActiveBuildPhase(pipeline.phase)) {
     throw new Error("This build pipeline is not running a stage, so it cannot start a long check.");
+  }
+  if (testsRunAfterFixes(pipeline)) {
+    throw new Error(
+      "This build runs its tests once, in the Test step after the fixes, so no stage starts a long check. Put the command in your test list instead; Verify reads the recorded results.",
+    );
   }
   const session = sessionForCurrentPhase(pipeline);
   const phase = session?.phase as PipelineLongCheckPhase | undefined;

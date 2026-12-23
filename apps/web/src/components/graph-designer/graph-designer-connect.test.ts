@@ -230,16 +230,17 @@ describe("graphConnectionVerdict", () => {
     const into = template.edges.filter(
       (edge) => edge.to.node === "prepare" && edge.to.port === "code",
     );
-    const outside = into.find((edge) => "node" in edge.from && edge.from.node === "build")!;
+    const outside = into.find((edge) => "node" in edge.from && edge.from.node === "reviewed")!;
     const withoutOutside = removeGraphEdge(template, outside.id);
     const result = connect(
       withoutOutside,
-      { node: "build", handle: "out:code" },
+      { node: "reviewed", handle: "outlet:code" },
       { node: "prepare", handle: "in:code" },
     );
     const after = result.template.nodes.find((node) => node.id === "prepare")!;
     expect(after.inputs!.find((entry) => entry.name === "code")!.firstIterationFrom).toEqual({
-      node: "build",
+      node: "reviewed",
+      outlet: "code",
       port: "code",
     });
   });

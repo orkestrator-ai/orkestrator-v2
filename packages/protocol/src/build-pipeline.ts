@@ -10,6 +10,7 @@ import {
 import { isWorkspaceGitBaseline, type WorkspaceGitBaseline } from "./workspace-guard.js";
 import { isReviewValidationRun, type ReviewValidationRun } from "./review-validation.js";
 import { isPipelineLongCheckList, type PipelineLongCheck } from "./build-pipeline-long-checks.js";
+import { isChangeTestState, type ChangeTestState } from "./change-tests.js";
 import {
   isPipelineSessionActivity,
   type PipelineSessionActivity,
@@ -1209,6 +1210,11 @@ export interface PipelineSession {
    */
   addressFindingsResult?: PipelineAddressFindingsResult;
   /**
+   * The bounded report of a Build or Fix turn in a build that tests after its
+   * fixes. The test list it came with is on {@link BuildPipeline.changeTests}.
+   */
+  implementationReport?: PipelineAddressFindingsResult;
+  /**
    * What this Address session was told to do with recorded failures that
    * already fail on the base branch, from Settings → Review when it opened
    * (`address-findings-pre-existing.ts`). Verify of the same round reads it.
@@ -1391,11 +1397,16 @@ export function isReviewPackagePreparationSession(
         | "structuredResultStatus"
       >
     | undefined,
-  pipeline?: Pick<BuildPipeline, "reviewers" | "steps" | "agentType" | "reviewPreparation">,
+  pipeline?: Pick<
+    BuildPipeline,
+    "reviewers" | "steps" | "agentType" | "reviewPreparation" | "testOrder"
+  >,
 ): boolean {
   if (!session) return false;
   if (session.phase === "package-preparation") return true;
   if (session.phase !== "build" && session.phase !== "rework") return false;
+  // These turns hand over a test list; the backend prepares the package.
+  if (pipeline && testsRunAfterFixes(pipeline)) return false;
   if (session.producedReviewPackagePlan === true) return true;
   if (pipeline && (usesReviewFanout(pipeline) || pipeline.reviewPreparation)) {
     return false;
@@ -1403,19 +1414,47 @@ export function isReviewPackagePreparationSession(
   return session.structuredRequestId !== undefined || session.structuredResultStatus !== undefined;
 }
 
+/** Whether this build runs its tests once, after the fixes. */
+export function testsRunAfterFixes(pipeline: Pick<BuildPipeline, "testOrder">): boolean {
+  return pipeline.testOrder === "after-fixes";
+}
+
+/**
+ * Whether the build is on (or paused in) the Test step. In a build that tests
+ * after the fixes the `preparing-package` phase is only ever that step: its
+ * review package needs no session or run of its own.
+ */
+export function isTestStep(
+  pipeline: Pick<BuildPipeline, "testOrder" | "phase" | "pausedFromPhase">,
+): boolean {
+  return (
+    testsRunAfterFixes(pipeline) &&
+    (pipeline.phase === "paused" ? pipeline.pausedFromPhase : pipeline.phase) ===
+      "preparing-package"
+  );
+}
+
 /**
  * The active work of package preparation once it planned a validation run:
  * the run itself, or preparing again when the run was cancelled or a review
  * retry asked for a new package. Both happen in the `preparing-package`
- * phase, after the preparation session that planned the run.
+ * phase, after the preparation session that planned the run. In a build that
+ * tests after the fixes, that phase is the Test step from start to end.
  */
 export function reviewValidationStage(
   pipeline: Pick<
     BuildPipeline,
-    "validationRun" | "reviewPackage" | "reviewRetryRequested" | "skippedValidationRunId"
+    | "validationRun"
+    | "reviewPackage"
+    | "reviewRetryRequested"
+    | "skippedValidationRunId"
+    | "testOrder"
   >,
   phase: ResumableBuildPhase | undefined,
 ): "validation" | "review-package" | null {
+  if (testsRunAfterFixes(pipeline) && phase === "preparing-package") {
+    return pipeline.reviewRetryRequested ? "review-package" : "validation";
+  }
   if (!pipeline.validationRun || pipeline.reviewPackage || phase !== "preparing-package") {
     return null;
   }
@@ -1677,6 +1716,19 @@ export interface BuildPipeline {
    * review of this pipeline uses it instead of this machine's settings.
    */
   launchReviewTestCoverage?: ReviewTestCoverageMode;
+  /**
+   * Set at start when this build runs its tests after the fixes (Build,
+   * Review, Fix, Test, Verify, PR). Absent on a build that takes the order
+   * with full validation before every review, which includes every build
+   * started before the setting existed: a build keeps the order it began with.
+   *
+   * The Test step runs in the `preparing-package` phase, which older clients
+   * know, with the run in {@link validationRun}. See
+   * `docs/architecture/test-step.md`.
+   */
+  testOrder?: "after-fixes";
+  /** The change's tests: the handed-over and checked list, and its results. */
+  changeTests?: ChangeTestState;
   phase: BuildPhase;
   sessions: PipelineSession[];
   currentSessionIndex: number;
@@ -2243,6 +2295,8 @@ function isPipelineSession(value: unknown): value is PipelineSession {
       (value.phase === "address-findings" &&
         value.addressFindingsReportKind !== undefined &&
         isPipelineAddressFindingsResult(value.addressFindingsResult))) &&
+    (value.implementationReport === undefined ||
+      isPipelineAddressFindingsResult(value.implementationReport)) &&
     (value.addressFindingsPreExistingFailures === undefined ||
       (value.phase === "address-findings" &&
         isAddressFindingsPreExistingFailurePolicy(value.addressFindingsPreExistingFailures))) &&
@@ -2820,6 +2874,8 @@ export function isBuildPipeline(value: unknown): value is BuildPipeline {
       !isPipelineReviewTestCoverage(value.reviewTestCoverage)) ||
     (value.launchReviewTestCoverage !== undefined &&
       !isReviewTestCoverageMode(value.launchReviewTestCoverage)) ||
+    (value.testOrder !== undefined && value.testOrder !== "after-fixes") ||
+    (value.changeTests !== undefined && !isChangeTestState(value.changeTests)) ||
     (value.source !== undefined && !isPipelineSource(value.source)) ||
     !isOptionalNonBlankString(value.featurePlanId) ||
     !isOptionalNonBlankString(value.admissionKey) ||

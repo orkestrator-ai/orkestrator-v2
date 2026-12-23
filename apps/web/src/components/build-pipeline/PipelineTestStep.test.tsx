@@ -1,0 +1,124 @@
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ChangeTestItem } from "@orkestrator/protocol/change-tests";
+import { PipelineTestStep } from "./PipelineTestStep";
+import { changeTests, session, testsLastBuild } from "./pipeline-test-fixture";
+import {
+  cleanupBuildChatScope,
+  graphNode,
+  inspector,
+  renderPipelineTab,
+  restoreBuildChatTabMocks,
+  selectNode,
+} from "./build-chat-tab-test-support";
+
+afterAll(restoreBuildChatTabMocks);
+afterEach(cleanupBuildChatScope);
+afterEach(cleanup);
+
+const text = () => screen.getByTestId("pipeline-test-list").textContent ?? "";
+
+describe("PipelineTestStep", () => {
+  test("says how long the list is, why, who added each test and what is not covered", () => {
+    render(<PipelineTestStep state={changeTests()} />);
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(
+      "2 of 5,208 test files and 1 check",
+    );
+    expect(text()).toContain("3 passed · 1 added by Orkestrator");
+    expect(text()).toContain("Orkestrator: Uses src/totals.ts");
+    expect(text()).toContain("Ran 2 times: src/totals.ts changed after it passed.");
+    expect(text()).toContain("1.8s");
+    expect(screen.getByRole("region", { name: "Not covered" }).textContent).toContain(
+      "Browser tests cannot be traced",
+    );
+  });
+
+  test("puts failed and unfinished tests first and separates already broken ones", () => {
+    const state = changeTests();
+    state.items[2] = { ...state.items[2]!, status: "failed", detail: "2 type errors" };
+    state.items.push(
+      { ...state.items[0]!, id: "t4", target: "tests/old.test.ts", status: "failed" },
+      { ...state.items[0]!, id: "t5", target: "tests/slow.test.ts", status: "unfinished" },
+    );
+    state.items[3]!.verdict = "unrelated";
+    render(<PipelineTestStep state={state} />);
+    const rows = screen
+      .getAllByRole("listitem")
+      .map((row) => row.textContent ?? "")
+      .filter((row) => /^(failed|not finished|already broken|passed)/.test(row));
+    expect(
+      rows.map((row) => row.match(/^(failed|not finished|already broken|passed)/)![0]),
+    ).toEqual(["failed", "not finished", "already broken", "passed", "passed"]);
+    expect(rows[0]).toContain("2 type errors");
+  });
+
+  test("a file that skipped itself counts as open; a suite that is not needed does not", () => {
+    const state = changeTests();
+    state.items[1] = { ...state.items[1]!, status: "skipped" };
+    state.items[2] = { ...state.items[2]!, kind: "command", target: "e2e", status: "skipped" };
+    render(<PipelineTestStep state={state} />);
+    expect(text()).toContain("1 passed · 1 not needed · 1 without a result");
+    const rows = screen
+      .getAllByRole("listitem")
+      .flatMap((row) => row.textContent?.match(/^(skipped itself|not needed|passed)/)?.[0] ?? []);
+    expect(rows).toEqual(["skipped itself", "not needed", "passed"]);
+  });
+
+  test("keeps a long list short until the reader asks for it", () => {
+    const items = Array.from({ length: 90 }, (_, index): ChangeTestItem => ({
+      id: `t${index}`,
+      kind: "file",
+      target: `tests/${index}.test.ts`,
+      addedBy: "orkestrator",
+      reason: "Uses the change",
+      status: "passed",
+    }));
+    render(<PipelineTestStep state={changeTests({ items })} />);
+    expect(text()).not.toContain("tests/80.test.ts");
+    fireEvent.click(screen.getByRole("button", { name: "Show all 90" }));
+    expect(text()).toContain("tests/80.test.ts");
+  });
+});
+
+describe("the Test step in the pipeline tab", () => {
+  test("names the phase, opens the list, and takes no message", () => {
+    renderPipelineTab(
+      testsLastBuild({
+        phase: "preparing-package",
+        sessions: [session("build", "b", 1), session("review", "r", 60)],
+        currentSessionIndex: 1,
+        changeTests: changeTests({ status: "listed", runs: [] }),
+      }),
+    );
+    expect(screen.getByTestId("build-pipeline-header").textContent).toContain("Testing");
+    expect(screen.getByRole("button", { name: "Restart test stage" })).toBeTruthy();
+    expect(graphNode("Test").textContent).toContain("2 of 5,208 test files");
+    expect(inspector().textContent).toContain("Orkestrator is checking the list of tests");
+    expect(inspector().textContent).toContain("tests/unit/invoice.test.ts");
+    expect(screen.queryByRole("textbox") === null).toBe(true);
+  });
+
+  test("shows what a Build session handed over", () => {
+    renderPipelineTab(
+      testsLastBuild({
+        phase: "reviewing",
+        sessions: [
+          session("build", "b", 1, {
+            implementationReport: {
+              complete: true,
+              summary: "Added the rounding rule.",
+              filesChanged: ["src/totals.ts"],
+              commandsRun: [],
+              notes: [],
+              limitations: [],
+            },
+          }),
+          session("review", "r", 60, { status: "running", completedAt: undefined }),
+        ],
+        currentSessionIndex: 1,
+      }),
+    );
+    selectNode("Build");
+    expect(screen.getByTestId("pipeline-address-report").textContent).toContain("Build report");
+  });
+});

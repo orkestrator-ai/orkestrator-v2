@@ -7,6 +7,7 @@ import { defaultConfig, normalizePersistedConfig } from "./shared.js";
 import { StorageService } from "./service.js";
 import { decodeCommandResult } from "@orkestrator/protocol/contract/command";
 import { getConfigCommand } from "@orkestrator/protocol/contract/domains/config";
+import { resolvePipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import { resolveReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { createCommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/context.js";
@@ -132,7 +133,7 @@ describe("StorageService config migration", () => {
       await fs.rm(dataDir, { recursive: true, force: true });
     }
   });
-  test("a malformed project test coverage mode is dropped and get_config still decodes", async () => {
+  test("malformed project review and test choices are dropped and get_config still decodes", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "ork-project-coverage-config-"));
     try {
       const storage = new StorageService(dataDir);
@@ -142,11 +143,13 @@ describe("StorageService config migration", () => {
         await storage.patchRepositoryConfig(id, {
           prBaseBranch: `${id}-base`,
           reviewTestCoverage: "strict",
+          pipelineTestOrder: "before-review",
         });
       }
       const file = path.join(dataDir, "config.json");
       const edited = JSON.parse(await fs.readFile(file, "utf8"));
       edited.repositories.broken.reviewTestCoverage = "none";
+      edited.repositories.broken.pipelineTestOrder = "never";
       await fs.writeFile(file, JSON.stringify(edited));
 
       const reopened = new StorageService(dataDir);
@@ -160,6 +163,9 @@ describe("StorageService config migration", () => {
       const { global, repositories } = await reopened.loadConfig();
       expect(repositories.broken).toMatchObject({ prBaseBranch: "broken-base" });
       expect(repositories.broken).not.toHaveProperty("reviewTestCoverage");
+      expect(repositories.broken).not.toHaveProperty("pipelineTestOrder");
+      expect(resolvePipelineTestOrder(repositories.broken)).toBe("after-fixes");
+      expect(resolvePipelineTestOrder(repositories.valid)).toBe("before-review");
       expect(resolveReviewTestCoverageMode(global, repositories.broken)).toBe("lenient");
       expect(resolveReviewTestCoverageMode(global, repositories.valid)).toBe("strict");
     } finally {

@@ -113,8 +113,11 @@ describe("buildGraphCanvasModel", () => {
     expect(model.nodes[0]!.type).toBe("graph-loop");
     const loopId = template.loops![0]!.id;
     const review = templateNode(model, "review");
-    expect(review.parentId).toBe(`loop:${loopId}`);
-    expect(review.extent).toBe("parent");
+    expect(review.parentId).toBeUndefined();
+    // Only what repeats sits in the loop: the change is reviewed once.
+    const verify = templateNode(model, "verify");
+    expect(verify.parentId).toBe(`loop:${loopId}`);
+    expect(verify.extent).toBe("parent");
     expect(review.data.detail).toBe("reviewer · reviewer");
     expect(review.data.inputs.map((port) => port.handleId)).toEqual(["in:package", "in:ticket"]);
     expect(review.data.inputs.map((port) => port.family)).toEqual(["package", "ticket"]);
@@ -162,14 +165,14 @@ describe("buildGraphCanvasModel", () => {
     const mismatched = result.diagnostics.find(
       (diagnostic) => diagnostic.code === "edge-type-mismatch",
     )!;
-    expect(mismatched.edgeId).toBe("build-prepare");
+    expect(mismatched.edgeId).toBe("reviewed-prepare");
     const edge = model.edges.find((candidate) => candidate.id === mismatched.edgeId)!;
     expect(edge.data!.diagnostics.errors).toBe(1);
     // Without a plan, edges fall back to the producer's declared type.
     expect(edge.data!.typeLabel).toBe("workspace@1");
     expect(templateNode(model, "prepare").data.diagnostics.warnings).toBeGreaterThan(0);
     const index = indexGraphDiagnostics(result.diagnostics);
-    expect(index.edges.get("build-prepare")).toEqual([mismatched]);
+    expect(index.edges.get("reviewed-prepare")).toEqual([mismatched]);
     expect(index.nodes.get("prepare")!.every((diagnostic) => diagnostic.nodeId === "prepare")).toBe(
       true,
     );

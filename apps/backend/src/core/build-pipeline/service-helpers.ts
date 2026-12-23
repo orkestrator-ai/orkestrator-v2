@@ -23,6 +23,8 @@ import {
   isActiveBuildPhase,
   isSupersededPipelineSession,
   VERIFICATION_VERDICT_SCHEMA,
+  isTestStep,
+  testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
 import type { StructuredReviewFindings } from "@orkestrator/protocol/structured-review";
@@ -44,7 +46,11 @@ import {
 import { normalizeBuildStepInstructions } from "@orkestrator/protocol/build-pipeline-stage-instructions";
 import { reviewLensField } from "@orkestrator/protocol/review-lens";
 import type { AppConfig } from "../models.js";
-import { BUILD_PIPELINE_SESSION_LABELS, sessionPhaseForBuildPhase } from "./stages.js";
+import {
+  BUILD_PIPELINE_SESSION_LABELS,
+  handsOverTests,
+  sessionPhaseForBuildPhase,
+} from "./stages.js";
 import {
   type BuildPipelineProvider,
   type ProviderExecutionMode,
@@ -151,7 +157,16 @@ export function buildAdmissionKey(input: StartBuildPipelineInput): string {
  */
 export function sessionForCurrentPhase(pipeline: BuildPipeline): PipelineSession | undefined {
   const session = pipeline.sessions[pipeline.currentSessionIndex];
-  return isSupersededPipelineSession(session) ? undefined : session;
+  if (isSupersededPipelineSession(session)) return undefined;
+  if (testsRunAfterFixes(pipeline)) {
+    // The Test step and opening the review have no session: the current one is
+    // the finished stage's before them.
+    const phase = pipeline.phase === "paused" ? pipeline.pausedFromPhase : pipeline.phase;
+    if (isTestStep(pipeline) || (phase === "reviewing" && session?.phase !== "review")) {
+      return undefined;
+    }
+  }
+  return session;
 }
 
 /**
@@ -218,9 +233,14 @@ export function recordedValidationFailed(
 
 /**
  * Whether a phase's turn submits a review package result (review preparation
- * or a validation plan), which a message sent into the turn invalidates.
+ * or a validation plan) or a test list, which a message sent into the turn
+ * invalidates.
  */
-export function preparesReviewPackage(phase: ResumableBuildPhase | null | undefined): boolean {
+export function preparesReviewPackage(
+  phase: ResumableBuildPhase | null | undefined,
+  pipeline?: Pick<BuildPipeline, "testOrder">,
+): boolean {
+  if (pipeline && handsOverTests(pipeline, phase)) return true;
   return phase === "building" || phase === "reworking" || phase === "preparing-package";
 }
 

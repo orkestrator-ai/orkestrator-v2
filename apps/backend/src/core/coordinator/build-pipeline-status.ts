@@ -20,6 +20,7 @@ import {
   pipelineBuildStop,
   pipelineBuildStopSummary,
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
+import { changeTestSizeText, isChangeTestState } from "@orkestrator/protocol/change-tests";
 import { isDeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import {
   buildPipelineCriteriaReport,
@@ -40,6 +41,35 @@ const BUILD_STAGE_LABELS: Record<string, string> = {
   "creating-pr": "verification",
   "resolving-conflicts": "pull request",
 };
+
+/** Phases a build that tests after its fixes calls by another name. */
+const LATER_TEST_PHASE_NAMES: Record<string, string> = {
+  "preparing-package": "testing",
+  "addressing-findings": "fixing",
+  reworking: "fixing",
+};
+
+/** The stage a build that tests after its fixes finished before `phase`. */
+function finishedStageBeforeTests(
+  snapshot: Record<string, unknown>,
+  phase: string | undefined,
+  iteration: number,
+): string | undefined {
+  if (phase === "verifying") return "test";
+  if (phase === "reworking") {
+    return snapshot.verificationResult === "fail" ? "verification" : "test";
+  }
+  if (phase === "preparing-package") {
+    const fixed =
+      iteration > 0 ||
+      (Array.isArray(snapshot.sessions) &&
+        snapshot.sessions.some(
+          (session) => record(session) && session.phase === "address-findings",
+        ));
+    return fixed ? "fix" : "review";
+  }
+  return phase ? BUILD_STAGE_LABELS[phase] : undefined;
+}
 
 /**
  * What a cancelled build's notice tells its coordinator. Coordinators and
@@ -86,7 +116,11 @@ export function buildPipelineStatus(
       ? pipelineBuildStop(snapshot as unknown as BuildPipeline)
       : undefined;
     if (buildStop) delivery.push(boundedLine(pipelineBuildStopSummary(buildStop)));
-    const used = task.length + verification.length + delivery.length;
+    // What the Test step ran, for a build that tests after its fixes.
+    const tests = isChangeTestState(snapshot.changeTests)
+      ? [boundedLine(`Tests: ran ${changeTestSizeText(snapshot.changeTests)}.`)]
+      : [];
+    const used = task.length + verification.length + tests.length + delivery.length;
     const criteria = criteriaNoticeLines(buildPipelineCriteriaReport(snapshot), MAX_DETAILS - used);
     return {
       key: "complete",
@@ -94,7 +128,7 @@ export function buildPipelineStatus(
       tone: "success",
       terminal: true,
       headline: "completed",
-      details: [...task, ...verification, ...criteria, ...delivery],
+      details: [...task, ...verification, ...tests, ...criteria, ...delivery],
       tools: [read],
       mode: "off",
     };
@@ -225,9 +259,11 @@ export function buildPipelineStatus(
       mode: "settled",
     };
   }
+  const testsLater = snapshot.testOrder === "after-fixes";
   // Package preparation follows the round's implementation step.
-  const finishedStage =
-    phase === "preparing-package"
+  const finishedStage = testsLater
+    ? finishedStageBeforeTests(snapshot, phase, iteration)
+    : phase === "preparing-package"
       ? iteration > 0
         ? "rework"
         : "build"
@@ -240,7 +276,7 @@ export function buildPipelineStatus(
       state: "stage-completed",
       tone: "info",
       terminal: false,
-      headline: `finished its ${finishedStage} stage; now ${phase}`,
+      headline: `finished its ${finishedStage} stage; now ${(testsLater && phase && LATER_TEST_PHASE_NAMES[phase]) || phase}`,
       details: [...task, ...verification],
       tools: [read],
       mode: "stages",

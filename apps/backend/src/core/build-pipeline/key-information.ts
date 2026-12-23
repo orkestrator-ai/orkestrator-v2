@@ -339,7 +339,7 @@ export function pruneKeyInformationAfterRewind(
 ): void {
   const info = pipeline.keyInformation;
   if (!info) return;
-  const order = restartStepOrder(restart);
+  const order = restartStepOrder(restart, pipeline);
   const keepRoundIssues = !codeRewound && order > PHASE_ORDER.review;
   const keepRoundVerification = !codeRewound && order > PHASE_ORDER.verify;
   const before = JSON.stringify(info);

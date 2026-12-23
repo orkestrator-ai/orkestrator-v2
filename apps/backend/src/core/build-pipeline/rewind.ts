@@ -13,6 +13,7 @@ import {
   MAX_PIPELINE_ROUND_REVIEW_REPORT_BYTES,
   MAX_PIPELINE_ROUND_REVIEW_REPORTS,
   isSupersededPipelineSession,
+  testsRunAfterFixes,
   type BuildPipeline,
   type PipelineRestartRequest,
   type PipelineRewind,
@@ -36,6 +37,8 @@ export const PHASE_ORDER: Readonly<Record<PipelineSessionPhase, number>> = {
 };
 /** Validation runs after the preparation that planned it, before review. */
 const VALIDATION_ORDER = 1.5;
+/** The Test step of a build that tests after its fixes runs between Fix and Verify. */
+const TEST_STEP_ORDER = 3.5;
 
 /**
  * A session's position within its round. A build or rework turn that also
@@ -46,15 +49,18 @@ export function sessionStepOrder(session: Pick<PipelineSession, "phase">): numbe
   return PHASE_ORDER[session.phase];
 }
 
-/** The position a restart request runs from. */
-export function restartStepOrder(request: PipelineRestartRequest): number {
+/** The position a restart request runs from in this build's order. */
+export function restartStepOrder(
+  request: PipelineRestartRequest,
+  pipeline: Pick<BuildPipeline, "testOrder"> = {},
+): number {
   switch (request.kind) {
     case "session":
       return PHASE_ORDER[request.phase];
     case "review-package":
       return PACKAGE_ORDER;
     case "validation":
-      return VALIDATION_ORDER;
+      return testsRunAfterFixes(pipeline) ? TEST_STEP_ORDER : VALIDATION_ORDER;
   }
 }
 
@@ -111,7 +117,7 @@ export function recordRewind(
 /**
  * The verdict of the verification that sent the pipeline into `iteration`'s
  * fix, read from the live run. Undefined for records written before verify
- * sessions kept their verdict.
+ * sessions kept their verdict, and when no verification rejected the work.
  */
 export function verificationFeedbackBefore(
   pipeline: Pick<BuildPipeline, "sessions">,
@@ -123,6 +129,7 @@ export function verificationFeedbackBefore(
       session.phase === "verify" &&
       session.iteration === iteration - 1 &&
       !isSupersededPipelineSession(session) &&
+      session.verificationResult !== "pass" &&
       session.verificationFeedback !== undefined
     ) {
       return session.verificationFeedback;

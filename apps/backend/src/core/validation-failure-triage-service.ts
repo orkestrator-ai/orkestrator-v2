@@ -67,6 +67,8 @@ export interface TriageValidationFailuresOptions {
   headRef: string;
   changedFiles: string[];
   resources?: string[];
+  /** False leaves the target branch's GitHub checks unread. */
+  targetCi?: boolean;
   commands: ValidationFailureClassifierCommand[];
   /** Replaces the environment exec, for tests. */
   execute?: (script: string, payload: string, env: NodeJS.ProcessEnv) => Promise<string>;
@@ -224,7 +226,10 @@ export async function triageValidationFailures(
     } catch {
       mergeBase = null;
     }
-    const repository = await gitHubRepository(context, environment).catch(() => null);
+    const repository =
+      options.targetCi === false
+        ? null
+        : await gitHubRepository(context, environment).catch(() => null);
     const local = environment.environmentType === "local";
     const payload = classifierPayload({
       root,
@@ -341,12 +346,17 @@ async function runMergeBaseTriage(
   }
 }
 
-async function executeInEnvironment(
+/**
+ * Runs `bun -e <script> <payload>` where the environment's checkout is: on
+ * this host for a local worktree, or inside its container.
+ */
+export async function executeInEnvironment(
   environment: Environment,
   context: CommandContext,
   script: string,
   payload: string,
   env: NodeJS.ProcessEnv,
+  limits: { maxOutputBytes?: number } = {},
 ): Promise<string> {
   const args = ["-e", script, payload];
   if (environment.environmentType === "local") {
@@ -355,6 +365,7 @@ async function executeInEnvironment(
       env,
       timeoutMs: CLASSIFIER_TIMEOUT_MS,
       redactValues: [payload, script],
+      ...limits,
     });
     return stdout;
   }
@@ -370,7 +381,7 @@ async function executeInEnvironment(
       "-lc",
       withContainerRuntimeCredential(["bun", ...args].map(quoteShell).join(" ")),
     ],
-    { timeoutMs: CLASSIFIER_TIMEOUT_MS, redactValues: [payload, script] },
+    { timeoutMs: CLASSIFIER_TIMEOUT_MS, redactValues: [payload, script], ...limits },
   );
   return stdout;
 }

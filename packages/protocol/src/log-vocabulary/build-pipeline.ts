@@ -51,6 +51,12 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
         "The pipelines of an environment being deleted could not be read, so their tickets keep their columns.",
       "kanban.environment-deleted-update-failed":
         "The ticket of a pipeline whose environment was deleted could not be moved; the deletion goes on.",
+      "test-step.run-started":
+        "A build's Test step started a run of the tests its change needs (counts only).",
+      "test-step.commit-moved":
+        "The branch got a new commit while a build's Test step ran; the unfinished tests run again.",
+      "test-step.report-unavailable":
+        "The per-test report of one Test step command could not be read; its exit status decides.",
       "usage.read-failed": "Reading a stage session's token usage failed.",
       "delivery-git.failed":
         "A Git command that checks a pipeline's publication or local conflict resolution failed; the stage fails with a fixed message and the first sanitized line of Git's error is logged.",

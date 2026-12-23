@@ -1,4 +1,5 @@
 import { describe, expect, mock, setSystemTime, test } from "bun:test";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 import { promises as fs } from "node:fs";
 
@@ -244,7 +245,7 @@ async function withService(
   options: { transcriptPersistIntervalMs?: number; runtimeProvider?: BuildPipelineProvider } = {},
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-runner-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   await storage.addEnvironment({
     id: "env-1",
@@ -1381,7 +1382,7 @@ describe("BuildPipelineService", () => {
 
   test("coalesces a timer-style provisioning race without losing the custom name prompt", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-race-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     let service: BuildPipelineService;
     let createCalls = 0;
@@ -1458,7 +1459,7 @@ describe("BuildPipelineService", () => {
     overrides: Partial<Parameters<BuildPipelineService["start"]>[0]>,
   ): Promise<Record<string, unknown>> {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-env-options-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     let observed: Record<string, unknown> = {};
     const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {

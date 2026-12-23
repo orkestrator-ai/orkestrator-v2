@@ -15,6 +15,7 @@ import { publicSettingDescriptor } from "@orkestrator/protocol/public-api-resour
 import { normalizeAgentSettings } from "@orkestrator/protocol/agent-settings";
 import { parseAllowlistEntry } from "@orkestrator/protocol/network-allowlist";
 import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import { isPipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import { isGitRemoteUrl } from "@orkestrator/protocol/git-remote-url";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { CommandContext, CommandRegistrar, RegistryDependencies } from "../commands/index.js";
@@ -51,6 +52,7 @@ const optional = new Set([
   "coordinatorOtherEnvironments",
   "authorizedMerge",
   "reviewTestCoverage",
+  "pipelineTestOrder",
   "icon",
   "localPath",
 ]);
@@ -113,6 +115,7 @@ function validateValueOf(kind: Save["kind"], { field, after: v, before }: Change
     if (field === "authorizedMerge" && (v === "off" || v === "on-request" || v === "autonomous"))
       return v;
     if (field === "reviewTestCoverage" && isReviewTestCoverageMode(v)) return v;
+    if (field === "pipelineTestOrder" && isPipelineTestOrder(v)) return v;
     if (field === "coordinatorOtherEnvironments" && typeof v === "boolean") return v;
     if (
       ![

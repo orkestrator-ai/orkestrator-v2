@@ -12,6 +12,7 @@ import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build
 import { StorageService } from "../storage/service.js";
 import { BuildPipelineTranscriptCheckpoints } from "./transcript-checkpoints.js";
 import { readStoredValue, storageInternals } from "../storage/test-support.js";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 /**
  * The active-tail cases first build several long histories (about 40 real
@@ -36,7 +37,7 @@ async function withStorage<T>(
   run: (storage: StorageService, dataDir: string) => Promise<T>,
 ): Promise<T> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-transcript-checkpoints-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   try {
     return await run(storage, dataDir);
@@ -204,7 +205,7 @@ describe("build pipeline transcript checkpoints", () => {
       checkpoints.observe(next.sessions[0]!, second);
       await checkpoints.prepare(next);
 
-      const restarted = new StorageService(dataDir);
+      const restarted = validatesBeforeReview(new StorageService(dataDir));
       await restarted.init();
       const afterCrash = await stored(restarted, "p1");
       expect(await body(restarted, "p1", afterCrash.sessions[0]!)).toEqual(first);
@@ -238,7 +239,7 @@ describe("build pipeline transcript checkpoints", () => {
       await storage.saveBuildPipeline("p1", "proj-1", "", 2, snapshot);
       // Crash here, before the in-memory pending copy is settled.
 
-      const restarted = new StorageService(dataDir);
+      const restarted = validatesBeforeReview(new StorageService(dataDir));
       await restarted.init();
       const resumed = new BuildPipelineTranscriptCheckpoints(restarted);
       const afterCrash = (await stored(restarted, "p1")).sessions[0]!;

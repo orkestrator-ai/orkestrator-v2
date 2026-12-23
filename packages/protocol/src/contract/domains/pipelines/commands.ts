@@ -20,6 +20,7 @@
  * Browser-safe.
  */
 import { TICKET_PRIORITIES } from "../../../ticket-priority.js";
+import { PIPELINE_TEST_ORDERS } from "../../../pipeline-test-order.js";
 import { REVIEW_TEST_COVERAGE_MODES } from "../../../review-test-coverage.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
@@ -323,6 +324,8 @@ export const launchTicketBuildCommand = defineCommand({
      * it drops it and reviews in strict mode.
      */
     reviewTestCoverage: Schema.optionalKey(Schema.Literals(REVIEW_TEST_COVERAGE_MODES)),
+    /** That project's test order, sent alike; a node that predates it validates before review. */
+    pipelineTestOrder: Schema.optionalKey(Schema.Literals(PIPELINE_TEST_ORDERS)),
   }),
   result: BuildPipelineSchema,
   critical: [
@@ -355,6 +358,7 @@ export const executeTicketBuildCommand = defineCommand({
     source: Schema.String,
     launch: TicketLaunchSchema,
     reviewTestCoverage: Schema.optionalKey(Schema.Literals(REVIEW_TEST_COVERAGE_MODES)),
+    pipelineTestOrder: Schema.optionalKey(Schema.Literals(PIPELINE_TEST_ORDERS)),
   }),
   result: Schema.NullOr(BuildPipelineSchema),
   critical: ["controllerId", "ownerId", "operationId", "source", "launch"],

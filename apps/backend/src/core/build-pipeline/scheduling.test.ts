@@ -29,6 +29,7 @@ import {
 import { recurringWorkMetrics } from "../recurring/work-metrics.js";
 import { StorageService } from "../storage/service.js";
 import type { WorkflowResultService } from "../workflows/result-service.js";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 /** Build-stage stand-in: busy until released, then idle with a result. */
 class Provider {
@@ -152,7 +153,7 @@ interface Fixture {
  */
 async function fixture(options: { completed: number; active: number }): Promise<Fixture> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "ork-build-keyed-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   const providers = new Map<string, Provider>();
   const seeder = new BuildPipelineService(storage, invokeFor(storage), {
@@ -234,7 +235,7 @@ async function copyFixture(source: Fixture): Promise<Fixture> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "ork-build-keyed-"));
   cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
   await fs.cp(source.dataDir, dataDir, { recursive: true });
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   const providers = new Map(
     [...source.providers].map(([environmentId, provider]) => [environmentId, provider.copy()]),

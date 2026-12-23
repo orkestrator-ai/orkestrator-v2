@@ -455,3 +455,11 @@ Still open. Capture scroll writes around the upward gesture on a miss to disting
 - `mise run test:logged -- --name note-test-browser --show-output -- mise run test:browser` on Linux with five workers. The component run had 2,367 passes, 179 skips and two failures (21.4 min).
 - Desktop Chromium timed out at line 673 after 30 seconds waiting for tool-5011 to be visible. The inner viewport contained no matching element. This failed before the first append, so it gives no evidence about scroll compensation during overflow.
 - Isolated rerun with `mise run test:logged -- --name note-group --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts ToolGroupFold.spec.ts` — 41 passed, 1 skipped (22.0 s).
+
+## Selective test pipeline address-findings (2026-12-23)
+
+- Base `bd810837c4bfc1c34fa1d3bf39b09149ff7407d5`, head `70bc3edb4` on `selective-test-pipeline-5e73c901476a-r1`. The recurrence check returned `open`.
+- `mise run test:logged -- --name fix-browser-4 -- mise run test:browser` on Linux with six workers and no retries: 2,484 passed, 193 skipped, one failed (10.0 min). Three full runs earlier that evening, on the same branch, passed this case.
+- Desktop Chromium failed at line 673 as on 2026-12-22: 30 seconds without an element for tool-5011, before the first append.
+- The unchanged file passed alone with the default workers: 41 passed, 1 skipped (15.4 s).
+- The branch changes no transcript code. No assertion, deadline or skip changed.

@@ -54,6 +54,7 @@ import {
 } from "../../../agent-interactions.js";
 import type { ProjectGitStatus } from "../../../coordinator.js";
 import type { ReviewLensPreset } from "../../../review-lens.js";
+import { PIPELINE_TEST_ORDERS } from "../../../pipeline-test-order.js";
 import { REVIEW_TEST_COVERAGE_MODES } from "../../../review-test-coverage.js";
 import { SESSION_TITLE_GENERATION_POLICIES } from "../../../session-title-generation.js";
 import { TERMINAL_LINK_DEFAULT_TARGETS } from "../../../terminal-link-target.js";
@@ -283,6 +284,8 @@ export const RepositoryConfigSchema = openRecord({
   authorizedMerge: Schema.optional(Schema.Literals(["off", "on-request", "autonomous"])),
   /** This project's own test coverage mode for reviews; the app setting when absent. */
   reviewTestCoverage: Schema.optional(Schema.Literals(REVIEW_TEST_COVERAGE_MODES)),
+  /** When this project's builds run their tests; after the fixes when absent. */
+  pipelineTestOrder: Schema.optional(Schema.Literals(PIPELINE_TEST_ORDERS)),
 });
 export type RepositoryConfig = DeepMutable<typeof RepositoryConfigSchema.Type>;
 

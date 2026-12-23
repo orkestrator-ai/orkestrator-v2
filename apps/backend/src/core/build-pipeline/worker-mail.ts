@@ -158,7 +158,8 @@ export class BuildPipelineWorkerMail implements PipelineWorkerMailPort {
         // A steered build or fix may change the work a preparation result
         // described, exactly as a steer from the pipeline tab does. Saved
         // here, under the lock this steer already holds.
-        if (!live.session || !preparesReviewPackage(resumablePhase(pipeline.phase))) return;
+        if (!live.session || !preparesReviewPackage(resumablePhase(pipeline.phase), pipeline))
+          return;
         const record = await this.ctx.requireRecord(pipeline.id);
         const fresh = record.snapshot as BuildPipeline;
         fresh.backendRevision = record.revision;
@@ -279,7 +280,7 @@ export async function dispatchWorkerMailTurn(
       });
       archiveValidationRun(pipeline, run);
     }
-    if (preparesReviewPackage(phase)) discardPreparationResult(session);
+    if (preparesReviewPackage(phase, pipeline)) discardPreparationResult(session);
     const startedAt = new Date().toISOString();
     if (previousRequestId) {
       session.structuredRequestId = requestId;

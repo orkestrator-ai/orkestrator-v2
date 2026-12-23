@@ -43,6 +43,7 @@ import {
   type PipelineSession,
   type PipelineSessionPhase,
   pipelineReviewTestCoverage,
+  testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import {
   usableReviewerReports,
@@ -760,6 +761,7 @@ export class BuildPipelineReviewFanout {
             reviewInstruction,
             context,
             testCoverage: pipelineReviewTestCoverage(pipeline),
+            testsRunLater: testsRunAfterFixes(pipeline),
           });
         })(),
       };

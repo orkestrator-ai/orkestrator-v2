@@ -29,7 +29,9 @@ import {
   type PipelineCriterionResult,
   type TaskSnapshotCriterion,
   type VerificationVerdict,
+  testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
+import { relatedFailureReason, unsettledReason } from "../test-selection/index.js";
 import type { ReviewContractValidationError } from "@orkestrator/protocol/structured-review";
 import { workflowResultToolName } from "@orkestrator/protocol/workflow-results";
 import { boundPipelineAddressFindingsResult } from "@orkestrator/protocol/build-pipeline-address-findings-report";
@@ -283,11 +285,19 @@ export class BuildPipelineRecovery {
     const criterionResults = verificationCriterionResults(criteria, result.value);
     const blockedByLongChecks = applyLongCheckEvidence(pipeline, session, criterionResults);
     const agentPassed = verificationPassed(result.value);
-    const passed = !blockedByLongChecks && agentPassed;
+    // A listed test without a result, or a failure the change caused, is not
+    // the verifier's to excuse.
+    const testsReason =
+      agentPassed && testsRunAfterFixes(pipeline)
+        ? (unsettledReason(pipeline.changeTests) ??
+          (pipeline.changeTests && relatedFailureReason(pipeline.changeTests)))
+        : undefined;
+    const passed = !blockedByLongChecks && agentPassed && !testsReason;
     // A verdict the long checks overturned must say why it failed: the
     // agent's own rationale argues for the opposite outcome.
     const reason =
-      agentPassed && !passed ? longCheckOverrideReason(pipeline, session, rationale) : rationale;
+      testsReason ??
+      (agentPassed && !passed ? longCheckOverrideReason(pipeline, session, rationale) : rationale);
     const feedback = reason + unmetCriteriaFeedback(criteria, criterionResults);
     session.structuredResultStatus = "accepted";
     pipeline.verificationResult = passed ? "pass" : "fail";
@@ -319,10 +329,13 @@ export class BuildPipelineRecovery {
     }
     // Read before archiving: the stall check compares this round's package
     // with the previous round's archived summary.
-    const stall = validationStallReason(pipeline, criterionResults);
+    // Tests that keep failing are the Test step's to stop, before Verify.
+    const testsLast = testsRunAfterFixes(pipeline);
+    const stall = testsLast ? undefined : validationStallReason(pipeline, criterionResults);
     // Archive first so the history keeps this round's failure summary.
     archiveValidationRun(pipeline);
-    delete pipeline.reviewPackage;
+    // Fix reads the recorded results in the order that keeps them.
+    if (!testsLast) delete pipeline.reviewPackage;
     pipeline.iteration += 1;
     if (stall) {
       // The round is queued, not dispatched: Resume runs it.

@@ -83,6 +83,8 @@ export function explicitOwners(file: string): string[] {
  * runs on the platform it ships on and is typechecked with that package.
  */
 export const CROSS_PACKAGE_CONTRACTS: ReadonlySet<string> = new Set([
+  // This repository's change-test rules must parse with the backend's reader.
+  "tests/unit/change-test-rules.test.ts",
   // Build discovery must match the bridges desktop profiles build and check.
   "tests/unit/bridge-packaging.test.ts",
   "tests/unit/codex-bridge-environment.test.ts",

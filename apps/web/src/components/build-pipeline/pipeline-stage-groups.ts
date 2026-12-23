@@ -1,6 +1,7 @@
 import {
   isReviewPackagePreparationSession,
   isSupersededPipelineSession,
+  testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import type { BuildPipeline, PipelineSession } from "@/stores/buildPipelineStore";
 
@@ -122,6 +123,15 @@ export function pipelineStageItems(pipeline: BuildPipeline): PipelineStageItem[]
     id: `validation:${pipeline.validationRun.id}`,
     key: `validation-${pipeline.validationRun.id}`,
   };
+  if (testsRunAfterFixes(pipeline)) {
+    // The Test step has no session: it follows the one that ended before it.
+    const started = Date.parse(pipeline.validationRun.startedAt);
+    const before = pipeline.sessions.findLastIndex(
+      (session) => Date.parse(session.startedAt) <= started,
+    );
+    items.splice(before + 1, 0, validationItem);
+    return items;
+  }
   let preparationIndex = -1;
   // The run belongs to the live round; a rewind's superseded preparation is history.
   for (let index = pipeline.sessions.length - 1; index >= 0; index -= 1) {

@@ -218,7 +218,7 @@ describe("GraphDesignerTab", () => {
       fireEvent.click(row);
     });
     const inspector = container.querySelector("[data-graph-inspector]")!;
-    expect(inspector.textContent).toContain("Edge build-prepare");
+    expect(inspector.textContent).toContain("Edge reviewed-prepare");
     // A user template can be edited as JSON.
     expect(screen.getByRole("button", { name: "Edit as JSON" })).toBeDefined();
   });

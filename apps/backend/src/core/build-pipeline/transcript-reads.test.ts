@@ -27,6 +27,7 @@ import {
   TEST_REVIEW_PREPARATION,
   testGeneratedReviewPackage,
 } from "./test-fixtures.js";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 type SnapshotOptions = {
   limit: number;
@@ -197,7 +198,7 @@ async function withService(
   options: ServiceOptions = {},
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-reads-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   await storage.addEnvironment({
     id: "env-1",

@@ -105,8 +105,8 @@ describe("GraphInspector", () => {
     prepare.inputs![0]!.type = "decision@1";
     const { onSelect, container } = renderInspector(template, { kind: "node", id: "prepare" });
     expect(container.querySelectorAll("[data-graph-diagnostic]").length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: "build-prepare" }));
-    expect(onSelect).toHaveBeenCalledWith({ kind: "edge", id: "build-prepare" });
+    fireEvent.click(screen.getByRole("button", { name: "reviewed-prepare" }));
+    expect(onSelect).toHaveBeenCalledWith({ kind: "edge", id: "reviewed-prepare" });
   });
 
   test("shows an edge's delivered type and transforms", () => {

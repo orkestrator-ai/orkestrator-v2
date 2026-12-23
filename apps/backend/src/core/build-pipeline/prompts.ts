@@ -190,7 +190,7 @@ export function addTaskSnapshotImages(
   }
 }
 
-function ticketContext(task: TaskSnapshot, canDownload = false): string {
+export function ticketContext(task: TaskSnapshot, canDownload = false): string {
   return [
     `**Title**: ${task.title}`,
     task.description ? `**Description**: ${task.description}` : "",
@@ -680,7 +680,11 @@ export function addressFindingsReportPrompt(
  * JSON value goes in the same untrusted findings frame. A graph's fix node
  * (item 204) addresses a single `finding@1` or a custom report this way.
  */
-export function addressFindingsPrompt(findings: unknown, validationInstruction = ""): string {
+export function addressFindingsPrompt(
+  findings: unknown,
+  validationInstruction = "",
+  tail = ADDRESS_FINDINGS_TAIL,
+): string {
   return `${wrapSystemInstructions(
     STRUCTURED_REVIEW_FINDINGS_FRAME_INSTRUCTION,
     `${STRUCTURED_REVIEW_FINDINGS_FRAME_OPEN}
@@ -690,7 +694,7 @@ ${STRUCTURED_REVIEW_FINDINGS_FRAME_CLOSE}`,
 
 ${STRUCTURED_REVIEW_FINDINGS_PROMPT_CONTINUATION}
 
-${wrapSystemInstructions(ADDRESS_FINDINGS_TAIL, validationInstruction, MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION)}`;
+${wrapSystemInstructions(tail, validationInstruction, MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION)}`;
 }
 
 /** Maximum characters per legacy diagnostic stream in an inline prompt. */
@@ -1248,6 +1252,8 @@ export function prPrompt(
     forcePushExpected?: string;
     followUps?: readonly PipelineFollowUp[];
     followUpsPath?: string;
+    /** The Test step's recorded results, for a build that tests after its fixes. */
+    testResults?: string;
   } = {},
 ): string {
   const existing = options.existingPullRequestUrl?.trim();
@@ -1277,7 +1283,7 @@ ${createStep.replace(/^4\./, "5. Immediately before any GitHub write, run the pu
 
 ${shipPullRequestBaseRule(targetBranch, !existing)}
 
-When you write or update the description: ${PR_CHECK_CLAIMS_RULE}
+When you write or update the description: ${options.testResults ?? PR_CHECK_CLAIMS_RULE}
 ${pullRequestFollowUpsSection(options.followUps, options.followUpsPath)}
 Publication recheck for step 5:
 

@@ -33,6 +33,7 @@ agents may not.
 | Coordinator qualification (`coordinator/providers.ts`) | [coordinator.md](docs/architecture/coordinator.md#changing-qualification) |
 | Agent Capabilities (`core/capabilities/`, `capability-resources*`, `settings/capabilities/`) | [agent-capabilities-management.md](docs/architecture/agent-capabilities-management.md) |
 | Automations: scheduled jobs and events (`scheduled-jobs/`, `automation-events/`, `schedule.*` actions, schedule tools) | [scheduled-jobs.md](docs/architecture/scheduled-jobs.md), [automations.md](docs/architecture/automations.md) for events |
+| The build pipeline's order and its Test step, the test list and its checking (`build-pipeline/test-step*`, `core/test-selection/`, `change-tests.ts`, `.orkestrator-change-tests.json`) | [test-step.md](docs/architecture/test-step.md) |
 | Pipeline long checks (`build-pipeline/long-check*`, `start_long_check`, `get_long_checks`) | [pipeline-long-checks.md](docs/architecture/pipeline-long-checks.md) |
 | Agent credentials (`core/credentials/`, `credential_*` commands, the credential tools) | [agent-credentials.md](docs/architecture/agent-credentials.md) |
 | Slash-command discovery or dispatch | [native-agent-commands.md](docs/architecture/native-agent-commands.md) and [`bridges/AGENTS.md`](bridges/AGENTS.md#native-slash-commands) |
@@ -337,9 +338,9 @@ messages, key information, verification verdicts and to-do updates.
   even one you think no longer applies, and add your note after it.
 - **Verifiers rerun the changed tests.** An agent asked to verify a branch
   reruns at least the tests that own the changed files itself. The build
-  pipeline's Verify is the exception: it reads the recorded validation the
-  backend hands it, and runs the owning tests when no completed recorded check
-  covers them.
+  pipeline's Verify is the exception: it reads the recorded results the
+  backend hands it. It runs no test, except in a project that chose full
+  validation before review, where it runs owning tests no recorded check covers.
 - **Prove a bug fix's new test once**, when the fix is finished (a pipeline's Verify does it),
   with [`mise run test:prove`](docs/development/testing-guide.md#prove-a-bug-fix-test); it never blocks the PR.
 
@@ -411,7 +412,7 @@ Operating decisions the user approved in Orkestrator coordinator conversations. 
 - Follow-up todos a worker creates during other work use the same format; when unsure, copy the layout of docs/todo/cross-cutting/6140-shared-metric-primitives.md.
 - The two kinds of environment are called pipeline environment (created through the build pipeline, which builds, reviews, fixes, verifies, opens the PR and resolves conflicts on its own) and prompt environment (runs a prompt; review and PR are started separately).
 - Coordinators use a pipeline environment by default whenever what is being built is known (a ticket, or settled with the user), and a prompt environment for investigation or interactive work that may stop or need back-and-forth; for a prompt environment the coordinator launches Multi Review when the work is ready and sees it through fix, PR and conflict resolution.
-- Group related fixes into as few tickets, pipelines and PRs as possible: every pipeline runs the full validation, which takes a long time and uses a lot of machine resources.
+- Group related fixes into as few tickets, pipelines and PRs as possible: every pipeline reviews, tests and checks its whole change, which takes time and machine resources.
 - Every docs/todo area folder index gives each to-do a Status of `backlog` (an agent can work on it alone now) or `blocked` (it waits on another to-do, a release, a CI run or a recurrence, not on the user), with a Needs you note (`—`, or `Waits on: ...`); work that needs the user is an item in the manual-test checklist, the only `requires user input` row (docs/README.md, "Choosing a status"); update the status in the same change that alters a file's tasks.
 - Ask the user before every test that makes paid provider calls (real model turns on a provider login or API key); they usually approve. Paid tests are only for one-off research or trying an idea, never routine validation that's run on every change.
 - Default test suites and anything that runs on every change (validation, CI, pipeline and Multi Review checks) must never make paid provider calls; use fake or loopback models.

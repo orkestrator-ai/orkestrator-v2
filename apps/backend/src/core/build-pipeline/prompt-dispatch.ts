@@ -8,7 +8,8 @@
  * that may already have arrived only on the provider's proof that it did not.
  */
 import { recoveredDispatchAcceptance } from "../provider-dispatch-recovery.js";
-import { readOnlyReviewSendOptions, readsReviewPackage } from "./stages.js";
+import { IMPLEMENTATION_HANDOVER_JSON_SCHEMA } from "@orkestrator/protocol/implementation-handover";
+import { handsOverTests, readOnlyReviewSendOptions, readsReviewPackage } from "./stages.js";
 import {
   type BuildPipeline,
   executionModeForSessionPhase,
@@ -49,21 +50,23 @@ export class BuildPipelinePromptDispatch {
     ) {
       return;
     }
-    const schema = attempt.structuredReview
-      ? attempt.phase === "building" ||
-        attempt.phase === "reworking" ||
-        attempt.phase === "preparing-package"
-        ? attempt.validationPlan === true
-          ? REVIEW_VALIDATION_PLAN_SCHEMA
-          : REVIEW_PREPARATION_RESULT_JSON_SCHEMA
-        : attempt.phase === "reviewing"
-          ? STRUCTURED_REVIEW_REPORT_JSON_SCHEMA
-          : attempt.phase === "verifying"
-            ? VERIFICATION_SCHEMA
-            : attempt.phase === "addressing-findings"
-              ? REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA
-              : undefined
-      : undefined;
+    const schema = !attempt.structuredReview
+      ? undefined
+      : handsOverTests(pipeline, attempt.phase)
+        ? IMPLEMENTATION_HANDOVER_JSON_SCHEMA
+        : attempt.phase === "building" ||
+            attempt.phase === "reworking" ||
+            attempt.phase === "preparing-package"
+          ? attempt.validationPlan === true
+            ? REVIEW_VALIDATION_PLAN_SCHEMA
+            : REVIEW_PREPARATION_RESULT_JSON_SCHEMA
+          : attempt.phase === "reviewing"
+            ? STRUCTURED_REVIEW_REPORT_JSON_SCHEMA
+            : attempt.phase === "verifying"
+              ? VERIFICATION_SCHEMA
+              : attempt.phase === "addressing-findings"
+                ? REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA
+                : undefined;
     // A real stage has to carry the selection its session was opened with:
     // Claude and OpenCode take the model per prompt, so omitting it would retry
     // on the connection default. Pre-upgrade sessions have no persisted
@@ -73,7 +76,11 @@ export class BuildPipelinePromptDispatch {
     const session = pipeline.sessions.find(
       (candidate) => candidate.sdkSessionId === attempt.sessionId,
     );
-    const resultKind = this.ctx.workflowResultKind(attempt.phase, attempt.validationPlan === true);
+    const resultKind = this.ctx.workflowResultKind(
+      attempt.phase,
+      attempt.validationPlan === true,
+      pipeline,
+    );
     if (attempt.resultTransport === "tool-v1") {
       if (!resultKind || !this.ctx.options.workflowResults || !session) {
         throw new Error("Tool-mode prompt attempt lost its result-slot binding");

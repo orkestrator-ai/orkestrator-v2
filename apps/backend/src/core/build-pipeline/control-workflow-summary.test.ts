@@ -228,3 +228,56 @@ describe("Multi Review automation summary", () => {
     expect(automation.prLaunch).not.toHaveProperty("requestId");
   });
 });
+
+describe("a build's recorded tests", () => {
+  const changeTests = {
+    version: 1,
+    status: "finished",
+    headRef: "a".repeat(40),
+    suiteFiles: 5_000,
+    items: [
+      {
+        id: "t1",
+        kind: "file",
+        target: "src/a.test.ts",
+        addedBy: "build",
+        reason: "Owns the change.",
+        status: "failed",
+        verdict: "related",
+        detail: "Failed: adds",
+      },
+      {
+        id: "t2",
+        kind: "check",
+        target: "lint",
+        addedBy: "build",
+        reason: "",
+        status: "passed",
+      },
+    ],
+    notes: ["Why it is this long."],
+    notCovered: ["No browser test."],
+    runs: [],
+    attempts: 1,
+  };
+
+  test("a general summary says how much ran; the detail read names what failed", () => {
+    expect(workflowSummary({ changeTests }).tests).toEqual({
+      state: "failed",
+      size: "1 of 5,000 test files and 1 check",
+      commit: "a".repeat(40),
+    });
+    expect(workflowSummary({ changeTests }, { criteriaDetail: true }).tests).toMatchObject({
+      failed: ["src/a.test.ts [related] Failed: adds"],
+      whyThisSize: ["Why it is this long."],
+      notCovered: ["No browser test."],
+    });
+  });
+
+  test("a list still running claims no result, and a build without one says nothing", () => {
+    expect(workflowSummary({ changeTests: { ...changeTests, status: "running" } }).tests).toEqual(
+      expect.objectContaining({ state: "running" }),
+    );
+    expect(workflowSummary({ phase: "building" })).not.toHaveProperty("tests");
+  });
+});

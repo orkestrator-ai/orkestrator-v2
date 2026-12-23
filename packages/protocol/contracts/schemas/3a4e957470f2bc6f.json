@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:3a4e957470f2bc6ff0977b3f5e1e823bd8a0ee7e8bcefd7d01135968a85d2113",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agentType": {},
+        "deliveryPolicy": {},
+        "environmentOptions": {},
+        "environmentType": {
+          "type": "string"
+        },
+        "existingEnvironmentId": {},
+        "featurePlanId": {},
+        "includeComments": {
+          "type": "boolean"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "nodeId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pipelineTestOrder": {
+          "enum": ["after-fixes", "before-review"],
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reviewPreparation": {},
+        "reviewTestCoverage": {
+          "enum": ["strict", "lenient"],
+          "type": "string"
+        },
+        "reviewers": {},
+        "revision": {
+          "type": "string"
+        },
+        "source": {},
+        "steps": {},
+        "taskId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "environmentType",
+        "includeComments",
+        "projectId",
+        "requestId",
+        "revision",
+        "source",
+        "taskId"
+      ],
+      "type": "object"
+    }
+  }
+}

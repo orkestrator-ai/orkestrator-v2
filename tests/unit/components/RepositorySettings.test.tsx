@@ -1639,4 +1639,36 @@ describe("RepositorySettings", () => {
       expect(mockPatchRepositorySettings).not.toHaveBeenCalled();
     });
   });
+
+  describe("build pipeline tests", () => {
+    const choice = (name: RegExp) => screen.getByRole<HTMLInputElement>("radio", { name });
+    const before = /Full validation before every review/;
+    const after = /Only the tests a change needs/;
+
+    test("a project that never chose uses the new order and can choose the other one", async () => {
+      renderSettings({ section: "review" });
+      expect(choice(after).checked).toBe(true);
+      expect(choice(before).checked).toBe(false);
+      fireEvent.click(choice(before));
+      fireEvent.click(getSaveButton());
+      await waitFor(() => expect(savedRecords).toHaveLength(1));
+      expect(savedRecords[0]).toMatchObject({ pipelineTestOrder: "before-review" });
+    });
+
+    test("a saved choice is shown", () => {
+      renderSettings({
+        section: "review",
+        config: {
+          repositories: {
+            "project-1": {
+              defaultBranch: "main",
+              prBaseBranch: "main",
+              pipelineTestOrder: "before-review",
+            },
+          },
+        },
+      });
+      expect(choice(before).checked).toBe(true);
+    });
+  });
 });

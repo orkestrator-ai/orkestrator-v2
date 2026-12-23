@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { validatesBeforeReview } from "./test-order-test-support.js";
 
 import { promises as fs } from "node:fs";
 
@@ -204,7 +205,7 @@ async function withService(
   ) => Promise<void>,
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-runner-"));
-  const storage = new StorageService(dataDir);
+  const storage = validatesBeforeReview(new StorageService(dataDir));
   await storage.init();
   await storage.addEnvironment({
     id: "env-1",
@@ -516,7 +517,7 @@ describe("BuildPipelineService", () => {
 
   test("recovers an environment created before the pipeline association was saved", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-pipeline-recovery-"));
-    const storage = new StorageService(dataDir);
+    const storage = validatesBeforeReview(new StorageService(dataDir));
     await storage.init();
     await storage.addEnvironment({
       id: "recovered-env",

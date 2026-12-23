@@ -142,4 +142,4 @@ export function coordinatorNodeRefused(nodeId: string | undefined): void {
 
 /** A coordinator's worker prompts ask for commits and focused checks, never a pull request (see COORDINATOR_PR_RULE, COORDINATOR_VALIDATION_RULE). */
 export const COORDINATOR_WORKER_PROMPT_NOTE =
-  "Never ask the worker to open a pull request: ask it to commit and report back; the pull request comes from a PR tab after review. State whether review follows. When review follows, ask for focused checks rather than a full test suite: review runs full validation itself. When no review follows, explicitly request all validation required by the repository before handoff.";
+  "Never ask the worker to open a pull request: ask it to commit and report back; the pull request comes from a PR tab after review. State whether review follows. When review follows, ask for focused checks rather than a full test suite: Multi Review runs full validation itself. When no review follows, explicitly request all validation required by the repository before handoff.";

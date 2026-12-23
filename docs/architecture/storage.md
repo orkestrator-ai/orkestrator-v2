@@ -17,6 +17,7 @@ namespace), their per-file lock files and five-deep backup ladders.
 | `apps/backend/src/core/storage/package-preparation-phase-upgrade.ts` | The one-shot move of stored build pipeline package preparation from Rework to its own phase (version 12) |
 | `apps/backend/src/core/storage/graph-vocabulary-upgrade.ts` | The one-shot rename of stored graph templates, runs, artifacts, workflow results and scheduled workflow actions to Rework and Address Findings names (version 13) |
 | `apps/backend/src/core/storage/coordinator-receipt-vocabulary-upgrade.ts` | The one-shot rename of stored coordinator custom Address Findings receipts (version 14) |
+| `apps/backend/src/core/storage/coordinator-record-rows.ts` | How coordinator work records and action receipts become keyed rows, and the one-shot upgrade from arrays (version 17) |
 | `apps/backend/src/core/storage/retired-features.ts` | The migrations that remove data of retired features (Looped Review, the OpenCode 2 preview's session record) |
 | `apps/backend/src/core/storage/backups.ts` | Pre-migration and daily snapshots, rotation |
 | `apps/backend/src/core/storage/context.ts` | `StorageContext`, the state every store shares: database handle, `loadJson`/`saveJson` routing, `updateStore`, `serialize` (with the lease order), `atomically` |
@@ -289,7 +290,7 @@ A store is named by the JSON path it replaced, without `.json` (`kanban`,
 | `document` | One JSON value | Small settings-like stores (catalogue, journal, accounts, auth) |
 | `array` | One row per item, keyed by `id` (or a named field), order kept | Projects, environments, sessions, Kanban, feature plans, notes, comment records |
 | `record` | One row per key | Native sessions, prompt queues, drafts, handoffs, reviews, pipelines, pane layouts, public operation namespaces |
-| `envelope` | A document plus named record collections as rows | Agent mail (mailboxes, idempotency, counterparts), coordinators, catalogue, preview services |
+| `envelope` | A document plus named record collections as rows | Agent mail (mailboxes, idempotency, counterparts), coordinators (workspaces, work records, action receipts), catalogue, preview services |
 
 Business code still reads and writes a store's whole logical value through
 `loadJson`/`saveJson`. The database writes only rows whose serialized value or
@@ -639,9 +640,43 @@ The coordinator store's 2 s readers (the activity sweep's coordinator-runtime
 pass and the mail directory sync) read `readCoordinatorSnapshot`: the
 workspaces and workflow records decoded once per committed revision and
 deeply frozen. Concurrent readers share the load, and an unchanged store
-costs one revision query. It is a
-document-shaped envelope, so a changed store is decoded whole; inside an
-atomic scope that buffers it, the buffered value is read and nothing kept.
+costs one revision query. A changed store is decoded whole, every row of it;
+inside an atomic scope that buffers it, the buffered value is read and
+nothing kept.
+
+A coordinator change loads the store under its lease, edits it in memory and
+commits through `CoordinatorsRepository.saveCoordinatorChange`, which names the
+records it touched: only their rows and the store's small document (version and
+revision) are serialized and written, in one transaction. A cleanup at the
+record limit and the record that needed the room are one such change. The
+repository's callers still get arrays, in stored order: an updated row keeps
+its position and a new one goes last. A record left out of the change is not
+saved, so a new mutation must name every record it edits;
+`coordinator-record-rows.test.ts` compares memory with the store after each
+one. The whole value is saved instead where `updateStoreRows` cannot write rows
+alone: inside an atomic scope, while a retired JSON copy remains (at most 14
+days after an import), and for a store that is absent or unreadable. Deleting a
+project's coordinator also saves whole, which drops rows no reader accepts.
+
+Before and after this layout, measured with
+`apps/backend/scripts/coordinator-record-save-bench.ts` on 2026-12-23: one
+Linux machine, a synthetic store of about 1 KB records on btrfs, the two builds
+run in turn while another build kept the machine busy (load 14 to 22). Each
+figure is the range of three rounds' medians (40 calls a round; one call a
+round for the cleanup), in milliseconds:
+
+| | 2,000 before | 2,000 after | 3,000 before | 3,000 after |
+| --- | --- | --- | --- | --- |
+| Change one record | 6.6 to 22.4 | 5.1 to 5.9 | 34.3 to 50.0 | 4.5 to 4.8 |
+| Add one record | 23.7 to 26.8 | 5.5 to 6.1 | 36.8 to 54.3 | 4.9 to 5.6 |
+| Add one at the limit, clearing 200 | | | 31.2 to 60.4 | 15.3 to 19.1 |
+| Change a workspace only | 5.4 to 6.5 | 5.2 to 5.8 | 6.6 to 9.0 | 4.3 to 4.6 |
+| Read every record | 1.6 to 2.2 | 3.2 to 3.6 | 2.2 to 2.9 | 2.9 to 3.1 |
+
+On a tmpfs, where a sync costs nothing, changing one of 3,000 records took 19.5
+to 23.3 ms before and 5.3 to 6.3 ms after. Reading every record costs a little
+more, because each row is parsed on its own; most of what a save still costs is
+that read.
 The mail directory selects and orders its whole-directory listing once per
 frozen mail snapshot and filter set, and counts each frozen mailbox's
 messages once, so the 2 s presence pass walks no messages on an unchanged
@@ -1332,6 +1367,20 @@ Version 16 (`number-kanban-tickets`, `storage/record-upgrades.ts`) assigns
 order and edit times. The `kanban-numbers` store keeps each project's stub
 and last number under the Kanban lease until project removal.
 
+Version 17 (`coordinator-record-rows`, `storage/coordinator-record-rows.ts`)
+turns the coordinator store's `workflows` and `actionReceipts` from arrays in
+its document into one row per record, in the same order and with the same
+content. A work record's key is its id (prefixed with `#` when it is all digits
+or `__proto__`, which would lose its place in a JavaScript object, or already
+starts with `#`); a receipt's is the JSON pair of its coordinator and request
+ids. Two records an old array held under one identity both stay, the later
+under a suffixed key. An entry without an identity, which no reader ever
+returned, is dropped. An interrupted upgrade rolls back to the arrays and runs
+again on the next start. Readers have no array branch: an array found later is
+an error, because reading it as empty would let the next save delete it.
+Retired JSON copies keep their arrays, so a pruning target is put back into
+that shape before it is applied (`coordinatorStoreInArchivedShape`).
+
 Every startup also extracts identities from stray `looped-reviews.json` files
 and their retained `legacy-json/` copies, including backups and interrupted
 writer temps, then immediately removes those retired copies. No review context,
@@ -1396,7 +1445,8 @@ The archive stays that pre-migration copy, except that deletes reach it:
 ## Testing
 
 Use `storage/test-support.ts` rather than writing files into a data directory:
-`seedStore`, `seedUnreadableStore`, `readStoredValue`, `hasStore`,
+`seedStore`, `seedUnreadableStore`, `readStoredValue`,
+`readStoredCoordinatorWorkflows`, `hasStore`,
 `deleteStoredValue` and `storageFilesContain`. `withTemporaryStorage(run)`
 runs `run` against an initialised service in a fresh data directory and
 removes the directory afterwards. `storageDatabase(storage)` and

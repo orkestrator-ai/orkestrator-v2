@@ -856,8 +856,7 @@ export class ProjectsRepository {
             if (status) {
               status.repositoryRoot = to;
               status.revision++;
-              store.revision++;
-              this.context.saveJsonNow(this.files.coordinatorsFile(), store);
+              this.repos.coordinators.saveCoordinatorWorkspaceNow(store, projectId);
             }
             this.saveProject({
               ...project,

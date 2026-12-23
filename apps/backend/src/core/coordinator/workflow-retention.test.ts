@@ -16,7 +16,11 @@ import {
   selectCoordinatorWorkflowsToClear,
 } from "./workflow-retention.js";
 import { createEnvironment, createProject } from "../storage/service.js";
-import { readStoredValue, seedStore, withTemporaryStorage } from "../storage/test-support.js";
+import {
+  readStoredCoordinatorWorkflows,
+  seedStore,
+  withTemporaryStorage,
+} from "../storage/test-support.js";
 
 const NOW = Date.parse("2026-11-02T12:00:00.000Z");
 const OLD = "2026-10-01T00:00:00.000Z";
@@ -285,10 +289,7 @@ function seedWorkflows(dataDir: string, workflows: CoordinatorWorkflowAssociatio
 }
 
 function storedWorkflows(dataDir: string): CoordinatorWorkflowAssociation[] {
-  return (
-    readStoredValue<{ workflows: CoordinatorWorkflowAssociation[] }>(dataDir, "coordinators.json")
-      ?.workflows ?? []
-  );
+  return readStoredCoordinatorWorkflows(dataDir);
 }
 
 function fresh(id: string): CoordinatorWorkflowAssociation {

@@ -14,6 +14,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CoordinatorService } from "./service.js";
+import { MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS } from "./workflow-retention.js";
 import {
   createLocalWorktree,
   prepareEnvironmentForSetup,
@@ -1874,17 +1875,20 @@ describe("project coordinator", () => {
     // Inside the replay window, so cleanup may not clear any of them and the
     // store is genuinely full.
     const seededAt = Date.now() - 60_000;
-    const associations = Array.from({ length: 2_001 }, (_, index) => ({
-      id: `association-${index}`,
-      coordinatorId: "coordinator-capacity",
-      projectId: `project-${index % 3}`,
-      kind: "environment" as const,
-      resourceId: index === 0 ? "pending:old" : `environment-${index}`,
-      requestId: `request-${index}`,
-      payloadHash: `hash-${index}`,
-      pending: index === 0,
-      createdAt: new Date(seededAt + index).toISOString(),
-    }));
+    const associations = Array.from(
+      { length: MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS },
+      (_, index) => ({
+        id: `association-${index}`,
+        coordinatorId: "coordinator-capacity",
+        projectId: `project-${index % 3}`,
+        kind: "environment" as const,
+        resourceId: index === 0 ? "pending:old" : `environment-${index}`,
+        requestId: `request-${index}`,
+        payloadHash: `hash-${index}`,
+        pending: index === 0,
+        createdAt: new Date(seededAt + index).toISOString(),
+      }),
+    );
     seedStore(storage.getDataDir(), "coordinators.json", {
       version: 1,
       revision: 1,

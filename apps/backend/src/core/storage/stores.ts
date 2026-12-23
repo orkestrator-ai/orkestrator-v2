@@ -26,6 +26,10 @@ import { packagePreparationPhaseUpgradeMigration } from "./package-preparation-p
 import { graphVocabularyUpgradeMigration } from "./graph-vocabulary-upgrade.js";
 import { coordinatorReceiptVocabularyUpgradeMigration } from "./coordinator-receipt-vocabulary-upgrade.js";
 import {
+  coordinatorRecordRowsMigration,
+  coordinatorStoreInArchivedShape,
+} from "./coordinator-record-rows.js";
+import {
   WEB_ANNOTATION_STORE_LAYOUT,
   WEB_ANNOTATION_STORE_PREFIX,
 } from "../web-annotations/store-layout.js";
@@ -115,7 +119,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "file-drafts": { kind: "record" },
   "agent-handoffs": { kind: "record" },
   "agent-mail": { kind: "envelope", collections: ["mailboxes", "idempotency", "counterparts"] },
-  coordinators: { kind: "envelope", collections: ["workspaces"] },
+  coordinators: { kind: "envelope", collections: ["workspaces", "workflows", "actionReceipts"] },
   kanban: { kind: "array", owner: ownerField("projectId") },
   "kanban-sync": { kind: "document" },
   "kanban-numbers": { kind: "array", key: "projectId" },
@@ -408,6 +412,7 @@ export const STORAGE_MIGRATIONS: readonly StorageMigration[] = [
   coordinatorReceiptVocabularyUpgradeMigration,
   multiReviewAddressFindingsRepairUpgradeMigration,
   kanbanNumbersMigration,
+  coordinatorRecordRowsMigration,
 ];
 
 function legacyArtifacts(entries: readonly string[], baseName: string): string[] {
@@ -703,7 +708,13 @@ function applyLegacyJsonCleanup(database: StorageDatabase, dataDir: string): boo
       dataDir,
       cleanup.store,
       cleanup.kind === "prune"
-        ? (copy) => pruneRemovedContent(copy, cleanup.next)
+        ? (copy) =>
+            pruneRemovedContent(
+              copy,
+              cleanup.store === "coordinators"
+                ? coordinatorStoreInArchivedShape(copy, cleanup.next)
+                : cleanup.next,
+            )
         : cleanup.kind === "delete-row"
           ? (copy) => {
               if (!isJsonRecord(copy)) throw new Error("Unattributable legacy backup");

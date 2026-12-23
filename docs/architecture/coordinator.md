@@ -500,8 +500,10 @@ finished worker frees its records on whichever node it ran. The field is
 additive: an older backend ignores it and keeps the record.
 
 **Why the limit is shared, not per project.** Every project's records live in
-one store that is rewritten whole on each change, so the store's total size is
-what every write costs, and a per-project limit would not bound that total. A
+one store. A change writes only the records it touches
+([storage.md](storage.md#concurrency)), but it and every reader first parse all
+of them, so the store's total size is what they cost, and a per-project limit
+would not bound that total. A
 second, lower per-project limit would also refuse a user whose one busy
 project needs the room while the store has plenty. The cost is the
 noisy-neighbour case: one project holding many live or remote records can
@@ -3952,8 +3954,8 @@ kind: status wakes do not observe it, `list_workflows` lists it with a null
 `resource`, and cleanup keeps it until its resource state can be read. So a
 backend older than `feature-plan` keeps and writes back those records, lists
 them without a resource, and never wakes anyone for them; the newer backend
-does. A new kind must not add a new receipt `action`: the receipt reader drops
-an unknown one (`isActionReceipt`), and the next save loses it.
+does. A new kind must not add a new receipt `action`: the receipt reader skips
+an unknown one (`isActionReceipt`), so a retry of that request would run again.
 
 Individual reviewers finishing never wakes anyone: that is progress, and a
 seven-reviewer panel would otherwise be seven turns. A relaunched fix, a second
@@ -4624,8 +4626,8 @@ choices are the coordinator's own:
   already open on that tab. Con: a provider command that happens to answer
   locally (some Claude built-ins) still opens one and wakes once.
 
-Receipts live in the coordinator store (`actionReceipts`, bounded at 2,000,
-oldest completed dropped first). A receipt is admitted before the action has
+Receipts live in the coordinator store (`actionReceipts`, one row each,
+bounded at 2,000, oldest completed dropped first). A receipt is admitted before the action has
 any effect and bound to a hash of the caller's payload; reusing a
 `requestId` with a different payload is refused. Concurrent identical calls
 in one backend share one run. A failed run drops its pending receipt so the

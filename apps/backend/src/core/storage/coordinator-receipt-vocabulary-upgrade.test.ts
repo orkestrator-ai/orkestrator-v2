@@ -89,10 +89,11 @@ describe("coordinator receipt vocabulary upgrade", () => {
       );
       const stored = after.readStore("coordinators")!.value as {
         revision: number;
-        actionReceipts: Array<Record<string, unknown>>;
+        // Version 17 then keys the receipts as rows (`coordinator-record-rows.ts`).
+        actionReceipts: Record<string, Record<string, unknown>>;
       };
       expect(stored.revision).toBe(3);
-      expect(stored.actionReceipts.map((item) => item.action)).toEqual([
+      expect(Object.values(stored.actionReceipts).map((item) => item.action)).toEqual([
         "custom-address",
         "create-pr",
       ]);

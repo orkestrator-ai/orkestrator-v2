@@ -84,6 +84,8 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
         "A held lease's heartbeat failed, which shortens the lease; the next one retries.",
       "scrub.checkpoint-failed":
         "Deleted content could not be scrubbed from the WAL yet because the truncating checkpoint failed or a reader held an older snapshot; it is retried without waiting until it succeeds.",
+      "work-history.record-failed":
+        "The summary of a finished or deleted build or Multi Review could not be stored (`kind`, `workId`). The save or deletion went on; the hourly sweep tries again while its record still exists.",
       "checkpoint.background-failed":
         "The worker thread that checkpoints a database's WAL off the event loop could not start or failed (`database`, and `reason`: `worker-unavailable`, `worker-error`, `open-failed`, `checkpoint-failed`, with SQLite's `code`); that connection checkpoints in its own commits again until the backend restarts.",
       "checkpoint.threshold-failed":

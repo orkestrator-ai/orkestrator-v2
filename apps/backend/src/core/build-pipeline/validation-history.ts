@@ -61,6 +61,9 @@ export function summarizeValidationRun(
           : result.status,
       exitCode: result.exitCode,
       durationMs: Math.max(0, Math.round(result.durationMs)),
+      ...(result.queuedMs === undefined
+        ? {}
+        : { queuedMs: Math.max(0, Math.round(result.queuedMs)) }),
     })),
     ...(failures ? { failures } : {}),
   };

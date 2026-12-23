@@ -329,6 +329,7 @@ export class ReviewsRepository {
         },
       );
       this.context.changes.announce("multi-review", workflowId);
+      await this.repos.workHistory.noteReviewSaved(saved);
       return saved;
     });
   }
@@ -488,6 +489,7 @@ export class ReviewsRepository {
 
   async deleteMultiReviewWorkflow(workflowId: string): Promise<void> {
     await this.enqueueMultiReviewMutation(async () => {
+      await this.repos.workHistory.noteReviewsDeleted([this.loadMultiReviewWorkflow(workflowId)]);
       const deleted = this.context.updateStoreRow(
         this.files.multiReviewsFile(),
         workflowId,
@@ -515,6 +517,7 @@ export class ReviewsRepository {
         .filter(([, workflow]) => isRecord(workflow) && workflow.environmentId === environmentId)
         .map(([id]) => id);
       if (removed.length === 0) return;
+      await this.repos.workHistory.noteReviewsDeleted(removed.map((id) => stored[id]));
       for (const id of removed) {
         this.context.updateStoreRow(this.files.multiReviewsFile(), id, () => ({
           result: undefined,

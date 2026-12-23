@@ -948,6 +948,12 @@ export class OrkestratorBackend {
         }),
       );
     }
+    storage.workHistory.attachChangeSizeSource(
+      (environmentId) =>
+        this.runtime.diffStats.service
+          .snapshot()
+          .find((entry) => entry.environmentId === environmentId)?.stats,
+    );
     // The node portal is created below; a change before then has no self summary to refresh.
     installStorageEventFanout(storage, emit, (change) =>
       this.nodePortal?.readModel.noteLocalEvent(RESOURCE_CHANGED_EVENT, change),
@@ -3354,6 +3360,8 @@ export class OrkestratorBackend {
                   ),
                 ),
             );
+            // Hourly at most: drops expired build and review summaries, adds missing ones.
+            await this.context.storage.workHistory.sweepWorkHistory();
           },
           ...jobLog("mail-retention"),
         },

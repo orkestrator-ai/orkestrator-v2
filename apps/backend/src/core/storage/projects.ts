@@ -722,6 +722,8 @@ export class ProjectsRepository {
       this.repos.setupApprovals.deleteSetupApprovalsForProject(projectId);
       // And the pull requests its coordinator watched.
       this.repos.watchedPullRequests.deleteWatchedPullRequestsForProject(projectId);
+      // And what its finished builds and Multi Reviews left behind.
+      this.repos.workHistory.deleteWorkHistoryForProject(projectId);
       // And what its coordinator answered to status questions asked here.
       await this.repos.homeStatusRounds.deleteHomeStatusRepliesForProject(
         projectId,

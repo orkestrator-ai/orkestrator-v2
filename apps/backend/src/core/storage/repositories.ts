@@ -23,6 +23,7 @@ import { SetupApprovalsRepository } from "./setup-approvals.js";
 import { EnvironmentIsolationRepository } from "./environment-isolation.js";
 import { WatchedPullRequestsRepository } from "./watched-pull-requests.js";
 import { MachineLoadHistoryRepository } from "./machine-load-history.js";
+import { WorkHistoryRepository } from "./work-history.js";
 import { HomeStatusRoundsRepository } from "./home-status-rounds.js";
 import { StorageFiles } from "./files.js";
 import { KanbanRepository } from "./kanban.js";
@@ -106,6 +107,7 @@ export class StorageRepositories {
   readonly watchedPullRequests: WatchedPullRequestsRepository;
   readonly machineLoadHistory: MachineLoadHistoryRepository;
   readonly homeStatusRounds: HomeStatusRoundsRepository;
+  readonly workHistory: WorkHistoryRepository;
   readonly capabilities: CapabilitiesRepository;
   readonly agentRegistryMembership: AgentRegistryMembershipRepository;
 
@@ -162,5 +164,6 @@ export class StorageRepositories {
     this.watchedPullRequests = new WatchedPullRequestsRepository(context);
     this.machineLoadHistory = new MachineLoadHistoryRepository(context);
     this.homeStatusRounds = new HomeStatusRoundsRepository(context);
+    this.workHistory = new WorkHistoryRepository(context, this);
   }
 }

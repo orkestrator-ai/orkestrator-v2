@@ -66,6 +66,14 @@ describe("validation history", () => {
     expect(summary.skipped).toBeUndefined();
   });
 
+  test("a summary keeps how long each command waited, when the run measured it", () => {
+    const waited = run("run-1");
+    waited.results[0] = { ...waited.results[0]!, queuedMs: 61_000.4 };
+    const summary = summarizeValidationRun(waited, 0, false)!;
+    expect(summary.commands[0]!.queuedMs).toBe(61_000);
+    expect(summary.commands[1]).not.toHaveProperty("queuedMs");
+  });
+
   test("a run stopped before it finished reads as cancelled with unfinished commands incomplete", () => {
     const stopped = run("run-1", { status: "running", completedAt: undefined });
     stopped.results[1] = { ...stopped.results[1]!, status: "running", exitCode: null };

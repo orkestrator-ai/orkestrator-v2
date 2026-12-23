@@ -52,6 +52,7 @@ import { COORDINATOR_WORKER_TOOL_CAPABILITIES } from "./coordinator-worker-tools
 import { WORKER_TURN_TOOL_CAPABILITIES } from "./coordinator-worker-turns.js";
 import { ACCOUNT_TOOL_CAPABILITIES } from "./account-tools.js";
 import { COORDINATOR_GOAL_TOOL_CAPABILITIES } from "./coordinator-goals.js";
+import { WORK_HISTORY_TOOL_CAPABILITIES } from "./work-history.js";
 import { COORDINATOR_SUBORK_TOOL_CAPABILITIES } from "./coordinator-suborks.js";
 import {
   COORDINATOR_ARTIFACT_TOOL_CAPABILITIES,
@@ -157,6 +158,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...WORKER_TURN_TOOL_CAPABILITIES,
   ...ACCOUNT_TOOL_CAPABILITIES,
   ...COORDINATOR_GOAL_TOOL_CAPABILITIES,
+  ...WORK_HISTORY_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
   ...COORDINATOR_ARTIFACT_TOOL_CAPABILITIES,
 ]);

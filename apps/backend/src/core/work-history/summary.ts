@@ -1,0 +1,647 @@
+/**
+ * Reduces a build or a Multi Review to its {@link WorkRecord}.
+ *
+ * Pure, and tolerant of any stored record: a field this backend never wrote,
+ * or wrote in a shape it no longer knows, becomes `"unknown"`. Nothing here
+ * reads error text, reports, messages or test output.
+ */
+import {
+  isCancelledBuildPipeline,
+  isSupersededPipelineSession,
+  testsRunAfterFixes,
+  type BuildPhase,
+  type BuildPipeline,
+  type PipelineSession,
+} from "@orkestrator/protocol/build-pipeline";
+import { countChangeTests, type ChangeTestState } from "@orkestrator/protocol/change-tests";
+import type { MultiReviewPhase, MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
+import { pipelineSessionStep } from "@orkestrator/protocol/pipeline-worker-mail";
+import {
+  UNKNOWN,
+  WORK_HISTORY_LIMITS,
+  WORK_HISTORY_VERSION,
+  type Unknown,
+  type WorkOutcome,
+  type WorkRecord,
+  type WorkStep,
+  type WorkStepResult,
+  type WorkTestCommand,
+  type WorkTestRun,
+} from "@orkestrator/protocol/work-history";
+import { safeCommand, safeText, safeUrl } from "./safe-text.js";
+
+/** Serialized size one record may have; the oldest test runs go first. */
+export const MAX_WORK_RECORD_BYTES = 64 * 1024;
+
+/** What the summary needs from outside the record itself. */
+export interface WorkContext {
+  /** When the work ended, when the store knows it. */
+  endedAt?: string | undefined;
+  now: Date;
+  environment?:
+    | { name?: string | undefined; prUrl?: string | null; prState?: string | null }
+    | null
+    | undefined;
+  /** The ticket's number on the project's own board. */
+  ticketNumber?: string | undefined;
+  /** The ticket of the build a Multi Review's environment belongs to. */
+  ticket?: WorkRecord["ticket"] | undefined;
+  /** Counts of the change against its base, as last measured. */
+  change?: { filesChanged: number; additions: number; deletions: number; truncated: boolean };
+}
+
+type Count = number | Unknown;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+function count(value: unknown): Count {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : UNKNOWN;
+}
+
+function time(value: unknown): string {
+  const at = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(at) ? new Date(at).toISOString() : UNKNOWN;
+}
+
+function elapsed(startedAt: string, endedAt: string): Count {
+  // Date.parse("unknown") is NaN, which `count` refuses.
+  return count(Date.parse(endedAt) - Date.parse(startedAt));
+}
+
+/** The sum of the known values; unknown when there are none. */
+function sum(values: readonly Count[]): Count {
+  const known = values.filter((value) => value !== UNKNOWN);
+  return known.length ? known.reduce<number>((total, value) => total + value, 0) : UNKNOWN;
+}
+
+function list(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function commandResult(status: unknown): WorkStepResult {
+  switch (status) {
+    case "passed":
+    case "failed":
+    case "skipped":
+    case "incomplete":
+      return status;
+    case "pending":
+    case "queued":
+    case "running":
+      return "unfinished";
+    default:
+      return UNKNOWN;
+  }
+}
+
+function testCommand(result: Record<string, unknown>): WorkTestCommand {
+  const summary = isRecord(result.testSummary) ? result.testSummary : undefined;
+  const ran = count(result.testsRun);
+  return {
+    command: safeCommand(result.executedCommand ?? result.command),
+    result: commandResult(result.status),
+    exitCode: Number.isSafeInteger(result.exitCode) ? (result.exitCode as number) : UNKNOWN,
+    waitedMs: count(result.queuedMs),
+    ranMs: count(result.durationMs),
+    tests:
+      summary || ran !== UNKNOWN
+        ? {
+            ran,
+            passed: count(summary?.passed),
+            failed: count(summary?.failed),
+            skipped: count(summary?.skipped),
+            ...(summary?.partial === true ? { partial: true } : {}),
+          }
+        : UNKNOWN,
+  };
+}
+
+/**
+ * One test run, from the full record of a run or from the summary a later
+ * round left of it (`PipelineValidationSummary`).
+ */
+function testRun(
+  run: Record<string, unknown>,
+  input: { round: number; source: WorkTestRun["source"]; skipped?: boolean },
+): WorkTestRun {
+  const results = list(run.results ?? run.commands).map(testCommand);
+  const startedAt = time(run.startedAt);
+  const endedAt = time(run.completedAt);
+  const any = (result: WorkStepResult) => results.some((command) => command.result === result);
+  let result: WorkStepResult;
+  if (input.skipped) result = "skipped";
+  else if (run.status === "cancelled") result = "cancelled";
+  else if (run.status === "planned" || run.status === "running") result = "unfinished";
+  else if (any("failed")) result = "failed";
+  else if (run.status === "failed" || any("incomplete") || any("unfinished")) result = "incomplete";
+  else result = run.status === "completed" && results.length > 0 ? "passed" : UNKNOWN;
+  const omittedCommands = results.length - WORK_HISTORY_LIMITS.commands;
+  return {
+    id: safeText(run.id ?? run.runId),
+    round: input.round,
+    source: input.source,
+    startedAt,
+    endedAt,
+    elapsedMs: elapsed(startedAt, endedAt),
+    waitedMs: sum(results.map((command) => command.waitedMs)),
+    ranMs: sum(results.map((command) => command.ranMs)),
+    result,
+    commands: results.slice(0, WORK_HISTORY_LIMITS.commands),
+    ...(omittedCommands > 0 ? { omittedCommands } : {}),
+  };
+}
+
+/**
+ * Where both workflows keep their tests. A Multi Review keeps only the current
+ * run today; when it gains a Test step of its own, fields with these names are
+ * picked up without a change here, and until then they read as absent.
+ */
+interface TestSource {
+  validationRun?: unknown;
+  validationHistory?: unknown;
+  skippedValidationRunId?: unknown;
+  changeTests?: unknown;
+  testOrder?: unknown;
+}
+
+function testRuns(source: TestSource, currentRound: number): WorkTestRun[] {
+  const runs = list(source.validationHistory).map((run) =>
+    testRun(run, {
+      round: roundOf(run.iteration),
+      source: "tests",
+      skipped: run.skipped === true,
+    }),
+  );
+  if (isRecord(source.validationRun)) {
+    runs.push(
+      testRun(source.validationRun, {
+        round: currentRound,
+        source: "tests",
+        skipped: source.skippedValidationRunId === source.validationRun.id,
+      }),
+    );
+  }
+  return runs;
+}
+
+function selectedTests(state: unknown): WorkRecord["tests"]["selected"] {
+  if (!isRecord(state) || !Array.isArray(state.items) || state.items.length === 0) return undefined;
+  try {
+    const counts = countChangeTests(state as unknown as ChangeTestState);
+    return {
+      files: counts.files,
+      commands: counts.commands,
+      checks: counts.checks,
+      passed: counts.passed,
+      failed: counts.failed,
+      alreadyBroken: counts.preExisting,
+      skipped: counts.skipped,
+      noResult: counts.unsettled,
+      suiteFiles: count(state.suiteFiles),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function roundOf(iteration: unknown): number {
+  return Number.isSafeInteger(iteration) && (iteration as number) >= 0
+    ? (iteration as number) + 1
+    : 1;
+}
+
+function step(
+  input: Omit<WorkStep, "elapsedMs" | "waitedMs"> & { waitedMs?: Count | undefined },
+): WorkStep {
+  return {
+    ...input,
+    elapsedMs: elapsed(input.startedAt, input.endedAt),
+    waitedMs: input.waitedMs ?? UNKNOWN,
+  };
+}
+
+function runStep(run: WorkTestRun): WorkStep {
+  return {
+    step: run.source,
+    round: run.round,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    elapsedMs: run.elapsedMs,
+    waitedMs: run.waitedMs,
+    result: run.result,
+    runId: run.id,
+  };
+}
+
+/** Later entries replace earlier ones with the same id: a full run beats its summary. */
+function byId(runs: readonly WorkTestRun[]): WorkTestRun[] {
+  return Array.from(new Map(runs.map((run) => [run.id, run])).values());
+}
+
+/** ISO times sort as text, and `"unknown"` sorts after every one of them. */
+function inOrder<T extends { startedAt: string }>(items: readonly T[]): T[] {
+  return items.toSorted((left, right) =>
+    left.startedAt < right.startedAt ? -1 : left.startedAt > right.startedAt ? 1 : 0,
+  );
+}
+
+function pullRequest(
+  url: string | undefined,
+  environment: WorkContext["environment"],
+): WorkRecord["pullRequest"] {
+  const known = safeUrl(url ?? environment?.prUrl);
+  // Without the environment nobody can say there was none.
+  if (!known) return environment ? "none" : UNKNOWN;
+  const state = safeUrl(environment?.prUrl) === known ? environment?.prState : undefined;
+  return {
+    url: known,
+    state: state === "open" || state === "merged" || state === "closed" ? state : UNKNOWN,
+  };
+}
+
+function changeSize(context: WorkContext, reviewPackage: unknown): WorkRecord["change"] {
+  const measured = context.change;
+  if (measured && !measured.truncated) {
+    return {
+      files: count(measured.filesChanged),
+      additions: count(measured.additions),
+      deletions: count(measured.deletions),
+    };
+  }
+  return {
+    files: count(isRecord(reviewPackage) ? reviewPackage.changedFileCount : undefined),
+    additions: UNKNOWN,
+    deletions: UNKNOWN,
+  };
+}
+
+/** Bounds the lists, then drops the oldest runs until the record fits. */
+function bounded(record: WorkRecord): WorkRecord {
+  const steps = record.steps.slice(-WORK_HISTORY_LIMITS.steps);
+  let runs = record.tests.runs.slice(-WORK_HISTORY_LIMITS.runs);
+  const build = (): WorkRecord => {
+    const omitted = {
+      steps: record.steps.length - steps.length,
+      runs: record.tests.runs.length - runs.length,
+    };
+    return {
+      ...record,
+      steps,
+      tests: { ...record.tests, runs },
+      ...(omitted.steps || omitted.runs ? { omitted } : {}),
+    };
+  };
+  let result = build();
+  while (runs.length > 1 && Buffer.byteLength(JSON.stringify(result)) > MAX_WORK_RECORD_BYTES) {
+    runs = runs.slice(1);
+    result = build();
+  }
+  return result;
+}
+
+function sessionResult(session: PipelineSession): WorkStepResult {
+  if (session.skipped) return "skipped";
+  if (isSupersededPipelineSession(session)) return "superseded";
+  if (session.reviewerOutcome === "failed" || session.reviewerOutcome === "cancelled") {
+    return session.reviewerOutcome;
+  }
+  if (session.status === "error") return "failed";
+  if (session.phase === "verify" && session.verificationResult) {
+    return session.verificationResult === "pass" ? "passed" : "failed";
+  }
+  return session.completedAt ? "completed" : "unfinished";
+}
+
+/** The first of these any member has decides for the group; a mixed panel still completed. */
+const GROUP_RESULTS: readonly WorkStepResult[] = [
+  "unfinished",
+  "completed",
+  "failed",
+  "cancelled",
+  "superseded",
+  "skipped",
+];
+
+function sessionSteps(sessions: readonly PipelineSession[]): WorkStep[] {
+  const groups = new Map<string, { name: string; sessions: PipelineSession[] }>();
+  sessions.forEach((session, index) => {
+    if (!isRecord(session)) return;
+    const name = pipelineSessionStep({
+      phase: session.phase,
+      label: String(session.label ?? ""),
+      sessionKey: String(session.sessionKey ?? ""),
+    }).step;
+    // Reviewers of one pass work side by side and are one step.
+    const key =
+      name === "review" && session.reviewPassId
+        ? `review:${session.iteration}:${session.reviewPassId}:${session.supersededBy ?? ""}`
+        : `session:${index}`;
+    const group = groups.get(key) ?? { name, sessions: [] };
+    group.sessions.push(session);
+    groups.set(key, group);
+  });
+  return Array.from(groups.values(), ({ name, sessions: members }) => {
+    const starts = members.map((session) => time(session.startedAt)).sort();
+    const ends = members.map((session) => time(session.completedAt)).sort();
+    const results = members.map(sessionResult);
+    return step({
+      step: name,
+      round: roundOf(members[0]!.iteration),
+      startedAt: starts[0]!,
+      // One unknown end sorts last, so the group's end is unknown too.
+      endedAt: ends.at(-1)!,
+      result:
+        members.length === 1
+          ? results[0]!
+          : (GROUP_RESULTS.find((result) => results.includes(result)) ?? UNKNOWN),
+      ...(members.length > 1 ? { reviewers: members.length } : {}),
+    });
+  });
+}
+
+function phaseStep(phase: BuildPhase | undefined, pipeline: BuildPipeline): string | undefined {
+  switch (phase) {
+    case "creating-environment":
+    case "starting-environment":
+    case "waiting-for-setup":
+      return "setup";
+    case "building":
+      return "build";
+    case "reviewing":
+      return "review";
+    case "addressing-findings":
+      return "address-findings";
+    case "verifying":
+      return "verify";
+    case "reworking":
+      return "rework";
+    case "preparing-package":
+      return testsRunAfterFixes(pipeline) || (pipeline.validationRun && !pipeline.reviewPackage)
+        ? "tests"
+        : "preparation";
+    case "creating-pr":
+      return "pr";
+    case "resolving-conflicts":
+      return "resolve-conflicts";
+    default:
+      return undefined;
+  }
+}
+
+/** The live step that started last. */
+function lastStep(steps: readonly WorkStep[]): string | undefined {
+  return steps.findLast((entry) => entry.result !== "superseded" && entry.startedAt !== UNKNOWN)
+    ?.step;
+}
+
+function buildTicket(pipeline: BuildPipeline, number: string | undefined): WorkRecord["ticket"] {
+  const source = pipeline.source;
+  const external =
+    source?.type === "linear"
+      ? source.issueIdentifier
+      : source?.type === "github"
+        ? `#${source.issueNumber}`
+        : undefined;
+  return {
+    id: safeText(pipeline.taskId),
+    number: safeText(number ?? external),
+    title: safeText(pipeline.taskTitle),
+  };
+}
+
+/** A step still open when the work ended ended with it. */
+function closeLastStep(steps: WorkStep[], outcome: WorkOutcome): WorkStep[] {
+  if (outcome !== "failed" && outcome !== "cancelled") return steps;
+  const index = steps.findLastIndex((entry) => entry.result !== "superseded");
+  const last = steps[index];
+  return last?.result === "unfinished" && !last.runId
+    ? steps.with(index, { ...last, result: outcome })
+    : steps;
+}
+
+export function summarizeBuild(
+  record: { id: string; projectId: string; environmentId: string },
+  pipeline: BuildPipeline,
+  context: WorkContext,
+): WorkRecord {
+  const cancelled = isCancelledBuildPipeline(pipeline);
+  const outcome: WorkOutcome =
+    pipeline.phase === "complete"
+      ? "completed"
+      : cancelled
+        ? "cancelled"
+        : pipeline.phase === "failed"
+          ? "failed"
+          : "stopped";
+  const round = roundOf(pipeline.iteration);
+  const startedAt = time(pipeline.createdAt);
+  const endedAt = time(context.endedAt);
+
+  const runs = inOrder(
+    byId([
+      ...testRuns({ validationHistory: pipeline.validationHistory }, round),
+      ...list(pipeline.rewinds).flatMap((rewind) =>
+        isRecord(rewind.validationRun)
+          ? [
+              testRun(rewind.validationRun, {
+                round: roundOf(rewind.fromIteration),
+                source: "tests",
+              }),
+            ]
+          : [],
+      ),
+      ...testRuns({ ...pipeline, validationHistory: undefined }, round),
+      ...list(pipeline.longChecks).map((check) =>
+        testRun(
+          { ...(isRecord(check.run) ? check.run : {}), id: check.id, startedAt: check.startedAt },
+          { round: roundOf(check.iteration), source: "long-check" },
+        ),
+      ),
+    ]),
+  );
+
+  const sessions = Array.isArray(pipeline.sessions) ? pipeline.sessions : [];
+  const steps = sessionSteps(sessions);
+  const first = inOrder(steps)[0];
+  // A build adopted from an open tab began in an environment that was already set up.
+  if (!sessions.some((session) => isRecord(session) && session.adoptedFromTabId)) {
+    steps.unshift(
+      step({
+        step: "setup",
+        round: 1,
+        startedAt,
+        endedAt: first ? first.startedAt : outcome === "stopped" ? UNKNOWN : endedAt,
+        result: first ? "completed" : outcome === "failed" ? "failed" : "unfinished",
+      }),
+    );
+  }
+  const ordered = closeLastStep(inOrder([...steps, ...runs.map(runStep)]), outcome);
+  const failure = outcome === "failed" ? pipeline.failureContext : undefined;
+  const reached =
+    phaseStep(failure?.phase, pipeline) ??
+    (outcome === "stopped"
+      ? phaseStep(pipeline.phase === "paused" ? pipeline.pausedFromPhase : pipeline.phase, pipeline)
+      : undefined) ??
+    lastStep(ordered) ??
+    UNKNOWN;
+  const selected = selectedTests(pipeline.changeTests);
+
+  return bounded({
+    version: WORK_HISTORY_VERSION,
+    kind: "build",
+    id: record.id,
+    projectId: record.projectId,
+    environmentId: safeText(record.environmentId),
+    environmentName: safeText(context.environment?.name),
+    ticket: buildTicket(pipeline, context.ticketNumber),
+    startedAt,
+    endedAt,
+    elapsedMs: elapsed(startedAt, endedAt),
+    outcome,
+    reachedStep: reached,
+    ...(failure ? { failureKind: safeText(failure.kind, 64) } : {}),
+    rounds: round,
+    testOrder: testsRunAfterFixes(pipeline) ? "after-fixes" : "before-review",
+    change: changeSize(context, pipeline.reviewPackage),
+    waitedMs: sum(runs.map((run) => run.waitedMs)),
+    steps: ordered,
+    tests: { runs, ...(selected ? { selected } : {}) },
+    pullRequest: pullRequest(pipeline.shippedPullRequestUrl, context.environment),
+    recordedAt: context.now.toISOString(),
+  });
+}
+
+/** The names a build uses for the same work, so the two read alike. */
+const REVIEW_STEPS: Readonly<Record<string, string>> = {
+  prepare: "preparation",
+  consolidate: "consolidation",
+};
+const REVIEW_PHASE_STEPS: Partial<Record<MultiReviewPhase, string>> = {
+  preparing: "preparation",
+  reviewing: "review",
+  consolidating: "consolidation",
+  "addressing-findings": "address-findings",
+};
+
+function reviewOutcome(phase: MultiReviewPhase): WorkOutcome {
+  switch (phase) {
+    case "ready":
+    case "interactive":
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "cancelled":
+    case "cancelling":
+      return "cancelled";
+    default:
+      return "stopped";
+  }
+}
+
+/** Whether a Multi Review in this phase has ended, or has its report and waits for the user. */
+export function reviewHasEnded(phase: unknown): boolean {
+  return ["ready", "interactive", "completed", "failed", "cancelled"].includes(phase as string);
+}
+
+function reviewersStep(workflow: MultiReviewWorkflow): WorkStep | undefined {
+  const started = list(workflow.reviewers).filter((reviewer) => reviewer.startedAt);
+  if (started.length === 0) return undefined;
+  const statuses = started.map((reviewer) => reviewer.status);
+  return step({
+    step: "review",
+    round: 1,
+    startedAt: started.map((reviewer) => time(reviewer.startedAt)).sort()[0]!,
+    endedAt: started
+      .map((reviewer) => time(reviewer.completedAt))
+      .sort()
+      .at(-1)!,
+    result:
+      statuses.includes("running") || statuses.includes("pending")
+        ? "unfinished"
+        : statuses.includes("completed")
+          ? "completed"
+          : statuses.includes("cancelled")
+            ? "cancelled"
+            : "failed",
+    reviewers: started.length,
+  });
+}
+
+export function summarizeReview(
+  record: { id: string; environmentId: string },
+  workflow: MultiReviewWorkflow,
+  context: WorkContext,
+): WorkRecord {
+  const outcome = reviewOutcome(workflow.phase);
+  const startedAt = time(workflow.createdAt);
+  // Not on a Multi Review yet; see TestSource.
+  const source = workflow as TestSource;
+  const runs = inOrder(byId(testRuns(source, 1)));
+  const review = reviewersStep(workflow);
+  const ordered = inOrder([
+    ...Object.entries(isRecord(workflow.stepRuntimes) ? workflow.stepRuntimes : {}).flatMap(
+      ([kind, runtime]) =>
+        isRecord(runtime)
+          ? [
+              step({
+                step: REVIEW_STEPS[kind] ?? safeText(kind, 64),
+                round: 1,
+                startedAt: time(runtime.startedAt),
+                endedAt: time(runtime.completedAt),
+                result: runtime.completedAt ? "completed" : "unfinished",
+              }),
+            ]
+          : [],
+    ),
+    ...(review ? [review] : []),
+    ...runs.map(runStep),
+  ]);
+  const steps = closeLastStep(ordered, outcome);
+  const last = steps.at(-1);
+  // A runtime says when a turn stopped, not whether it failed.
+  if ((outcome === "failed" || outcome === "cancelled") && last?.result === "completed") {
+    if (last.step !== "review") steps[steps.length - 1] = { ...last, result: UNKNOWN };
+  }
+  const running = workflow.phase === "paused" ? workflow.pausedFromPhase : workflow.phase;
+  // A review whose steps recorded no time still says where it stopped.
+  const reached =
+    (outcome === "stopped" && running ? REVIEW_PHASE_STEPS[running] : undefined) ??
+    lastStep(steps) ??
+    UNKNOWN;
+  const lastEnd = steps
+    .map((entry) => entry.endedAt)
+    .filter((at) => at !== UNKNOWN)
+    .sort()
+    .at(-1);
+  const endedAt = time(context.endedAt ?? (outcome === "stopped" ? undefined : lastEnd));
+  const selected = selectedTests(source.changeTests);
+  return bounded({
+    version: WORK_HISTORY_VERSION,
+    kind: "multi-review",
+    id: record.id,
+    projectId: workflow.projectId,
+    environmentId: record.environmentId,
+    environmentName: safeText(context.environment?.name),
+    ticket: context.ticket ?? UNKNOWN,
+    startedAt,
+    endedAt,
+    elapsedMs: elapsed(startedAt, endedAt),
+    outcome,
+    reachedStep: reached,
+    rounds: 1,
+    testOrder:
+      source.testOrder === "after-fixes" || source.testOrder === "before-review"
+        ? source.testOrder
+        : UNKNOWN,
+    change: changeSize(context, workflow.reviewPackage),
+    waitedMs: sum(runs.map((run) => run.waitedMs)),
+    steps,
+    tests: { runs, ...(selected ? { selected } : {}) },
+    pullRequest: pullRequest(undefined, context.environment),
+    recordedAt: context.now.toISOString(),
+  });
+}

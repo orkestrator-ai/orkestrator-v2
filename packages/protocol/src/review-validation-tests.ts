@@ -102,6 +102,8 @@ export interface ReviewValidationTestReport {
   omitted: number;
   /** From the review package's failure triage, when one was sealed for this run. */
   verdicts?: ReviewValidationTestVerdict[];
+  /** The triage found that the listed failures do not explain the whole failure. */
+  unattributed?: boolean;
 }
 
 const object = (v: unknown): v is Record<string, unknown> =>
@@ -165,6 +167,7 @@ export function isReviewValidationTestReport(value: unknown): value is ReviewVal
     value.tests.length <= REVIEW_VALIDATION_TESTS_MAX &&
     value.tests.every(isReviewValidationTestCase) &&
     uint(value.omitted) &&
+    (value.unattributed === undefined || typeof value.unattributed === "boolean") &&
     (value.verdicts === undefined ||
       (Array.isArray(value.verdicts) &&
         value.verdicts.length <= REVIEW_VALIDATION_TEST_VERDICTS_MAX &&

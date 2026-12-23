@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   changeTestSizeText,
+  countChangeTests,
   handOverTests,
   isChangeTestState,
   newChangeTestState,
   parseSubmittedTestList,
+  unsettledChangeTests,
   type SubmittedTestList,
 } from "./change-tests.js";
 import { parseImplementationHandover } from "./implementation-handover.js";
@@ -88,6 +90,20 @@ describe("a change's test state", () => {
     };
     expect(isChangeTestState({ ...state, items: [item] })).toBe(true);
     expect(isChangeTestState({ ...state, items: [item, item] })).toBe(false);
+  });
+
+  test("a file that skipped every test needs a result; a suite left out does not", () => {
+    const item = (id: string, kind: "file" | "command") => ({
+      id,
+      kind,
+      target: id,
+      addedBy: "build" as const,
+      reason: "",
+      status: "skipped" as const,
+    });
+    const state = { ...newChangeTestState(), items: [item("a", "file"), item("b", "command")] };
+    expect(unsettledChangeTests(state).map(({ id }) => id)).toEqual(["a"]);
+    expect(countChangeTests(state)).toMatchObject({ skipped: 1, unsettled: 1 });
   });
 
   test("states its size against the whole suite", () => {

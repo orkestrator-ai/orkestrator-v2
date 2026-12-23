@@ -206,7 +206,9 @@ export const CHANGE_TEST_SOURCE_LABELS: Record<ChangeTestSource, string> = {
 
 /**
  * - `pending`: has not run, or its result no longer applies.
- * - `skipped`: it ran and every test in it skipped itself.
+ * - `skipped`: nothing in it ran. A file whose every test skipped itself still
+ *   needs a result; a suite the project's own rules leave out for this change
+ *   does not.
  * - `unfinished`: it started, or should have, and gave no result.
  */
 export const CHANGE_TEST_STATUSES = [
@@ -407,9 +409,16 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
   );
 }
 
+/** Whether every test of a listed file skipped itself, so nothing was tested. */
+export function isSkippedTestFile(item: ChangeTestItem): boolean {
+  return item.kind === "file" && item.status === "skipped";
+}
+
 /** Entries that keep a build from passing because they gave no result. */
 export function unsettledChangeTests(state: ChangeTestState): ChangeTestItem[] {
-  return state.items.filter((item) => item.status === "pending" || item.status === "unfinished");
+  return state.items.filter(
+    (item) => item.status === "pending" || item.status === "unfinished" || isSkippedTestFile(item),
+  );
 }
 
 /** A failed entry the evidence says was already broken, or is not the change's. */
@@ -431,7 +440,9 @@ export interface ChangeTestCounts {
   passed: number;
   failed: number;
   preExisting: number;
+  /** Suites the project's rules leave out for this change. */
   skipped: number;
+  /** Entries without a result, files that skipped themselves included. */
   unsettled: number;
   addedByOrkestrator: number;
 }
@@ -445,7 +456,7 @@ export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
     passed: count((item) => item.status === "passed"),
     failed: blockingChangeTestFailures(state).length,
     preExisting: count(isPreExistingChangeTestFailure),
-    skipped: count((item) => item.status === "skipped"),
+    skipped: count((item) => item.status === "skipped" && !isSkippedTestFile(item)),
     unsettled: unsettledChangeTests(state).length,
     addedByOrkestrator: count(
       (item) => item.addedBy === "orkestrator" || item.addedBy === "project-rule",

@@ -7,6 +7,8 @@
  */
 import {
   CHANGE_TEST_LIMITS,
+  isPreExistingChangeTestFailure,
+  isSkippedTestFile,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
@@ -25,6 +27,7 @@ export const MAX_TEST_RUN_ATTEMPTS = 3;
 
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+const ALL_SKIPPED = "Every test in this file skipped itself.";
 const VERDICT_RANK: Record<ValidationFailureVerdict, number> = {
   unrelated: 0,
   undetermined: 1,
@@ -88,6 +91,48 @@ function failingNames(names: string[]): string {
   return `Failed: ${unique.slice(0, 3).join("; ")}${rest > 0 ? ` and ${rest} more` : ""}`;
 }
 
+/** How the validation worker words the two skips that need no run of their own. */
+const COVERED_BY = /^Covered by ([A-Za-z0-9_-]+) \(/;
+const ON_DEMAND_NOT_RUN = "On demand, not run:";
+
+/** The passed command whose run included this skipped one. */
+function coveringResult(
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+): ReviewValidationResult | undefined {
+  const id =
+    result.status === "skipped" ? COVERED_BY.exec(result.limitation?.trim() ?? "")?.[1] : undefined;
+  return run.results.find(
+    (candidate) =>
+      candidate.id === id &&
+      candidate.status === "passed" &&
+      // A replacement that ran in its place covers less.
+      (candidate.executedCommand === undefined || candidate.executedCommand === candidate.command),
+  );
+}
+
+/** What a suite the project's rules left out means for the reader, or undefined. */
+export function leftOutSuiteNote(item: ChangeTestItem): string | undefined {
+  return item.kind !== "file" && item.status === "skipped"
+    ? clip(
+        `\`${clip(item.target, 200)}\`: ${item.detail ?? "not run for this change."}`,
+        CHANGE_TEST_LIMITS.note,
+      )
+    : undefined;
+}
+
+const failedVerdicts = (report: ReviewValidationTestReport | undefined): Verdict[] =>
+  (report?.verdicts ?? []).filter((entry) => entry.outcome === "failed");
+
+/** Whether something in the command failed that no named test accounts for. */
+function hasUnexplainedFailure(report: ReviewValidationTestReport | undefined): boolean {
+  return (
+    report?.unattributed === true ||
+    report?.summary?.partial === true ||
+    (report?.summary?.failed ?? 0) > failedVerdicts(report).length
+  );
+}
+
 function settleCommand(
   items: ChangeTestItem[],
   result: ReviewValidationResult,
@@ -95,6 +140,21 @@ function settleCommand(
   report: ReviewValidationTestReport | undefined,
 ): void {
   const limitation = result.limitation?.trim();
+  const covering = coveringResult(result, run);
+  if (covering) {
+    for (const item of items) {
+      settle(item, result, run, {
+        status: "passed",
+        detail: `Ran as part of \`${covering.command}\`.`,
+      });
+      delete item.durationMs;
+    }
+    return;
+  }
+  if (result.status === "skipped" && limitation?.startsWith(ON_DEMAND_NOT_RUN)) {
+    for (const item of items) settle(item, result, run, { status: "skipped", detail: limitation });
+    return;
+  }
   const ended = result.status === "passed" || result.status === "failed";
   const files = items.every((item) => item.kind === "file");
   if (!ended && !(files && report?.tests.length)) {
@@ -110,8 +170,9 @@ function settleCommand(
     }
     return;
   }
-  const verdicts = (report?.verdicts ?? []).filter((entry) => entry.outcome === "failed");
+  const verdicts = failedVerdicts(report);
   if (!files) {
+    const judgement = judged(verdicts);
     for (const item of items) {
       if (result.status === "passed") {
         settle(item, result, run, { status: "passed" });
@@ -120,8 +181,11 @@ function settleCommand(
       const named = verdicts.map((entry) => entry.name);
       settle(item, result, run, {
         status: "failed",
-        // Failures no test explains (a type or lint error) stay open.
-        ...judged(verdicts),
+        // Failures no test explains (a type or lint error, a crash) stay open,
+        // even beside named ones the change did not cause.
+        ...(judgement.verdict === "unrelated" && hasUnexplainedFailure(report)
+          ? { verdict: "undetermined" as const }
+          : judgement),
         detail:
           named.length > 0 ? failingNames(named) : limitation || `Exit code ${result.exitCode}.`,
       });
@@ -158,7 +222,7 @@ function settleCommand(
       settle(item, result, run, {
         status: skipped ? "skipped" : "passed",
         durationMs,
-        ...(skipped ? { detail: "Every test in this file skipped itself." } : {}),
+        ...(skipped ? { detail: ALL_SKIPPED } : {}),
       });
     } else if (result.status === "passed" && !(complete && anyMatched)) {
       settle(item, result, run, { status: "passed" });
@@ -177,6 +241,17 @@ function settleCommand(
   // crash, or a runner that names nothing. Every file it left without a
   // result has to answer for it, or all of them when each one passed.
   const open = items.filter((item) => item.status === "unfinished");
+  // A runner may refuse a file that skipped itself, which looks the same as a
+  // crash. The skipped file blocks either way; the others run again without it.
+  if (open.length === 0 && complete && items.some((item) => item.status === "skipped")) {
+    for (const item of items.filter((entry) => entry.status === "passed")) {
+      settle(item, result, run, {
+        status: "unfinished",
+        detail: "Its command failed, perhaps only because another file in it skipped itself.",
+      });
+    }
+    return;
+  }
   for (const item of open.length > 0 ? open : items) {
     settle(item, result, run, {
       status: "failed",
@@ -190,13 +265,15 @@ function settleCommand(
 function suiteFailures(
   report: ReviewValidationTestReport | undefined,
 ): Map<string, { verdicts: Verdict[]; names: string[] }> | null {
-  const failed = (report?.verdicts ?? []).filter((entry) => entry.outcome === "failed");
-  // Only a complete account may replace the suite's own failure.
+  const failed = failedVerdicts(report);
+  // Only a complete account may replace the suite's own failure. A list cut at
+  // its bound still is one: failures are kept first, and the summary counts
+  // them all. Files it does not show are settled as such (`settleCovered`).
   if (
     failed.length === 0 ||
     failed.some((entry) => !entry.file) ||
-    !report?.summary ||
-    report.summary.failed > failed.length
+    report?.summary?.source !== "junit" ||
+    hasUnexplainedFailure(report)
   ) {
     return null;
   }
@@ -211,9 +288,10 @@ function suiteFailures(
 }
 
 /**
- * A failed suite whose failures all name a file is replaced by those files, so
- * a repair repeats them and not the whole suite. The suite entry stays as
- * run, with a note of what failed in it.
+ * A failed suite whose named files explain the whole failure is replaced by
+ * those files, so a repair repeats them and not the suite. The suite entry
+ * stays as run, with a note of what failed in it. Any other failed suite stays
+ * failed and runs again after the repair.
  */
 function splitSuiteFailure(
   state: ChangeTestState,
@@ -250,6 +328,68 @@ function splitSuiteFailure(
     status: "passed",
     detail: `Every test passed except in ${failures.size} ${failures.size === 1 ? "file" : "files"}, listed separately.`,
   });
+}
+
+/** Finds a file's cases in a suite's report, which may hold thousands of files. */
+function casesByFile(
+  report: ReviewValidationTestReport | undefined,
+): (target: string) => ReviewValidationTestCase[] {
+  const files = new Map<string, ReviewValidationTestCase[]>();
+  for (const test of report?.tests ?? []) {
+    if (!test.file) continue;
+    const known = files.get(test.file);
+    if (known) known.push(test);
+    else files.set(test.file, [test]);
+  }
+  return (target) =>
+    files.get(target) ??
+    [...files].filter(([file]) => samePath(file, target)).flatMap(([, cases]) => cases);
+}
+
+/**
+ * Settles the files a suite ran in their place. A passed suite vouches for
+ * them unless its complete report leaves one out; a failed one only for the
+ * files its report shows.
+ */
+function settleCovered(
+  covered: ChangeTestItem[],
+  suite: ChangeTestItem,
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+  report: ReviewValidationTestReport | undefined,
+): void {
+  const casesOf = casesByFile(report);
+  const reported = covered.map((item) => ({ item, cases: casesOf(item.target) }));
+  const whole = report?.summary?.source === "junit" && !report.summary.partial && !report.omitted;
+  const vouches =
+    suite.status === "passed" &&
+    result.status !== "failed" &&
+    !(whole && reported.some(({ cases }) => cases.length > 0));
+  for (const { item, cases } of reported) {
+    const own = failedVerdicts(report).filter((entry) => samePath(entry.file, item.target));
+    const failing = cases.filter((test) => test.status === "failed");
+    if (result.status === "failed" && (own.length > 0 || failing.length > 0)) {
+      settle(item, result, run, {
+        status: "failed",
+        ...judged(own),
+        detail: failingNames([...own, ...failing].map((entry) => entry.name)),
+      });
+    } else if (whole && cases.length > 0 && cases.every((test) => test.status === "skipped")) {
+      settle(item, result, run, { status: "skipped", detail: ALL_SKIPPED });
+    } else if (vouches || cases.some((test) => test.status === "passed")) {
+      settle(item, result, run, {
+        status: "passed",
+        detail: `Ran as part of \`${suite.target}\`.`,
+      });
+    } else {
+      settle(item, result, run, {
+        status: "unfinished",
+        detail: `\`${suite.target}\` gave no result for this file.`,
+      });
+    }
+    // The suite's time is not this file's.
+    delete item.durationMs;
+  }
 }
 
 /** Records that a run started for these entries. */
@@ -309,27 +449,41 @@ export function settleTestRun(
     const suite = own.length === 1 && own[0]!.kind === "command" ? own[0]! : undefined;
     if (!suite) continue;
     if (suite.status === "failed") splitSuiteFailure(state, suite, result, run, report);
-    for (const covered of mine.filter((item) => item.coveredBy === suite.id)) {
-      // `splitSuiteFailure` already settled the files that failed.
-      if (covered.status !== "pending") continue;
-      if (suite.status === "passed") {
-        settle(covered, result, run, {
-          status: "passed",
-          detail: `Ran as part of \`${suite.target}\`.`,
-        });
-        // The suite's time is not this file's.
-        delete covered.durationMs;
-      } else {
-        settle(covered, result, run, {
-          status: "unfinished",
-          detail: `\`${suite.target}\` gave no result for this file.`,
-        });
-      }
-    }
+    // `splitSuiteFailure` already settled the files that failed.
+    settleCovered(
+      mine.filter((item) => item.coveredBy === suite.id && item.status === "pending"),
+      suite,
+      result,
+      run,
+      report,
+    );
   }
+  const leftOut = mine.flatMap((item) => leftOutSuiteNote(item) ?? []);
+  state.notCovered = [...new Set([...leftOut, ...state.notCovered])].slice(
+    0,
+    CHANGE_TEST_LIMITS.notes,
+  );
   const entry = state.runs.find((candidate) => candidate.runId === run.id);
   if (entry) entry.completedAt = run.completedAt ?? new Date().toISOString();
 }
+
+/**
+ * Puts entries back in the queue. A file stays with the suite that runs it
+ * when that suite is queued again too, so it does not run twice.
+ */
+function requeue(items: ChangeTestItem[], reason: (item: ChangeTestItem) => string): number {
+  const queued = new Set(items.map((item) => item.id));
+  for (const item of items) {
+    item.rerunReason = clip(reason(item), CHANGE_TEST_LIMITS.reason);
+    item.status = "pending";
+    if (item.coveredBy && !queued.has(item.coveredBy)) delete item.coveredBy;
+  }
+  return items.length;
+}
+
+/** An entry that never started (no such file) gains nothing from a rerun. */
+const gaveNoResult = (item: ChangeTestItem): boolean =>
+  item.status === "unfinished" && item.runId !== undefined;
 
 /**
  * Puts entries without a result back in the queue. Returns how many another
@@ -337,17 +491,25 @@ export function settleTestRun(
  */
 export function requeueUnfinished(state: ChangeTestState): number {
   if (state.attempts >= MAX_TEST_RUN_ATTEMPTS) return 0;
-  let count = 0;
-  for (const item of state.items) {
-    // An entry that never started (no such file) gains nothing from a rerun.
-    if (item.status !== "unfinished" || !item.runId) continue;
-    item.status = "pending";
-    item.rerunReason = clip(
-      `It gave no result the first time: ${item.detail ?? "the run stopped"}`,
-      CHANGE_TEST_LIMITS.reason,
-    );
-    delete item.coveredBy;
-    count += 1;
-  }
-  return count;
+  return requeue(
+    state.items.filter(gaveNoResult),
+    (item) => `It gave no result the first time: ${item.detail ?? "the run stopped"}`,
+  );
+}
+
+/**
+ * Queues everything that keeps the build from passing again, for a person who
+ * retries the step: the cause may be outside the code.
+ */
+export function requeueForRetry(state: ChangeTestState): number {
+  state.attempts = 0;
+  return requeue(
+    state.items.filter(
+      (item) =>
+        gaveNoResult(item) ||
+        isSkippedTestFile(item) ||
+        (item.status === "failed" && !isPreExistingChangeTestFailure(item)),
+    ),
+    () => "The Test step was retried.",
+  );
 }

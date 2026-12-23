@@ -117,7 +117,7 @@ export function recordRewind(
 /**
  * The verdict of the verification that sent the pipeline into `iteration`'s
  * fix, read from the live run. Undefined for records written before verify
- * sessions kept their verdict.
+ * sessions kept their verdict, and when no verification rejected the work.
  */
 export function verificationFeedbackBefore(
   pipeline: Pick<BuildPipeline, "sessions">,
@@ -129,6 +129,7 @@ export function verificationFeedbackBefore(
       session.phase === "verify" &&
       session.iteration === iteration - 1 &&
       !isSupersededPipelineSession(session) &&
+      session.verificationResult !== "pass" &&
       session.verificationFeedback !== undefined
     ) {
       return session.verificationFeedback;

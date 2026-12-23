@@ -254,13 +254,80 @@ describe("a build that tests after its fixes", () => {
     });
   });
 
-  test("a project without any test may pass once the reason is on record", async () => {
+  test("a project without any test does not pass on a reason, only on a command that ran", async () => {
     const repo = repository([]);
     repo.suiteFiles = 0;
+    repo.changed = ["app/main.py"];
     await withNewOrderBuild(repo, async (build) => {
+      const ended = await build.until(failed);
+      expect(ended.error).toContain("The test list is empty");
+      expect(stages(ended)).not.toContain("verify");
+      expect(repo.ran).toEqual([]);
+      const compile = { kind: "command" as const, target: "make build", reason: "Compiles it." };
+      repo.handovers = [{ list: testList([], { tests: [compile] }) }];
+      await build.service.retryStage(build.id);
       const done = await build.until(complete);
-      expect(done.changeTests!.notCovered[0]).toContain("No test runs for this change.");
-      expect(repo.ran.map(({ command }) => command)).toEqual(["bun run lint"]);
+      expect(repo.ran.map(({ command }) => command)).toEqual(["bun run lint", "make build"]);
+      expect(done.changeTests!.notCovered.join()).toContain("cannot trace tests for app/main.py");
+    });
+  });
+
+  test("a file that skips all its tests blocks the build until the project says it cannot run", async () => {
+    const repo = repository(["src/app.test.ts", "src/live.test.ts"]);
+    repo.outcomes.set("src/live.test.ts", "skips-itself");
+    repo.handovers.push({ list: testList(["src/app.test.ts"]), commit: commit("b") });
+    await withNewOrderBuild(repo, async (build) => {
+      const fixing = await build.until((value) => value.phase === "reworking");
+      expect(item(fixing, "src/live.test.ts")!.status).toBe("skipped");
+      expect(prompt(build, "rework")).toContain("src/live.test.ts");
+      expect(prompt(build, "rework")).toContain('`"command": null`');
+      repo.rules = JSON.stringify({
+        runners: [{ files: ["src/live.test.ts"], command: null, reason: "it needs an account" }],
+      });
+      const done = await build.until(complete);
+      expect(item(done, "src/live.test.ts")).toBeUndefined();
+      expect(done.changeTests!.notCovered.join()).toContain(
+        "src/live.test.ts: not run, because it needs an account.",
+      );
+    });
+  });
+
+  test("a file that keeps skipping itself never reaches Verify", async () => {
+    const repo = repository(["src/live.test.ts"]);
+    repo.outcomes.set("src/live.test.ts", "skips-itself");
+    await withNewOrderBuild(repo, async (build) => {
+      const stopped = await build.until(paused);
+      expect(stopped.error).toContain("src/live.test.ts");
+      expect(stages(stopped)).not.toContain("verify");
+    });
+  });
+
+  test("suites the worker skips as covered or not needed do not block", async () => {
+    const repo = repository();
+    const command = (target: string) => ({ kind: "command" as const, target, reason: "Covers." });
+    repo.handovers = [
+      {
+        list: testList([], { tests: [command("bun run all"), command("bun run part")] }),
+        commit: commit("a"),
+      },
+    ];
+    await withNewOrderBuild(repo, async (build) => {
+      await build.until((value) => value.phase === "reviewing");
+      repo.holdRuns = true;
+      const running = await build.until(testing);
+      const id = running.validationRun!.results.find((one) => one.command === "bun run all")!.id;
+      repo.workerSkips.set("bun run part", `Covered by ${id} (repository-declared coverage)`);
+      repo.workerSkips.set("bun run lint", "On demand, not run: no changed file matches it.");
+      repo.holdRuns = false;
+      const done = await build.until(complete);
+      expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+      expect(item(done, "bun run part")).toMatchObject({
+        status: "passed",
+        detail: "Ran as part of `bun run all`.",
+      });
+      expect(item(done, "bun run lint")!.status).toBe("skipped");
+      expect(done.changeTests!.runs).toHaveLength(1);
+      expect(done.changeTests!.notCovered.join()).toContain("On demand, not run");
     });
   });
 
@@ -367,6 +434,78 @@ describe("the Test step's controls", () => {
       const live = done.sessions.filter((session) => !session.supersededBy);
       expect(live.map((session) => session.phase)).toEqual(["build", "review", "verify", "pr"]);
       expect(done.rewinds).toHaveLength(1);
+    });
+  });
+
+  test("restarting Fix before it finishes keeps the rejection it answers", async () => {
+    const repo = repository();
+    repo.verdicts = [{ complete: false, rationale: "The empty state is missing." }];
+    repo.handovers.push({ list: testList(["src/empty.test.ts"]), commit: commit("b") });
+    await withNewOrderBuild(repo, async (build) => {
+      build.provider.runningPhases.add("rework");
+      const fixing = await build.until((value) =>
+        value.sessions.some(({ phase, status }) => phase === "rework" && status === "running"),
+      );
+      const before = build.provider.sent.length;
+      await build.service.restartStep(build.id, fixing.sessions.at(-1)!.sessionKey);
+      const again = await build.until(() => build.provider.sent.length > before);
+      expect(prompt(build, "rework")).toContain("The empty state is missing.");
+      expect(again.verificationFeedback).toBe("The empty state is missing.");
+      build.provider.runningPhases.clear();
+      const done = await build.until(complete);
+      expect(done.verificationResult).toBe("pass");
+    });
+  });
+
+  test("restarting a Fix that answers failed tests brings up no old rejection", async () => {
+    const repo = repository();
+    repo.outcomes.set("src/app.test.ts", "failed");
+    repo.handovers.push({ list: testList(["src/app.test.ts"]), commit: commit("b") });
+    await withNewOrderBuild(repo, async (build) => {
+      build.provider.runningPhases.add("rework");
+      const fixing = await build.until((value) =>
+        value.sessions.some(({ phase, status }) => phase === "rework" && status === "running"),
+      );
+      const before = build.provider.sent.length;
+      await build.service.restartStep(build.id, fixing.sessions.at(-1)!.sessionKey);
+      const again = await build.until(() => build.provider.sent.length > before);
+      expect(prompt(build, "rework")).toContain("src/app.test.ts [related]");
+      expect(again.verificationResult).toBeUndefined();
+    });
+  });
+
+  test("Verify started again at a newer commit first tests what that commit affects", async () => {
+    const repo = repository(["src/app.test.ts", "src/other.test.ts"]);
+    repo.affected = [{ from: commit("a"), file: "src/app.test.ts", via: "src/app.ts" }];
+    await withNewOrderBuild(repo, async (build) => {
+      build.provider.runningPhases.add("verify");
+      const verifying = await build.until((value) => value.sessions.at(-1)?.phase === "verify");
+      repo.head = commit("c");
+      build.phases.length = 0;
+      await build.service.restartStep(build.id, verifying.sessions.at(-1)!.sessionKey);
+      build.provider.runningPhases.clear();
+      const done = await build.until(complete);
+      expect(done.changeTests!.headRef).toBe(commit("c"));
+      expect(runs(repo, "src/app.test.ts")).toBe(2);
+      expect(item(done, "src/app.test.ts")!.headRef).toBe(commit("c"));
+      expect(runs(repo, "src/other.test.ts")).toBe(1);
+      const live = done.sessions.filter((session) => !session.supersededBy);
+      expect(live.map((session) => session.phase)).toEqual(["build", "review", "verify", "pr"]);
+    });
+  });
+
+  test("Retry runs the tests again when the runner itself had failed", async () => {
+    const repo = repository();
+    repo.runnerCrashes = 3;
+    await withNewOrderBuild(repo, async (build) => {
+      const ended = await build.until(failed);
+      expect(ended.error).toContain("The test runner was killed");
+      expect(runs(repo, "src/app.test.ts")).toBe(3);
+      await build.service.retryStage(build.id);
+      const done = await build.until(complete);
+      expect(runs(repo, "src/app.test.ts")).toBe(4);
+      expect(item(done, "src/app.test.ts")!.rerunReason).toBe("The Test step was retried.");
+      expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
     });
   });
 

@@ -82,6 +82,7 @@ if (reference && /^[a-f0-9]{64}$/.test(reference.sha256)) {
           verdict: failure.verdict,
           reasons: failure.reasons.slice(0, 32),
         }));
+        if (entry.unattributed === true || entry.omittedFailures > 0) report.unattributed = true;
       }
     }
   } catch {}

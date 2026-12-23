@@ -1,3 +1,4 @@
+import { Glob } from "bun";
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -46,6 +47,29 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
     const support = "e2e/agent-testing/process-tree.test.ts";
     expect(runnerOf(support)).toContain("test:files");
     expect(matchesAny(support, config.fullSuite!.except)).toBe(false);
+  });
+
+  test("never take a file that only skips itself for one that ran", () => {
+    // `--allow-skipped` would let such a file pass the Test step.
+    expect(runnerOf("apps/backend/src/any.test.ts")).toBe("mise run test:files -- {files}");
+    const gated = config.runners.find(({ reason }) => reason?.includes("environment variable"))!;
+    expect(gated.command).toBeNull();
+    const files = gated.files.flatMap((pattern) =>
+      pattern.includes("*") ? [...new Glob(pattern).scanSync(root)] : [pattern],
+    );
+    expect(files.length).toBeGreaterThan(gated.files.length);
+    for (const file of files) {
+      const source = existsSync(path.join(root, file))
+        ? readFileSync(path.join(root, file), "utf8")
+        : "";
+      expect({ file, optIn: /process\.env/.test(source) && /skip/i.test(source) }).toEqual({
+        file,
+        optIn: true,
+      });
+      expect(runnerOf(file)).toBeNull();
+    }
+    // Skipped for want of a tool or a platform, not by choice: these do run.
+    expect(runnerOf("apps/backend/tests/tmux-socket-owner-live.test.ts")).toContain("test:files");
   });
 
   test("name only mise tasks and files that exist", () => {

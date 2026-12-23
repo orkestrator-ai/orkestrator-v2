@@ -7,7 +7,9 @@
  * - `before-review`: the project's full validation runs before every review.
  *
  * The choice is `pipelineTestOrder` in the project's repository settings;
- * absent is the default, for new and existing projects alike. A build records
+ * absent is the default, for new and existing projects alike. The user decided
+ * that on 2026-12-23, in place of an opt-in setting (`docs/architecture/
+ * test-step.md`, "Decisions"). A build records
  * its order when it starts (`BuildPipeline.testOrder`) and keeps it, so a
  * build that was running before this setting existed keeps the order it had.
  *

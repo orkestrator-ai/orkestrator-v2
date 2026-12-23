@@ -52,6 +52,18 @@ describe("PipelineTestStep", () => {
     expect(rows[0]).toContain("2 type errors");
   });
 
+  test("a file that skipped itself counts as open; a suite that is not needed does not", () => {
+    const state = changeTests();
+    state.items[1] = { ...state.items[1]!, status: "skipped" };
+    state.items[2] = { ...state.items[2]!, kind: "command", target: "e2e", status: "skipped" };
+    render(<PipelineTestStep state={state} />);
+    expect(text()).toContain("1 passed · 1 not needed · 1 without a result");
+    const rows = screen
+      .getAllByRole("listitem")
+      .flatMap((row) => row.textContent?.match(/^(skipped itself|not needed|passed)/)?.[0] ?? []);
+    expect(rows).toEqual(["skipped itself", "not needed", "passed"]);
+  });
+
   test("keeps a long list short until the reader asks for it", () => {
     const items = Array.from({ length: 90 }, (_, index): ChangeTestItem => ({
       id: `t${index}`,

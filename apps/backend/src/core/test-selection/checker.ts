@@ -13,6 +13,7 @@
 import {
   CHANGE_TEST_LIMITS,
   isPreExistingChangeTestFailure,
+  isSkippedTestFile,
   type ChangeTestItem,
   type ChangeTestSource,
   type ChangeTestState,
@@ -26,6 +27,7 @@ import {
   type ChangeTestConfig,
 } from "./config.js";
 import type { ChangeTestScan } from "./scanner.js";
+import { leftOutSuiteNote } from "./settle.js";
 
 /** A changed file with more direct tests than this is named as the reason for the list's size. */
 export const WIDELY_USED_TESTS = 25;
@@ -43,7 +45,7 @@ const OTHER_CODE =
   /\.(?:py|go|rs|rb|java|kt|kts|swift|m|mm|c|cc|cpp|h|hpp|cs|php|scala|ex|exs|dart|lua|sh|sql|vue|svelte)$/;
 
 export const EMPTY_TEST_LIST_PROBLEM =
-  "The test list is empty, but this change edits code. Name the tests that cover it.";
+  "The test list is empty, but this change edits code. Name a test file or a command that checks it.";
 export const NO_TEST_FILES_COMMAND_PROBLEM =
   "The test list names test files, but not how this project runs them. Set testFilesCommand, with {files} where the paths go.";
 
@@ -76,8 +78,8 @@ function runnerFor(file: string, config: ChangeTestConfig) {
 
 /**
  * Marks each earlier result that no longer holds at the scanned commit. An
- * unfinished or failing entry always runs again; a passed one only when a
- * commit since its run could change its result.
+ * unfinished or failing entry, or a file that skipped itself, always runs
+ * again; a passed one only when a commit since its run could change its result.
  */
 function carryResults(
   items: ChangeTestItem[],
@@ -109,6 +111,9 @@ function carryResults(
         : again(`It failed at ${short(item.headRef)}, before the repair.`);
     }
     if (item.headRef === scan.head) return item;
+    if (isSkippedTestFile(item)) {
+      return again(`Every test in it skipped itself at ${short(item.headRef)}.`);
+    }
     const since = scan.since.find((entry) => entry.headRef === item.headRef);
     if (!since)
       return again(`The commit it ran at (${short(item.headRef)}) could not be compared.`);
@@ -250,8 +255,25 @@ export function checkTestList(input: {
   const relisted = new Set(
     handovers.flatMap(({ list }) => list.tests.map((test) => `${test.kind}\0${test.target}`)),
   );
+  const unrunnable = new Map<string, string[]>();
+  const cannotRun = (file: string, why: string): void => {
+    unrunnable.set(why, [...(unrunnable.get(why) ?? []), file]);
+  };
+  const unrunnableReason = (file: string): string | undefined => {
+    const runner = runnerFor(file, config);
+    return runner?.command === null
+      ? (runner.reason ?? "the project's rules say they cannot run here")
+      : undefined;
+  };
   const kept = input.state.items.filter((item) => {
     if (item.kind === "file" && deleted.has(item.target)) return false;
+    // The way out for a file that skips itself on this machine: the project's
+    // rules now say so. A file that ever ran here stays.
+    const why = isSkippedTestFile(item) ? unrunnableReason(item.target) : undefined;
+    if (why) {
+      cannotRun(item.target, why);
+      return false;
+    }
     if (relisted.has(`${item.kind}\0${item.target}`)) return true;
     if (newest && isUnusableEntry(item, missing)) return false;
     if (item.kind === "file" && missing.has(item.target) && item.addedBy === "orkestrator") {
@@ -292,21 +314,21 @@ export function checkTestList(input: {
     return item;
   };
 
+  const untraced = changed.filter((file) => !TRACEABLE_CODE.test(file) && OTHER_CODE.test(file));
   const described = new Map(scan.files.map((file) => [file.file, file]));
-  const unrunnable = new Map<string, string[]>();
   let needsFilesCommand = false;
+  const leftOut: string[] = [];
   const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
-    const runner = runnerFor(file, config);
-    if (runner && runner.command === null) {
-      const why = runner.reason ?? "the project's rules say they cannot run here";
-      unrunnable.set(why, [...(unrunnable.get(why) ?? []), file]);
+    const forbidden = unrunnableReason(file);
+    if (forbidden) {
+      cannotRun(file, forbidden);
       return;
     }
+    const runner = runnerFor(file, config);
     const kind = described.get(file)?.runner;
     if (!runner && !submission.testFilesCommand && (kind !== "bun" || !scan.bunProject)) {
       if (addedBy === "orkestrator") {
-        const why = "the project does not say how to run them on their own";
-        unrunnable.set(why, [...(unrunnable.get(why) ?? []), file]);
+        cannotRun(file, "the project does not say how to run them on their own");
         return;
       }
       needsFilesCommand = true;
@@ -319,6 +341,12 @@ export function checkTestList(input: {
     for (const { by, list } of handovers) {
       for (const test of list.tests) {
         if (test.kind === "command") {
+          const rule = config.onDemand.find((entry) => entry.command === test.target);
+          if (rule && !changed.some((file) => matchesAny(file, rule.when))) {
+            // The worker would skip it, so it cannot stand for a test.
+            leftOut.push(test.target);
+            continue;
+          }
           add("command", test.target, by, test.reason);
         } else if (directories.has(test.target)) {
           for (const file of directories.get(test.target)!) addFile(file, by, test.reason);
@@ -450,10 +478,18 @@ export function checkTestList(input: {
       const unique = [...new Set(files)];
       notCovered.push(`${names(unique)}: not run, because ${why}.`);
     }
+    for (const command of new Set(leftOut)) {
+      notCovered.push(
+        `\`${command}\`: not run, because the project runs it only when other files change.`,
+      );
+    }
+    for (const item of items) {
+      const note = leftOutSuiteNote(item);
+      if (note) notCovered.push(note);
+    }
     if (scan.untested.length > 0) {
       notCovered.push(`No test uses these changed files directly: ${names(scan.untested)}.`);
     }
-    const untraced = changed.filter((file) => !TRACEABLE_CODE.test(file) && OTHER_CODE.test(file));
     if (untraced.length > 0) {
       notCovered.push(
         `Orkestrator cannot trace tests for ${names(untraced)}, so it relied on the handed-over list and the project's rules there.`,
@@ -477,7 +513,10 @@ export function checkTestList(input: {
     notCovered.push(...submission.notCovered);
   }
 
-  const tests = items.filter((item) => item.kind !== "check");
+  // A suite the rules left out ran nothing, so it does not stand for a test.
+  const tests = items.filter(
+    (item) => item.kind !== "check" && leftOutSuiteNote(item) === undefined,
+  );
   const named = tests.some((item) => item.addedBy === "build" || item.addedBy === "fix");
   const editsCode = changed.some(
     (file) =>
@@ -490,19 +529,21 @@ export function checkTestList(input: {
   if (!documentationOnly && !named && (editsCode || !reason)) problem = EMPTY_TEST_LIST_PROBLEM;
   else if (needsFilesCommand) problem = NO_TEST_FILES_COMMAND_PROBLEM;
   // Asked once and answered with a reason: the change goes on with what
-  // Orkestrator found, or, in a project without any test, with none. Both are
-  // stated; neither counts as covered.
+  // Orkestrator and the project's rules found. That has to be something, and
+  // code tracing cannot follow needs a rule or a named test of its own.
+  const unruledCode = untraced.filter(
+    (file) => ![...config.suites, ...config.onDemand].some((rule) => matchesAny(file, rule.when)),
+  );
   if (
     problem === EMPTY_TEST_LIST_PROBLEM &&
     input.state.listProblem !== undefined &&
     reason &&
-    (tests.length > 0 || scan.testFileCount === 0)
+    tests.length > 0 &&
+    unruledCode.length === 0
   ) {
     problem = undefined;
     notCovered.unshift(
-      tests.length > 0
-        ? `No step named a test for this change, so only the tests Orkestrator found run. The reason given: ${reason}`
-        : `No test runs for this change. The reason given: ${reason}`,
+      `No step named a test for this change, so only the tests Orkestrator found run. The reason given: ${reason}`,
     );
   }
 

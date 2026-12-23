@@ -47,7 +47,7 @@ export const TEST_LIST_RULES = `**Test list**: finish by handing over \`testList
 - \`testFilesCommand\`: the command that runs named test files in this repository, with \`{files}\` where their paths go, for example \`npm test -- {files}\`. Null only when the project uses Bun's own test runner without a wrapper.
 - \`fullSuiteCommand\`: the command that runs every test. It is recorded for changes that need it; do not list it under \`tests\` unless the repository's instructions ask for the full suite for this change.
 - \`notCovered\`: changed behaviour no test covers.
-- \`noTestsReason\`: only when \`tests\` is empty, why the change needs no test. An empty list for a change to code is sent back.`;
+- \`noTestsReason\`: only when \`tests\` is empty, why the change needs no test. A change to code needs at least one entry, so an empty list for it is sent back whatever the reason. In a project without tests, name a \`command\` that exercises the change, such as its build.`;
 
 const HANDOVER_FIELDS =
   "`summary` says what you changed and why; `filesChanged` lists the files you edited; `commandsRun` lists each check you ran with its result; `notes` holds anything the next step needs; `limitations` names what you could not do. Set `complete` to true only when no check you ran still fails and `limitations` is empty.";
@@ -163,7 +163,7 @@ export function fixAfterTestPrompt(input: {
     targetBranch,
     [
       testResultsSection(state, input.packagePath),
-      `Repair every \`related\` failure. Repair an \`undetermined\` one when the change caused it; otherwise leave it and give the evidence in \`limitations\`. ${broken} Leave \`notCausedByChange\` tests alone. For an entry under \`didNotFinish\`, find out why it gives no result (it hangs, it has the wrong path, its command does not exist) and repair that; to replace an entry that names no real test, hand over the right one. Do not run anything against origin/${targetBranch} or check it out.`,
+      `Repair every \`related\` failure. Repair an \`undetermined\` one when the change caused it; otherwise leave it and give the evidence in \`limitations\`. ${broken} Leave \`notCausedByChange\` tests alone. For an entry under \`didNotFinish\`, find out why it gives no result (it hangs, it has the wrong path, its command does not exist) and repair that; to replace an entry that names no real test, hand over the right one. A file under \`skippedThemselves\` tested nothing and blocks the build: make its tests run, or, when they cannot run on this machine, add its path to a \`runners\` entry with \`"command": null\` and a \`reason\` in \`.orkestrator-change-tests.json\`, which reports it as not covered. Do not run anything against origin/${targetBranch} or check it out.`,
       NO_TESTS_BETWEEN_FIXES,
       fixHandover(
         targetBranch,
@@ -194,7 +194,7 @@ export function correctTestListPrompt(input: {
     `Finish the test list for the change on this branch. ${input.problem}`,
     ticketContext(input.task),
     input.notes ? `**Project Notes**:\n${input.notes}` : "",
-    `Read the change with \`git diff origin/${input.targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. Do not run tests or other checks. If the change truly needs no test, or the project has none, say so in \`noTestsReason\`.`,
+    `Read the change with \`git diff origin/${input.targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. Do not run tests or other checks. A reason alone does not pass a change to code: when the project has no tests, list a \`command\` that exercises the change, such as its build. A suite the project's rules leave out for this change does not count.`,
     currentListSection(input.state),
     fixHandover(input.targetBranch, TEST_LIST_RULES),
   ]
@@ -240,7 +240,7 @@ export function verifyTestedChangePrompt(input: {
     input.notes ? `**Project Notes**:\n${input.notes}` : "",
     `Compare against origin/${targetBranch}. This is a quick acceptance review of the diff and the recorded results, and should take minutes. Read the change with git diff origin/${targetBranch}...HEAD, plus the files it touches where you need context, and decide whether the committed change does what the ticket asked: every acceptance criterion and the ticket's intent. You are judging the change, not how the work was carried out. The tests have already run. Do not run a test, a test suite, a type check, lint, a build or a browser check, and do not start a long check. Do not check out, build or test origin/${targetBranch}. Do not edit source files or create commits. If relevant work is uncommitted or the change does not meet an acceptance criterion, report failure. A criterion you could not establish here is not an unmet one.`,
     testResultsSection(input.state, input.packagePath),
-    "**Judging the results**: you cannot pass the change while a listed test did not run or did not finish, or while a `related` failure remains; Orkestrator refuses such a pass. An `undetermined` failure blocks when its output shows it exercises code this branch changes or an acceptance criterion depends on it. An `alreadyBroken` or `notCausedByChange` failure never blocks, unless a criterion names that test or its repair. Name each failure you did not count as blocking in the rationale, with its verdict. `notCovered` is what no test checked: never call those parts tested.",
+    "**Judging the results**: you cannot pass the change while a listed test did not run, skipped itself or did not finish, or while a `related` failure remains; Orkestrator refuses such a pass. An `undetermined` failure blocks when its output shows it exercises code this branch changes or an acceptance criterion depends on it. An `alreadyBroken` or `notCausedByChange` failure never blocks, unless a criterion names that test or its repair. Name each failure you did not count as blocking in the rationale, with its verdict. `notCovered` is what no test checked: never call those parts tested.",
     fixReportSection(input.fixReport),
     recordedCriteriaSection(input.task),
     "**Checks the ticket names**: settle each command, suite or test the ticket lists from the recorded results. If they do not hold it, mark the criterion it belongs to not-checked and say it was not run; for one without a criterion ID, say so in the rationale. Never count it passed on another agent's claim.",

@@ -56,7 +56,7 @@ export const reviewWithFinding: StructuredReviewReport = {
   verdict: { ready: "with-fixes", reasoning: "One bug." },
 };
 
-type Outcome = "passed" | "failed" | "failed-on-target" | "hangs";
+type Outcome = "passed" | "failed" | "failed-on-target" | "hangs" | "skips-itself";
 
 /**
  * A repository, its test runner and its agents, without any of them: what the
@@ -77,6 +77,10 @@ export class FakeRepository {
   outcomes = new Map<string, Outcome>();
   /** Every command the runner started, in order, with the commit. */
   readonly ran: Array<{ command: string; head: string }> = [];
+  /** Commands the validation worker skips, with the reason it records. */
+  workerSkips = new Map<string, string>();
+  /** How many more runs end with the runner itself failing, before any result. */
+  runnerCrashes = 0;
   /** Holds a started run open until cleared. */
   holdRuns = false;
   reviews: StructuredReviewReport[] = [];
@@ -126,6 +130,8 @@ export class FakeRepository {
   private finish(run: ReviewValidationRun, stopped = false): ReviewValidationRun {
     const results = run.results.map((result): ReviewValidationResult => {
       if (result.status === "passed" || result.status === "failed") return result;
+      const reason = stopped ? undefined : this.workerSkips.get(result.command);
+      if (reason) return { ...result, status: "skipped", exitCode: null, limitation: reason };
       const files = this.outcome(result.command);
       const own = this.outcomes.get(result.command) ?? "passed";
       const hangs = own === "hangs" || files.some((entry) => entry.outcome === "hangs");
@@ -159,7 +165,7 @@ export class FakeRepository {
             summary: {
               passed: files.filter((entry) => entry.outcome === "passed").length,
               failed: files.filter((entry) => entry.outcome.startsWith("failed")).length,
-              skipped: 0,
+              skipped: files.filter((entry) => entry.outcome === "skips-itself").length,
               source: "junit" as const,
               ...(result.status === "incomplete" ? { partial: true } : {}),
             },
@@ -174,7 +180,12 @@ export class FakeRepository {
                 file,
                 groups: [],
                 name: `${file} works`,
-                status: outcome === "passed" ? ("passed" as const) : ("failed" as const),
+                status:
+                  outcome === "passed"
+                    ? ("passed" as const)
+                    : outcome === "skips-itself"
+                      ? ("skipped" as const)
+                      : ("failed" as const),
                 durationMs: 10,
                 runner: "junit",
               })),
@@ -212,6 +223,11 @@ export class FakeRepository {
       }
       case "status_review_validation": {
         const run = args.run as ReviewValidationRun;
+        if (this.runnerCrashes > 0) {
+          this.runnerCrashes -= 1;
+          this.currentRun = { ...run, status: "failed", error: "The test runner was killed" };
+          return this.currentRun;
+        }
         this.currentRun = this.holdRuns ? run : this.finish(run);
         return this.currentRun;
       }

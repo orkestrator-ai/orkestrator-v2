@@ -1851,6 +1851,17 @@ export class BuildPipelineSupervisor {
         (!override && buildPipelineSessionStage(sessionPhase).turn === "guarded") || readOnlyReview
           ? await this.validationBaseline(pipeline, readOnlyReview ? "review" : "verify")
           : undefined;
+      if (
+        validationWorktree &&
+        sessionPhase === "verify" &&
+        testsRunAfterFixes(pipeline) &&
+        validationWorktree.head !== pipeline.changeTests?.headRef
+      ) {
+        // The results are for another commit. Test decides which still hold
+        // here, runs the rest and comes back to Verify.
+        await this.testStep.begin(pipeline);
+        return;
+      }
       const originalRework = pipeline.sessions.find(
         (session) =>
           session.phase === "rework" &&

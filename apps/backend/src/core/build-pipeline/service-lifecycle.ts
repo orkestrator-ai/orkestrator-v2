@@ -1364,6 +1364,7 @@ export class BuildPipelineLifecycle {
         return;
       }
       const previousFeedback = candidate.verificationFeedback;
+      const previousResult = candidate.verificationResult;
       // Every refusal is behind us, so the new selection cannot outlive a
       // restart that did not happen.
       if (selectionSlot && options.selection) {
@@ -1557,9 +1558,14 @@ export class BuildPipelineLifecycle {
         // round; it cannot explain a Fix in an earlier round.
         const feedback =
           verificationFeedbackBefore(candidate, iteration) ??
-          (rewindsRound ? undefined : previousFeedback);
+          (rewindsRound || (testsLast && previousResult !== "fail") ? undefined : previousFeedback);
         if (feedback === undefined) delete candidate.verificationFeedback;
-        else candidate.verificationFeedback = feedback;
+        else {
+          candidate.verificationFeedback = feedback;
+          // With tests after the fixes a Fix can also answer failed tests. The
+          // verdict is what tells its prompt which of the two it is.
+          if (testsLast) candidate.verificationResult = "fail";
+        }
       }
 
       // The restarted step's old session and everything after it become a

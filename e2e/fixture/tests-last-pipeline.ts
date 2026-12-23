@@ -64,3 +64,40 @@ export function testsLastPipeline(
     changeTests: list,
   };
 }
+
+/** The same build paused, because a listed file skipped every test in it. */
+export function skippedTestPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const list = changeTests();
+  list.items[1] = {
+    ...list.items[1]!,
+    target: "tests/live/invoice.test.ts",
+    status: "skipped",
+    detail: "Every test in this file skipped itself.",
+  };
+  list.items.push({
+    id: "t4",
+    kind: "command",
+    target: "bun run test:docker",
+    addedBy: "build",
+    reason: "Covers the container export.",
+    status: "skipped",
+    detail: "On demand, not run: no changed file matches docker/**.",
+  });
+  return {
+    ...testsLastPipeline(true, stage, at),
+    phase: "paused",
+    pausedFromPhase: "preparing-package",
+    error:
+      "Fix committed nothing and tests still have no result: tests/live/invoice.test.ts. Resume to send them to Fix again, restart an earlier step, or cancel the build.",
+    validationRun: validationRun({
+      id: "listed-tests",
+      status: "completed",
+      startedAt: at(240),
+      completedAt: at(300),
+    }),
+    changeTests: list,
+  };
+}

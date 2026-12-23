@@ -20,6 +20,7 @@ export { scanEnvironmentTests } from "./scan-service.js";
 export {
   MAX_TEST_RUN_ATTEMPTS,
   markRunStarted,
+  requeueForRetry,
   requeueUnfinished,
   settleTestRun,
 } from "./settle.js";

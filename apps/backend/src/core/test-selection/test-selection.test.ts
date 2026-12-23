@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  blockingChangeTestFailures,
   handOverTests,
   isChangeTestState,
   newChangeTestState,
+  unsettledChangeTests,
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
@@ -183,11 +185,45 @@ describe("checking a handed-over list", () => {
       EMPTY_TEST_LIST_PROBLEM,
     );
     const asked = { ...handed(empty), listProblem: EMPTY_TEST_LIST_PROBLEM };
-    const accepted = checkTestList({ state: asked, scan });
+    const direct = [{ file: "src/a.test.ts", via: "src/app.ts", reason: "imports" as const }];
+    const accepted = checkTestList({ state: asked, scan: scanOf({ direct }) });
     expect(accepted.problem).toBeUndefined();
     expect(accepted.state.notCovered[0]).toContain("It is trivial.");
-    // A project that has tests, none of which was found or named, never passes empty.
+    // With nothing to run, a reason never passes, whether or not the project has tests.
+    expect(checkTestList({ state: asked, scan }).problem).toBe(EMPTY_TEST_LIST_PROBLEM);
     expect(checkTestList({ state: asked, scan: scanOf() }).problem).toBe(EMPTY_TEST_LIST_PROBLEM);
+  });
+
+  test("a reason does not cover code nobody can trace, unless a project rule names it", () => {
+    const asked = {
+      ...handed(list([], { noTestsReason: "No tests here." })),
+      listProblem: EMPTY_TEST_LIST_PROBLEM,
+    };
+    const changedFiles = ["src/app.ts", "app/main.py"].map((path) => ({ path, deleted: false }));
+    const direct = [{ file: "src/a.test.ts", via: "src/app.ts", reason: "imports" as const }];
+    const scan = scanOf({ changedFiles, direct });
+    expect(checkTestList({ state: asked, scan }).problem).toBe(EMPTY_TEST_LIST_PROBLEM);
+    const rules = JSON.stringify({ suites: [{ when: ["app/**"], command: "pytest" }] });
+    const ruled = { ...scan, config: { rules, scheduler: null } };
+    expect(checkTestList({ state: asked, scan: ruled }).problem).toBeUndefined();
+  });
+
+  test("an on-demand suite this change does not need cannot stand for a test", () => {
+    const scheduler = JSON.stringify({
+      commandProfiles: { "bun run e2e": { onDemand: { when: ["docker/**"] } } },
+    });
+    const only = list([], {
+      tests: [{ kind: "command", target: "bun run e2e", reason: "Covers it." }],
+    });
+    const scan = scanOf({ config: { rules: null, scheduler } });
+    const checked = checkTestList({ state: handed(only), scan });
+    expect(checked.problem).toBe(EMPTY_TEST_LIST_PROBLEM);
+    expect(targets(checked.state, "command")).toEqual([]);
+    expect(checked.state.notCovered.join()).toContain("`bun run e2e`: not run");
+    const docker = { ...scan, changedFiles: [{ path: "docker/run.sh", deleted: false }] };
+    const needed = checkTestList({ state: handed(only), scan: docker });
+    expect(needed.problem).toBeUndefined();
+    expect(targets(needed.state, "command")).toEqual(["bun run e2e"]);
   });
 
   test("needs a command for test files Bun does not run", () => {
@@ -387,9 +423,96 @@ describe("recording a run", () => {
     expect(entry(state, "src/c.test.ts").status).toBe("skipped");
     expect(relatedFailureReason(state)).toContain("src/b.test.ts");
     expect(summarizeTestResults(state)).toMatchObject({
-      outcome: "failed",
+      outcome: "unfinished",
       skippedThemselves: ["src/c.test.ts"],
     });
+    expect(unsettledReason(state)).toContain("src/c.test.ts");
+  });
+
+  test("a file that skipped itself blocks, and runs again only with a reason to", () => {
+    const { scan, state } = checked();
+    runAll(state, scan, undefined, (command) =>
+      isTests(command)
+        ? report({
+            "src/a.test.ts": "passed",
+            "src/b.test.ts": "passed",
+            "src/c.test.ts": "skipped",
+          })
+        : undefined,
+    );
+    expect(unsettledChangeTests(state).map((item) => item.target)).toEqual(["src/c.test.ts"]);
+    expect(requeueUnfinished(state)).toBe(0);
+    const later = scanOf(
+      {
+        head: B,
+        since: [{ headRef: A, ancestor: true, changedFiles: [], globalChanges: [], affected: [] }],
+      },
+      files,
+    );
+    const next = checkTestList({ state, scan: later });
+    expect(entry(next.state, "src/c.test.ts")).toMatchObject({
+      status: "pending",
+      rerunReason: "Every test in it skipped itself at aaaaaaaaa.",
+    });
+    expect(entry(next.state, "src/a.test.ts").status).toBe("passed");
+  });
+
+  test("a runner that refuses a skipped file does not fail the files beside it", () => {
+    const { scan, state } = checked();
+    runAll(
+      state,
+      scan,
+      (command) => (isTests(command) ? { status: "failed", exitCode: 1 } : {}),
+      (command) =>
+        isTests(command)
+          ? report({
+              "src/a.test.ts": "passed",
+              "src/b.test.ts": "passed",
+              "src/c.test.ts": "skipped",
+            })
+          : undefined,
+    );
+    expect(blockingChangeTestFailures(state)).toEqual([]);
+    expect(entry(state, "src/c.test.ts").status).toBe("skipped");
+    // Their own pass is not certain from a failed command, so they run again.
+    expect(requeueUnfinished(state)).toBe(2);
+  });
+
+  test("a command the worker skipped takes the meaning the worker gave it", () => {
+    const scan = scanOf();
+    const tests = ["run all", "run part", "run other", "run e2e"].map((target) => ({
+      kind: "command" as const,
+      target,
+      reason: "Covers it.",
+    }));
+    const { state } = checkTestList({ state: handed(list([], { tests })), scan });
+    const planned = planTestRun({
+      state,
+      scan,
+      config: parseChangeTestConfig(NO_RULES),
+      listDirectory: "lists",
+    })!.plan.commands;
+    const id = (command: string) => planned.find((one) => one.command === command)!.id;
+    const skipped = (limitation: string) =>
+      ({ status: "skipped", exitCode: null, limitation }) as const;
+    runAll(state, scan, (command) =>
+      command === "run part"
+        ? skipped(`Covered by ${id("run all")} (repository-declared coverage)`)
+        : command === "run other"
+          ? skipped(`Covered by ${id("run e2e")} (identical command)`)
+          : command === "run e2e"
+            ? skipped("On demand, not run: no changed file matches docker/**.")
+            : {},
+    );
+    expect(entry(state, "run part")).toMatchObject({
+      status: "passed",
+      detail: "Ran as part of `run all`.",
+    });
+    expect(entry(state, "run e2e").status).toBe("skipped");
+    expect(state.notCovered.join()).toContain("On demand, not run");
+    // Covered by something that did not pass covers nothing.
+    expect(unsettledChangeTests(state).map((item) => item.target)).toEqual(["run other"]);
+    expect(requeueUnfinished(state)).toBe(1);
   });
 
   test("a time limit keeps the finished files and queues the rest again", () => {
@@ -447,16 +570,90 @@ describe("recording a run", () => {
       (command) => (command === "all" ? { status: "failed", exitCode: 1 } : {}),
       (command) =>
         command === "all"
-          ? report({ "src/b.test.ts": "failed", "src/z.test.ts": "failed" })
+          ? report({
+              "src/a.test.ts": "passed",
+              "src/b.test.ts": "failed",
+              "src/z.test.ts": "failed",
+            })
           : undefined,
     );
     expect(entry(state, "all").status).toBe("passed");
+    // The report does not show this one, and the suite failed.
+    expect(entry(state, "src/c.test.ts").status).toBe("unfinished");
     expect(entry(state, "src/a.test.ts").status).toBe("passed");
     expect(entry(state, "src/b.test.ts").status).toBe("failed");
     expect(entry(state, "src/z.test.ts")).toMatchObject({
       status: "failed",
       addedBy: "orkestrator",
     });
+  });
+
+  test.each([
+    ["cut off", { summary: { passed: 0, failed: 1, skipped: 0, source: "junit", partial: true } }],
+    ["not all named", { summary: { passed: 0, failed: 2, skipped: 0, source: "junit" } }],
+    ["read from the output", { summary: { passed: 0, failed: 1, skipped: 0, source: "output" } }],
+    ["with a failure nobody could attribute", { unattributed: true }],
+  ] as Array<[string, Partial<ReviewValidationTestReport>]>)(
+    "a failed suite whose report is %s stays failed",
+    (_, overrides) => {
+      const scan = scanOf({ globalChanges: ["bun.lock"] }, files);
+      const { state } = checkTestList({ state: handed(list(files)), scan });
+      runAll(
+        state,
+        scan,
+        (command) => (command === "all" ? { status: "failed", exitCode: 1 } : {}),
+        (command) =>
+          command === "all" ? report({ "src/b.test.ts": "failed" }, overrides) : undefined,
+      );
+      expect(entry(state, "all").status).toBe("failed");
+      expect(blockingChangeTestFailures(state).map((item) => item.target)).toContain("all");
+    },
+  );
+
+  test("named failures the change did not cause do not excuse an unexplained one", () => {
+    const scan = scanOf({ globalChanges: ["bun.lock"] }, files);
+    const { state } = checkTestList({ state: handed(list(files)), scan });
+    const old = report({ "src/b.test.ts": "failed" });
+    runAll(
+      state,
+      scan,
+      (command) => (command === "all" ? { status: "failed", exitCode: 1 } : {}),
+      (command) =>
+        command === "all"
+          ? {
+              ...old,
+              unattributed: true,
+              verdicts: old.verdicts!.map((one) => ({
+                ...one,
+                verdict: "unrelated" as const,
+                reasons: ["failed-on-merge-base"],
+              })),
+            }
+          : undefined,
+    );
+    expect(entry(state, "all")).toMatchObject({ status: "failed", verdict: "undetermined" });
+  });
+
+  test("a full suite without a result runs again as one, without its files beside it", () => {
+    const scan = scanOf({ globalChanges: ["bun.lock"] }, files);
+    const { state } = checkTestList({ state: handed(list(files)), scan });
+    const commands = () =>
+      planTestRun({
+        state,
+        scan,
+        config: parseChangeTestConfig(NO_RULES),
+        listDirectory: "lists",
+      })!.plan.commands.map(({ command }) => command);
+    expect(commands()).toEqual(["lint", "all"]);
+    runAll(state, scan, (command) =>
+      command === "all"
+        ? { status: "incomplete", exitCode: null, limitation: "Stopped at its time limit." }
+        : {},
+    );
+    expect(requeueUnfinished(state)).toBe(files.length + 1);
+    expect(commands()).toEqual(["all"]);
+    runAll(state, scan);
+    expect(state.items.every((item) => item.status === "passed")).toBe(true);
   });
 
   test("runs in bounded groups and names long lists through a file", () => {

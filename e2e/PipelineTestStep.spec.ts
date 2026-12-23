@@ -43,6 +43,18 @@ test("a build in its Test step names the step and takes no message", async ({ pa
   await shot(page, "running", testInfo.project.name);
 });
 
+test("a test file that skipped itself is shown as open, apart from a suite not needed", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-skipped&view=build");
+  await node(page, "Test").click();
+  const list = page.getByTestId("pipeline-test-list");
+  await expect(list).toContainText("2 passed · 1 not needed · 1 without a result");
+  await expect(list.getByText("skipped itself", { exact: true })).toBeVisible();
+  await expect(list.getByText("not needed", { exact: true })).toBeVisible();
+  await shot(page, "skipped", testInfo.project.name);
+});
+
 test("project settings explain both orders and start on the new one", async ({
   page,
 }, testInfo) => {

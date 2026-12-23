@@ -22,7 +22,8 @@ settings, Review & tests, Build pipeline tests:
 
 - **A project that never chose uses the default**, existing projects included.
   The setting is stored only when it differs from the default, so saving
-  another setting never pins it. An unreadable value counts as no choice.
+  another setting never pins it. An unreadable value counts as no choice. The
+  user chose this over an opt-in setting on 2026-12-23 ([Decisions](#decisions)).
 - **A build records its order when it starts** (`BuildPipeline.testOrder`) and
   keeps it. The field is present only in the new order. A record without it,
   which is every build that started before this existed, finishes in the older
@@ -70,12 +71,21 @@ and a `testList`.
 | `testFilesCommand` | How the project runs named files, with `{files}` |
 | `fullSuiteCommand` | How it runs everything. Recorded, not run |
 | `notCovered` | Changed behaviour no test covers |
-| `noTestsReason` | Why an empty list is right |
+| `noTestsReason` | Why an empty list is right. Enough only for a change that edits no code |
 
 A list is a claim. An empty list for a change to code opens one Fix session
-that only completes it. A second empty answer passes on only with a reason, and
-only when Orkestrator found tests of its own or the project has none; the
-result then says no step named a test. Otherwise the step fails.
+that only completes it. A second empty answer passes on only when all of this
+holds, and the result then says no step named a test:
+
+- it gives a reason;
+- Orkestrator or the project's rules found something to run;
+- every changed file in a language Orkestrator cannot trace matches a project
+  suite rule.
+
+Otherwise the step fails. A project without tests is no exception: its agent
+names a `command` that exercises the change, such as the build. An `onDemand`
+suite whose paths the change does not touch would not run, so naming one does
+not count.
 
 ## Checking the list
 
@@ -99,8 +109,25 @@ plan and a record to save.
    validation worker, at most 30 commands a run. The rest waits for another run.
 4. **Settle** (`settle.ts`). Writes results onto the entries. The exit status
    decides whether a command passed; the per-test results say which file a
-   failure belongs to. A failed suite whose failures all name a file is
-   replaced by those files, so a repair repeats them and not the suite.
+   failure belongs to.
+
+### What a result settles
+
+- **A failed suite** is replaced by its failing files, so a repair repeats them
+  and not the suite, only when those files explain the whole failure: a
+  complete JUnit report, a file for every failure, and none the triage could
+  not attribute. Otherwise the suite stays failed and runs again after Fix.
+- **A file a suite runs in its place** takes its result from the suite's
+  report. A failed suite's report that does not show the file leaves it without
+  a result.
+- **A command the worker skipped as covered** by one that passed counts as
+  passed, and names it.
+- **A suite the project runs on demand only**, for paths the change does not
+  touch, is recorded as not needed. It blocks nothing and is listed under
+  `notCovered`.
+- **A file whose every test skipped itself** tested nothing, so it blocks like
+  a test without a result. Fix makes it run, or adds it to a `runners` rule
+  with `command: null` and a reason, which reports it as not covered.
 
 ### How long the list gets
 
@@ -166,7 +193,8 @@ It queues for the machine, keeps waiting out of each command's time limit and
 goes on through a backend restart.
 
 - **A cut-off run continues.** Finished commands keep their results. The next
-  run holds only what has none. After three runs at one commit without a result
+  run holds only what has none; a suite that has none runs again as one, not
+  beside the files it covers. After three runs at one commit without a result
   the entry stays unfinished and the build cannot pass.
 - **A passed test is not repeated** unless a later commit changes something it
   uses. A command or check cannot be traced, so it runs again after a commit
@@ -181,7 +209,7 @@ goes on through a backend restart.
 | Result | Next |
 | --- | --- |
 | Everything has a result and nothing blocks | Verify |
-| A failure the change caused, or a listed test without a result | Fix, then Test |
+| A failure the change caused, or a listed test without a result (one that skipped itself included) | Fix, then Test |
 | A failure the evidence cannot place | Fix once, then Verify judges it |
 | Fix committed nothing and the same required tests remain | Pause, naming them |
 | The round limit is reached with required tests open | The build fails, naming them |
@@ -189,14 +217,20 @@ goes on through a backend restart.
 Verify's pass is refused by the backend, whatever the agent says, while a
 listed test has no result or a `related` failure remains.
 
+Verify judges results for the commit it reads. When the branch moved after the
+tests ran, for example before a restarted Verify, the build goes back to Test,
+which runs what the new commits affect and returns.
+
 ## Controls
 
 - **Pause** stops the run and keeps finished results. **Resume** runs the rest.
 - **Restart tests** runs every entry again.
 - **Restart from Fix, Review or Verify** keeps results; the next Test step
-  decides which still apply. A new Build starts a new list.
-- **Retry** after a failure runs the blocking entries again and asks for a
-  missing list again.
+  decides which still apply. A new Build starts a new list. A Fix that was
+  answering a rejection by Verify gets the same rejection again.
+- **Retry** after a failure runs every entry that blocks again before Fix is
+  asked about it, those without a result included, and asks for a missing list
+  again.
 - **Skip** is refused, because a build may not pass while a listed test did not
   run. Skipping a Fix step goes on to Test.
 - **Messages** are refused during the step, which has no agent to read them.
@@ -215,6 +249,14 @@ The [built-in graph template](graphs.md) has the same order with two
 differences: an agent plans the tests, and no list is checked.
 
 ## Decisions
+
+**On by default, for existing projects too.** Decided by the user on
+2026-12-23, replacing an earlier plan for an opt-in setting.
+- Opt-in: no project changes behaviour on upgrade, but few would find the
+  setting, and every build keeps paying for a full validation per review.
+- Default (chosen): every project gets the shorter build. A project whose tests
+  cannot be traced relies on its agents' list and its own rules, and the result
+  says so. `before-review` brings the full validation back.
 
 **Direct users only, not everything that reaches the change.**
 - Everything reachable: catches indirect breaks. In this repository most

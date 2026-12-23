@@ -4,6 +4,7 @@ import {
   changeTestSizeText,
   countChangeTests,
   isPreExistingChangeTestFailure,
+  isSkippedTestFile,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
@@ -33,7 +34,9 @@ function entryStatus(item: ChangeTestItem): EntryStatus {
     case "pending":
       return { text: "not run yet", tone: "text-muted-foreground", order: 3 };
     case "skipped":
-      return { text: "skipped itself", tone: "text-amber-500", order: 4 };
+      return isSkippedTestFile(item)
+        ? { text: "skipped itself", tone: "text-failure", order: 1 }
+        : { text: "not needed", tone: "text-muted-foreground", order: 4 };
     case "passed":
       return { text: "passed", tone: "text-success", order: 5 };
   }
@@ -45,7 +48,7 @@ function resultFacts(state: ChangeTestState): string {
     `${counts.passed} passed`,
     counts.failed ? `${counts.failed} failed` : "",
     counts.preExisting ? `${counts.preExisting} already broken` : "",
-    counts.skipped ? `${counts.skipped} skipped` : "",
+    counts.skipped ? `${counts.skipped} not needed` : "",
     counts.unsettled ? `${counts.unsettled} without a result` : "",
     counts.addedByOrkestrator ? `${counts.addedByOrkestrator} added by Orkestrator` : "",
   ]
@@ -84,7 +87,7 @@ function TestEntry({
           <p
             className={cn(
               "break-words whitespace-pre-wrap",
-              item.status === "failed" || item.status === "unfinished"
+              item.status === "failed" || item.status === "unfinished" || isSkippedTestFile(item)
                 ? "text-foreground"
                 : "text-muted-foreground",
             )}

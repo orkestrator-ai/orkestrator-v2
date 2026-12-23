@@ -128,6 +128,10 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   full suite, unlike the plan above.
 - Specs that need a running profile (`e2e/agent-testing/*.spec.ts`,
   `e2e/preview/`) are never run by file. The unit tests beside them are.
+- Tests that run only when an environment variable turns them on (live
+  provider, Docker and benchmark files) are never run by file either, and are
+  reported as not covered. A listed file that skips every test blocks the
+  build, so add a new file of this kind to that `runners` entry.
 
 A Build or Fix step lists the tests that own its change, and the browser specs
 of a screen it changed, because those cannot be traced from the code.

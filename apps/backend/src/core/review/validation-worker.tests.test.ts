@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -178,6 +179,21 @@ test("the registered reader joins a real non-root package and recovers from dama
 
   const packagePath = path.join(root, reference.filePath);
   const contents = await readFile(packagePath, "utf8");
+  // This output has no summary, so its one named failure may not be the whole
+  // story, and the reader says so. A triage that explains it all adds nothing.
+  expect(withTests.unattributed).toBe(true);
+  const explained = contents.replace('"unattributed":true', '"unattributed":false');
+  expect(explained).not.toBe(contents);
+  const sha256 = createHash("sha256").update(explained).digest("hex");
+  await writeFile(path.join(directory, `review-package-${sha256}.json`), explained, {
+    mode: 0o600,
+  });
+  const bytes = Buffer.byteLength(explained);
+  workflows[0] = { snapshot: { reviewPackage: { ...reference, sha256, bytes } } };
+  expect(
+    ((await registered(args, context)) as ReviewValidationTestReport).unattributed,
+  ).toBeUndefined();
+  workflows[0] = { snapshot: { reviewPackage: reference } };
   await chmod(packagePath, 0o600);
   await writeFile(packagePath, contents.replace('"outcome":"failed"', '"outcome":"flaky_"'));
   expect(

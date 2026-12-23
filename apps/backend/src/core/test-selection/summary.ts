@@ -4,6 +4,7 @@ import {
   changeTestSizeText,
   countChangeTests,
   isPreExistingChangeTestFailure,
+  isSkippedTestFile,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
@@ -54,6 +55,7 @@ export interface TestResultSummary {
   /** The evidence says the change did not cause it: it passed on a retry, or reaches no changed code. */
   notCausedByChange: string[];
   didNotFinish: string[];
+  /** Files whose every test skipped itself: nothing ran, so they block like the rest. */
   skippedThemselves: string[];
   ranMoreThanOnce: string[];
   passed: string[];
@@ -103,13 +105,10 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
       (item) => `${where(item)} ${item.detail ?? ""}`,
     ),
     didNotFinish: list(
-      unsettledChangeTests(state),
+      unsettledChangeTests(state).filter((item) => !isSkippedTestFile(item)),
       (item) => `${where(item)} ${item.detail ?? ""}`,
     ),
-    skippedThemselves: list(
-      state.items.filter((item) => item.status === "skipped"),
-      where,
-    ),
+    skippedThemselves: list(state.items.filter(isSkippedTestFile), where),
     ranMoreThanOnce: list(
       state.items.filter((item) => (item.attempts ?? 0) > 1 && item.rerunReason),
       (item) => `${where(item)}: ${item.rerunReason}`,

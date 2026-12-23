@@ -31,7 +31,6 @@ import {
 import {
   blockingChangeTestFailures,
   handOverTests,
-  isPreExistingChangeTestFailure,
   newChangeTestState,
   unsettledChangeTests,
   type ChangeTestItem,
@@ -70,6 +69,7 @@ import {
   nameItems,
   parseChangeTestConfig,
   planTestRun,
+  requeueForRetry,
   requeueUnfinished,
   runnableItems,
   settleTestRun,
@@ -199,13 +199,9 @@ export class BuildPipelineTestStep {
       delete pipeline.stageRetryRequested;
       const state = pipeline.changeTests;
       if (state) {
-        state.attempts = 0;
-        // Tests may have failed for a reason outside the code: run them again.
-        for (const item of state.items) {
-          if (item.status !== "failed" || isPreExistingChangeTestFailure(item)) continue;
-          item.status = "pending";
-          item.rerunReason = "The Test step was retried.";
-        }
+        // Tests may have failed, or given no result, for a reason outside the
+        // code: run them again before Fix is asked about them.
+        requeueForRetry(state);
         // Ask for a usable list again instead of failing on the old answer.
         delete state.listProblem;
         delete state.repair;

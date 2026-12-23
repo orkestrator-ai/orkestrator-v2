@@ -66,6 +66,16 @@ export const COORDINATOR_ENVIRONMENT_ACTIONS: ReadonlyMap<
 ]);
 
 /**
+ * Tools that give an agent work in an environment that already exists. On
+ * another node that runs in a Task environment, the node itself keeps the agent
+ * out of plan mode, so an older one is refused before anything is sent.
+ */
+export const COORDINATOR_AGENT_WORK: ReadonlySet<string> = new Set([
+  "launch_job",
+  "send_prompt_to_tab",
+]);
+
+/**
  * `send_message` is checked by its commands (`send_coordinator_agent_mail`,
  * `send_coordinator_node_mail`), because a reply's real destination is resolved
  * inside the tool, and the addresses that are coordinators are not environments.

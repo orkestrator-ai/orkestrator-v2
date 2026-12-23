@@ -377,8 +377,10 @@ export interface CoordinatorDelegation {
    * debounce the coordinator gets one status notice for it (`notifiedAt`).
    * Cleared when the worker is seen idle, working or stopped, so a later wait is
    * a new episode with its own notice. An unreadable state does not clear it.
+   * `planId` is the request id of the last plan it was told about: each further
+   * plan of the same episode gets one notice of its own.
    */
-  waiting?: { since: string; notifiedAt?: string };
+  waiting?: { since: string; notifiedAt?: string; planId?: string };
   /**
    * The coordinator stopped the worker's turn (`stop_worker_turn`) while this
    * delegation was open. The turn end still settles it and wakes the

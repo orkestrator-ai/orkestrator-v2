@@ -42,7 +42,10 @@ import { registerAgentVoiceChatTools } from "./agent-voice-chat.js";
 import { registerOperatorWorkflowTools } from "./operator-workflow-tools.js";
 import { createNodeTargets, NODE_TOOL_CAPABILITIES, type NodeTarget } from "./nodes.js";
 import { NODE_FILE_TOOL_CAPABILITIES } from "./node-files.js";
-import { COORDINATOR_ENVIRONMENT_ACTIONS } from "./coordinator-environment-scope.js";
+import {
+  COORDINATOR_AGENT_WORK,
+  COORDINATOR_ENVIRONMENT_ACTIONS,
+} from "./coordinator-environment-scope.js";
 import { coordinatorEnvironmentRefusals } from "../coordinator/index.js";
 import { COORDINATOR_SURFACE_TOOL_CAPABILITIES } from "./coordinator-surfaces.js";
 import { COORDINATOR_WORKER_TOOL_CAPABILITIES } from "./coordinator-worker-tools.js";
@@ -413,6 +416,7 @@ export async function createControlMcp(
                 pipelineId: target.pipelineId,
                 workflowId: target.workflowId,
                 ...(typeof target.nodeId === "string" ? { nodeId: target.nodeId } : {}),
+                ...(COORDINATOR_AGENT_WORK.has(tool) ? { agentWork: true } : {}),
               },
             });
           } catch (error) {

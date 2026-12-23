@@ -1264,9 +1264,9 @@ async function dispatchClaimedPrompt(
     // gates nothing.
     state.workflowResultTurn = input.workflowResultTurn;
     applyComposerPatch(state, parseComposerPatch(body));
-    if (state.composer.selectedModeId !== "plan") {
-      state.preventPlanMode = body.preventPlanMode === true;
-    }
+    // After the composer patch: a turn a person sends in Plan is not guarded.
+    state.preventPlanMode =
+      body.preventPlanMode === true && state.composer.selectedModeId !== "plan";
     if (typeof readOnly === "boolean" && (state.readOnly === true) !== readOnly) {
       await detachAgent(state);
       assertSessionOpen(state);

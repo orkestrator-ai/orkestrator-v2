@@ -5,7 +5,7 @@ import { RESOURCE_CHANGED_EVENT, type ResourceChange } from "@orkestrator/protoc
 import { nativeTab } from "../control-shared-actions.js";
 import {
   type CoordinatorRemoteAccess,
-  type CoordinatorWaitingBlocker,
+  type CoordinatorWaiting,
   lastAssistantText,
   prReadingFrom,
   type RemotePullRequestReading,
@@ -150,7 +150,7 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
     nodeId: string,
     environmentId: string,
     tabId: string,
-  ): Promise<CoordinatorWaitingBlocker | undefined> {
+  ): Promise<CoordinatorWaiting | undefined> {
     // Session state only: the interactions need no transcript read. Every node
     // in the support window serves this command (since #670).
     const update = await this.workerRead(
@@ -186,7 +186,7 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
     const plan = (Array.isArray(interactions) ? interactions : []).find(
       (item) => isRecord(item) && item.kind === "plan-approval" && item.state === "pending",
     );
-    if (plan)
+    if (plan && !(isRecord(plan.hold) && plan.hold.heldAt !== undefined))
       await read(this.deps, nodeId, "hold_native_agent_interaction", {
         ...identity,
         interactionId: plan.id,

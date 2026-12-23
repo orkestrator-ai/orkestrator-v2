@@ -2961,11 +2961,18 @@ A prompt environment a coordinator launches has a kind, the same
 - **Task and plan together are refused.** `conversationMode: "plan"` with a Task
   launch, or a plan-mode job or prompt sent to a Task environment, fails before
   anything starts and says plan mode needs an Interactive environment.
+- **A coordinator's prompt there builds.** `send_prompt_to_tab` with no
+  `conversationMode` asks for Build in a Task environment, so it never takes the
+  Plan a person left selected in that tab. Their choice stays for their own
+  prompts. In other environments it uses the tab's mode.
 - **No kind, no change.** Environments made before this, by the CLI without a
   kind, or by a pipeline have none and behave as they did.
 - **Other machines.** A node that predates the kinds would ignore them, so a
   launch or fork there is refused, before anything runs, with the advice to
-  update it (hello capability `coordinator-worker-plans`).
+  update it (hello capability `coordinator-worker-plans`). So are `launch_job`
+  and `send_prompt_to_tab` into a Task environment there, because that node
+  sends no guard with them. Mail is not refused: a worker that waits for a reply
+  would be stranded.
 
 ### The context block
 
@@ -3927,7 +3934,7 @@ stable key; a key is sent once, recorded on the association
 | Pull request | opened (`pr-opened`, with the URL), conflicts with its base (`pr-conflicts`), a required check failed (`pr-checks-failed`; any failing check when GitHub does not say which are required), ready to merge (`pr-ready`), merged (`pr-merged`) or closed (`pr-closed`); keyed per state and PR URL | `settled` |
 | Pull request | its Resolve tab finished (`resolve-finished`), with the PR's state after the PR monitor's recheck | `settled` |
 | Worker outcome | a worker the coordinator owns: its PR merged (`pr-merged`) or closed (`pr-closed`), naming the deletion when the environment is going too, or the environment deleted (`deleted`, resource `environment`) with its PR still open or without one; once per worker, unless a PR follow reports the merge or close | `settled` |
-| Delegated tab | `waiting` for 20 s: on an approval, a question, or both when its pending interactions say which (otherwise "input or an approval"), with its last message; for a question, a line that the coordinator may propose an answer with `answer_worker_question` for the user to confirm; for a plan, how to read it and accept it or send it back, never the plan or the last message. Reading idle, working or stopped ends the episode, so a later wait is sent again; an unreadable state does not | `settled` |
+| Delegated tab | `waiting` for 20 s: on an approval, a question, or both when its pending interactions say which (otherwise "input or an approval"), with its last message; for a question, a line that the coordinator may propose an answer with `answer_worker_question` for the user to confirm; for a plan, how to read it and accept it or send it back, never the plan or the last message. A plan beside another request says both, and leaves the other request to the person. Each further plan of the same episode is held and reported once, keyed per plan request, also when the worker was never seen running in between. Reading idle, working or stopped ends the episode, so a later wait is sent again; an unreadable state does not | `settled` |
 | Delegated tab | turn ended: the worker's report, or `completed`/`failed`/`stopped` with its last message, or, where the turn ended on a plan card (Codex, Cursor), that a plan is waiting | always (the delegation wake) |
 
 A graph run is reduced to two statuses only (`graphRunCoordinatorStatus` in
@@ -4835,9 +4842,10 @@ pipeline step pass its worker address (`pipeline-worker:…`, from
 `get_build_pipeline`'s `workers`) as `tabId`.
 
 **Being told.** The status notice for a waiting tab says a plan is waiting and
-how to answer it. A Claude or Grok request expires after five minutes, so
-Orkestrator pauses its countdown just before it sends that notice (a paused
-request can wait 24 hours). A pipeline step waits one hour; then the plan is
+how to answer it, also when it waits beside a question or another approval. A
+Claude or Grok request expires after five minutes, so Orkestrator pauses its
+countdown just before it sends that notice (a paused request can wait 24 hours).
+Every new plan gets its own pause and its own notice, once. A pipeline step waits one hour; then the plan is
 refused and the step fails, as an unattended plan always did.
 
 **Answering it.** `answer_worker_question` with
@@ -4859,11 +4867,15 @@ time; nothing accepts a plan automatically.
   prompted (its delegation record) or a pipeline it started
   (`coordinatorLaunchId`). Following a pipeline is not starting it. A plan that
   answers a prompt a person sent, typed or queued, is that person's
-  (`ownedByUser`). A prompt sent through the public CLI is not marked as a
+  (`ownedByUser`). So is the plan of a turn a person redirected while it ran,
+  whoever started that turn. A prompt sent through the public CLI is not marked as a
   person's.
 - **Exactly the plan that was read.** `planId` is a digest of the request and
   its whole text. A plan that was replaced, expired or answered in the tab
-  meanwhile is `stale`, with the reason, and nothing is sent.
+  meanwhile is `stale`, with the reason, and nothing is sent. A plan card is
+  also bound to the newest prompt at the time it was read, checked again under
+  the session's lease: if the user accepted it first, the coordinator's answer
+  is refused even when their Build turn is already over.
 - **The whole plan.** One over 32,000 characters, or one that cannot be read in
   full, can be sent back but not accepted.
 - **No wider rights.** The agent keeps its approval mode. Every command, file,
@@ -4872,7 +4884,14 @@ time; nothing accepts a plan automatically.
 - **Once.** Each decision is written to the conversation before it is sent. A
   retry finds it and answers `repeated`. If it is not known whether the agent
   received the answer, the tool says so, the decision stays marked unconfirmed,
-  and it is not sent again.
+  and no other answer to that plan is sent from here, even while the plan still
+  shows: the first one may be on its way. For a plan card, the conversation's
+  own record of that prompt settles it later. For a request nothing can, so a
+  plan that stays on screen is left to the user. An answer that certainly
+  reached nobody says to try again.
+- **The wake.** An accepted or returned plan wakes the coordinator when the
+  worker is done or has another plan. If that could not be arranged
+  (`wakeOwed: false`), the result says so and how to follow the tab instead.
 - **Content-free records.** The decision keeps the plan's digest, what was
   decided and when. The receipt, logs and notices never hold the plan or the
   comment.

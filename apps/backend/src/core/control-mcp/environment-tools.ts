@@ -4,7 +4,10 @@
  */
 import type { McpServer } from "@modelcontextprotocol/server";
 import { COORDINATOR_WORKER_PROMPT_FORMAT_RULE } from "@orkestrator/protocol/coordinator";
-import { taskPlanModeProblem } from "@orkestrator/protocol/environment-interaction";
+import {
+  interactionModePreventsPlanMode,
+  taskPlanModeProblem,
+} from "@orkestrator/protocol/environment-interaction";
 import { isPipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { Schema } from "effect";
 import { describe, int, str, toolInput, withDefault } from "../tool-schema.js";
@@ -656,14 +659,15 @@ export function registerPromptTool(
         });
       }
       const { inv, target } = await environmentInvoker(nodeId, environmentId);
-      if (conversationMode === "plan") {
-        const environment = await inv<unknown>("get_environment", { environmentId });
-        const problem = taskPlanModeProblem(
-          isRecord(environment) ? environment.interactionMode : undefined,
-          conversationMode,
-        );
-        if (problem) throw new Error(problem);
-      }
+      const environment = await inv<unknown>("get_environment", { environmentId });
+      const interactionMode = isRecord(environment) ? environment.interactionMode : undefined;
+      const problem = taskPlanModeProblem(interactionMode, conversationMode);
+      if (problem) throw new Error(problem);
+      // Without a mode the prompt would take the one saved in the tab, where a
+      // person may have chosen Plan for their own prompts. This one is not theirs.
+      const mode =
+        conversationMode ??
+        (interactionModePreventsPlanMode(interactionMode) ? "build" : undefined);
       if (coordinatorScope) {
         await invoke(
           target
@@ -692,7 +696,7 @@ export function registerPromptTool(
         logicalSessionKey: `env-${environmentId}:${tabId}`,
         requestId,
         prompt: framed,
-        ...(conversationMode ? { mode: conversationMode } : {}),
+        ...(mode ? { mode } : {}),
       };
       const outcome = target
         ? await target.call<unknown>("dispatch_native_agent_intent", intent, `prompt:${requestId}`)

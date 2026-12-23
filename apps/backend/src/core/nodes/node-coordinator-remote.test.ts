@@ -75,7 +75,9 @@ describe("NodeCoordinatorRemote", () => {
     expect(await access.lastAssistantExcerpt("bk_leaf", "e1", "startup-agent")).toBe(
       "Need to run the migration.",
     );
-    expect(await access.waitingBlocker("bk_leaf", "e1", "startup-agent")).toBe("question");
+    expect(await access.waitingBlocker("bk_leaf", "e1", "startup-agent")).toEqual({
+      blocker: "question",
+    });
     const reads = calls.filter((call) => call.command !== "get_pane_layout");
     expect(reads).toEqual([
       {
@@ -112,15 +114,16 @@ describe("NodeCoordinatorRemote", () => {
         tabs: [{ id: "t", type: "agent-native", nativeAgentData: { platform: "claude" } }],
       },
     };
-    for (const [kind, held] of [
-      ["plan-approval", 1],
-      ["command-approval", 0],
+    for (const [kind, held, hold] of [
+      ["plan-approval", 1, { available: true }],
+      ["plan-approval", 0, { available: true, heldAt: 1 }],
+      ["command-approval", 0, { available: true }],
     ] as const) {
       const { access, calls } = remote({
         get_pane_layout: layout,
         get_native_agent_session_state_update: {
           status: "snapshot",
-          value: { interactions: [{ id: "i-1", kind, state: "pending" }] },
+          value: { interactions: [{ id: "i-1", kind, state: "pending", hold }] },
         },
         hold_native_agent_interaction: { result: "applied" },
         read_worker_plan: { state: "waiting" },

@@ -30,6 +30,8 @@ let pipelines: BuildPipelineService;
 let scope: CoordinatorControlScope;
 let environmentId: string;
 let requests: AgentInteractionRequest[];
+/** What the step's running agent reports beside its status. */
+let tasks: { id: string; description: string; status: "running" }[];
 const resolve = mock(
   async (sessionId: string, interactionId: string, _resolution: AgentInteractionResolution) => {
     requests = requests.filter((request) => request.id !== interactionId);
@@ -115,6 +117,7 @@ beforeEach(async () => {
   resolve.mockClear();
   hold.mockClear();
   requests = [];
+  tasks = [];
   world = await MailWorld.create();
   const environment = createEnvironment(world.projectId, {
     name: "build",
@@ -134,6 +137,10 @@ beforeEach(async () => {
     createSession: async (phase: string) => `${phase}-${++sessions}`,
     send: async () => undefined,
     status: async () => (requests.length ? "blocked" : "running"),
+    observeSession: async () => ({
+      status: requests.length ? "blocked" : "running",
+      activity: { backgroundTasks: tasks },
+    }),
     messages: async () => [],
     structured: async () => null,
     abort: async () => undefined,
@@ -307,6 +314,65 @@ describe("a pipeline step's plan", () => {
     expect(late.value).toMatchObject({ result: "stale" });
     expect(resolve).toHaveBeenCalledTimes(1);
   });
+
+  test("a plan that ends in the same pass the running step's activity changed fails nothing", async () => {
+    const { id, session } = await building(LAUNCH);
+    await associate(id);
+    await pipelines.advanceNow(id);
+    requests = [request(session.sdkSessionId)];
+    await pipelines.advanceNow(id);
+    expect((await stored(id)).planWaiting).toBeDefined();
+    // The agent gave the plan up and went on: this pass clears the wait, then
+    // saves again for the task card.
+    requests = [];
+    tasks = [{ id: "task-1", description: "Run the tests", status: "running" }];
+    await pipelines.advanceNow(id);
+    const after = await stored(id);
+    expect(after.error).toBeUndefined();
+    expect(after.phase).toBe("building");
+    expect(after.planWaiting).toBeUndefined();
+    expect(after.sessions[after.currentSessionIndex]!.activity?.backgroundTasks).toHaveLength(1);
+  });
+
+  for (const how of ["the user", "the coordinator"] as const)
+    test(`a step started again by ${how} after the hour does not inherit the refused plan`, async () => {
+      const { id, session } = await building(LAUNCH);
+      await associate(id);
+      requests = [request(session.sdkSessionId)];
+      await pipelines.advanceNow(id);
+      const record = (await world.storage.getBuildPipeline(id))!;
+      const snapshot = record.snapshot as BuildPipeline;
+      snapshot.planWaiting!.since = new Date(Date.now() - PIPELINE_PLAN_WAIT_MS - 1).toISOString();
+      await world.storage.saveBuildPipeline(
+        id,
+        snapshot.projectId,
+        snapshot.environmentId,
+        record.version,
+        snapshot,
+        record.revision,
+      );
+      await pipelines.advanceNow(id);
+      const failed = await stored(id);
+      expect(failed.phase).toBe("failed");
+      expect(failed.planWaiting).toBeUndefined();
+
+      if (how === "the user") await pipelines.retryInteractionFailure(id);
+      else await pipelines.restartForCoordinator(id, undefined);
+      tasks = [{ id: "task-1", description: "Run the tests", status: "running" }];
+      await pipelines.advanceNow(id);
+      await pipelines.advanceNow(id);
+      const again = await stored(id);
+      expect(again.error).toBeUndefined();
+      expect(again.phase).toBe("building");
+      const current = again.sessions[again.currentSessionIndex]!;
+      expect(current.sdkSessionId).not.toBe(session.sdkSessionId);
+      expect(current.activity?.backgroundTasks).toHaveLength(1);
+      // Its own plan is a new wait, with its own hour.
+      requests = [request(current.sdkSessionId)];
+      await pipelines.advanceNow(id);
+      expect((await stored(id)).planWaiting?.sessionKey).toBe(current.sessionKey);
+      expect((await stored(id)).phase).toBe("building");
+    });
 
   test("a pipeline this coordinator did not start is not its to answer", async () => {
     const { id, session, tabId } = await building(LAUNCH);

@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import path from "node:path";
-import type { AgentInteractionRequest } from "@orkestrator/protocol/agent-interactions";
+import {
+  AGENT_INTERACTION_LIMITS,
+  type AgentInteractionRequest,
+} from "@orkestrator/protocol/agent-interactions";
 import { APPROVE_PLAN_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
+import { reviewDigest } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import {
   WORKER_PLAN_MAX_CHARS,
@@ -14,7 +18,13 @@ import type { CommandContext, CommandHandler } from "./commands/context.js";
 import { createCommandRegistry } from "./commands/registry.js";
 import { ControlMcpServer } from "./control-mcp/server.js";
 import { coordinatorRoleCapabilities, type CoordinatorControlScope } from "./control-mcp/tools.js";
+import {
+  createProviderStub,
+  refusingInvoke,
+} from "./native-agent/service-projection-test-support.js";
+import { NativeAgentService } from "./native-agent/service.js";
 import { nativeAgentSessionStorageKey } from "./native-agent/service-shared.js";
+import { sendReviewedPrompt } from "./reviewed-prompt.js";
 import { createEnvironment, createProject, StorageService } from "./storage/service.js";
 import { holdWorkerPlan } from "./worker-plans.js";
 
@@ -414,7 +424,8 @@ describe("accepting a plan", () => {
     const cases: Partial<AgentInteractionRequest["presentation"]>[] = [
       { confirmDisabled: true },
       { planAvailable: false, body: "No plan" },
-      { body: "x".repeat(16_384) },
+      // The bridge cut a longer plan to the limit, and says so.
+      { body: "x".repeat(AGENT_INTERACTION_LIMITS.maxTextLength), confirmDisabled: true },
     ];
     for (const presentation of cases) {
       agent.interactions = [
@@ -429,6 +440,23 @@ describe("accepting a plan", () => {
     const { planId } = await read();
     expect((await answer({ planId, decision: "revise", comment: "Shorter" })).value.result).toBe(
       "returned",
+    );
+  });
+
+  test("a plan that exactly fills the request's limit is whole and can be accepted", async () => {
+    await start("claude");
+    agent.interactions = [
+      planRequest({
+        presentation: {
+          ...planRequest().presentation,
+          body: "x".repeat(AGENT_INTERACTION_LIMITS.maxTextLength),
+        },
+      }),
+    ];
+    const view = await read();
+    expect(view.problem).toBeUndefined();
+    expect((await answer({ planId: view.planId, decision: "accept" })).value.result).toBe(
+      "accepted",
     );
   });
 
@@ -485,16 +513,49 @@ describe("accepting a plan", () => {
 });
 
 describe("an answer that may not have arrived", () => {
-  test("a request still waiting was not answered, so the coordinator may try again", async () => {
-    await start("claude");
-    agent.interactions = [planRequest()];
-    const { planId } = await read();
-    agent.resolve.mockImplementationOnce(async () => ({ result: "provider-unavailable" }));
-    const failed = await answer({ planId, decision: "accept" });
-    expect(failed.isError).toBe(true);
-    expect(failed.text).toContain("nothing was sent");
-    expect((await answer({ planId, decision: "accept" })).value.result).toBe("accepted");
-  });
+  // Claude's bridge applies an answer only at the next reply of its stream, so a
+  // plan can still show while the answer that settles it is on its way.
+  for (const [name, fail] of [
+    [
+      "a dropped connection",
+      async () => {
+        throw new Error("socket closed");
+      },
+    ],
+    ["an unreachable agent", async () => ({ result: "provider-unavailable" })],
+  ] as const)
+    for (const reread of ["still shows the plan", "fails too"] as const)
+      for (const next of ["accept", "revise"] as const)
+        test(`${name}, whose next read ${reread}: a later ${next} is not sent`, async () => {
+          await start("claude");
+          agent.interactions = [planRequest()];
+          const { planId } = await read();
+          const project = agent.view.bind(agent);
+          agent.resolve.mockImplementationOnce(async () => {
+            if (reread === "fails too")
+              agent.view = () => {
+                throw new Error("still down");
+              };
+            return fail();
+          });
+          const lost = await answer({ planId, decision: "accept" });
+          expect(lost.isError).toBe(true);
+          expect(lost.text).toContain("not known whether the worker received");
+          agent.view = project;
+          // The same request is back on screen. It proves nothing.
+          expect(await read()).toMatchObject({ state: "waiting", planId });
+          const retried = await answer({
+            planId,
+            decision: next,
+            ...(next === "revise" ? { comment: "Shorter" } : {}),
+          });
+          expect(retried.isError).toBe(true);
+          expect(retried.text).toContain("not known whether the worker received");
+          expect(agent.resolve).toHaveBeenCalledTimes(1);
+          expect((await read()).decisions).toMatchObject([
+            { planId, decision: "accepted", unconfirmed: true },
+          ]);
+        });
 
   test("a request that vanished is reported as unknown and never sent again", async () => {
     await start("claude");
@@ -537,6 +598,25 @@ describe("an answer that may not have arrived", () => {
     const retried = await answer({ planId, decision: "accept" });
     expect(retried.text).toContain("not known whether");
     expect(agent.dispatch).toHaveBeenCalledTimes(2);
+    // The conversation later shows that turn, so the answer is known.
+    const key = sessionKey(workerId, "codex");
+    const real = context.storage.getNativeAgentSessionAfterMutations.bind(context.storage);
+    context.storage.getNativeAgentSessionAfterMutations = async (sessionKey) => {
+      const session = await real(sessionKey);
+      return session && { ...session, dispatchedRequestIds: [`plan-accept:${planId}`] };
+    };
+    expect((await answer({ planId, decision: "revise", comment: "no" })).value.result).toBe(
+      "stale",
+    );
+    expect((await answer({ planId, decision: "accept" })).value).toMatchObject({
+      result: "accepted",
+      repeated: true,
+    });
+    expect((await world.storage.getNativeAgentSession(key))?.planDecisions).toMatchObject([
+      { planId },
+    ]);
+    expect((await read()).decisions?.[0]?.unconfirmed).toBeUndefined();
+    expect(agent.dispatch).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -547,13 +627,31 @@ describe("sending a plan back", () => {
     const { planId } = await read();
     expect((await answer({ planId, decision: "revise" })).isError).toBe(true);
     const sent = await answer({ planId, decision: "revise", comment: "Keep the old API" });
-    expect(sent.value).toMatchObject({ result: "returned" });
+    expect(sent.value).toMatchObject({ result: "returned", wakeOwed: true });
+    expect(sent.value.nextStep).toContain("you will be woken");
     expect(agent.resolve.mock.calls[0]![0]).toMatchObject({
       resolution: { action: "decline", feedback: "Keep the old API" },
     });
     const session = await world.storage.getNativeAgentSession(sessionKey(workerId, "claude"));
     expect(session?.controls?.mode).toBe("plan");
     expect(JSON.stringify(session?.planDecisions)).not.toContain("old API");
+  });
+
+  test("an answer whose delegation cannot be followed does not promise a wake", async () => {
+    await start("claude");
+    agent.interactions = [planRequest()];
+    const { planId } = await read();
+    // The launch's own delegation is over, so the answer has to open one.
+    context.storage.coordinators.listOpenCoordinatorDelegations = async () => [];
+    commands.set("open_coordinator_delegation", async () => {
+      throw new Error("The coordinator store is full");
+    });
+    const accepted = await answer({ planId, decision: "accept" });
+    expect(accepted.value).toMatchObject({ result: "accepted", wakeOwed: false });
+    expect(accepted.value.nextStep).toContain("no wake could be arranged");
+    expect(accepted.value.nextStep).toContain("get_tab_state");
+    expect(accepted.value.nextStep).not.toContain("you will be woken");
+    expect(agent.resolve).toHaveBeenCalledTimes(1);
   });
 
   test("an agent with a plan card gets it as another Plan turn", async () => {
@@ -568,6 +666,278 @@ describe("sending a plan back", () => {
     expect(sent.mode).toBe("plan");
     expect(String(sent.prompt)).toContain("Keep the old API");
     expect(agent.controls).not.toHaveBeenCalled();
+  });
+
+  test("a card that could not be sent back is still waiting, so it says to try again", async () => {
+    await start("codex");
+    agent.phase = "idle";
+    agent.messages = [card()];
+    const { planId } = await read();
+    agent.dispatch.mockImplementationOnce(async () => ({ outcome: "rejected" }));
+    const comment = "Keep the old API";
+    const refused = await answer({ planId, decision: "revise", comment });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("nothing was sent; try again");
+    expect((await read()).decisions).toBeUndefined();
+    expect((await answer({ planId, decision: "revise", comment })).value.result).toBe("returned");
+
+    // Refused because another plan took its place: that one is stale.
+    agent.phase = "idle";
+    agent.messages = [card("Plan B", "answer-2")];
+    const second = await read();
+    agent.dispatch.mockImplementationOnce(async () => {
+      agent.messages = [card("Plan C", "answer-3")];
+      return { outcome: "rejected" };
+    });
+    expect(
+      (await answer({ planId: second.planId, decision: "revise", comment })).value.result,
+    ).toBe("stale");
+  });
+});
+
+/**
+ * The same tools over the real `NativeAgentService`, its session lease and its
+ * steer settlement. Only the provider below them is a stub.
+ */
+describe("through the real session lease", () => {
+  let service: NativeAgentService;
+  let stub: ReturnType<typeof createProviderStub>;
+  let row: Record<string, unknown>;
+  let turn: "idle" | "running";
+  const at = new Date(0).toISOString();
+
+  async function startReal(platform: "codex" | "cursor" | "claude") {
+    turn = "idle";
+    row = { ...card(), createdAt: at };
+    stub = createProviderStub(platform, {
+      status: async () => turn,
+      interactiveSnapshot: async () =>
+        ({
+          status: turn,
+          messages: [{ id: "u", role: "user", content: "go", parts: [], createdAt: at }, row],
+          interactions: [],
+        }) as never,
+      updateInteractiveControls: (async () => ({ status: turn, messages: [row] })) as never,
+    });
+    Object.assign(stub.provider, {
+      activeSteerRun: async () => ({ state: "running", runId: "run-1" }),
+      steerStatus: async () => "unknown",
+      performSessionAction: async () => ({ outcome: "applied" }),
+    });
+    service = new NativeAgentService(world.storage, refusingInvoke, {
+      provider: async () => stub.provider,
+    });
+    context.nativeAgents = service;
+    await start(platform);
+    // The coordinator's own Plan prompt.
+    expect(
+      await service.dispatchIntent({
+        ...identity(platform),
+        prompt: "Plan it",
+        requestId: "delegated",
+        mode: "plan",
+      }),
+    ).toMatchObject({ outcome: "accepted" });
+    stub.send.mockClear();
+  }
+
+  const identity = (platform: Platform) => ({
+    environmentId: workerId,
+    agent: platform as "codex",
+    logicalSessionKey: `env-${workerId}:${TAB}`,
+  });
+
+  afterEach(async () => {
+    await service.shutdown();
+  });
+
+  /** Hold the coordinator just after it reviewed the plan, while `during` runs. */
+  function whileDeciding(during: () => Promise<void>) {
+    const real = world.storage.updateNativeAgentPlanDecision.bind(world.storage);
+    let first = true;
+    world.storage.updateNativeAgentPlanDecision = (async (...args: Parameters<typeof real>) => {
+      const result = await real(...args);
+      if (first) {
+        first = false;
+        await during();
+      }
+      return result;
+    }) as typeof real;
+  }
+
+  /** The user presses "Approve and build" on the card. */
+  async function userAccepts(platform: Platform, planRow: Record<string, unknown>) {
+    const { sessionId } = (await service.getProjection(identity(platform)))!;
+    await sendReviewedPrompt(
+      context,
+      {
+        environmentId: workerId,
+        tabId: TAB,
+        agent: platform,
+        sessionId: sessionId!,
+        messageId: String(planRow.id),
+        reviewHash: reviewDigest(planRow as never),
+        kind: "implement",
+        prompt: APPROVE_PLAN_PROMPT,
+        requestId: "user-accepts",
+        by: "user",
+      },
+      async () => undefined,
+    );
+  }
+
+  for (const decision of ["accept", "revise"] as const)
+    test(`${decision}: a user who accepted the card and finished building wins, even if the card shows again`, async () => {
+      await startReal("codex");
+      const view = await read();
+      expect(view).toMatchObject({ state: "waiting", text: PLAN });
+      const projected = (await service.getProjection(identity("codex")))!.messages.at(-1)!;
+      whileDeciding(async () => {
+        await userAccepts("codex", projected as never);
+        // Their Build turn is over, and a lagging transcript still ends in the
+        // plan with the tab back in Plan: only the dispatch id tells them apart.
+        await service.updateProjectionControls({
+          ...identity("codex"),
+          expectedSessionId: "provider-session",
+          update: { mode: "plan" },
+        });
+      });
+      const late = await answer({
+        planId: view.planId,
+        decision,
+        ...(decision === "revise" ? { comment: "Change it" } : {}),
+      });
+      expect(late.text).toContain("Nothing was sent");
+      expect(late.value.result ?? "refused").not.toBe(
+        decision === "accept" ? "accepted" : "returned",
+      );
+      expect(stub.send).toHaveBeenCalledTimes(1);
+      expect(stub.send.mock.calls[0]![2]).toMatchObject({ requestId: "user-accepts" });
+    });
+
+  test("a revision that passed its last read is still refused by the lease", async () => {
+    await startReal("codex");
+    const { planId } = await read();
+    const dispatchIntent = service.dispatchIntent.bind(service);
+    let raced = false;
+    service.dispatchIntent = async (input, ...rest) => {
+      if (!raced && input.requestId === `plan-return:${planId}`) {
+        raced = true;
+        await dispatchIntent({
+          ...identity("codex"),
+          prompt: "Do something else",
+          requestId: "user-prompt",
+          mode: "plan",
+          userInteraction: true,
+        });
+      }
+      return dispatchIntent(input, ...rest);
+    };
+    const late = await answer({ planId, decision: "revise", comment: "Change it" });
+    expect(raced).toBe(true);
+    expect(late.value.result).not.toBe("returned");
+    expect(stub.send.mock.calls.map((call) => call[2].requestId)).toEqual(["user-prompt"]);
+  });
+
+  test("an undisturbed revision is one Plan turn", async () => {
+    await startReal("codex");
+    const { planId } = await read();
+    expect((await answer({ planId, decision: "revise", comment: "Change it" })).value.result).toBe(
+      "returned",
+    );
+    expect(stub.send).toHaveBeenCalledTimes(1);
+    expect(stub.send.mock.calls[0]![2]).toMatchObject({ mode: "plan" });
+  });
+
+  for (const how of ["types a redirect", "steers their queued message"] as const)
+    test(`a user who ${how} into the delegated plan turn owns the plan it ends in`, async () => {
+      await startReal("cursor");
+      expect((await read()).ownedByUser).toBeUndefined();
+      turn = "running";
+      if (how === "types a redirect")
+        expect(
+          await service.performProjectionAction({
+            ...identity("cursor"),
+            action: { kind: "steer", text: "Plan for Postgres instead" },
+          }),
+        ).toMatchObject({ outcome: "applied" });
+      else {
+        await world.storage.enqueuePromptQueueMessage(
+          `cursor\0${identity("cursor").logicalSessionKey}`,
+          workerId,
+          { id: "queued", requestId: "queued", text: "Plan for Postgres", fromPerson: true },
+        );
+        expect(
+          await service.steerQueuedPrompt({ ...identity("cursor"), messageId: "queued" }),
+        ).toMatchObject({ outcome: "applied" });
+      }
+      turn = "idle";
+      const view = await read();
+      expect(view).toMatchObject({ state: "waiting", ownedByUser: true });
+      for (const decision of ["accept", "revise"] as const) {
+        const refused = await answer({
+          planId: view.planId,
+          decision,
+          ...(decision === "revise" ? { comment: "Change it" } : {}),
+        });
+        expect(refused.isError).toBe(true);
+        expect(refused.text).toContain("The user is planning in that tab");
+      }
+      expect(stub.send).not.toHaveBeenCalled();
+    });
+
+  test("a coordinator's prompt with no mode builds in a Task tab the person left in Plan", async () => {
+    await startReal("claude");
+    await world.storage.updateEnvironment(workerId, { interactionMode: "task" });
+    // Each prompt opens a delegation; the ones before it are over.
+    commands.set("assert_coordinator_delegation_available", async () => ({ available: true }));
+    commands.set("open_coordinator_delegation", async () => ({ opened: true }));
+    const key = sessionKey(workerId, "claude");
+    expect((await world.storage.getNativeAgentSession(key))?.controls?.mode).toBe("plan");
+    const send = (extra: Record<string, unknown> = {}) =>
+      mcp.callCoordinatorTool(scope, "send_prompt_to_tab", {
+        requestId: `prompt-${++request}`,
+        environmentId: workerId,
+        tabId: TAB,
+        prompt: "Now fix the tests",
+        ...extra,
+      });
+    const sent = await send();
+    expect({ isError: sent.isError, text: sent.isError ? sent.text : "" }).toEqual({
+      isError: false,
+      text: "",
+    });
+    expect(stub.send).toHaveBeenCalledTimes(1);
+    expect(stub.send.mock.calls[0]![2]).toMatchObject({ mode: "build", preventPlanMode: true });
+
+    // The person's own choice is still there, and still plans.
+    expect((await world.storage.getNativeAgentSession(key))?.controls?.mode).toBe("plan");
+    await service.dispatchIntent({
+      ...identity("claude"),
+      prompt: "Plan the next part",
+      requestId: "person",
+      userInteraction: true,
+    });
+    expect(stub.send.mock.calls[1]![2]).toMatchObject({ mode: "plan" });
+
+    // Elsewhere a prompt without a mode keeps the tab's own.
+    await world.storage.updateEnvironment(workerId, { interactionMode: "interactive" });
+    await send();
+    expect(stub.send.mock.calls[2]![2]).toMatchObject({ mode: "plan" });
+  });
+
+  test("a queued message no person sent leaves the plan with the coordinator", async () => {
+    await startReal("cursor");
+    turn = "running";
+    await world.storage.enqueuePromptQueueMessage(
+      `cursor\0${identity("cursor").logicalSessionKey}`,
+      workerId,
+      { id: "queued", requestId: "queued", text: "From the coordinator" },
+    );
+    await service.steerQueuedPrompt({ ...identity("cursor"), messageId: "queued" });
+    turn = "idle";
+    expect(await read()).toMatchObject({ state: "waiting" });
+    expect((await read()).ownedByUser).toBeUndefined();
   });
 });
 

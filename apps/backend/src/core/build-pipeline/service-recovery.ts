@@ -1453,6 +1453,7 @@ export class BuildPipelineRecovery {
     delete pipeline.pendingPromptAttempt;
     delete pipeline.pendingInteractionResolution;
     delete pipeline.stallWarning;
+    delete pipeline.planWaiting;
     delete pipeline.pausedFromPhase;
     delete pipeline.pauseCause;
     this.ctx.provisioningPrompts.delete(pipeline.id);

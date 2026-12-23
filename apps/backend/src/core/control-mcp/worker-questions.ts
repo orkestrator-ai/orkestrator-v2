@@ -92,7 +92,10 @@ export function registerWorkerQuestionTools(
           ...(result.result === "accepted" || result.result === "returned"
             ? {
                 nextStep:
-                  "Finish your turn now. Do not poll: you will be woken when the worker is done, or has another plan waiting.",
+                  // A pipeline step says nothing here: its pipeline's own notices wake.
+                  result.wakeOwed === false
+                    ? "The worker has your answer, but no wake could be arranged: nothing will tell you when it is done or has another plan. Schedule a check with create_schedule, or read the tab with get_tab_state and get_tab_transcript in a later turn."
+                    : "Finish your turn now. Do not poll: you will be woken when the worker is done, or has another plan waiting.",
               }
             : {}),
         });

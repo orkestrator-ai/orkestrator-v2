@@ -37,6 +37,7 @@ import {
   startCoordinatorNodeBuildPipelineCommand,
   transferCoordinatorAttachmentsCommand,
 } from "@orkestrator/protocol/contract/domains/coordinator";
+import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import { offlineLaunchMessage } from "@orkestrator/protocol/ticket-sync";
@@ -714,8 +715,20 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
           : "That environment does not belong to this project.",
       );
     }
-    if (environment.projectHome === true) return { allowed: true };
-    await assertCoordinatorMayActOnEnvironment(context, caller, environmentId, target ?? undefined);
+    if (environment.projectHome !== true)
+      await assertCoordinatorMayActOnEnvironment(
+        context,
+        caller,
+        environmentId,
+        target ?? undefined,
+      );
+    // The node keeps a Task agent out of plan mode itself, and an older one does not.
+    if (
+      target &&
+      named.agentWork === true &&
+      interactionModePreventsPlanMode(environment.interactionMode)
+    )
+      requireNodeWorkerPlans(context, target);
     return { allowed: true };
   });
   register(sendCoordinatorNodeMailCommand, async (args, context) => {

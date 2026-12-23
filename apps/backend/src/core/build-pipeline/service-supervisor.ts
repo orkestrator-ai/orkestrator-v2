@@ -725,6 +725,8 @@ export class BuildPipelineSupervisor {
         this.interactions.enforcePendingInteraction(pipeline, provider, session),
     });
     if (observed.handled) return;
+    // Noting that a plan no longer waits saves the pipeline without ending the pass.
+    record.revision = pipeline.backendRevision;
     // Read as data. A bridge that answers with a terminal turn error is
     // reachable, so this must reach both the reconnect-clearing block below —
     // otherwise a stale `reconnectAttempt` outlives the harness it accused —
@@ -1961,6 +1963,8 @@ export class BuildPipelineSupervisor {
       pipeline.phase = phase;
       delete pipeline.error;
       delete pipeline.failureContext;
+      // A plan waited on in an earlier session of this step is not this one's.
+      delete pipeline.planWaiting;
 
       pipeline.pendingPromptAttempt = {
         dispatchVersion: 1,

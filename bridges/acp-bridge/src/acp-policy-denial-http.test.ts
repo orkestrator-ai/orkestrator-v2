@@ -113,3 +113,52 @@ test("Grok tool profile follows read-only create and reattach, and is removed on
   ).toBe(200);
   expect(await fs.stat(finalPath).catch(() => null)).toBeNull();
 });
+
+test("a person's Plan prompt parks its plan; a guarded Build prompt before or after it does not", async () => {
+  const { base, headers } = shared;
+  await shared.agentEnv({});
+  const { id } = (await nativeFetch(`${base}/session/create`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({}),
+  }).then((r) => r.json())) as { id: string };
+  shared.track(id);
+  const get = <T>(path: string) =>
+    nativeFetch(`${base}/session/${id}${path}`, { headers }).then((r) => r.json()) as Promise<T>;
+  const plans = async () =>
+    (await get<{ interactions: { id: string; kind: string }[] }>("/interactions")).interactions;
+  const prompt = async (mode: "build" | "plan") => {
+    const response = await nativeFetch(`${base}/session/${id}/prompt`, {
+      method: "POST",
+      headers,
+      // Both carry the guard: which mode the turn runs in decides whether it applies.
+      body: JSON.stringify({ prompt: "PLANEXIT", mode, preventPlanMode: true }),
+    });
+    expect(response.status).toBe(202);
+  };
+  const settled = () =>
+    waitFor(
+      () => get<{ status: string }>("/status"),
+      (state) => state.status === "idle",
+    );
+
+  await prompt("build");
+  await settled();
+  expect(await plans()).toEqual([]);
+
+  // Switched to Plan by this very prompt.
+  await prompt("plan");
+  const [plan] = await waitFor(plans, (parked) => parked.length > 0);
+  expect(plan).toMatchObject({ kind: "plan-approval" });
+  const answered = await nativeFetch(`${base}/session/${id}/interactions/${plan!.id}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ action: "approve" }),
+  });
+  expect(answered.status).toBe(200);
+  await settled();
+
+  await prompt("build");
+  await settled();
+  expect(await plans()).toEqual([]);
+});

@@ -167,6 +167,8 @@ export async function sendReviewedPrompt(
     prompt: string;
     requestId: string;
     by: "user" | "coordinator";
+    /** The newest prompt when the plan was reviewed, for an answer decided earlier than this call. */
+    afterRequestId?: string | null;
   },
   advance: (stage: "controls" | "dispatching" | "rejected") => Promise<void>,
 ): Promise<void> {
@@ -238,7 +240,10 @@ export async function sendReviewedPrompt(
     prompt,
     requestId: args.requestId,
     requireProviderSessionId: args.sessionId,
-    reviewedAfterRequestId: session.dispatchedRequestIds?.at(-1) ?? null,
+    reviewedAfterRequestId:
+      args.afterRequestId !== undefined
+        ? args.afterRequestId
+        : (session.dispatchedRequestIds?.at(-1) ?? null),
     mode: "build",
     ...(hasMode ? { requireSessionMode: "build" as const } : {}),
     allowProviderCommands: false,

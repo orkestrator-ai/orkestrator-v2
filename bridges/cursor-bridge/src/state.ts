@@ -441,7 +441,7 @@ export interface SessionState {
   attachedMcpKey?: string;
   /**
    * The current turn must not enter plan mode by itself (a Task environment or
-   * an unattended workflow). A turn a person sends in Plan leaves it alone.
+   * an unattended workflow). Never set for a turn a person sends in Plan.
    * Runtime-only: every prompt states it.
    */
   preventPlanMode?: boolean;

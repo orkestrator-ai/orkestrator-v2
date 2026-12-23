@@ -5,6 +5,7 @@
  * decides when it is sent.
  */
 import type { CoordinatorDelegation } from "@orkestrator/protocol/coordinator";
+import { hash } from "./status-support.js";
 import type { CoordinatorStatus } from "./status-wakes.js";
 
 const MAX_DETAIL_CHARS = 400;
@@ -50,6 +51,17 @@ export function lastAssistantText(messages: unknown): string | undefined {
 /** What a waiting worker is blocked on, read from its pending interactions. */
 export type CoordinatorWaitingBlocker = "plan" | "approval" | "question" | "approval-and-question";
 
+/** Why a worker waits, and the plan it waits on, if one of its requests is a plan. */
+export interface CoordinatorWaiting {
+  /** `plan` when nothing but a plan waits; otherwise what waits beside any plan. */
+  blocker: CoordinatorWaitingBlocker;
+  /**
+   * The request id of a plan nobody has answered yet. The coordinator can answer
+   * it whatever else waits, and each new one has its own countdown and notice.
+   */
+  planId?: string;
+}
+
 const APPROVAL_INTERACTION_KINDS: ReadonlySet<string> = new Set([
   "command-approval",
   "file-approval",
@@ -65,31 +77,40 @@ const QUESTION_INTERACTION_KINDS: ReadonlySet<string> = new Set([
 
 /**
  * Whether a worker's open interactions are a plan, approvals, questions or a
- * mix. A plan beside another request reads as an approval: accepting the plan
- * alone would not get the worker going.
+ * mix. A plan beside other requests is named by its id: accepting it alone does
+ * not get the worker going, but it expires like any other plan.
  *
  * Only requests the turn is actually waiting on count: a non-blocking request
  * does not hold the session at `waiting`, so it cannot be why it is. Undefined
  * when nothing blocking is open (the activity state then says only "waiting").
  */
-export function waitingBlocker(interactions: unknown): CoordinatorWaitingBlocker | undefined {
+export function waitingBlocker(interactions: unknown): CoordinatorWaiting | undefined {
   if (!Array.isArray(interactions)) return undefined;
   let plan = false;
+  let planId: string | undefined;
   let approval = false;
   let question = false;
   for (const interaction of interactions) {
     if (!record(interaction) || interaction.blocking === false) continue;
     if (interaction.state !== "pending" && interaction.state !== "answering") continue;
     if (typeof interaction.kind !== "string") continue;
-    if (interaction.kind === "plan-approval") plan = true;
-    else if (APPROVAL_INTERACTION_KINDS.has(interaction.kind)) approval = true;
+    if (interaction.kind === "plan-approval") {
+      plan = true;
+      if (interaction.state === "pending") planId ??= text(interaction.id);
+    } else if (APPROVAL_INTERACTION_KINDS.has(interaction.kind)) approval = true;
     else if (QUESTION_INTERACTION_KINDS.has(interaction.kind)) question = true;
   }
-  if (plan && !approval && !question) return "plan";
-  approval ||= plan;
-  if (approval && question) return "approval-and-question";
-  if (approval) return "approval";
-  return question ? "question" : undefined;
+  const blocker =
+    approval && question
+      ? "approval-and-question"
+      : approval
+        ? "approval"
+        : question
+          ? "question"
+          : plan
+            ? "plan"
+            : undefined;
+  return blocker && { blocker, ...(planId ? { planId } : {}) };
 }
 
 /**
@@ -125,25 +146,31 @@ export function waitingStatus(
   environmentId: string,
   tabId: string,
   excerpt?: string,
-  blocker?: CoordinatorWaitingBlocker,
+  waiting?: CoordinatorWaiting,
 ): CoordinatorStatus | null {
   const since = delegation.waiting?.since;
   if (!since) return null;
+  const blocker = waiting?.blocker;
+  const planId = waiting?.planId;
+  const planToo = planId !== undefined && blocker !== "plan";
   return {
-    key: `waiting:${since}`,
+    // One notice per episode, and one more for each further plan it waits on.
+    key: `waiting:${since}${planId ? `:plan:${hash(planId)}` : ""}`,
     state: "waiting",
     tone: "attention",
     terminal: false,
-    headline: WAITING_HEADLINES[blocker ?? "unknown"],
+    headline: `${planToo ? `${WAITING_HEADLINES.plan} and ` : ""}${WAITING_HEADLINES[blocker ?? "unknown"]}`,
     details:
       blocker === "plan"
         ? [`Waiting since ${since}.`, PLAN_WAITING_HINT]
         : [
-            `Waiting since ${since}. A person has to answer it${blocker === "question" ? "" : " in the worker's tab"}; the coordinator cannot ${blocker === "approval-and-question" ? "approve or answer" : blocker === "question" ? "answer" : "approve"} on its behalf.`,
+            ...(planToo ? [PLAN_WAITING_HINT] : []),
+            `Waiting since ${since}. A person has to answer ${planToo ? "the other request" : "it"}${blocker === "question" ? "" : " in the worker's tab"}; the coordinator cannot ${blocker === "approval-and-question" ? "approve or answer" : blocker === "question" ? "answer" : "approve"} on its behalf.`,
             ...(WAITING_RELAY_HINTS[blocker ?? "unknown"]
               ? [WAITING_RELAY_HINTS[blocker ?? "unknown"]!]
               : []),
-            ...(excerpt ? [`Last message: ${boundedLine(excerpt)}`] : []),
+            // A plan's own words are read framed as data, never quoted here.
+            ...(excerpt && !planToo ? [`Last message: ${boundedLine(excerpt)}`] : []),
           ],
     tools: [
       `get_tab_state { "environmentId": "${environmentId}", "tabId": "${tabId}" }`,

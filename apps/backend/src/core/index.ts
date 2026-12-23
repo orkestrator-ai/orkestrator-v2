@@ -16,7 +16,7 @@ import {
   coordinatorRepairJob,
   CoordinatorService,
   CoordinatorUsageLimitNotices,
-  type CoordinatorWaitingBlocker,
+  type CoordinatorWaiting,
   defaultCoordinatorHostCapabilities,
   fastForwardBeforeCoordinatorMail,
   syncBeforeCoordinatorMessage,
@@ -2499,7 +2499,7 @@ export class OrkestratorBackend {
   private async waitingBlocker(
     environmentId: string,
     tabId: string,
-  ): Promise<CoordinatorWaitingBlocker | undefined> {
+  ): Promise<CoordinatorWaiting | undefined> {
     const state = await this.workerRead(environmentId, tabId, (agent, logicalSessionKey) =>
       this.nativeAgents.getSessionStateUpdate({
         environmentId,

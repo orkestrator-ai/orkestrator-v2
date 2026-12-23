@@ -121,7 +121,7 @@ export { CoordinatorService, sanitizeCoordinatorError } from "./service.js";
 export {
   COORDINATOR_STATUS_COALESCE_MS,
   type CoordinatorStatus,
-  type CoordinatorWaitingBlocker,
+  type CoordinatorWaiting,
   lastAssistantText,
   waitingBlocker,
 } from "./status-wakes.js";

@@ -333,6 +333,7 @@ export class BuildPipelineInteractions {
     delete pipeline.pendingPromptAttempt;
     delete pipeline.stageRetryRequested;
     delete pipeline.stallWarning;
+    delete pipeline.planWaiting;
     this.ctx.provisioningPrompts.delete(pipeline.id);
     this.ctx.lastProviderAgent.delete(pipeline.id);
     const consumed = options.consumeResult;

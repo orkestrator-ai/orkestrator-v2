@@ -62,6 +62,7 @@ import {
   sendReviewedPrompt,
   type ReviewedSource,
 } from "./reviewed-prompt.js";
+import { steeredByPerson } from "./storage/index.js";
 import { optionalText, requireProjectWorker, surfaceRecord } from "./worker-surface-runs.js";
 
 /**
@@ -81,8 +82,9 @@ import { optionalText, requireProjectWorker, surfaceRecord } from "./worker-surf
  * The answer names the exact plan (`planId`), so a plan that changed, expired
  * or was answered in the tab is `stale` and nothing is sent. Each answer is
  * written to the conversation before it is sent. An answer whose outcome is
- * unknown stays written as unconfirmed and is never sent again while the plan
- * it answered is gone.
+ * unknown stays written as unconfirmed, and until the conversation's own record
+ * shows it arrived, that plan takes no further answer from here: a plan still on
+ * screen does not prove that the first one was lost.
  */
 
 const log = createLogger("coordinator");
@@ -98,6 +100,10 @@ type WaitingPlan =
       sessionId: string;
       messageId: string;
       reviewHash: string;
+      /** The newest prompt when the card was read: an answer is refused once another one ran. */
+      afterRequestId: string | null;
+      /** The saved mode when the card was read, when that was Plan. */
+      savedMode?: "plan";
       /** The prompt that starts exactly this plan. */
       implementation: string;
     };
@@ -115,10 +121,17 @@ interface PlanTarget {
   read(): Promise<PlanReading>;
   decisions(): Promise<PlanDecision[]>;
   record(planId: string, decision: PlanDecision | null): Promise<void>;
+  /** Whether the conversation shows that this earlier, unconfirmed answer arrived. */
+  arrived(decision: PlanDecision): Promise<boolean>;
   resolve(
     interactionId: string,
     resolution: AgentInteractionResolution,
   ): Promise<AgentInteractionApplyOutcome>;
+}
+
+/** The dispatch id of an answer to a plan card: the same answer never runs twice. */
+function cardRequestId(planId: string, decision: PlanDecision["decision"]): string {
+  return `plan-${decision === "accepted" ? "accept" : "return"}:${planId}`;
 }
 
 function planIdOf(...parts: unknown[]): string {
@@ -159,12 +172,13 @@ export function waitingPlanRequest(
 function requestReading(agent: string, request: AgentInteractionRequest): PlanReading {
   const { presentation } = request;
   const body = presentation.body ?? "";
-  // A body at the contract's own limit may have been cut there.
+  // A longer plan arrives cut, with its approval disabled; one that exactly
+  // fills the limit is whole.
   const whole =
     presentation.planAvailable !== false &&
     presentation.confirmDisabled !== true &&
     body.trim().length > 0 &&
-    body.length < AGENT_INTERACTION_LIMITS.maxTextLength;
+    body.length <= AGENT_INTERACTION_LIMITS.maxTextLength;
   return {
     view: {
       state: "waiting",
@@ -222,6 +236,8 @@ async function cardReading(
       sessionId: projection.sessionId,
       messageId: row.id,
       reviewHash,
+      afterRequestId: source.session.dispatchedRequestIds?.at(-1) ?? null,
+      ...(source.session.controls?.mode === "plan" ? { savedMode: "plan" as const } : {}),
       implementation: card ? implementPlanPrompt({ key: card.key }, text) : APPROVE_PLAN_PROMPT,
     },
   };
@@ -264,6 +280,19 @@ function tabTarget(
   const service = context.nativeAgents;
   if (!service) throw new Error("Agent sessions are unavailable on this node; nothing was sent.");
   const stored = () => context.storage.getNativeAgentSessionAfterMutations(key);
+  /**
+   * A person sent or redirected the newest turn, so its plan is theirs. A
+   * redirect that is still unconfirmed counts: it may already have landed.
+   */
+  const ownedByUser = async (
+    session: NonNullable<Awaited<ReturnType<typeof stored>>>,
+  ): Promise<boolean> => {
+    if (session.lastDispatchedTurn?.userInteraction) return true;
+    if (session.pendingSteer?.origin === "user") return true;
+    if (!session.pendingSteer?.sourceQueue) return false;
+    const queue = await context.storage.getPromptQueue(`${agent}\0${identity.logicalSessionKey}`);
+    return steeredByPerson(queue?.inFlight?.message);
+  };
   return {
     environmentId,
     tabId,
@@ -271,6 +300,8 @@ function tabTarget(
     decisions: async () => planDecisions((await stored())?.planDecisions),
     record: (planId, decision) =>
       context.storage.updateNativeAgentPlanDecision(key, planId, decision),
+    arrived: async ({ planId, decision }) =>
+      (await stored())?.dispatchedRequestIds?.includes(cardRequestId(planId, decision)) === true,
     resolve: async (interactionId, resolution) => {
       const outcome = await service.resolveProjectionInteraction({
         ...identity,
@@ -295,7 +326,10 @@ function tabTarget(
       return outcome;
     },
     read: async () => {
-      const [session, projection] = await Promise.all([stored(), service.getProjection(identity)]);
+      // In this order: a prompt that starts in between makes the card look newer
+      // than the session's newest prompt, so answering it is refused, never the reverse.
+      const session = await stored();
+      const projection = await service.getProjection(identity);
       if (!session || !projection) return { view: { state: "none", agent } };
       const request = waitingPlanRequest(projection.interactions);
       const idle = projection.turn.phase === "idle";
@@ -313,7 +347,7 @@ function tabTarget(
         ...reading,
         view: {
           ...reading.view,
-          ...(reading.waiting && session.lastDispatchedTurn?.userInteraction
+          ...(reading.waiting && (await ownedByUser(session))
             ? { ownedByUser: true as const }
             : {}),
           ...(decisions.length ? { decisions } : {}),
@@ -345,6 +379,8 @@ async function pipelineTarget(
     agent,
     decisions,
     record: (planId, decision) => plans.recordDecision(environmentId, tabId, planId, decision),
+    // A step only waits on requests, and its agent keeps no record of who answered one.
+    arrived: async () => false,
     resolve: (interactionId, resolution) =>
       plans.resolve(environmentId, tabId, interactionId, resolution),
     read: async () => {
@@ -434,7 +470,7 @@ function stale(reason: string): WorkerPlanAnswer {
 function outcomeUnknown(): Error {
   return Object.assign(
     new Error(
-      "It is not known whether the worker received this answer, and it was not sent again. Read the tab with get_tab_state and get_tab_transcript to see whether it started before doing anything else.",
+      "It is not known whether the worker received this answer, and it was not sent again. Read the tab with get_tab_state and get_tab_transcript to see whether it started before doing anything else. If this plan is still waiting, leave it to the user: another answer from here is refused.",
     ),
     { code: "outcome-unknown" },
   );
@@ -477,18 +513,18 @@ async function send(
     if (outcome === "stale" || outcome === "already-resolved") return false;
     if (outcome === "rejected")
       throw new Error("The worker's agent refused the answer. Nothing was changed.");
-    // The answer may have landed before the connection failed: a plan still
-    // waiting says it did not, anything else is unknown.
-    const after = await target.read().catch(() => null);
-    if (after?.waiting?.kind === "request" && after.waiting.request.id === request.id)
-      throw new Error(
-        "The worker's agent could not be reached. The plan is still waiting and nothing was sent; try again.",
-      );
+    // The connection failed. A plan that still shows proves nothing: the answer
+    // may be on its way to the agent, and another one would be a second answer.
     throw outcomeUnknown();
   }
 
   if (!isAgentPlatform(target.agent)) throw new Error("Session unavailable");
-  const requestId = `plan-${accept ? "accept" : "return"}:${input.planId}`;
+  const requestId = cardRequestId(input.planId, accept ? "accepted" : "returned");
+  /** After a send that reached nobody: whether that is because the plan moved on. */
+  const movedOn = async () => {
+    const after = await target.read().catch(() => null);
+    return after !== null && after.view.planId !== input.planId;
+  };
   let mayHaveStarted = false;
   if (accept) {
     try {
@@ -502,6 +538,7 @@ async function send(
           messageId: waiting.messageId,
           reviewHash: waiting.reviewHash,
           kind: "implement",
+          afterRequestId: waiting.afterRequestId,
           prompt: waiting.implementation,
           requestId,
           by: "coordinator",
@@ -515,31 +552,34 @@ async function send(
       log.warn("worker-plan.accept-failed", { error: formatLogError(error) });
       if (mayHaveStarted) throw outcomeUnknown();
     }
-    // Nothing was sent. Say whether it is because the plan moved on.
-    const after = await target.read().catch(() => null);
-    if (after && after.view.planId !== input.planId) return false;
+    if (await movedOn()) return false;
     throw new Error("The worker did not start building. Nothing was sent; try again.");
   }
+
+  // The user may have answered the card since it was read, and their Build turn
+  // may even be over. What was reviewed must still be the newest thing there.
+  const current = await target.read();
+  if (
+    current.waiting?.kind !== "card" ||
+    current.view.planId !== input.planId ||
+    current.waiting.afterRequestId !== waiting.afterRequestId
+  )
+    return false;
 
   const identity = {
     environmentId: target.environmentId,
     agent: target.agent,
     logicalSessionKey: nativeTabLogicalSessionKey(target.environmentId, target.tabId),
   };
-  const session = await context.storage.getNativeAgentSessionAfterMutations(
-    nativeAgentSessionStorageKey(
-      identity.environmentId,
-      identity.agent,
-      identity.logicalSessionKey,
-    ),
-  );
   const outcome = await context
     .nativeAgents!.dispatchIntent({
       ...identity,
       prompt: planReturnedPrompt(input.comment ?? ""),
       requestId,
       requireProviderSessionId: waiting.sessionId,
-      reviewedAfterRequestId: session?.dispatchedRequestIds?.at(-1) ?? null,
+      // Checked again under the session's lease, just before the send.
+      reviewedAfterRequestId: waiting.afterRequestId,
+      ...(waiting.savedMode ? { requireSessionMode: waiting.savedMode } : {}),
       mode: "plan",
       allowProviderCommands: false,
     })
@@ -548,7 +588,12 @@ async function send(
       return null;
     });
   if (outcome?.outcome === "accepted") return true;
-  if (outcome?.outcome === "rejected" && !outcome.requestIdRetired) return false;
+  if (outcome?.outcome === "rejected" && !outcome.requestIdRetired) {
+    if (await movedOn()) return false;
+    throw new Error(
+      "The plan was not sent back. It is still waiting and nothing was sent; try again.",
+    );
+  }
   throw outcomeUnknown();
 }
 
@@ -579,7 +624,15 @@ export async function answerWorkerPlan(
     const { planId } = input;
     const wanted = input.decision === "accept" ? "accepted" : "returned";
     const before = (await target.decisions()).find((entry) => entry.planId === planId);
-    if (before && !before.unconfirmed)
+    if (before?.unconfirmed) {
+      // Only proof that it arrived settles it. Without that, no answer goes out.
+      if (!(await target.arrived(before))) throw outcomeUnknown();
+      delete before.unconfirmed;
+      await target.record(planId, before).catch((error: unknown) => {
+        log.warn("worker-plan.record-failed", { error: formatLogError(error) });
+      });
+    }
+    if (before)
       return before.decision === wanted
         ? { result: wanted, planId, at: before.at, repeated: true }
         : stale(
@@ -589,8 +642,6 @@ export async function answerWorkerPlan(
           );
     const { view, waiting } = await target.read();
     if (!waiting || view.planId !== planId) {
-      // An earlier answer left without a confirmation, and its plan is gone.
-      if (before) throw outcomeUnknown();
       return stale(
         waiting
           ? "The plan changed after you read it. Read the new one with get_tab_state."

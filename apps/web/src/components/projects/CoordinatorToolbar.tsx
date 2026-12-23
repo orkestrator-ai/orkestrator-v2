@@ -153,7 +153,7 @@ export function CoordinatorToolbar({
         (their names stay in the accessible name), and the branch and status
         shorten, with their full text in the "?" menu. */}
         <div
-          className={cn("flex min-w-0 items-center", compact ? "gap-1.5" : "flex-wrap gap-2")}
+          className={cn("flex min-w-0 items-center", compact ? "gap-1" : "flex-wrap gap-2")}
           data-coordinator-toolbar-row={compact ? "compact" : "full"}
         >
           {compact ? (
@@ -184,7 +184,8 @@ export function CoordinatorToolbar({
               {!home && <CoordinatorIntroButton />}
             </>
           )}
-          <div className={cn("flex-1", !compact && "min-w-3")} />
+          {/* An empty spacer would cost the compact row a gap; the branch takes ml-auto. */}
+          {compact ? null : <div className="min-w-3 flex-1" />}
           {!home && (
             <>
               {" "}
@@ -204,7 +205,7 @@ export function CoordinatorToolbar({
                   className={cn(
                     "max-w-40 sm:max-w-56",
                     compact &&
-                      "min-w-24 shrink-[2] gap-1.5 px-2 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate",
+                      "ml-auto min-w-20 shrink-[2] gap-1 px-2 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate",
                   )}
                   title={
                     activeTurnReason ??
@@ -230,17 +231,19 @@ export function CoordinatorToolbar({
                   ))}
                 </SelectContent>
               </Select>
+              {/* The compact minimum holds the whole icon and an ellipsis. */}
               <span
+                data-coordinator-git-summary
                 className={cn(
                   "text-xs text-muted-foreground",
-                  compact && "min-w-0 truncate",
+                  compact && "flex min-w-8 items-center",
                   git?.remoteState === "fresh" && !git.lastError && "text-success",
                 )}
               >
                 {git?.remoteState === "fresh" && !git.lastError ? (
-                  <CheckCircle2 className="mr-1 inline size-3.5" />
+                  <CheckCircle2 className="mr-1 inline size-3.5 shrink-0" />
                 ) : null}
-                {gitSummary(git)}
+                <span className={cn(compact && "truncate")}>{gitSummary(git)}</span>
               </span>
             </>
           )}

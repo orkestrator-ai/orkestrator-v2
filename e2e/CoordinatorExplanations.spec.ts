@@ -85,10 +85,12 @@ test("a phone keeps the whole toolbar on one line, with the badge's content behi
     for (const git of ["up-to-date", "crowded"]) {
       await page.goto(`/coordinator-explanations?git=${git}`);
       const help = page.getByRole("button", { name: "How the Coordinator works", exact: true });
-      const controls = [
+      const summary = page.locator("[data-coordinator-git-summary]");
+      const items = [
         help,
         page.getByRole("button", { name: "Refresh repository status" }),
         page.getByRole("combobox"),
+        summary,
         ...(git === "crowded" ? [page.getByRole("button", { name: "Sync", exact: true })] : []),
         page.getByRole("button", { name: "Pause", exact: true }),
       ];
@@ -96,16 +98,32 @@ test("a phone keeps the whole toolbar on one line, with the badge's content behi
       // Left to right in this order, none overlapping, all on one line and on screen.
       let right = 0;
       const middles: number[] = [];
-      for (const control of controls) {
-        const box = (await control.boundingBox())!;
+      for (const item of items) {
+        const box = (await item.boundingBox())!;
         expect(box.x).toBeGreaterThanOrEqual(right);
         right = box.x + box.width;
         middles.push(box.y + box.height / 2);
       }
       expect(right).toBeLessThanOrEqual(width);
       expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(1);
+      // The status keeps its whole icon and room for an ellipsis; a short one is never cut.
+      const text = summary.getByText(git === "crowded" ? "128 commits behind" : "Up to date", {
+        exact: true,
+      });
+      await expect(text).toBeVisible();
+      const summaryBox = (await summary.boundingBox())!;
+      const icon = (await summary.locator("svg").boundingBox())!;
+      const textBox = (await text.boundingBox())!;
+      expect(icon.width).toBeGreaterThanOrEqual(14);
+      expect(icon.x).toBeGreaterThanOrEqual(summaryBox.x);
+      expect(textBox.x).toBeGreaterThanOrEqual(icon.x + icon.width);
+      expect(textBox.width).toBeGreaterThanOrEqual(12);
+      expect(textBox.x + textBox.width).toBeLessThanOrEqual(summaryBox.x + summaryBox.width + 0.5);
+      if (git === "up-to-date") {
+        expect(await text.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      }
       await page.screenshot({
-        path: path.resolve(`output/visual-previews/coordinator-toolbar-${git}-${width}.png`),
+        path: path.resolve(`output/visual-previews/coordinator-toolbar-status-${git}-${width}.png`),
       });
     }
     await page.getByRole("button", { name: "How the Coordinator works", exact: true }).click();

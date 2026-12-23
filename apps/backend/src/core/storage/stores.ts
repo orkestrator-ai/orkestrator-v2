@@ -838,7 +838,7 @@ export function openBackendDatabase(
   dataDir: string,
   options: Pick<
     StorageDatabaseOptions,
-    "observe" | "observeFetch" | "cacheGaugeRegistry" | "backgroundCheckpoint"
+    "observe" | "observeFetch" | "cacheGaugeRegistry" | "backgroundCheckpoint" | "onUpgrade"
   > = {},
 ): StorageDatabase {
   const database = new StorageDatabase(dataDir, {
@@ -848,6 +848,7 @@ export function openBackendDatabase(
     migrations: STORAGE_MIGRATIONS,
     unownedRowIndexes: [NATIVE_AGENT_SESSIONS_STORE, "multi-reviews", COMPOSE_DRAFTS_STORE],
     beforeMigrate: (opened, from) => snapshotBeforeMigration(opened, dataDir, from),
+    importsData: () => legacyStoreFiles(dataDir).some(({ file }) => fs.existsSync(file)),
     ...RECURRING_STORAGE_OBSERVERS,
     cacheGaugeRegistry: recurringDiagnosticsRegistry,
     ...options,

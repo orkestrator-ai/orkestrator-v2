@@ -21,6 +21,8 @@ export interface WaitForStandaloneReadyOptions {
   killGraceMs?: number;
   stderrDiagnosticTimeoutMs?: number;
   readAuthFile?: (path: string) => Promise<string>;
+  /** Every stdout line before the ready line. */
+  onLine?: (line: string) => void;
 }
 
 export interface StandaloneReadyResult {
@@ -88,6 +90,7 @@ export const waitForStandaloneBackendReady = async (
       const lines = pending.split("\n");
       pending = lines.pop() ?? "";
       for (const line of lines) {
+        options.onLine?.(line);
         let message: Record<string, unknown>;
         try {
           message = JSON.parse(line) as Record<string, unknown>;

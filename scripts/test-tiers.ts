@@ -190,6 +190,8 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     ...LIVE_PATTERNS,
     "scripts/dev/isolated-browser.test.ts",
     "tests/backend-process.test.ts",
+    // Real children whose slow migrations outlast shortened startup limits.
+    "tests/startup-deadline.test.ts",
   ],
   "apps/web": [
     "src/components/chat/rich-transcript.long-fixture.test.tsx",
@@ -234,6 +236,8 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     // Boots the real launcher and databases, once per interruption point.
     "tests/launcher-database.test.ts",
     "tests/launcher-database-faults.test.ts",
+    // The same, with migrations that outlast shortened readiness limits.
+    "tests/launcher-upgrade.test.ts",
   ],
   "packages/protocol": [
     ...LIVE_PATTERNS,

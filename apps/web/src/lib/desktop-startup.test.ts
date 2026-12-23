@@ -355,6 +355,64 @@ function target(protocol = "file:", userAgent = "Electron/42", rootHtml = "") {
   return { document, location: { protocol, reload: mock(() => {}) }, navigator: { userAgent } };
 }
 
+describe("desktop startup during a database upgrade", () => {
+  const FRAME =
+    '<div data-startup-frame><div class="ork-startup-main"><p role="status">Starting…</p></div></div>';
+  type Connect = NonNullable<Parameters<typeof startDesktopRenderer>[0]["connect"]>;
+  type Report = NonNullable<Parameters<Connect>[0]["onUpgrade"]>;
+
+  test("each starting answer passes on the upgrade it carries", async () => {
+    const time = clock();
+    const bridge = api();
+    const reply = { activeConnectionId: "local", connections: [], startupState: "starting" };
+    let startupUpgrade: { completed: number; total: number } | undefined;
+    bridge.connections!.list = mock(async () => ({ ...reply, startupUpgrade })) as never;
+    const onUpgrade = mock(() => undefined);
+    void waitForDesktopConnection({ getApi: () => bridge, timer: time.timer, onUpgrade });
+    await time.fire(0);
+    startupUpgrade = { completed: 1, total: 3 };
+    await time.fire(250);
+    expect(onUpgrade.mock.calls as unknown[]).toEqual([[null], [{ completed: 1, total: 3 }]]);
+  });
+
+  test.each([
+    ["the static frame", FRAME],
+    ["the startup panel", ""],
+  ])("says so inside %s, counts the steps, and puts the screen back", async (_name, html) => {
+    const view = target("file:", "Electron/42", html);
+    let report!: Report;
+    let finish!: (result: "ready") => void;
+    const startup = startDesktopRenderer({
+      target: view as never,
+      start: async () => {},
+      connect: ({ onUpgrade }) => {
+        report = onUpgrade!;
+        return new Promise((resolve) => (finish = resolve));
+      },
+    });
+    const root = view.document.getElementById("root")!;
+    const before = root.innerHTML;
+    report(null);
+    expect(root.innerHTML).toBe(before);
+
+    report({ completed: 1, total: 3 });
+    expect(root.textContent).toContain("Upgrading your data");
+    expect(root.textContent).toContain("Leave the app open");
+    expect(root.textContent).toContain("1 of 3 steps complete");
+    expect(root.querySelectorAll('section[role="status"]')).toHaveLength(1);
+    if (html) expect(root.querySelector("[data-startup-frame]")).not.toBeNull();
+    report({ completed: 2, total: 3 });
+    expect(root.textContent).toContain("2 of 3 steps complete");
+    report({ completed: 3, total: 3 });
+    expect(root.textContent).toContain("Finishing");
+
+    report(null);
+    expect(root.innerHTML).toBe(before);
+    finish("ready");
+    await startup;
+  });
+});
+
 describe("desktop startup screen", () => {
   test("never imports or mounts the workspace on connection failure and offers reload", async () => {
     const view = target();

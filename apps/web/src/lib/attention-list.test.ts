@@ -129,6 +129,24 @@ describe("rowsToVisitNext", () => {
     expect(rowsToVisitNext(others, { ...origin, nodeId: leaf }, self)).toEqual([others[1]!]);
   });
 
+  test("a row that leads to no tab is left out on every machine, but an agent's wait is kept", () => {
+    const tabless = [
+      at("question", "env-setup", 1, { tabId: undefined, request: "setup" }),
+      at("question", "env-setup", 1, { tabId: undefined, request: "setup" }, { nodeId: leaf }),
+      at("error", "env-broken", 2, { tabId: undefined, cause: "environment" }),
+      at("error", "env-kept", 3, { tabId: undefined, cause: "deletion" }),
+      at("finished", "env-done", 4, { tabId: undefined }),
+    ];
+    expect(rowsToVisitNext(tabless, origin, self)).toEqual([]);
+    const reachable = [
+      // The owner names the tab of an agent's wait a moment later.
+      at("question", "env-wait", 5, { tabId: undefined, provisional: true }),
+      at("question", "env-card", 6, { tabId: "t", request: "card" }),
+      at("finished", "env-late", 9),
+    ];
+    expect(rowsToVisitNext([...tabless, ...reachable], origin, self)).toEqual(reachable);
+  });
+
   test("what was dealt with, and accounts, are not destinations", () => {
     const rows = [
       row("account", "work"),

@@ -69,6 +69,16 @@ export interface AttentionOrigin {
   tabId: string;
 }
 
+/**
+ * Opening the row can reach a tab: it names one, or an agent's wait will once
+ * the owner's registry answers. Setup approval, an environment's own failure
+ * and work no tab owns would open the environment alone.
+ */
+export function leadsToTab({ target }: WindowAlert): boolean {
+  if (target.kind === "account") return false;
+  return !!target.tabId || (target.kind === "question" && !target.request);
+}
+
 /** Someone who waits comes before a failure, and a failure before finished work. */
 const VISIT_ORDER = { question: 0, error: 1, finished: 2 } as const;
 
@@ -78,8 +88,8 @@ const VISIT_ORDER = { question: 0, error: 1, finished: 2 } as const;
  * sidebar's activity order, which puts unread work above waiting work.
  *
  * Never the tab being sent from. A row of the same environment whose tab is
- * unknown or only guessed is left out too: it would open that same tab. An
- * account is no tab, so it is not a destination.
+ * unknown or only guessed is left out too: it would open that same tab. A row
+ * that leads to no tab ({@link leadsToTab}) is not a destination on any machine.
  */
 export function rowsToVisitNext(
   rows: readonly WindowAlert[],
@@ -88,7 +98,7 @@ export function rowsToVisitNext(
 ): WindowAlert[] {
   const ranked = rows.flatMap((row) => {
     const { target } = row;
-    if (target.kind === "account" || !isOutstanding(row)) return [];
+    if (target.kind === "account" || !isOutstanding(row) || !leadsToTab(row)) return [];
     if (
       (row.nodeId ?? commandNodeId) === origin.nodeId &&
       target.environmentId === origin.environmentId &&

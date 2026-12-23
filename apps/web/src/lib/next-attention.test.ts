@@ -3,6 +3,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { toast } from "sonner";
 import { cancelPendingAlertNavigation } from "@/lib/alert-navigation";
 import { chooseNextAttention, openNextAttention } from "@/lib/next-attention";
+import { composerFocusStore, requestComposerFocus } from "@/lib/native-interaction-navigation";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useAlertsStore, type AlertSource } from "@/stores/alertsStore";
@@ -51,6 +52,7 @@ const setLeaf = (available: boolean) =>
 const choose = (environmentId = "origin") =>
   chooseNextAttention({ nodeId: appCommandScope().nodeId, environmentId, tabId: "agent" });
 const selected = () => appCommandScope().store(uiStore).getState().selectedEnvironmentId;
+const composerFocus = () => appCommandScope().store(composerFocusStore).getState().target;
 const requested = () => useRemoteWorkspaceStore.getState().requests[leaf]?.request.workTarget;
 
 let info: ReturnType<typeof spyOn<typeof toast, "info">>;
@@ -66,6 +68,7 @@ afterEach(() => {
   useAlertsStore.persist.clearStorage();
   useRemoteWorkspaceStore.setState(useRemoteWorkspaceStore.getInitialState(), true);
   portalStore.store.setState({ selfId: null, nodes: [] });
+  requestComposerFocus(appCommandScope(), null);
   cleanupNodeScopes();
 });
 
@@ -148,4 +151,82 @@ test("a choice settled elsewhere while sending gives way to the next one", () =>
   list(second);
   openNextAttention(next);
   expect(selected()).toBe("env-second");
+});
+
+/** Needs the user, but no tab shows it. */
+function tabless(kind: "question" | "error", environmentId: string, since: number): AlertSource {
+  const { target, ...rest } = source(kind, environmentId, since);
+  return {
+    ...rest,
+    target: {
+      kind,
+      projectId: `project-${environmentId}`,
+      environmentId,
+      ...(kind === "question" ? { request: "setup" } : { cause: "environment" }),
+    } as typeof target,
+  };
+}
+
+test("setup approval and a failed environment never stand in for a tab that waits", () => {
+  const rest = [tabless("question", "env-setup", 1), tabless("error", "env-broken", 2)];
+  list(...rest, source("finished", "env-tab", 9));
+  openNextAttention(choose());
+  expect(selected()).toBe("env-tab");
+
+  // On their own they leave the user in place, unread, and the notice does not hide them.
+  openNextAttention(choose("env-tab"));
+  expect(selected()).toBe("env-tab");
+  expect(info.mock.calls[0]![1]).toHaveProperty(
+    "description",
+    "Alerts lists something that is not in a tab.",
+  );
+  const { rows } = useAlertsStore.getState();
+  expect(rows.filter(({ target }) => target.kind !== "finished").map(({ read }) => read)).toEqual([
+    false,
+    false,
+  ]);
+});
+
+test("a wait whose tab is not known yet opens its environment, then that tab's composer", () => {
+  const known = source("question", "env-wait", 1);
+  const { target } = known;
+  if (target.kind === "account") throw new Error("not an account");
+  const { interactionId: _ask, tabId: _tab, ...unknown } = target;
+  list({ ...known, target: { ...unknown, provisional: true } });
+  openNextAttention(choose());
+  expect(selected()).toBe("env-wait");
+  expect(composerFocus()).toBeNull();
+  list(known);
+  expect(composerFocus()).toMatchObject({ environmentId: "env-wait", tabId: "agent" });
+});
+
+test("the tab that opens is asked to take the keyboard, here and on another machine", () => {
+  setLeaf(true);
+  list(source("finished", "env-local", 1));
+  openNextAttention(choose());
+  expect(composerFocus()).toMatchObject({ environmentId: "env-local", tabId: "agent" });
+
+  list(source("error", "env-remote", 1, leaf));
+  openNextAttention(choose());
+  expect(requested()).toMatchObject({ environmentId: "env-remote", focusComposer: true });
+});
+
+test("typing stops reaching the tab it was sent from, unless a dialog has the keyboard", () => {
+  const composer = document.body.appendChild(document.createElement("textarea"));
+  const dialog = document.body.appendChild(document.createElement("div"));
+  dialog.setAttribute("role", "dialog");
+  const field = dialog.appendChild(document.createElement("input"));
+  try {
+    list(source("finished", "env-a", 1), source("finished", "env-b", 2));
+    composer.focus();
+    openNextAttention(choose());
+    expect(document.activeElement).toBe(document.body);
+    field.focus();
+    openNextAttention(choose("env-a"));
+    expect(selected()).toBe("env-b");
+    expect(document.activeElement).toBe(field);
+  } finally {
+    composer.remove();
+    dialog.remove();
+  }
 });

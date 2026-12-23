@@ -126,6 +126,7 @@ import { useHomeMentionSerializer } from "@/hooks/useHomeMentionDirectory";
 import { isDirectoryMention } from "@/lib/chat/environment-mentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
+import { useRequestedComposerFocus } from "@/hooks/useRequestedComposerFocus";
 import {
   composerHoldsWork,
   uploadComposerFile,
@@ -2396,7 +2397,12 @@ export function SharedNativeAgentController({
   const [preflight, setPreflight] = useState<{ retryPromptId?: string } | null>(null);
   const preparingSend = preflight !== null;
   const composerLifetimeRef = useRef<object | null>(null);
-  const nextAttention = useNextAttention(data.environmentId, tabId, isActive);
+  const nextAttention = useNextAttention({
+    environmentId: data.environmentId,
+    tabId,
+    isActive,
+    ownsGlobalShortcuts,
+  });
   useEffect(() => {
     composerLifetimeRef.current = {};
     return () => {
@@ -3733,6 +3739,13 @@ export function SharedNativeAgentController({
     logLabel: "SharedNativeAgentController",
   });
   useComposerMountFocus(inputRef, isActive);
+  useRequestedComposerFocus({
+    environmentId: data.environmentId,
+    tabId,
+    isActive: ownsGlobalShortcuts ?? isActive,
+    focus: () => inputRef.current?.focus(),
+    questionsTakeFocus: true,
+  });
   useFocusComposerShortcut({
     isActive: ownsGlobalShortcuts ?? isActive,
     inputRef,

@@ -88,6 +88,9 @@ async function persistFirstPromptDraftToLockedProvider(
 
 export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTabProps) {
   const pendingFirstPrompt = useRef<Parameters<typeof dispatchNativeAgentIntent>[0] | null>(null);
+  // Where "Send and go to next" takes the user once `pendingFirstPrompt` is
+  // accepted. Kept with it, so Retry save goes there too.
+  const firstPromptNextRef = useRef<NextAttention | null>(null);
   // What `pendingFirstPrompt` holds, drawn as an already-sent message while the
   // backend answers. Written alongside every assignment to the ref, and kept
   // with it through a failed save so Retry save shows the same message.
@@ -106,7 +109,12 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
   const [resumeRequestedPlatform, setResumeRequestedPlatform] = useState<AgentPlatform | null>(
     null,
   );
-  const nextAttention = useNextAttention(props.data.environmentId, props.tabId, props.isActive);
+  const nextAttention = useNextAttention({
+    environmentId: props.data.environmentId,
+    tabId: props.tabId,
+    isActive: props.isActive,
+    ownsGlobalShortcuts: props.ownsGlobalShortcuts,
+  });
   // Held until the controller has sent the coordinator's opening prompt.
   const openingNextRef = useRef<NextAttention | null>(null);
   const onOpeningPromptSent = useCallback(
@@ -139,9 +147,8 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
     const request = peekNativeAgentResumeRequest(ref);
     return request && request.platform === props.data.platform ? { ref, request } : null;
   });
-  // Resolves true when it sent a prompt and the backend accepted it.
   const persistLockedPane = useCallback(
-    async (operation: "send" | "resume"): Promise<boolean> => {
+    async (operation: "send" | "resume"): Promise<void> => {
       setAwaitingDurability(true);
       setDurabilityError(null);
       setPendingDurabilityOperation(operation);
@@ -164,9 +171,9 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             submissionError: "The locked agent tab is no longer available to save.",
           });
         }
-        return false;
+        return;
       }
-      let accepted = false;
+      let next: NextAttention | null = null;
       try {
         if (submission) {
           await persistFirstPromptDraftToLockedProvider(
@@ -200,7 +207,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             const store = composeDrafts.getState();
             const ownsDraft = store.drafts.get(sessionKey)?.requestId === submission.requestId;
             if (outcome.outcome === "accepted") {
-              accepted = true;
+              next = firstPromptNextRef.current;
               discardFirstPromptDrafts(
                 props.data.environmentId,
                 sessionKey,
@@ -247,6 +254,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             });
           }
           pendingFirstPrompt.current = null;
+          firstPromptNextRef.current = null;
           setFirstPromptPending(null);
         }
         setPendingDurabilityOperation(null);
@@ -264,9 +272,9 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
           });
         }
       }
-      return accepted;
+      if (next) nextAttention.open(next);
     },
-    [composeDrafts, props.data.environmentId, props.tabId, scope, paneLayouts],
+    [composeDrafts, nextAttention, props.data.environmentId, props.tabId, scope, paneLayouts],
   );
   const lockAndSend = useCallback(
     async (
@@ -331,6 +339,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
           filename: attachment.name,
         })),
       };
+      firstPromptNextRef.current = next ?? null;
       // Drawn on this frame: the message and what is being waited on appear the
       // moment the person presses send, before anything is saved or dispatched.
       setFirstPromptPending({
@@ -366,24 +375,16 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
       if (!lockedPlatform) {
         composeStore.updateDraft(sessionKey, { submissionPending: false });
         pendingFirstPrompt.current = null;
+        firstPromptNextRef.current = null;
         setFirstPromptPending(null);
         setDurabilityError("This tab could not be locked to an agent.");
         setPendingDurabilityOperation(null);
         setAwaitingDurability(false);
         return;
       }
-      const accepted = await persistLockedPane("send");
-      if (accepted && next) nextAttention.open(next);
+      await persistLockedPane("send");
     },
-    [
-      composeDrafts,
-      nextAttention,
-      persistLockedPane,
-      props.data.environmentId,
-      props.tabId,
-      scope,
-      paneLayouts,
-    ],
+    [composeDrafts, persistLockedPane, props.data.environmentId, props.tabId, scope, paneLayouts],
   );
   /**
    * Bind a coordinator conversation to the platform its first prompt chose.

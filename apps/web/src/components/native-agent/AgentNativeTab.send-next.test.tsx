@@ -100,8 +100,11 @@ const enqueuePromptQueueMessageMock = mock(
   async (_queueKey: string, _environmentId: string, _message: { id: string; text: string }) => ({}),
 );
 
+let pasteOptions: Parameters<typeof realNativeComposeBarPaste.useNativeComposeBarPaste>[0];
 mock.module("@/hooks/useNativeComposeBarPaste", () => ({
-  useNativeComposeBarPaste: () => {},
+  useNativeComposeBarPaste: (options: typeof pasteOptions) => {
+    pasteOptions = options;
+  },
 }));
 const sessionBackend = createNativeAgentSessionBackend({
   readProjection: (input) => sessionProjectionMock(input),
@@ -222,13 +225,19 @@ afterEach(() => {
 
 const ORIGIN = "env-1";
 
-function tab(tabId: string, isActive = true, environmentId = ORIGIN) {
+function tab(
+  tabId: string,
+  isActive = true,
+  environmentId = ORIGIN,
+  ownsGlobalShortcuts?: boolean,
+) {
   return (
     <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 60 }}>
       <AgentNativeTab
         tabId={tabId}
         data={{ ...identity("codex"), environmentId }}
         isActive={isActive}
+        ownsGlobalShortcuts={ownsGlobalShortcuts}
       />
     </VirtuosoMockContext.Provider>
   );
@@ -362,6 +371,68 @@ test("a user who left the tab while it was sending is not moved again", async ()
   await act(async () => answer());
   await settle();
   expect(opened()).toBeNull();
+});
+
+// In a split layout the tab stays on show (`isActive`) when another pane takes over.
+test.each([
+  ["stays in the pane they went to", false],
+  ["is not moved after coming back either", true],
+])(
+  "a user who focused another pane while it was sending %s",
+  async (_name: string, returns: boolean) => {
+    const answer = gateDispatch();
+    const { input, rerender } = await renderTab("next-split");
+    rerender(tab("next-split", true, ORIGIN, true));
+    list(waitingIn("env-2"));
+    await type(input, "Slow one");
+    sendAndGoToNext(input);
+    await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+    rerender(tab("next-split", true, ORIGIN, false));
+    if (returns) rerender(tab("next-split", true, ORIGIN, true));
+    await act(async () => answer());
+    await waitFor(() => expect(draftFor("next-split")).toBeUndefined());
+    await settle();
+    expect(opened()).toBeNull();
+  },
+);
+
+test("a composer reached with the keyboard, in a pane that is not the focused one, still moves on", async () => {
+  const { input, rerender } = await renderTab("next-unfocused");
+  rerender(tab("next-unfocused", true, ORIGIN, false));
+  list(waitingIn("env-2"));
+  await type(input, "From the keyboard");
+  sendAndGoToNext(input);
+  await waitFor(() => expect(opened()).toBe("env-2"));
+});
+
+test("a follow-up written while the message was sending is there when the tab is opened again", async () => {
+  const attachment = {
+    id: "follow-up-image",
+    type: "image" as const,
+    path: ".orkestrator/follow-up.png",
+    name: "follow-up.png",
+    previewUrl: "data:image/png;base64,iVBORw0KGgo=",
+  };
+  const answer = gateDispatch();
+  const { input, unmount } = await renderTab("next-follow-up");
+  list(waitingIn("env-2"));
+  await type(input, "On it");
+  sendAndGoToNext(input);
+  await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(composerText()).toBe(""));
+  await type(screen.getByRole("textbox"), "And then this");
+  act(() => pasteOptions.onAttach(attachment));
+  await act(async () => answer());
+  await waitFor(() => expect(opened()).toBe("env-2"));
+  unmount();
+
+  await renderTab("next-follow-up");
+  await waitFor(() => expect(composerText()).toBe("And then this"));
+  expect(draftFor("next-follow-up")).toMatchObject({
+    text: "And then this",
+    attachments: [attachment],
+  });
+  expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1);
 });
 
 test("an open suggestion list takes Ctrl+Enter: nothing is sent and no tab changes", async () => {

@@ -55,7 +55,13 @@ and Interrupt and send when the session offers it. Where the tab goes is in
 
 - The destination is chosen from the alerts before the message goes out. The
   tab moves only once the message was accepted (or queued), and only if the
-  user is still on it. A refused message stays in the composer.
+  user has not left it since, for another tab or another pane of a split. A
+  refused message stays in the composer. A first message whose tab could not
+  be saved keeps its destination for Retry save.
+- The keyboard goes with the user: the tab that opens takes focus in its
+  composer (`useRequestedComposerFocus`), or in the question it waits on, even
+  when it was already on screen in another pane. A phone's keyboard stays down,
+  and an open dialog keeps focus.
 - With the command or file list open, the key belongs to that list and sends nothing.
 - A field with its own ⌘↵ keeps it: the queued-prompt editor saves, and
   question cards answer.

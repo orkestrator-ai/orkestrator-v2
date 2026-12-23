@@ -9,7 +9,13 @@
  */
 import { toast } from "sonner";
 import { activateAlert, alertMachineAvailable } from "@/lib/alert-navigation";
-import { isOutstanding, rowsToVisitNext, type AttentionOrigin } from "@/lib/attention-list";
+import {
+  isOutstanding,
+  leadsToTab,
+  rowsToVisitNext,
+  type AttentionOrigin,
+} from "@/lib/attention-list";
+import { isFocusHeldElsewhere } from "@/lib/background-focus";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { useAlertsStore, type WindowAlert } from "@/stores/alertsStore";
 
@@ -31,6 +37,16 @@ function reachable(row: WindowAlert): boolean {
 }
 
 /**
+ * Typing must not go on into the tab the message was sent from, which stays on
+ * screen when the next one is in another pane. The tab that opens takes focus
+ * itself (`focusComposer`). An open dialog or menu keeps it.
+ */
+function releaseFocus(): void {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && !isFocusHeldElsewhere()) active.blur();
+}
+
+/**
  * Opens the first choice that still needs the user and can be reached. A send
  * can take a while, so one answered elsewhere or gone offline since is passed
  * over. With none left it says so and stays.
@@ -43,7 +59,8 @@ export function openNextAttention(next: NextAttention): void {
   });
   const row = waiting.find(reachable);
   if (row) {
-    activateAlert(row);
+    releaseFocus();
+    activateAlert(row, { focusComposer: true });
     return;
   }
   const { loading, failed, partial } = reads.environments;
@@ -53,8 +70,15 @@ export function openNextAttention(next: NextAttention): void {
     failed.length > 0 ||
     partial.length > 0 ||
     reads.unavailable.some(({ disabled }) => !disabled);
+  const notes = [
+    ...(incomplete ? ["Some machines or environments could not be checked."] : []),
+    // Setup approval or a failed environment: needs the user, but is no tab to go to.
+    ...(rows.some((row) => row.target.kind !== "account" && isOutstanding(row) && !leadsToTab(row))
+      ? ["Alerts lists something that is not in a tab."]
+      : []),
+  ];
   toast.info("Nothing else is waiting for you", {
     id: "send-and-go-to-next",
-    ...(incomplete ? { description: "Some machines or environments could not be checked." } : {}),
+    ...(notes.length ? { description: notes.join(" ") } : {}),
   });
 }

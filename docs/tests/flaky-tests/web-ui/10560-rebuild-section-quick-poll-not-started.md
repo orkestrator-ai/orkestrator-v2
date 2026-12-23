@@ -50,3 +50,14 @@ here, so this case stays open.
   same run.
 - **Isolated rerun:** the runner's one-file rerun passed (`PASSED ALONE`,
   1.4 s).
+
+## Recurrence, 2026-12-23 (`machine-mentions`)
+
+The same assertion on line 278 failed the same way (an empty list, after
+83.43 ms) on branch `machine-mentions-40f3ab0c5acd-r1` at `92900b8da`, base
+`0fc289553`. The branch does not touch the section, its test or the coordinated
+poll. It was the only failure in the contention-tolerant workspace group of
+`mise run test` (web: 18,722 pass, 1 fail, 10 skip), on a Linux host with 12 CPUs
+where other worktrees held up to 19 of 12 worker slots. The run hit its 30-minute
+deadline before the runner reached its isolated rerun. The unchanged owning file
+then passed alone three times (8 pass each) with `mise run test:files`.

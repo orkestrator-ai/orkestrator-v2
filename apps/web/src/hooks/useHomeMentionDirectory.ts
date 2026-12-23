@@ -16,7 +16,7 @@ import type { NodeSummary } from "@orkestrator/protocol/node-summaries";
 const NO_NODES: NodeSummary[] = [];
 
 /**
- * The home coordinator's directory of visible projects and workers, built
+ * The home coordinator's directory of visible projects, workers and machines, built
  * from the stores and portal summaries the window already holds. Nothing is
  * observed while `enabled` is false, on a node other than the command node,
  * or before the federation scope knows this machine: the answer is `null`.

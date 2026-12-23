@@ -1,12 +1,12 @@
 /**
- * The plain-text references an `@` mention of a project or environment becomes
- * when a prompt is sent, and the display fold that reverses them.
+ * The plain-text references an `@` mention of a project, environment or machine
+ * becomes when a prompt is sent, and the display fold that reverses them.
  *
  * The agent reads the full reference: the identity it resolves the target by
- * and, for directory mentions, the untrusted names kept apart in a `display`
- * object. The user typed only `@name`, so every place that shows the user's
- * own text back (the message bubble, transcript search, the prompt list, the
- * queue, copy, session titles) folds each reference to its mention.
+ * and, for directory mentions, the untrusted names, which appear only in a
+ * `display` object. The user typed only `@name`, so every place that shows the
+ * user's own text back (the message bubble, transcript search, the prompt list,
+ * the queue, copy, session titles) folds each reference to its mention.
  *
  * The producers and the parser live together so they cannot drift apart. The
  * fold recognises only the exact forms written here: anything that does not
@@ -25,7 +25,7 @@ export const MENTION_REFERENCE_STATUS_NOTES: Readonly<Record<MentionReferenceSta
   "outside-view": "not in the current machine view",
 };
 
-export type DirectoryReferenceKind = "project" | "environment";
+export type DirectoryReferenceKind = "project" | "environment" | "machine";
 
 type ReferenceFields = Record<string, string | string[]>;
 
@@ -34,12 +34,13 @@ function directoryReferencePrefix(kind: DirectoryReferenceKind): string {
 }
 
 /**
- * `@name (Orkestrator <kind> reference; …: {"identity":…,"display":…})`. JSON
- * escapes every quote and delimiter in a remote name, so a name cannot close
+ * `@<kind> (Orkestrator <kind> reference; …: {"identity":…,"display":…})`. The
+ * names come from other nodes, which can rename a target after the user picked
+ * it, so they appear only inside `display`: the marker before the reference is
+ * fixed. JSON escapes every quote and delimiter in a name, so it cannot close
  * the reference or add an identity field, and only `identity` names the target.
  */
 export function formatDirectoryReference(
-  token: string,
   kind: DirectoryReferenceKind,
   identity: ReferenceFields,
   display: ReferenceFields,
@@ -50,7 +51,7 @@ export function formatDirectoryReference(
     display,
     ...(status ? { status: MENTION_REFERENCE_STATUS_NOTES[status] } : {}),
   });
-  return `@${token}${directoryReferencePrefix(kind)}${reference})`;
+  return `@${kind}${directoryReferencePrefix(kind)}${reference})`;
 }
 
 const PROJECT_ENVIRONMENT_PREFIX = " (Orkestrator environment in this project; environment id: ";
@@ -179,6 +180,10 @@ function canonicalDirectoryReference(
       identity: { projectKey: identity.projectKey, nodeIds: identity.nodeIds },
       display: { name: display.name, machines: display.machines },
     };
+  } else if (kind === "machine") {
+    if (!hasExactKeys(identity, ["nodeId"]) || !hasExactKeys(display, ["name"])) return null;
+    if (!isNonEmptyString(identity.nodeId)) return null;
+    canonical = { identity: { nodeId: identity.nodeId }, display: { name: display.name } };
   } else {
     // The send path never writes a directory environment without its machine.
     if (!hasExactKeys(identity, ["projectKey", "environmentId", "nodeId"], ["branch"])) return null;
@@ -227,8 +232,9 @@ function directoryReferenceMatches(text: string, kind: DirectoryReferenceKind): 
     const canonical = canonicalDirectoryReference(kind, parsed);
     if (canonical === null || canonical.json !== json) continue;
     const { name } = canonical;
-    const token = `@${name}`;
-    if (!text.endsWith(token, at)) continue;
+    // Messages sent before the marker was fixed carry the name in its place.
+    const token = [`@${name}`, `@${kind}`].find((candidate) => text.endsWith(candidate, at));
+    if (token === undefined) continue;
     matches.push({ start: at - token.length, tokenEnd: at, end: jsonEnd + 1, name });
   }
   return matches;
@@ -364,6 +370,7 @@ export function foldMentionReferences(
   const candidates = nonOverlapping([
     ...directoryReferenceMatches(text, "project"),
     ...directoryReferenceMatches(text, "environment"),
+    ...directoryReferenceMatches(text, "machine"),
     ...projectEnvironmentMatches(text),
   ]);
   if (candidates.length === 0) return text;

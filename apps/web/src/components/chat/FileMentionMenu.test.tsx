@@ -89,6 +89,37 @@ describe("FileMentionMenu", () => {
     expect(screen.getByRole("option", { selected: true }).textContent).toContain("Button.tsx");
   });
 
+  test("lists machines where the search put them, with matching keyboard offsets", () => {
+    const machine = {
+      filename: "Studio",
+      relativePath: "",
+      machine: { nodeId: "bk_s", name: "Studio" },
+    };
+    const worker = { filename: "build", relativePath: "", environment: { id: "e", name: "build" } };
+    const onSelect = mock(() => {});
+    const props = { onSelect, onClose: () => {} };
+    const { rerender } = render(
+      <FileMentionMenu {...props} files={[worker, machine, ...files]} selectedIndex={1} />,
+    );
+    const names = () =>
+      screen.getAllByRole("option").map((option) => option.getAttribute("data-mention-kind"));
+    expect(
+      screen.getByRole("listbox", { name: "Environment, machine, file and folder suggestions" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Machines")).toBeTruthy();
+    expect(names()).toEqual(["environment", "machine", "file", "file"]);
+    const selected = screen.getByRole("option", { selected: true });
+    expect(selected.getAttribute("aria-label")).toBe("Machine Studio");
+    fireEvent.mouseDown(selected, { button: 0 });
+    expect(onSelect).toHaveBeenCalledWith(machine);
+
+    rerender(<FileMentionMenu {...props} files={[machine, worker, ...files]} selectedIndex={1} />);
+    expect(names()).toEqual(["machine", "environment", "file", "file"]);
+    expect(screen.getByRole("option", { selected: true }).getAttribute("aria-label")).toBe(
+      "Environment build",
+    );
+  });
+
   test("tells same-name directory entries apart by sight and by accessible name", () => {
     const tools = (projectId: string) => ({
       filename: "Tools",

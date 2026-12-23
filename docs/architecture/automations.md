@@ -19,15 +19,17 @@ or CLI knows what any event is about.
 | File | Purpose |
 | --- | --- |
 | `packages/protocol/src/automation-events.ts` | The shape of a catalogue entry, an event and an event trigger; validation, matching and wording from the catalogue alone; limits |
+| `packages/protocol/src/automation-templates.ts` | The shape of a template, and filling one in |
 | `apps/backend/src/core/automation-events/types.ts` | `EventSource`: what an event source promises |
 | `apps/backend/src/core/automation-events/ledger.ts`, `layout.ts` | Saved events and the last known state behind them (`automation-events` store) |
 | `apps/backend/src/core/automation-events/service.ts` | Reads the sources in use: sweeps, hints, time limits |
 | `apps/backend/src/core/automation-events/runtime.ts` | Builds the service for the backend |
 | `apps/backend/src/core/automation-events/sources/` | The event sources: every event type, and all knowledge of what it is about |
+| `apps/backend/src/core/automation-events/templates/` | The ready-made automations, as data |
 | `apps/backend/src/core/scheduled-jobs/event-model.ts` | Pure transitions of an event automation: starting point, counting, deadlines, limits, health |
 | `apps/backend/src/core/scheduled-jobs/event-delivery.ts` | Who is told, and the text that is sent |
 | `apps/backend/src/core/scheduled-jobs/event-action-policy.ts` | What an event may never do |
-| `apps/web/src/components/automations/` | The event part of the automation dialog, built from the catalogue, and what an alert from an automation opens |
+| `apps/web/src/components/automations/` | The event and template parts of the automation dialog, built from the catalogue, and what an alert from an automation opens |
 | `apps/web/src/lib/automation-alerts.ts`, `components/layout/AutomationAlertObserver.tsx` | Automation notices as rows of the alerts pane |
 
 ## The catalogue
@@ -45,8 +47,8 @@ thing, such as one session. That mark is what "wait for all" and "already
 true" work from.
 
 `tests/unit/automation-generality.test.ts` fails when an engine, storage,
-screen, tool or CLI file names an event type or contains logic about what one
-is about.
+screen, tool or CLI file names an event type or a template, or contains logic
+about what one is about.
 
 ## From a change to a firing
 
@@ -164,6 +166,53 @@ Test a source by reading it through a real ledger with the helpers in
 `sources/sources-test-support.ts`: once per occurrence, nothing after a
 restart, and nothing while the state is unknown.
 
+## Templates
+
+A template is a ready-made automation the person only has to aim. It is data:
+an ordinary trigger and an ordinary action with places left open. Nothing is on
+until someone makes an automation from one.
+
+| Template | Asks for | Does |
+| --- | --- | --- |
+| `watch-pull-request` | One pull request, or a project for every pull request in it | Whenever a required check fails or it conflicts, tells the tab that opened it. For one pull request it ends when that merges or closes. Pauses after 10 firings in a row without progress or 8 failed reads in a row; says so when nothing follows for 15 minutes |
+| `agents-finished` | Agent tabs, and optionally how long to wait | Tells its owner once, when the last one finishes or time runs out |
+| `launch-after-merge` | A pull request, a project, an agent and a prompt | Launches an environment once the pull request is merged |
+
+A surface passes `on: {template, values}` instead of `on: {events, …}` and
+leaves `action` out; an `action` or `name` that is given replaces the
+template's. `ScheduledJobService.create` fills it in, and from there it is
+checked, stored and fired like one put together by hand: the owner's permission,
+the refused actions and the limits all apply. The record keeps the template's id
+in `template`, which nothing acts on. Changing a template later does not change
+automations already made from it, and editing one shows its ordinary parts.
+
+An agent or coordinator can only mean its own project, so inputs taken from a
+field with `scope: "project"` are filled in for it. A project's own page does
+the same.
+
+Watching turned on after a check has already failed waits for the next event,
+like every repeating automation.
+
+### Adding a template
+
+1. Add an entry to `AUTOMATION_TEMPLATES` in
+   `automation-events/templates/index.ts`. Nothing else changes: the dialog,
+   agent tools, public actions and CLI list what is there.
+2. Declare what it asks for in `inputs`. `field` takes a value of an event's
+   field, with the choices that field offers (`many` for several); `text`,
+   `minutes` and `choice` are what they say. Without `optional` an input is
+   required; `unless` names another input that makes it unnecessary, and `empty`
+   says what leaving it out means.
+3. Write `on` and `action` as a caller would, with `{$input: "name"}` where a
+   value goes. A place whose input was not given disappears with its key. An
+   object with `$if: "name"` disappears when that input was not given.
+4. Set `limits` for anything that repeats.
+5. If it needs something the parts cannot say, extend the general part or the
+   event's source. A template has no code of its own, which
+   `templates/templates.test.ts` and the generality test check.
+6. Test it in `templates/templates.test.ts`, over the real sources and a made-up
+   machine.
+
 ## Event triggers
 
 `{kind: "event", on, wait, repeat, deadlineMinutes?, until?, limits, labels}`,
@@ -258,12 +307,12 @@ raises no desktop or phone notification.
 Every surface asks the backend for the catalogue, so a new event appears in all
 of them without a change.
 
-| Surface | The catalogue | Making one |
+| Surface | The events and templates | Making one |
 | --- | --- | --- |
-| Settings → Automations and a project's Automations tab | `list_automation_events`, and `list_automation_event_choices` for the values of a `lookup` field | "When something happens" in the dialog. In a project the field with `scope: "project"` is filled in and not shown |
-| Agents and coordinators | `list_schedules {"events": true}` | `create_schedule` with `on` and the action type `tell`; coordinators can also change one with `update_schedule` |
+| Settings → Automations and a project's Automations tab | `list_automation_events`, and `list_automation_event_choices` for the values of a `lookup` field | "Start from" a template, or "When something happens" in the dialog. In a project the field with `scope: "project"` is filled in and not shown |
+| Agents and coordinators | `list_schedules {"events": true}` | `create_schedule` with `on` and the action type `tell`, or `on: {template, values}` alone; coordinators can also change one with `update_schedule` |
 | Public actions | `schedule.events`, with `event` and `field` for one field's values | `schedule.create` and `schedule.update` with `on` |
-| `orkestrator` CLI | `schedule events [EVENT] [--field FIELD]` | `schedule create --on "EVENT field=value"` with `--tell`, or any other action |
+| `orkestrator` CLI | `schedule events [EVENT] [--field FIELD]` | `schedule create --on "EVENT field=value"` with `--tell`, or any other action; or `--template ID --set NAME=VALUE` |
 
 The events are not listed in `create_schedule`'s description: that text is sent
 with every turn, and the list grows with every event

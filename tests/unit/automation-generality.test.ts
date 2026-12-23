@@ -15,10 +15,14 @@ import { join, relative } from "node:path";
  */
 
 const root = join(import.meta.dir, "../..");
-const SOURCES = join(root, "apps/backend/src/core/automation-events/sources");
+const EVENTS = join(root, "apps/backend/src/core/automation-events");
+const SOURCES = join(EVENTS, "sources");
+/** The ready-made automations: data that names events, checked below to be only that. */
+const TEMPLATES = join(EVENTS, "templates");
 
 const GENERAL = [
   "packages/protocol/src/automation-events.ts",
+  "packages/protocol/src/automation-templates.ts",
   "packages/protocol/src/scheduled-jobs.ts",
   "apps/backend/src/core/automation-events",
   "apps/backend/src/core/scheduled-jobs",
@@ -42,7 +46,10 @@ function files(path: string): string[] {
 }
 
 const general = GENERAL.flatMap(files).filter(
-  (file) => !file.startsWith(SOURCES) && !/\.(test|spec)\.tsx?$|test-support/.test(file),
+  (file) =>
+    !file.startsWith(SOURCES) &&
+    !file.startsWith(TEMPLATES) &&
+    !/\.(test|spec)\.tsx?$|test-support/.test(file),
 );
 
 /** Code only: prose may use an event as an example. */
@@ -77,6 +84,28 @@ describe("automations stay general", () => {
     for (const part of ["event-model.ts", "ledger.ts", "executor.ts", "ScheduleManager.tsx"]) {
       expect(scanned.some((file) => file.endsWith(part))).toBe(true);
     }
+  });
+
+  test("templates are data in one file, which only the composition root reads", () => {
+    const own = files(relative(root, TEMPLATES)).filter((file) => !file.endsWith(".test.ts"));
+    expect(own.map((file) => relative(TEMPLATES, file))).toEqual(["index.ts"]);
+    const text = code(readFileSync(own[0]!, "utf8"));
+    expect(text).not.toMatch(/\bfunction\b|\bclass\b|\bawait\b|\bif \(|from "\./);
+    const readers = [...general, join(root, "apps/backend/src/core/index.ts")].filter((file) =>
+      readFileSync(file, "utf8").includes("automation-events/templates/index"),
+    );
+    expect(readers.map((file) => relative(root, file))).toEqual(["apps/backend/src/core/index.ts"]);
+  });
+
+  test("no general file names a template", () => {
+    const text = readFileSync(join(TEMPLATES, "index.ts"), "utf8");
+    const ids = [...text.matchAll(/^\s{4}id: "([^"]+)"/gm)].map((match) => match[1]!);
+    expect(ids.length).toBeGreaterThan(0);
+    const found = general.flatMap((file) => {
+      const source = readFileSync(file, "utf8");
+      return ids.filter((id) => source.includes(id)).map((id) => `${relative(root, file)}: ${id}`);
+    });
+    expect(found).toEqual([]);
   });
 
   test("no general file names an event type", () => {

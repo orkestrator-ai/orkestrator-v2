@@ -179,6 +179,80 @@ test("schedule CLI tells a tab or its owner, and refuses event flags without --o
   expect(inputs()).toHaveLength(2);
 });
 
+test("schedule CLI uses a template with its values, and nothing else that starts it", async () => {
+  const { box, inputs } = await fixture();
+  const create = (...flags: string[]) => box.run(["schedule", "create", ...flags]);
+  const values = ["kilns=k1", "kilns=k2", "prompt=a=b c"].flatMap((value) => ["--set", value]);
+  const run = await create("--template", "mind-kilns", "--name", "Mine", ...values);
+  expect(run.code).toBe(0);
+  expect(run.out).toContain("it waits for its event");
+  await create("--template", "mind-kilns", "--tell", "owner", "--body", "x");
+  expect(inputs()).toEqual([
+    {
+      name: "Mine",
+      on: { template: "mind-kilns", values: { kilns: ["k1", "k2"], prompt: ["a=b c"] } },
+    },
+    {
+      on: { template: "mind-kilns" },
+      action: { kind: "tell", to: { kind: "owner" }, message: "x" },
+    },
+  ]);
+  for (const [flags, message] of [
+    [["--set", "kilns=k1"], "--set needs --template"],
+    [["--template", "t", "--on", "kiln.done"], "--on and --template are mutually exclusive"],
+    [["--template", "t", "--set", "kilns"], "--set must be NAME=VALUE"],
+  ] as const) {
+    const refused = await create(...flags);
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain(message);
+  }
+  expect(inputs()).toHaveLength(2);
+});
+
+test("schedule events lists the templates with what they ask for", async () => {
+  const catalogue = {
+    events: [],
+    templates: [
+      {
+        id: "mind-kilns",
+        label: "Mind these kilns",
+        description: "Tells the potter",
+        name: "Mind",
+        inputs: [
+          {
+            kind: "field",
+            name: "kilns",
+            label: "Kilns",
+            description: "Which kilns",
+            event: "kiln.done",
+            field: "kiln",
+            many: true,
+          },
+          { kind: "minutes", name: "minutes", label: "M", description: "At most", optional: true },
+        ],
+        on: {},
+        action: {},
+      },
+    ],
+  };
+  const box = await createSandbox();
+  const gateway = await startFakeGateway((request) =>
+    request.body.args.action === "schedule.events"
+      ? envelope(publicSuccessEnvelope("schedule.events", catalogue))
+      : defaultResponder()(request),
+  );
+  cleanups.push(
+    () => box.cleanup(),
+    () => gateway.stop(),
+  );
+  const dir = await box.publishDescriptor(gateway);
+  await box.run(["connection", "add", "local", "--data-dir", dir, "--default", "--no-check"]);
+  const run = await box.run(["schedule", "events"]);
+  expect(run.out).toContain("--template mind-kilns  Mind these kilns");
+  expect(run.out).toContain("--set kilns=…  Which kilns (kiln of kiln.done; repeat for several)");
+  expect(run.out).toContain("--set minutes=…  At most (optional)");
+});
+
 for (const flags of [
   ["--mail", "env:tab", "--session", "ses_x", "--body", "x", "--prompt", "x"],
   ["--launch-project", "p", "--action", "ticket.comment", "--agent", "claude", "--prompt", "x"],

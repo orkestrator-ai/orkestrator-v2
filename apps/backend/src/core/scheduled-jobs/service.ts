@@ -9,10 +9,16 @@ import {
   newAutomationWatchState,
   normalizeAutomationTrigger,
   type AutomationChoice,
-  type AutomationEventType,
   type AutomationNotice,
   type AutomationTriggerInput,
 } from "@orkestrator/protocol/automation-events";
+import {
+  fillAutomationTemplate,
+  isAutomationTemplateUse,
+  type AutomationCatalogueListing,
+  type AutomationTemplate,
+  type AutomationTemplateUse,
+} from "@orkestrator/protocol/automation-templates";
 import {
   EVENT_JOB_RECORD_VERSION,
   nextScheduleSlot,
@@ -89,16 +95,22 @@ const MAX_CONCURRENT_FIRES = 4;
 export type ScheduleActor = ScheduleOwner;
 
 export interface ScheduleCreateInput extends ScheduleTriggerInput {
-  /** An event trigger, instead of a time. */
-  on?: AutomationTriggerInput;
-  /** The template it was made from. */
-  template?: string;
+  /** An event trigger, instead of a time, or a template to fill in. */
+  on?: AutomationTriggerInput | AutomationTemplateUse;
   name?: string;
   timeZone?: string;
   catchUpMinutes?: number;
   paused?: boolean;
-  action: ScheduleAction;
+  /** Required, except that a template brings its own. */
+  action?: ScheduleAction;
 }
+
+/** A creation whose template, if it named one, has been filled in. */
+type FilledCreateInput = Omit<ScheduleCreateInput, "on"> & {
+  on?: AutomationTriggerInput;
+  action: ScheduleAction;
+  from?: { template: AutomationTemplate; subject?: string };
+};
 
 export interface ScheduleUpdateInput extends ScheduleTriggerInput {
   on?: AutomationTriggerInput;
@@ -135,6 +147,8 @@ export interface ScheduledJobServiceOptions {
   executor: ScheduledJobExecutor;
   /** Saved events and their sources. Absent: only timed schedules exist. */
   events?: AutomationEventService;
+  /** Ready-made automations a caller can name instead of a trigger. */
+  templates?: readonly AutomationTemplate[];
   /** Whether this backend holds the single-writer lease and may fire. */
   isWriter?: () => boolean;
   /**
@@ -532,8 +546,11 @@ export class ScheduledJobService {
   // Reads
 
   /** What an automation can wait for, as every surface shows it. */
-  catalogue(): { events: AutomationEventType[] } {
-    return { events: this.options.events?.types() ?? [] };
+  catalogue(): AutomationCatalogueListing {
+    return {
+      events: this.options.events?.types() ?? [],
+      templates: [...(this.options.templates ?? [])],
+    };
   }
 
   /** Current values of one field of an event. */
@@ -565,8 +582,9 @@ export class ScheduledJobService {
     owner: ScheduleOwner,
     input: Pick<ScheduleCreateInput, "on" | "action">,
   ): Promise<void> {
-    const action = normalizeAction(input.action);
-    const trigger = input.on ? await this.eventTrigger(input) : undefined;
+    const filled = this.fillTemplate(owner, input);
+    const action = normalizeAction(filled.action);
+    const trigger = filled.on ? await this.eventTrigger(filled) : undefined;
     if (trigger) this.assertRole(action, trigger);
     await this.options.executor.validate(owner, action, trigger);
   }
@@ -584,7 +602,7 @@ export class ScheduledJobService {
     const now = this.now();
     const timeZone = normalizeTimeZone(input.timeZone, this.defaultTimeZone());
     const catchUpMinutes = normalizeCatchUp(input.catchUpMinutes);
-    const action = normalizeAction(input.action);
+    const given = input.action === undefined ? null : normalizeAction(input.action);
     const ownerKey = scheduleOwnerKey(owner);
     const fingerprint = requestDigest(
       canonicalJson({
@@ -597,7 +615,7 @@ export class ScheduledJobService {
         catchUpMinutes: input.catchUpMinutes ?? null,
         paused: input.paused ?? false,
         ...(input.on === undefined ? {} : { on: input.on }),
-        action,
+        action: given,
       }),
     );
     const id = requestKey
@@ -607,8 +625,10 @@ export class ScheduledJobService {
       const prior = this.options.store.get(id);
       if (prior) return this.replay(prior, fingerprint);
     }
-    const trigger = input.on
-      ? await this.eventTrigger(input)
+    const filled = this.fillTemplate(owner, input);
+    const action = normalizeAction(filled.action);
+    const trigger = filled.on
+      ? await this.eventTrigger(filled)
       : normalizeScheduleTrigger(input, timeZone, now);
     assertSelfTimerDelay(owner, action, trigger, now);
     this.assertRole(action, trigger);
@@ -618,7 +638,10 @@ export class ScheduledJobService {
     const job: ScheduledJob = {
       version: trigger.kind === "event" ? EVENT_JOB_RECORD_VERSION : SCHEDULED_JOB_RECORD_VERSION,
       id,
-      name: (input.name?.trim() || defaultName(action)).slice(0, SCHEDULED_JOB_LIMITS.nameMaxChars),
+      name: (input.name?.trim() || templateName(filled, trigger) || defaultName(action)).slice(
+        0,
+        SCHEDULED_JOB_LIMITS.nameMaxChars,
+      ),
       owner,
       ownerKey,
       ownerLabel,
@@ -636,7 +659,7 @@ export class ScheduledJobService {
       updatedAt: iso(now),
       ...(requestKey ? { createRequest: { key: requestKey, fingerprint } } : {}),
       ...(trigger.kind === "event" ? { watch: newAutomationWatchState() } : {}),
-      ...(input.template ? { template: input.template.slice(0, 80) } : {}),
+      ...(filled.from ? { template: filled.from.template.id } : {}),
     };
     const outcome = this.options.store.mutate(id, (current) => {
       if (current) return { result: { job: current, inserted: false } };
@@ -645,6 +668,61 @@ export class ScheduledJobService {
     this.wakeFor(outcome.job);
     if (!outcome.inserted) return this.replay(outcome.job, fingerprint);
     return { job: this.strip(outcome.job), replayed: false };
+  }
+
+  /**
+   * What `input` asks for in full. A template's inputs become an ordinary
+   * trigger and action here, and nothing after this knows one was used. An
+   * agent or coordinator can only mean its own project, so that is filled in.
+   */
+  private fillTemplate(
+    owner: ScheduleOwner,
+    input: Pick<ScheduleCreateInput, "on" | "action">,
+  ): FilledCreateInput {
+    const { on } = input;
+    if (!isAutomationTemplateUse(on)) {
+      if (!input.action) throw new ScheduleInputError("action is required");
+      return { ...input, on, action: input.action };
+    }
+    const other = Object.keys(on).find((key) => key !== "template" && key !== "values");
+    if (other !== undefined) {
+      throw new ScheduleInputError(
+        `A template takes only values. To change its ${other.slice(0, 100)}, give events instead`,
+      );
+    }
+    const templates = this.options.templates ?? [];
+    const template = templates.find((item) => item.id === on.template);
+    if (!template) {
+      throw new ScheduleInputError(
+        `There is no template "${String(on.template).slice(0, 100)}". Templates: ${templates.map((item) => item.id).join(", ") || "none"}`,
+      );
+    }
+    const own = scheduleOwnerProjectId(owner);
+    const types = this.options.events?.types() ?? [];
+    const scoped = template.inputs.filter(
+      (item) =>
+        item.kind === "field" &&
+        types
+          .find((type) => type.name === item.event)
+          ?.fields.find(({ name }) => name === item.field)?.scope === "project",
+    );
+    const values = {
+      ...(own ? Object.fromEntries(scoped.map(({ name }) => [name, own])) : {}),
+      ...on.values,
+    };
+    try {
+      const filled = fillAutomationTemplate(template, values);
+      return {
+        ...input,
+        on: filled.on,
+        // Checked by `normalizeAction`, like an action a caller wrote.
+        action: input.action ?? (filled.action as unknown as ScheduleAction),
+        from: { template, ...(filled.subject ? { subject: filled.subject } : {}) },
+      };
+    } catch (error) {
+      if (error instanceof AutomationInputError) throw new ScheduleInputError(error.message);
+      throw error;
+    }
   }
 
   private async eventTrigger(
@@ -713,6 +791,9 @@ export class ScheduledJobService {
       throw new ScheduleInputError(
         "An automation cannot change between a time and an event; create a new one instead",
       );
+    }
+    if (isAutomationTemplateUse(input.on)) {
+      throw new ScheduleInputError("A template is for a new automation; give events instead");
     }
     const trigger = input.on ? await this.eventTrigger(input) : undefined;
     if (action || trigger) this.assertRole(action ?? existing.action, trigger ?? existing.trigger);
@@ -1121,6 +1202,16 @@ export function normalizeAction(raw: unknown): ScheduleAction {
     default:
       throw new ScheduleInputError("action.kind must be action, prompt, launch, graph or tell");
   }
+}
+
+/** A template's own name with what the automation is about, as far as that has a name. */
+function templateName({ from }: FilledCreateInput, trigger: ScheduleTrigger): string | undefined {
+  if (!from) return undefined;
+  const about =
+    trigger.kind === "event" && from.subject !== undefined
+      ? trigger.labels[from.subject]
+      : undefined;
+  return about ? `${from.template.name}: ${about}` : from.template.name;
 }
 
 function defaultName(action: ScheduleAction): string {

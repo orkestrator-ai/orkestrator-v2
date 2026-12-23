@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { AutomationEventType } from "@orkestrator/protocol/automation-events";
+import type { AutomationTemplate } from "@orkestrator/protocol/automation-templates";
 import type { CoordinatorWorkspace } from "@orkestrator/protocol/coordinator";
 import type { PublicActionResponse } from "@orkestrator/protocol/public-api";
 import type { ScheduledJob, ScheduleOwner } from "@orkestrator/protocol/scheduled-jobs";
@@ -30,7 +31,12 @@ export const AGENT: ScheduleOwner = {
 };
 
 const field = { name: "kiln", label: "Kiln", description: "Which kiln", identifies: true } as const;
-const project = { name: "project", label: "Project", description: "Which project" };
+const project = {
+  name: "project",
+  label: "Project",
+  description: "Which project",
+  scope: "project",
+} as const;
 const base = {
   area: "kilns",
   areaLabel: "Kilns",
@@ -67,6 +73,54 @@ export const KILN_TYPES: AutomationEventType[] = [
     ],
   },
   { ...base, name: "kiln.mended", label: "Pot mended", signal: "progress", fields: [field] },
+];
+
+/** A template no build of the product has. */
+export const KILN_TEMPLATES: AutomationTemplate[] = [
+  {
+    id: "mind-kilns",
+    label: "Mind these kilns",
+    description: "Tells the potter about a crack",
+    name: "Mind kilns",
+    inputs: [
+      {
+        kind: "field",
+        name: "kilns",
+        label: "Kilns",
+        description: "Which kilns",
+        event: "kiln.cracked",
+        field: "kiln",
+        many: true,
+      },
+      {
+        kind: "field",
+        name: "project",
+        label: "Project",
+        description: "Which project",
+        event: "kiln.cracked",
+        field: "project",
+      },
+      {
+        kind: "minutes",
+        name: "minutes",
+        label: "Minutes",
+        description: "At most",
+        optional: true,
+      },
+    ],
+    on: {
+      events: [
+        {
+          event: "kiln.cracked",
+          where: { kiln: { $input: "kilns" }, project: { $input: "project" } },
+        },
+      ],
+      repeat: true,
+      deadlineMinutes: { $input: "minutes" },
+      limits: { withoutProgress: 4 },
+    },
+    action: { kind: "tell", to: { kind: "event", role: "potter" }, message: "Have a look." },
+  },
 ];
 
 /** A source whose state the test sets by hand. */
@@ -173,7 +227,14 @@ export function useBenches() {
   const benches: Bench[] = [];
 
   async function open(
-    options: { dir?: string; clock?: { now: number }; source?: KilnSource } = {},
+    options: {
+      dir?: string;
+      clock?: { now: number };
+      source?: KilnSource;
+      /** Real sources over a made-up machine, instead of `source`. */
+      sources?: EventSource[];
+      templates?: readonly AutomationTemplate[];
+    } = {},
   ): Promise<Bench & { dir: string; clock: { now: number } }> {
     let { dir } = options;
     if (!dir) {
@@ -192,7 +253,7 @@ export function useBenches() {
     const warnings: ScheduledJobWarning[] = [];
     const events = new AutomationEventService({
       ledger: storage.automationEventLedger(),
-      sources: [source],
+      sources: options.sources ?? [source],
       isWriter: () => flags.writer,
       enabled: () => flags.enabled,
       now: () => clock.now,
@@ -260,6 +321,7 @@ export function useBenches() {
       store: storage.scheduledJobStore(),
       executor,
       events,
+      templates: options.templates ?? KILN_TEMPLATES,
       now: () => clock.now,
       isWriter: () => flags.writer,
       enabled: () => flags.enabled,

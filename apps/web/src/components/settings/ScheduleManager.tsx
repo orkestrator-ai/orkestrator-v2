@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { automationRoleLabelKey } from "@orkestrator/protocol/automation-events";
 import { formatInstantInZone } from "@orkestrator/protocol/schedule-time";
 import {
   describeScheduleTrigger,
@@ -19,6 +20,7 @@ import {
   schedulerPausedMessage,
   type ScheduleAction,
   type ScheduleFire,
+  type ScheduleTrigger,
   type ScheduledJob,
   type ScheduledJobSummary,
   type SchedulerStatus,
@@ -158,7 +160,11 @@ interface ActionNames {
 
 const RAW_NAMES: ActionNames = { project: (id) => id, environment: (id) => id };
 
-export function actionLabel(action: ScheduleAction, names: ActionNames = RAW_NAMES): string {
+export function actionLabel(
+  action: ScheduleAction,
+  names: ActionNames = RAW_NAMES,
+  trigger?: ScheduleTrigger,
+): string {
   switch (action.kind) {
     case "action":
       return action.action === "mail.send" || action.action === "send_message"
@@ -176,9 +182,16 @@ export function actionLabel(action: ScheduleAction, names: ActionNames = RAW_NAM
       return action.to.kind === "tab"
         ? `Tell ${names.environment(action.to.environmentId)}`
         : action.to.kind === "event"
-          ? `Tell ${action.to.role}`
+          ? `Tell ${roleName(action.to.role, trigger)}`
           : "Tell its owner";
   }
+}
+
+/** A role in the words its event declares, as they were when it was made. */
+function roleName(role: string, trigger?: ScheduleTrigger): string {
+  const label =
+    trigger?.kind === "event" ? trigger.labels[automationRoleLabelKey(role)] : undefined;
+  return label ? `${label.charAt(0).toLowerCase()}${label.slice(1)}` : role;
 }
 
 function useActionNames(): ActionNames {
@@ -332,7 +345,7 @@ export function ScheduleManager({ api, projectId, scope, emptyText, frame }: Sch
                 </div>
                 <p className="truncate text-xs text-muted-foreground">
                   {describeScheduleTrigger(job.trigger, job.timeZone)} ·{" "}
-                  {actionLabel(job.action, names)} ·{" "}
+                  {actionLabel(job.action, names, job.trigger)} ·{" "}
                   <span data-testid="schedule-owner">{job.ownerLabel}</span>
                 </p>
                 {job.state === "active" && job.watch?.health.state === "unreadable" ? (

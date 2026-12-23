@@ -6,6 +6,7 @@ import {
   type AutomationTriggerInput,
   type AutomationWatchState,
 } from "@orkestrator/protocol/automation-events";
+import type { AutomationTemplate } from "@orkestrator/protocol/automation-templates";
 import {
   summarizeScheduledJob,
   type ScheduleFire,
@@ -69,6 +70,69 @@ export const KILN_EVENTS: AutomationEventType[] = [
   },
 ];
 
+/** A template the product does not have, to show the form is built from data. */
+export const KILN_TEMPLATES: AutomationTemplate[] = [
+  {
+    id: "unload-kilns",
+    label: "Unload these kilns",
+    description: "Tells the potter each time.",
+    name: "Unload kilns",
+    inputs: [
+      {
+        kind: "field",
+        name: "which",
+        label: "Which kilns",
+        description: "The kilns to unload",
+        event: "kiln.fired",
+        field: "kiln",
+        many: true,
+      },
+      {
+        kind: "field",
+        name: "studio",
+        label: "Studio",
+        description: "Where they are",
+        event: "kiln.fired",
+        field: "studio",
+      },
+      {
+        kind: "minutes",
+        name: "minutes",
+        label: "Wait at most (minutes)",
+        description: "Minutes",
+        optional: true,
+        empty: "Forever",
+      },
+      {
+        kind: "choice",
+        name: "agent",
+        label: "Agent",
+        description: "Who",
+        choices: [
+          { value: "a", label: "Agent A" },
+          { value: "b", label: "Agent B" },
+        ],
+        initial: "a",
+      },
+      { kind: "text", name: "prompt", label: "Prompt", description: "What to do" },
+    ],
+    on: {
+      events: [
+        { event: "kiln.fired", where: { kiln: { $input: "which" }, studio: { $input: "studio" } } },
+      ],
+      repeat: true,
+      deadlineMinutes: { $input: "minutes" },
+      limits: { withoutProgress: 4, quietMinutes: 15 },
+    },
+    action: {
+      kind: "launch",
+      projectId: { $input: "studio" },
+      agent: { $input: "agent" },
+      prompt: { $input: "prompt" },
+    },
+  },
+];
+
 export function kilnJob(
   input: AutomationTriggerInput,
   overrides: Omit<Partial<ScheduledJob>, "watch"> & { watch?: Partial<AutomationWatchState> } = {},
@@ -121,7 +185,7 @@ export function kilnApi(jobs: ScheduledJob[]) {
     runScheduledJob: mock(async (id: string) => ({ job: await find(id), fire: kilnFire() })),
     deleteScheduledJob: mock(async (scheduleId: string) => ({ scheduleId, deleted: true })),
     listAgentMailboxes: mock(async () => ({ mailboxes: [], total: 0, offset: 0, limit: 200 })),
-    listAutomationEvents: mock(async () => ({ events: KILN_EVENTS })),
+    listAutomationEvents: mock(async () => ({ events: KILN_EVENTS, templates: KILN_TEMPLATES })),
     listAutomationEventChoices: mock(async (_input: unknown) => ({
       choices: [
         { value: "k1", label: "North kiln", detail: "Shed" },

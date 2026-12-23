@@ -1,8 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import type {
-  AutomationEventType,
-  AutomationTriggerInput,
-} from "@orkestrator/protocol/automation-events";
+import type { AutomationTriggerInput } from "@orkestrator/protocol/automation-events";
+import type { AutomationCatalogueListing } from "@orkestrator/protocol/automation-templates";
 import { formatInstantInZone, hostTimeZone } from "@orkestrator/protocol/schedule-time";
 import {
   describeScheduleTrigger,
@@ -49,8 +47,8 @@ export interface ScheduleToolBackend {
     tabId?: string,
   ): Promise<{ schedule: ScheduledJob; replayed: boolean }>;
   list(tabId?: string): Promise<ScheduledJobSummary[]>;
-  /** The events `on` can wait for. */
-  catalogue(): Promise<{ events: AutomationEventType[] }>;
+  /** The events `on` can wait for, and the templates it can name. */
+  catalogue(): Promise<AutomationCatalogueListing>;
   cancel(scheduleId: string, tabId?: string): Promise<{ scheduleId: string; deleted: boolean }>;
   /**
    * Coordinators only: one of the caller's schedules, and the edits the
@@ -395,8 +393,27 @@ function scheduleView(job: ScheduledJob | ScheduledJobSummary) {
 }
 
 /** The catalogue without what only a screen needs. */
-function eventsView({ events }: { events: readonly AutomationEventType[] }) {
+function eventsView({ events, templates }: AutomationCatalogueListing) {
   return {
+    templates: templates.map((template) => ({
+      template: template.id,
+      does: template.description,
+      values: Object.fromEntries(
+        template.inputs.map((input) => [
+          input.name,
+          [
+            input.kind === "field"
+              ? `${input.description} (${input.field} of ${input.event}${input.many ? ", one or more" : ""})`
+              : input.description,
+            ...(input.kind === "choice"
+              ? [`One of ${input.choices.map((choice) => choice.value).join(", ")}`]
+              : []),
+            ...(input.optional || (input.kind === "choice" && input.initial) ? ["Optional"] : []),
+            ...(input.unless ? [`Not needed with ${input.unless}`] : []),
+          ].join(". "),
+        ]),
+      ),
+    })),
     events: events.map((type) => ({
       event: type.name,
       means: type.description,
@@ -412,7 +429,7 @@ function eventsView({ events }: { events: readonly AutomationEventType[] }) {
       ...(type.timing ? { timing: type.timing } : {}),
     })),
     notes:
-      "Without repeat it fires once, and at once if what it names is already so. Several values of one field that names a thing are several things to wait for with wait. limits: perHour, withoutProgress, failedReads, quietMinutes.",
+      "Without repeat it fires once, and at once if what it names is already so. Several values of one field that names a thing are several things to wait for with wait. limits: perHour, withoutProgress, failedReads, quietMinutes. A template needs no action; your own project is filled in.",
   };
 }
 
@@ -492,10 +509,10 @@ export function registerScheduleTools(
           on: Schema.optionalKey(
             describe(
               onField,
-              'An event instead of a time: {events: [{event, where: {field: value or [values]}}], wait: "any", "all" or a count, repeat, deadlineMinutes, until: [{event, where}], limits}. Call list_schedules {"events": true} for the events, fields and targets.',
+              'An event instead of a time: {events: [{event, where: {field: value or [values]}}], wait: "any", "all" or a count, repeat, deadlineMinutes, until: [{event, where}], limits}, or {template, values} without action. Call list_schedules {"events": true} for the events, fields, targets and templates.',
             ),
           ),
-          action: actionSchema(surface),
+          action: Schema.optionalKey(actionSchema(surface)),
         }),
       ),
       annotations: {
@@ -507,13 +524,16 @@ export function registerScheduleTools(
     },
     async ({ requestId, everyMinutes, action, tabId, on, ...timing }) => {
       const resolved = available();
-      const input = action as ActionInput;
-      const scheduled = await toolScheduleAction(
-        resolved,
-        input,
-        timing.cron !== undefined || everyMinutes !== undefined || on !== undefined,
-      );
-      if (input.type === "remind_me" && timing.name === undefined) {
+      const input = action as ActionInput | undefined;
+      // Only a template may leave it out; the service says so.
+      const scheduled =
+        input &&
+        (await toolScheduleAction(
+          resolved,
+          input,
+          timing.cron !== undefined || everyMinutes !== undefined || on !== undefined,
+        ));
+      if (input?.type === "remind_me" && timing.name === undefined) {
         timing.name = selfTimerName(input.body!);
       }
       const given = typeof timing.timeZone === "string";
@@ -523,10 +543,10 @@ export function registerScheduleTools(
       const created = await resolved.create(
         {
           ...timing,
-          ...(on ? { on: on as unknown as AutomationTriggerInput } : {}),
+          ...(on ? { on: on as unknown as ScheduleCreateInput["on"] } : {}),
           ...(fallback?.source === "user" ? { timeZone: fallback.zone } : {}),
           ...(everyMinutes !== undefined ? { everySeconds: everyMinutes * 60 } : {}),
-          action: scheduled,
+          ...(scheduled ? { action: scheduled } : {}),
         },
         requestId,
         typeof tabId === "string" ? tabId : undefined,
@@ -556,7 +576,7 @@ export function registerScheduleTools(
     {
       title: "List your schedules",
       description:
-        "List your schedules: when each fires, its state and last outcome. With events: true, list the events on can wait for.",
+        "List your schedules: when each fires, its state and last outcome. With events: true, list the events and templates for on.",
       inputSchema: toolInput(
         Schema.Struct({ ...sameCaller, events: Schema.optionalKey(Schema.Boolean) }),
       ),

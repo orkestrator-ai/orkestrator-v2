@@ -14,7 +14,8 @@
  * It turns automations on in Settings, makes one on an event of the real
  * catalogue through the dialog in Settings and one in a project's tab, lets a
  * one-minute deadline pass with nothing happening, and reads the result in
- * the alerts pane, the history and at a phone's width. The deadline is the one
+ * the alerts pane, the history and at a phone's width. It opens each
+ * ready-made automation and turns on the one a project needs no answer for. The deadline is the one
  * way an event automation fires here without an agent or GitHub. What it made
  * is deleted and the switch restored. Screenshots go to
  * `output/visual-previews/automations-*.png`.
@@ -134,6 +135,24 @@ test.describe("automations on a real backend", () => {
       await expect(page.getByRole("tabpanel", { name: "Automations" })).toBeVisible();
       await shot(page, "project");
 
+      // The ready-made ones. Watching the project needs nothing filled in.
+      const { templates } = await invoke<{ templates: Array<{ label: string }> }>(
+        "list_automation_events",
+      );
+      await page.getByRole("button", { name: "New automation" }).click();
+      const start = page.getByRole("dialog").last();
+      for (const [index, { label }] of templates.entries()) {
+        await choose(page, "Start from", label);
+        await expect(start.getByTestId("automation-template")).toBeVisible();
+        await shot(page, `template-${index + 1}`);
+      }
+      await choose(page, "Start from", templates[0]!.label);
+      await expect(start.getByTestId("automation-summary")).toContainText("Acts whenever");
+      await start.getByRole("button", { name: "Create" }).click();
+      const watching = page.getByTestId("schedule-row").filter({ hasText: project.name });
+      await expect(watching.getByTestId("schedule-next")).toHaveText("When it happens");
+      await shot(page, "project-watched");
+
       // A phone's width: the dialog and its fields stay inside the screen.
       await page.setViewportSize({ width: 390, height: 844 });
       const add = page.getByRole("button", { name: "New automation" });
@@ -167,8 +186,9 @@ test.describe("automations on a real backend", () => {
 
       await page
         .getByRole("tabpanel", { name: "Automations" })
+        .getByTestId("schedule-row")
+        .filter({ hasText: "Agent finished in time" })
         .getByRole("button", { name: "History" })
-        .first()
         .click();
       await expect(page.getByTestId("schedule-history")).toContainText("Time ran out");
       await shot(page, "history");

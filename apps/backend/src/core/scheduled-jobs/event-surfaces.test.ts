@@ -128,6 +128,101 @@ describe("the agents' tools", () => {
   });
 });
 
+const values = { kilns: ["k1", "k2"], project: "p1", minutes: 60 };
+
+describe("a template", () => {
+  test("is listed for agents and used without an action, in their own project", async () => {
+    const bench = await benches.open();
+    const call = toolsOver(bench, "agent");
+    const listed = (await call("list_schedules", { events: true })) as {
+      templates: Array<Record<string, unknown>>;
+    };
+    expect(listed.templates).toEqual([
+      {
+        template: "mind-kilns",
+        does: "Tells the potter about a crack",
+        values: {
+          kilns: "Which kilns (kiln of kiln.cracked, one or more)",
+          project: "Which project (project of kiln.cracked)",
+          minutes: "At most. Optional",
+        },
+      },
+    ]);
+    const { scheduleId } = await call("create_schedule", {
+      requestId: "r1",
+      on: { template: "mind-kilns", values: { kilns: ["k1", "k2"] } },
+    });
+    expect(bench.job(String(scheduleId))).toMatchObject({
+      name: "Mind kilns: Kiln 1",
+      template: "mind-kilns",
+      owner: AGENT,
+      trigger: {
+        on: [{ event: "kiln.cracked", where: { kiln: ["k1", "k2"], project: ["p1"] } }],
+        limits: { withoutProgress: 4 },
+      },
+      action: { kind: "tell", to: { kind: "event", role: "potter" } },
+    });
+    await expect(
+      call("create_schedule", { requestId: "r2", on: { events: [{ event: "kiln.done" }] } }),
+    ).rejects.toThrow("action is required");
+    await expect(
+      call("create_schedule", { requestId: "r3", on: { template: "mind-cats" } }),
+    ).rejects.toThrow("Templates: mind-kilns");
+  });
+
+  test("answers a repeated request with the first automation, and a changed one with a conflict", async () => {
+    const bench = await benches.open();
+    const make = (minutes: number) =>
+      bench.service.create(
+        OPERATOR,
+        { on: { template: "mind-kilns", values: { ...values, minutes } } },
+        "key",
+      );
+    const first = await make(60);
+    expect(await make(60)).toMatchObject({ replayed: true, job: { id: first.job.id } });
+    await expect(make(61)).rejects.toThrow("already used");
+  });
+
+  test("may be given another action, but no trigger of its own, and never changes one", async () => {
+    const bench = await benches.open();
+    const action = { kind: "tell", to: { kind: "owner" }, message: "Mine" } as const;
+    const { job } = await bench.service.create(OPERATOR, {
+      name: "My kilns",
+      on: { template: "mind-kilns", values },
+      action,
+    });
+    expect(job).toMatchObject({ name: "My kilns", action });
+    await expect(
+      bench.service.create(OPERATOR, {
+        on: { template: "mind-kilns", values, repeat: false } as never,
+      }),
+    ).rejects.toThrow("A template takes only values");
+    await expect(
+      bench.service.update(OPERATOR, job.id, { on: { template: "mind-kilns", values } as never }),
+    ).rejects.toThrow("A template is for a new automation");
+  });
+
+  test("grants nothing: an owner who may not do its action is refused", async () => {
+    const bench = await benches.open({
+      templates: [
+        {
+          id: "burn",
+          label: "Burn",
+          description: "",
+          name: "Burn",
+          inputs: [],
+          on: { events: [{ event: "kiln.done" }] },
+          action: { kind: "action", action: "environment.delete", input: { environmentId: "e" } },
+        },
+      ],
+    });
+    for (const owner of [OPERATOR, AGENT]) {
+      await expect(bench.service.create(owner, { on: { template: "burn" } })).rejects.toThrow();
+    }
+    expect(bench.service.list(OPERATOR)).toEqual([]);
+  });
+});
+
 describe("the app's commands", () => {
   test("list the events and their values, create on one and dismiss what it reported", async () => {
     const bench = await benches.open();
@@ -136,7 +231,11 @@ describe("the app's commands", () => {
     ];
     await setSwitch(bench, true);
     const run = commandsOver(bench);
-    const { events } = (await run("list_automation_events")) as { events: Array<{ name: string }> };
+    const { events, templates } = (await run("list_automation_events")) as {
+      events: Array<{ name: string }>;
+      templates: Array<{ id: string }>;
+    };
+    expect(templates.map(({ id }) => id)).toEqual(["mind-kilns"]);
     expect(events.map(({ name }) => name)).toEqual(["kiln.done", "kiln.cracked", "kiln.mended"]);
     expect(
       await run("list_automation_event_choices", { event: "kiln.cracked", field: "size" }),
@@ -175,6 +274,7 @@ describe("the app's commands", () => {
           action: { kind: "tell", to: { kind: "owner" }, message: "x" },
         },
       ],
+      ["create_scheduled_job", { on: { template: "mind-kilns", values } }],
     ] as const) {
       await expect(run(name, args)).rejects.toThrow(SCHEDULING_DISABLED_MESSAGE);
     }

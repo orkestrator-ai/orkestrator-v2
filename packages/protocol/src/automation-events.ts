@@ -156,7 +156,7 @@ export interface AutomationEventTrigger {
   /** End the automation when one of these happens. */
   until?: AutomationCondition[];
   limits: AutomationLimitSettings;
-  /** Display names of the event types and values above, as of creation. */
+  /** Display names of the event types, values and roles above, as of creation. */
   labels: Record<string, string>;
 }
 
@@ -361,7 +361,10 @@ export function normalizeAutomationTrigger(
   return trigger;
 }
 
-/** Names of the event types and of any closed choices the conditions use. */
+/** The key a role's name is kept under in a trigger's `labels`. */
+export const automationRoleLabelKey = (role: string): string => `role:${role}`;
+
+/** Names of the event types, whom they can tell and any closed choices the conditions use. */
 function typeLabels(
   conditions: readonly AutomationCondition[],
   types: readonly AutomationEventType[],
@@ -371,6 +374,7 @@ function typeLabels(
     const type = types.find((candidate) => candidate.name === condition.event);
     if (!type) continue;
     labels[type.name] = type.label;
+    for (const target of type.targets) labels[automationRoleLabelKey(target.role)] = target.label;
     for (const [name, values] of Object.entries(condition.where ?? {})) {
       const field = type.fields.find((candidate) => candidate.name === name);
       for (const value of values) {

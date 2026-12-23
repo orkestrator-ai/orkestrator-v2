@@ -1,8 +1,11 @@
 import type {
   AutomationChoice,
-  AutomationEventType,
   AutomationTriggerInput,
 } from "@orkestrator/protocol/automation-events";
+import type {
+  AutomationCatalogueListing,
+  AutomationTemplateUse,
+} from "@orkestrator/protocol/automation-templates";
 import type {
   ScheduleAction,
   ScheduleFire,
@@ -51,8 +54,10 @@ export function createScheduledJobsApi(client: BackendClient) {
   }
 
   function createScheduledJob(
-    input: ScheduledJobTimingInput & {
-      action: ScheduleAction;
+    input: Omit<ScheduledJobTimingInput, "on"> & {
+      on?: AutomationTriggerInput | AutomationTemplateUse;
+      /** Left out only when a template brings its own. */
+      action?: ScheduleAction;
       paused?: boolean;
       requestId?: string;
     },
@@ -85,8 +90,8 @@ export function createScheduledJobsApi(client: BackendClient) {
     return system().delete_scheduled_job({ scheduleId });
   }
 
-  /** The events an automation can wait for. */
-  function listAutomationEvents(): Promise<{ events: AutomationEventType[] }> {
+  /** The events an automation can wait for, and the ready-made ones. */
+  function listAutomationEvents(): Promise<AutomationCatalogueListing> {
     return asSystemModel(system().list_automation_events({}));
   }
 

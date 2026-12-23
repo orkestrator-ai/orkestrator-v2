@@ -107,6 +107,7 @@ import type { SelfImprovementService } from "./self-improvement/index.js";
 import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
 import { createAutomationEvents } from "./automation-events/index.js";
 import { createEventSources } from "./automation-events/sources/index.js";
+import { AUTOMATION_TEMPLATES } from "./automation-events/templates/index.js";
 import { AgentHumanPromptMonitor } from "./agent-human-prompt-monitor.js";
 import { readTaskOutputTail } from "./task-output-tail.js";
 import { HumanPromptRegistry } from "./human-prompt-registry.js";
@@ -3616,6 +3617,7 @@ export class OrkestratorBackend {
       store: storage.scheduledJobStore(),
       executor,
       events,
+      templates: AUTOMATION_TEMPLATES,
       isWriter,
       enabled,
       ownerLabel: async (owner) => {

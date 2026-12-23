@@ -501,7 +501,8 @@ takeover, and the second backend won the stale lease 37 s after it.
 
 `e2e/agent-testing/automations-live.spec.ts` turns automations on in Settings,
 makes one through the dialog on an event read from the real catalogue, and
-opens the same screens from a project and at a phone's width. A one-minute
+opens the same screens from a project and at a phone's width. It opens every
+ready-made automation and turns one on. A one-minute
 deadline then passes with nothing happening, which is the one way an event
 automation fires without an agent or GitHub, and the result is read in the
 alerts pane and the history. It makes no provider call. It deletes every

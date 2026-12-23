@@ -5,7 +5,7 @@ import { createProject } from "../storage/service.js";
 import { AgentToolsServer } from "../agent-tools.js";
 import { ProjectGitService } from "../project-git-service.js";
 import { AutomationEventService } from "../automation-events/index.js";
-import { KilnSource } from "../scheduled-jobs/events-test-support.js";
+import { KILN_TEMPLATES, KilnSource } from "../scheduled-jobs/events-test-support.js";
 import { ScheduledJobExecutor } from "../scheduled-jobs/executor.js";
 import { ScheduledJobService } from "../scheduled-jobs/service.js";
 import { withPublicAuthority } from "./dispatch.js";
@@ -113,7 +113,7 @@ async function attachScheduler(
   const service = new ScheduledJobService({
     store: harness.storage.scheduledJobStore(),
     executor,
-    ...(events ? { events } : {}),
+    ...(events ? { events, templates: KILN_TEMPLATES } : {}),
     now: () => clock.now,
     defaultTimeZone: () => "Europe/London",
   });
@@ -506,6 +506,35 @@ describe("schedule.* public actions", () => {
       { requestId: "both" },
     );
     expect(!both.ok && both.error.code).toBe("invalid-input");
+  });
+
+  test("a template is listed and used without an action, which nothing else may leave out", async () => {
+    const { harness } = await setup();
+    const events = new AutomationEventService({
+      ledger: harness.storage.automationEventLedger(),
+      sources: [new KilnSource()],
+      isWriter: () => true,
+      enabled: () => true,
+    });
+    await attachScheduler(harness, { now: Date.now() }, undefined, events);
+    const listed = await harness.call<{ templates: Array<{ id: string }> }>("schedule.events", {});
+    expect(listed.ok && listed.result.templates.map(({ id }) => id)).toEqual(["mind-kilns"]);
+    const values = { kilns: ["k1"], project: "p1" };
+    const created = await harness.call<{ scheduleId: string; name: string }>(
+      "schedule.create",
+      { on: { template: "mind-kilns", values } },
+      { requestId: "template" },
+    );
+    if (!created.ok) throw new Error(created.error.message);
+    expect(created.result.name).toBe("Mind kilns: Kiln 1");
+    for (const [requestId, input] of [
+      ["no-action", { on: { events: [{ event: "kiln.done" }] } }],
+      ["unfilled", { on: { template: "mind-kilns" } }],
+      ["timed", { at: "+1h", on: { template: "mind-kilns", values } }],
+    ] as const) {
+      const refused = await harness.call("schedule.create", input, { requestId });
+      expect(!refused.ok && refused.error.code).toBe("invalid-input");
+    }
   });
 
   test("refuses every schedule action while experimental scheduling is off", async () => {

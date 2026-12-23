@@ -135,11 +135,15 @@ export function scheduleTimingArgs(
 }
 
 export function scheduleCreateArgs(args: Record<string, unknown>): ScheduleCreateInput {
-  if (!args.action || typeof args.action !== "object") throw new Error("action is required");
+  // Only a template may leave the action out; the service says so.
+  const { action } = args;
+  if (action !== undefined && action !== null && typeof action !== "object") {
+    throw new Error("action must be an object");
+  }
   return {
     ...scheduleTimingArgs(args),
     ...(args.paused === true ? { paused: true } : {}),
-    action: args.action as ScheduleCreateInput["action"],
+    ...(action ? { action: action as ScheduleCreateInput["action"] } : {}),
   };
 }
 

@@ -92,6 +92,7 @@ const failed = job({
 
 let schedules = [job(), failed];
 let scheduler: SchedulerStatus | undefined;
+const listAutomationEvents = async () => ({ events: [], templates: [] });
 const listScheduledJobs = mock(async () => ({
   schedules: schedules.map(summary),
   ...(scheduler ? { scheduler } : {}),
@@ -120,6 +121,7 @@ const listAgentMailboxes = mock(async () => ({
 
 mock.module("@/lib/backend", () => ({
   ...realBackend,
+  listAutomationEvents,
   listScheduledJobs,
   getScheduledJob,
   runScheduledJob,

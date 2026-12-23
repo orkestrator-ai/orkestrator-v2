@@ -55,6 +55,7 @@ function summary(value: ScheduledJob): ScheduledJobSummary {
 }
 
 let schedules: ScheduledJob[] = [launchJob];
+const listAutomationEvents = async () => ({ events: [], templates: [] });
 const listScheduledJobs = mock(async (_filter?: unknown) => ({
   schedules: schedules.map(summary),
 }));
@@ -89,6 +90,7 @@ const listAgentMailboxes = mock(async (_options?: unknown) => ({
 
 mock.module("@/lib/backend", () => ({
   ...realBackend,
+  listAutomationEvents,
   listScheduledJobs,
   getScheduledJob,
   createScheduledJob,
@@ -230,6 +232,7 @@ function renderRemote(job: ScheduledJob = launchJob, enabled = true) {
     nodeId: "bk_schedule-leaf" as BackendId,
     invoke: {
       list_scheduled_jobs: () => ({ schedules: [summary(job)] }),
+      list_automation_events: { events: [], templates: [] },
       get_scheduled_job: () => job,
       update_scheduled_job: (args: Readonly<Record<string, unknown>>) => {
         const { scheduleId: _id, expectedRevision: _revision, ...patch } = args;

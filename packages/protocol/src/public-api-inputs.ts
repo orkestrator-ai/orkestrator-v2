@@ -333,8 +333,19 @@ const scheduleTiming: Record<string, PublicJsonSchema> = {
   on: {
     type: "object",
     description:
-      "Fire on an event instead of at a time: use in place of at, cron and everySeconds. Read schedule.events for the events and their fields.",
+      "Fire on an event instead of at a time: use in place of at, cron and everySeconds. Give events, or template with values. Read schedule.events for the events, their fields and the templates.",
     properties: {
+      template: {
+        type: "string",
+        maxLength: 100,
+        description:
+          "A ready-made automation, on creation only: it brings its own events, limits and action. action replaces its action.",
+      },
+      values: {
+        type: "object",
+        additionalProperties: true,
+        description: "With template: the value, or list of values, of each of its inputs.",
+      },
       events: { type: "array", items: automationCondition, description: "What to wait for." },
       wait: {
         description:
@@ -362,7 +373,6 @@ const scheduleTiming: Record<string, PublicJsonSchema> = {
           "perHour (default 20), withoutProgress (default 10), failedReads and quietMinutes. Reaching one of the first three pauses it and says why; quietMinutes says when nothing followed.",
       },
     },
-    required: ["events"],
     additionalProperties: false,
   },
   at: {
@@ -1754,7 +1764,7 @@ export const PUBLIC_ACTION_INPUTS: Readonly<Record<PublicActionName, PublicActio
           paused: { type: "boolean", description: "Create it paused." },
           action: scheduleAction,
         },
-        ["action"],
+        [],
       ),
       examples: [
         {

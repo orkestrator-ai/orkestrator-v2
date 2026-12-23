@@ -8,6 +8,7 @@ import {
   type AutomationEventField,
   type AutomationEventType,
 } from "@orkestrator/protocol/automation-events";
+import type { AutomationTemplate } from "@orkestrator/protocol/automation-templates";
 import type { ScheduleApi } from "@/components/settings/schedule-api";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -43,17 +44,24 @@ import {
 
 export interface AutomationCatalogue {
   types: AutomationEventType[] | null;
+  /** Ready-made automations to start from. */
+  templates: AutomationTemplate[];
   error: string | null;
 }
 
 /** The backend's catalogue, read once it is needed. */
 export function useAutomationCatalogue(api: ScheduleApi, needed: boolean): AutomationCatalogue {
-  const [read, setRead] = useState<AutomationCatalogue>({ types: null, error: null });
+  const [read, setRead] = useState<AutomationCatalogue>({
+    types: null,
+    templates: [],
+    error: null,
+  });
   useEffect(() => {
     if (!needed) return;
     let stopped = false;
     api.listAutomationEvents().then(
-      ({ events }) => !stopped && setRead({ types: events, error: null }),
+      ({ events, templates }) =>
+        !stopped && setRead({ types: events, templates: templates ?? [], error: null }),
       (error: unknown) =>
         !stopped &&
         setRead((held) => ({
@@ -89,7 +97,7 @@ export function AutomationTriggerFields({
   api: ScheduleApi;
   catalogue: AutomationCatalogue;
   projectId?: string;
-  /** Names the saved automation holds, for values that can no longer be looked up. */
+  /** Names already known: the project's own, and those a saved automation holds. */
   labels?: Readonly<Record<string, string>>;
   onChange: (form: TriggerForm) => void;
 }) {
@@ -231,7 +239,7 @@ function Summary({
   );
 }
 
-function Choice<T extends string>({
+export function Choice<T extends string>({
   label,
   value,
   options,
@@ -456,16 +464,47 @@ function Conditions({
 }
 
 /** One field of an event: any value, or the ones chosen here. */
-function FieldFilter({
+function FieldFilter(props: {
+  event: string;
+  field: AutomationEventField;
+  values: string[];
+  context: Context;
+  onChange: (values: string[]) => void;
+}) {
+  return (
+    <div className="grid grid-cols-[7rem_1fr] items-start gap-2">
+      <Label className="pt-2 text-xs text-muted-foreground" title={props.field.description}>
+        {props.field.label}
+      </Label>
+      <FieldValues {...props} label={props.field.label} size="sm" empty="Any" />
+    </div>
+  );
+}
+
+/** Chooses values of a field from what the catalogue declares or the backend finds now. */
+export function FieldValues({
   event,
   field,
+  label,
   values,
+  single = false,
+  empty,
+  optional = false,
+  size,
   context,
   onChange,
 }: {
   event: string;
   field: AutomationEventField;
+  label: string;
   values: string[];
+  /** Choosing another replaces the one chosen. */
+  single?: boolean;
+  /** Shown while nothing is chosen. */
+  empty: string;
+  /** Leaving it empty means something, so it says so even with nothing to choose. */
+  optional?: boolean;
+  size?: "sm";
   context: Context;
   onChange: (values: string[]) => void;
 }) {
@@ -504,58 +543,57 @@ function FieldFilter({
       : left.length === 0
         ? values.length > 0
           ? "No others"
-          : "None right now"
+          : optional
+            ? empty
+            : "None right now"
         : values.length > 0
-          ? "Add another"
-          : "Any";
+          ? single
+            ? "Choose another"
+            : "Add another"
+          : empty;
   return (
-    <div className="grid grid-cols-[7rem_1fr] items-start gap-2">
-      <Label className="pt-2 text-xs text-muted-foreground" title={field.description}>
-        {field.label}
-      </Label>
-      <div className="min-w-0 space-y-1.5">
-        {values.length > 0 ? (
-          <ul className="flex flex-wrap gap-1">
-            {values.map((value) => (
-              <li
-                key={value}
-                className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pl-2 pr-0.5 text-xs"
+    <div className="min-w-0 space-y-1.5">
+      {values.length > 0 ? (
+        <ul className="flex flex-wrap gap-1">
+          {values.map((value) => (
+            <li
+              key={value}
+              className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pl-2 pr-0.5 text-xs"
+            >
+              <span className="truncate">{nameOf(value)}</span>
+              <button
+                type="button"
+                className="focus-hairline rounded p-0.5 hover:bg-white/10"
+                aria-label={`Remove ${nameOf(value)}`}
+                onClick={() => onChange(values.filter((held) => held !== value))}
               >
-                <span className="truncate">{nameOf(value)}</span>
-                <button
-                  type="button"
-                  className="focus-hairline rounded p-0.5 hover:bg-white/10"
-                  aria-label={`Remove ${nameOf(value)}`}
-                  onClick={() => onChange(values.filter((held) => held !== value))}
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {/* Keyed so it returns to its placeholder after each choice. */}
-        <Select
-          key={values.join("\n")}
-          value=""
-          disabled={left.length === 0}
-          onValueChange={(value) => onChange([...values, value])}
-        >
-          <SelectTrigger size="sm" aria-label={field.label} className="w-full">
-            <SelectValue placeholder={placeholder} />
-          </SelectTrigger>
-          <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
-            {left.map((choice) => (
-              <SelectItem key={choice.value} value={choice.value} textValue={choice.label}>
-                {choice.label}
-                {choice.detail ? (
-                  <span className="text-muted-foreground"> · {choice.detail}</span>
-                ) : null}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {/* Keyed so it returns to its placeholder after each choice. */}
+      <Select
+        key={values.join("\n")}
+        value=""
+        disabled={left.length === 0}
+        onValueChange={(value) => onChange(single ? [value] : [...values, value])}
+      >
+        <SelectTrigger size={size} aria-label={label} className="w-full">
+          <SelectValue placeholder={placeholder} />
+        </SelectTrigger>
+        <SelectContent className={Z_FULLSCREEN_DIALOG_POPOVER}>
+          {left.map((choice) => (
+            <SelectItem key={choice.value} value={choice.value} textValue={choice.label}>
+              {choice.label}
+              {choice.detail ? (
+                <span className="text-muted-foreground"> · {choice.detail}</span>
+              ) : null}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

@@ -4,6 +4,7 @@ import {
   type AutomationChoice,
   type AutomationEventType,
 } from "@orkestrator/protocol/automation-events";
+import type { AutomationTemplate } from "@orkestrator/protocol/automation-templates";
 import type {
   ScheduleAction,
   ScheduledJob,
@@ -83,10 +84,26 @@ const EVENT_OPTIONS: OptionSpec[] = [
   },
 ];
 
-/** Every event flag fills the one `on` input property. */
-const EVENT_INPUT_FIELDS: Record<string, string> = Object.fromEntries(
-  EVENT_OPTIONS.map((option) => [option.name, "on"]),
-);
+/** Creation only: a template brings the event, the limits and the action. */
+const TEMPLATE_OPTIONS: OptionSpec[] = [
+  {
+    name: "template",
+    kind: "string",
+    valueName: "ID",
+    description:
+      "Use a ready-made automation instead of --on and an action. `schedule events` lists them with their values.",
+  },
+  {
+    name: "set",
+    kind: "list",
+    valueName: "NAME=VALUE",
+    description: "With --template: one of its values. Repeat a name for several.",
+  },
+];
+
+/** Every event or template flag fills the one `on` input property. */
+const onFields = (options: readonly OptionSpec[]): Record<string, string> =>
+  Object.fromEntries(options.map((option) => [option.name, "on"]));
 
 const TIMING_OPTIONS: OptionSpec[] = [
   {
@@ -262,6 +279,27 @@ function conditionOf(text: string, flag: string): Record<string, unknown> {
   return { event, ...(pairs.length > 0 ? { where } : {}) };
 }
 
+/** The template the flags name, or undefined when none was given. */
+function templateInput(options: Record<string, unknown>): Record<string, unknown> | undefined {
+  const template = stringOption(options, "template");
+  const pairs = (options.set as string[] | undefined) ?? [];
+  if (template === undefined) {
+    if (pairs.length > 0) throw new CliError("invalid-input", "--set needs --template");
+    return undefined;
+  }
+  const stray = EVENT_OPTIONS.find((option) => isGiven(options[option.name]));
+  if (stray) {
+    throw new CliError("invalid-input", `--${stray.name} and --template are mutually exclusive`);
+  }
+  const values: Record<string, string[]> = {};
+  for (const pair of pairs) {
+    const at = pair.indexOf("=");
+    if (at <= 0) throw new CliError("invalid-input", "--set must be NAME=VALUE");
+    (values[pair.slice(0, at)] ??= []).push(pair.slice(at + 1));
+  }
+  return { template, ...(pairs.length > 0 ? { values } : {}) };
+}
+
 function wholeMinutes(value: unknown, flag: string): number | undefined {
   if (typeof value !== "number") return undefined;
   if (value % 60_000 !== 0) throw new CliError("invalid-input", `${flag} must be whole minutes`);
@@ -311,7 +349,7 @@ function timingInput(options: Record<string, unknown>): Record<string, unknown> 
   const startAt = stringOption(options, "start-at");
   const timeZone = stringOption(options, "time-zone");
   const name = stringOption(options, "name");
-  const on = eventInput(options);
+  const on = templateInput(options) ?? eventInput(options);
   return {
     ...(on ? { on } : {}),
     ...(at !== undefined ? { at } : {}),
@@ -469,6 +507,26 @@ function lastOutcome(job: ScheduledJobSummary): string {
   const fire = job.activeFire ?? job.lastFire;
   if (!fire) return "-";
   return fire.error ? `${fire.state}: ${fire.error.code}` : fire.state;
+}
+
+function templateLines(template: AutomationTemplate): string[] {
+  return [
+    `--template ${template.id}  ${template.label}`,
+    `  ${template.description}`,
+    ...template.inputs.map((input) => {
+      const notes = [
+        ...(input.kind === "field" ? [`${input.field} of ${input.event}`] : []),
+        ...(input.kind === "field" && input.many ? ["repeat for several"] : []),
+        ...(input.kind === "choice"
+          ? [input.choices.map((choice) => choice.value).join(", ")]
+          : []),
+        ...(input.optional || (input.kind === "choice" && input.initial) ? ["optional"] : []),
+        ...(input.unless ? [`not needed with ${input.unless}`] : []),
+      ];
+      return `  --set ${input.name}=…  ${input.description}${notes.length > 0 ? ` (${notes.join("; ")})` : ""}`;
+    }),
+    "",
+  ];
 }
 
 /** What an event automation adds to its schedule's lines. */
@@ -657,7 +715,7 @@ export const scheduleCommands: CommandSpec[] = [
     path: ["schedule", "events"],
     action: "schedule.events",
     summary:
-      "List the events an automation can wait for, with their fields and who can be told, or the values of one field.",
+      "List the events an automation can wait for, with their fields and who can be told, and the ready-made templates; or the values of one field.",
     positionals: [{ name: "event", required: false, description: "Only this event." }],
     options: [
       {
@@ -682,6 +740,7 @@ export const scheduleCommands: CommandSpec[] = [
       if (field && !event) throw new CliError("invalid-input", "--field needs an event");
       const result = await session.read<{
         events?: AutomationEventType[];
+        templates?: AutomationTemplate[];
         choices?: AutomationChoice[];
       }>("schedule.events", {
         ...(event !== undefined ? { event } : {}),
@@ -694,16 +753,19 @@ export const scheduleCommands: CommandSpec[] = [
             ["VALUE", "NAME", ""],
             result.choices.map((choice) => [choice.value, choice.label, choice.detail ?? ""]),
           )
-        : events.flatMap((type) => [
-            `${type.name}  ${type.description}`,
-            ...type.fields.map(
-              (item) =>
-                `  ${item.name}  ${item.description}${item.choices ? `: ${item.choices.map((choice) => choice.value).join(", ")}` : ""}`,
-            ),
-            ...type.targets.map((target) => `  --tell ${target.role}  ${target.description}`),
-            ...(type.timing ? [`  ${type.timing}`] : []),
-            "",
-          ]);
+        : [
+            ...events.flatMap((type) => [
+              `${type.name}  ${type.description}`,
+              ...type.fields.map(
+                (item) =>
+                  `  ${item.name}  ${item.description}${item.choices ? `: ${item.choices.map((choice) => choice.value).join(", ")}` : ""}`,
+              ),
+              ...type.targets.map((target) => `  --tell ${target.role}  ${target.description}`),
+              ...(type.timing ? [`  ${type.timing}`] : []),
+              "",
+            ]),
+            ...(result.templates ?? []).flatMap(templateLines),
+          ];
       return {
         action: "schedule.events",
         result,
@@ -719,18 +781,19 @@ export const scheduleCommands: CommandSpec[] = [
     summary:
       "Schedule mail, a prompt, an environment launch, a graph run or another action, at a time or when an event happens.",
     description:
-      "Give one of --at, --cron, --every or --on, and one action: --tell WHO with --body (with --on), --mail ENV:TAB with --body, --session SES with --prompt, --launch-project P with --agent and --prompt, --graph TEMPLATE with --project and where it runs (the flags of `graph launch`), or --action NAME with --input-json. A graph template must be launchable when the schedule is created; roles and parameters left out take its saved launch defaults when it fires.",
+      "Give one of --at, --cron, --every or --on, and one action: --tell WHO with --body (with --on), --mail ENV:TAB with --body, --session SES with --prompt, --launch-project P with --agent and --prompt, --graph TEMPLATE with --project and where it runs (the flags of `graph launch`), or --action NAME with --input-json. A graph template must be launchable when the schedule is created; roles and parameters left out take its saved launch defaults when it fires. Or give --template with --set, which brings its own event and action.",
     positionals: [],
     options: [
       ...TIMING_OPTIONS,
       ...EVENT_OPTIONS,
+      ...TEMPLATE_OPTIONS,
       { name: "paused", kind: "boolean", description: "Create it paused." },
       ...ACTION_OPTIONS,
       REQUEST_ID_OPTION,
     ],
     inputFields: {
       ...ACTION_INPUT_FIELDS,
-      ...EVENT_INPUT_FIELDS,
+      ...onFields([...EVENT_OPTIONS, ...TEMPLATE_OPTIONS]),
       every: "everySeconds",
       "start-at": "startAt",
     },
@@ -740,10 +803,12 @@ export const scheduleCommands: CommandSpec[] = [
       'orkestrator schedule create --cron "0 9 * * 1-5" --session ses_... --prompt "Summarise CI failures."',
       'orkestrator schedule create --cron "0 2 * * *" --graph user:nightly-review --project p1 --new-worktree --role reviewer=claude,codex',
       'orkestrator schedule create --on "EVENT field=value" --tell owner --body "It happened."',
+      "orkestrator schedule create --template TEMPLATE --set NAME=VALUE",
     ],
     async run(context, parsed) {
+      const timing = timingInput(parsed.options);
       const action = await actionInput(context, parsed.options);
-      if (!action)
+      if (!action && parsed.options.template === undefined)
         throw new CliError(
           "invalid-input",
           "Choose an action: --tell, --mail, --session, --launch-project, --graph or --action",
@@ -755,9 +820,9 @@ export const scheduleCommands: CommandSpec[] = [
         context,
         "schedule.create",
         {
-          ...timingInput(parsed.options),
+          ...timing,
           ...(parsed.options.paused === true ? { paused: true } : {}),
-          action,
+          ...(action ? { action } : {}),
         },
         parsed.options,
       );
@@ -769,7 +834,7 @@ export const scheduleCommands: CommandSpec[] = [
         connection: session.identity,
         ids: [result.scheduleId],
         human: [
-          parsed.options.on === undefined
+          parsed.options.on === undefined && parsed.options.template === undefined
             ? `scheduled ${result.scheduleId}; next fire ${result.nextFireAt ?? "none"}`
             : `created ${result.scheduleId}; it waits for its event`,
         ],
@@ -795,7 +860,7 @@ export const scheduleCommands: CommandSpec[] = [
     ],
     inputFields: {
       ...ACTION_INPUT_FIELDS,
-      ...EVENT_INPUT_FIELDS,
+      ...onFields(EVENT_OPTIONS),
       schedule: "scheduleId",
       every: "everySeconds",
       "start-at": "startAt",

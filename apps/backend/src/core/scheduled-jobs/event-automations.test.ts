@@ -77,7 +77,12 @@ describe("firing", () => {
     await bench.step();
     expect(bench.job(id).fires.map((fire) => fire.cause!.events[0]!.facts.kiln)).toEqual(["k2"]);
     expect(bench.job(id).trigger).toMatchObject({
-      labels: { "kiln.cracked": "Pot cracked", large: "Large", k1: "Kiln 1" },
+      labels: {
+        "kiln.cracked": "Pot cracked",
+        "role:potter": "The potter",
+        large: "Large",
+        k1: "Kiln 1",
+      },
     });
   });
 

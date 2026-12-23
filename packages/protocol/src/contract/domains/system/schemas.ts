@@ -47,6 +47,7 @@ import type {
   ScopedResourceSnapshotBatch,
 } from "../../../resource-events.js";
 import type { AutomationChoice, AutomationEventType } from "../../../automation-events.js";
+import type { AutomationTemplate } from "../../../automation-templates.js";
 import type {
   ScheduledJob,
   ScheduledJobSummary,
@@ -268,6 +269,14 @@ export const AutomationCatalogueSchema = openRecord({
       area: Schema.String,
       label: Schema.String,
       description: Schema.String,
+    }),
+  ),
+  templates: Schema.Array(
+    modelRecord<AutomationTemplate>()({
+      id: Schema.String,
+      label: Schema.String,
+      description: Schema.String,
+      name: Schema.String,
     }),
   ),
 });

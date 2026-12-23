@@ -1,3 +1,4 @@
+import { isAutomationTemplateUse } from "@orkestrator/protocol/automation-templates";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import { decodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import { ScheduleInputError, type ScheduleOwner } from "@orkestrator/protocol/scheduled-jobs";
@@ -189,7 +190,7 @@ const scheduleEvents: ReadActionHandler<{ event?: string; field?: string; projec
     const catalogue = scheduled.catalogue();
     const events = event ? catalogue.events.filter((item) => item.name === event) : null;
     if (events?.length === 0) throw new PublicActionError("not-found", "There is no such event");
-    return { result: { ...catalogue, ...(events ? { events } : {}) } };
+    return { result: events ? { events } : catalogue };
   },
 };
 
@@ -204,7 +205,10 @@ const scheduleCreate: MutationActionHandler<ScheduleCreateInput> = {
     const value: ScheduleCreateInput = {
       ...parseTiming(input),
       ...(input.paused === true ? { paused: true } : {}),
-      action: parseAction(input.action),
+      // Only a template may leave the action out.
+      ...(input.action === undefined && isAutomationTemplateUse(input.on)
+        ? {}
+        : { action: parseAction(input.action) }),
     };
     const given = [value.on, value.at, value.cron, value.everySeconds].filter(
       (item) => item !== undefined,

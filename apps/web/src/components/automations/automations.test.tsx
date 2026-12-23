@@ -176,12 +176,103 @@ describe("an automation on an event", () => {
   });
 });
 
+describe("a ready-made automation", () => {
+  async function start(projectId?: string) {
+    const calls = show([], projectId);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    const dialog = await screen.findByRole("dialog");
+    await choose(dialog, "Start from", "Unload these kilns");
+    return { calls, dialog };
+  }
+  const create = (dialog: HTMLElement) =>
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+
+  test("asks only for its own inputs, says what it will do and sends the template", async () => {
+    const { calls, dialog } = await start();
+    expect(within(dialog).getByText("Tells the potter each time.")).toBeTruthy();
+    for (const name of ["When", "Action", "How often"]) {
+      expect(within(dialog).queryByRole("combobox", { name }) === null).toBe(true);
+    }
+    create(dialog);
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("Fill in Which kilns");
+
+    await choose(dialog, "Which kilns", /North kiln/);
+    await choose(dialog, "Which kilns", /South kiln/);
+    await choose(dialog, "Studio", /North kiln/);
+    // Only one studio can be chosen, so another replaces it.
+    await choose(dialog, "Studio", /South kiln/);
+    await choose(dialog, "Agent", "Agent B");
+    expect(within(dialog).queryByTestId("automation-summary") === null).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText("Prompt"), { target: { value: "Unload" } });
+    fireEvent.change(within(dialog).getByLabelText("Wait at most (minutes)"), {
+      target: { value: "90" },
+    });
+    const summary = within(dialog).getByTestId("automation-summary").textContent;
+    expect(summary).toContain("Acts whenever Kiln finished (North kiln or South kiln; South kiln)");
+    expect(summary).toContain("after 4 times in a row without progress");
+    expect(summary).toContain("nothing follows for 15 minutes");
+    create(dialog);
+    await waitFor(() => expect(calls.createScheduledJob).toHaveBeenCalledTimes(1));
+    expect(calls.createScheduledJob.mock.calls[0]).toEqual([
+      {
+        on: {
+          template: "unload-kilns",
+          values: {
+            which: ["k1", "k2"],
+            studio: "k2",
+            minutes: "90",
+            agent: "b",
+            prompt: "Unload",
+          },
+        },
+      },
+    ]);
+  });
+
+  test("a project's own page fills in the project", async () => {
+    appCommandStore(projectStore).setState({ projects: [{ id: "p1", name: "Shop" } as Project] });
+    const { calls, dialog } = await start("p1");
+    expect(within(dialog).queryByRole("combobox", { name: "Studio" }) === null).toBe(true);
+    await choose(dialog, "Which kilns", /North kiln/);
+    fireEvent.change(within(dialog).getByLabelText("Prompt"), { target: { value: "Unload" } });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Shed" } });
+    // By its name, although nothing on this page looks it up.
+    expect(within(dialog).getByTestId("automation-summary").textContent).toContain(
+      "(North kiln; Shop)",
+    );
+    create(dialog);
+    await waitFor(() => expect(calls.createScheduledJob).toHaveBeenCalledTimes(1));
+    expect(calls.createScheduledJob.mock.calls[0]).toEqual([
+      {
+        name: "Shed",
+        on: {
+          template: "unload-kilns",
+          values: { which: ["k1"], studio: "p1", agent: "a", prompt: "Unload" },
+        },
+      },
+    ]);
+  });
+
+  test("starting over brings the ordinary fields back, and editing offers no template", async () => {
+    const { dialog } = await start();
+    await choose(dialog, "Start from", "Your own time or event");
+    expect(within(dialog).getByRole("combobox", { name: "When" })).toBeTruthy();
+    cleanup();
+    show([kilnJob({ events: [{ event: "kiln.fired" }] })]);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Kiln watch" }));
+    const edit = await screen.findByRole("dialog");
+    await within(edit).findByRole("combobox", { name: "Event" });
+    expect(within(edit).queryByRole("combobox", { name: "Start from" }) === null).toBe(true);
+  });
+});
+
 describe("the list", () => {
   test("shows what it waits for, and when that cannot be checked", async () => {
     show([
       kilnJob(
         { events: [{ event: "kiln.fired", where: { glaze: "ash" } }], repeat: true },
         {
+          action: { kind: "tell", to: { kind: "event", role: "potter" }, message: "Unload it" },
           watch: {
             health: {
               state: "unreadable",
@@ -196,6 +287,7 @@ describe("the list", () => {
     ]);
     const row = await screen.findByTestId("schedule-row");
     expect(row.textContent).toContain("whenever Kiln finished (Ash glaze)");
+    expect(row.textContent).toContain("Tell the potter");
     expect(within(row).getByTestId("schedule-owner").textContent).toBe("You");
     expect(within(row).getByTestId("schedule-next").textContent).toBe("Unknown");
     expect(within(row).getByTestId("automation-health").textContent).toBe(

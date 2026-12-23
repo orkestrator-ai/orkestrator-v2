@@ -356,6 +356,11 @@ export const clientEnvironmentFields = {
    * changes, so it never describes a predecessor PR. Absent on records
    * written before it existed.
    */
+  /**
+   * The agent tab that worked last when `prUrl` was first detected, which is
+   * the one that opened it. Backend-owned; absent for one detected before this.
+   */
+  prOpenedByTab: optionalString,
   prMergeability: Schema.optional(Schema.NullOr(GitHubPullRequestMergeabilitySchema)),
   /**
    * The user asked the backend to merge this environment's open pull request

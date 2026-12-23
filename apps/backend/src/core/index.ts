@@ -89,6 +89,7 @@ import {
   mcpRolloutLoader,
 } from "./commands/registry-mcp.js";
 import { createCommandRegistry } from "./commands/registry.js";
+import { requireGitHubToken } from "./commands/index.js";
 import {
   scheduleMergeCleanupRecovery,
   tmuxLocalClaudeConfigDirectory,
@@ -105,6 +106,7 @@ import { createPipelineEnvironmentGit, verifyEnvironmentReviewPackage } from "./
 import type { SelfImprovementService } from "./self-improvement/index.js";
 import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
 import { createAutomationEvents } from "./automation-events/index.js";
+import { createEventSources } from "./automation-events/sources/index.js";
 import { AgentHumanPromptMonitor } from "./agent-human-prompt-monitor.js";
 import { readTaskOutputTail } from "./task-output-tail.js";
 import { HumanPromptRegistry } from "./human-prompt-registry.js";
@@ -373,7 +375,9 @@ import {
 } from "./workspace-code-rewind.js";
 import { WorkspaceWriters } from "./workspace-writers.js";
 import {
+  getGitHubPullRequest,
   pullRequestChangesRequested,
+  readFailedChecks,
   resolveGitHubToken,
   resolveGitHubTokenStrict,
   resolveOutcome,
@@ -542,6 +546,8 @@ export class OrkestratorBackend {
       >
     >;
   private readonly scheduledJobs: ScheduledJobService;
+  /** Told when an agent starts, stops or waits (the turn events). */
+  private readonly agentActivityListeners = new Set<() => void>();
   private readonly richInteractions: RichInteractionService;
   /** Agent credentials; set once the vault opens during `init`. */
   private credentials: CredentialService | null = null;
@@ -1455,6 +1461,7 @@ export class OrkestratorBackend {
                 }
               : {}),
           });
+          for (const listener of this.agentActivityListeners) listener();
           // An agent that just ended a turn may have run `gh pr create` itself,
           // and an environment with no stored PR carries no polling timer that
           // would ever notice. Probe once here rather than standing one up.
@@ -3537,7 +3544,32 @@ export class OrkestratorBackend {
     // guard: a second backend sharing it never fires schedules.
     const isWriter = () => this.context.registryWriterLease?.isHeld() ?? true;
     const enabled = () => schedulingEnabled(storage);
-    const { events, delivery } = createAutomationEvents(storage, [], {
+    const { prMonitor } = this.runtime;
+    const sources = createEventSources({
+      storage,
+      activity: (session) =>
+        this.nativeAgents.sessionTurnActivitySnapshot(
+          session.environmentId,
+          session.agent,
+          session.logicalSessionKey,
+        ),
+      onActivity: (listener) => {
+        this.agentActivityListeners.add(listener);
+        return () => this.agentActivityListeners.delete(listener);
+      },
+      monitor: {
+        announcedStates: () => prMonitor.announcedStates(),
+        relayedHealth: (environment, announced) => prMonitor.relayedHealth(environment, announced),
+        onEvent: (listener) => prMonitor.onEvent(listener),
+      },
+      github: {
+        token: () => requireGitHubToken(this.context),
+        pullRequest: (token, ref) => getGitHubPullRequest(token, ref),
+        failedChecks: (token, ref, detail) =>
+          readFailedChecks(token, ref, detail.headSha, detail.checks),
+      },
+    });
+    const { events, delivery } = createAutomationEvents(storage, sources, {
       isWriter,
       enabled,
       log: ({ event, source }, error) =>

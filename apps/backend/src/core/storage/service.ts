@@ -1901,6 +1901,13 @@ export class StorageService {
     return this.repos.buildPipelines.listBuildPipelineWorkers(environmentId);
   }
 
+  /** Where every build pipeline stands, without copying a record. */
+  listBuildPipelineStates(): ReturnType<
+    StorageRepositories["buildPipelines"]["listBuildPipelineStates"]
+  > {
+    return this.repos.buildPipelines.listBuildPipelineStates();
+  }
+
   /** The build pipeline store's committed revision, read without loading it. */
   buildPipelineStoreRevision(): number | null {
     return this.repos.buildPipelines.buildPipelineStoreRevision();

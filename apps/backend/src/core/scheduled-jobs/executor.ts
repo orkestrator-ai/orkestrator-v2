@@ -616,6 +616,7 @@ export class ScheduledJobExecutor {
     const causes = [`request:${fireRequestId(fire)}`];
     if (outcome?.operationId) causes.push(`request:${outcome.operationId}`);
     if (outcome?.messageId) causes.push(`request:mail-inject-${outcome.messageId}`);
+    if (outcome?.runId) causes.push(`run:${outcome.runId}`);
     if (outcome?.environmentId) {
       const createdAt = await events.environmentCreatedAt(outcome.environmentId).catch(() => null);
       // Only an environment this firing started is its doing for good.
@@ -1097,7 +1098,8 @@ function idsFrom(result: unknown): ScheduleFireOutcome {
   if (environmentId) outcome.environmentId = environmentId;
   const sessionId = stringField(result.sessionId);
   if (sessionId) outcome.sessionId = sessionId;
-  const runId = stringField(result.runId);
+  const runId =
+    stringField(result.runId) ?? stringField(result.workflowId) ?? stringField(result.pipelineId);
   if (runId) outcome.runId = runId;
   return outcome;
 }

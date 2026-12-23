@@ -43,6 +43,7 @@ import { runCommand } from "../shell.js";
 import { ProjectCheckoutMergeFollower } from "../project-checkout-merge-follow.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { deliverPrMergeTabNotices } from "./pr-merge-tab-notices.js";
+import { lastActiveAgentTab } from "./pr-opener.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { LinearMergedLabels } from "../linear/index.js";
 
@@ -634,8 +635,15 @@ export class PrMonitorRuntime {
           return phase !== "creating-pr" && phase !== "resolving-conflicts";
         },
         persistPr: async (environmentId, detection) => {
-          await this.requireStorage().updateEnvironment(environmentId, {
+          const storage = this.requireStorage();
+          const known = await storage.getEnvironment(environmentId);
+          const opener =
+            known && known.prUrl !== detection.url
+              ? lastActiveAgentTab(await storage.listNativeAgentSessions(), environmentId)
+              : null;
+          await storage.updateEnvironment(environmentId, {
             prUrl: detection.url,
+            ...(opener ? { prOpenedByTab: opener } : {}),
             prBaseBranch: detection.baseBranch ?? null,
             prState: detection.state,
             hasMergeConflicts: detection.hasMergeConflicts,

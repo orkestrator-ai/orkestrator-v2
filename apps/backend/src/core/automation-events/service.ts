@@ -26,6 +26,8 @@ import type {
 
 export const EVENT_SWEEP_MS = 60_000;
 const HINT_DELAY_MS = 400;
+/** Busy machines hint constantly; refreshes that follow hints are at least this far apart. */
+const HINT_SPACING_MS = 2_000;
 /** A source that takes longer is reported as unreadable for this sweep. */
 const READ_TIMEOUT_MS = 20_000;
 
@@ -57,6 +59,7 @@ export class AutomationEventService {
   private running: Promise<void> | null = null;
   private again = false;
   private started = false;
+  private refreshedAt = 0;
 
   constructor(private readonly options: AutomationEventServiceOptions) {
     this.now = options.now ?? Date.now;
@@ -186,10 +189,14 @@ export class AutomationEventService {
   /** Something may have changed: refresh shortly, together with what follows it. */
   hint(): void {
     if (!this.started || this.hintTimer) return;
-    this.hintTimer = setTimeout(() => {
-      this.hintTimer = null;
-      this.refresh();
-    }, HINT_DELAY_MS);
+    const since = Date.now() - this.refreshedAt;
+    this.hintTimer = setTimeout(
+      () => {
+        this.hintTimer = null;
+        this.refresh();
+      },
+      Math.max(HINT_DELAY_MS, Math.min(HINT_SPACING_MS, HINT_SPACING_MS - since)),
+    );
     (this.hintTimer as { unref?: () => void }).unref?.();
   }
 
@@ -202,6 +209,7 @@ export class AutomationEventService {
     }
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.sweepTimer = null;
+    this.refreshedAt = Date.now();
     this.running = this.sweep()
       .catch((error: unknown) => this.options.log?.({ event: "events.sweep-failed" }, error))
       .finally(() => {

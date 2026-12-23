@@ -176,3 +176,4 @@ export {
   switchOriginToHttps,
   type SshConnectFailure,
 } from "./ssh-transport.js";
+export { lastActiveAgentTab } from "./pr-opener.js";

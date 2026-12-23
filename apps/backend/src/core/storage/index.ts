@@ -48,6 +48,7 @@ export { AGENT_MAIL_MAX_VERIFY_ATTEMPTS, isRideAlongMessage } from "./agent-mail
 export type { AgentMailSender } from "./agent-mail-store.js";
 export { readTopTables, snapshotBeforeMigration, summarizeStorageSnapshots } from "./backups.js";
 export type { BugReportRecord, BugReportsStorage } from "./bug-reports.js";
+export type { BuildPipelineStanding } from "./build-pipelines.js";
 export type { CapabilitiesStorage } from "./capabilities.js";
 export { backgroundCheckpointsByDefault, pauseBackgroundCheckpoints } from "./checkpointer.js";
 export type { UsageLimitNoticeGroup, UsageLimitNoticeLedger } from "./coordinator-notices.js";

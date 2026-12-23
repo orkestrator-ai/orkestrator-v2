@@ -1,7 +1,10 @@
-import type {
-  BuildPipeline,
-  PipelineSession,
-  PipelineTranscriptReference,
+import {
+  isActiveBuildPhase,
+  isCancelledBuildPipeline,
+  type BuildPhase,
+  type BuildPipeline,
+  type PipelineSession,
+  type PipelineTranscriptReference,
 } from "@orkestrator/protocol/build-pipeline";
 import { pipelineWorkers, type PipelineWorker } from "@orkestrator/protocol/pipeline-worker-mail";
 import { omitBuildPipelineListDetail } from "@orkestrator/protocol/build-pipeline-detail";
@@ -56,6 +59,19 @@ type PersistedBuildPipeline = shared.PersistedBuildPipeline;
  */
 export function graphRunTranscriptOwner(runId: string): string {
   return `graph-run:${runId}`;
+}
+
+/** Where one pipeline stands, for readers that need nothing else of it. */
+export interface BuildPipelineStanding {
+  id: string;
+  projectId: string;
+  environmentId: string;
+  phase: BuildPhase;
+  /** It is running: not paused, finished or failed. */
+  working: boolean;
+  cancelled: boolean;
+  /** Differs after a restart of a finished pipeline. */
+  attempt: string;
 }
 
 /** Committed control records and the store revision they were read at. */
@@ -619,6 +635,25 @@ export class BuildPipelinesRepository {
       });
     }
     return result;
+  }
+
+  /** Where every pipeline stands, read in place without copying a record. */
+  async listBuildPipelineStates(): Promise<BuildPipelineStanding[]> {
+    return Object.values(await this.loadBuildPipelines()).flatMap((record) => {
+      if (!isRecord(record.snapshot) || typeof record.snapshot.phase !== "string") return [];
+      const snapshot = record.snapshot as unknown as BuildPipeline;
+      return [
+        {
+          id: record.id,
+          projectId: record.projectId,
+          environmentId: record.environmentId,
+          phase: snapshot.phase,
+          working: isActiveBuildPhase(snapshot.phase),
+          cancelled: isCancelledBuildPipeline(snapshot),
+          attempt: `${snapshot.iteration ?? 0}:${Array.isArray(snapshot.sessions) ? snapshot.sessions.length : 0}`,
+        },
+      ];
+    });
   }
 
   /**

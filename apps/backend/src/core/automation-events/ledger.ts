@@ -178,7 +178,8 @@ export class EventLedger {
 
   /**
    * Remembers that `chain` led to whatever carries one of `causes`:
-   * `request:<id>` for the turn a request starts, `environment:<id>` for
+   * `request:<id>` for the turn a request starts, `run:<id>` for the workflow
+   * it starts, `environment:<id>` for
    * everything in an environment an automation launched.
    */
   recordCauses(causes: readonly string[], chain: readonly string[], nowMs: number): void {

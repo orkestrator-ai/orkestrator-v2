@@ -23,6 +23,7 @@ or CLI knows what any event is about.
 | `apps/backend/src/core/automation-events/ledger.ts`, `layout.ts` | Saved events and the last known state behind them (`automation-events` store) |
 | `apps/backend/src/core/automation-events/service.ts` | Reads the sources in use: sweeps, hints, time limits |
 | `apps/backend/src/core/automation-events/runtime.ts` | Builds the service for the backend |
+| `apps/backend/src/core/automation-events/sources/` | The event sources: every event type, and all knowledge of what it is about |
 | `apps/backend/src/core/scheduled-jobs/event-model.ts` | Pure transitions of an event automation: starting point, counting, deadlines, limits, health |
 | `apps/backend/src/core/scheduled-jobs/event-delivery.ts` | Who is told, and the text that is sent |
 | `apps/backend/src/core/scheduled-jobs/event-action-policy.ts` | What an event may never do |
@@ -61,8 +62,8 @@ is about.
    `sched:<fireId>` like any schedule.
 
 Sources are read once a minute while some active automation uses them, and
-about half a second after a hint that something changed. Hints only make it
-sooner; the sweep is what finds everything. **An automation does not make
+shortly after a hint that something changed (at most every two seconds). Hints
+only make it sooner; the sweep is what finds everything. **An automation does not make
 anything be noticed faster than Orkestrator already notices it**: what is
 polled is still polled. A catalogue entry says so in `timing`.
 
@@ -109,6 +110,58 @@ remembered without publishing anything. The same happens while the
 experimental switch is off: nothing that happened meanwhile is acted on, and
 every automation takes a new starting point when it is turned on again.
 
+## The first events
+
+| Event | Published when | Read from |
+| --- | --- | --- |
+| `turn.ended` | An agent stopped, with nothing queued and no goal running. `outcome` says how | The session's dispatched requests and their recorded outcomes. Live activity can only hold it back |
+| `turn.waiting` | An agent has waited 15 seconds for an answer, an approval, a card or a secret | Observed activity and `pendingUserRequests` |
+| `pr.opened`, `pr.closed`, `pr.merged` | The state of a pull request linked to an environment changed | The environment record, as the pull request monitor saved it |
+| `pr.checks-failed`, `pr.conflicts`, `pr.ready` | The same state coordinators are woken for (`prCondition`), once per head commit | The monitor's last confirmed reading |
+| `workflow.finished` | A build pipeline, Multi Review or graph run ended, or a review's report is ready for the user | Their saved records |
+
+- **Not covered:** Claude Code in a terminal (tmux) tab, which has no durable
+  record of a turn; pull requests with no environment on this machine; other
+  machines' sessions and workflows.
+- **Held back:** `pr.checks-failed` and `pr.conflicts` wait while the
+  environment's build pipeline runs or a Resolve tab works on it. If the
+  problem is still there afterwards it is published then.
+- **Cannot be checked:** a pull request whose container is stopped, or that
+  GitHub refused to answer for twice in a row; an agent whose container
+  stopped in the middle of a turn.
+- **`opener`**, the tab that opened a pull request, is the agent tab that
+  worked last when it was first detected (`Environment.prOpenedByTab`). For one
+  detected before that was recorded, it is the tab that worked last when an
+  automation first looked.
+- **Details** of failed checks come from the reader "Fix with agent" uses
+  (`git/github-failed-checks.ts`), at the moment the message is sent.
+
+## Adding an event
+
+1. Write a source in `automation-events/sources/`, or add a type to one that
+   already reads the same thing. A source is an `EventSource`; the smallest is
+   `types` and `read`.
+2. Declare the type as an object literal with a literal `name`. The
+   generality test finds the declared names that way.
+3. In `read`, return every subject with the events that are true **now**. Give
+   each a `key` that stays the same while nothing new happened and differs when
+   the same thing happens again: a request id, a commit, a finish time. Never
+   use the current time or a counter kept in memory, because a restart would
+   publish it again.
+4. When the state is not known yet, repeat the previous key or return
+   `deferred`. When it cannot be read, return `unreadable` with a sentence a
+   person understands. Returning nothing means "it is over".
+5. Return `causes` when you know what started it (`request:<id>`, `run:<id>`).
+   The environment is added for you.
+6. Put someone else's text only in `details`. Facts and `summary` are saved.
+7. Say in `timing` how soon it is noticed, if a person might expect it at once.
+8. Add it to `createEventSources`. Nothing else changes: the engine, screens,
+   agent tools and CLI read the catalogue.
+
+Test a source by reading it through a real ledger with the helpers in
+`sources/sources-test-support.ts`: once per occurrence, nothing after a
+restart, and nothing while the state is unknown.
+
 ## Event triggers
 
 `{kind: "event", on, wait, repeat, deadlineMinutes?, until?, limits, labels}`,
@@ -147,8 +200,8 @@ or when automations led to it. An event with the signal `progress` about the
 same thing clears the count.
 
 **An automation is not set off by its own action.** A firing records which
-request it made, and which environment it started, together with the chain of
-automations behind it. Events that come from that request or that environment
+request it made, and which workflow run or environment it started, together
+with the chain of automations behind it. Events that come from one of those
 carry the chain, and an automation ignores events whose chain includes it. This
 also stops two automations setting each other off. What an agent goes on to do
 in *other* conversations is not traced; the hourly and progress limits bound

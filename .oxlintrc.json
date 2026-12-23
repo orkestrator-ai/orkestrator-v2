@@ -348,8 +348,10 @@
               {
                 "group": [
                   "**/automation-events/*",
+                  "**/automation-events/sources/*",
                   "!**/automation-events/index.js",
-                  "!**/automation-events/layout.js"
+                  "!**/automation-events/layout.js",
+                  "!**/automation-events/sources/index.js"
                 ],
                 "message": "Import the automation-events domain through automation-events/index.js."
               },

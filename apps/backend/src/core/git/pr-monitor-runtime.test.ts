@@ -123,9 +123,22 @@ test("runtime persistence maps mergeability and leaves omitted observations unto
   const updateEnvironment = mock(
     async (_id: string, _updates: Record<string, unknown>) => undefined,
   );
+  let prUrl: string | null = null;
   const context = {
     runtime,
-    storage: { loadEnvironments: async () => [], updateEnvironment } as unknown as StorageService,
+    storage: {
+      loadEnvironments: async () => [],
+      getEnvironment: async () => ({ id: "env-1", prUrl }),
+      listNativeAgentSessions: async () => [
+        {
+          environmentId: "env-1",
+          logicalSessionKey: "env-env-1:tab-7",
+          dispatchedRequestIds: ["r1"],
+          updatedAt: "2026-10-30T00:00:00.000Z",
+        },
+      ],
+      updateEnvironment,
+    } as unknown as StorageService,
     environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
     emit: () => undefined,
     appRoot: "",
@@ -154,8 +167,11 @@ test("runtime persistence maps mergeability and leaves omitted observations unto
         prUrl: reading.url,
         prState: "open",
         prMergeability: "clean",
+        // Who opened it is noted once, when it is first seen.
+        prOpenedByTab: "tab-7",
       }),
     );
+    prUrl = reading.url;
     await effects.persistPr("env-1", { ...reading, mergeability: null });
     expect(updateEnvironment).toHaveBeenLastCalledWith(
       "env-1",
@@ -163,6 +179,7 @@ test("runtime persistence maps mergeability and leaves omitted observations unto
     );
     await effects.persistPr("env-1", reading);
     expect(updateEnvironment.mock.calls.at(-1)?.[1]).not.toHaveProperty("prMergeability");
+    expect(updateEnvironment.mock.calls.at(-1)?.[1]).not.toHaveProperty("prOpenedByTab");
   } finally {
     runtime.shutdown();
   }

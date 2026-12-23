@@ -1543,10 +1543,14 @@ export class ProjectsRepository {
       if ("prUrl" in updates && (updates.prUrl == null || typeof updates.prUrl === "string")) {
         if (environment.prUrl !== updates.prUrl || updates.prUrl == null) {
           environment.prBaseBranch = null;
+          environment.prOpenedByTab = undefined;
           // A merge state describes one PR; never carry it to a replacement.
           if (environment.prMergeability !== undefined) environment.prMergeability = null;
         }
         environment.prUrl = updates.prUrl ?? null;
+      }
+      if (typeof updates.prOpenedByTab === "string") {
+        environment.prOpenedByTab = updates.prOpenedByTab.slice(0, 2048);
       }
       if ("prState" in updates) {
         if (updates.prState == null) environment.prState = null;

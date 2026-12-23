@@ -13,7 +13,7 @@
  *   mise run dev:stop --profile ork-sched && mise run dev:reset --profile ork-sched
  *
  * No provider turn. It turns scheduling on, saves one operator schedule due
- * in 2099 (so nothing fires), and reads Settings → Schedules:
+ * in 2099 (so nothing fires), and reads Settings → Automations:
  *
  * 1. on the profile's own backend, which holds the writer lease: no notice;
  * 2. on a second backend this spec starts on the same data directory, with
@@ -107,7 +107,7 @@ async function openSchedules(page: Page) {
   await page.getByRole("button", { name: "Global settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings sections" })
-    .getByRole("button", { name: "Schedules", exact: true })
+    .getByRole("button", { name: "Automations", exact: true })
     .click();
   await expect(page.getByText("5160 two-backend notice").first()).toBeVisible({ timeout: 30_000 });
 }

@@ -2123,6 +2123,9 @@ function agentScheduleBackend(
     async list(tabId) {
       return service.list(await owner(tabId));
     },
+    async catalogue() {
+      return service.catalogue();
+    },
     async cancel(scheduleId, tabId) {
       return service.delete(await owner(tabId), scheduleId);
     },

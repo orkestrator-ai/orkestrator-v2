@@ -24,7 +24,7 @@ import {
 } from "../settings/graph-schedule.test-fixtures";
 
 /**
- * A project's Scheduling tab: the project's schedules read from the backend
+ * A project's Automations tab: the project's schedules read from the backend
  * with the project filter, and a new schedule created inside the project
  * (launching into it by default, its agent tabs only, no project switch).
  */
@@ -55,6 +55,7 @@ function summary(value: ScheduledJob): ScheduledJobSummary {
 }
 
 let schedules: ScheduledJob[] = [launchJob];
+const listAutomationEvents = async () => ({ events: [], templates: [] });
 const listScheduledJobs = mock(async (_filter?: unknown) => ({
   schedules: schedules.map(summary),
 }));
@@ -89,6 +90,7 @@ const listAgentMailboxes = mock(async (_options?: unknown) => ({
 
 mock.module("@/lib/backend", () => ({
   ...realBackend,
+  listAutomationEvents,
   listScheduledJobs,
   getScheduledJob,
   createScheduledJob,
@@ -129,7 +131,7 @@ afterAll(() => {
 describe("ProjectSchedulesView", () => {
   test("lists the project's schedules, read with the project filter", async () => {
     renderInAppCommandScope(<ProjectSchedulesView projectId="p1" />);
-    const panel = screen.getByRole("tabpanel", { name: "Scheduling" });
+    const panel = screen.getByRole("tabpanel", { name: "Automations" });
     expect(panel.id).toBe("project-panel-schedules");
     const [row] = await screen.findAllByTestId("schedule-row");
     expect(row!.textContent).toContain("Nightly triage");
@@ -140,13 +142,13 @@ describe("ProjectSchedulesView", () => {
   test("an empty project says how to start", async () => {
     schedules = [];
     renderInAppCommandScope(<ProjectSchedulesView projectId="p1" />);
-    expect(await screen.findByText(/No schedules for this project yet/)).toBeTruthy();
+    expect(await screen.findByText(/No automations for this project yet/)).toBeTruthy();
   });
 
   test("a new schedule launches into the project, which cannot be changed", async () => {
     renderInAppCommandScope(<ProjectSchedulesView projectId="p1" />);
     await screen.findAllByTestId("schedule-row");
-    fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Runs as you, in Shop.")).toBeTruthy();
     expect(within(dialog).getByRole("combobox", { name: "Action" }).textContent).toBe(
@@ -183,7 +185,7 @@ describe("ProjectSchedulesView", () => {
   test("offers only actions that target the project, and only its agent tabs", async () => {
     renderInAppCommandScope(<ProjectSchedulesView projectId="p1" />);
     await screen.findAllByTestId("schedule-row");
-    fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     const dialog = await screen.findByRole("dialog");
     expect(listAgentMailboxes.mock.calls[0]).toEqual([{ limit: 200, projectId: "p1" }]);
 
@@ -210,7 +212,7 @@ describe("ProjectSchedulesView", () => {
       renderInAppCommandScope(<ProjectSchedulesView projectId="p1" />);
       expect(screen.getByTestId("project-schedules-disabled")).toBeTruthy();
       fireEvent.click(
-        screen.getByRole("button", { name: "Turn it on in Settings → Experimental" }),
+        screen.getByRole("button", { name: "Turn them on in Settings → Experimental" }),
       );
       expect(requested).toEqual(["experimental"]);
       expect(listScheduledJobs).not.toHaveBeenCalled();
@@ -230,6 +232,7 @@ function renderRemote(job: ScheduledJob = launchJob, enabled = true) {
     nodeId: "bk_schedule-leaf" as BackendId,
     invoke: {
       list_scheduled_jobs: () => ({ schedules: [summary(job)] }),
+      list_automation_events: { events: [], templates: [] },
       get_scheduled_job: () => job,
       update_scheduled_job: (args: Readonly<Record<string, unknown>>) => {
         const { scheduleId: _id, expectedRevision: _revision, ...patch } = args;
@@ -345,7 +348,7 @@ test("remote project routes list/create and graph reads to its own node and isol
   const { client, command, commandClient, scope, unmount, windowScope } = renderRemote();
   await screen.findAllByTestId("schedule-row");
   expect(client.calls("list_scheduled_jobs")[0]!.args).toEqual({ projectId: "p1" });
-  fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+  fireEvent.click(screen.getByRole("button", { name: "New automation" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Remote launch" } });
   fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "+30m" } });
@@ -380,7 +383,7 @@ test("remote project routes list/create and graph reads to its own node and isol
     timer.restore();
   }
   await waitFor(() => expect(client.calls("list_scheduled_jobs")).toHaveLength(count + 1));
-  fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+  fireEvent.click(screen.getByRole("button", { name: "New automation" }));
   fireEvent.click(screen.getByRole("combobox", { name: "Action" }));
   fireEvent.click(screen.getByRole("option", { name: "Run a graph" }));
   await waitFor(() => expect(client.calls("graph_templates_list")).toHaveLength(1));
@@ -396,7 +399,7 @@ test("remote project routes list/create and graph reads to its own node and isol
   unmount();
   client.respond("list_scheduled_jobs", { schedules: [] });
   renderInNodeScope(<ProjectSchedulesView projectId="p1" />, { windowScope, client, role: "leaf" });
-  expect(await screen.findByText(/No schedules for this project yet/)).toBeTruthy();
+  expect(await screen.findByText(/No automations for this project yet/)).toBeTruthy();
 });
 
 test("remote scheduling enablement saves only its flag, handles failure, and rehydrates", async () => {
@@ -410,9 +413,9 @@ test("remote scheduling enablement saves only its flag, handles failure, and reh
         finish = resolve;
       }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Turn on scheduling on this node" }));
+  fireEvent.click(screen.getByRole("button", { name: "Turn on automations on this node" }));
   expect(
-    (screen.getByRole("button", { name: "Turning on scheduling…" }) as HTMLButtonElement).disabled,
+    (screen.getByRole("button", { name: "Turning on automations…" }) as HTMLButtonElement).disabled,
   ).toBe(true);
   await act(async () =>
     finish({ ...prior, global: { ...prior.global, experimentalScheduling: true } }),
@@ -430,11 +433,11 @@ test("remote scheduling enablement saves only its flag, handles failure, and reh
   client.respond("patch_global_config", () => {
     throw new Error("Node offline");
   });
-  fireEvent.click(screen.getByRole("button", { name: "Turn on scheduling on this node" }));
+  fireEvent.click(screen.getByRole("button", { name: "Turn on automations on this node" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Node offline");
   expect(scope.store(configStore).getState().config.global.experimentalScheduling).toBe(false);
   expect(
-    (screen.getByRole("button", { name: "Turn on scheduling on this node" }) as HTMLButtonElement)
+    (screen.getByRole("button", { name: "Turn on automations on this node" }) as HTMLButtonElement)
       .disabled,
   ).toBe(false);
 });

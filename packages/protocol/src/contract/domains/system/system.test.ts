@@ -89,16 +89,16 @@ const CRITICAL: Record<string, readonly string[]> = {
   request_host_update: ["version", "drain"],
   cancel_host_update: ["jobId"],
   file_bug_report: ["via"],
-  create_scheduled_job: ["requestId"],
-  update_scheduled_job: ["expectedRevision"],
+  create_scheduled_job: ["requestId", "on"],
+  update_scheduled_job: ["expectedRevision", "on"],
   run_self_improvement: ["dryRun"],
 };
 
 describe("system definitions", () => {
-  it("defines the domain's 60 commands once each, since version 1 unless recorded", () => {
+  it("defines the domain's 63 commands once each, since version 1 unless recorded", () => {
     const names = SYSTEM_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(60);
-    expect(new Set(names).size).toBe(60);
+    expect(names).toHaveLength(63);
+    expect(new Set(names).size).toBe(63);
     expect(systemDomain).toMatchObject({ name: "system", version: 2, min: 1 });
     for (const def of SYSTEM_COMMANDS) {
       expect(def.domain).toBe(systemDomain);

@@ -351,6 +351,12 @@ export const clientEnvironmentFields = {
   prState: Schema.NullOr(PrStateSchema),
   hasMergeConflicts: Schema.NullOr(Schema.Boolean),
   /**
+   * The agent tab that opened `prUrl`, noted when it was first detected.
+   * Backend-owned; absent when several tabs could have (`git/pr-opener.ts`),
+   * and for one detected before this existed.
+   */
+  prOpenedByTab: optionalString,
+  /**
    * GitHub's merge state from the PR monitor's last reading (see
    * `@orkestrator/protocol/pr-merge-readiness`). Cleared whenever `prUrl`
    * changes, so it never describes a predecessor PR. Absent on records

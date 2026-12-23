@@ -5,20 +5,20 @@ import { SettingsPageLayout } from "./SettingsPageLayout";
 export { AccountSwitchPermissionBadge } from "./ScheduleManager";
 
 /**
- * Settings → Schedules: every scheduled job on the window's own machine,
- * across projects (operator schedules need not belong to one). A project's
- * own schedules are also on its Scheduling tab.
+ * Settings → Automations: every automation on the window's own machine,
+ * across projects (the operator's need not belong to one). A project's
+ * own automations are also on its Automations tab.
  */
 export function SchedulesSettings() {
   return (
     <ScheduleManager
       api={backend}
-      emptyText="No schedules yet. Agents and Coordinators can create them with create_schedule."
+      emptyText="No automations yet. Agents and Coordinators can create them with create_schedule."
       frame={({ actions, children }) => (
         <SettingsPageLayout
           width="wide"
-          title="Schedules"
-          description="Actions the backend runs at a set time, once or repeatedly, as whoever created them: you, a Control MCP client, an agent or a Coordinator. Missed fires run late only within their catch-up window."
+          title="Automations"
+          description="Work the backend starts at a set time or when something happens, as whoever created it: you, a Control MCP client, an agent or a Coordinator. A missed time runs late only within its catch-up window; an event missed while Orkestrator was closed is caught up when it starts."
           actions={actions}
         >
           {children}

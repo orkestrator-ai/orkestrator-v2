@@ -350,7 +350,8 @@ not advertise at its version before sending it.
 | `mail mailboxes` | `mail.mailboxes` | agent-mail directory (refused while messaging is disabled) | read |
 | `mail send ENV TAB` | `mail.send` | external agent mail, inbox-only, never injected | metadata |
 | `schedule list/get` | `schedule.list/get` | `ScheduledJobService` ([scheduled-jobs.md](scheduled-jobs.md)); `list` also carries `scheduler` and warns when this backend does not fire schedules; `list --output id` prints schedule IDs | read |
-| `schedule create/update/pause/resume/run/delete` | `schedule.*` | `ScheduledJobService`; the schedule fires later as its owner. `create`/`update` build a mail, prompt, launch, graph (`--graph TEMPLATE` with the flags of `graph launch`; see [Graphs](#graphs)) or other action | metadata |
+| `schedule events [EVENT] [--field F]` | `schedule.events` | `ScheduledJobService.catalogue` and `choices`: the events `--on` can wait for and the templates `--template` can name, or the current values of one field ([automations.md](automations.md)) |
+| `schedule create/update/pause/resume/run/delete` | `schedule.*` | `ScheduledJobService`; the schedule fires later as its owner, at a time or, with `--on` or a ready-made `--template`, when an event happens. `create`/`update` build a mail, prompt, launch, graph (`--graph TEMPLATE` with the flags of `graph launch`; see [Graphs](#graphs)) or other action | metadata |
 | `permissions rules list` | `permission.rule.list` | `PermissionRuleStore` ([permission-rules.md](permission-rules.md)) | read |
 | `permissions rules remove` | `permission.rule.remove` | `PermissionRuleStore`; removal only, a rule is created only from an approval card | metadata |
 | `run get/wait` | `run.get` | operation store + reconciler | read |

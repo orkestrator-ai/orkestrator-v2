@@ -1006,7 +1006,7 @@ when the user said so in advance.
   it like the standing permission's (`authorizedBy: "self-timer"`, with the
   timer's id and the user's words, outside that permission's hourly limit),
   toasts it and lists it under the provider's accounts in Settings. Settings →
-  Schedules badges each timer that carries the permission, with the user's
+  Automations badges each timer that carries the permission, with the user's
   words, and says when it lapses.
   The other is the [standing permission](#switching-without-asking) in Settings.
 - `get_usage_limits` (`agent-usage-limits.ts`, command

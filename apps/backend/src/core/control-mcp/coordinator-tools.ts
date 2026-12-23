@@ -1,3 +1,4 @@
+import type { AutomationCatalogueListing } from "@orkestrator/protocol/automation-templates";
 import { registerCoordinatorMarkTools } from "./coordinator-marks.js";
 import { hostTimeZone, isValidTimeZone } from "@orkestrator/protocol/schedule-time";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -811,6 +812,9 @@ function coordinatorScheduleBackend(
         withScheduleActor({}, await owner()),
       );
       return listed.schedules;
+    },
+    async catalogue() {
+      return invoke<AutomationCatalogueListing>("list_automation_events", {});
     },
     async get(scheduleId) {
       return invoke<ScheduledJob>(

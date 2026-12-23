@@ -8,6 +8,7 @@ import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import type { WorkspaceWorkTarget } from "@/lib/federation/workspace-request";
 import { appCommandScope } from "@/lib/node-scope-slots";
+import { useAutomationNoticeStore } from "@/lib/automation-alerts";
 import { portalStore } from "@/lib/portal/portal-store";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { useAlertsStore, type WindowAlert } from "@/stores/alertsStore";
@@ -36,7 +37,10 @@ function tabKnown(row: WindowAlert) {
  */
 function awaitTab(row: WindowAlert, options: OpenAlertOptions) {
   cancelPendingAlertNavigation();
-  const environmentId = row.target.kind === "account" ? null : row.target.environmentId;
+  const environmentId =
+    row.target.kind === "account" || row.target.kind === "automation"
+      ? null
+      : row.target.environmentId;
   const stop = () => {
     clearTimeout(timer);
     unsubscribe();
@@ -88,6 +92,11 @@ function openAlert(row: WindowAlert, { focusComposer }: OpenAlertOptions): boole
   }
   if (target.kind === "account") {
     requestGlobalSettings(target.platform, nodeId);
+    return true;
+  }
+  // What it said is read from its owner; the environment may be long gone.
+  if (target.kind === "automation") {
+    useAutomationNoticeStore.getState().show(row);
     return true;
   }
   openAttentionWork({

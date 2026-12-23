@@ -60,6 +60,8 @@ import {
   RecordRendererErrorsResultSchema,
   RecurringWorkDiagnosticsSchema,
   ScheduledJobCreateResultSchema,
+  AutomationCatalogueSchema,
+  AutomationChoicesSchema,
   ScheduledJobDeleteResultSchema,
   ScheduledJobListSchema,
   ScheduledJobRunResultSchema,
@@ -528,6 +530,8 @@ export const discardBugReportCommand = defineCommand({
 
 /** The trigger, naming and catch-up keys create and update share (own messages). */
 const scheduleTimingFields = {
+  /** An event trigger, in place of a time. */
+  on: optionalUnknown,
   at: optionalUnknown,
   cron: optionalUnknown,
   everySeconds: optionalUnknown,
@@ -580,7 +584,7 @@ export const createScheduledJobCommand = defineCommand({
     action: optionalUnknown,
   }),
   result: ScheduledJobCreateResultSchema,
-  critical: ["requestId"],
+  critical: ["requestId", "on"],
 });
 
 export const updateScheduledJobCommand = defineCommand({
@@ -596,7 +600,7 @@ export const updateScheduledJobCommand = defineCommand({
     expectedRevision: optionalUnknown,
   }),
   result: ScheduledJobSchema,
-  critical: ["expectedRevision"],
+  critical: ["expectedRevision", "on"],
 });
 
 export const pauseScheduledJobCommand = defineCommand({
@@ -640,6 +644,45 @@ export const deleteScheduledJobCommand = defineCommand({
   read: false,
   args: scheduleIdArgs,
   result: ScheduledJobDeleteResultSchema,
+  critical: [],
+});
+
+/** The catalogue of events an automation can wait for. */
+export const listAutomationEventsCommand = defineCommand({
+  domain: systemDomain,
+  name: "list_automation_events",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: NoArgs,
+  result: AutomationCatalogueSchema,
+  critical: [],
+});
+
+/** Current values of one field of one event, for a person to choose from. */
+export const listAutomationEventChoicesCommand = defineCommand({
+  domain: systemDomain,
+  name: "list_automation_event_choices",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    event: Schema.String,
+    field: Schema.String,
+    projectId: optionalUnknown,
+  }),
+  result: AutomationChoicesSchema,
+  critical: [],
+});
+
+export const dismissAutomationNoticeCommand = defineCommand({
+  domain: systemDomain,
+  name: "dismiss_automation_notice",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({ scheduleId: Schema.String, noticeId: Schema.String }),
+  result: ScheduledJobSchema,
   critical: [],
 });
 
@@ -861,6 +904,9 @@ export const SYSTEM_COMMANDS = [
   resumeScheduledJobCommand,
   runScheduledJobCommand,
   deleteScheduledJobCommand,
+  listAutomationEventsCommand,
+  listAutomationEventChoicesCommand,
+  dismissAutomationNoticeCommand,
   listDiskUsageEnvironmentsCommand,
   listProjectGitMirrorUsageCommand,
   getEnvironmentDiskUsageCommand,

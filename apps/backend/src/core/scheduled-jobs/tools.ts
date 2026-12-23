@@ -1,4 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import type { AutomationTriggerInput } from "@orkestrator/protocol/automation-events";
+import type { AutomationCatalogueListing } from "@orkestrator/protocol/automation-templates";
 import { formatInstantInZone, hostTimeZone } from "@orkestrator/protocol/schedule-time";
 import {
   describeScheduleTrigger,
@@ -45,6 +47,8 @@ export interface ScheduleToolBackend {
     tabId?: string,
   ): Promise<{ schedule: ScheduledJob; replayed: boolean }>;
   list(tabId?: string): Promise<ScheduledJobSummary[]>;
+  /** The events `on` can wait for, and the templates it can name. */
+  catalogue(): Promise<AutomationCatalogueListing>;
   cancel(scheduleId: string, tabId?: string): Promise<{ scheduleId: string; deleted: boolean }>;
   /**
    * Coordinators only: one of the caller's schedules, and the edits the
@@ -69,6 +73,7 @@ const ACTION_TYPES = [
   "send_message",
   "send_prompt_to_tab",
   "launch_environment",
+  "tell",
   "tool",
 ] as const;
 
@@ -77,10 +82,10 @@ function actionSchema(surface: ScheduleToolSurface) {
   return describe(
     Schema.Struct({
       type: describe(
-        Schema.Literals(coordinator ? ACTION_TYPES : (["send_message", "tool"] as const)),
+        Schema.Literals(coordinator ? ACTION_TYPES : (["send_message", "tell", "tool"] as const)),
         coordinator
-          ? "remind_me: a self-timer; body arrives in this conversation as a new turn when it fires. send_message: agent mail as you. send_prompt_to_tab: prompt an idle worker tab. launch_environment: launch a worker. tool: any other of your tools by name."
-          : "send_message: agent mail as you. tool: any other of your tools by name.",
+          ? "remind_me: body arrives in this conversation as a new turn. send_message: agent mail as you. send_prompt_to_tab: prompt an idle worker tab. launch_environment: launch a worker. tell (with on): send body and what happened to role. tool: any other of your tools."
+          : "send_message: agent mail as you. tell (with on): send body and what happened to role. tool: any other of your tools.",
       ),
       toEnvironmentId: Schema.optionalKey(
         describe(
@@ -93,6 +98,12 @@ function actionSchema(surface: ScheduleToolSurface) {
       toTabId: Schema.optionalKey(
         describe(str({ trim: true, min: 1, max: 256 }), "send_message: destination tab."),
       ),
+      role: Schema.optionalKey(
+        describe(
+          str({ trim: true, min: 1, max: 100 }),
+          "tell: a target of the event. Without it, toEnvironmentId and toTabId, or else you.",
+        ),
+      ),
       subject: Schema.optionalKey(
         describe(str({ trim: true, max: 200 }), "send_message: subject."),
       ),
@@ -100,8 +111,8 @@ function actionSchema(surface: ScheduleToolSurface) {
         describe(
           str({ min: 1, max: 32 * 1024 }),
           coordinator
-            ? "remind_me and send_message: the text delivered when the schedule fires. For remind_me write the full instruction you will need then; you will not remember this turn's context."
-            : "send_message: the text delivered when the schedule fires.",
+            ? "The text delivered when it fires. For remind_me write the full instruction you will need then; you will not remember this turn's context."
+            : "The text delivered when it fires.",
         ),
       ),
       ...(coordinator
@@ -125,6 +136,12 @@ function actionSchema(surface: ScheduleToolSurface) {
                   ),
                 }),
                 "One-shot remind_me only, and only when the user's own message in this turn asked you to switch accounts at that time: lets switch_provider_account act when the timer fires without a second approval. Refused in a turn started by mail or another timer.",
+              ),
+            ),
+            launchIfGone: Schema.optionalKey(
+              describe(
+                Schema.Boolean,
+                "tell: if that tab is closed, launch_environment with its fields; default shows the user an alert.",
               ),
             ),
             environmentId: Schema.optionalKey(
@@ -162,13 +179,13 @@ function actionSchema(surface: ScheduleToolSurface) {
             baseBranch: Schema.optionalKey(
               describe(
                 str({ trim: true, min: 1, max: 500 }),
-                "launch_environment: base branch; default the repository's base branch.",
+                "launch_environment: default the repository's base branch.",
               ),
             ),
             baseCommit: Schema.optionalKey(
               describe(
                 str({ pattern: /^[0-9a-f]{40}$/i }),
-                "launch_environment: pin this commit. Omit to use the newest commit of baseBranch when the schedule fires.",
+                "launch_environment: pin this commit; default the newest of baseBranch at fire time.",
               ),
             ),
             nodeId: Schema.optionalKey(
@@ -185,11 +202,11 @@ function actionSchema(surface: ScheduleToolSurface) {
       arguments: Schema.optionalKey(
         describe(
           Schema.Record(Schema.String, Schema.Unknown),
-          "tool: that tool's arguments, without requestId (the schedule supplies one per fire).",
+          "tool: its arguments, without requestId.",
         ),
       ),
     }),
-    "What runs when the schedule fires, as you, with your permissions at that time.",
+    "What runs when it fires.",
   );
 }
 
@@ -200,6 +217,24 @@ function required<T>(value: T | undefined, field: string, type: string): T {
     throw new Error(`action.${field} is required for ${type}`);
   }
   return value;
+}
+
+function launchFromTool(action: ActionInput): Extract<ScheduleAction, { kind: "launch" }> {
+  const type = "launch_environment";
+  return {
+    kind: "launch",
+    projectId: required(action.projectId as string | undefined, "projectId", type),
+    agent: required(action.agent as string | undefined, "agent", type),
+    prompt: required(action.prompt as string | undefined, "prompt", type),
+    type: action.environmentType === "containerized" ? "container" : "local",
+    ...(typeof action.name === "string" ? { name: action.name } : {}),
+    ...(typeof action.modelId === "string" ? { model: action.modelId } : {}),
+    ...(typeof action.reasoningId === "string" ? { reasoning: action.reasoningId } : {}),
+    ...(action.conversationMode ? { mode: action.conversationMode as "plan" | "build" } : {}),
+    ...(typeof action.baseBranch === "string" ? { baseBranch: action.baseBranch } : {}),
+    ...(typeof action.baseCommit === "string" ? { baseCommit: action.baseCommit } : {}),
+    ...(typeof action.nodeId === "string" ? { nodeId: action.nodeId } : {}),
+  };
 }
 
 export function scheduleActionFromTool(action: ActionInput): ScheduleAction {
@@ -233,19 +268,23 @@ export function scheduleActionFromTool(action: ActionInput): ScheduleAction {
         ...(typeof action.nodeId === "string" ? { nodeId: action.nodeId } : {}),
       };
     case "launch_environment":
+      return launchFromTool(action);
+    case "tell":
       return {
-        kind: "launch",
-        projectId: required(action.projectId as string | undefined, "projectId", action.type),
-        agent: required(action.agent as string | undefined, "agent", action.type),
-        prompt: required(action.prompt as string | undefined, "prompt", action.type),
-        type: action.environmentType === "containerized" ? "container" : "local",
-        ...(typeof action.name === "string" ? { name: action.name } : {}),
-        ...(typeof action.modelId === "string" ? { model: action.modelId } : {}),
-        ...(typeof action.reasoningId === "string" ? { reasoning: action.reasoningId } : {}),
-        ...(action.conversationMode ? { mode: action.conversationMode as "plan" | "build" } : {}),
-        ...(typeof action.baseBranch === "string" ? { baseBranch: action.baseBranch } : {}),
-        ...(typeof action.baseCommit === "string" ? { baseCommit: action.baseCommit } : {}),
-        ...(typeof action.nodeId === "string" ? { nodeId: action.nodeId } : {}),
+        kind: "tell",
+        to: action.role
+          ? { kind: "event", role: action.role }
+          : action.toEnvironmentId || action.toTabId
+            ? {
+                kind: "tab",
+                environmentId: required(action.toEnvironmentId, "toEnvironmentId", "tell"),
+                tabId: required(action.toTabId, "toTabId", "tell"),
+              }
+            : { kind: "owner" },
+        message: required(action.body, "body", "tell"),
+        ...(action.launchIfGone === true
+          ? { ifGone: "launch", launch: launchFromTool(action) }
+          : {}),
       };
     case "tool":
       // A self-timer's account-switch permission is stamped only by the
@@ -321,19 +360,28 @@ function scheduleView(job: ScheduledJob | ScheduledJobSummary) {
       : ([...job.fires]
           .reverse()
           .find((fire) => fire.state !== "pending" && fire.state !== "running") ?? null);
+  const { watch } = job;
+  const isEvent = job.trigger.kind === "event";
   return {
     scheduleId: job.id,
     name: job.name,
     state: job.state,
     ...(job.pausedReason ? { pausedReason: job.pausedReason } : {}),
     when: describeScheduleTrigger(job.trigger, job.timeZone),
-    timeZone: job.timeZone,
-    nextFireAt: job.nextFireAt,
+    ...(isEvent ? {} : { timeZone: job.timeZone, nextFireAt: job.nextFireAt }),
     ...(job.nextFireAt
       ? { nextFireLocal: formatInstantInZone(Date.parse(job.nextFireAt), job.timeZone) }
       : {}),
-    catchUpMinutes: job.catchUpMinutes,
+    ...(isEvent ? {} : { catchUpMinutes: job.catchUpMinutes }),
     action: job.action.kind === "action" ? job.action.action : job.action.kind,
+    ...(isEvent
+      ? {
+          ...(watch?.health.state === "unreadable"
+            ? { cannotBeChecked: watch.health.message }
+            : {}),
+          ...(watch?.finished ? { finished: watch.finished } : {}),
+        }
+      : {}),
     lastOutcome: last
       ? {
           state: last.state,
@@ -341,6 +389,47 @@ function scheduleView(job: ScheduledJob | ScheduledJobSummary) {
           ...(last.error ? { error: last.error.message } : {}),
         }
       : null,
+  };
+}
+
+/** The catalogue without what only a screen needs. */
+function eventsView({ events, templates }: AutomationCatalogueListing) {
+  return {
+    templates: templates.map((template) => ({
+      template: template.id,
+      does: template.description,
+      values: Object.fromEntries(
+        template.inputs.map((input) => [
+          input.name,
+          [
+            input.kind === "field"
+              ? `${input.description} (${input.field} of ${input.event}${input.many ? ", one or more" : ""})`
+              : input.description,
+            ...(input.kind === "choice"
+              ? [`One of ${input.choices.map((choice) => choice.value).join(", ")}`]
+              : []),
+            ...(input.optional || (input.kind === "choice" && input.initial) ? ["Optional"] : []),
+            ...(input.unless ? [`Not needed with ${input.unless}`] : []),
+          ].join(". "),
+        ]),
+      ),
+    })),
+    events: events.map((type) => ({
+      event: type.name,
+      means: type.description,
+      fields: Object.fromEntries(
+        type.fields.map((field) => [
+          field.name,
+          field.choices ? field.choices.map((choice) => choice.value) : field.description,
+        ]),
+      ),
+      ...(type.targets.length > 0
+        ? { roles: Object.fromEntries(type.targets.map((item) => [item.role, item.description])) }
+        : {}),
+      ...(type.timing ? { timing: type.timing } : {}),
+    })),
+    notes:
+      "Without repeat it fires once, and at once if that is already so. Several values of one field that names a thing are several things to wait for with wait. limits: perHour, withoutProgress, failedReads, quietMinutes. A template needs no action; your own project is filled in.",
   };
 }
 
@@ -363,8 +452,17 @@ export function registerScheduleTools(
           tabId: Schema.optionalKey(
             describe(
               str({ trim: true, min: 1, max: 256 }),
-              "Your caller mailbox tab; required for an environment credential with multiple mailboxes.",
+              "Your mailbox tab; required when your environment has several.",
             ),
+          ),
+        }
+      : {};
+  // The other tools' copy of `tabId` points at create_schedule's.
+  const sameCaller: typeof caller =
+    surface === "agent"
+      ? {
+          tabId: Schema.optionalKey(
+            describe(str({ trim: true, min: 1, max: 256 }), "As in create_schedule."),
           ),
         }
       : {};
@@ -373,6 +471,7 @@ export function registerScheduleTools(
     if (!resolved) throw new Error("Scheduled jobs are unavailable");
     return resolved;
   };
+  const onField = Schema.Record(Schema.String, Schema.Unknown);
   const timingFields = {
     name: Schema.optionalKey(str({ trim: true, min: 1, max: 120 })),
     at: Schema.optionalKey(str({ trim: true, min: 1, max: 64 })),
@@ -396,18 +495,24 @@ export function registerScheduleTools(
     {
       title: "Schedule an action",
       description:
-        "Have the Orkestrator backend run an action later, once or repeatedly, even after this session ends or the backend restarts. " +
-        `Give exactly one of at (one-shot: "03:12" is the next 03:12, "2026-10-26T03:12", an ISO time with an offset, or "+30m"), cron (five fields, e.g. "0 9 * * 1-5") or everyMinutes. Times use timeZone (default ${surface === "coordinator" ? "the user's zone" : zone}); DST is handled. ` +
+        "Run an action later, or when an event happens, once or repeatedly, even after this session ends. " +
+        `Give one of on, at ("03:12" is the next 03:12, "2026-10-26T03:12", an ISO time with an offset, or "+30m"), cron (five fields) or everyMinutes. ` +
         (surface === "coordinator"
-          ? `To wake yourself later (a self-timer: "in 2 hours" is at "+2h", "at 14:30" is at "14:30"), use action type remind_me: its body arrives in this conversation as a reminder that starts a new turn, and one that fires while you are mid-turn is queued until the turn ends. Absolute times are read in the user's local time zone, the zone of the device the user last sent you a prompt from (this machine's, ${zone}, until they have), unless you pass timeZone; the result names the zone used and the local time. A self-timer is at most ${SCHEDULED_JOB_LIMITS.maxSelfTimerDelayMs / 86_400_000} days ahead and you may hold ${SCHEDULED_JOB_LIMITS.maxPendingSelfTimers} pending. `
-          : 'To wake yourself later, send_message to your own environment id: it arrives as a reminder that starts a turn. To wake your coordinator, send to "coordinator". ') +
-        "The action runs as you, with your permissions at fire time; anything you could not do directly is refused. A fire missed while the backend was down runs once on return if no more than catchUpMinutes late (default 15), otherwise it is skipped. Use a new requestId for each new schedule; reuse one only to retry the same call. Returns scheduleId and nextFireAt; then finish your turn.",
+          ? `To wake yourself later ("in 2 hours" is at "+2h"), use action type remind_me; one that fires mid-turn waits for the turn to end. The result names the zone used and the local time. A self-timer is at most ${SCHEDULED_JOB_LIMITS.maxSelfTimerDelayMs / 86_400_000} days ahead, with at most ${SCHEDULED_JOB_LIMITS.maxPendingSelfTimers} pending. `
+          : "To wake yourself or your coordinator, use send_message: it starts a turn. ") +
+        "It runs as you, with your permissions when it fires; what you could not do directly is refused. A fire missed while the backend was down runs once on return if at most catchUpMinutes late (default 15). Use a new requestId for each schedule; reuse one only to retry. Then finish your turn.",
       inputSchema: toolInput(
         Schema.Struct({
           ...caller,
           requestId: str({ trim: true, min: 1, max: 200 }),
           ...timingFields,
-          action: actionSchema(surface),
+          on: Schema.optionalKey(
+            describe(
+              onField,
+              'An event instead of a time: {events: [{event, where: {field: value or [values]}}], wait: "any", "all" or a count, repeat, deadlineMinutes, until: [{event, where}], limits}, or {template, values} without action. Call list_schedules {"events": true} for the events, fields, targets and templates.',
+            ),
+          ),
+          action: Schema.optionalKey(actionSchema(surface)),
         }),
       ),
       annotations: {
@@ -417,15 +522,18 @@ export function registerScheduleTools(
         openWorldHint: true,
       },
     },
-    async ({ requestId, everyMinutes, action, tabId, ...timing }) => {
+    async ({ requestId, everyMinutes, action, tabId, on, ...timing }) => {
       const resolved = available();
-      const input = action as ActionInput;
-      const scheduled = await toolScheduleAction(
-        resolved,
-        input,
-        timing.cron !== undefined || everyMinutes !== undefined,
-      );
-      if (input.type === "remind_me" && timing.name === undefined) {
+      const input = action as ActionInput | undefined;
+      // Only a template may leave it out; the service says so.
+      const scheduled =
+        input &&
+        (await toolScheduleAction(
+          resolved,
+          input,
+          timing.cron !== undefined || everyMinutes !== undefined || on !== undefined,
+        ));
+      if (input?.type === "remind_me" && timing.name === undefined) {
         timing.name = selfTimerName(input.body!);
       }
       const given = typeof timing.timeZone === "string";
@@ -435,22 +543,27 @@ export function registerScheduleTools(
       const created = await resolved.create(
         {
           ...timing,
+          ...(on ? { on: on as unknown as ScheduleCreateInput["on"] } : {}),
           ...(fallback?.source === "user" ? { timeZone: fallback.zone } : {}),
           ...(everyMinutes !== undefined ? { everySeconds: everyMinutes * 60 } : {}),
-          action: scheduled,
+          ...(scheduled ? { action: scheduled } : {}),
         },
         requestId,
         typeof tabId === "string" ? tabId : undefined,
       );
       return textResult({
         ...scheduleView(created.schedule),
-        timeZoneUsed: given
-          ? `${created.schedule.timeZone} (as given)`
-          : fallback?.source === "user"
-            ? `${created.schedule.timeZone} (the user's local time zone: the device they last prompted you from)`
-            : fallback
-              ? `${created.schedule.timeZone} (the user's local time zone is not known yet, so this machine's: pass timeZone if the user is elsewhere)`
-              : `${created.schedule.timeZone} (the user's local time zone: this machine's)`,
+        ...(on
+          ? {}
+          : {
+              timeZoneUsed: given
+                ? `${created.schedule.timeZone} (as given)`
+                : fallback?.source === "user"
+                  ? `${created.schedule.timeZone} (the user's local time zone: the device they last prompted you from)`
+                  : fallback
+                    ? `${created.schedule.timeZone} (the user's local time zone is not known yet, so this machine's: pass timeZone if the user is elsewhere)`
+                    : `${created.schedule.timeZone} (the user's local time zone: this machine's)`,
+            }),
         ...(scheduleAccountSwitchGrant(created.schedule.action)
           ? { carriesAccountSwitchPermission: true }
           : {}),
@@ -463,8 +576,10 @@ export function registerScheduleTools(
     {
       title: "List your schedules",
       description:
-        "List the schedules you created: when each fires next, its state and its last outcome.",
-      inputSchema: toolInput(Schema.Struct({ ...caller })),
+        "List your schedules: when each fires, its state and last outcome. With events: true, list the events and templates for on.",
+      inputSchema: toolInput(
+        Schema.Struct({ ...sameCaller, events: Schema.optionalKey(Schema.Boolean) }),
+      ),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -472,7 +587,8 @@ export function registerScheduleTools(
         openWorldHint: false,
       },
     },
-    async ({ tabId }) => {
+    async ({ tabId, events }) => {
+      if (events === true) return textResult(eventsView(await available().catalogue()));
       const schedules = await available().list(typeof tabId === "string" ? tabId : undefined);
       return textResult({ schedules: schedules.map(scheduleView), total: schedules.length });
     },
@@ -481,10 +597,9 @@ export function registerScheduleTools(
     "cancel_schedule",
     {
       title: "Cancel a schedule",
-      description:
-        "Delete one of your schedules so it never fires again. A fire already running finishes.",
+      description: "Delete one of your schedules. A fire already running finishes.",
       inputSchema: toolInput(
-        Schema.Struct({ ...caller, scheduleId: str({ trim: true, min: 1, max: 100 }) }),
+        Schema.Struct({ ...sameCaller, scheduleId: str({ trim: true, min: 1, max: 100 }) }),
       ),
       annotations: {
         readOnlyHint: false,
@@ -521,6 +636,12 @@ function registerScheduleEditTools(
     return resolved as Required<ScheduleToolBackend>;
   };
   const scheduleId = str({ trim: true, min: 1, max: 100 });
+  const on = Schema.optionalKey(
+    describe(
+      Schema.Record(Schema.String, Schema.Unknown),
+      "A new event, in create_schedule's on shape.",
+    ),
+  );
   const write = {
     readOnlyHint: false,
     destructiveHint: false,
@@ -543,7 +664,7 @@ function registerScheduleEditTools(
     {
       title: "Resume a schedule",
       description:
-        "Resume one of your paused schedules, including one Orkestrator paused because its target was deleted or its authority was lost (it pauses again at the next fire if that is still so). It fires next at its next slot after now; missed slots are not replayed.",
+        "Resume one of your paused schedules, including one Orkestrator paused (it pauses again if the cause remains). It fires next at its next slot after now; missed slots are not replayed.",
       inputSchema: toolInput(strictObject({ scheduleId })),
       annotations: write,
     },
@@ -554,7 +675,7 @@ function registerScheduleEditTools(
     {
       title: "Change a schedule",
       description:
-        "Change one of your schedules: its name, its time (exactly one of at, cron or everyMinutes replaces the old one), timeZone, catchUpMinutes or its action. Fields you leave out keep their value. A new action is checked as create_schedule checks it: it runs as you, with your permissions at fire time, and anything you could not do directly is refused. Only the schedule's owner can change its action. A self-timer that carries the user's account-switch permission keeps it only for the time it was given for: to change its time, timeZone or catchUpMinutes, give the action again with authorizeAccountSwitch in a turn the user started, or cancel it and create a new one. Giving a finished one-shot a new time runs it again.",
+        "Change one of your schedules: its name, its time (one of at, cron or everyMinutes replaces the old one) or, if it waits for one, its event (on), timeZone, catchUpMinutes or its action. Fields you leave out keep their value. A new action is checked as create_schedule checks it. A self-timer that carries the user's account-switch permission keeps it only for the time it was given for: to change its time, timeZone or catchUpMinutes, give the action again with authorizeAccountSwitch in a turn the user started, or cancel it and create a new one. Giving a finished one-shot a new time runs it again.",
       // The action is published as a pointer to create_schedule's, which
       // the same list carries in full; calls are still checked against the
       // whole action schema (network-bytes 2031, `toolInput`'s `published`).
@@ -562,12 +683,14 @@ function registerScheduleEditTools(
         strictObject({
           scheduleId,
           ...timingFields,
+          on,
           action: Schema.optionalKey(actionSchema("coordinator")),
         }),
         {
           published: strictObject({
             scheduleId,
             ...timingFields,
+            on,
             action: Schema.optionalKey(
               describe(
                 Schema.Record(Schema.String, Schema.Unknown),
@@ -580,24 +703,35 @@ function registerScheduleEditTools(
       annotations: { ...write, openWorldHint: true },
     },
     async (args) => {
-      const { scheduleId, everyMinutes, action, ...timing } = args as {
+      const {
+        scheduleId,
+        everyMinutes,
+        action,
+        on: event,
+        ...timing
+      } = args as {
         scheduleId: string;
         everyMinutes?: number;
         action?: ActionInput;
-      } & Omit<ScheduleUpdateInput, "action" | "everySeconds">;
+        on?: AutomationTriggerInput;
+      } & Omit<ScheduleUpdateInput, "action" | "everySeconds" | "on">;
       const resolved = edits();
       const existing = await resolved.get(scheduleId);
       const retimed =
-        timing.at !== undefined || timing.cron !== undefined || everyMinutes !== undefined;
-      const repeating = retimed
-        ? timing.cron !== undefined || everyMinutes !== undefined
-        : existing.trigger.kind !== "once";
+        timing.at !== undefined ||
+        timing.cron !== undefined ||
+        everyMinutes !== undefined ||
+        event !== undefined;
+      const repeating = retimed ? timing.at === undefined : existing.trigger.kind !== "once";
       let scheduled: ScheduleAction | undefined;
       if (action) {
         scheduled = await toolScheduleAction(resolved, action, repeating);
         if (action.type === "remind_me" && timing.name === undefined)
           timing.name = selfTimerName(action.body!);
-      } else if (movesFire(timing, everyMinutes) && scheduleAccountSwitchGrant(existing.action)) {
+      } else if (
+        (event !== undefined || movesFire(timing, everyMinutes)) &&
+        scheduleAccountSwitchGrant(existing.action)
+      ) {
         // The user's permission was for the time they gave; anything that can
         // change when it fires (a new time, zone or catch-up window) needs
         // their word again.
@@ -607,6 +741,7 @@ function registerScheduleEditTools(
       }
       const updated = await resolved.update(scheduleId, {
         ...timing,
+        ...(event ? { on: event } : {}),
         ...(everyMinutes !== undefined ? { everySeconds: everyMinutes * 60 } : {}),
         ...(scheduled ? { action: scheduled } : {}),
       });

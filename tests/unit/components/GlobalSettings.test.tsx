@@ -1386,7 +1386,7 @@ describe("GlobalSettings", () => {
     rerender(<GlobalSettings activeSection="container" />);
     expect(screen.getByText("Limit resources of new containers")).toBeTruthy();
     rerender(<GlobalSettings activeSection="experimental" />);
-    expect(screen.getByRole("switch", { name: "Enable scheduling" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Enable automations" })).toBeTruthy();
     expect(screen.queryByText("Codex Raw Event Logging") === null).toBe(true);
     rerender(<GlobalSettings activeSection="debug" />);
     expect(screen.getByText("App version")).toBeTruthy();
@@ -2982,7 +2982,7 @@ describe("GlobalSettings", () => {
   test("saves the experimental scheduling switch, off by default", async () => {
     renderInAppCommandScope(<GlobalSettings activeSection="experimental" />);
 
-    const toggle = screen.getByRole("switch", { name: "Enable scheduling" });
+    const toggle = screen.getByRole("switch", { name: "Enable automations" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
     await flushAutoSave();

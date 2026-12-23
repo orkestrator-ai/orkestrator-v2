@@ -46,6 +46,7 @@ function createHarness() {
     detect: [] as PrMonitorTarget[],
     detectOptions: [] as PrMonitorDetectionOptions[],
     persist: [] as Array<{ environmentId: string; detection: PrDetection }>,
+    unseenSince: [] as Array<string | null>,
     clear: [] as string[],
     done: [] as string[],
     comments: [] as Array<{ taskId: string; text: string }>,
@@ -74,7 +75,8 @@ function createHarness() {
         calls.detectOptions.push(options);
         return detect(target, options);
       },
-      persistPr: async (environmentId, detection) => {
+      persistPr: async (environmentId, detection, unseenSince) => {
+        calls.unseenSince.push(unseenSince);
         if (persistError) {
           const error = persistError;
           persistError = null;
@@ -638,6 +640,22 @@ describe("PrMonitorService", () => {
 
     expect(harness.service.trackedIds()).toEqual([]);
     expect(harness.removalEvents()).toEqual([{ environmentId: "env-1", removed: true }]);
+  });
+
+  test("says since when a new PR can have been opened, also when saving it is retried", async () => {
+    const harness = createHarness();
+    harness.service.requestMode(target(), "create-pending");
+    harness.clock.value += 5_000;
+    await harness.fireNext();
+    const lastWithout = new Date(harness.clock.value).toISOString();
+    harness.setDetect(async () => detection());
+    harness.failPersistOnce(new Error("disk full"));
+    for (let round = 0; round < 2; round += 1) {
+      harness.clock.value += 5_000;
+      await harness.fireNext();
+    }
+    expect(harness.calls.unseenSince).toEqual([lastWithout, lastWithout]);
+    harness.service.shutdown();
   });
 
   test("create-pending polls fast, transitions to normal on detection, and stores the PR on the task", async () => {

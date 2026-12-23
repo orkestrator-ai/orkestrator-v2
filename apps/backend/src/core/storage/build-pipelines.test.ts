@@ -56,6 +56,21 @@ describe("StorageService build pipelines", () => {
     });
   });
 
+  test("says from when on a pipeline can have ended", async () => {
+    await withStorage(async (storage) => {
+      const cancelledAt = "2026-12-23T10:02:00.000Z";
+      const completedAt = "2026-12-23T10:01:00.000Z";
+      const ended = { ...snapshot("failed"), cancelledAt, sessions: [{ completedAt }, {}] };
+      await storage.saveBuildPipeline("p1", "proj-1", "", 1, snapshot());
+      expect((await storage.listBuildPipelineStates())[0]).not.toHaveProperty("endedAfter");
+      await storage.saveBuildPipeline("p1", "proj-1", "", 1, ended, 1);
+      expect((await storage.listBuildPipelineStates())[0]).toMatchObject({
+        attempt: "0:2",
+        endedAfter: cancelledAt,
+      });
+    });
+  });
+
   test("lists only one environment's pipelines in one project", async () => {
     await withStorage(async (storage) => {
       await storage.saveBuildPipeline("p1", "proj-1", "e1", 1, snapshot());

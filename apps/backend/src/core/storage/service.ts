@@ -37,6 +37,7 @@ import type {
   CoordinatorWakeAttentionEvent,
   EnvironmentAttentionEvent,
 } from "@orkestrator/protocol/environment-attention";
+import type { EventLedger } from "../automation-events/index.js";
 import type { ScheduledJobStore } from "../scheduled-jobs/index.js";
 import type { PermissionRuleStore } from "../permission-rules/index.js";
 import type { RichInteractionStore } from "../rich-interactions/index.js";
@@ -374,6 +375,10 @@ export class StorageService {
 
   scheduledJobStore(): ScheduledJobStore {
     return this.repos.scheduledJobs.store();
+  }
+
+  automationEventLedger(): EventLedger {
+    return this.repos.scheduledJobs.eventLedger();
   }
 
   /** Orkestrator's own permission rules (todo 0723 (retired)); per machine. */
@@ -1907,6 +1912,13 @@ export class StorageService {
     environmentId?: string,
   ): ReturnType<StorageRepositories["buildPipelines"]["listBuildPipelineWorkers"]> {
     return this.repos.buildPipelines.listBuildPipelineWorkers(environmentId);
+  }
+
+  /** Where every build pipeline stands, without copying a record. */
+  listBuildPipelineStates(): ReturnType<
+    StorageRepositories["buildPipelines"]["listBuildPipelineStates"]
+  > {
+    return this.repos.buildPipelines.listBuildPipelineStates();
   }
 
   /** The build pipeline store's committed revision, read without loading it. */

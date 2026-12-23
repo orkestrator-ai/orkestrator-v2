@@ -51,6 +51,7 @@ test("three environments on two machines are three, and one with two questions i
     questions: 2,
     failures: 2,
     accounts: 1,
+    automations: 0,
     finished: 1,
   });
 });
@@ -147,9 +148,20 @@ describe("rowsToVisitNext", () => {
     expect(rowsToVisitNext([...tabless, ...reachable], origin, self)).toEqual(reachable);
   });
 
-  test("what was dealt with, and accounts, are not destinations", () => {
+  test("what was dealt with, accounts and automation notices are not destinations", () => {
     const rows = [
       row("account", "work"),
+      // It opens in a dialog, even when it names an environment.
+      row("account", "notice", {
+        target: {
+          kind: "automation",
+          scheduleId: "s",
+          noticeId: "n",
+          notice: "result",
+          projectId: "p",
+          environmentId: "env-b",
+        },
+      }),
       at("question", "env-b", 1, undefined, { active: false, read: true }),
       at("error", "env-c", 1, undefined, { read: true }),
       at("finished", "env-d", 1, undefined, { read: true }),

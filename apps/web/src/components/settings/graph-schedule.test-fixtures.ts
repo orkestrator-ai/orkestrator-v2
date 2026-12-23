@@ -4,7 +4,7 @@ import type {
 } from "@orkestrator/protocol/graphs/launch";
 import type { GraphTemplateRef, GraphTemplateSummary } from "@orkestrator/protocol/graphs/library";
 
-/** Fixtures for Settings → Schedules' "Run a graph" action (test-only). */
+/** Fixtures for Settings → Automations' "Run a graph" action (test-only). */
 
 export const GRAPH_REF: GraphTemplateRef = { scope: "user", id: "nightly-review" };
 

@@ -109,6 +109,7 @@ export {
   FILE_LINE_COUNT_CHUNK_BYTES,
   resolveCursorApiKey,
   requireGitHubProject,
+  requireGitHubToken,
   resolveOpenCodeZenApiKey,
   stripRendererCredentials,
   UNTRACKED_SCAN_CONCURRENCY,

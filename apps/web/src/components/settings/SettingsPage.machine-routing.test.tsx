@@ -151,12 +151,12 @@ test("a removed explicit Settings owner requires choosing the command machine", 
 test("a command window with a leaf selected only offers scheduling on the window machine", async () => {
   mount("experimental");
   await screen.findByText(/Experimental settings belong to the machine this window runs on/);
-  expect(screen.queryByRole("switch", { name: "Enable scheduling" }) === null).toBe(true);
-  expect(screen.queryAllByRole("button", { name: "Schedules" })).toHaveLength(0);
+  expect(screen.queryByRole("switch", { name: "Enable automations" }) === null).toBe(true);
+  expect(screen.queryAllByRole("button", { name: "Automations" })).toHaveLength(0);
   expect(writes).toEqual([]);
 
   fireEvent.click((await screen.findAllByRole("button", { name: /^Command/ }))[0]!);
-  const toggle = await screen.findByRole("switch", { name: "Enable scheduling" });
+  const toggle = await screen.findByRole("switch", { name: "Enable automations" });
   fireEvent.click(toggle);
   await waitFor(() =>
     expect(writes).toContainEqual(
@@ -169,12 +169,12 @@ test("a command window with a leaf selected only offers scheduling on the window
   expect(writes.some((write) => write.owner === "leaf")).toBe(false);
   expect(configs.leaf!.global.experimentalScheduling).not.toBe(true);
   await waitFor(() =>
-    expect(screen.getAllByRole("button", { name: "Schedules" }).length).toBeGreaterThan(0),
+    expect(screen.getAllByRole("button", { name: "Automations" }).length).toBeGreaterThan(0),
   );
   fireEvent.click(screen.getAllByRole("button", { name: /^Leaf/ })[0]!);
   await screen.findByText(/Experimental settings belong to the machine this window runs on/);
-  expect(screen.queryByRole("switch", { name: "Enable scheduling" }) === null).toBe(true);
-  fireEvent.click(screen.getAllByRole("button", { name: "Schedules" })[0]!);
+  expect(screen.queryByRole("switch", { name: "Enable automations" }) === null).toBe(true);
+  fireEvent.click(screen.getAllByRole("button", { name: "Automations" })[0]!);
   await waitFor(() =>
     expect(workspace.mock.calls.some(([command]) => command === "list_scheduled_jobs")).toBe(true),
   );

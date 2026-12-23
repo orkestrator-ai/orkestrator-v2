@@ -467,3 +467,24 @@ reported this case open.
   recorded error, both the Pi case; after the fix `--repeat-each=15` passed 30
   of 30. The Cursor case was not reproduced, but failed on the same check. The
   other symptoms in this file are untouched, so the case stays open.
+
+## Recurrence (2026-12-23) during event automations address-findings
+
+On `event-automations-f1464f267780-r1` at `ce2dd3c55`, merge base
+`0fc289553`, on omarchy-hp (12 cores, shared, load about 23), six workers and
+no retries. `mise run flaky:recurrence -- 6460` reported this case open.
+
+- `mise run test:browser` ended its component suite with 2,424 passed, 183
+  skipped and one failed (36.6 minutes). Mobile `remote row arming expires and
+  child-frame focus revokes it` (`e2e/SidebarCrossMachineSelect.spec.ts:160`)
+  waited 30 s at line 182 for the `alertdialog` that Control+Backspace opens.
+- The unchanged owning file passed alone with two workers and no retries
+  (53.3 s), and the case passed in two other suite runs the same day.
+- **Hypothesis, not proven:** the spec installs its fake clock only after this
+  first confirmation. Until then the row stays armed for a real 1.5 s
+  (`ROW_DELETE_ARM_MS` in `row-delete-shortcut.ts`), so a stall between the
+  click and the key press lets it expire and no dialog opens. Waiting longer
+  for the dialog cannot help. Installing the clock before the first click is
+  the change to try.
+- The branch changes event automations, no sidebar code. No assertion,
+  deadline, retry or skip changed.

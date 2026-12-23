@@ -125,3 +125,31 @@ passed 80 of 80 (254 s, load average 15 to 47).
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Restored groups passed 16/16, including 8/8 with no motion preference.
 
 Still open. Capture the existing restored group diagnostic on a failure to separate a missing virtual row from missing expansion state or a missing body.
+
+## Recurrence with the diagnostic (2026-12-23, base `0fc289553`)
+
+The event automations review-fix worker (branch
+`event-automations-f1464f267780-r1`, which changes no chat component and not
+this spec) ran the component suite on omarchy-hp (12 cores, shared, load
+average about 15), Bun 1.5.0, six workers:
+`playwright test --config e2e/playwright.config.ts --workers=6` through
+`test:logged`. Desktop Chromium failed this case; the run reported 2,424
+passed, 183 skipped and 1 failed (24.7 min). The state poll after the second
+remount timed out after 30 s (`expectLiveFoldOpen`, line 105, called from line
+435):
+
+```text
+restored live-fold group
+Expected: "open"
+Received: {"body": null, "bottomGap": 464, "expanded": null, "renderedRows": "66-82", "row": false}
+```
+
+The owning file passed when rerun alone (40.3 s, both projects).
+
+This separates the outcomes the earlier runs could not: the `live-fold` row
+was absent, not closed. The list had settled on rows 66 to 82, 464 px above
+the bottom, and stayed there for 30 s. That points at the restored Virtuoso
+range (snapshot `scrollTop` or sizes) and away from the expansion store.
+
+- **Status:** still open. Next, compare the saved Virtuoso snapshot's
+  `scrollTop` and sizes with the restored ones in a failing run.

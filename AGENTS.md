@@ -32,7 +32,7 @@ agents may not.
 | OpenCode provider or its `opencode2` pin (`core/opencode2/`) | [agent-engines.md](docs/architecture/agent-engines.md#maintaining-the-opencode-integration) |
 | Coordinator qualification (`coordinator/providers.ts`) | [coordinator.md](docs/architecture/coordinator.md#changing-qualification) |
 | Agent Capabilities (`core/capabilities/`, `capability-resources*`, `settings/capabilities/`) | [agent-capabilities-management.md](docs/architecture/agent-capabilities-management.md) |
-| Scheduled jobs (`scheduled-jobs/`, `schedule.*` actions, schedule tools) | [scheduled-jobs.md](docs/architecture/scheduled-jobs.md) |
+| Automations: scheduled jobs and events (`scheduled-jobs/`, `automation-events/`, `schedule.*` actions, schedule tools) | [scheduled-jobs.md](docs/architecture/scheduled-jobs.md), [automations.md](docs/architecture/automations.md) for events |
 | Pipeline long checks (`build-pipeline/long-check*`, `start_long_check`, `get_long_checks`) | [pipeline-long-checks.md](docs/architecture/pipeline-long-checks.md) |
 | Agent credentials (`core/credentials/`, `credential_*` commands, the credential tools) | [agent-credentials.md](docs/architecture/agent-credentials.md) |
 | Slash-command discovery or dispatch | [native-agent-commands.md](docs/architecture/native-agent-commands.md) and [`bridges/AGENTS.md`](bridges/AGENTS.md#native-slash-commands) |

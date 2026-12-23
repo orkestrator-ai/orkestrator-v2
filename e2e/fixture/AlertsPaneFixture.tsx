@@ -59,6 +59,19 @@ const SOURCES: AlertSource[] = [
     since: ago(55),
     target: { kind: "account", platform: "codex", accountId: "work" },
   },
+  {
+    nodeId: null,
+    title: "“Watch the release” was paused",
+    subtitle: "Automation · webapp",
+    since: ago(18),
+    target: {
+      kind: "automation",
+      scheduleId: "sch_release",
+      noticeId: "sch_release:1:0",
+      notice: "paused",
+      projectId: "webapp",
+    },
+  },
   work("finished", "Agent finished", "webapp", "billing-export", 5),
   work("finished", "Agent finished", "docs", "release-notes", 40, "Mac mini"),
 ];
@@ -66,22 +79,25 @@ const SOURCES: AlertSource[] = [
 const read = { loading: false, failed: [] };
 const everyEnvironment = { ...read, partial: [] };
 const READS: Record<string, AttentionReads> = {
-  full: { environments: everyEnvironment, accounts: read, unavailable: [] },
-  empty: { environments: everyEnvironment, accounts: read, unavailable: [] },
+  full: { environments: everyEnvironment, accounts: read, automations: read, unavailable: [] },
+  empty: { environments: everyEnvironment, accounts: read, automations: read, unavailable: [] },
   loading: UNREAD_ATTENTION,
   failed: {
     environments: { loading: false, failed: ["webapp"], partial: [] },
     accounts: { loading: false, failed: ["this machine"] },
+    automations: { loading: false, failed: ["this machine"] },
     unavailable: [],
   },
   partial: {
     environments: { ...read, partial: ["Mac mini"] },
     accounts: read,
+    automations: read,
     unavailable: [],
   },
   unavailable: {
     environments: everyEnvironment,
     accounts: read,
+    automations: read,
     unavailable: [{ nodeId: leaf, name: "Mac mini", disabled: false }],
   },
 };

@@ -1,3 +1,4 @@
+import { isAutomationTemplateUse } from "@orkestrator/protocol/automation-templates";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import { decodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import { ScheduleInputError, type ScheduleOwner } from "@orkestrator/protocol/scheduled-jobs";
@@ -166,6 +167,33 @@ const scheduleGet: ReadActionHandler<{ scheduleId: string }> = {
   },
 };
 
+const scheduleEvents: ReadActionHandler<{ event?: string; field?: string; projectId?: string }> = {
+  kind: "read",
+  action: "schedule.events",
+  parse(input) {
+    onlyActionKeys(input, "schedule.events");
+    const event = input.event === undefined ? undefined : requiredId(input, "event");
+    const field = input.field === undefined ? undefined : requiredId(input, "field");
+    const projectId = input.projectId === undefined ? undefined : requiredId(input, "projectId");
+    if (field !== undefined && event === undefined) throw invalid("field goes with event");
+    return {
+      ...(event ? { event } : {}),
+      ...(field ? { field } : {}),
+      ...(projectId ? { projectId } : {}),
+    };
+  },
+  async run({ event, field, projectId }, context) {
+    const scheduled = await service(context);
+    if (event && field) {
+      return { result: { choices: await scheduled.choices(event, field, projectId) } };
+    }
+    const catalogue = scheduled.catalogue();
+    const events = event ? catalogue.events.filter((item) => item.name === event) : null;
+    if (events?.length === 0) throw new PublicActionError("not-found", "There is no such event");
+    return { result: events ? { events } : catalogue };
+  },
+};
+
 const scheduleCreate: MutationActionHandler<ScheduleCreateInput> = {
   kind: "mutation",
   action: "schedule.create",
@@ -177,16 +205,21 @@ const scheduleCreate: MutationActionHandler<ScheduleCreateInput> = {
     const value: ScheduleCreateInput = {
       ...parseTiming(input),
       ...(input.paused === true ? { paused: true } : {}),
-      action: parseAction(input.action),
+      // Only a template may leave the action out.
+      ...(input.action === undefined && isAutomationTemplateUse(input.on)
+        ? {}
+        : { action: parseAction(input.action) }),
     };
-    const given = [value.at, value.cron, value.everySeconds].filter((item) => item !== undefined);
-    if (given.length !== 1) throw invalid("Give exactly one of at, cron and everySeconds");
+    const given = [value.on, value.at, value.cron, value.everySeconds].filter(
+      (item) => item !== undefined,
+    );
+    if (given.length !== 1) throw invalid("Give exactly one of on, at, cron and everySeconds");
     return { value, scope: "schedules", intent: value };
   },
   async prepare(input, context) {
     // Refused before admission when the caller could not run the action.
     const scheduled = await service(context);
-    await guarded(() => scheduled.validateFor(actor(context), input.action));
+    await guarded(() => scheduled.validateFor(actor(context), input));
     return {
       async execute(operation) {
         const { job } = await guarded(async () =>
@@ -254,8 +287,10 @@ const scheduleUpdate: MutationActionHandler<{ scheduleId: string; patch: Schedul
     };
     const expectedRevision = optionalInteger(input, "expectedRevision", 0, Number.MAX_SAFE_INTEGER);
     if (expectedRevision !== undefined) patch.expectedRevision = expectedRevision;
-    const timing = [patch.at, patch.cron, patch.everySeconds].filter((item) => item !== undefined);
-    if (timing.length > 1) throw invalid("Give at most one of at, cron and everySeconds");
+    const timing = [patch.on, patch.at, patch.cron, patch.everySeconds].filter(
+      (item) => item !== undefined,
+    );
+    if (timing.length > 1) throw invalid("Give at most one of on, at, cron and everySeconds");
     return {
       value: { scheduleId, patch },
       scope: `schedule:${scheduleId}`,
@@ -286,6 +321,7 @@ const scheduleUpdate: MutationActionHandler<{ scheduleId: string; patch: Schedul
 export const SCHEDULE_HANDLERS: PublicActionHandler[] = [
   scheduleList,
   scheduleGet,
+  scheduleEvents,
   scheduleCreate,
   scheduleUpdate,
   scheduleMutation("schedule.pause", (scheduled, owner, id) => {

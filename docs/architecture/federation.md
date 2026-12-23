@@ -1272,14 +1272,17 @@ button):
     too: questions, then failures, then finished work, oldest first in each,
     over every machine. It leaves out accounts, the tab the message was sent
     from, machines that are not connected and alerts that lead to no tab
-    (setup approval, an environment's own failure, work no tab owns). An
+    (setup approval, an environment's own failure, work no tab owns, what an
+    automation reported). An
     agent's wait whose tab the owner has not named yet is kept: it opens the
     environment, then the tab. If the first choice was settled or its machine
     dropped while the message was sending, the next one chosen opens instead.
     With none left, a brief notice says so and the tab stays; it also says
     when the alerts still list something that is not in a tab.
-  - The pane's filters are Needs you (questions, failures and accounts),
-    Questions, Failures, Accounts and Finished, each with its count. The
+  - The pane's filters are Needs you (questions, failures, accounts and what
+    automations reported), Questions, Failures, Accounts, Automations
+    ([automations.md](automations.md#telling-someone)) and Finished, each with
+    its count. The
     choice is kept per window (`alertsFilterStore`).
   - A question counts until it is answered, even after it was opened, and
     cannot be dismissed while it is asked: hiding it would clear the app icon

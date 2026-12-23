@@ -187,10 +187,34 @@ test("setup approval and a failed environment never stand in for a tab that wait
   ]);
 });
 
+test("what an automation reported is not a tab to go to, and the notice points to Alerts", () => {
+  list({
+    nodeId: null,
+    title: "automation",
+    subtitle: "",
+    since: 1,
+    target: {
+      kind: "automation",
+      scheduleId: "schedule",
+      noticeId: "notice",
+      notice: "result",
+      environmentId: "env-auto",
+    },
+  });
+  const before = selected();
+  openNextAttention(choose());
+  expect(selected()).toBe(before);
+  expect(useAlertsStore.getState().rows[0]).toMatchObject({ read: false });
+  expect(info.mock.calls[0]![1]).toHaveProperty(
+    "description",
+    "Alerts lists something that is not in a tab.",
+  );
+});
+
 test("a wait whose tab is not known yet opens its environment, then that tab's composer", () => {
   const known = source("question", "env-wait", 1);
   const { target } = known;
-  if (target.kind === "account") throw new Error("not an account");
+  if (target.kind === "account" || target.kind === "automation") throw new Error("not a wait");
   const { interactionId: _ask, tabId: _tab, ...unknown } = target;
   list({ ...known, target: { ...unknown, provisional: true } });
   openNextAttention(choose());

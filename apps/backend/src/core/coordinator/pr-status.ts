@@ -259,7 +259,7 @@ export async function nodePrHealth(
 }
 
 /** What a followed PR's state amounts to, before any key is chosen. */
-type PrCondition =
+export type PrCondition =
   | "merged"
   | "closed"
   | "conflicts"
@@ -271,7 +271,7 @@ type PrCondition =
   | "unknown"
   | "none";
 
-function prCondition(reading: CoordinatorPrReading): PrCondition {
+export function prCondition(reading: CoordinatorPrReading): PrCondition {
   if (!reading.prUrl) return "none";
   if (reading.prState === "merged") return "merged";
   if (reading.prState === "closed") return "closed";

@@ -757,7 +757,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           },
           {
             value: "schedules",
-            label: "Scheduling",
+            label: "Automations",
             icon: <CalendarClock className="size-3.5" />,
             panelId: "project-panel-schedules",
           },

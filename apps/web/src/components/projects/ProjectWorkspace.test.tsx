@@ -62,7 +62,7 @@ test("Notes tab shows the project notes editor in its own panel", () => {
   expect(loadNotes).toHaveBeenCalledWith("project");
 });
 
-test("Scheduling tab shows the project's schedules in its own panel", () => {
+test("Automations tab shows the project's schedules in its own panel", () => {
   appCommandStore(uiStore).setState({ projectBoardTab: "schedules" });
   appCommandStore(projectStore).setState({
     projects: [{ id: "project", name: "Acme" } as Project],

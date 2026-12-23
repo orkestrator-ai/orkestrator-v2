@@ -115,3 +115,17 @@ Local log: `/tmp/orkestrator-test-run.n8IyEi/batch2.log.gz`.
   `bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/MailTiles.spec.ts --workers=2`.
 - **Status:** stays `open`. The third record of this one case, desktop only
   since 2026-12-21, so it is worth a case of its own if it is investigated.
+
+## Recurrence 2026-12-23 (worker settings layout review, address findings)
+
+`responsive-machine-settings-d9089790791c-r1` at `b8d0cab79`, merge base
+`0fc289553`. The branch changes the machine settings popup, not the transcript.
+Mobile `e2e/TranscriptArrival.spec.ts:260` "a live authentication failure grows
+its notice and recovery card in one track" sampled 2 animating frames where
+`:281` needs more than 4, in shard 3/3 of the mobile suite (two workers, three
+shards at once, no retries, host load about 15 on 12 cores). The same test
+passed in an earlier complete mobile run and in a rerun of the shard, and the
+complete owner passed with one worker (24 passed, 2.0 min).
+`mise run flaky:recurrence -- 10326 --base
+0fc289553933619d741a145f9b25f690f543647b --registry-ref origin/main` reported
+`open`. No assertion, deadline, retry or skip changed.

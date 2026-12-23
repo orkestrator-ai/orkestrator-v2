@@ -54,11 +54,9 @@ import { copyFile } from "node:fs/promises";
 import path from "node:path";
 
 const MAX_BOOT_ATTEMPTS = 2;
-const READY_TIMEOUT_MS = Number(process.env.ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS ?? 120_000);
+const READY_TIMEOUT_MS = shorterInterval("ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS", 120_000);
 /** `DATABASE_UPGRADE_TIMEOUT_MS` in `packages/protocol/src/backend-startup.ts`. */
-const UPGRADE_TIMEOUT_MS = Number(
-  process.env.ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS ?? 30 * 60_000,
-);
+const UPGRADE_TIMEOUT_MS = shorterInterval("ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS", 30 * 60_000);
 const READY_POLL_MS = shorterInterval("ORKESTRATOR_LAUNCHER_READY_POLL_MS", 500);
 const RETRY_DELAY_MS = Number(process.env.ORKESTRATOR_LAUNCHER_RETRY_DELAY_MS ?? 2_000);
 const CRASH_DELAY_MS = Number(process.env.ORKESTRATOR_LAUNCHER_CRASH_DELAY_MS ?? 5_000);
@@ -95,7 +93,7 @@ function log(message) {
  * A test-only override that can only shorten `fallback`: a positive integer
  * no larger than it. Anything else (empty, not a number, zero, negative,
  * fractional or longer) keeps `fallback` and says so, rather than letting a
- * typo poll every millisecond or stretch the cadence.
+ * typo poll every millisecond, stretch the cadence or, as NaN, never time out.
  */
 function shorterInterval(name, fallback) {
   const raw = process.env[name];
@@ -773,10 +771,17 @@ function publishedReadiness(pid, version) {
   return instance?.pid === pid && instance.appVersion === version;
 }
 
-/** The database upgrade the backend with this pid says it is running, or null. */
+/**
+ * The database upgrade the backend with this pid says it is running, or null.
+ * Only a marker with valid counts extends a boot, by the rule of
+ * `parseDatabaseUpgradeProgress` in `packages/protocol/src/backend-startup.ts`.
+ */
 function runningUpgrade(pid) {
   const upgrade = readJson(layout.upgradeMarker);
-  return pid !== undefined && upgrade?.pid === pid ? upgrade : null;
+  if (pid === undefined || upgrade?.pid !== pid) return null;
+  const { completed, total } = upgrade;
+  if (!Number.isSafeInteger(completed) || !Number.isSafeInteger(total)) return null;
+  return completed >= 0 && completed <= total ? { completed, total } : null;
 }
 
 /**

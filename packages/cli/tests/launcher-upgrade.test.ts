@@ -1,11 +1,12 @@
 /** The launcher's limits while a release upgrades its databases. See the fixture. */
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { DATABASE_UPGRADE_TIMEOUT_MS } from "@orkestrator/protocol/backend-startup";
 import {
   boots,
   cleanUp,
   currentVersion,
+  inData,
   inspect,
   LAUNCHER,
   launcherState,
@@ -23,11 +24,13 @@ import {
 afterEach(cleanUp);
 
 const READY_LIMIT = { ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS: "3000" };
+const READY_DEFAULT = /(?<="ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS", )120_000/;
+const UPGRADE_DEFAULT = /(?<="ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS",\s+)(\d+) \* 60_000/;
 const OLD = { main: 3, outcome: "ready" } as const;
 
 test("the launcher's upgrade limit is the one the desktop uses", () => {
   const source = readFileSync(LAUNCHER, "utf8");
-  const [, minutes] = /UPGRADE_TIMEOUT_MS \?\? (\d+) \* 60_000/.exec(source) ?? [];
+  const [, minutes] = UPGRADE_DEFAULT.exec(source) ?? [];
   expect(Number(minutes) * 60_000).toBe(DATABASE_UPGRADE_TIMEOUT_MS);
 });
 
@@ -89,3 +92,63 @@ test("stopping the service during an upgrade does not count as a failed boot", a
   expect(inspect(MAIN).version).toBe(5);
   expect(recovery()).toBeNull();
 }, 60_000);
+
+/** The launcher with its own limits, not the overrides, short enough to wait for. */
+function shortLauncher(): string {
+  let source = readFileSync(LAUNCHER, "utf8");
+  for (const [limit, ms] of [
+    [READY_DEFAULT, "3_000"],
+    [UPGRADE_DEFAULT, "600"],
+  ] as const) {
+    expect(source).toMatch(limit);
+    source = source.replace(limit, ms);
+  }
+  const file = inData("short-launcher.js");
+  writeFileSync(file, source);
+  return file;
+}
+
+test.each(["30m", "", "Infinity"])(
+  "a release stuck in its upgrade is stopped when the limit is set to %j",
+  async (value) => {
+    await updatedHost(OLD, { main: 5, outcome: "ready", slowMs: 30_000 });
+    start(shortLauncher(), { ...READY_LIMIT, ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS: value });
+    await until(settledOn("1.0.0"));
+    expect(launcherState()?.rollback).toMatchObject({ reason: "database-upgrade" });
+    expect(serviceLog()).toContain(
+      `ignoring ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS=${JSON.stringify(value)}`,
+    );
+  },
+  60_000,
+);
+
+test.each(["30m", "", "Infinity"])(
+  "a release that never gets ready is stopped when the limit is set to %j",
+  async (value) => {
+    await updatedHost(OLD, { main: 3, outcome: "hang" });
+    start(shortLauncher(), { ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS: value });
+    await until(settledOn("1.0.0"));
+    expect(serviceLog()).toContain("2.0.0 missed its readiness deadline");
+    expect(serviceLog()).toContain(
+      `ignoring ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS=${JSON.stringify(value)}`,
+    );
+  },
+  60_000,
+);
+
+test.each([
+  ["no counts", {}],
+  ["counts that are not numbers", { completed: "1", total: "3" }],
+  ["more steps done than there are", { completed: 4, total: 3 }],
+])(
+  "a marker with %s does not extend the readiness limit",
+  async (_what, marker) => {
+    await updatedHost(OLD, { main: 3, outcome: "hang", marker });
+    start(undefined, READY_LIMIT);
+    await until(settledOn("1.0.0"));
+    expect(serviceLog()).toContain("2.0.0 missed its readiness deadline");
+    expect(serviceLog()).not.toContain("is upgrading its database");
+    expect(launcherState()?.rollback).not.toHaveProperty("reason");
+  },
+  60_000,
+);

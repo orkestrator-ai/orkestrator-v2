@@ -301,6 +301,8 @@ Electron leaves host updates to the launcher in this mode.
 - the current and previous releases
 - the last ready version
 - a database upgrade that is running, with its finished steps
+- the failed boots in a row of the current release, until it is ready, with the
+  service log's location and whether a database upgrade passed its limit
 - the last rollback, with each database it restored or left for manual recovery
 
 `service uninstall [--purge]` removes the unit (and, with `--purge`, the

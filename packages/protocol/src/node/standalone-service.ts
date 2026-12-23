@@ -169,7 +169,14 @@ export interface LauncherState {
     reason?: "database-upgrade";
   } | null;
   /** Boots of one release that exited before readiness, in a row, across launcher restarts. */
-  bootFailure: { version: string; exits: number; at: string; installGeneration?: string } | null;
+  bootFailure: {
+    version: string;
+    exits: number;
+    at: string;
+    installGeneration?: string;
+    /** As in `rollback`: the last of these boots was stopped during its database upgrade. */
+    reason?: "database-upgrade";
+  } | null;
 }
 
 /** A release that `service install` activated and that is not going to start. */

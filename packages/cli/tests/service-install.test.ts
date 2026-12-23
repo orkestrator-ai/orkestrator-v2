@@ -185,6 +185,51 @@ test("a database upgrade explains why the service is not ready", async () => {
   expect(io.out.join("")).toContain("running, 1 of 3 steps complete");
 });
 
+test("status explains a failed upgrade that no rollback follows, until the release is ready", async () => {
+  const f = await fixture({ publish: false });
+  await f.run();
+  const layout = standalone.standaloneLayout(f.dataDir);
+  const at = "2026-12-22T10:00:00.000Z";
+  const { installGeneration } = standalone.readServiceConfig(layout)!;
+  const failed = { version: "9.9.9", exits: 3, at, installGeneration, reason: "database-upgrade" };
+  const status = async (bootFailure: unknown) => {
+    writeFileSync(
+      layout.stateFile,
+      JSON.stringify({ version: 1, installGeneration, lastReadyVersion: null, bootFailure }),
+    );
+    const [human, json] = await Promise.all(
+      ["human", "json"].map(async (output) => {
+        const io = captureIo(f.box.env, f.box.root);
+        const args = ["service", "status", "--data-dir", f.dataDir, "--output", output];
+        expect(await runClient(args, { io, version: "9.9.9" })).toBe(0);
+        return io.out.join("");
+      }),
+    );
+    return { human: human!, result: JSON.parse(json!).result };
+  };
+
+  const upgrade = await status(failed);
+  expect(upgrade.result).toMatchObject({ bootFailure: failed, rollback: null });
+  expect(upgrade.human).toContain(`failed at ${at} (3 in a row)`);
+  expect(upgrade.human).toContain("its database upgrade did not finish in time");
+  expect(upgrade.human).toContain(path.join(layout.logs, "service.log"));
+
+  const other = await status({ ...failed, reason: undefined });
+  expect(other.human).toContain(`failed at ${at} (3 in a row)`);
+  expect(other.human).not.toContain("database upgrade");
+
+  // Ready since, or about another release or an earlier install.
+  for (const stale of [
+    null,
+    { ...failed, version: "9.9.8" },
+    { ...failed, installGeneration: "earlier" },
+  ]) {
+    const { human, result } = await status(stale);
+    expect(result.bootFailure).toBeNull();
+    expect(human).not.toContain("last start");
+  }
+});
+
 function installedArgs(dataDir: string): string[] {
   return JSON.parse(readFileSync(path.join(dataDir, "backend", "service.json"), "utf8")).args;
 }

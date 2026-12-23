@@ -713,6 +713,15 @@ export const serviceCommands: CommandSpec[] = [
       const running = installed ? runManager(serviceManagerCommands(unit).status, true).ok : false;
       const current = service.linkedVersion(layout.current);
       const previous = service.linkedVersion(layout.previous);
+      // Of the release and install the launcher is starting now; readiness clears it.
+      const failure = state.bootFailure;
+      const bootFailure =
+        failure &&
+        failure.version === current &&
+        failure.installGeneration === config?.installGeneration
+          ? failure
+          : null;
+      const serviceLog = path.join(layout.logs, "service.log");
       const result = {
         dataDir,
         installed,
@@ -726,6 +735,7 @@ export const serviceCommands: CommandSpec[] = [
         args: service.effectiveServiceArguments(config, current, previous),
         lastReadyVersion: state.lastReadyVersion,
         rollback: state.rollback,
+        bootFailure,
         databaseUpgrade: service.readDatabaseUpgrade(layout),
       };
       return {
@@ -750,12 +760,24 @@ export const serviceCommands: CommandSpec[] = [
                 ] as [string, string],
               ]
             : []),
+          ...(result.bootFailure
+            ? [
+                [
+                  "last start",
+                  `failed at ${result.bootFailure.at} (${result.bootFailure.exits} in a row)${
+                    result.bootFailure.reason === "database-upgrade"
+                      ? "; its database upgrade did not finish in time"
+                      : ""
+                  } (log: ${serviceLog})`,
+                ] as [string, string],
+              ]
+            : []),
           [
             "last rollback",
             result.rollback
               ? `${result.rollback.failedVersion} → ${result.rollback.restoredVersion} at ${result.rollback.at}${
                   result.rollback.reason === "database-upgrade"
-                    ? `; its database upgrade did not finish in time (log: ${path.join(layout.logs, "service.log")})`
+                    ? `; its database upgrade did not finish in time (log: ${serviceLog})`
                     : ""
                 }`
               : "none",

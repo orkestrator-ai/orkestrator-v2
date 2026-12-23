@@ -56,6 +56,8 @@ export interface Release {
   later?: Outcome;
   /** How long its last main migration blocks the process, as a large upgrade does. */
   slowMs?: number;
+  /** Written as the upgrade marker, with its process, once the databases are open. */
+  marker?: Record<string, unknown>;
 }
 
 const ENTRY = `
@@ -95,6 +97,9 @@ function open(file, target, prefix) {
 }
 const databases = [open("orkestrator.sqlite", release.main, "pre-migration")];
 if (release.ledger) databases.push(open("change-tracking.sqlite", release.ledger, "change-tracking-pre-migration"));
+if (release.marker) {
+  writeFileSync(standaloneLayout(dataDir).upgradeMarker, JSON.stringify({ pid: process.pid, ...release.marker }));
+}
 if (outcome === "crash") process.exit(1);
 if (outcome === "delete-then-crash") {
   rmSync(path.join(dataDir, "orkestrator.sqlite"));

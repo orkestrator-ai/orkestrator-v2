@@ -36,6 +36,8 @@ test("counts output that arrives while find is open without moving the reader", 
   await page.keyboard.press("Control+Shift+F");
   const bar = page.getByRole("search", { name: "Find in terminal" });
   await page.getByRole("textbox", { name: "Find in terminal" }).fill("error");
+  // The search code loads on the first open. Before that, Enter has no match to leave.
+  await expect(bar).toContainText("4 of 4");
   await page.keyboard.press("Enter");
   await expect(bar).toContainText("3 of 4");
   const row = await page.getByTestId("terminal-viewport-row").textContent();

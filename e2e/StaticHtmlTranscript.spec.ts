@@ -102,11 +102,17 @@ test.describe("static documents in the virtualized transcript", () => {
     const iframe = page.locator(staticCard(3)).locator(RENDERED);
     // Bring the control to mid-screen first, so the click itself scrolls nothing:
     // Playwright scrolls to reach one that the composer covers.
-    const control = (await frame.locator("summary").boundingBox())!;
-    await page
-      .locator(SCROLLER)
-      .evaluate((scroller, y) => scroller.scrollBy(0, y - scroller.clientHeight / 2), control.y);
-    await page.waitForTimeout(200);
+    // The jump may still be settling and take this scroll back, so scroll until it holds.
+    await expect(async () => {
+      const control = (await frame.locator("summary").boundingBox())!;
+      const middle = await page.locator(SCROLLER).evaluate((scroller, y) => {
+        scroller.scrollBy(0, y - scroller.clientHeight / 2);
+        return scroller.clientHeight / 2;
+      }, control.y);
+      await page.waitForTimeout(200);
+      const held = (await frame.locator("summary").boundingBox())!;
+      expect(Math.abs(held.y - middle)).toBeLessThanOrEqual(2);
+    }).toPass();
     const before = await iframe.boundingBox();
     const heightBefore = before!.height;
     await frame.locator("summary").click();

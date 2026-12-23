@@ -12,7 +12,14 @@ import {
   type WorkKind,
   type WorkRecord,
 } from "@orkestrator/protocol/work-history";
-import { reviewHasEnded, summarizeBuild, summarizeReview } from "../work-history/index.js";
+import {
+  lastActivityAt,
+  reviewHasEnded,
+  reviewLastStartedAt,
+  summarizeBuild,
+  summarizeReview,
+} from "../work-history/index.js";
+import { safeUrl } from "../work-history/safe-text.js";
 import type { StorageContext } from "./context.js";
 import type { StorageRepositories } from "./repositories.js";
 import { isRecord, type PersistedBuildPipeline } from "./shared.js";
@@ -47,6 +54,9 @@ interface RowHead {
   at: string;
 }
 
+/** {@link RowHead.at} of a row. */
+const endOf = ({ endedAt, recordedAt }: { endedAt?: unknown; recordedAt?: unknown }) =>
+  String(endedAt && endedAt !== UNKNOWN ? endedAt : recordedAt);
 const rowKey = (kind: string, id: string) => `${kind}:${id}`;
 /** Newest first; the key settles records that ended in the same millisecond. */
 const cursorOf = (head: RowHead) => `${head.at}|${head.key}`;
@@ -70,6 +80,8 @@ export class WorkHistoryRepository {
   private sweptAt = Number.NEGATIVE_INFINITY;
   /** Test clock. */
   now: () => Date = () => new Date();
+  /** Test limit. */
+  maxRows = MAX_WORK_HISTORY_ROWS;
 
   constructor(
     private readonly context: StorageContext,
@@ -107,7 +119,7 @@ export class WorkHistoryRepository {
     }
   }
 
-  /** Records Multi Reviews about to be deleted, given as stored. */
+  /** Records Multi Reviews that are being deleted, given as stored. */
   async noteReviewsDeleted(records: readonly unknown[]): Promise<void> {
     for (const value of records) {
       if (!isRecord(value) || typeof value.id !== "string") continue;
@@ -131,8 +143,13 @@ export class WorkHistoryRepository {
   }
 
   private async recordBuild(record: PersistedBuildPipeline): Promise<void> {
+    const summary = await this.summaryOfBuild(record);
+    if (summary) await this.write(summary);
+  }
+
+  private async summaryOfBuild(record: PersistedBuildPipeline): Promise<WorkRecord | undefined> {
     const phase = phaseOf(record.snapshot);
-    if (typeof phase !== "string") return;
+    if (typeof phase !== "string") return undefined;
     const pipeline = record.snapshot as unknown as BuildPipeline;
     const task = pipeline.taskId
       ? await this.repos.kanban.getKanbanTask(pipeline.taskId, record.projectId).catch(() => null)
@@ -142,24 +159,32 @@ export class WorkHistoryRepository {
       : null;
     // A finished or paused build ended when it got there; a running one, now.
     const ended = buildHasEnded(phase) || phase === "paused";
-    await this.write(
-      summarizeBuild(record, pipeline, {
-        now: this.now(),
-        endedAt: ended ? record.activityEndedAt : this.now().toISOString(),
-        environment,
-        ticketNumber: task?.ticketNumber,
-        change: this.changeSize(record.environmentId),
-      }),
-    );
+    return summarizeBuild(record, pipeline, {
+      now: this.now(),
+      endedAt: ended ? record.activityEndedAt : this.now().toISOString(),
+      environment,
+      ticketNumber: task?.ticketNumber,
+      change: this.changeSize(record.environmentId),
+    });
   }
 
-  /** `endedAt` is the time of the save that ended it; a later save keeps the first one. */
+  /** `endedAt` is the time of the save that may have ended it; see {@link merged}. */
   private async recordReview(
     record: PersistedMultiReviewWorkflow,
     endedAt?: string,
   ): Promise<void> {
+    const summary = await this.summaryOfReview(record, endedAt);
+    if (!summary) return;
+    const workflow = record.snapshot as unknown as MultiReviewWorkflow;
+    await this.write(summary, { lastStartedAt: reviewLastStartedAt(workflow) });
+  }
+
+  private async summaryOfReview(
+    record: PersistedMultiReviewWorkflow,
+    endedAt?: string,
+  ): Promise<WorkRecord | undefined> {
     const phase = phaseOf(record.snapshot);
-    if (typeof phase !== "string") return;
+    if (typeof phase !== "string") return undefined;
     const workflow = record.snapshot as unknown as MultiReviewWorkflow;
     const environment = await this.repos.projects.getEnvironment(record.environmentId);
     const ended =
@@ -169,16 +194,13 @@ export class WorkHistoryRepository {
         : phase === "paused"
           ? record.updatedAt
           : this.now().toISOString());
-    await this.write(
-      summarizeReview(record, workflow, {
-        now: this.now(),
-        endedAt: ended,
-        environment,
-        ticket: this.ticketOfBuild(workflow.projectId, environment?.buildPipelineId),
-        change: this.changeSize(record.environmentId),
-      }),
-      { keepFirstEnd: true },
-    );
+    return summarizeReview(record, workflow, {
+      now: this.now(),
+      endedAt: ended,
+      environment,
+      ticket: this.ticketOfBuild(workflow.projectId, environment?.buildPipelineId),
+      change: this.changeSize(record.environmentId),
+    });
   }
 
   /** A Multi Review names no ticket; the build that made its environment may have. */
@@ -195,13 +217,18 @@ export class WorkHistoryRepository {
     return isWorkRecord(value) ? value : undefined;
   }
 
-  private async write(next: WorkRecord, options: { keepFirstEnd?: boolean } = {}): Promise<void> {
-    // Its rows leave with the project, so nothing may arrive after it is gone.
-    if (!(await this.repos.projects.getProject(next.projectId))) return;
+  private async write(next: WorkRecord, review?: ReviewAttempt): Promise<void> {
+    const cutoff = this.cutoff();
     this.context.updateStoreRow<void>(this.file(), rowKey(next.kind, next.id), (current) => {
+      // Its rows leave in the transaction that removes the project, so this
+      // check, in the transaction that writes one, leaves none behind.
+      if (!this.context.loadStoreRow(this.context.file("projects.json"), next.projectId))
+        return { result: undefined };
       const previous = isWorkRecord(current) ? current : undefined;
-      const value = previous ? merged(previous, next, options.keepFirstEnd === true) : next;
-      return isDeepStrictEqual(value, current)
+      const value = previous ? merged(previous, next, review) : next;
+      // The sweep removed it, or is about to. Its record being saved or deleted
+      // so much later does not make the work recent.
+      return isDeepStrictEqual(value, current) || isPast(value, cutoff)
         ? { result: undefined }
         : { result: undefined, value };
     });
@@ -222,7 +249,7 @@ export class WorkHistoryRepository {
               key: rowKey(kind, id),
               kind,
               id,
-              at: String(endedAt && endedAt !== UNKNOWN ? endedAt : recordedAt),
+              at: endOf({ endedAt, recordedAt }),
             },
           ]
         : [],
@@ -295,9 +322,11 @@ export class WorkHistoryRepository {
   }
 
   /**
-   * At most hourly: removes records past ninety days, then records finished
-   * work that has none. That is work that finished before this store existed,
-   * or whose summary could not be written at the time.
+   * At most hourly: removes records past ninety days, records finished work
+   * that has none, and keeps the newest {@link MAX_WORK_HISTORY_ROWS} of both.
+   * Work without a record finished before this store existed, or its summary
+   * could not be written at the time. What this leaves out, for its age or for
+   * the limit, the next sweep leaves out again without writing it.
    */
   async sweepWorkHistory(): Promise<void> {
     const now = this.now().getTime();
@@ -305,43 +334,109 @@ export class WorkHistoryRepository {
     this.sweptAt = now;
     const cutoff = this.cutoff();
     const owners = this.context.listStoreRowOwners(this.file())?.owners ?? [];
-    const heads = owners.flatMap((owner) => this.heads(owner)).sort(newestFirst);
-    const kept = new Set<string>();
-    for (const head of heads) {
-      if (head.at >= cutoff && kept.size < MAX_WORK_HISTORY_ROWS) kept.add(head.key);
-      else this.deleteRow(head.key);
-    }
-    for (const state of await this.repos.buildPipelines.listBuildPipelineStates()) {
-      if (!buildHasEnded(state.phase) || kept.has(rowKey("build", state.id))) continue;
-      const record = await this.repos.buildPipelines.getBuildPipeline(state.id);
-      if (record && record.updatedAt >= cutoff) await this.noteBuildSaved(record);
-    }
-    for (const record of await this.repos.reviews.listAllMultiReviewWorkflows()) {
-      if (!reviewHasEnded(phaseOf(record.snapshot)) || record.updatedAt < cutoff) continue;
-      if (kept.has(rowKey("multi-review", record.id))) continue;
+    const stored = owners.flatMap((owner) => this.heads(owner));
+    const recent = stored.filter((head) => head.at >= cutoff);
+    const known = new Set(recent.map((head) => head.key));
+    const missing = await this.unrecordedWork(known, cutoff);
+    const kept = new Set(
+      [...recent, ...missing]
+        .sort(newestFirst)
+        .slice(0, this.maxRows)
+        .map((head) => head.key),
+    );
+    for (const head of stored) if (!kept.has(head.key)) this.deleteRow(head);
+    for (const head of missing) {
+      if (!kept.has(head.key)) continue;
+      if (head.kind === "build") {
+        const record = await this.repos.buildPipelines.getBuildPipeline(head.id);
+        if (record) await this.noteBuildSaved(record);
+        continue;
+      }
+      const record = await this.repos.reviews.getMultiReviewWorkflow(head.id);
+      if (!record || !reviewHasEnded(phaseOf(record.snapshot))) continue;
       // Its last save may be much later than its end, so that time is not used.
       await this.attempt("multi-review", record.id, () => this.recordReview(record));
     }
   }
 
-  private deleteRow(key: string): void {
-    this.context.updateStoreRow<void>(this.file(), key, (current) =>
-      current === undefined ? { result: undefined } : { result: undefined, delete: true },
+  /** Finished work since `cutoff` that is still stored and has no record. */
+  private async unrecordedWork(known: ReadonlySet<string>, cutoff: string): Promise<RowHead[]> {
+    const found: RowHead[] = [];
+    const consider = async (
+      kind: WorkKind,
+      record: { id: string; updatedAt: string },
+      summarize: () => Promise<WorkRecord | undefined>,
+    ) => {
+      if (record.updatedAt < cutoff) return;
+      await this.attempt(kind, record.id, async () => {
+        const summary = await summarize();
+        if (!summary || isPast(summary, cutoff)) return;
+        found.push({ key: rowKey(kind, record.id), kind, id: record.id, at: endOf(summary) });
+      });
+    };
+    for (const state of await this.repos.buildPipelines.listBuildPipelineStates()) {
+      if (!buildHasEnded(state.phase) || known.has(rowKey("build", state.id))) continue;
+      const record = await this.repos.buildPipelines.getBuildPipeline(state.id);
+      if (record) await consider("build", record, () => this.summaryOfBuild(record));
+    }
+    for (const record of await this.repos.reviews.listAllMultiReviewWorkflows()) {
+      if (!reviewHasEnded(phaseOf(record.snapshot))) continue;
+      if (known.has(rowKey("multi-review", record.id))) continue;
+      await consider("multi-review", record, () => this.summaryOfReview(record));
+    }
+    return found;
+  }
+
+  /** Deletes the row as it was read; one whose work has ended again since stays. */
+  private deleteRow(head: RowHead): void {
+    this.context.updateStoreRow<void>(this.file(), head.key, (current) =>
+      isRecord(current) && endOf(current) === head.at
+        ? { result: undefined, delete: true }
+        : { result: undefined },
     );
   }
 
   deleteWorkHistoryForProject(projectId: string): void {
-    for (const head of this.heads(projectId)) this.deleteRow(head.key);
+    for (const head of this.heads(projectId)) this.deleteRow(head);
   }
 }
 
-/** What an earlier write knew and this one no longer can, once the environment is going. */
-function merged(previous: WorkRecord, next: WorkRecord, keepFirstEnd: boolean): WorkRecord {
-  const sameEnd =
-    keepFirstEnd &&
+/** What a write for a Multi Review knows beyond its summary. */
+interface ReviewAttempt {
+  /** When anything in it last started. */
+  lastStartedAt: string | undefined;
+}
+
+/** Whether the work is older than history goes back, whenever its record was last saved. */
+function isPast(record: WorkRecord, cutoff: string): boolean {
+  if (record.endedAt !== UNKNOWN && record.endedAt < cutoff) return true;
+  // Unfinished work ends when it is deleted, however long it lay still, and a
+  // build records its own end. A Multi Review's may only be its last save.
+  if (record.outcome === "stopped") return false;
+  if (record.kind === "build" && record.endedAt !== UNKNOWN) return false;
+  const active = lastActivityAt(record);
+  return active !== undefined && active < cutoff;
+}
+
+/**
+ * `next`, with what an earlier write knew and this one no longer can, once the
+ * environment is going.
+ *
+ * A Multi Review records no end of its own, so `next` ends at the save that
+ * wrote it. When nothing has started since the end already recorded, that save
+ * only edited or abandoned a review that was over, and the recorded end stands.
+ */
+function merged(previous: WorkRecord, next: WorkRecord, review?: ReviewAttempt): WorkRecord {
+  const over =
+    review !== undefined &&
     previous.endedAt !== UNKNOWN &&
-    previous.outcome === next.outcome &&
-    previous.reachedStep === next.reachedStep;
+    previous.reachedStep === next.reachedStep &&
+    (review.lastStartedAt === undefined || review.lastStartedAt <= previous.endedAt);
+  const sameEnd = over && previous.outcome === next.outcome;
+  const abandoned =
+    over &&
+    next.outcome === "cancelled" &&
+    (previous.outcome === "completed" || previous.outcome === "failed");
   const ticket =
     next.ticket === UNKNOWN
       ? previous.ticket
@@ -357,7 +452,7 @@ function merged(previous: WorkRecord, next: WorkRecord, keepFirstEnd: boolean): 
       ? previous.pullRequest
       : next.pullRequest;
   return {
-    ...next,
+    ...(abandoned ? previous : next),
     ...(sameEnd ? { endedAt: previous.endedAt, elapsedMs: previous.elapsedMs } : {}),
     environmentName:
       next.environmentName === UNKNOWN ? previous.environmentName : next.environmentName,
@@ -368,17 +463,23 @@ function merged(previous: WorkRecord, next: WorkRecord, keepFirstEnd: boolean): 
   };
 }
 
-/** A pull request opened or merged after the work ended, while the environment is still here. */
+/**
+ * The record with its pull request as it is now, while the environment is
+ * still here: one opened after the work ended is its own, as it would be if
+ * the record were written now.
+ */
 function withLivePullRequest(
   record: WorkRecord,
   environment: { prUrl?: string | null; prState?: string | null } | undefined,
 ): WorkRecord {
-  const state = environment?.prState;
-  if (state !== "open" && state !== "merged" && state !== "closed") return record;
-  if (typeof record.pullRequest !== "object" || record.pullRequest.url !== environment?.prUrl) {
-    return record;
-  }
-  return { ...record, pullRequest: { ...record.pullRequest, state } };
+  const url = safeUrl(environment?.prUrl);
+  if (!url) return record;
+  const recorded = typeof record.pullRequest === "object" ? record.pullRequest : undefined;
+  if (recorded && recorded.url !== url) return record;
+  const live = environment?.prState;
+  const state =
+    live === "open" || live === "merged" || live === "closed" ? live : (recorded?.state ?? UNKNOWN);
+  return { ...record, pullRequest: { url, state } };
 }
 
 /**

@@ -429,6 +429,8 @@ export interface PipelineValidationCommandSummary {
   id: string;
   /** Bounded to {@link MAX_PIPELINE_VALIDATION_SUMMARY_TEXT_LENGTH}. */
   command: string;
+  /** What ran instead of {@link command}, when that differed; bounded like it. */
+  executedCommand?: string;
   status: ReviewValidationRun["results"][number]["status"];
   exitCode: number | null;
   /** Running time; {@link queuedMs} is not in it. */
@@ -2673,6 +2675,7 @@ function isPipelineValidationCommandSummary(
     isNonBlankString(value.id) &&
     value.id.length <= 64 &&
     isBoundedSummaryText(value.command) &&
+    (value.executedCommand === undefined || isBoundedSummaryText(value.executedCommand)) &&
     VALIDATION_RESULT_STATUSES.has(value.status as string) &&
     (value.exitCode === null || Number.isSafeInteger(value.exitCode)) &&
     isNonNegativeInteger(value.durationMs) &&

@@ -165,6 +165,94 @@ describe("the work history", () => {
     }, "pipeline-1");
   });
 
+  test("a Multi Review that runs a step again ends when that ends", async () => {
+    await withProject(async (storage) => {
+      const store = (overrides = {}) =>
+        storage.saveMultiReviewWorkflow("review-1", "environment-1", 1, review(overrides));
+      const first = await store();
+      await Bun.sleep(5);
+      await store({ phase: "consolidating" });
+      const again = new Date().toISOString();
+      await Bun.sleep(5);
+      const rerun = {
+        stepRuntimes: {
+          ...review().stepRuntimes,
+          consolidate: { startedAt: again, completedAt: new Date().toISOString() },
+        },
+      };
+      const second = await store(rerun);
+      expect(second.updatedAt > first.updatedAt).toBe(true);
+      const ended = await list(storage);
+      expect(ended).toMatchObject([
+        {
+          outcome: "completed",
+          endedAt: second.updatedAt,
+          elapsedMs: Date.parse(second.updatedAt) - Date.parse(minute(0)),
+        },
+      ]);
+      // A save that ran nothing keeps that end.
+      await Bun.sleep(5);
+      await store({ ...rerun, autoPr: true });
+      expect(await list(storage)).toEqual(ended);
+    });
+  });
+
+  test.each([
+    ["failed", "failed"],
+    ["ready", "completed"],
+  ] as const)("abandoning a %s Multi Review leaves it %s", async (phase, outcome) => {
+    await withProject(async (storage) => {
+      const store = (overrides = {}) =>
+        storage.saveMultiReviewWorkflow("review-1", "environment-1", 1, review(overrides));
+      const ended = await store({ phase });
+      const before = await list(storage);
+      expect(before).toMatchObject([{ outcome, endedAt: ended.updatedAt }]);
+      await Bun.sleep(5);
+      await store({ phase: "cancelling" });
+      await store({ phase: "cancelled" });
+      expect(await list(storage)).toEqual(before);
+      await storage.deleteMultiReviewWorkflow("review-1");
+      expect(await list(storage)).toEqual(before);
+    });
+  });
+
+  test("a Multi Review cancelled after a retry or in Address Findings is cancelled", async () => {
+    await withProject(async (storage) => {
+      for (const [id, step] of [
+        ["retried", "consolidate"],
+        ["addressing", "address-findings"],
+      ] as const) {
+        const store = (overrides = {}) =>
+          storage.saveMultiReviewWorkflow(id, "environment-1", 1, review({ id, ...overrides }));
+        await store({ phase: step === "consolidate" ? "failed" : "ready" });
+        await Bun.sleep(5);
+        const startedAt = new Date().toISOString();
+        const cancelled = await store({
+          phase: "cancelled",
+          stepRuntimes: { ...review().stepRuntimes, [step]: { startedAt } },
+        });
+        expect((await list(storage)).find((record) => record.id === id)).toMatchObject({
+          outcome: "cancelled",
+          endedAt: cancelled.updatedAt,
+        });
+      }
+    });
+  });
+
+  test("a deleted Multi Review that was still running is recorded as stopped", async () => {
+    await withProject(async (storage) => {
+      await storage.saveMultiReviewWorkflow(
+        "review-1",
+        "environment-1",
+        1,
+        review({ phase: "reviewing" }),
+      );
+      await storage.deleteMultiReviewWorkflow("review-1");
+      expect(await storage.getMultiReviewWorkflow("review-1")).toBeNull();
+      expect(await list(storage)).toMatchObject([{ id: "review-1", outcome: "stopped" }]);
+    });
+  });
+
   test("a summary that cannot be written stops neither a save nor a deletion", async () => {
     await withProject(async (storage) => {
       const internals = storageInternals(storage);
@@ -219,6 +307,101 @@ describe("the work history", () => {
     });
   });
 
+  test("the sweep leaves expired work out while its own record is still stored", async () => {
+    await withProject(async (storage) => {
+      const old = Date.now() - 91 * DAY;
+      const at = (minutes: number) => new Date(old + minutes * 60_000).toISOString();
+      const stored = () => readStoredValue(storage.getDataDir(), "work-history.json");
+      // Both ended long ago and were edited just now.
+      await save(storage, finished());
+      const pipelines = readStoredValue(storage.getDataDir(), "build-pipelines.json") as Record<
+        string,
+        object
+      >;
+      seedStore(storage.getDataDir(), "build-pipelines.json", {
+        "pipeline-1": { ...pipelines["pipeline-1"], activityEndedAt: at(30) },
+      });
+      const [record] = await list(storage);
+      seedStore(storage.getDataDir(), "work-history.json", {
+        "build:pipeline-1": { ...record!, endedAt: at(30) },
+      });
+      const over = {
+        validationRun: undefined,
+        reviewers: [],
+        stepRuntimes: { consolidate: { startedAt: at(20), completedAt: at(24) } },
+      };
+      await storage.saveMultiReviewWorkflow("review-1", "environment-1", 1, review(over));
+      expect(Object.keys(stored() as object)).toEqual(["build:pipeline-1"]);
+
+      const write = spyOn(
+        storageInternals(storage).repos.workHistory as never as { write(): Promise<void> },
+        "write",
+      );
+      try {
+        for (const hours of [0, 2]) {
+          setNow(storage, Date.now() + hours * 60 * 60 * 1_000);
+          await storage.workHistory.sweepWorkHistory();
+          expect(stored()).toEqual({});
+        }
+        expect(write).not.toHaveBeenCalled();
+      } finally {
+        write.mockRestore();
+      }
+      expect(await storage.getBuildPipeline("pipeline-1")).not.toBeNull();
+      expect(await storage.getMultiReviewWorkflow("review-1")).not.toBeNull();
+    });
+  });
+
+  test("the sweep holds the row limit over records and missing ones together", async () => {
+    await withProject(async (storage) => {
+      storageInternals(storage).repos.workHistory.maxRows = 2;
+      for (let index = 0; index < 4; index += 1) {
+        await save(storage, finished({ id: `pipeline-${index}` }));
+        await Bun.sleep(3);
+      }
+      // Two have a record, the oldest and the newest; two do not.
+      const rows = readStoredValue(storage.getDataDir(), "work-history.json") as Record<
+        string,
+        unknown
+      >;
+      seedStore(storage.getDataDir(), "work-history.json", {
+        "build:pipeline-0": rows["build:pipeline-0"],
+        "build:pipeline-3": rows["build:pipeline-3"],
+      });
+      for (const hours of [0, 2]) {
+        setNow(storage, Date.now() + hours * 60 * 60 * 1_000);
+        await storage.workHistory.sweepWorkHistory();
+        expect(
+          Object.keys(
+            readStoredValue(storage.getDataDir(), "work-history.json") as object,
+          ).toSorted(),
+        ).toEqual(["build:pipeline-2", "build:pipeline-3"]);
+      }
+    });
+  });
+
+  test("the sweep leaves a row alone that was written again while it looked", async () => {
+    await withProject(async (storage) => {
+      await save(storage, finished());
+      const { repos } = storageInternals(storage);
+      const [record] = await list(storage);
+      const expired = { ...record!, endedAt: new Date(Date.now() - 91 * DAY).toISOString() };
+      seedStore(storage.getDataDir(), "work-history.json", { "build:pipeline-1": expired });
+      const states = spyOn(repos.buildPipelines, "listBuildPipelineStates");
+      states.mockImplementation(async () => {
+        // Between the sweep's read of the rows and its deletes.
+        await save(storage, finished());
+        return [];
+      });
+      try {
+        await storage.workHistory.sweepWorkHistory();
+      } finally {
+        states.mockRestore();
+      }
+      expect(await list(storage)).toMatchObject([{ id: "pipeline-1", outcome: "completed" }]);
+    });
+  });
+
   test("the sweep records finished work that has no record yet", async () => {
     await withProject(async (storage) => {
       await save(storage, finished());
@@ -256,6 +439,40 @@ describe("the work history", () => {
       ]);
       expect(second.nextBefore).toBeUndefined();
       expect(await storage.workHistory.listRecentWork("project-2")).toMatchObject({ work: [] });
+    });
+  });
+
+  test("shows a pull request opened after the work ended", async () => {
+    await withProject(async (storage) => {
+      await storage.saveMultiReviewWorkflow("review-1", "environment-1", 1, review());
+      expect(await list(storage)).toMatchObject([{ pullRequest: "none" }]);
+      await storage.updateEnvironment("environment-1", { prUrl: PR, prState: "open" });
+      expect(await list(storage)).toMatchObject([{ pullRequest: { url: PR, state: "open" } }]);
+    });
+  });
+
+  test("work that ends while its project is removed leaves no record", async () => {
+    await withProject(async (storage) => {
+      await save(storage, finished());
+      const record = (await storage.getBuildPipeline("pipeline-1"))!;
+      const { repos } = storageInternals(storage);
+      const stored = () => readStoredValue(storage.getDataDir(), "work-history.json");
+      // The last cleanup that is awaited before the project's own row goes.
+      const cleanup = spyOn(repos.homeStatusRounds, "deleteHomeStatusRepliesForProject");
+      let during: unknown;
+      cleanup.mockImplementation(async () => {
+        await repos.workHistory.noteBuildSaved({ ...record, id: "pipeline-2" });
+        during = stored();
+      });
+      try {
+        await storage.removeProject("project-1");
+      } finally {
+        cleanup.mockRestore();
+      }
+      expect(during).toHaveProperty(["build:pipeline-2"]);
+      expect(stored()).toEqual({});
+      await repos.workHistory.noteBuildSaved(record);
+      expect(stored()).toEqual({});
     });
   });
 

@@ -16,9 +16,9 @@ take, and why" can be answered after the environments are deleted.
 | --- | --- |
 | `kind`, `id`, `projectId`, `environmentId`, `environmentName` | What it was |
 | `ticket` | Id, number (board number, Linear identifier or GitHub issue number) and title. A Multi Review has the ticket of the build that made its environment, when that build has a record |
-| `startedAt`, `endedAt`, `elapsedMs` | A Multi Review ends when its report is ready, and again when Address Findings ends |
+| `startedAt`, `endedAt`, `elapsedMs` | A Multi Review ends when its report is ready, and again when a step that ran after that ends |
 | `outcome` | `completed`, `failed`, `cancelled`, or `stopped` when its environment or record was deleted first |
-| `reachedStep`, `failureKind` | The step it was on when it ended, and the kind of failure |
+| `reachedStep`, `failureKind` | The step it was on when it ended, never a long check running beside it, and the kind of failure |
 | `rounds`, `testOrder`, `change` | Rounds, when its tests ran, and files, additions and deletions |
 | `steps` | Every step of every round with its start, end and result. Reviewers of one pass are one step with a count. A step a restart replaced is `superseded` |
 | `tests.runs` | Each test run with its commands: result, exit code, running time, waiting time, test counts |
@@ -35,12 +35,17 @@ Rules for the format:
   exceed the run's `elapsedMs`. Only test steps measure waiting; it is `unknown`
   for agent steps.
 - **No content.** No prompts, code, file contents, test output, error text or
-  secrets. A command keeps its first line only, without inline code, values of
-  environment assignments or secret flags, and at most 300 characters
-  (`work-history/safe-text.ts`). A new field that could hold any of these does
-  not belong here.
-- **Bounded.** At most 200 steps, 40 runs, 40 commands per run and 64 KiB;
-  `omitted` and `omittedCommands` count what was left out.
+  secrets. A command keeps what is known to be harmless, not whatever does not
+  look like a secret: a listed build or test tool keeps its script name, flags,
+  and arguments that name a file, a package or a number; any other program,
+  shells included, keeps only its name (`bash` also a `.sh` file it runs).
+  Values of environment assignments, piped and inline text, and all lines but
+  the first are left out and show as `…`, and at most 300 characters are kept
+  (`work-history/safe-command.ts`). To show more of a tool's commands, add the
+  tool there. A new field that could hold any of these does not belong here.
+- **Bounded.** At most 200 steps, 40 runs, 40 commands per run and 64 KiB of
+  UTF-8, reached by leaving out the oldest runs, then commands of the last run,
+  then the oldest steps; `omitted` and `omittedCommands` count them.
 
 ## When it is written
 
@@ -50,11 +55,16 @@ there:
 
 - a save that leaves a build `complete` or `failed`, or a Multi Review `ready`,
   `interactive`, `completed`, `cancelled` or `failed`;
-- just before a record is deleted, alone or with its environment. This catches
-  unfinished work and a pull request merged since.
+- when a record is deleted, alone or with its environment. This catches
+  unfinished work and a pull request merged since. A Multi Review deleted alone
+  is recorded right after its row goes, from the row that was removed, so the
+  delete reads it once.
 
 A later write replaces the row but keeps what only an earlier one could know,
-such as the size of a change whose worktree is being removed.
+such as the size of a change whose worktree is being removed. A Multi Review
+records no end of its own, so its end is the save that ended it. While nothing
+in it has started since, later saves keep that end, and abandoning it keeps its
+outcome too: a ready review stays `completed` and a failed one `failed`.
 
 These calls never throw. A record that cannot be written logs
 `work-history.record-failed` and the save, merge or deletion goes on.
@@ -63,13 +73,16 @@ These calls never throw. A record that cannot be written logs
 
 One row per piece of work in the `work-history` store, owned by its project. The
 maintenance job sweeps at most hourly: it removes records 90 days after the work
-ended (5,000 rows at most, oldest first) and writes missing records for finished
-work that is still stored. Expired records are hidden from reads at once. A
-project's records are deleted with the project.
+ended and writes missing records for finished work that is still stored, keeping
+the newest 5,000 of both together. The age is that of the work, not of its
+record's last save, so expired work is not recorded again while its own record
+remains. Expired records are hidden from reads at once. A project's records are
+deleted in the transaction that deletes the project, and none is written after.
 
 `list_recent_work` answers newest first, 5 records unless asked for up to 50,
 and pages with `nextBefore`. Work that is running again is left out until it
-ends. While the environment exists, the pull request's state is the current one.
+ends. While the environment exists, the pull request is the current one, also
+when it was opened after the work ended.
 Coordinators and their side agents have it as a tool for their own project, with
 `nodeId` for a connected machine: each machine keeps the history of the work it
 ran.

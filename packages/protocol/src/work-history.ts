@@ -84,7 +84,7 @@ const TestCountsSchema = Schema.Struct({
 });
 
 const TestCommandSchema = Schema.Struct({
-  /** Its first line, shortened, without values that could be secrets or inline code. */
+  /** Its first line, reduced to a known tool with its flags and files, or a program's name. */
   command: text,
   result: Schema.Literals(WORK_STEP_RESULTS),
   exitCode: count,

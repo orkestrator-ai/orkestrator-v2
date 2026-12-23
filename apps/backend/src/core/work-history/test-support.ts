@@ -4,8 +4,11 @@ import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 /** Content no record may ever hold, planted in every free-text field of the fixtures. */
 export const PRIVATE = "PRIVATE-CONTENT";
 
+/** Yesterday, so the work is always recent enough to be kept. */
+const START = Math.floor(Date.now() / 60_000) * 60_000 - 24 * 60 * 60_000;
+
 /** `minute(5)` is five minutes into the work. */
-export const minute = (at: number): string => new Date(Date.UTC(2026, 11, 1, 10, at)).toISOString();
+export const minute = (at: number): string => new Date(START + at * 60_000).toISOString();
 
 export function session(
   phase: PipelineSession["phase"],

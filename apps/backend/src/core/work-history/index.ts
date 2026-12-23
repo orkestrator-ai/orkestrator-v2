@@ -3,4 +3,11 @@
  * (docs/architecture/work-history.md). The store is
  * `storage/work-history.ts`.
  */
-export { reviewHasEnded, summarizeBuild, summarizeReview, type WorkContext } from "./summary.js";
+export {
+  lastActivityAt,
+  reviewHasEnded,
+  reviewLastStartedAt,
+  summarizeBuild,
+  summarizeReview,
+  type WorkContext,
+} from "./summary.js";

@@ -28,7 +28,8 @@ import {
   type WorkTestCommand,
   type WorkTestRun,
 } from "@orkestrator/protocol/work-history";
-import { safeCommand, safeText, safeUrl } from "./safe-text.js";
+import { safeCommand } from "./safe-command.js";
+import { safeText, safeUrl } from "./safe-text.js";
 
 /** Serialized size one record may have; the oldest test runs go first. */
 export const MAX_WORK_RECORD_BYTES = 64 * 1024;
@@ -51,6 +52,8 @@ export interface WorkContext {
 }
 
 type Count = number | Unknown;
+
+const LONG_CHECK = "long-check";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -278,9 +281,12 @@ function changeSize(context: WorkContext, reviewPackage: unknown): WorkRecord["c
   };
 }
 
-/** Bounds the lists, then drops the oldest runs until the record fits. */
+/**
+ * Bounds the lists, then leaves out more until the record fits: the oldest
+ * runs, then commands of the run that is left, then the oldest steps.
+ */
 function bounded(record: WorkRecord): WorkRecord {
-  const steps = record.steps.slice(-WORK_HISTORY_LIMITS.steps);
+  let steps = record.steps.slice(-WORK_HISTORY_LIMITS.steps);
   let runs = record.tests.runs.slice(-WORK_HISTORY_LIMITS.runs);
   const build = (): WorkRecord => {
     const omitted = {
@@ -295,8 +301,19 @@ function bounded(record: WorkRecord): WorkRecord {
     };
   };
   let result = build();
-  while (runs.length > 1 && Buffer.byteLength(JSON.stringify(result)) > MAX_WORK_RECORD_BYTES) {
-    runs = runs.slice(1);
+  while (Buffer.byteLength(JSON.stringify(result)) > MAX_WORK_RECORD_BYTES) {
+    const run = runs[0];
+    if (runs.length > 1) runs = runs.slice(1);
+    else if (run?.commands.length) {
+      runs = [
+        {
+          ...run,
+          commands: run.commands.slice(0, -1),
+          omittedCommands: (run.omittedCommands ?? 0) + 1,
+        },
+      ];
+    } else if (steps.length > 0) steps = steps.slice(1);
+    else break;
     result = build();
   }
   return result;
@@ -391,10 +408,16 @@ function phaseStep(phase: BuildPhase | undefined, pipeline: BuildPipeline): stri
   }
 }
 
+/**
+ * Whether the work itself was in this step. A long check runs beside the step
+ * that started it, and a superseded step is history.
+ */
+const inForeground = (entry: WorkStep) =>
+  entry.result !== "superseded" && entry.step !== LONG_CHECK;
+
 /** The live step that started last. */
 function lastStep(steps: readonly WorkStep[]): string | undefined {
-  return steps.findLast((entry) => entry.result !== "superseded" && entry.startedAt !== UNKNOWN)
-    ?.step;
+  return steps.findLast((entry) => inForeground(entry) && entry.startedAt !== UNKNOWN)?.step;
 }
 
 function buildTicket(pipeline: BuildPipeline, number: string | undefined): WorkRecord["ticket"] {
@@ -415,7 +438,7 @@ function buildTicket(pipeline: BuildPipeline, number: string | undefined): WorkR
 /** A step still open when the work ended ended with it. */
 function closeLastStep(steps: WorkStep[], outcome: WorkOutcome): WorkStep[] {
   if (outcome !== "failed" && outcome !== "cancelled") return steps;
-  const index = steps.findLastIndex((entry) => entry.result !== "superseded");
+  const index = steps.findLastIndex(inForeground);
   const last = steps[index];
   return last?.result === "unfinished" && !last.runId
     ? steps.with(index, { ...last, result: outcome })
@@ -457,7 +480,7 @@ export function summarizeBuild(
       ...list(pipeline.longChecks).map((check) =>
         testRun(
           { ...(isRecord(check.run) ? check.run : {}), id: check.id, startedAt: check.startedAt },
-          { round: roundOf(check.iteration), source: "long-check" },
+          { round: roundOf(check.iteration), source: LONG_CHECK },
         ),
       ),
     ]),
@@ -571,6 +594,29 @@ function reviewersStep(workflow: MultiReviewWorkflow): WorkStep | undefined {
   });
 }
 
+/** When anything in this Multi Review last started; a retry starts something again. */
+export function reviewLastStartedAt(workflow: MultiReviewWorkflow): string | undefined {
+  const { stepRuntimes, validationRun } = workflow;
+  return [
+    ...(isRecord(stepRuntimes) ? Object.values(stepRuntimes) : []),
+    ...list(workflow.reviewers),
+    validationRun,
+  ]
+    .map((entry) => time(isRecord(entry) ? entry.startedAt : undefined))
+    .filter((at) => at !== UNKNOWN)
+    .sort()
+    .at(-1);
+}
+
+/** When the work last did something: its latest known step time. */
+export function lastActivityAt(record: WorkRecord): string | undefined {
+  return record.steps
+    .flatMap((entry) => [entry.startedAt, entry.endedAt])
+    .filter((at) => at !== UNKNOWN)
+    .sort()
+    .at(-1);
+}
+
 export function summarizeReview(
   record: { id: string; environmentId: string },
   workflow: MultiReviewWorkflow,
@@ -612,11 +658,15 @@ export function summarizeReview(
     (outcome === "stopped" && running ? REVIEW_PHASE_STEPS[running] : undefined) ??
     lastStep(steps) ??
     UNKNOWN;
-  const lastEnd = steps
-    .map((entry) => entry.endedAt)
-    .filter((at) => at !== UNKNOWN)
-    .sort()
-    .at(-1);
+  // A last step nobody saw end leaves the end unknown; an earlier step's is not it.
+  const lastEnd =
+    steps.at(-1)?.endedAt === UNKNOWN
+      ? undefined
+      : steps
+          .map((entry) => entry.endedAt)
+          .filter((at) => at !== UNKNOWN)
+          .sort()
+          .at(-1);
   const endedAt = time(context.endedAt ?? (outcome === "stopped" ? undefined : lastEnd));
   const selected = selectedTests(source.changeTests);
   return bounded({

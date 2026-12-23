@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isWorkRecord, WORK_HISTORY_LIMITS } from "@orkestrator/protocol/work-history";
+import { summarizeValidationRun } from "../build-pipeline/validation-history.js";
 import { MAX_WORK_RECORD_BYTES, summarizeBuild, summarizeReview } from "./summary.js";
 import { build, minute, PRIVATE, review, session, testRun } from "./test-support.js";
 
@@ -325,6 +326,50 @@ describe("a build", () => {
     expect(summary(build({ source })).ticket).toMatchObject({ number: "ENG-7" });
   });
 
+  test("cancelled beside a long check ends in its own step, not in the check", () => {
+    const record = summary(
+      build({
+        phase: "failed",
+        cancelledAt: minute(30),
+        sessions: [session("build", 5, undefined)],
+        longChecks: [
+          {
+            id: "long-check-1",
+            name: PRIVATE,
+            phase: "build",
+            iteration: 0,
+            sessionKey: "build-5",
+            status: "incomplete",
+            startedAt: minute(10),
+            settledAt: minute(30),
+            run: testRun("long-check-1", 10, 30, [{ command: "bun run parity" }], {
+              status: "cancelled",
+            }),
+          },
+        ],
+      }),
+    );
+    expect(record).toMatchObject({ outcome: "cancelled", reachedStep: "build" });
+    expect(record.steps.map(({ step, result }) => [step, result])).toEqual([
+      ["setup", "completed"],
+      ["build", "cancelled"],
+      ["long-check", "cancelled"],
+    ]);
+    expect(record.tests.runs).toMatchObject([{ id: "long-check-1", source: "long-check" }]);
+  });
+
+  test("shows the command that ran, also once a later round archived the run", () => {
+    const run = testRun("run-1", 15, 21, [
+      { command: "mise run test", executedCommand: "bun test ./a.test.ts" },
+    ]);
+    const live = summary(build({ validationRun: run }));
+    const archived = summary(
+      build({ validationHistory: [summarizeValidationRun(run, 0, false)!], iteration: 1 }),
+    );
+    expect(live.tests.runs[0]!.commands[0]!.command).toBe("bun test ./a.test.ts");
+    expect(archived.tests.runs[0]!.commands[0]!.command).toBe("bun test ./a.test.ts");
+  });
+
   test("stays within its size, dropping the oldest runs", () => {
     const record = summary(
       build({
@@ -335,7 +380,9 @@ describe("a build", () => {
             `run-${index}`,
             index,
             index + 1,
-            Array.from({ length: 60 }, () => ({ command: `run ${"x".repeat(900)}` })),
+            Array.from({ length: 60 }, () => ({
+              command: `bun test ${"./a.test.ts ".repeat(90)}`,
+            })),
           ),
         })) as never,
       }),
@@ -344,6 +391,42 @@ describe("a build", () => {
     expect(record.steps).toHaveLength(WORK_HISTORY_LIMITS.steps);
     expect(record.tests.runs.at(-1)).toMatchObject({ id: "run-49", omittedCommands: 20 });
     expect(record.omitted!.runs).toBe(50 - record.tests.runs.length);
+  });
+
+  test("stays within its size in bytes when one run and the steps are too much", () => {
+    // Three bytes a character, so a count of characters would let it through.
+    const record = summary(
+      build({
+        sessions: Array.from({ length: 200 }, (_, index) => session("rework", index, index + 1)),
+        validationRun: testRun(
+          "run-1",
+          300,
+          301,
+          Array.from({ length: 40 }, () => ({
+            command: `bun test ./${"測".repeat(130)}/a.ts ./${"測".repeat(130)}/b.ts`,
+          })),
+        ),
+      }),
+    );
+    expect(Buffer.byteLength(JSON.stringify(record))).toBeLessThanOrEqual(MAX_WORK_RECORD_BYTES);
+    const [run] = record.tests.runs;
+    expect(run!.commands[0]!.command).toContain("測");
+    expect(run!.omittedCommands).toBe(40 - run!.commands.length);
+    expect(run!.omittedCommands).toBeGreaterThan(0);
+
+    // Steps alone can be too much: each names its run.
+    const steps = summary(
+      build({
+        rewinds: Array.from({ length: 200 }, (_, index) => ({
+          fromIteration: 0,
+          validationRun: testRun(`${index}-${"測".repeat(230)}`, index, index + 1, []),
+        })) as never,
+      }),
+    );
+    expect(Buffer.byteLength(JSON.stringify(steps))).toBeLessThanOrEqual(MAX_WORK_RECORD_BYTES);
+    // 200 runs and the setup step went in; the newest steps are the ones kept.
+    expect(steps.omitted!.steps).toBe(201 - steps.steps.length);
+    expect(steps.steps.at(-1)!.runId).toStartWith("199-");
   });
 });
 
@@ -363,13 +446,56 @@ describe("commands", () => {
     expect(stored(`bun -e "console.log('${PRIVATE}')"`)).toBe("bun -e …");
     expect(stored(`python3 -c '${PRIVATE}' && ls`)).toBe("python3 -c …");
     expect(stored(`bun --eval=${PRIVATE}`)).toBe("bun --eval=…");
-    expect(stored(`bash <<'EOF'\n${PRIVATE}\nEOF`)).toBe("bash <<…");
-    expect(stored(`set -e\n${PRIVATE}`)).toBe("set -e …");
-    expect(stored(`deploy --token ${PRIVATE} --dry-run`)).toBe("deploy --token … --dry-run");
-    expect(stored(`curl -H "Authorization: ${PRIVATE}" https://example.invalid`)).toBe(
-      "curl -H … https://example.invalid",
+    expect(stored(`set -e\n${PRIVATE}`)).toBe("set …");
+    expect(stored(`bun test ${"./a.test.ts ".repeat(90)}`)).toHaveLength(
+      WORK_HISTORY_LIMITS.command,
     );
-    expect(stored("x".repeat(2_000))).toHaveLength(WORK_HISTORY_LIMITS.command);
+  });
+
+  test("keep how a tool was called, through task runners and wrappers", () => {
+    for (const command of [
+      "cd apps/web && bun run --cwd apps/web typecheck",
+      "mise run test:logged -- --name web -- mise run test:files -- --parallel=4 ./a.test.ts",
+      "timeout 600 npx vitest run src/a.test.ts --reporter=junit",
+      "python3 -m pytest tests/unit",
+      "go test ./... -run TestFoo",
+      "cargo test my_test -- --nocapture",
+      "make -j8 test",
+    ]) {
+      expect(stored(command)).toBe(command);
+    }
+  });
+
+  test.each([
+    // Shells: the program is the argument.
+    [`bash -c 'echo ${PRIVATE} | tool login --password-stdin'`, "bash …"],
+    [`sh -lc "${PRIVATE}"`, "sh …"],
+    [`/bin/zsh -c ${PRIVATE}`, "/bin/zsh …"],
+    [`fish -c '${PRIVATE}'`, "fish …"],
+    [`pwsh -Command ${PRIVATE}`, "pwsh …"],
+    [`powershell.exe -EncodedCommand ${PRIVATE}`, "powershell.exe …"],
+    [`cmd /c ${PRIVATE}`, "cmd …"],
+    [`bash scripts/run.sh ${PRIVATE}`, "bash scripts/run.sh …"],
+    [`mise exec -- bash -c '${PRIVATE}'`, "mise exec -- bash …"],
+    [`CI=1 npx sh -c ${PRIVATE}`, "CI=… npx sh …"],
+    // Input: a pipe, a here-document, a here-string, a substitution.
+    [`echo ${PRIVATE} | tool login --password-stdin`, "echo … | tool …"],
+    [`printf ${PRIVATE} | bun run deploy`, "printf … | bun run deploy"],
+    [`bash <<'EOF'\n${PRIVATE}\nEOF`, "bash …"],
+    [`bun run login <<< ${PRIVATE}`, "bun run login …"],
+    [`bun test $(echo ${PRIVATE})`, "bun test …"],
+    [`bun test ${PRIVATE}\\ ${PRIVATE}`, "bun test …"],
+    [`bun test "${PRIVATE}`, "bun test …"],
+    // Arguments nobody can vouch for.
+    [`deploy --token ${PRIVATE} --dry-run`, "deploy …"],
+    [`curl -H "Authorization: ${PRIVATE}" https://example.invalid`, "curl …"],
+    [`docker login -u me -p ${PRIVATE}`, "docker …"],
+    [`bun run deploy ${PRIVATE}`, "bun run deploy …"],
+    [`bun run deploy --otp ${PRIVATE}`, "bun run deploy --otp …"],
+    [`bun run deploy --auth-token=${PRIVATE}`, "bun run deploy --auth-token=…"],
+    [`node -p${PRIVATE}`, "node …"],
+  ])("%s is kept as %s", (command, expected) => {
+    expect(stored(command)).toBe(expected);
   });
 });
 
@@ -437,6 +563,22 @@ describe("a Multi Review", () => {
       outcome: "stopped",
       reachedStep: "address-findings",
       endedAt: minute(40),
+    });
+  });
+
+  test("whose last step nobody saw end has an unknown end, not an earlier step's", () => {
+    const [running] = review().reviewers;
+    expect(
+      reviewed({
+        phase: "cancelled",
+        stepRuntimes: { prepare: { startedAt: minute(0), completedAt: minute(3) } },
+        reviewers: [{ ...running!, status: "cancelled", completedAt: undefined }],
+      }),
+    ).toMatchObject({
+      outcome: "cancelled",
+      reachedStep: "review",
+      endedAt: "unknown",
+      elapsedMs: "unknown",
     });
   });
 });

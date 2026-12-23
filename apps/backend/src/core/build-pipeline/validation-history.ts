@@ -53,6 +53,9 @@ export function summarizeValidationRun(
     commands: run.results.map((result) => ({
       id: result.id,
       command: bounded(result.command),
+      ...(result.executedCommand === undefined
+        ? {}
+        : { executedCommand: bounded(result.executedCommand) }),
       // A stopped run's unfinished commands never finished.
       status:
         status === "cancelled" &&

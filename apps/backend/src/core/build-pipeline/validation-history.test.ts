@@ -74,6 +74,21 @@ describe("validation history", () => {
     expect(summary.commands[1]).not.toHaveProperty("queuedMs");
   });
 
+  test("a summary keeps the command that ran in place of the planned one, bounded", () => {
+    const substituted = run("run-1");
+    substituted.results[0] = {
+      ...substituted.results[0]!,
+      executedCommand: `bun test ${"x".repeat(5_000)}`,
+    };
+    const summary = summarizeValidationRun(substituted, 0, false)!;
+    expect(summary.commands[0]!.command).toBe("mise run test");
+    expect(summary.commands[0]!.executedCommand).toStartWith("bun test x");
+    expect(summary.commands[0]!.executedCommand).toHaveLength(
+      MAX_PIPELINE_VALIDATION_SUMMARY_TEXT_LENGTH,
+    );
+    expect(summary.commands[1]).not.toHaveProperty("executedCommand");
+  });
+
   test("a run stopped before it finished reads as cancelled with unfinished commands incomplete", () => {
     const stopped = run("run-1", { status: "running", completedAt: undefined });
     stopped.results[1] = { ...stopped.results[1]!, status: "running", exitCode: null };

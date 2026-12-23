@@ -976,6 +976,23 @@ function permissionToolNames(params: JsonObject, recorded?: RecordedPermissionTo
   return names;
 }
 
+/**
+ * Whether a permission request is the agent's own switch to plan mode: Grok's
+ * tool by name, or ACP's `switch_mode` kind while the session is not planning
+ * (a switch out of plan mode is never held back).
+ */
+function isPlanModeSwitch(
+  state: SessionState,
+  params: JsonObject,
+  recorded?: RecordedPermissionTool,
+): boolean {
+  const call = isObject(params.toolCall) ? params.toolCall : undefined;
+  return (
+    (call?.kind === "switch_mode" && state.sessionConfig?.composer.selectedModeId !== "plan") ||
+    permissionToolNames(params, recorded).some((name) => name.toLowerCase() === "enter_plan_mode")
+  );
+}
+
 function explicitlyDeniedPermissionTool(
   params: JsonObject,
   policy: NativeAgentExecutionPolicy | undefined,
@@ -1113,6 +1130,14 @@ export function attachChild(state: SessionState, child: AcpProcess): void {
       ? (acpToolSourceStates.get(recorded)?.toolArgs ?? recorded.toolArgs)
       : undefined;
     const recordedTool = recorded ? { name: recorded.toolName, input: recordedInput } : undefined;
+    // Refused before every approval branch: `auto-approve` would grant it.
+    if (state.preventPlanMode && isPlanModeSwitch(state, params, recordedTool)) {
+      state.policyDeniedRequests = (state.policyDeniedRequests ?? 0) + 1;
+      state.planModeRefused = true;
+      recordAcpToolApproval(state, toolCallId, "denied");
+      child.respond(requestId, policyDenialOutcome(params));
+      return;
+    }
     const toolDenied = explicitlyDeniedPermissionTool(params, policy, recordedTool);
     const attemptAllow = toolDenied
       ? undefined
@@ -1138,6 +1163,7 @@ export function attachChild(state: SessionState, child: AcpProcess): void {
     }
     if (policy?.approvals === "deny") {
       state.policyDeniedRequests = (state.policyDeniedRequests ?? 0) + 1;
+      state.planModeRefused = false;
       recordAcpToolApproval(state, toolCallId, "denied");
       child.respond(requestId, policyDenialOutcome(params));
       return;
@@ -1545,6 +1571,12 @@ export function parkGrokInteraction(
     finish({ outcome: "cancelled" });
   };
 
+  if (method.endsWith("exit_plan_mode") && state.preventPlanMode) {
+    // Grok entered plan mode without asking in a turn that has nobody to approve
+    // a plan. Leaving plan mode is its way back to the work it was asked for.
+    child.respond(requestId, { outcome: "approved" });
+    return;
+  }
   if (method.endsWith("exit_plan_mode")) {
     const rawPlan = typeof params.planContent === "string" ? params.planContent : "";
     const plan = rawPlan.slice(0, AGENT_INTERACTION_LIMITS.maxTextLength);

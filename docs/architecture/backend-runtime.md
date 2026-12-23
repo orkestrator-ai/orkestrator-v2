@@ -177,6 +177,19 @@ its log like any non-record line). A phase is
 announced as it begins, so it says nothing about readiness; only the ready
 line does.
 
+A database upgrade adds lines of another type, one before its first step, one
+after each step and one at its end:
+
+```json
+{"type":"orkestrator-backend-upgrade","state":"running","completed":1,"total":3}
+{"type":"orkestrator-backend-upgrade","state":"ended"}
+```
+
+They are written from inside the synchronous migration and carry counts only.
+While one runs, the desktop does not count the time against its readiness limit
+([storage.md](storage.md#migrations)). A desktop from before them logs them like
+any other line.
+
 ## Workload priority
 
 Agent and build work runs at nice 10 (`WORKLOAD_NICE`, `process-priority.ts`) so

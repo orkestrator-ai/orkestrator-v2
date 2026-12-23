@@ -2,6 +2,7 @@ import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { OrkestratorButton } from "@/components/layout/OrkestratorButton";
 import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { AlertsButton, preloadFilesPanel } from "@/components/files-panel/LazyFilesPanel";
+import { KeepAwakeButton } from "./KeepAwakeButton";
 import { isEnvironmentOwnedBranch } from "@orkestrator/protocol/environment-branch";
 import { DesignLaunchButton } from "@/components/design/DesignLaunchButton";
 import { RunGraphButton } from "@/components/graph-launch/RunGraphButton";
@@ -1668,6 +1669,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
               {!isGrid && deleteEnvironmentControl}
 
               {isGrid && <AlertsButton mobile />}
+              {isGrid && <KeepAwakeButton mobile />}
               {(isGrid || canToggleFilesPanel) && (
                 <ToolbarTooltipTrigger
                   align="end"

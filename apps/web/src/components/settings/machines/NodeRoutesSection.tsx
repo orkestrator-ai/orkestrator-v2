@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Globe, Loader2, Plus, Terminal, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import type { NodeRoute, NodeView } from "@orkestrator/protocol/command-nodes";
+import type { NodeConnectionState, NodeRoute, NodeView } from "@orkestrator/protocol/command-nodes";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
 import { Switch } from "@/components/ui/switch";
 import { nodeErrorText, updateNode } from "@/lib/backend/command-nodes";
-import { FormError, MachineSection, TokenInput } from "./machine-ui";
+import { FormError, MachineSection, TokenInput, useSectionDisclosure } from "./machine-ui";
 
 function routeText(route: NodeRoute): string {
   return route.kind === "https"
@@ -23,18 +23,33 @@ function orderedRoutes(node: NodeView): NodeRoute[] {
   return [...ordered, ...node.routes.filter((route) => !node.routeOrder.includes(route.id))];
 }
 
+/** States that say nothing is wrong with how the machine is reached. */
+const SETTLED_STATES: readonly NodeConnectionState[] = ["connected", "connecting", "disabled"];
+
+/** Whether the address or token may need fixing, so the section must not be folded. */
+function needsAttention(node: NodeView): boolean {
+  return (
+    !node.hasCredential ||
+    node.attachment.status === "refused" ||
+    !SETTLED_STATES.includes(node.connection.state)
+  );
+}
+
 /**
  * How the command node reaches a registered machine: its addresses (HTTPS
  * or SSH, tried in order) and its gateway token. Every route is verified
  * with the hello before use; the token is sent once and never shown again.
+ * `collapsible` folds it to the address in use while the connection is sound.
  */
 export function NodeRoutesSection({
   node,
   disabled,
+  collapsible = false,
   onSaved,
 }: {
   node: NodeView;
   disabled?: boolean;
+  collapsible?: boolean;
   onSaved: () => void;
 }) {
   const [routes, setRoutes] = useState<NodeRoute[]>(() => orderedRoutes(node));
@@ -97,11 +112,26 @@ export function NodeRoutesSection({
   };
 
   const busy = saving || disabled === true;
+  const shown = routes.find((route) => route.id === activeRouteId) ?? routes[0];
+  // Typed values survive folding, so the summary says they are still there.
+  const unsaved = dirty || origin.trim() !== "" || destination.trim() !== "";
+  const disclosure = useSectionDisclosure({
+    enabled: collapsible,
+    attention: needsAttention(node) || error !== null,
+    summary: [
+      shown && routeText(shown),
+      routes.length > 1 && `${routes.length} addresses`,
+      unsaved && "Unsaved changes",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
   return (
     <MachineSection
       title="Address and connection"
       description="Addresses are tried in this order. One that reaches a different machine, or fails a host-key or certificate check, is blocked rather than skipped."
       testId="machine-node-routes"
+      disclosure={disclosure}
     >
       <ul className="divide-y divide-zinc-800/70 rounded-md border border-zinc-800/70">
         {routes.map((route, index) => (

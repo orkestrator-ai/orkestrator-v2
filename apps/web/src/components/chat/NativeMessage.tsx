@@ -65,6 +65,7 @@ import { MailTile } from "./MailTile";
 import { AccountSwitchNotice } from "./AccountSwitchNotice";
 import { PullRequestUpdateNotice } from "./PullRequestUpdateNotice";
 import { GoalStatusRow, GoalTurnTile } from "./GoalTile";
+import { PlanDecisionRow } from "./PlanDecisionRow";
 import { SuborkGroup } from "./SuborkGroup";
 import { structuredReviewJsonPayload } from "@/lib/chat/json-payload";
 import { WebAnnotationRequestChip, webAnnotationMarkerFor } from "./WebAnnotationRequestChip";
@@ -336,6 +337,16 @@ export const NativeMessage = memo(function NativeMessage({
         status={message.goalStatus}
         text={message.content}
         expansionKey={`goal-status:${stableAgentExpansionScope}:${message.id}`}
+        timestampLabel={formatTranscriptTimestamp(message.createdAt, localDay)}
+      />
+    );
+  }
+
+  if (message.planDecision) {
+    return (
+      <PlanDecisionRow
+        decision={message.planDecision}
+        text={message.content}
         timestampLabel={formatTranscriptTimestamp(message.createdAt, localDay)}
       />
     );

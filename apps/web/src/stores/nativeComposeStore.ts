@@ -1,3 +1,4 @@
+import type { NextAttention } from "@/lib/next-attention";
 import type { StoreApi } from "zustand/vanilla";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { AgentConversationMode } from "@orkestrator/protocol/native-agent";
@@ -83,6 +84,8 @@ export interface NativeComposeDraft {
     behindSend?: boolean;
     /** Sent with "Interrupt and send". */
     interrupt?: boolean;
+    /** Sent with "Send and go to next": where to go once it is accepted. */
+    next?: NextAttention;
   };
   /**
    * Renderer correlation for a dispatch whose acknowledgement may be lost.

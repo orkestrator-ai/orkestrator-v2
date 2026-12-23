@@ -1,14 +1,9 @@
+import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import { isRecord, paneLayoutLeaves } from "../storage/index.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { isTmuxModeEnabled } from "@orkestrator/protocol/agent-settings";
-import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
-import {
-  APPROVE_PLAN_PROMPT,
-  extractPlanMarkdown,
-  implementPlanPrompt,
-  ADDRESS_ALL_REVIEW_PROMPT,
-} from "@orkestrator/protocol/git-workflow-prompts";
+import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 import { nativeTabLogicalSessionKey } from "@orkestrator/protocol/public-api-resources";
 import {
   buildTerminalAgentLaunchCommand,
@@ -18,7 +13,6 @@ import {
   listTabActionsCommand,
   finishSessionForkCommand,
   getTabActionCommand,
-  reviewDigest,
   startReviewedPromptCommand,
   startSessionForkCommand,
   startTabLaunchCommand,
@@ -26,111 +20,9 @@ import {
 import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
 import { forkDestination, tabOperation, type Advance } from "../public-api/index.js";
 import type { PublicOperationRecord } from "../public-api/index.js";
+import { reviewedSource, sendReviewedPrompt } from "../reviewed-prompt.js";
 import type { CommandContext, CommandRegistrar, RegistryDependencies } from "./index.js";
-import { resetAgentMailBudget } from "./registry-mail.js";
 import { launchTerminalJob } from "./terminal-job-launch.js";
-
-async function source(
-  command: CommandContext,
-  args: { agent: string; environmentId: string; tabId: string; sessionId: string },
-) {
-  const { environmentId, agent, tabId, sessionId } = args;
-  if (!isAgentPlatform(agent) || !sessionId.trim() || !command.nativeAgents)
-    throw new Error("Session unavailable");
-  const logicalSessionKey = nativeTabLogicalSessionKey(environmentId, tabId);
-  const session = await command.storage.getNativeAgentSessionAfterMutations(
-    nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
-  );
-  if (
-    !session ||
-    session.providerSessionId !== sessionId ||
-    session.executionPolicy === "coordinator-read-only" ||
-    session.origin !== "interactive-native"
-  )
-    throw new Error("Session changed or cannot accept interactive work");
-  const identity = { agent, environmentId, logicalSessionKey };
-  const projection = await command.nativeAgents.getProjection(identity);
-  if (
-    !projection ||
-    projection.sessionId !== sessionId ||
-    projection.turn.phase !== "idle" ||
-    projection.interactions.length
-  )
-    throw new Error("Session is no longer idle");
-  return { identity, projection, session, service: command.nativeAgents };
-}
-
-interface PlanPart {
-  toolName?: string;
-  toolUseId?: string;
-  toolState?: string;
-  toolDenied?: boolean;
-  toolArgs?: Record<string, unknown>;
-  toolOutput?: string;
-  detailRef?: string;
-  toolArgsDetailRef?: string;
-  sourceMessageId?: string;
-  sourcePartId?: string;
-}
-interface ReviewRow {
-  role?: string;
-  id?: string;
-  planReview?: boolean;
-  parts?: PlanPart[];
-}
-
-// A card can precede the last assistant row. Resolve the newest plan in
-// this turn, including a deferred tool body, before accepting the reviewed text.
-async function confirmImplementation(
-  target: Awaited<ReturnType<typeof source>>,
-  messages: unknown[],
-  implementation: string,
-) {
-  const rows = messages as ReviewRow[];
-  const turn = rows.slice(rows.findLastIndex((row) => row.role === "user") + 1);
-  const plans = turn.flatMap((row) =>
-    row.role !== "assistant"
-      ? []
-      : (row.parts ?? []).flatMap((part, index) =>
-          !part.toolDenied && /^create_?plan$/i.test(part.toolName ?? "")
-            ? [{ part, index, row }]
-            : [],
-        ),
-  );
-  const latest = plans.at(-1);
-  if (
-    latest &&
-    (latest.part.toolState === "failure" ||
-      latest.part.toolState === "pending" ||
-      latest.row.planReview === false)
-  )
-    throw new Error("Plan unavailable");
-  // The generic approval names no plan body. It is valid with no plan card, and
-  // with a finished one: the pinned review card sends it when the structured
-  // card's own actions are off screen. The review digest still binds the turn.
-  if (implementation === APPROVE_PLAN_PROMPT) return;
-  if (!latest) throw new Error("Plan missing");
-  const { part, index, row } = latest;
-  const detail = (detailRef: string) =>
-    target.service.getProjectionToolDetails({ ...target.identity, detailRef });
-  const args = part.toolArgsDetailRef
-    ? (await detail(part.toolArgsDetailRef)).toolArgs
-    : part.toolArgs;
-  const output = part.detailRef ? (await detail(part.detailRef)).toolOutput : part.toolOutput;
-  const body = extractPlanMarkdown(args, output);
-  const key = part.toolUseId
-    ? "tool:" + part.toolUseId
-    : part.sourcePartId
-      ? "source:" + JSON.stringify([part.sourceMessageId ?? row.id, part.sourcePartId])
-      : "part:" + JSON.stringify([row.id, [index]]);
-  // Revision numbers are local to complete history. The key and body are authoritative.
-  const match = /^Exit plan mode and implement plan revision (\d+) /.exec(implementation);
-  const expected = implementPlanPrompt(
-    { key, revision: match ? Number(match[1]) : undefined },
-    body,
-  );
-  if (!body.trim() || expected !== implementation) throw new Error("Plan changed");
-}
 
 function adopt(command: CommandContext, environmentId: string) {
   return async (row: PublicOperationRecord, advance: Advance) => {
@@ -185,7 +77,7 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
     // It is never stored with the receipt, so a replay falls back to the display.
     let draft: string | undefined;
     const receipt = await op.start(args, async (row, advance) => {
-      const { identity, service } = await source(command, args);
+      const { identity, service } = await reviewedSource(command, args);
       if (args.messageId !== undefined && (!args.messageId.trim() || args.messageId.length > 1024))
         throw new Error("Invalid fork boundary");
       await advance("forking");
@@ -246,101 +138,12 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
         );
         return;
       }
-      const target = await source(command, args);
-      const { identity, projection, service, session } = target;
-      const verify = async (view: typeof projection) => {
-        const last = view.messages.findLast(
-          (m) =>
-            typeof m === "object" &&
-            m &&
-            "role" in m &&
-            (m.role === "assistant" || m.role === "user"),
-        ) as
-          | { role?: string; id?: string; planReview?: boolean; parts?: { toolName?: string }[] }
-          | undefined;
-        if (
-          view.sessionId !== args.sessionId ||
-          view.turn.phase !== "idle" ||
-          view.interactions.length ||
-          last?.role !== "assistant" ||
-          last.id !== args.messageId ||
-          reviewDigest(last) !== args.reviewHash
-        )
-          throw new Error("The reviewed message changed");
-        if (kind === "implement")
-          await confirmImplementation(target, view.messages, args.implementation ?? "");
-        if (
-          kind === "implement" &&
-          last.planReview !== true &&
-          !(
-            identity.agent === "cursor" &&
-            last.planReview !== false &&
-            last.parts?.some((p) => /^create_?plan$/i.test(p.toolName ?? ""))
-          )
-        )
-          throw new Error("No plan to implement");
-      };
       const prompt = kind === "implement" ? args.implementation : ADDRESS_ALL_REVIEW_PROMPT;
-      if (!prompt?.trim() || prompt.length > 500000) throw new Error("Invalid prompt");
-      await verify(projection);
-      const startMode = projection.composer?.selectedModeId;
-      // Build is accepted for a retry after an earlier attempt switched modes
-      // and then failed before dispatch: verify() still binds the exact plan
-      // message, its digest and body, so a closed or replaced plan is refused.
-      if (kind === "implement" && startMode !== "plan" && startMode !== "build")
-        throw new Error("The plan was already closed");
-      await advance("controls");
-      const hasMode = startMode !== undefined;
-      let switched = false;
-      let updated: typeof projection | null = projection;
-      try {
-        if (hasMode && startMode !== "build") {
-          updated = await service.updateProjectionControls({
-            ...identity,
-            expectedSessionId: args.sessionId,
-            update: { mode: "build" },
-          });
-          switched = updated?.composer?.selectedModeId === "build";
-        }
-        if (!updated || (hasMode && updated.composer?.selectedModeId !== "build"))
-          throw new Error("Build mode was not confirmed");
-        await verify(updated);
-        await resetAgentMailBudget(command, environmentId, identity.logicalSessionKey);
-      } catch (error) {
-        // Nothing was sent. Put Plan back so the review card, and with it a
-        // retry, is offered again. Best effort: a failed revert leaves Build,
-        // which a retry of the same plan also accepts.
-        if (switched && startMode === "plan")
-          await service
-            .updateProjectionControls({
-              ...identity,
-              expectedSessionId: args.sessionId,
-              update: { mode: "plan" },
-            })
-            .catch(() => undefined);
-        throw error;
-      }
-      await advance("dispatching");
-      const outcome = await service.dispatchIntent({
-        ...identity,
-        prompt,
-        requestId: row.operationId,
-        requireProviderSessionId: args.sessionId,
-        reviewedAfterRequestId: session.dispatchedRequestIds?.at(-1) ?? null,
-        mode: "build",
-        ...(hasMode ? { requireSessionMode: "build" as const } : {}),
-        allowProviderCommands: false,
-        userInteraction: true,
-        model: updated.composer?.selectedModelId,
-        reasoningEffort: updated.composer?.selectedReasoningId,
-        fastMode: updated.composer?.fastModeEnabled ?? undefined,
-      });
-      if (outcome.outcome !== "accepted") {
-        // A retired request id means the provider lost the outcome of a
-        // request it may have run: that is uncertain, never "not sent".
-        if (outcome.outcome === "rejected" && !outcome.requestIdRetired) await advance("rejected");
-        throw new Error("Dispatch was not confirmed");
-      }
+      await sendReviewedPrompt(
+        command,
+        { ...args, kind, prompt: prompt ?? "", requestId: row.operationId, by: "user" },
+        advance,
+      );
     });
   });
   register(startTabLaunchCommand, async (args, command) => {
@@ -377,6 +180,9 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
                 model,
                 reasoningEffort,
                 fastMode,
+                preventPlanMode: interactionModePreventsPlanMode(
+                  (await command.storage.getEnvironment(environmentId))?.interactionMode,
+                ),
               });
       if (
         !(tabType === "claude-tmux" ? initialPrompt : data)?.trim() ||

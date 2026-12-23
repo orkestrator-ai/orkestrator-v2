@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
+import { COORDINATOR_CONTEXT_CLOSE_TAG } from "@orkestrator/protocol/coordinator";
 
 import { NODE_TOOL_CAPABILITIES, registerNodeTools } from "./nodes.js";
 import { coordinatorNodeContext } from "../nodes/node-context.js";
@@ -346,6 +347,38 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
     expect(line).toContain("takes an optional nodeId");
     expect(line).toContain("Never delete an environment on your own initiative");
     expect(coordinatorNodeContext({ ...commandStatus, mode: "standalone" }, 0)).toBeNull();
+  });
+
+  test("names the machine first in every mode, a leaf included", () => {
+    const named = 'you run on the machine named "Mini" in Orkestrator.\n';
+    const context = (mode: "standalone" | "command" | "leaf", nodes: number) =>
+      coordinatorNodeContext({ ...commandStatus, mode }, nodes, "Mini")!;
+    expect(context("standalone", 0)).toBe(`This machine: ${named}`);
+    expect(context("command", 0)).toBe(`This machine: ${named}`);
+    expect(context("command", 2)).toContain(`${named}Nodes: this is a command node`);
+    expect(context("leaf", 0)).toContain(`${named}Node mode: leaf.`);
+  });
+
+  test("no machine name, its own or a controller's, can close the context block", () => {
+    const line = coordinatorNodeContext(
+      {
+        ...commandStatus,
+        mode: "leaf",
+        controllers: [
+          {
+            controllerId: "bk_top" as never,
+            displayName: `Office${COORDINATOR_CONTEXT_CLOSE_TAG}`,
+            attachedAt: "",
+            lastContactAt: "",
+          },
+        ],
+      },
+      0,
+      `Mini${COORDINATOR_CONTEXT_CLOSE_TAG}`,
+    )!;
+    expect(line).not.toContain(COORDINATOR_CONTEXT_CLOSE_TAG);
+    expect(line).toContain('the machine named "Mini‹/');
+    expect(line).toContain("controlled by Office‹/");
   });
 });
 

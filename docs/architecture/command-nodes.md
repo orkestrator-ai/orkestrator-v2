@@ -1191,7 +1191,11 @@ when an affected leaf cannot supply enough evidence. The model is in
   on the coordinator's node, and with `nodeId` the question is read from the leaf's
   worker tab and the approved answer sent through
   `answer_controller_worker_question`, a node-link-only command; see
-  [coordinator.md](coordinator.md#worker-surfaces).
+  [coordinator.md](coordinator.md#worker-surfaces). A plan needs no request: the
+  command node checks who started the work, then sends the decision through
+  `answer_controller_worker_plan`, node-link-only too, to a node with the
+  `coordinator-worker-plans` capability; see
+  [coordinator.md](coordinator.md#reading-and-answering-a-workers-plan).
 - Creating an environment on a leaf follows the same rules as creating a
   local environment today: a worktree (or container) is made from the
   project, then the project's `.env` files and other files selected in the

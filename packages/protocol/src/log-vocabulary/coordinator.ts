@@ -37,6 +37,11 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "The receipt store was full of unfinished delegated tasks, so the oldest one was dropped and can no longer be followed or answered.",
       "convert.retire-deferred":
         "A converted main's bridge was not stopped (`reason`: `busy` or `stop-failed`); its launch no longer matches the conversation's role, so the next idle start replaces it.",
+      "worker-plan.accept-failed": "A coordinator's acceptance of a plan did not start the work.",
+      "worker-plan.answer-failed": "An answer to a worker's plan request failed.",
+      "worker-plan.mode-not-saved": "A tab's Build mode was not saved after its plan was accepted.",
+      "worker-plan.record-failed": "A coordinator's plan decision could not be saved.",
+      "worker-plan.return-failed": "A plan sent back with a comment did not reach the worker.",
       "work.move-failed": "Work could not move to the main coordinator.",
       "wake.observe-remote-workflow-failed":
         "A remote workflow could not be observed for status wakes.",

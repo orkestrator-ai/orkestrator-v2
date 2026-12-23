@@ -76,7 +76,6 @@ describe("the resumable session list", () => {
 
   test("a session that opens with a mention is described by the mention alone", async () => {
     const reference = formatDirectoryReference(
-      "org/app",
       "project",
       { projectKey: "github.com/org/app", nodeIds: ["bk_a", "bk_b", "bk_c"] },
       { name: "org/app", machines: ["Laptop", "Studio", "Build box"] },

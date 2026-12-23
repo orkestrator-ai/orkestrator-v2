@@ -15,6 +15,7 @@ import type { FileMention } from "@/types";
 import { createUuid } from "@/lib/uuid";
 import {
   isEnvironmentMention,
+  isMachineMention,
   isProjectMention,
   mentionLabel,
 } from "@/lib/chat/environment-mentions";
@@ -333,17 +334,30 @@ function readEditorDraft(input: HTMLElement, mentions: readonly FileMention[]) {
 
 function renderMentionHtml(mention: FileMention): string {
   const pattern = escapeHtml(fileMentionToken(mention));
-  const project = isProjectMention(mention);
-  if (project || isEnvironmentMention(mention)) {
-    const label = mentionLabel(
-      project ? { project: mention.project } : { environment: mention.environment },
-    );
-    const kind = project ? "project" : "environment";
-    const color = project ? "text-sky-500" : "text-emerald-500";
-    const identity = project
-      ? `data-project-key="${escapeAttr(mention.project.key)}"`
-      : `data-environment-id="${escapeAttr(mention.environment!.id)}"`;
-    return `<span class="${color} font-medium" data-mention="true" data-mention-kind="${kind}" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" ${identity} title="${escapeAttr(label!)}" contenteditable="false">${pattern}</span>`;
+  const target = isProjectMention(mention)
+    ? {
+        kind: "project",
+        color: "text-sky-500",
+        identity: `data-project-key="${escapeAttr(mention.project.key)}"`,
+        label: mentionLabel({ project: mention.project }),
+      }
+    : isMachineMention(mention)
+      ? {
+          kind: "machine",
+          color: "text-violet-500",
+          identity: `data-node-id="${escapeAttr(mention.machine.nodeId)}"`,
+          label: mentionLabel({ machine: mention.machine }),
+        }
+      : isEnvironmentMention(mention)
+        ? {
+            kind: "environment",
+            color: "text-emerald-500",
+            identity: `data-environment-id="${escapeAttr(mention.environment.id)}"`,
+            label: mentionLabel({ environment: mention.environment }),
+          }
+        : null;
+  if (target) {
+    return `<span class="${target.color} font-medium" data-mention="true" data-mention-kind="${target.kind}" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" ${target.identity} title="${escapeAttr(target.label!)}" contenteditable="false">${pattern}</span>`;
   }
   return `<span class="text-blue-500 font-medium" data-mention="true" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" data-path="${escapeAttr(mention.relativePath)}" contenteditable="false">${pattern}</span>`;
 }
@@ -378,7 +392,8 @@ function areMentionsEqual(a: FileMention[], b: FileMention[]): boolean {
       mention.start === other.start &&
       // Every field a chip's identity or title (`mentionLabel`) reads.
       sameDirectoryTarget(mention.project, other.project) &&
-      sameDirectoryTarget(mention.environment, other.environment)
+      sameDirectoryTarget(mention.environment, other.environment) &&
+      sameDirectoryTarget(mention.machine, other.machine)
     );
   });
 }

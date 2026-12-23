@@ -31,6 +31,7 @@ import type {
 import {
   type WaitingSteerEvidence,
   parkedWaitingSteer,
+  steeredByPerson,
   waitingSteerQueueItem,
   waitingSteersHaveRoom,
   withWaitingSteer,
@@ -122,6 +123,7 @@ export type NativeAgentDispatchOutcome =
       goalCarrier?: { goalId: string };
       mode?: "plan" | "build";
       preventPlanMode?: boolean;
+      userInteraction?: boolean;
       executionAgent?: string;
     }
   | {
@@ -454,6 +456,7 @@ export class NativeAgentDeliveries {
               requestId,
               ...(outcome.mode ? { mode: outcome.mode } : {}),
               ...(outcome.preventPlanMode ? { preventPlanMode: true } : {}),
+              ...(outcome.userInteraction ? { userInteraction: true } : {}),
               ...(outcome.executionAgent ? { executionAgent: outcome.executionAgent } : {}),
             }
           : undefined,
@@ -628,6 +631,7 @@ export class NativeAgentDeliveries {
           requestId,
           mode: session.pendingDispatch.mode ?? session.controls?.mode,
           ...(session.pendingDispatch.preventPlanMode ? { preventPlanMode: true } : {}),
+          ...(session.pendingDispatch.userInteraction ? { userInteraction: true } : {}),
           ...(pendingAgent ? { executionAgent: pendingAgent } : {}),
         },
         pendingDispatch: undefined,
@@ -945,6 +949,18 @@ export class NativeAgentDeliveries {
     waiting = false,
   ): Promise<void> {
     const requestId = session.pendingSteer!.requestId;
+    // A person redirected this turn, so what it leads to is theirs from here on.
+    // Saved with the settlement intent: afterwards the queue has let the message go.
+    const byPerson =
+      settlement === "applied" &&
+      (session.pendingSteer!.origin === "user" ||
+        steeredByPerson(this.steerQueueMessage(session, requestId)));
+    if (byPerson && session.lastDispatchedTurn) {
+      session = {
+        ...session,
+        lastDispatchedTurn: { ...session.lastDispatchedTurn, userInteraction: true },
+      };
+    }
     if (settlement === "applied" && waiting) {
       // Saved with the settlement intent below, while the queue still holds
       // the message, so a crash between the two writes loses neither.
@@ -967,6 +983,9 @@ export class NativeAgentDeliveries {
                 session.lastDispatchedTurn?.requestId ??
                 session.dispatchedRequestIds?.at(-1),
               ...(session.lastDispatchedTurn?.preventPlanMode ? { preventPlanMode: true } : {}),
+              ...(byPerson || session.lastDispatchedTurn?.userInteraction
+                ? { userInteraction: true }
+                : {}),
               ...(session.lastDispatchedTurn?.executionAgent
                 ? { executionAgent: session.lastDispatchedTurn.executionAgent }
                 : {}),

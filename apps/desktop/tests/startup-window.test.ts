@@ -135,6 +135,23 @@ describe("startup connection gate", () => {
     expect(gate.stateFor(startup)).toBe("failed");
     expect(gate.stateFor(workspace)).toBeUndefined();
   });
+
+  test("tells only a starting startup document about a database upgrade", () => {
+    const gate = new StartupConnectionGate();
+    const startup = { senderFrame: { url: "http://127.0.0.1:1420/?orkestrator-startup=pending" } };
+    const workspace = { senderFrame: { url: "http://127.0.0.1:1420/" } };
+    expect(gate.replyFor(startup)).toEqual({ startupState: "starting" });
+    gate.setUpgrade({ completed: 1, total: 3 });
+    expect(gate.replyFor(startup)).toEqual({
+      startupState: "starting",
+      startupUpgrade: { completed: 1, total: 3 },
+    });
+    expect(gate.replyFor(workspace)).toBeUndefined();
+    gate.fail();
+    expect(gate.replyFor(startup)).toEqual({ startupState: "failed" });
+    gate.setUpgrade(null);
+    expect(new StartupConnectionGate().replyFor(startup)).toEqual({ startupState: "starting" });
+  });
 });
 
 describe("startup window", () => {

@@ -1500,6 +1500,8 @@ export function ClaudeTmuxChatTab({
               settingsSwitching={settingsSwitching}
               autoFocus={isActive}
               active={isActive}
+              tabId={tabId}
+              ownsGlobalShortcuts={ownsGlobalShortcuts}
               onSubmit={handleSubmit}
               onQueue={handleQueue}
               onQueueError={setError}

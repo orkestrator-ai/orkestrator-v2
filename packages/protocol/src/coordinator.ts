@@ -377,8 +377,10 @@ export interface CoordinatorDelegation {
    * debounce the coordinator gets one status notice for it (`notifiedAt`).
    * Cleared when the worker is seen idle, working or stopped, so a later wait is
    * a new episode with its own notice. An unreadable state does not clear it.
+   * `planId` is the request id of the last plan it was told about: each further
+   * plan of the same episode gets one notice of its own.
    */
-  waiting?: { since: string; notifiedAt?: string };
+  waiting?: { since: string; notifiedAt?: string; planId?: string };
   /**
    * The coordinator stopped the worker's turn (`stop_worker_turn`) while this
    * delegation was open. The turn end still settles it and wakes the
@@ -394,9 +396,9 @@ export interface CoordinatorDelegation {
 
 /**
  * What the Work panel shows about one request: a one-line summary of the ask and
- * the selection it ran with. The coordinator store is rewritten whole and holds
- * up to `MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS` records, so every field is short
- * and bounded by {@link normalizeCoordinatorDelegationRequest}. Never read back
+ * the selection it ran with. The coordinator store holds up to
+ * `MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS` records and every read parses them all,
+ * so every field is short and bounded by {@link normalizeCoordinatorDelegationRequest}. Never read back
  * as the prompt: it is a display line, cut at the bound.
  */
 export interface CoordinatorDelegationRequest {
@@ -930,10 +932,12 @@ export const COORDINATOR_ROUTING_RULE =
  *
  * Coordinators otherwise launched a prompt environment for every piece of
  * work and then hand-ran review, fix and PR for a ticket a build pipeline
- * would have taken end to end. The PR mechanics stay in `COORDINATOR_PR_RULE`.
+ * would have taken end to end. Prompt environments launched without a kind also
+ * went into plan mode and sat on a plan nobody was told about. The PR mechanics
+ * stay in `COORDINATOR_PR_RULE`.
  */
 export const COORDINATOR_ENVIRONMENT_CHOICE_RULE =
-  "Environments: a pipeline environment is the default. Start one with start_build_pipeline whenever the whole spec is known (a ticket, or what is being built has been settled with the user); it builds, reviews, fixes, verifies, opens the PR and resolves conflicts on its own. Use a prompt environment (launch_environment) for investigation, or for interactive work that may stop, raise many questions or need back-and-forth with the user. The rest of its lifecycle is yours: when you judge the work ready, launch Multi Review, then see it through Address Findings, the pull request and conflict resolution. Investigation with no code change ends with the worker's report.";
+  "Environments: a pipeline environment is the default. Start one with start_build_pipeline whenever the whole spec is known (a ticket, or what is being built has been settled with the user); it builds, reviews, fixes, verifies, opens the PR and resolves conflicts on its own. Use a prompt environment (launch_environment) for investigation, or for interactive work that may stop, raise many questions or need back-and-forth with the user. It is a Task (works alone, never in plan mode) unless you pass interactionMode interactive, for work that needs questions or a plan. You accept or return its waiting plan; other approvals are the user's. The rest of its lifecycle is yours: when you judge the work ready, launch Multi Review, then see it through Address Findings, the pull request and conflict resolution. Investigation with no code change ends with the worker's report.";
 
 /**
  * How parallel workers share the checkout, told to every main coordinator

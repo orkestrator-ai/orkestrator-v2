@@ -645,6 +645,22 @@ describe("worker slash commands", () => {
     await expect(attempt("f", { command: "/review", arguments: "x" })).rejects.toThrow("busy");
     expect(w.stub.sends).toHaveLength(1);
   });
+
+  test("/plan is refused in a Task environment and runs in an Interactive one", async () => {
+    const w = await world([command("/plan")]);
+    w.activity("idle");
+    const attempt = (requestId: string) =>
+      w.run("run_coordinator_worker_command", {
+        input: { requestId, environmentId: "env-1", tabId: w.tabId, command: "/plan" },
+      });
+    await w.storage.updateEnvironment("env-1", { interactionMode: "task" });
+    await expect(attempt("task")).rejects.toThrow("needs an Interactive environment");
+    expect(w.stub.sends).toHaveLength(1);
+
+    await w.storage.updateEnvironment("env-1", { interactionMode: "interactive" });
+    expect(await attempt("interactive")).toMatchObject({ command: "/plan", outcome: "accepted" });
+    expect(w.stub.sends).toHaveLength(2);
+  });
 });
 
 test("the worker-turn tools are the main coordinator's, never a side agent's", async () => {

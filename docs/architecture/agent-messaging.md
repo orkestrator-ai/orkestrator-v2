@@ -749,6 +749,27 @@ If the resolved mailbox has `canPull: false`, every tool returns
 `capability-denied`. Connecting the HTTP MCP server is not the same as
 having a working mailbox.
 
+#### Which machine an agent is on
+
+The same server tells an environment's agent which machine it runs on, with
+agent mail on or off (`agent-tools-machine.ts`). A shell cannot: the host name
+is not the name the user gave the machine in **Settings → Machines**, and
+inside a container it is the container's.
+
+- **`get_machine`** takes no arguments and returns `nodeId`, `name`, the
+  Orkestrator `version`, this environment's `environmentType` (`local` or
+  `containerized`) and `machine`, the OS, size and load that `list_nodes`
+  reports ([coordinator.md](coordinator.md#choosing-a-machine)). It reads the
+  backend's profile on every call, so a rename shows at once. A `nodeId` or
+  `name` that cannot be read is `null`, and the rest is still returned. It
+  describes this machine only, never the other connected ones.
+- **The server's instructions** name the machine too. A client reads them once,
+  when it connects, so after a rename only the tool is right.
+
+A coordinator has no agent tools server. It reads its own machine's name from
+its context line and from `self.name` in `list_nodes`. Workflow-result
+connections, such as a reviewer's, carry neither the tool nor the line.
+
 ### Control MCP — operator
 
 `apps/backend/src/core/control-mcp/server.ts`, documented in
@@ -831,7 +852,9 @@ a system-route notice ([suborks.md](suborks.md#results-delivery)). And so does
 review: it creates no ticket and starts no pipeline
 ([build-pipeline-view.md](build-pipeline-view.md#manual-auto-pipeline-promotion)).
 Its name is `AGENT_AUTO_PIPELINE_TOOL_NAMES`, a dependency-free module so a
-bridge does not load the draft schema for a name.
+bridge does not load the draft schema for a name. `get_machine`
+(`AGENT_MACHINE_TOOL_NAMES`) never prompts either: it only reads what the backend
+already holds about its own machine.
 
 ## How each provider gets the tools
 

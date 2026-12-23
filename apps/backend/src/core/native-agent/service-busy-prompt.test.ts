@@ -76,14 +76,16 @@ describe("a turn starts between the composer snapshot and dispatch", () => {
             attachments: input.attachments,
             clientTimeZone: input.clientTimeZone,
             mode: "plan",
+            fromPerson: true,
           },
         ]);
         await Promise.all(collaborators(service).promptQueues.pendingDrains());
         running = false;
         await service.drainPromptQueueForSession(identity);
-        expect((await storage.getNativeAgentSession(sessionKey))?.dispatchedRequestIds).toContain(
-          input.requestId,
-        );
+        const delivered = await storage.getNativeAgentSession(sessionKey);
+        expect(delivered?.dispatchedRequestIds).toContain(input.requestId);
+        // Queued by a person, so its plan is theirs to answer, not a coordinator's.
+        expect(delivered?.lastDispatchedTurn).toMatchObject({ userInteraction: true });
         expect(stub.send).toHaveBeenLastCalledWith(
           "provider-session",
           input.prompt,

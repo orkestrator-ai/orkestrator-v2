@@ -93,6 +93,11 @@ import {
   registerSuborkTools,
   type SuborkToolHost,
 } from "./agent-tools-suborks.js";
+import {
+  machineInstructions,
+  registerMachineTool,
+  type MachineToolHost,
+} from "./agent-tools-machine.js";
 import type { WebAnnotationToolHost } from "./web-annotations/index.js";
 import { registerWebAnnotationTools, WebAnnotationToolLimiter } from "./web-annotations/tools.js";
 import {
@@ -746,6 +751,7 @@ async function createAgentToolServer(
     graphTools = null,
     goalTools = null,
     suborkTools = null,
+    machineTool = null,
     keyInformation = null,
     longChecks = null,
     linearFiles = null,
@@ -762,6 +768,7 @@ async function createAgentToolServer(
     graphTools?: GraphActivationToolHost | null;
     goalTools?: GoalToolHost | null;
     suborkTools?: SuborkToolHost | null;
+    machineTool?: MachineToolHost | null;
     keyInformation?: BuildPipelineKeyInformationHost | null;
     longChecks?: BuildPipelineLongCheckHost | null;
     linearFiles?: LinearFileToolHost | null;
@@ -1078,12 +1085,14 @@ async function createAgentToolServer(
           credentials: !!(credentialTools && credentialCaller),
           autoPipeline: autoPipelineOffered,
           suborks: !!suborkTools,
+          machine: !!machineTool,
           schedules: !!schedules,
         },
         { keyInformation, longChecks, linearFiles: scope.readOnlyTurn ? null : linearFiles },
       )
     : null;
   if (listing?.cached) return listing.cached;
+  const machineLine = instructions ? await machineInstructions(machineTool) : "";
   const server = new McpServer(
     { name: "orkestrator", version: "1.0.0" },
     {
@@ -1091,6 +1100,7 @@ async function createAgentToolServer(
         "Use these tools to read and maintain the current project's Kanban tickets. " +
         "Ticket IDs are project-scoped. Update only fields requested by the user, " +
         "and add a comment when durable implementation context should be preserved." +
+        machineLine +
         messagingInstructions +
         (annotationTools
           ? " Browser annotation tools read the annotation request assigned to this session and optionally report its result; they never resolve annotations."
@@ -1209,6 +1219,8 @@ async function createAgentToolServer(
   if (autoPipelineTab && autoPipelineOffered)
     registerAutoPipelineTool(server, autoPipelineTools!, autoPipelineTab);
 
+  if (machineTool) registerMachineTool(server, machineTool, storage, scope);
+
   if (suborkTools) registerSuborkTools(server, storage, callerScope, suborkTools, consumeRateLimit);
 
   keepList({
@@ -1293,6 +1305,7 @@ export class AgentToolsServer {
   private goalToolHost: GoalToolHost | null = null;
   private richInteractionService: RichInteractionService | null = null;
   private suborkToolHost: SuborkToolHost | null = null;
+  private machineToolHost: MachineToolHost | null = null;
   private readonly webAnnotationToolLimiter = new WebAnnotationToolLimiter();
   private provisionalFindingSink: ProvisionalFindingSink | null = null;
   private transcriptArtifactToolHost: TranscriptArtifactToolHost | null = null;
@@ -1622,6 +1635,11 @@ export class AgentToolsServer {
   /** Where `ask_agents` calls go. The tool is listed only while this is set. */
   setSuborkToolHost(host: SuborkToolHost | null): void {
     this.suborkToolHost = host;
+  }
+
+  /** What `get_machine` and the instructions' machine line read. The tool is listed only while this is set. */
+  setMachineToolHost(host: MachineToolHost | null): void {
+    this.machineToolHost = host;
   }
 
   /** Where Multi Review reviewers' `report_finding` calls go. */
@@ -2055,6 +2073,7 @@ export class AgentToolsServer {
                   graphTools: this.graphActivationToolHost,
                   goalTools: this.goalToolHost,
                   suborkTools: this.suborkToolHost,
+                  machineTool: this.machineToolHost,
                   keyInformation: this.keyInformationHost,
                   longChecks: this.longCheckHost,
                   linearFiles: this.linearFileHost,

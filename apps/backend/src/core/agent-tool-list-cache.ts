@@ -37,6 +37,7 @@ export type AgentToolListGates = {
   credentials: boolean;
   autoPipeline: boolean;
   suborks: boolean;
+  machine: boolean;
   schedules: boolean;
   keyInformation: boolean;
   longChecks: boolean;
@@ -63,6 +64,7 @@ export function agentToolListKey(scope: AgentToolScope, gates: AgentToolListGate
     gates.credentials,
     gates.autoPipeline,
     gates.suborks,
+    gates.machine,
     gates.schedules,
     gates.keyInformation,
     gates.longChecks,

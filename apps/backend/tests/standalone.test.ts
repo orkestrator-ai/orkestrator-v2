@@ -5,7 +5,10 @@ import { semver } from "bun";
 import { cp, mkdir, readFile, realpath, writeFile, symlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseBackendUpgradeLine } from "@orkestrator/protocol/backend-startup";
 import { createEnvironment } from "../src/core/storage/service";
+import { CHANGE_LEDGER_DATABASE_FILE, StorageDatabase } from "../src/core/storage/database";
+import { STORAGE_MIGRATIONS, storeLayout } from "../src/core/storage/stores";
 import { agentTestHostCursorCredentialPath } from "../src/core/agent-test-cursor-credential";
 import {
   root,
@@ -105,6 +108,50 @@ describe("standalone backend service", () => {
     const webResponse = await Bun.fetch(url, { headers: authorization });
     expect(webResponse.status).toBe(200);
     expect(webResponse.headers.get("content-type")).toContain("text/html");
+  });
+
+  test("reports the upgrade of both databases before it is ready, and nothing without one", async () => {
+    const start = async (prepare?: (paths: { dataDir: string }) => Promise<void>) => {
+      const reports: unknown[] = [];
+      const { child } = await startBackend([], {}, prepare, {
+        entry: path.join(root, "apps/backend/src/main.ts"),
+        onLine: (line) => {
+          const report = parseBackendUpgradeLine(line);
+          if (report !== undefined) reports.push(report);
+        },
+      });
+      child.kill("SIGTERM");
+      await child.exited;
+      return reports;
+    };
+    const [upgraded, fresh] = await Promise.all([
+      start(async ({ dataDir }) => {
+        // As a backend two schema versions ago left them.
+        new StorageDatabase(dataDir, {
+          layoutFor: storeLayout,
+          migrations: STORAGE_MIGRATIONS.slice(0, -2),
+        }).close();
+        new StorageDatabase(dataDir, { file: CHANGE_LEDGER_DATABASE_FILE }).close();
+      }),
+      start(),
+    ]);
+    // The safety copy, two migrations, and the partial indexes only the backend asks for.
+    expect(upgraded.slice(0, 6)).toEqual([
+      { completed: 0, total: 4 },
+      { completed: 1, total: 4 },
+      { completed: 2, total: 4 },
+      { completed: 3, total: 4 },
+      { completed: 4, total: 4 },
+      null,
+    ]);
+    // The change-tracking database: its own safety copy and one migration.
+    expect(upgraded.slice(6)).toEqual([
+      { completed: 0, total: 2 },
+      { completed: 1, total: 2 },
+      { completed: 2, total: 2 },
+      null,
+    ]);
+    expect(fresh).toEqual([]);
   });
 
   test("agent-test startup loads the Cursor snapshot and launches Pi with only host auth and its default model", async () => {

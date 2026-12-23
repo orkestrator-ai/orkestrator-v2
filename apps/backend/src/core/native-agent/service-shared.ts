@@ -226,6 +226,11 @@ export interface EnsureNativeAgentSessionInput {
 export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSessionInput {
   /** A prompt submitted by the user in the composer. */
   userInteraction?: boolean;
+  /**
+   * Internal: a prompt a person queued, now delivered by the queue. The turn is
+   * theirs, as with `userInteraction`, but the delivery is not a new action.
+   */
+  queuedByPerson?: boolean;
   /** Internal opt-in for composer sends and the new turn of a missed steer. */
   queueOnBusy?: boolean;
   /** Internal only. The initial Claude request refused before sign-in. */
@@ -738,7 +743,7 @@ export interface NativeAgentServiceOptions {
    * would be instructing it to use a tool it does not have.
    */
   coordinatorDelegationAvailable?: (platform: AgentPlatform) => Promise<boolean>;
-  /** The coordinator's node-role line (leaf mode or command node), or null. */
+  /** The coordinator's machine name and node-role lines (leaf mode or command node), or null. */
   coordinatorNodeContext?: () => Promise<string | null>;
   /** Test seam for exercising deterministic detail-cache capacity eviction. */
   toolDetailCacheMaxEntries?: number;

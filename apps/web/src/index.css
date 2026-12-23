@@ -1294,3 +1294,66 @@ body[data-orkestrator-dev-profile]::before {
     transition: none !important;
   }
 }
+
+/*
+ * The keep-awake flame in the title bar (`KeepAwakeButton`). It moves only
+ * while this computer is being kept awake and the window can be seen. The
+ * flame and its core are HTML boxes, not SVG children, so the compositor moves
+ * them (transform and opacity only) without repainting the title bar.
+ */
+.keep-awake-flame,
+.keep-awake-flame-core {
+  transform-origin: 50% 100%;
+}
+
+.keep-awake-flame[data-lit] {
+  animation: keep-awake-flicker 1.6s ease-in-out infinite;
+}
+
+.keep-awake-flame[data-lit] > .keep-awake-flame-core {
+  animation: keep-awake-core 1.1s ease-in-out infinite;
+}
+
+.keep-awake-flame[data-paused],
+.keep-awake-flame[data-paused] > .keep-awake-flame-core {
+  animation-play-state: paused;
+}
+
+@keyframes keep-awake-flicker {
+  0%,
+  100% {
+    transform: scale(1, 1) skewX(0deg);
+  }
+
+  22% {
+    transform: scale(0.94, 1.08) skewX(-4deg);
+  }
+
+  48% {
+    transform: scale(1.05, 0.93) skewX(3deg);
+  }
+
+  74% {
+    transform: scale(0.96, 1.05) skewX(5deg);
+  }
+}
+
+@keyframes keep-awake-core {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.65;
+    transform: scale(0.82, 1.14);
+  }
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .keep-awake-flame[data-lit],
+  .keep-awake-flame[data-lit] > .keep-awake-flame-core {
+    animation: none;
+  }
+}

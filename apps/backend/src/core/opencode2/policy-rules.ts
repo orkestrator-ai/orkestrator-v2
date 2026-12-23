@@ -39,6 +39,7 @@ import {
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "@orkestrator/protocol/auto-pipeline-tool";
+import { AGENT_MACHINE_TOOL_NAMES } from "@orkestrator/protocol/machine-load";
 import {
   AGENT_SUBORK_TOOL_NAMES,
   SUBORK_RESULT_KIND,
@@ -100,7 +101,7 @@ const OPENCODE_COORDINATOR_TOOL_PERMISSIONS = Object.freeze(
 
 /**
  * A worker's always-allowed Orkestrator tools — mail and transcript artifacts,
- * which write only to Orkestrator's own stores — in OpenCode's
+ * which write only to Orkestrator's own stores, and the machine read — in OpenCode's
  * `<server>_<tool>` naming.
  */
 const OPENCODE_AGENT_MAIL_PERMISSIONS = Object.freeze(
@@ -110,6 +111,7 @@ const OPENCODE_AGENT_MAIL_PERMISSIONS = Object.freeze(
     ...AGENT_GOAL_TOOL_NAMES,
     ...AGENT_SUBORK_TOOL_NAMES,
     ...AGENT_AUTO_PIPELINE_TOOL_NAMES,
+    ...AGENT_MACHINE_TOOL_NAMES,
   ].map((name) => `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_${name}`),
 );
 

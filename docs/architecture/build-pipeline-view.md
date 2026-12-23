@@ -38,10 +38,14 @@ tab. The old PIPELINE stage list (`PipelineStageRail`) is gone.
   in. A ticket's Build button, the Features view, `start_build_pipeline`, the
   CLI's `build launch` and the New environment dialog's "Pipeline" option all
   make one. The sidebar marks it with the pipe icon (`PipeIcon.tsx`). It is
-  never interactive: every stage prompt carries the unattended policy.
+  never interactive: every stage prompt carries the unattended policy. One
+  request may wait: in a pipeline a coordinator started, a step's plan waits up
+  to an hour for that coordinator (`planWaiting`, shown as **Plan waiting**),
+  who accepts it or sends it back
+  ([coordinator.md](coordinator.md#reading-and-answering-a-workers-plan)).
 - **Prompt environment**: an environment that runs one prompt, from the New
   Environment dialog's "Task" or "Interactive" option or a coordinator's
-  `launch_environment`. Review and the PR are started by hand or by a
+  `launch_environment` (Task unless it asks for Interactive). Review and the PR are started by hand or by a
   coordinator.
 - **Interaction mode**: whether a prompt environment's agent may talk with the
   user (`interactionMode`, `@orkestrator/protocol/environment-interaction`).
@@ -57,6 +61,10 @@ tab. The old PIPELINE stage list (`PipelineStageRail`) is gone.
   ordinary text. Grok Terminal requires an explicit switch to Native to start
   with a prompt or attachments. The dialog explains that prompts typed later
   into a terminal follow that CLI's interaction settings.
+  A Task environment's agent also never switches itself into plan mode, on the
+  opening turn or a later one, whoever sent it; a person can still choose Plan
+  in the tab ([agent-engines.md](agent-engines.md#plan-mode-and-task-environments)).
+  Starting a Task in plan mode is refused.
   Environments created without a mode receive no frame.
 
 The New environment dialog offers "Pipeline", "Task" and "Interactive" and

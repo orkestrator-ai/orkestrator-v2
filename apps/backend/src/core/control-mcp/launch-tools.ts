@@ -7,6 +7,11 @@ import { savedControlJobAgent } from "../control-job-identity.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
+  ENVIRONMENT_INTERACTION_MODES,
+  isEnvironmentInteractionMode,
+  taskPlanModeProblem,
+} from "@orkestrator/protocol/environment-interaction";
+import {
   COORDINATOR_MAIL_ADDRESS,
   COORDINATOR_WORKER_PROMPT_FORMAT_RULE,
 } from "@orkestrator/protocol/coordinator";
@@ -118,17 +123,16 @@ function checkoutLaunchBaseFromStatus(
 export const LAUNCH_DEFAULTS_GUIDANCE =
   "Omit agent, modelId and reasoningId to use the user's configured defaults; set them only when the user asks for a specific agent, model or effort, or agrees to one the task needs.";
 const AGENT_DESCRIPTION =
-  "Optional. Omit to use the user's default agent (defaults.agent in get_launch_options). Set only when the user asks for a specific agent.";
+  "Optional. Omit to use the user's default agent (defaults.agent in get_launch_options).";
 const AGENT_PLATFORM_FIELD = Schema.optionalKey(
   describe(
     Schema.Literals(["claude", "codex", "cursor", "grok", "opencode", "pi"]),
     AGENT_DESCRIPTION,
   ),
 );
-const MODEL_ID_DESCRIPTION =
-  "Optional. Omit to use the user's configured default model. Set only when the user asks for a specific model.";
+const MODEL_ID_DESCRIPTION = "Optional. Omit to use the user's configured default model.";
 const REASONING_ID_DESCRIPTION =
-  "Optional; requires modelId. Omit to use the user's configured default effort. Set only when the user asks for a specific effort.";
+  "Optional; requires modelId. Omit to use the user's configured default effort.";
 const FAST_MODE_DESCRIPTION =
   "Optional. Omit to use the user's configured speed. Set only when the user asks for one.";
 /** Turns the per-agent defaults into lookups for marking catalogue rows. */
@@ -374,6 +378,17 @@ export function registerLaunchTools(
           ),
           fastMode: Schema.optionalKey(describe(Schema.Boolean, FAST_MODE_DESCRIPTION)),
           conversationMode: withDefault(Schema.Literals(["plan", "build"]), "build"),
+          ...(coordinatorScope
+            ? {
+                interactionMode: withDefault(
+                  describe(
+                    Schema.Literals(ENVIRONMENT_INTERACTION_MODES),
+                    "task: works alone, never in plan mode. interactive: may ask the user and plan.",
+                  ),
+                  "task",
+                ),
+              }
+            : {}),
           prompt: describe(
             str({ trim: true, min: 1, max: MAX_PROMPT_LENGTH }),
             COORDINATOR_WORKER_PROMPT_FORMAT_RULE,
@@ -416,9 +431,14 @@ export function registerLaunchTools(
         openWorldHint: true,
       },
     },
-    async (input) => {
+    async ({ interactionMode: kind, ...rest }) => {
+      // Only a coordinator's schema offers the kind; it is Task unless asked otherwise.
+      const input = {
+        ...rest,
+        ...(isEnvironmentInteractionMode(kind) ? { interactionMode: kind } : {}),
+      };
       if (operator) {
-        const { nodeId, ...launch } = input;
+        const { nodeId, ...launch } = rest;
         const node = await operatorNode(operator, nodeId);
         return withNodeTag(await operatorLaunchEnvironment(node.caller, launch), node.tag);
       }
@@ -427,6 +447,8 @@ export function registerLaunchTools(
       if (!input.baseBranch || !input.baseCommit) {
         throw new Error("Coordinator launches require an explicit baseBranch and baseCommit");
       }
+      const planProblem = taskPlanModeProblem(input.interactionMode, input.conversationMode);
+      if (planProblem) throw new Error(planProblem);
       const target = await onNode(input.nodeId);
       if (target && coordinatorScope) {
         // The base, the agent and the model are checked against that node's copy,
@@ -680,6 +702,8 @@ export function registerLaunchTools(
       if (!isRecord(environment) || typeof environment.projectId !== "string") {
         throw new Error(`Environment not found: ${input.environmentId}`);
       }
+      const planProblem = taskPlanModeProblem(environment.interactionMode, input.conversationMode);
+      if (planProblem) throw new Error(planProblem);
       // An omitted agent is this environment's default, as its new-tab button picks.
       const savedAgent =
         input.agent === undefined

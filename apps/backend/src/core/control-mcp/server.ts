@@ -68,7 +68,7 @@ const MAX_COORDINATOR_CREDENTIALS = 512;
  * which the status tool supplies only from the freshly filtered directory.
  */
 const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
-  home: ["list_nodes", "get_node_status", "read_orkestrator_home"],
+  home: ["list_nodes", "get_node_status", "get_backend_profile", "read_orkestrator_home"],
   "home-projects": [
     "get_node_status",
     "get_portal_layout",
@@ -713,6 +713,9 @@ export class ControlMcpServer {
         // request; a coordinator never answers a worker's interaction itself.
         "answer_project_worker_question",
         "answer_controller_worker_question",
+        // Reached only through `answer_coordinator_worker_plan`, which checks
+        // that this coordinator started the work.
+        "answer_controller_worker_plan",
         "resolve_native_agent_interaction",
         // Runs only from the user's approval of a `message-project-home` request.
         "send_approved_project_home_message",

@@ -1450,6 +1450,7 @@ const RAW_WRITER_EXEMPTIONS = new Map([
   ["package-preparation-phase-upgrade.ts", "a one-shot phase move inside a migration at open"],
   ["graph-vocabulary-upgrade.ts", "a one-shot rename inside a migration at open"],
   ["coordinator-receipt-vocabulary-upgrade.ts", "a one-shot rename inside a migration at open"],
+  ["coordinator-record-rows.ts", "a one-shot layout upgrade inside a migration at open"],
 ]);
 
 export type RawWrite = { location: string; call: string; store: string | null };

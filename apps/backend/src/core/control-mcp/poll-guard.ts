@@ -203,6 +203,7 @@ export function tabStateFingerprint(result: JsonRecord): string {
   const state = isRecord(result.state) ? result.state : {};
   const turn = isRecord(state.turn) ? state.turn : {};
   const goal = isRecord(state.goal) ? state.goal : {};
+  const plan = isRecord(result.plan) ? result.plan : {};
   return JSON.stringify([
     result.connection ?? state.connection ?? null,
     state.kind ?? null,
@@ -211,6 +212,8 @@ export function tabStateFingerprint(result: JsonRecord): string {
     turn.error ?? null,
     records(state.interactions).map((interaction) => interaction.id ?? null),
     goal.status ?? null,
+    plan.state ?? null,
+    plan.planId ?? null,
   ]);
 }
 

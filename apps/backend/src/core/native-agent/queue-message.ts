@@ -22,6 +22,7 @@ export function busyPromptMessage(input: DispatchNativeAgentPromptInput) {
     reasoningEffort: inherited ? undefined : input.reasoningEffort,
     mode: input.mode,
     ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
+    ...(input.userInteraction || input.queuedByPerson ? { fromPerson: true } : {}),
     ...(input.mode === undefined
       ? { preserveSessionMode: true }
       : input.agent === "claude"

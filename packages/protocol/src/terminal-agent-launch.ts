@@ -100,6 +100,12 @@ export function parseTerminalOpenCodeLaunchCommand(
     : null;
 }
 
+/**
+ * Takes the tool Claude uses to enter plan mode away. One argument with `=`:
+ * the flag is variadic, and a separate value would swallow the prompt after it.
+ */
+export const CLAUDE_NO_PLAN_MODE_ARG = "--disallowedTools=EnterPlanMode";
+
 const CLAUDE_LAUNCH_PREFIX = "claude --dangerously-skip-permissions";
 
 /** Whether this is a Claude line from {@link buildTerminalAgentLaunchCommand} that names no model. */
@@ -124,6 +130,8 @@ export function buildTerminalAgentLaunchCommand(options: {
   model?: string;
   reasoningEffort?: string;
   fastMode?: boolean;
+  /** A Task environment: Claude's own switch to plan mode is off; Shift+Tab still works. */
+  preventPlanMode?: boolean;
 }): string | null {
   const { tabType, initialPrompt, model, reasoningEffort, fastMode } = options;
   const hasExplicitModel = !!model && model !== "default";
@@ -146,6 +154,7 @@ export function buildTerminalAgentLaunchCommand(options: {
         ),
       );
     }
+    if (options.preventPlanMode) args.push(CLAUDE_NO_PLAN_MODE_ARG);
     if (initialPrompt) args.push(shellArg(initialPrompt));
     return args.join(" ");
   }

@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { GatewayContext } from "../../../apps/backend/src/gateway-context.js";
 import { GatewayLifecycle } from "../../../apps/backend/src/gateway-lifecycle.js";
 import os from "node:os";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defaultDataDir } from "../../../apps/backend/src/data-dir.js";
@@ -168,6 +168,66 @@ test.each(["human", "json"])("deadline expiry reports not ready in %s output", a
       authFile: null,
     });
   else expect(result.out).toContain("not reported ready yet");
+});
+
+test("a database upgrade explains why the service is not ready", async () => {
+  const f = await fixture({ publish: false });
+  const layout = standalone.standaloneLayout(f.dataDir);
+  mkdirSync(layout.root, { recursive: true });
+  standalone.recordDatabaseUpgrade(layout, { completed: 1, total: 3 });
+  const result = await f.run(["--output", "human"]);
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("upgrading its database (1 of 3 steps complete)");
+  const io = captureIo(f.box.env, f.box.root);
+  expect(
+    await runClient(["service", "status", "--data-dir", f.dataDir], { io, version: "9.9.9" }),
+  ).toBe(0);
+  expect(io.out.join("")).toContain("running, 1 of 3 steps complete");
+});
+
+test("status explains a failed upgrade that no rollback follows, until the release is ready", async () => {
+  const f = await fixture({ publish: false });
+  await f.run();
+  const layout = standalone.standaloneLayout(f.dataDir);
+  const at = "2026-12-22T10:00:00.000Z";
+  const { installGeneration } = standalone.readServiceConfig(layout)!;
+  const failed = { version: "9.9.9", exits: 3, at, installGeneration, reason: "database-upgrade" };
+  const status = async (bootFailure: unknown) => {
+    writeFileSync(
+      layout.stateFile,
+      JSON.stringify({ version: 1, installGeneration, lastReadyVersion: null, bootFailure }),
+    );
+    const [human, json] = await Promise.all(
+      ["human", "json"].map(async (output) => {
+        const io = captureIo(f.box.env, f.box.root);
+        const args = ["service", "status", "--data-dir", f.dataDir, "--output", output];
+        expect(await runClient(args, { io, version: "9.9.9" })).toBe(0);
+        return io.out.join("");
+      }),
+    );
+    return { human: human!, result: JSON.parse(json!).result };
+  };
+
+  const upgrade = await status(failed);
+  expect(upgrade.result).toMatchObject({ bootFailure: failed, rollback: null });
+  expect(upgrade.human).toContain(`failed at ${at} (3 in a row)`);
+  expect(upgrade.human).toContain("its database upgrade did not finish in time");
+  expect(upgrade.human).toContain(path.join(layout.logs, "service.log"));
+
+  const other = await status({ ...failed, reason: undefined });
+  expect(other.human).toContain(`failed at ${at} (3 in a row)`);
+  expect(other.human).not.toContain("database upgrade");
+
+  // Ready since, or about another release or an earlier install.
+  for (const stale of [
+    null,
+    { ...failed, version: "9.9.8" },
+    { ...failed, installGeneration: "earlier" },
+  ]) {
+    const { human, result } = await status(stale);
+    expect(result.bootFailure).toBeNull();
+    expect(human).not.toContain("last start");
+  }
 });
 
 function installedArgs(dataDir: string): string[] {

@@ -16,7 +16,7 @@ import {
   coordinatorRepairJob,
   CoordinatorService,
   CoordinatorUsageLimitNotices,
-  type CoordinatorWaitingBlocker,
+  type CoordinatorWaiting,
   defaultCoordinatorHostCapabilities,
   fastForwardBeforeCoordinatorMail,
   syncBeforeCoordinatorMessage,
@@ -26,6 +26,7 @@ import {
   waitingBlocker,
 } from "./coordinator/index.js";
 import { usageLimitAccountRouting } from "./coordinator/usage-limit-account-routing.js";
+import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
 import type { BackendStartupProgress } from "./backend-startup-progress.js";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import type { CommandAccess } from "@orkestrator/protocol/contract/command";
@@ -113,6 +114,7 @@ import { readTaskOutputTail } from "./task-output-tail.js";
 import { HumanPromptRegistry } from "./human-prompt-registry.js";
 import { UserCommandService } from "./user-commands.js";
 import { isPipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
+import { holdWorkerPlan, readTabPlan } from "./worker-plans.js";
 import { workerSessionActivity, workerSessionGoal } from "./worker-session-activity.js";
 import {
   defaultOwnerLabel,
@@ -532,6 +534,7 @@ export class OrkestratorBackend {
         AgentToolsServer,
         | "setGoalToolHost"
         | "setSuborkToolHost"
+        | "setMachineToolHost"
         | "setCredentialToolHost"
         | "setAutoPipelineToolHost"
         | "revokeTab"
@@ -598,6 +601,8 @@ export class OrkestratorBackend {
     agentToolsPort?: number;
     /** Told as `init()` reaches each startup phase (see `backend-startup-progress.ts`). */
     onStartupPhase?: BackendStartupProgress;
+    /** Told while a database is being upgraded, which blocks this process. */
+    onDatabaseUpgrade?: DatabaseUpgradeListener;
     /**
      * The event transport (the gateway's fan-out). Read at emit time; the
      * backend wraps it in its typed, checked `BackendEmit`.
@@ -617,6 +622,7 @@ export class OrkestratorBackend {
           AgentToolsServer,
           | "setGoalToolHost"
           | "setSuborkToolHost"
+          | "setMachineToolHost"
           | "setCredentialToolHost"
           | "setAutoPipelineToolHost"
           | "revokeTab"
@@ -698,7 +704,7 @@ export class OrkestratorBackend {
       }
     });
     this.activityJobClock = options.activityJobClock;
-    const storage = new StorageService(options.dataDir);
+    const storage = new StorageService(options.dataDir, { onUpgrade: options.onDatabaseUpgrade });
     this.push = new BackendPush({
       nativeAgents: () => this.nativeAgents,
       sessionExists: async (environmentId, agent, logicalSessionKey) => {
@@ -935,6 +941,7 @@ export class OrkestratorBackend {
       this.runtime.attachChangeTracking(
         createBackendChangeTracking({
           dataDir: options.dataDir,
+          onDatabaseUpgrade: options.onDatabaseUpgrade,
           storage,
           emit,
           diffStats: this.runtime.diffStats,
@@ -1076,6 +1083,12 @@ export class OrkestratorBackend {
           (await workerSessionActivity(storage, this.nativeAgents, environmentId, tabId))
             .backgroundWorkPending,
         waitingBlocker: (environmentId, tabId) => this.waitingBlocker(environmentId, tabId),
+        holdWaitingPlan: (environmentId, tabId) =>
+          holdWorkerPlan(this.context, environmentId, tabId),
+        workerPlan: async (environmentId, tabId) =>
+          isPipelineWorkerTabId(tabId)
+            ? undefined
+            : readTabPlan(this.context, environmentId, tabId),
         workerNeedsHuman: (environmentId) => humanPrompts.hasEnvironmentPrompt(environmentId),
         // Followed pull requests: the monitor's announced state, never a GitHub call.
         prMonitorHealth: (environment) => {
@@ -1177,6 +1190,11 @@ export class OrkestratorBackend {
     context.remoteAccess = new RemoteAccess(this.nodes, storage);
     if (this.agentTools instanceof AgentToolsServer)
       this.agentTools.setRemoteAccess(context.remoteAccess);
+    this.agentTools.setMachineToolHost?.({
+      nodeId: () => this.nodes.selfIdentity(),
+      name: async () => (await this.nodes.selfProfile()).displayName,
+      load: () => this.machineLoad.report(),
+    });
     this.usageSync = new NodeUsageSync({
       selfId: () => this.nodes.selfIdentity(),
       isCommandNode: () => this.nodes.mode() === "command",
@@ -1707,10 +1725,14 @@ export class OrkestratorBackend {
         artifactDispatch,
         coordinatorNodeContext: async () => {
           const status = await this.nodes.status();
-          const list = await this.nodes.listNodes();
+          const [list, profile] = await Promise.all([
+            this.nodes.listNodes(),
+            this.nodes.selfProfile().catch(() => null),
+          ]);
           return coordinatorNodeContext(
             status,
             list.nodes.filter((node) => node.connection.state === "connected").length,
+            profile?.displayName,
           );
         },
         coordinatorDelegationAvailable: (platform) =>
@@ -2501,7 +2523,7 @@ export class OrkestratorBackend {
   private async waitingBlocker(
     environmentId: string,
     tabId: string,
-  ): Promise<CoordinatorWaitingBlocker | undefined> {
+  ): Promise<CoordinatorWaiting | undefined> {
     const state = await this.workerRead(environmentId, tabId, (agent, logicalSessionKey) =>
       this.nativeAgents.getSessionStateUpdate({
         environmentId,

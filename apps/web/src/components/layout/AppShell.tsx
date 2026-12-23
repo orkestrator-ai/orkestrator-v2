@@ -31,6 +31,7 @@ import {
 import { isNodeEnvironmentReadyToMerge } from "@/lib/pr-merge-readiness";
 import { useRemoteMachineView } from "@/components/federation/useMachineViews";
 import { AgentInfoButton } from "./AgentInfoButton";
+import { KeepAwakeButton } from "./KeepAwakeButton";
 import { SystemUsageIndicator } from "./SystemUsageIndicator";
 import { TitleBarConnectionSwitcher } from "./TitleBarConnectionSwitcher";
 import { TitleBarStartupStatus } from "./TitleBarStartupStatus";
@@ -308,6 +309,7 @@ export function AppShell({ children }: AppShellProps) {
               />
               <div className="flex items-center gap-1">
                 <AlertsButton shown={shownInTree?.scope} />
+                <KeepAwakeButton />
                 {shownInTree ? (
                   <NodeTitleBarAgentInfo scope={shownInTree.scope} />
                 ) : (

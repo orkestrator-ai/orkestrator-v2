@@ -278,6 +278,8 @@ describe("buildCoordinatorContext", () => {
     // block, and drew no charts or diagrams without being told it could.
     // The environment link rule took it to 9,912; shorter wording elsewhere
     // paid for that, so the limit did not move.
+    // The Task and Interactive rule adds about 200 (2026-12-23): launches without a
+    // kind went into plan mode and waited on a plan nobody was told about.
     expect(buildCoordinatorContext(longest).length).toBeLessThan(9_800);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_000);

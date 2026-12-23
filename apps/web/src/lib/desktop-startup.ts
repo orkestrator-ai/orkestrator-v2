@@ -1,9 +1,12 @@
+import type { ConnectionList } from "@orkestrator/protocol/connections";
 import { createLogger, formatLogError, startRendererLogVocabulary } from "@/lib/logger";
 import { emitDesktopStartupMarker } from "./desktop-startup-marker";
 
 const log = createLogger("web.startup");
 
 type DesktopApi = Pick<NonNullable<Window["orkestrator"]>, "invoke" | "connections">;
+/** The Local backend's database upgrade, or null when none is running. */
+type UpgradeProgress = NonNullable<ConnectionList["startupUpgrade"]> | null;
 type ConnectionResult = "ready" | "bridge-unavailable" | "backend-unavailable";
 interface StartupTimer {
   set(callback: () => void, delayMs: number): unknown;
@@ -41,12 +44,15 @@ export function waitForDesktopConnection({
   retryDelayMs = 250,
   timer = browserTimer,
   onReachable,
+  onUpgrade,
 }: {
   getApi?: () => DesktopApi | undefined;
   timeoutMs?: number;
   retryDelayMs?: number;
   timer?: StartupTimer;
   onReachable?: () => void;
+  /** Told with each `starting` answer whether a database upgrade is what it waits for. */
+  onUpgrade?: (progress: UpgradeProgress) => void;
 } = {}): Promise<ConnectionResult> {
   return new Promise((resolve) => {
     let finished = false;
@@ -82,6 +88,7 @@ export function waitForDesktopConnection({
             return;
           }
           if (connections.startupState === "starting") {
+            onUpgrade?.(connections.startupUpgrade ?? null);
             timer.clear(deadline);
             deadline = timer.set(() => finish(failure), timeoutMs);
             retry = timer.set(() => void attempt(), retryDelayMs);
@@ -155,6 +162,63 @@ function showStartupScreen(document: Document, failed: boolean, reload: () => vo
 }
 
 /**
+ * Says in the launch window that the data is being upgraded, inside the static
+ * frame when it is still there. A finished upgrade puts back what it replaced.
+ * Returns the function that shows each report.
+ */
+function upgradeScreen(document: Document): (progress: UpgradeProgress) => void {
+  let shown: { host: Element; before: Node[]; steps: HTMLElement; bar: HTMLElement } | null = null;
+  const show = () => {
+    const root = document.getElementById("root");
+    if (!root) return null;
+    const host =
+      root.querySelector(`${STARTUP_FRAME_SELECTOR} .ork-startup-main`) ??
+      root.querySelector('main[role="status"]') ??
+      root;
+    const panel = document.createElement("section");
+    panel.className = "flex max-w-md flex-col items-center gap-3 px-8 text-center text-foreground";
+    panel.setAttribute("role", "status");
+    const heading = document.createElement("h1");
+    heading.className = "text-xl font-semibold";
+    heading.textContent = "Upgrading your data…";
+    const description = document.createElement("p");
+    description.className = "text-sm text-muted-foreground";
+    description.textContent =
+      "Orkestrator is upgrading its database for this version. This can take several minutes. Leave the app open until it finishes.";
+    const track = document.createElement("div");
+    track.className = "mt-1 h-1 w-64 overflow-hidden rounded-full bg-muted";
+    track.setAttribute("aria-hidden", "true");
+    const bar = document.createElement("div");
+    bar.className = "h-full rounded-full bg-primary";
+    track.append(bar);
+    const steps = document.createElement("p");
+    steps.className = "text-sm text-muted-foreground";
+    panel.append(heading, description, track, steps);
+    const before = Array.from(host.childNodes);
+    host.replaceChildren(panel);
+    return { host, before, steps, bar };
+  };
+  return (progress) => {
+    if (!progress) {
+      shown?.host.replaceChildren(...shown.before);
+      shown = null;
+      return;
+    }
+    shown ??= show();
+    if (!shown) return;
+    const { completed, total } = progress;
+    const text =
+      completed < total
+        ? `${completed} of ${total} steps complete`
+        : `${completed} of ${total} steps complete. Finishing…`;
+    // Written only when it changes, so a screen reader announces each step once.
+    if (shown.steps.textContent === text) return;
+    shown.steps.textContent = text;
+    shown.bar.style.width = `${total > 0 ? (completed / total) * 100 : 0}%`;
+  };
+}
+
+/**
  * Calls `onCommit` once, when `#root` next holds the workspace's first React
  * commit, which replaces the startup screen. The static startup frame does
  * not count: a change that leaves it in place, or leaves `#root` empty, keeps
@@ -189,7 +253,10 @@ export async function startDesktopRenderer({
   start(): Promise<void>;
   prepare?: () => void;
   target?: Pick<Window, "location" | "navigator" | "document">;
-  connect?: (options: { onReachable?: () => void }) => Promise<ConnectionResult>;
+  connect?: (options: {
+    onReachable?: () => void;
+    onUpgrade?: (progress: UpgradeProgress) => void;
+  }) => Promise<ConnectionResult>;
 }): Promise<void> {
   const desktop = isDesktopRenderer(target);
   let stopWaitingForMount: () => void = () => undefined;
@@ -197,7 +264,10 @@ export async function startDesktopRenderer({
     if (desktop) {
       showStartupScreen(target.document, false, () => target.location.reload());
       emitDesktopStartupMarker("checking");
-      const result = await connect(prepare ? { onReachable: prepare } : {});
+      const result = await connect({
+        ...(prepare ? { onReachable: prepare } : {}),
+        onUpgrade: upgradeScreen(target.document),
+      });
       if (result !== "ready") {
         showStartupScreen(target.document, true, () => target.location.reload());
         emitDesktopStartupMarker(result);

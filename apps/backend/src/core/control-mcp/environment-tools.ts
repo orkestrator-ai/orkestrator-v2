@@ -4,6 +4,10 @@
  */
 import type { McpServer } from "@modelcontextprotocol/server";
 import { COORDINATOR_WORKER_PROMPT_FORMAT_RULE } from "@orkestrator/protocol/coordinator";
+import {
+  interactionModePreventsPlanMode,
+  taskPlanModeProblem,
+} from "@orkestrator/protocol/environment-interaction";
 import { isPipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { Schema } from "effect";
 import { describe, int, str, toolInput, withDefault } from "../tool-schema.js";
@@ -61,6 +65,7 @@ import {
   coordinatorScopeTurnOrigin,
   type ControlMcpToolContext,
 } from "./tools-shared.js";
+import { workerPlanForModel, type WorkerPlanView } from "@orkestrator/protocol/worker-plans";
 import { createCoordinatorMailOriginPrompt } from "@orkestrator/protocol/review-evidence-frames";
 
 const MAX_TERMINAL_OUTPUT_CHARS = 256 * 1024;
@@ -79,6 +84,25 @@ const TERMINAL_TAB_TYPES = new Set([
 /** What a coordinator's environment reads say about a worker's pull request. */
 const COORDINATOR_PR_FIELDS_NOTE =
   " A worker with a pull request also has prHasMergeConflicts, prMergeability, prChecks (passed, failed, pending and total counts, and requiredFailed: how many failing checks GitHub requires, null when it did not say) and prReadyToMerge (with prNotReadyReason when false), from the PR monitor; follow Authorized merge when ready.";
+
+/** Whether this tab plans, waits on a plan or had one answered: worth a second read. */
+function mayHavePlan(projection: JsonRecord): boolean {
+  const composer = isRecord(projection.composer) ? projection.composer : {};
+  return (
+    composer.selectedModeId === "plan" ||
+    composer.selectedExecutionProfileId === "plan" ||
+    Array.isArray(projection.planDecisions) ||
+    asArray(projection.interactions).some((item) => item.kind === "plan-approval")
+  );
+}
+
+/** A plan request without the plan, which the worker wrote and `plan` carries framed. */
+function withoutPlanText(interaction: unknown): unknown {
+  if (!isRecord(interaction) || interaction.kind !== "plan-approval") return interaction;
+  const presentation = isRecord(interaction.presentation) ? interaction.presentation : {};
+  const { body: _body, ...rest } = presentation;
+  return { ...interaction, presentation: rest };
+}
 
 /** `list_projects`. */
 export function registerProjectTools(
@@ -389,7 +413,10 @@ export function registerEnvironmentTools(
     {
       title: "Get tab state",
       description:
-        "Read native-agent state for a tab without returning its transcript. state.interactions lists what the tab is waiting on: each pending question or approval with its id, kind, questions and options (a coordinator may propose an answer to a question with answer_worker_question).",
+        "Read native-agent state for a tab without returning its transcript. state.interactions lists what the tab is waiting on: each pending question or approval with its id, kind, questions and options." +
+        (coordinatorScope
+          ? " plan: planning, or waiting with its text and planId. Answer either with answer_worker_question. A pipeline step's tabId is pipeline-worker:…"
+          : ""),
       inputSchema: toolInput(
         Schema.Struct({
           environmentId: str({ trim: true, min: 1, max: 200 }),
@@ -415,6 +442,23 @@ export function registerEnvironmentTools(
         layout: readLayout,
       } = await environmentInvoker(nodeId, environmentId);
       const where = { environmentId, tabId, ...node };
+      const readPlan = async (): Promise<JsonRecord> => {
+        try {
+          return workerPlanForModel(
+            await inv<WorkerPlanView>("read_worker_plan", { environmentId, tabId }),
+          );
+        } catch (error) {
+          // An older node says so in its message; the rest of the state still helps.
+          return {
+            state: "unknown",
+            note: error instanceof Error ? error.message : "The plan could not be read.",
+          };
+        }
+      };
+      if (coordinatorScope && isPipelineWorkerTabId(tabId)) {
+        // A step has no pane tab: what its agent waits on is all there is to read.
+        return answer({ ...where, kind: "pipeline-worker", plan: await readPlan() });
+      }
       const [layout, environment] = await Promise.all([
         readLayout(),
         inv<unknown>("get_environment", { environmentId }),
@@ -441,12 +485,17 @@ export function registerEnvironmentTools(
       if (!isRecord(projection)) {
         return answer({ ...where, agent: native.agent, connection: "connecting" });
       }
-      const { messages: _messages, ...state } = projection;
+      const { messages: _messages, planDecisions: _decisions, ...state } = projection;
       return answer({
         ...where,
         agent: native.agent,
+        ...(coordinatorScope && mayHavePlan(projection) ? { plan: await readPlan() } : {}),
         state: {
           ...state,
+          // The plan reaches a coordinator once, framed, in `plan`.
+          ...(coordinatorScope && Array.isArray(state.interactions)
+            ? { interactions: state.interactions.map(withoutPlanText) }
+            : {}),
           // A coordinator is a model: what the worker wrote reaches it framed.
           ...(coordinatorScope && isRecord(state.goal)
             ? { goal: goalForModel(state.goal as unknown as NativeAgentGoalView) }
@@ -610,6 +659,15 @@ export function registerPromptTool(
         });
       }
       const { inv, target } = await environmentInvoker(nodeId, environmentId);
+      const environment = await inv<unknown>("get_environment", { environmentId });
+      const interactionMode = isRecord(environment) ? environment.interactionMode : undefined;
+      const problem = taskPlanModeProblem(interactionMode, conversationMode);
+      if (problem) throw new Error(problem);
+      // Without a mode the prompt would take the one saved in the tab, where a
+      // person may have chosen Plan for their own prompts. This one is not theirs.
+      const mode =
+        conversationMode ??
+        (interactionModePreventsPlanMode(interactionMode) ? "build" : undefined);
       if (coordinatorScope) {
         await invoke(
           target
@@ -638,7 +696,7 @@ export function registerPromptTool(
         logicalSessionKey: `env-${environmentId}:${tabId}`,
         requestId,
         prompt: framed,
-        ...(conversationMode ? { mode: conversationMode } : {}),
+        ...(mode ? { mode } : {}),
       };
       const outcome = target
         ? await target.call<unknown>("dispatch_native_agent_intent", intent, `prompt:${requestId}`)

@@ -174,7 +174,11 @@ export function BuildChatTab({
   // pipeline only. The backend clears the warning on every terminal and paused
   // transition; gating here as well keeps a snapshot written by an older build
   // from making that claim about a stopped one.
-  const showStallWarning = active && Boolean(pipeline.stallWarning);
+  const showStallWarning = active && Boolean(pipeline.stallWarning) && !pipeline.planWaiting;
+  const planSession =
+    active && pipeline.planWaiting
+      ? pipeline.sessions.find((session) => session.sessionKey === pipeline.planWaiting?.sessionKey)
+      : undefined;
   const stalledSession = showStallWarning
     ? pipeline.sessions.find((session) => session.sdkSessionId === pipeline.stallWarning?.sessionId)
     : undefined;
@@ -338,6 +342,17 @@ export function BuildChatTab({
                 title={pipeline.phase === "failed" ? "Pipeline failed" : "Pipeline error"}
                 taskTitle={pipeline.taskTitle}
               />
+            )}
+            {planSession && (
+              <FloatingNotice
+                tone="info"
+                label="Plan waiting"
+                summary={`${planSession.label ?? "The active stage"} has a plan waiting for the coordinator.`}
+              >
+                {planSession.label ?? "The active stage"} has a plan waiting for the coordinator
+                that started this pipeline, which accepts it or sends it back. After an hour without
+                an answer the plan is refused and the stage fails.
+              </FloatingNotice>
             )}
             {showStallWarning && (
               <FloatingNotice

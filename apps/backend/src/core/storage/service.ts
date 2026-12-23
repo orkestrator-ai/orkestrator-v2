@@ -29,7 +29,9 @@ export type { CoordinatorNoticesStorage } from "./coordinator-notices.js";
 export type { PreviewServicesStorage } from "./preview-services.js";
 export type { PublicOperationsStorage } from "./public-operations.js";
 
+import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
 import type { NativeAgentGoal } from "@orkestrator/protocol/native-agent-goal";
+import type { PlanDecision } from "@orkestrator/protocol/worker-plans";
 import type { NativeSessionInvalidationCause } from "@orkestrator/protocol/native-agent-observation";
 import type {
   CoordinatorWakeAttentionEvent,
@@ -235,8 +237,11 @@ export class StorageService {
   /** Live composer focus that holds agent mail and queued prompts (`../mail-draft-focus.ts`); in memory only. */
   readonly mailDraftFocus = new MailDraftFocus();
 
-  constructor(dataDir: string, options: { snapshots?: boolean } = {}) {
-    this.context = new StorageContext(dataDir, { snapshots: options.snapshots });
+  constructor(
+    dataDir: string,
+    options: { snapshots?: boolean; onUpgrade?: DatabaseUpgradeListener } = {},
+  ) {
+    this.context = new StorageContext(dataDir, options);
     this.repos = new StorageRepositories(this.context);
     this.kanban = this.repos.kanban;
     this.ticketSync = this.repos.ticketSync;
@@ -1401,6 +1406,14 @@ export class StorageService {
     ) => NativeAgentGoal | null | undefined,
   ): Promise<PersistedNativeAgentSession | undefined> {
     return this.repos.nativeAgentSessions.updateNativeAgentGoal(key, update);
+  }
+
+  updateNativeAgentPlanDecision(
+    key: string,
+    planId: string,
+    decision: PlanDecision | null,
+  ): Promise<void> {
+    return this.repos.nativeAgentSessions.updateNativeAgentPlanDecision(key, planId, decision);
   }
 
   dismissNativeAsyncQuestion(

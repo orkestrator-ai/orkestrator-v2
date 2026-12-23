@@ -194,6 +194,8 @@ describe("a steer the agent has not read yet", () => {
           text: "/clear is literal",
           command: { kind: "literal" },
           preserveSessionMode: true,
+          // The person who typed it is still its sender when it goes out as a turn.
+          fromPerson: true,
         },
       ]);
       // The caller replays its request: the queue already has it.

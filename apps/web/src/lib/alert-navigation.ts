@@ -35,7 +35,7 @@ function tabKnown(row: WindowAlert) {
  * environment at once, then its tab as soon as the alert learns it. Leaving
  * the environment, another click, the alert resolving or a timeout cancel it.
  */
-function awaitTab(row: WindowAlert) {
+function awaitTab(row: WindowAlert, options: OpenAlertOptions) {
   cancelPendingAlertNavigation();
   const environmentId =
     row.target.kind === "account" || row.target.kind === "automation"
@@ -53,7 +53,7 @@ function awaitTab(row: WindowAlert) {
     if (!current?.active || current.removed) return stop();
     if (!tabKnown(current)) return;
     stop();
-    openAlert(current);
+    openAlert(current, options);
   });
   // Selection is this window's own; another machine's workspace has none here.
   const ui = row.nodeId ? null : appCommandScope().store(uiStore);
@@ -68,15 +68,25 @@ function awaitTab(row: WindowAlert) {
   pendingTab = stop;
 }
 
+/**
+ * Whether the alert's machine can be opened now. A cached leaf row must never
+ * be mistaken for a local id during reconnect.
+ */
+export function alertMachineAvailable({ nodeId }: Pick<WindowAlert, "nodeId">): boolean {
+  if (!nodeId) return true;
+  const { selfId, nodes } = portalStore.getState();
+  return !!selfId && nodes.some((node) => node.nodeId === nodeId && node.available);
+}
+
+export interface OpenAlertOptions {
+  /** The user goes on typing there: focus the tab's composer once it shows. */
+  focusComposer?: boolean;
+}
+
 /** Opens what the alert is about; false when its machine cannot be reached. */
-function openAlert(row: WindowAlert): boolean {
+function openAlert(row: WindowAlert, { focusComposer }: OpenAlertOptions): boolean {
   const { nodeId, target } = row;
-  // A cached leaf row must never be mistaken for a local id during reconnect.
-  if (
-    nodeId &&
-    (!portalStore.getState().selfId ||
-      !portalStore.getState().nodes.some((node) => node.nodeId === nodeId && node.available))
-  ) {
+  if (!alertMachineAvailable(row)) {
     toast.error(`${row.machine} is unavailable`);
     return false;
   }
@@ -96,6 +106,7 @@ function openAlert(row: WindowAlert): boolean {
     // A guessed tab is not opened: the owner's answer may name another one.
     tabId: tabKnown(row) ? target.tabId : undefined,
     interactionId: target.interactionId,
+    focusComposer,
     home: target.home,
     title: row.title,
   });
@@ -113,6 +124,7 @@ export function openAttentionWork(work: {
   environmentId: string;
   tabId?: string;
   interactionId?: string;
+  focusComposer?: boolean;
   home?: boolean;
   title: string;
 }): void {
@@ -123,6 +135,7 @@ export function openAttentionWork(work: {
     environmentId,
     tabId,
     interactionId: work.interactionId,
+    ...(work.focusComposer ? { focusComposer: true as const } : {}),
   };
   openMachineWorkspace({
     connectionId: nodeId ?? "",
@@ -136,10 +149,10 @@ export function openAttentionWork(work: {
 }
 
 /** A click on an alert: opens it, and marks it read once it could be opened. */
-export function activateAlert(row: WindowAlert): void {
+export function activateAlert(row: WindowAlert, options: OpenAlertOptions = {}): void {
   cancelPendingAlertNavigation();
-  if (!openAlert(row)) return;
+  if (!openAlert(row, options)) return;
   // Read only once the user has reached what the alert is about.
   useAlertsStore.getState().markRead(row.id);
-  if (row.active && !tabKnown(row)) awaitTab(row);
+  if (row.active && !tabKnown(row)) awaitTab(row, options);
 }

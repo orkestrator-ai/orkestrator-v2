@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { COORDINATOR_WORKER_PROMPT_FORMAT_RULE } from "@orkestrator/protocol/coordinator";
+import { ENVIRONMENT_INTERACTION_MODES } from "@orkestrator/protocol/environment-interaction";
 import { Schema } from "effect";
 import { describe, int, list, str, strictObject, toolInput } from "../tool-schema.js";
 import { createNodeTargets } from "./nodes.js";
@@ -162,6 +163,12 @@ export function registerCoordinatorWorkerTools(
             ),
           ),
           conversationMode: Schema.optionalKey(Schema.Literals(["plan", "build"])),
+          interactionMode: Schema.optionalKey(
+            describe(
+              Schema.Literals(ENVIRONMENT_INTERACTION_MODES),
+              "Omit for task, as in launch_environment.",
+            ),
+          ),
         }),
       ),
       annotations: {

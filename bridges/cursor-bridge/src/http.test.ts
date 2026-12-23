@@ -22,7 +22,7 @@ import {
 } from "./agent-session.js";
 import { authToken } from "./config.js";
 import { route } from "./http.js";
-import { useCursorModelsForTests } from "./models.js";
+import { modelSelection, useCursorModelsForTests } from "./models.js";
 import { resetPlanAccountWindowsForTests } from "./plan-usage.js";
 import { useCursorSdkRuntimeForTests } from "./sdk-runtime.js";
 import { clientSessionKeys, sessions, type SessionState } from "./state.js";
@@ -579,6 +579,50 @@ describe("prompt dispatch", () => {
     expect(state.policy).toMatchObject({ sandbox: "container", networkAccess: "restricted" });
     expect(state.readOnly).toBe(true);
     expect(agent.sends).toHaveLength(1);
+  });
+
+  test("each prompt attaches the agent with or without its own switch to plan mode", async () => {
+    const state = await createSession();
+    const agent = fakeAgent({ initialModel: modelSelection(state.composer) });
+    const { restore } = stubEnsureAgentResume(agent);
+    const attached: Array<{ how: string; disallowedTools?: unknown }> = [];
+    const attach = (how: string) => (options: { disallowedTools?: unknown }) => {
+      attached.push({ how, disallowedTools: options.disallowedTools });
+      return Promise.resolve(agent);
+    };
+    const restoreAttach = useCursorAgentForTests({
+      create: attach("create"),
+      resume: (_agentId: string, options: object) => attach("resume")(options),
+    } as unknown as Parameters<typeof useCursorAgentForTests>[0]);
+    const prompt = async (body: Record<string, unknown>) => {
+      const response = await call(`/session/${state.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "go", requestId: crypto.randomUUID(), ...body }),
+      });
+      expect(response.status).toBe(202);
+      await state.turnCompletion;
+      return (agent.sends.at(-1)!.options as { mode?: string }).mode;
+    };
+    try {
+      expect(await prompt({ mode: "build", preventPlanMode: true })).toBe("agent");
+      expect(attached).toEqual([{ how: "create", disallowedTools: ["switchMode"] }]);
+
+      // A person's Plan in the same tab. The guard of the turn before is gone,
+      // also from the attached agent, and one on the prompt itself is ignored.
+      expect(await prompt({ mode: "plan", preventPlanMode: true })).toBe("plan");
+      expect(state.preventPlanMode).toBe(false);
+      expect(attached.slice(1)).toEqual([{ how: "resume", disallowedTools: undefined }]);
+      expect(await prompt({ mode: "plan" })).toBe("plan");
+      expect(attached).toHaveLength(2);
+
+      // The next automated turn is guarded again.
+      expect(await prompt({ mode: "build", preventPlanMode: true })).toBe("agent");
+      expect(attached.slice(2)).toEqual([{ how: "resume", disallowedTools: ["switchMode"] }]);
+      expect(agent.sends).toHaveLength(4);
+    } finally {
+      restoreAttach();
+      restore();
+    }
   });
 
   test("accepts a turn, records it, and renders the streamed reply", async () => {

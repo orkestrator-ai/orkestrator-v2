@@ -26,6 +26,11 @@ import { packagePreparationPhaseUpgradeMigration } from "./package-preparation-p
 import { graphVocabularyUpgradeMigration } from "./graph-vocabulary-upgrade.js";
 import { coordinatorReceiptVocabularyUpgradeMigration } from "./coordinator-receipt-vocabulary-upgrade.js";
 import {
+  coordinatorRecordRowsMigration,
+  coordinatorStoreInArchivedShape,
+  coordinatorStoreWithRecordArrays,
+} from "./coordinator-record-rows.js";
+import {
   WEB_ANNOTATION_STORE_LAYOUT,
   WEB_ANNOTATION_STORE_PREFIX,
 } from "../web-annotations/store-layout.js";
@@ -116,7 +121,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "file-drafts": { kind: "record" },
   "agent-handoffs": { kind: "record" },
   "agent-mail": { kind: "envelope", collections: ["mailboxes", "idempotency", "counterparts"] },
-  coordinators: { kind: "envelope", collections: ["workspaces"] },
+  coordinators: { kind: "envelope", collections: ["workspaces", "workflows", "actionReceipts"] },
   kanban: { kind: "array", owner: ownerField("projectId") },
   "kanban-sync": { kind: "document" },
   "kanban-numbers": { kind: "array", key: "projectId" },
@@ -410,6 +415,7 @@ export const STORAGE_MIGRATIONS: readonly StorageMigration[] = [
   coordinatorReceiptVocabularyUpgradeMigration,
   multiReviewAddressFindingsRepairUpgradeMigration,
   kanbanNumbersMigration,
+  coordinatorRecordRowsMigration,
 ];
 
 function legacyArtifacts(entries: readonly string[], baseName: string): string[] {
@@ -638,6 +644,21 @@ export function pruneRemovedContent(archived: unknown, next: unknown): unknown {
 }
 
 /**
+ * Whether saving `next` over `previous` removes content that `store`'s retired
+ * JSON copies may still hold. Compared in the shape those copies have, so the
+ * answer agrees with what {@link pruneRemovedContent} then takes out of them.
+ */
+export function saveRemovesArchivedContent(
+  store: string,
+  previous: unknown,
+  next: unknown,
+): boolean {
+  const archivedShape = store === "coordinators" ? coordinatorStoreWithRecordArrays : undefined;
+  const before = archivedShape ? archivedShape(previous) : previous;
+  return pruneRemovedContent(before, archivedShape ? archivedShape(next) : next) !== before;
+}
+
+/**
  * What one row of an array store removed from its retired copies, attributed
  * without holding any of the row's content: the item itself, or one field of
  * it. A build that predates these kinds removes the store's archived copies
@@ -705,7 +726,13 @@ function applyLegacyJsonCleanup(database: StorageDatabase, dataDir: string): boo
       dataDir,
       cleanup.store,
       cleanup.kind === "prune"
-        ? (copy) => pruneRemovedContent(copy, cleanup.next)
+        ? (copy) =>
+            pruneRemovedContent(
+              copy,
+              cleanup.store === "coordinators"
+                ? coordinatorStoreInArchivedShape(copy, cleanup.next)
+                : cleanup.next,
+            )
         : cleanup.kind === "delete-row"
           ? (copy) => {
               if (!isJsonRecord(copy)) throw new Error("Unattributable legacy backup");
@@ -840,7 +867,7 @@ export function openBackendDatabase(
   dataDir: string,
   options: Pick<
     StorageDatabaseOptions,
-    "observe" | "observeFetch" | "cacheGaugeRegistry" | "backgroundCheckpoint"
+    "observe" | "observeFetch" | "cacheGaugeRegistry" | "backgroundCheckpoint" | "onUpgrade"
   > = {},
 ): StorageDatabase {
   const database = new StorageDatabase(dataDir, {
@@ -850,6 +877,7 @@ export function openBackendDatabase(
     migrations: STORAGE_MIGRATIONS,
     unownedRowIndexes: [NATIVE_AGENT_SESSIONS_STORE, "multi-reviews", COMPOSE_DRAFTS_STORE],
     beforeMigrate: (opened, from) => snapshotBeforeMigration(opened, dataDir, from),
+    importsData: () => legacyStoreFiles(dataDir).some(({ file }) => fs.existsSync(file)),
     ...RECURRING_STORAGE_OBSERVERS,
     cacheGaugeRegistry: recurringDiagnosticsRegistry,
     ...options,

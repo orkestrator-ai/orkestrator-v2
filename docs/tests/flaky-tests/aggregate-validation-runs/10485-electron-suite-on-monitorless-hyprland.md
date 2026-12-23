@@ -44,6 +44,11 @@ split with `--shard=1/3` to `3/3` and run at the same time under host load 50 to
   [10057](../previews-annotations-and-gateway/10057-focus-diagnostics-host-still-focused-under-xvfb.md).
   Wayland lets a compositor refuse a window's request for focus, which fits, but
   it was not checked.
+  Checked on 2026-12-23 (`d27ab3c5f`): it failed again on a Hyprland desktop
+  with a monitor and a locked session, and on a private headless sway, unlocked.
+  On a private X11 display (rootful Xwayland, no window manager) it passed, with
+  the rest of its file. So it fails on native Wayland, whatever the monitor or
+  the lock; how the compositor answers the request was not traced.
 - **Quit signals: open.** No cause established.
 
 ## Next evidence
@@ -52,3 +57,18 @@ Run these specs on a private display, as
 [agent-testing.md](../../../development/agent-testing.md#electron-specs-and-their-display)
 asks. If one fails there, the desktop is not the cause. On a Wayland desktop,
 record `hyprctl monitors` and `hyprctl locked` with the failure.
+
+## Recurrence (2026-12-23), with a monitor attached
+
+Base `0fc289553933619d741a145f9b25f690f543647b`, branch
+`keep-awake-toggle-900a12e06478-r1`, on a Hyprland laptop whose screen is on
+(`eDP-1`, 1920x1080, scale 1.25), so a missing monitor is not needed for the
+focus failure.
+
+- `focus-loss diagnostics recognise another window in the same Electron main process`
+  failed in `mise run test:agent:electron` at `5dcab3d53`: the second window's
+  `isFocused()` stayed false for 30 s. It failed the same way on a private
+  headless sway display with Electron on native Wayland, and passed on the same
+  kind of display with Electron on X11 (`WAYLAND_DISPLAY` and
+  `ELECTRON_OZONE_PLATFORM_HINT` removed). The failure follows native Wayland,
+  not the desktop.

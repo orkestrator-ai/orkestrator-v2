@@ -63,6 +63,7 @@ describe("list_nodes over Control MCP", () => {
   let server: ControlMcpServer;
   let sampler: MachineLoadSampler;
   let clock: number;
+  let ownName: string | null;
   const routedCommands: string[] = [];
   /** The signal each routed call arrived with, through the coordinator's scoped invoker. */
   const routedSignals: Array<AbortSignal | undefined> = [];
@@ -73,6 +74,7 @@ describe("list_nodes over Control MCP", () => {
   beforeEach(async () => {
     dataDir = await mkdtemp(path.join(tmpdir(), "orkestrator-machine-load-"));
     clock = Date.UTC(2026, 9, 31, 12);
+    ownName = "Mini";
     routedCommands.length = 0;
     routedSignals.length = 0;
     answers.clear();
@@ -131,6 +133,9 @@ describe("list_nodes over Control MCP", () => {
             } as T;
           case "get_node_status":
             return { nodeId: "bk_self", mode: "command", controllers: [] } as T;
+          case "get_backend_profile":
+            if (!ownName) throw new Error("ENOENT /home/secret-user/profile.json");
+            return { revision: 1, displayName: ownName } as T;
           case "get_projects":
             return [{ id: "project-1", gitUrl: "git@github.com:acme/site.git" }] as T;
           case "get_node_summaries":
@@ -181,7 +186,7 @@ describe("list_nodes over Control MCP", () => {
     expect(body.error).toBeUndefined();
     expect(body.result?.isError).toBeFalsy();
     return body.result!.structuredContent as {
-      self: { nodeId: string; machine: Record<string, unknown> };
+      self: { nodeId: string; name: string | null; machine: Record<string, unknown> };
       nodes: Array<{ nodeId: string; name: string; machine: Record<string, unknown> }>;
     };
   }
@@ -245,6 +250,24 @@ describe("list_nodes over Control MCP", () => {
     }
     // The read is routed, and only the read.
     expect(routedCommands.every((entry) => entry.endsWith(`:${MACHINE_LOAD_COMMAND}`))).toBe(true);
+  });
+
+  test("names this machine as it names the others", async () => {
+    answerAllHealthy();
+    for (const role of ["main", "side"] as const) {
+      const listed = await listNodes(role);
+      expect(listed.self).toMatchObject({ nodeId: "bk_self", name: "Mini" });
+      expect(listed.nodes[0]).toMatchObject({ nodeId: "bk_new", name: "Build box" });
+    }
+  });
+
+  test("an unreadable name of its own hides neither the machine nor the others", async () => {
+    answerAllHealthy();
+    ownName = null;
+    const listed = await listNodes();
+    expect(listed.self).toMatchObject({ name: null, machine: { status: "ok" } });
+    expect(listed.nodes).toHaveLength(4);
+    expect(JSON.stringify(listed)).not.toContain("secret");
   });
 
   test("a side agent that can call list_nodes sees the same", async () => {

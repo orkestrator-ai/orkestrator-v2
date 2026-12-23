@@ -118,7 +118,6 @@ describe("listSessionBranches", () => {
     const root = prompt(manager, "root");
     const rootReply = respond(manager, "root reply");
     const reference = formatDirectoryReference(
-      "org/app",
       "project",
       {
         projectKey: "github.com/org/app",

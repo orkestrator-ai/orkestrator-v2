@@ -1,6 +1,7 @@
 import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
+import type { WorkerPlanView } from "@orkestrator/protocol/worker-plans";
 import type { CoordinatorPrReading } from "./pr-status.js";
-import type { CoordinatorWaitingBlocker } from "./status-wakes.js";
+import type { CoordinatorWaiting } from "./status-wakes.js";
 
 /**
  * How the coordinator reads work it started on another node.
@@ -70,7 +71,15 @@ export interface CoordinatorRemoteAccess {
     nodeId: string,
     environmentId: string,
     tabId: string,
-  ): Promise<CoordinatorWaitingBlocker | undefined>;
+  ): Promise<CoordinatorWaiting | undefined>;
+  /** Pause the countdown of the plan that worker waits on, best effort. */
+  holdWaitingPlan?(nodeId: string, environmentId: string, tabId: string): Promise<void>;
+  /** Whether that worker is planning or waits on a plan; undefined on an older node. */
+  workerPlan?(
+    nodeId: string,
+    environmentId: string,
+    tabId: string,
+  ): Promise<Pick<WorkerPlanView, "state" | "ownedByUser"> | undefined>;
   workflow(
     nodeId: string,
     kind: "build-pipeline" | "multi-review",

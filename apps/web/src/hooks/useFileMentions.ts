@@ -4,8 +4,10 @@ import { createUuid } from "@/lib/uuid";
 import { fileMentionToken, replaceMentionOccurrences } from "@/lib/chat/mention-occurrences";
 import {
   describeEnvironmentMention,
+  describeMachineMention,
   describeProjectMention,
   isEnvironmentMention,
+  isMachineMention,
   isProjectMention,
   mentionCandidateKey,
 } from "@/lib/chat/environment-mentions";
@@ -260,7 +262,7 @@ export function useFileMentions({
   };
 }
 
-/** Serialize selected occurrences as Markdown file links or project and environment references. */
+/** Serialize selected occurrences as Markdown file links or project, environment and machine references. */
 export function serializeMentionsForLLM(
   text: string,
   mentions: FileMention[],
@@ -272,6 +274,7 @@ export function serializeMentionsForLLM(
     fileMentionToken,
     (mention) => {
       if (isProjectMention(mention)) return describeProjectMention(mention.project);
+      if (isMachineMention(mention)) return describeMachineMention(mention.machine);
       return isEnvironmentMention(mention)
         ? describeEnvironmentMention(mention.environment)
         : `[@${mention.filename}](${mention.relativePath})`;
@@ -288,5 +291,6 @@ export function createFileMention(file: FileCandidate): FileMention {
     relativePath: file.relativePath,
     ...(file.project ? { project: file.project } : {}),
     ...(file.environment ? { environment: file.environment } : {}),
+    ...(file.machine ? { machine: file.machine } : {}),
   };
 }

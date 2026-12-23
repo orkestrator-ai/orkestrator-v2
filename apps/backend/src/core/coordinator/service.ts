@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { portableWorker } from "../portable-worker.js";
 import { isSignInLink } from "@orkestrator/protocol/human-prompts";
 import { goalIsRunning, type NativeAgentGoal } from "@orkestrator/protocol/native-agent-goal";
+import type { WorkerPlanView } from "@orkestrator/protocol/worker-plans";
 import { createHash, randomUUID } from "node:crypto";
 import type { HumanPromptEntry } from "@orkestrator/protocol/human-prompts";
 import {
@@ -34,6 +35,7 @@ import {
 import {
   boundedLine,
   CoordinatorStatusWakes,
+  PLAN_WAITING_HINT,
   type CoordinatorStatusWakeOptions,
 } from "./status-wakes.js";
 import { agentMessagingEnabled } from "./context-reads.js";
@@ -140,6 +142,11 @@ export interface CoordinatorDelegationOptions {
    * iterations, and that idle is the loop's, not the worker's answer.
    */
   workerGoal?: (environmentId: string, tabId: string) => Promise<NativeAgentGoal | undefined>;
+  /** Whether a worker whose turn ended left a plan waiting (Codex and Cursor do), best effort. */
+  workerPlan?: (
+    environmentId: string,
+    tabId: string,
+  ) => Promise<Pick<WorkerPlanView, "state" | "ownedByUser"> | undefined>;
   /** Overrides `NODE_OFFLINE_NOTICE_MS` (`node-release.ts`); for tests. */
   nodeOfflineNoticeMs?: number;
 }
@@ -187,8 +194,8 @@ export class CoordinatorService {
   private readonly backgroundWorkSince = new Map<string, { since: number; requestedAt: string }>();
   /**
    * Failed wake attempts per delegation since its last success. In memory so a
-   * failing sweep writes nothing to a store that is rewritten whole; a restart
-   * only restarts the count.
+   * failing sweep commits nothing and does not move the store's revision, which
+   * would make every reader parse it again; a restart only restarts the count.
    */
   private readonly delegationWakeFailures = new Map<string, { attempts: number; since: number }>();
   /**
@@ -1712,10 +1719,25 @@ export class CoordinatorService {
         : delegation.state === "completed"
           ? `because ${stoppedWith}, before it sent a report. Its tab is idle and keeps the conversation; send_prompt_to_tab gives it its next instruction.`
           : `after ${stoppedWith}, before it sent a report.`;
+      // Codex and Cursor end the turn that made a plan; nothing happens until
+      // someone accepts it. The plan itself is never quoted in the mail.
+      const plan =
+        delegation.state !== "completed" || stopRequested
+          ? undefined
+          : await (
+              remote && association.nodeId
+                ? remote.workerPlan?.(
+                    association.nodeId,
+                    association.resourceId,
+                    delegation.workerTabId,
+                  )
+                : this.options.workerPlan?.(association.resourceId, delegation.workerTabId)
+            )?.catch(() => undefined);
+      const planWaits = plan?.state === "waiting" && !plan.ownedByUser;
       // What the worker last said is the closest thing to a report it left.
       // Only a finished turn has a live session worth reading; best effort.
       const excerpt =
-        delegation.state !== "completed"
+        delegation.state !== "completed" || plan?.state === "waiting"
           ? undefined
           : remote && association.nodeId
             ? await remote
@@ -1748,10 +1770,11 @@ export class CoordinatorService {
             requestId: `delegation-${association.id}-${delegation.completedAt ?? outcome}`,
             toEnvironmentId: runtimeId,
             toTabId: conversation.tabId,
-            subject: `Worker ${label} ${outcome}`,
+            subject: `Worker ${label} ${planWaits ? "has a plan waiting to be accepted" : outcome}`,
             body:
               `Worker environment ${association.resourceId}${nodeName ? ` on ${nodeName} (nodeId ${association.nodeId})` : ""} (tab ${delegation.workerTabId}) ${outcome} ` +
               stopNote +
+              (planWaits ? ` It has a plan waiting to be accepted. ${PLAN_WAITING_HINT}` : "") +
               (backgroundWorkTimeoutMs !== undefined
                 ? ` Its turn ended while work it started in the background was still running, and none of it reported for ${backgroundWorkMinutes} ${backgroundWorkMinutes === 1 ? "minute" : "minutes"}; it may resume if that work reports.`
                 : "") +

@@ -304,6 +304,8 @@ interface Window {
     };
     /** Electron only: the sandboxed live host for interactive transcript artifacts. */
     artifactHost?: import("@orkestrator/protocol/artifact-host-ipc").ArtifactHostApi;
+    /** Electron only: whether the computer running the app is kept awake. */
+    keepAwake?: import("@orkestrator/protocol/keep-awake").KeepAwakeApi;
     browserPreview?: {
       attach(
         input: import("@orkestrator/protocol/browser-preview").BrowserPreviewAttachInput,

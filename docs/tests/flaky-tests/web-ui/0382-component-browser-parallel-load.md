@@ -1388,3 +1388,13 @@ mise run test:logged -- --name machine-switcher-repeat -- env NODE_ENV= PLAYWRIG
 - `mise run test:logged -- --name note-test-browser --show-output -- mise run test:browser` on Linux with five workers. The component run had 2,367 passes, 179 skips and two failures (21.4 min).
 - Mobile Chromium timed out at line 58 after the outside tap closed the list. The Machine combobox was inactive after 30 seconds (expected focused). The same dismissal has failed in earlier runs. The cause is unconfirmed.
 - Isolated rerun with `mise run test:logged -- --name note-switcher --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts ProjectMachineSwitcher.spec.ts` — 4 passed, 4 skipped (5.5 s).
+
+## Worker settings layout review (2026-12-23)
+
+- Base `0fc289553`, head `23cef6fa1` (`responsive-machine-settings-d9089790791c-r1`), which changes the machine settings popup and not the Tools popover or the machine picker. The recurrence check returned `open`.
+- Mobile `e2e/ProjectMachineSwitcher.spec.ts:25` — `touch opens the Machine list inside Tools and returns focus on dismissal` — failed once and passed on the runner's retry in the recorded `cd '.' && mise run test:browser`, which stopped at its 30-minute deadline (1,434 passed, 1 failed, 1 flaky, 5 interrupted, 1,044 not run). Review triage: flaky.
+- The complete owner passed in a two-worker run without retries, together with `CoordinatorActions.spec.ts` (44 passed, 4 skipped, 2.9 min; see case 9924). No assertion, deadline, retry or skip changed.
+
+```bash
+mise run test:logged -- --name findings-recorded-owners --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CoordinatorActions.spec.ts e2e/ProjectMachineSwitcher.spec.ts --workers=2 --retries=0 --output=output/playwright/findings-owners
+```

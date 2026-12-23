@@ -78,7 +78,7 @@ import {
   type CoordinatorPrReading,
   type PullRequestStatus,
 } from "./pr-status.js";
-import { boundedLine, waitingStatus, type CoordinatorWaitingBlocker } from "./waiting-status.js";
+import { boundedLine, waitingStatus, type CoordinatorWaiting } from "./waiting-status.js";
 import { isStatusBackfill } from "./status-backfill.js";
 import { CoordinatorWorkerOutcomes } from "./worker-outcomes.js";
 import type { Environment } from "../models.js";
@@ -92,8 +92,10 @@ const log = createLogger("coordinator");
 export {
   boundedLine,
   lastAssistantText,
+  PLAN_WAITING_HINT,
   waitingBlocker,
   waitingStatus,
+  type CoordinatorWaiting,
   type CoordinatorWaitingBlocker,
 } from "./waiting-status.js";
 
@@ -601,7 +603,12 @@ export interface CoordinatorStatusWakeOptions {
   waitingBlocker?: (
     environmentId: string,
     tabId: string,
-  ) => Promise<CoordinatorWaitingBlocker | undefined>;
+  ) => Promise<CoordinatorWaiting | undefined>;
+  /**
+   * Pause the countdown of the plan a worker waits on, best effort: the agent
+   * gives up after a few minutes, and the coordinator needs its own turn first.
+   */
+  holdWaitingPlan?: (environmentId: string, tabId: string) => Promise<void>;
   /**
    * This node's PR monitor health for a followed pull request (its check
    * rollup, merge permission, confirmation and last answer), from announced
@@ -1835,7 +1842,11 @@ export class CoordinatorStatusWakes {
       );
       for (const association of open) {
         if (event.state === "waiting") {
-          if (association.delegation?.waiting) continue;
+          if (association.delegation?.waiting) {
+            // Still waiting, perhaps on something new: a plan it has not heard of.
+            if (!this.waitingTimers.has(association.id)) this.scheduleWaitingCheck(association.id);
+            continue;
+          }
           const since = new Date(this.timers.now()).toISOString();
           await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
             association.id,
@@ -1897,6 +1908,10 @@ export class CoordinatorStatusWakes {
    * Start, end or report one delegation's waiting episode from a fresh
    * activity read. Runs on the debounce timer and on the sweep, which is what
    * finds an episode whose edge or timer a restart lost.
+   *
+   * An episode is announced once. The exception is a plan: the coordinator
+   * answers those itself, so each new one is held and announced once, also when
+   * it joins or replaces another request without the worker running in between.
    */
   private async reconcileWaiting(
     workspaces: CoordinatorWorkspace[],
@@ -1940,7 +1955,18 @@ export class CoordinatorStatusWakes {
       this.scheduleWaitingCheck(association.id);
       return;
     }
-    if (delegation.waiting.notifiedAt) return;
+    const readWaiting = () =>
+      (remote
+        ? remote.waitingBlocker?.(
+            association.nodeId!,
+            association.resourceId,
+            delegation.workerTabId,
+          )
+        : this.options.waitingBlocker?.(association.resourceId, delegation.workerTabId)
+      )?.catch(() => undefined);
+    const announced = delegation.waiting.notifiedAt !== undefined;
+    const further = announced ? await readWaiting() : undefined;
+    if (announced && (!further?.planId || further.planId === delegation.waiting.planId)) return;
     const elapsed = this.timers.now() - Date.parse(delegation.waiting.since);
     if (!(elapsed >= this.waitingDebounceMs)) {
       if (!this.waitingTimers.has(association.id)) this.scheduleWaitingCheck(association.id);
@@ -1952,7 +1978,7 @@ export class CoordinatorStatusWakes {
           .then((state) => (state === "unavailable" ? undefined : state.name))
           .catch(() => undefined)
       : (await this.storage.getEnvironment(association.resourceId))?.name;
-    const [excerpt, blocker] = await Promise.all([
+    const [excerpt, blockedOn] = await Promise.all([
       remote
         ? remote
             .lastAssistantExcerpt(
@@ -1964,14 +1990,19 @@ export class CoordinatorStatusWakes {
         : this.options
             .lastAssistantExcerpt?.(association.resourceId, delegation.workerTabId)
             .catch(() => undefined),
-      remote
-        ? remote
-            .waitingBlocker?.(association.nodeId!, association.resourceId, delegation.workerTabId)
-            .catch(() => undefined)
-        : this.options
-            .waitingBlocker?.(association.resourceId, delegation.workerTabId)
-            .catch(() => undefined),
+      further ?? readWaiting(),
     ]);
+    const planId = blockedOn?.planId;
+    if (planId)
+      await (
+        remote
+          ? remote.holdWaitingPlan?.(
+              association.nodeId!,
+              association.resourceId,
+              delegation.workerTabId,
+            )
+          : this.options.holdWaitingPlan?.(association.resourceId, delegation.workerTabId)
+      )?.catch(() => undefined);
     const nodeName = remote
       ? await remote.nodeName(association.nodeId!).catch(() => association.nodeId!)
       : null;
@@ -1980,7 +2011,7 @@ export class CoordinatorStatusWakes {
       association.resourceId,
       delegation.workerTabId,
       excerpt,
-      blocker,
+      blockedOn,
     );
     const status =
       waiting && nodeName ? statusOnNode(waiting, association.nodeId!, nodeName) : waiting;
@@ -2009,7 +2040,7 @@ export class CoordinatorStatusWakes {
         if (current.delegation?.waiting?.since !== delegation.waiting!.since) return false;
         current.delegation = {
           ...current.delegation,
-          waiting: { ...current.delegation.waiting, notifiedAt },
+          waiting: { ...current.delegation.waiting, notifiedAt, ...(planId ? { planId } : {}) },
         };
         current.statusNotice = { key: status.key, notifiedAt };
         return true;

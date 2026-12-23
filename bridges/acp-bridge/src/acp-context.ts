@@ -564,6 +564,14 @@ export interface SessionState {
    * `acp-prompt.ts`). Never persisted.
    */
   policyDeniedRequests?: number;
+  /**
+   * The current turn must not enter plan mode by itself (a Task environment or
+   * an unattended workflow). Never set on a turn a person sends in Plan.
+   * Never persisted: every prompt states it.
+   */
+  preventPlanMode?: boolean;
+  /** The last refusal was of the agent's own switch to plan mode. */
+  planModeRefused?: boolean;
   /** `promptSequence` of the turn that ran out of policy-denial continuations. */
   policyDenialExhaustedPromptSequence?: number;
   /**

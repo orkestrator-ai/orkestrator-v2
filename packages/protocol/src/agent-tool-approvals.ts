@@ -1,5 +1,6 @@
 import { AGENT_MAIL_TOOL_NAMES } from "./agent-mail.js";
 import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "./auto-pipeline-tool.js";
+import { AGENT_MACHINE_TOOL_NAMES } from "./machine-load.js";
 import { AGENT_GOAL_TOOL_NAMES } from "./native-agent-goal.js";
 import { RICH_INTERACTION_TOOL_NAMES } from "./rich-interaction-tools.js";
 import { AGENT_SUBORK_TOOL_NAMES } from "./suborks.js";
@@ -15,6 +16,7 @@ export const ORKESTRATOR_WORKER_TOOLS: readonly string[] = Object.freeze([
   ...AGENT_GOAL_TOOL_NAMES,
   ...AGENT_SUBORK_TOOL_NAMES,
   ...AGENT_AUTO_PIPELINE_TOOL_NAMES,
+  ...AGENT_MACHINE_TOOL_NAMES,
   ...ARTIFACT_TOOL_NAMES,
   ...RICH_INTERACTION_TOOL_NAMES,
 ]);

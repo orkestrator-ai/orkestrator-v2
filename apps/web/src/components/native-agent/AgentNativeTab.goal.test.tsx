@@ -28,6 +28,8 @@ import { NativeMessage as NativeMessageRow } from "@/components/chat/NativeMessa
 import { environmentStore } from "@/stores/environmentStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { nativeComposeStore } from "@/stores/nativeComposeStore";
+import { useAlertsStore } from "@/stores/alertsStore";
+import { uiStore } from "@/stores/uiStore";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { createSessionKey } from "@/lib/utils";
 import { mockToastSuccess } from "../../../../../tests/mocks/sonner";
@@ -333,6 +335,47 @@ describe("/goal in the composer", () => {
     expect(runNativeAgentGoalCommandMock).not.toHaveBeenCalled();
     expect(mockToastSuccess).not.toHaveBeenCalled();
     expect(draftText(tabId) ?? "").toBe("");
+  });
+
+  test("sent with Ctrl+Enter, the panel still opens here and no other tab does", async () => {
+    const ui = appCommandStore(uiStore);
+    const target = { projectId: "project-2", environmentId: "env-2", tabId: "agent" };
+    useAlertsStore.getState().reconcile(
+      () => true,
+      [
+        {
+          nodeId: null,
+          title: "Waiting",
+          subtitle: "",
+          target: { kind: "question", ...target },
+        },
+      ],
+    );
+    try {
+      const tabId = "tab-goal-panel-next";
+      const { input } = await renderTab(tabId, "/goal");
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(draftText(tabId)).toBe("/goal "));
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      expect((await screen.findByRole("dialog")).textContent).toContain("Set a goal");
+      await act(async () => {});
+      expect(ui.getState().selectedEnvironmentId).not.toBe("env-2");
+
+      // With something to run it is a send like any other, and does move on.
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      act(() =>
+        appCommandStore(nativeComposeStore)
+          .getState()
+          .updateDraft(createSessionKey("env-1", tabId), { text: "/goal ship it" }),
+      );
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      await waitFor(() => expect(ui.getState().selectedEnvironmentId).toBe("env-2"));
+      expect(runNativeAgentGoalCommandMock).toHaveBeenCalledTimes(1);
+    } finally {
+      ui.setState({ selectedEnvironmentId: null });
+      useAlertsStore.setState(useAlertsStore.getInitialState(), true);
+      useAlertsStore.persist.clearStorage();
+    }
   });
 
   test("with the capability off it is an ordinary prompt and nothing is offered", async () => {

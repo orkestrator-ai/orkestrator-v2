@@ -557,6 +557,12 @@ function actions(environmentId: string): Record<string, Record<string, unknown>>
     pause_worker_goal: tab,
     clear_worker_goal: tab,
     fork_worker: request,
+    // A question on the same tool stays the user's to confirm, so only a plan is checked.
+    answer_worker_question: {
+      ...request,
+      tabId: "startup-agent",
+      plan: { planId: "a".repeat(64), decision: "accept" },
+    },
     start_environment: { environmentId },
     stop_environment: { environmentId },
     create_pr: request,
@@ -802,6 +808,7 @@ test("with the setting on, each action succeeds and reaches its effect", async (
     pause_worker_goal: "pause_coordinator_worker_goal",
     clear_worker_goal: "clear_coordinator_worker_goal",
     fork_worker: "fork_coordinator_worker",
+    answer_worker_question: "answer_coordinator_worker_plan",
     start_environment: "start_environment_background",
     stop_environment: "stop_environment",
     create_pr: "create_coordinator_pr",
@@ -901,6 +908,76 @@ test("its own worker on another node passes", async () => {
   expect(deliver).toHaveBeenCalledTimes(1);
   expect(routed).toContain("deliver_node_mail");
 });
+
+for (const [name, effect] of [
+  ["launch_job", "launch_control_job"],
+  ["send_prompt_to_tab", "dispatch_native_agent_intent"],
+] as const)
+  test(`${name} into a Task environment on an older node is refused before anything is sent`, async () => {
+    await launched(leafWorkerId, { nodeId: LEAF });
+    const link = rootContext.nodes!.link;
+    let workerPlans = 0;
+    rootContext.nodes!.link = ((nodeId: Parameters<typeof link>[0]) => {
+      const real = link(nodeId)!;
+      return {
+        ...real,
+        hello: {
+          ...real.hello,
+          capabilities: {
+            ...real.hello!.capabilities,
+            ...(workerPlans ? { "coordinator-worker-plans": workerPlans } : {}),
+          },
+        },
+      } as unknown as ReturnType<typeof link>;
+    }) satisfies typeof link;
+    commands.set("assert_coordinator_node_delegation_available", async () => ({ available: true }));
+    commands.set("open_coordinator_node_delegation", async () => ({ opened: true }));
+    commands.set("get_native_agent_model_catalog", async () => []);
+    commands.set("get_pane_layout", async () => ({
+      root: {
+        kind: "leaf",
+        id: "pane",
+        tabs: [
+          { id: "startup-agent", type: "agent-native", nativeAgentData: { platform: "codex" } },
+        ],
+      },
+    }));
+    const dispatched = mock(async (_args: Record<string, unknown>) => ({
+      tabId: "job-tab",
+      environmentId: leafWorkerId,
+      outcome: "accepted",
+    }));
+    commands.set(effect, dispatched);
+    // No conversationMode: nothing in the call itself says Plan is at stake.
+    const run = () =>
+      tool(name, {
+        ...actions(leafWorkerId)[name]!,
+        requestId: crypto.randomUUID(),
+        nodeId: LEAF,
+        ...(name === "launch_job" ? { agent: "codex" } : {}),
+      });
+
+    // An Interactive environment, or one from before the kinds, needs no guard.
+    const free = await run();
+    expect({ isError: free.isError, text: free.isError ? free.text : "" }).toEqual({
+      isError: false,
+      text: "",
+    });
+    expect(dispatched).toHaveBeenCalledTimes(1);
+
+    await leaf.updateEnvironment(leafWorkerId, { interactionMode: "task" });
+    routed = [];
+    const old = await run();
+    expect(old.isError).toBe(true);
+    expect(old.text).toContain("Build node runs an older Orkestrator");
+    expect(old.text).toContain("update Orkestrator on that machine");
+    expect(dispatched).toHaveBeenCalledTimes(1);
+    expect(routed).not.toContain(effect);
+
+    workerPlans = 1;
+    expect((await run()).isError).toBe(false);
+    expect(dispatched).toHaveBeenCalledTimes(2);
+  });
 
 test("an id launched on one node does not pass for another", async () => {
   await launched(handMade, { nodeId: LEAF });

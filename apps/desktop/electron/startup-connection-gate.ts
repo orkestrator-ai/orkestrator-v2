@@ -1,3 +1,6 @@
+import type { ConnectionList } from "@orkestrator/protocol/connections";
+import type { DatabaseUpgradeProgress } from "@orkestrator/protocol/backend-startup";
+
 /**
  * The first window opens while the Local backend starts (efficiency plan item
  * 3005). Its first document loads with this query, before the window has a
@@ -28,10 +31,26 @@ type IpcSender = { senderFrame?: { url: string } | null };
 
 export class StartupConnectionGate {
   private failed = false;
+  private upgrade: DatabaseUpgradeProgress | null = null;
 
   /** Startup failed and nothing else will bind the window. */
   fail(): void {
     this.failed = true;
+  }
+
+  /** The Local backend is upgrading its database, or (null) no longer is. */
+  setUpgrade(progress: DatabaseUpgradeProgress | null): void {
+    this.upgrade = progress;
+  }
+
+  /** What a startup document sees of its connection; undefined for any other document. */
+  replyFor(event?: IpcSender): Partial<ConnectionList> | undefined {
+    const startupState = this.stateFor(event);
+    if (!startupState) return undefined;
+    return {
+      startupState,
+      ...(startupState === "starting" && this.upgrade ? { startupUpgrade: this.upgrade } : {}),
+    };
   }
 
   /** Whether the request comes from a startup document. */

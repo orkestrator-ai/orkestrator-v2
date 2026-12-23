@@ -64,7 +64,9 @@ const COLUMN_CLASS = "@container min-w-0 space-y-6";
  * device's own connection to it, and forgetting it.
  *
  * Two columns where the dialog has room (the machine itself, then how it is
- * reached), one after the other on a phone.
+ * reached), one after the other on a phone. A portable worker has the most
+ * sections, so those that rarely change fold to one line while they work,
+ * which lets it fit a laptop window without scrolling.
  */
 export function MachineSettingsDialog({
   focusGitHub,
@@ -149,8 +151,9 @@ export function MachineSettingsDialog({
               />
               {node?.portableWorker && (
                 <WorkerGitHubSection
-                  key={JSON.stringify([node.nodeId, node.workerGitHub])}
+                  key={node.nodeId}
                   node={node}
+                  startEditing={focusGitHub}
                   onSaved={onChanged}
                 />
               )}
@@ -168,12 +171,18 @@ export function MachineSettingsDialog({
             >
               {accountsFirst ? null : agentAccounts}
               {node ? (
-                <NodeRoutesSection key={node.nodeId} node={node} onSaved={onChanged} />
+                <NodeRoutesSection
+                  key={node.nodeId}
+                  node={node}
+                  collapsible={node.portableWorker}
+                  onSaved={onChanged}
+                />
               ) : null}
               {api && connection ? (
                 <DeviceConnectionSection
                   api={api}
                   connection={connection}
+                  collapsible={node?.portableWorker}
                   current={connection.active}
                 />
               ) : api && !connection && node && origin?.kind === "https" ? (

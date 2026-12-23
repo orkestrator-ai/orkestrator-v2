@@ -74,6 +74,7 @@ import { TerminalDisconnectedBanner } from "@/components/terminal/TerminalDiscon
 import { toast } from "sonner";
 import { restartLaunchedTerminal } from "./restart-launched-terminal";
 import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
+import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import { buildAgentLaunchCommand } from "@/lib/agent-launch-command";
 import { isKeyboardShortcutsShortcut } from "@/lib/keyboard-shortcuts";
 import { MobileTerminalKeyBar, resolveTerminalKeyData } from "./MobileTerminalKeyBar";
@@ -368,6 +369,11 @@ export function PersistentTerminal({
   // Check if this is a local environment (uses worktree instead of Docker container)
   const isLocalEnvironment = useEnvironmentStore(
     (state) => state.getEnvironmentById(environmentId)?.environmentType === "local",
+  );
+
+  // An agent started here stays out of plan mode by itself, as in a native tab.
+  const taskEnvironment = useEnvironmentStore((state) =>
+    interactionModePreventsPlanMode(state.getEnvironmentById(environmentId)?.interactionMode),
   );
 
   // The authoritative record of whether setup already finished. `setupCompleteRef`
@@ -1974,6 +1980,7 @@ export function PersistentTerminal({
       model: initialLaunchModel,
       reasoningEffort: initialLaunchReasoningEffort,
       fastMode: initialLaunchOptionsRef.current.fastMode,
+      preventPlanMode: taskEnvironment,
     });
     if (agentCommand) return `${agentCommand}\n`;
     if (tabType !== "plain" || !initialCommands || initialCommands.length === 0) {
@@ -1996,6 +2003,7 @@ export function PersistentTerminal({
     initialPrompt,
     initialLaunchModel,
     initialLaunchReasoningEffort,
+    taskEnvironment,
     initialCommandsKey,
     isSetupTab,
     backendManagedTerminal,

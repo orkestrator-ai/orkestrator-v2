@@ -265,7 +265,7 @@ Orkestrator is a dark, calm room full of live instruments. Many systems run at o
 
 The product has two registers on one brand. **The app** (desktop, browser, iOS shell) is the operating floor: 11–14px type, 1px hairlines, flat tonal layers, controls that stay quiet until touched. **The public site** is the same room seen through the window: the brand palette at full strength, a 76px tight-tracked headline, a blue-to-green gradient across the claim, mono eyebrows and product illustrations drawn as real UI. The site's palette is the brand; the app is its quieter use. Where the two disagree today, the site's values are where the app is heading (see Colors, "Known drift").
 
-Motion reports, it does not decorate. Shimmer sweeps across a name only when its environment needs an answer or its pull request is ready or conflicted; a ring turns only around an environment that is working; transcript rows grow in by their real height so the reader never loses their place. Every one of these stops under reduced motion and forced colors.
+Motion reports, it does not decorate. Shimmer sweeps across a name only when its environment needs an answer or its pull request is ready or conflicted; a ring turns only around an environment that is working; transcript rows grow in by their real height so the reader never loses their place; the title bar's flame flickers only while this computer is being kept awake. Every one of these stops under reduced motion and forced colors.
 
 **Key Characteristics:**
 - Cool near-black ground with a blue cast (hue 264), never neutral gray.

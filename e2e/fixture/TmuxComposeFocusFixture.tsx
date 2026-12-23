@@ -39,6 +39,8 @@ export function TmuxComposeFocusFixture() {
       <TmuxComposeBar
         sessionKey="focus-fixture"
         environmentId="focus-environment"
+        tabId="focus-tab"
+        ownsGlobalShortcuts
         disabled={false}
         busy={false}
         submitting={submitting}

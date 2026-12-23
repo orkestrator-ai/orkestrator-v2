@@ -1679,6 +1679,8 @@ describe("ClaudeTmuxChatTab", () => {
         });
         const props = {
           sessionKey: "tab-1",
+          tabId: "tab-1",
+          ownsGlobalShortcuts: false,
           environmentId: "env-1",
           containerId: "container-1",
           disabled: false,

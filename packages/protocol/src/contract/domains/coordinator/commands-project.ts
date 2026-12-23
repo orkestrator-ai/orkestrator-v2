@@ -65,6 +65,8 @@ import {
   RootChangesListingSchema,
   SuborkAskResultSchema,
   WorkerAnswerOutcomeSchema,
+  WorkerPlanAnswerSchema,
+  WorkerPlanViewSchema,
   WorkerBrowserOpenSchema,
   WorkerCommandListSchema,
   WorkerCommandRunSchema,
@@ -1157,6 +1159,53 @@ export const answerControllerWorkerQuestionCommand = defineCommand({
   critical: ["revision"],
 });
 
+/** Whether an agent tab or pipeline step is planning, and the plan it waits on. */
+export const readWorkerPlanCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "read_worker_plan",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    environmentId: Schema.String,
+    tabId: Schema.String,
+  }),
+  result: WorkerPlanViewSchema,
+  critical: [],
+});
+
+/** A main coordinator accepts or sends back one plan it read. */
+export const answerCoordinatorWorkerPlanCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "answer_coordinator_worker_plan",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    scope: optionalUnknown,
+    input: optionalUnknown,
+  }),
+  result: WorkerPlanAnswerSchema,
+  critical: [],
+});
+
+/** The same, on the node that owns the worker (node link only). */
+export const answerControllerWorkerPlanCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "answer_controller_worker_plan",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    environmentId: Schema.String,
+    tabId: Schema.String,
+    plan: optionalUnknown,
+  }),
+  result: WorkerPlanAnswerSchema,
+  critical: ["plan"],
+});
+
 /** The coordinator's `send_message`: to a worker, the other conversation or the project home. */
 export const sendCoordinatorAgentMailCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1267,6 +1316,9 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   requestCoordinatorWorkerAnswerCommand,
   answerProjectWorkerQuestionCommand,
   answerControllerWorkerQuestionCommand,
+  readWorkerPlanCommand,
+  answerCoordinatorWorkerPlanCommand,
+  answerControllerWorkerPlanCommand,
   sendCoordinatorAgentMailCommand,
   sendApprovedProjectHomeMessageCommand,
 ] as const;

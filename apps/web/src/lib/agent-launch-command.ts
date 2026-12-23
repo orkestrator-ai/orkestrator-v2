@@ -7,6 +7,7 @@ export function buildAgentLaunchCommand(options: {
   model?: string;
   reasoningEffort?: string;
   fastMode?: boolean;
+  preventPlanMode?: boolean;
 }): string | null {
   const { tabType, initialPrompt, model, reasoningEffort, fastMode } = options;
   if (
@@ -26,5 +27,6 @@ export function buildAgentLaunchCommand(options: {
     model,
     reasoningEffort,
     fastMode,
+    preventPlanMode: options.preventPlanMode,
   });
 }

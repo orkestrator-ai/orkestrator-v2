@@ -93,6 +93,7 @@ import {} from "@orkestrator/protocol/multi-review";
 import { runCommand } from "../shell.js";
 import { registerAgentsMdCommands } from "../agents-md-commands.js";
 import { registerWorkerQuestionRelayCommands } from "../worker-question-relay.js";
+import { registerWorkerPlanCommands } from "../worker-plans.js";
 import { coordinatorBuildTicket } from "../build-pipeline/launch.js";
 import {
   COORDINATOR_DELEGATION_PRESENTATION,
@@ -169,6 +170,7 @@ export function registerCoordinatorCommands(
   registerCoordinatorGraphActions(register);
   registerAgentsMdCommands(register, dependencies);
   registerWorkerQuestionRelayCommands(register, dependencies);
+  registerWorkerPlanCommands(register, dependencies);
   registerCoordinatorWorkerMailCommands(register, dependencies);
   const workflowStarts = new Map<string, Promise<unknown>>();
   const runWorkflowStart = <T>(key: string, operation: () => Promise<T>): Promise<T> => {

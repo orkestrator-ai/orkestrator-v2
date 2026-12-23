@@ -82,6 +82,24 @@ describe("create_environment launch intent validation", () => {
     await expectNothingWritten();
   });
 
+  test("rejects a Task launch in plan mode before any write; Interactive may plan", async () => {
+    await expect(
+      create({
+        promptLaunch: { interactionMode: "task", pendingAgentLaunch: true },
+        initialConversationMode: "plan",
+      }),
+    ).rejects.toThrow("Plan mode needs an Interactive environment");
+    await expectNothingWritten();
+    const created = (await create({
+      promptLaunch: { interactionMode: "interactive", pendingAgentLaunch: true },
+      initialConversationMode: "plan",
+    })) as { id: string };
+    expect(await storage.getEnvironment(created.id)).toMatchObject({
+      interactionMode: "interactive",
+      initialConversationMode: "plan",
+    });
+  });
+
   test("rejects promptLaunch for the pipeline's own environment before any write", async () => {
     await expect(
       create({

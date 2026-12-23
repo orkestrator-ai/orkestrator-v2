@@ -60,7 +60,6 @@ describe("Codex session-title index", () => {
 
   test("derives a fallback from a mention, not the reference sent for it", () => {
     const reference = formatDirectoryReference(
-      "org/app",
       "project",
       { projectKey: "github.com/org/app", nodeIds: ["bk_a", "bk_b", "bk_c"] },
       { name: "org/app", machines: ["Laptop", "Studio", "Build box"] },

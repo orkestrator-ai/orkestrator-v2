@@ -11,6 +11,7 @@ import {
   shouldAutoSteer,
   steerRefusalNote,
   updateSteerRefusals,
+  waitingInterruptNotice,
 } from "./auto-steer";
 
 const eligible = {
@@ -361,5 +362,47 @@ describe("a steer that waits for the current step", () => {
     expect(
       directSteerNotice({ deliveredAs: "queued", interrupted: true }, "Claude").message,
     ).toContain("queued as the next turn");
+  });
+});
+
+describe("waitingInterruptNotice", () => {
+  test("says Interrupted only when the agent confirmed that it stopped", () => {
+    expect(
+      waitingInterruptNotice(
+        { outcome: "applied", reading: "waiting", interrupted: true },
+        "Claude",
+      ),
+    ).toEqual({ tone: "success", message: "Interrupted Claude. It reads your message next." });
+    for (const outcome of [
+      null,
+      { outcome: "applied" },
+      { outcome: "applied", reading: "waiting" },
+      { outcome: "idle" },
+      { outcome: "mismatch" },
+      { outcome: "unknown" },
+    ] as const) {
+      expect(JSON.stringify(waitingInterruptNotice(outcome, "Claude"))).not.toContain(
+        "Interrupted",
+      );
+    }
+  });
+
+  test("leaves the reason on the row while the message is still waiting", () => {
+    for (const outcome of [
+      { outcome: "applied", reading: "waiting" },
+      { outcome: "mismatch" },
+      { outcome: "unknown" },
+    ] as const) {
+      expect(waitingInterruptNotice(outcome, "Claude")).toHaveProperty("problem");
+    }
+    // Read, or on its way to the queue: there is no row left to carry one.
+    for (const outcome of [null, { outcome: "applied" }, { outcome: "idle" }] as const) {
+      expect(waitingInterruptNotice(outcome, "Claude")).toMatchObject({ tone: "info" });
+    }
+    // The turn can still be running: the message was taken back for another one.
+    expect(waitingInterruptNotice({ outcome: "idle" }, "Claude")).toEqual({
+      tone: "info",
+      message: "Claude did not read this message, so it goes back to the queue.",
+    });
   });
 });

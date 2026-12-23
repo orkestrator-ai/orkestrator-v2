@@ -162,8 +162,10 @@ export class NativeAgentWaitingSteers {
         key,
         evidence,
       );
-      if (settled) {
-        this.host.notifyQueue(`${agent}\0${logicalSessionKey}`);
+      if (settled) this.host.notifyQueue(`${agent}\0${logicalSessionKey}`);
+      // One newly proven unread can stay listed for the steers beside it, and
+      // its row then says so and offers no interrupt.
+      if (settled || evidence.some(({ status }) => status === "absent")) {
         void this.host
           .refreshProjection({ environmentId, agent, logicalSessionKey })
           .catch(() => undefined);

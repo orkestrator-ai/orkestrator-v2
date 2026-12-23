@@ -129,6 +129,7 @@ import {
   fixturePreviewSnapshot,
 } from "@orkestrator/protocol/testing/preview-contract-fixtures";
 import { NativeComposeBar } from "../../apps/web/src/components/chat/NativeComposeBar";
+import type { NativeComposeWaitingMessage } from "../../apps/web/src/components/chat/QueuedPromptStack";
 import { QueuedPromptsDialog } from "../../apps/web/src/components/chat/QueuedPromptsDialog";
 import { AgentThinkingIndicator } from "../../apps/web/src/components/chat/AgentThinkingIndicator";
 import { NativeChatShell } from "../../apps/web/src/components/chat/NativeChatShell";
@@ -198,6 +199,8 @@ import {
   attachmentsSteerByPath,
   queuedPromptSteerable,
   queuedSteerNote,
+  RETURNING_TO_QUEUE_NOTE,
+  waitingInterruptNotice,
 } from "../../apps/web/src/components/native-agent/auto-steer";
 import { queuedPromptAttachments } from "../../apps/web/src/lib/chat/queued-prompt-text";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
@@ -685,7 +688,11 @@ const attachmentQueuePrompts: Array<{ id: string; text: string; attachments?: un
   { id: "queued-plain", text: "Then run the focused tests" },
 ];
 
-/** A running Claude turn (`?interrupt`): two queued prompts and an unread steer. */
+/**
+ * A running Claude turn (`?interrupt`): two queued prompts and two unread
+ * steers. Interrupting for the second is never confirmed, so it keeps waiting.
+ * With `&returning`, the first was already withdrawn for the second.
+ */
 const interruptQueuePrompts: typeof attachmentQueuePrompts = [
   { id: "queued-schema", text: "Use the new schema for the export instead of the old one" },
   { id: "queued-docs", text: "Then update the docs" },
@@ -694,6 +701,11 @@ const interruptWaiting = [
   {
     id: "steer-waiting",
     text: "Check the staging logs before you change anything else",
+    note: "Waiting for Claude's current step",
+  },
+  {
+    id: "steer-unconfirmed",
+    text: "Then compare them with production",
     note: "Waiting for Claude's current step",
   },
 ];
@@ -711,6 +723,29 @@ function NativeComposeFixture() {
   const attachmentQueue = new URLSearchParams(window.location.search).has("attachment-queue");
   const interruptible = new URLSearchParams(window.location.search).has("interrupt");
   const [interrupted, setInterrupted] = useState<string[]>([]);
+  const returning = new URLSearchParams(window.location.search).has("returning");
+  const [waiting, setWaiting] = useState<readonly NativeComposeWaitingMessage[]>(() =>
+    interruptWaiting.map((message, index) =>
+      returning && index === 0 ? { ...message, note: RETURNING_TO_QUEUE_NOTE } : message,
+    ),
+  );
+  const interruptForWaiting = async (id: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    setInterrupted((current) => [...current, id]);
+    const notice = waitingInterruptNotice(
+      {
+        outcome: "applied",
+        reading: "waiting",
+        ...(id === "steer-waiting" ? { interrupted: true } : {}),
+      },
+      "Claude",
+    );
+    setWaiting((current) =>
+      "problem" in notice
+        ? current.map((message) => (message.id === id ? { ...message, ...notice } : message))
+        : current.filter((message) => message.id !== id),
+    );
+  };
   const [delivered, setDelivered] = useState(() =>
     attachmentQueue ? readQueuedAttachmentTranscript() : [],
   );
@@ -762,7 +797,17 @@ function NativeComposeFixture() {
           queue={{
             length: queued.length,
             onOpen: () => setQueueOpen(true),
-            ...(interruptible ? { waiting: interruptWaiting } : {}),
+            ...(interruptible
+              ? {
+                  waiting: waiting.map((message) => ({
+                    ...message,
+                    onInterrupt:
+                      steeringAvailable && message.note !== RETURNING_TO_QUEUE_NOTE
+                        ? () => interruptForWaiting(message.id)
+                        : undefined,
+                  })),
+                }
+              : {}),
             items: queued.map((prompt) => {
               const attachments = queuedPromptAttachments(prompt);
               const steerable =

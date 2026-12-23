@@ -43,6 +43,7 @@ const realPaneLayoutPersistenceSnapshot = { ...realPaneLayoutPersistence };
 const realNativeComposeBarPasteSnapshot = { ...realNativeComposeBarPaste };
 
 let providerSteers = true;
+let bridgeInterruptsWaiting = true;
 /** What the projection adds for one test: queue rows, waiting steers, a phase. */
 let projectionExtras: Partial<NativeAgentSessionProjection<NativeMessage>> = {};
 
@@ -72,7 +73,11 @@ function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<Nativ
       slashCommands: true,
       backgroundTasks: false,
       composer: { provider: true, model: true, reasoning: true, speed: true, mode: true },
-      actions: { steer: providerSteers, interruptAndSend: agent === "claude" },
+      actions: {
+        steer: providerSteers,
+        interruptAndSend: agent === "claude",
+        interruptWaitingSteer: bridgeInterruptsWaiting && agent === "claude",
+      },
     },
     slashCommandCatalogue: { status: "ready", revision: 1, enhanced: true },
     slashCommands: [
@@ -111,6 +116,13 @@ const dispatchNativeAgentIntentMock = mock(async () => ({
 const enqueuePromptQueueMessageMock = mock(async () => ({}));
 let steerOutcome: NativeAgentSessionActionOutcome | null = { outcome: "applied" };
 const performNativeAgentSessionActionMock = mock(async () => ({ outcome: "applied" as const }));
+const interruptWaitingSteerMock = mock(
+  async (_input: { requestId: string }): Promise<NativeAgentSessionActionOutcome | null> => ({
+    outcome: "applied",
+    reading: "waiting",
+    interrupted: true,
+  }),
+);
 const steerNativeAgentQueuedPromptMock = mock(async (_input: { messageId: string }) => {
   if (steerError) throw steerError;
   return steerOutcome;
@@ -160,6 +172,7 @@ mock.module("@/lib/backend", () => ({
   performNativeAgentSessionAction: performNativeAgentSessionActionMock,
   enqueuePromptQueueMessage: enqueuePromptQueueMessageMock,
   steerNativeAgentQueuedPrompt: steerNativeAgentQueuedPromptMock,
+  interruptNativeAgentWaitingSteer: interruptWaitingSteerMock,
   refreshNativeAgentCommands: async (input: { agent: AgentPlatform }) => ({
     outcome: "reread" as const,
     projection: projectionFor(input.agent),
@@ -253,6 +266,8 @@ afterEach(() => {
   resetSonnerMocks();
   appCommandStore(configStore).getState().setConfig(configSnapshot);
   steerNativeAgentQueuedPromptMock.mockClear();
+  interruptWaitingSteerMock.mockClear();
+  bridgeInterruptsWaiting = true;
   sessionProjectionMock.mockClear();
   dispatchNativeAgentIntentMock.mockClear();
   enqueuePromptQueueMessageMock.mockClear();
@@ -701,5 +716,78 @@ describe("AgentNativeTab interrupt and send", () => {
         screen.getAllByTestId("compose-waiting-message").map((row) => row.textContent),
       ).toEqual([expect.stringContaining("then the docs")]),
     );
+  });
+
+  const twoWaiting = [
+    { requestId: "steer-1", text: "check the logs", createdAt: "2026-12-22T12:00:00Z" },
+    { requestId: "steer-2", text: "then the docs", createdAt: "2026-12-22T12:00:01Z" },
+  ];
+  const waitingButtons = () =>
+    screen.queryAllByRole("button", { name: /^Interrupt and send waiting message/ });
+
+  test("a waiting message can be interrupted for, by its own id", async () => {
+    projectionExtras = { waitingSteers: twoWaiting };
+    await renderTab("tab-waiting-interrupt", "claude", "");
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: /2 of 2: then the docs$/ }));
+    });
+    await waitFor(() =>
+      expect(mockToastSuccess.mock.calls.map((call) => call[0])).toContain(
+        "Interrupted Claude. It reads your message next.",
+      ),
+    );
+    expect(interruptWaitingSteerMock).toHaveBeenCalledTimes(1);
+    expect(interruptWaitingSteerMock.mock.calls[0]![0]).toMatchObject({
+      environmentId: "env-1",
+      agent: "claude",
+      requestId: "steer-2",
+    });
+    // It names the message; nothing sends the text a second time.
+    expect(steerNativeAgentQueuedPromptMock).not.toHaveBeenCalled();
+    expect(performNativeAgentSessionActionMock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["was not confirmed", async () => ({ outcome: "applied", reading: "waiting" }) as const],
+    ["has an unknown result", async () => ({ outcome: "unknown" }) as const],
+    ["lost its reply", async () => Promise.reject(new Error("socket closed"))],
+  ])("keeps the message and says why when the interrupt %s", async (_name, answer) => {
+    projectionExtras = { waitingSteers: twoWaiting.slice(0, 1) };
+    mockToastSuccess.mockClear();
+    interruptWaitingSteerMock.mockImplementationOnce(answer);
+    await renderTab("tab-waiting-problem", "claude", "");
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: /^Interrupt and send waiting/ }));
+    });
+    const problem = await screen.findByTestId("compose-waiting-message-problem");
+    expect(problem.textContent).toMatch(/did not confirm|could not be confirmed/);
+    expect(screen.getByTestId("compose-waiting-message").textContent).toContain("check the logs");
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(steerNativeAgentQueuedPromptMock).not.toHaveBeenCalled();
+  });
+
+  test("a message already given back has no button, and says where it goes", async () => {
+    projectionExtras = { waitingSteers: [{ ...twoWaiting[0]!, unread: true }, twoWaiting[1]!] };
+    await renderTab("tab-waiting-unread", "claude", "");
+    const rows = await screen.findAllByTestId("compose-waiting-message");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Goes back to the queue"),
+      expect.stringContaining("Waiting for Claude's current step"),
+    ]);
+    expect(waitingButtons().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Interrupt and send waiting message 2 of 2: then the docs",
+    ]);
+  });
+
+  test.each([
+    ["a bridge or backend without the action", "claude", "running"],
+    ["another agent", "cursor", "running"],
+    ["no running turn", "claude", "idle"],
+  ] as const)("a waiting message has no button with %s", async (_name, platform, phase) => {
+    if (platform === "claude" && phase === "running") bridgeInterruptsWaiting = false;
+    projectionExtras = { waitingSteers: twoWaiting, turn: { phase } };
+    await renderTab(`tab-waiting-none-${platform}-${phase}`, platform, "");
+    expect(await screen.findAllByTestId("compose-waiting-message")).toHaveLength(2);
+    expect(waitingButtons()).toHaveLength(0);
   });
 });

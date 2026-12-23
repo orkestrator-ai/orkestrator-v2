@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1208,
-    "defined": 1208,
+    "commands": 1209,
+    "defined": 1209,
     "untyped": 0,
     "events": 49
   },
@@ -5829,6 +5829,15 @@
       "critical": [],
       "argsDigest": "sha256:95d92e99c9ceb77de782ca63d79d6a4b7ea47b0ccb04ca9be07d8094d7f879be",
       "resultDigest": "sha256:ce6679aeb7c377365bdf1b0192935b1980473f0940eed29d20e2973238508319"
+    },
+    "interrupt_native_agent_waiting_steer": {
+      "domain": "native-sessions",
+      "since": 9,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:640c354dcc96ba7e32ecaccec3dcf015e19a8aeb7e7dd24d0cbed8aed5bf2352",
+      "resultDigest": "sha256:508762c0baa48facc0583a5d3d118bd4a27852fde567a9665660531db5295db7"
     },
     "invoke_on_node": {
       "domain": "nodes",

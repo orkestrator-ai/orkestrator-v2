@@ -4542,7 +4542,10 @@ describe("NativeAgentService", () => {
       });
       // Qualified for everything the table offers; what an unqualified bridge
       // loses is asserted below and in `service-waiting-steers.test.ts`.
-      Object.assign(stub.provider, { steerInterruptSupported: async () => true });
+      Object.assign(stub.provider, {
+        steerInterruptSupported: async () => true,
+        waitingSteerInterruptSupported: async () => true,
+      });
       await withService(
         {
           prefix: `orkestrator-native-${agent}-capability-table-`,

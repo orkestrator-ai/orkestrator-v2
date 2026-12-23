@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { NativeAgentSteerReading } from "@orkestrator/protocol/native-agent";
 import type { ClaudeSteerJournalEntry, SessionState } from "../types/index.js";
 import {
@@ -109,6 +109,31 @@ export function steerInputUuid(
   return entry.inputUuid ?? entry.requestId;
 }
 
+/** A steer as the CLI is given it. */
+export function steerInputMessage(
+  session: SessionState,
+  uuid: string,
+  text: string,
+  relayed: boolean,
+): SDKUserMessage {
+  return {
+    type: "user",
+    message: { role: "user", content: [{ type: "text", text }] },
+    parent_tool_use_id: null,
+    priority: "next",
+    uuid: uuid as SDKUserMessage["uuid"],
+    session_id: session.sdkSessionId,
+    ...(relayed ? { isSynthetic: true } : {}),
+  };
+}
+
+/** A steer already settled when its sender is answered must not read as delivered. */
+export function outcomeOfReading(
+  reading: ClaudeSteerJournalEntry["reading"],
+): "applied" | "idle" | "unknown" {
+  return reading === "unread" ? "idle" : reading === "unknown" ? "unknown" : "applied";
+}
+
 /**
  * The CLI is about to be handed this steer. Recorded before the write, because
  * the frame that says it was read can arrive before the caller continues.
@@ -150,7 +175,7 @@ export function awaitSteerReading(session: SessionState, uuid: string): void {
   }
 }
 
-function settleSteer(
+export function settleSteer(
   session: SessionState,
   uuid: string,
   reading: Exclude<NativeAgentSteerReading, "waiting">,
@@ -160,6 +185,7 @@ function settleSteer(
   untrackWaitingSteer(session, uuid);
   const entry = session.steerJournal?.get(waiting.requestId);
   if (entry) entry.reading = reading;
+  waiting.onSettled?.();
   // Best effort: after a restart the rollout answers the same question.
   void persistSteerJournal(session);
   if (reading === "read") {
@@ -186,14 +212,18 @@ export function handleSteerLifecycle(turn: TurnState, message: SDKMessage): void
     frame.state === "discarded" ||
     frame.state === "refused"
   ) {
-    withdrawSteer(turn, uuid);
+    // "Interrupt and send" took it back to send it again, and says what became
+    // of it (`claude-steer-interrupt.ts`). Reported as unread meanwhile, the
+    // backend would queue a second copy.
+    if (waiting.takingBack) waiting.withdrawn = true;
+    else withdrawSteer(turn, uuid);
   }
 }
 
 /**
  * The CLI will never deliver this steer, so the turn no longer waits for its
- * result. The frame saying so precedes the interrupted turn's result, which
- * then ends the turn.
+ * result. The interrupted turn's result then ends the turn, or, when it came
+ * first and was skipped for this steer, `settleSupersededResult` does.
  */
 function withdrawSteer(turn: TurnState, uuid: string): void {
   turn.unansweredSteerUuids.delete(uuid);
@@ -202,7 +232,8 @@ function withdrawSteer(turn: TurnState, uuid: string): void {
 
 /** After a result: every steer of this turn that it accounted for has been read. */
 export function settleAnsweredSteers(turn: TurnState): void {
-  for (const uuid of Array.from(turn.session.waitingSteers?.keys() ?? [])) {
+  for (const [uuid, { withdrawn }] of Array.from(turn.session.waitingSteers ?? [])) {
+    if (withdrawn) continue;
     if (turn.steerUuids.has(uuid) && !turn.unansweredSteerUuids.has(uuid)) {
       settleSteer(turn.session, uuid, "read");
     }
@@ -240,7 +271,7 @@ async function rolloutHoldsSteer(
     : sdkSessionIdFromBridgeId(sessionId);
   const path = entry && sdkSessionId ? await rolloutPath(sdkSessionId) : undefined;
   if (!entry || !path) return undefined;
-  const uuid = steerInputUuid(entry);
+  const uuids = [steerInputUuid(entry), ...(entry.nextInputUuid ? [entry.nextInputUuid] : [])];
   try {
     const { size } = await stat(path);
     const start = entry.rolloutOffset ?? 0;
@@ -258,7 +289,7 @@ async function rolloutHoldsSteer(
           continue;
         }
         if (!line.trim()) continue;
-        const holds = recordsSteer(line, uuid);
+        const holds = recordsSteer(line, uuids);
         if (holds) return true;
         if (holds === undefined) incomplete = true;
       }
@@ -275,18 +306,18 @@ async function rolloutHoldsSteer(
  * A line that puts the steer in the conversation, not one about the CLI's
  * queue. Undefined for a line that is not a whole record.
  */
-function recordsSteer(line: string, uuid: string): boolean | undefined {
+function recordsSteer(line: string, uuids: readonly string[]): boolean | undefined {
   try {
     const record = JSON.parse(line) as {
       type?: unknown;
-      uuid?: unknown;
-      attachment?: { type?: unknown; source_uuid?: unknown };
+      uuid?: string;
+      attachment?: { type?: unknown; source_uuid?: string };
     };
-    if (record.type === "user") return record.uuid === uuid;
+    if (record.type === "user") return uuids.includes(record.uuid ?? "");
     return (
       record.type === "attachment" &&
       record.attachment?.type === "queued_command" &&
-      record.attachment.source_uuid === uuid
+      uuids.includes(record.attachment.source_uuid ?? "")
     );
   } catch {
     return undefined;

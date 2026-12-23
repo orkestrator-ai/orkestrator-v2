@@ -607,6 +607,24 @@ export const steerNativeAgentQueuedPromptCommand = defineCommand({
   critical: ["interrupt"],
 });
 
+/**
+ * "Interrupt and send" for a steer that is already waiting to be read: stops
+ * the running step so the agent reads that message next. `requestId` is the
+ * waiting steer's. Null when it no longer waits. `applied` with `reading:
+ * "waiting"` is still held, without it has been read, and `idle` is on its way
+ * back to the queue.
+ */
+export const interruptNativeAgentWaitingSteerCommand = defineCommand({
+  domain: nativeSessionsDomain,
+  name: "interrupt_native_agent_waiting_steer",
+  since: 9,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({ ...sessionKey, requestId: Schema.String }),
+  result: Schema.NullOr(SessionActionOutcomeSchema),
+  critical: [],
+});
+
 /** One session action (compact, share, rewind, switch branch...). */
 export const performNativeAgentSessionActionCommand = defineCommand({
   domain: nativeSessionsDomain,
@@ -798,6 +816,7 @@ export const NATIVE_AGENT_COMMANDS = [
   forkNativeAgentSessionCommand,
   updateNativeAgentControlsCommand,
   steerNativeAgentQueuedPromptCommand,
+  interruptNativeAgentWaitingSteerCommand,
   performNativeAgentSessionActionCommand,
   listNativeAgentBranchesCommand,
   performNativeAgentMcpActionCommand,

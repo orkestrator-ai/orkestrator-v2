@@ -213,9 +213,12 @@ import {
   directSteerNotice,
   recoveredSteerNotice,
   queuedSteerNote,
+  RETURNING_TO_QUEUE_NOTE,
   shouldAutoSteer,
   steerRefusalNote,
+  unconfirmedWaitingInterrupt,
   updateSteerRefusals,
+  waitingInterruptNotice,
 } from "./auto-steer";
 import { modelSupportsSpeed } from "@/lib/agent-launch";
 import { buildReviewModelCatalog } from "@/lib/review-launch-options";
@@ -579,6 +582,10 @@ export function SharedNativeAgentController({
   // Why steering left a queued prompt where it is, by queue item id, so its
   // row keeps saying so while it waits for the turn to end.
   const [steerRefusals, setSteerRefusals] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // Why the last "Interrupt and send" on a waiting message did not work, by steer.
+  const [waitingInterruptProblems, setWaitingInterruptProblems] = useState<
+    ReadonlyMap<string, string>
+  >(() => new Map());
   const [queueEditPending, setQueueEditPending] = useState(false);
   // Reserve synchronously: events can arrive before React commits the disabled UI.
   const queueEditPendingRef = useRef(false);
@@ -709,6 +716,7 @@ export function SharedNativeAgentController({
     enqueue,
     removeQueued,
     steerQueued,
+    interruptWaitingSteer,
     moveQueued,
     beginQueuedEdit,
     renewQueuedEdit,
@@ -2017,6 +2025,9 @@ export function SharedNativeAgentController({
   // "Interrupt and send", beside each steer control. Claude only for now.
   const interruptAvailable =
     steerAvailable && projection?.capabilities?.actions?.interruptAndSend === true;
+  // The same for a message already waiting; an older backend or bridge has no such action.
+  const waitingInterruptAvailable =
+    steerAvailable && projection?.capabilities?.actions?.interruptWaitingSteer === true;
   const autoSteerEnabled = config.global.autoSteer === true;
   // Everything that locks sending except this tab's own submission, which
   // the composer handles itself (a Send pressed meanwhile is held).
@@ -2070,6 +2081,18 @@ export function SharedNativeAgentController({
     },
     [label, rememberSteerRefusal, steerQueued],
   );
+  const interruptForWaitingMessage = async (requestId: string) => {
+    let problem: string | undefined;
+    try {
+      const notice = waitingInterruptNotice(await interruptWaitingSteer(requestId), label);
+      if ("problem" in notice) problem = notice.problem;
+      else if (notice.tone === "success") toast.success(notice.message);
+      else toast.info(notice.message);
+    } catch (error) {
+      problem = unconfirmedWaitingInterrupt(error instanceof Error ? error.message : String(error));
+    }
+    setWaitingInterruptProblems((current) => updateSteerRefusals(current, requestId, problem));
+  };
   const stopBackgroundTaskFromCard = useCallback(
     async (taskId: string) => {
       try {
@@ -4890,7 +4913,15 @@ export function SharedNativeAgentController({
     .map((steer) => ({
       id: steer.requestId,
       text: steer.text,
-      note: `Waiting for ${label}'s current step`,
+      ...(steer.unread
+        ? { note: RETURNING_TO_QUEUE_NOTE }
+        : {
+            note: `Waiting for ${label}'s current step`,
+            problem: waitingInterruptProblems.get(steer.requestId),
+            onInterrupt: waitingInterruptAvailable
+              ? () => interruptForWaitingMessage(steer.requestId)
+              : undefined,
+          }),
     }));
   const composerSendState = {
     sendingHeld,

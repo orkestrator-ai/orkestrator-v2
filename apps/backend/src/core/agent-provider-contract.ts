@@ -1285,6 +1285,18 @@ export interface NativeAgentRuntimeProvider extends AgentSessionProvider {
   steerSupported?(sessionId: string): Promise<boolean>;
   /** Whether that surface can stop the running step for a steer (Claude). */
   steerInterruptSupported?(sessionId: string): Promise<boolean>;
+  /** Whether it can also do that for a steer already waiting to be read. */
+  waitingSteerInterruptSupported?(sessionId: string): Promise<boolean>;
+  /**
+   * Stop the running step so a steer that is already waiting is read next.
+   * Never sends its text again: the bridge holds the one copy. `idle` means
+   * proven unread, `mismatch` that its turn is not the running one.
+   */
+  interruptForWaitingSteer?(
+    sessionId: string,
+    requestId: string,
+    expectedRunId: string,
+  ): Promise<NativeAgentSessionActionOutcome>;
   /**
    * No-touch reconciliation; never attaches, hydrates, or changes liveness.
    * `expectedRunId` asks about the attempt made for that run: a steer returned

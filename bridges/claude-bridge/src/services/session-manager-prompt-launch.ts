@@ -340,6 +340,8 @@ function launchClaudeRuntime(
   const liveQuery = Object.assign(queryIterator, {
     pushInput: (message: SDKUserMessage) => turnFor().pushSteerInput(message),
     reserveInput: (uuid: string) => turnFor().reserveSteerInput(uuid),
+    replaceInput: (withdrawn: string, next: string) => turnFor().replaceSteerInput(withdrawn, next),
+    releaseInput: (uuid: string) => turnFor().releaseSteerInput(uuid),
   });
   const created = createClaudeRuntime({
     session,

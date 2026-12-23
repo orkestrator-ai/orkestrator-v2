@@ -272,10 +272,11 @@ export function waitingSteersProjectionField(
 ): { waitingSteers?: NativeAgentWaitingSteer[] } {
   if (!session.waitingSteers?.length) return {};
   return {
-    waitingSteers: session.waitingSteers.map(({ requestId, text, createdAt }) => ({
+    waitingSteers: session.waitingSteers.map(({ requestId, text, createdAt, unread }) => ({
       requestId,
       text,
       createdAt,
+      ...(unread ? { unread } : {}),
     })),
   };
 }

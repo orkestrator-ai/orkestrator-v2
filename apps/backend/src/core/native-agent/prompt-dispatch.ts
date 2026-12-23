@@ -1307,6 +1307,50 @@ export class NativeAgentPromptDispatch {
     return outcome;
   }
 
+  /**
+   * "Interrupt and send" for a steer that is already waiting to be read. The
+   * record stays on the waiting list whatever the bridge answers, and only the
+   * watch takes it off, on the provider's own evidence: so a lost answer, a
+   * restart or a second press sends nothing again. Null when it no longer waits.
+   */
+  async interruptWaitingSteer(
+    input: NativeAgentProjectionInput & { requestId: string },
+  ): Promise<NativeAgentSessionActionOutcome | null> {
+    this.host.assertProjectionInput(input);
+    const resolved = await this.host.resolveProjectionSession(input);
+    if (!resolved) throw new Error("Native agent session was not found");
+    const { key, provider } = resolved;
+    const { interruptWaitingSteer } = await readSteerSupport(
+      nativeCapabilities(input.agent),
+      provider,
+      resolved.session.providerSessionId,
+    );
+    if (!interruptWaitingSteer || !provider.interruptForWaitingSteer) {
+      throw new Error(`${input.agent} cannot stop its current step for a waiting message`);
+    }
+    const outcome = await this.host.promptQueues.withSessionMutationFence(
+      input,
+      async () => {
+        // Read under the fence: a steer ahead of this one may have settled it.
+        const session = await this.host.storage.getNativeAgentSession(key);
+        const waiting = session?.waitingSteers?.find(
+          (steer) => steer.requestId === input.requestId,
+        );
+        if (!waiting) return null;
+        if (waiting.unread) return { outcome: "idle" as const, requestId: input.requestId };
+        return provider.interruptForWaitingSteer!(
+          waiting.providerSessionId,
+          waiting.requestId,
+          waiting.expectedRunId,
+        );
+      },
+      { steer: true },
+    );
+    this.host.wakeWaitingSteers(resolved.session);
+    this.host.projections.invalidateProjection(key);
+    return outcome;
+  }
+
   /** "Interrupt and send" on a session that cannot do it is refused, never sent as a plain steer. */
   private async assertCanInterruptForSteer(
     agent: NativeAgentProjectionInput["agent"],

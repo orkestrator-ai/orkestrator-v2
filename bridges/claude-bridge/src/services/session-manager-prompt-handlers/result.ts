@@ -153,18 +153,40 @@ const STOPPED_TERMINAL_REASONS: ReadonlySet<string> = new Set([
  * `resultSupersededBySteer` attributes the result. A continuation the CLI
  * started after a background task names nothing (`claude-steer-priority.json`,
  * "continuation, interrupt, then next"), and its aborted result would fail the
- * turn while the steer it was stopped for is still to run. Counted once per
- * interrupt, and never for a stop the user asked for.
+ * turn while the steer it was stopped for is still to run. Never for a stop
+ * the user asked for.
  */
-function resultInterruptedForSteer(turn: TurnState, result: SdkResultMessage): boolean {
-  const uuid = turn.interruptingSteerUuid;
-  if (!uuid || !STOPPED_TERMINAL_REASONS.has(result.terminal_reason ?? "")) return false;
-  turn.interruptingSteerUuid = undefined;
+function resultInterruptedForSteer(
+  turn: TurnState,
+  result: SdkResultMessage,
+  uuid: string | undefined,
+): boolean {
   return (
+    uuid !== undefined &&
     turn.unansweredSteerUuids.has(uuid) &&
     resultInputUuids(result).length === 0 &&
     turn.session.interruptRequestedGeneration !== turn.turnGeneration
   );
+}
+
+/** The steer this result's step was stopped for, if any. Counted once per interrupt. */
+function takeInterruptingSteer(turn: TurnState, result: SdkResultMessage): string | undefined {
+  if (!STOPPED_TERMINAL_REASONS.has(result.terminal_reason ?? "")) return undefined;
+  const uuid = turn.interruptingSteerUuid;
+  turn.interruptingSteerUuid = undefined;
+  return uuid;
+}
+
+/**
+ * End the turn on the result it skipped for a steer, once no steer is left to
+ * run: the CLI gave the last one back or dropped it, or it was never sent. The
+ * CLI is idle by then and owes no other result.
+ */
+export function settleSupersededResult(turn: TurnState): Promise<void> | undefined {
+  const result = turn.supersededResult;
+  if (!result || turn.unansweredSteerUuids.size > 0) return undefined;
+  if (turn.superseded || turn.abortController.signal.aborted) return undefined;
+  return handleResultMessage(turn, result as unknown as SDKMessage);
 }
 
 /**
@@ -240,12 +262,16 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
       });
     }
   };
-  const interruptedForSteer = resultInterruptedForSteer(turn, resultMsg);
+  const replayed = turn.supersededResult === resultMsg;
+  turn.supersededResult = undefined;
+  const interruptingSteer = takeInterruptingSteer(turn, resultMsg);
+  const interruptedForSteer = resultInterruptedForSteer(turn, resultMsg, interruptingSteer);
   const superseded =
     resultSupersededBySteer(resultMsg, turn.unansweredSteerUuids, turn.latestSteerUuid) ||
     interruptedForSteer;
   settleAnsweredSteers(turn);
   if (superseded) {
+    turn.supersededResult = resultMsg;
     // The prompt was answered, if only by the interruption, so what
     // follows is no longer filtered as another input's result.
     if (resultInputUuids(resultMsg).includes(turn.promptUuid)) turn.receivedPromptResult = true;
@@ -399,12 +425,13 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
   } else if (
     !turn.options?.outputSchema &&
     STOPPED_TERMINAL_REASONS.has(resultMsg.terminal_reason ?? "") &&
-    interruptRequested
+    (interruptRequested || interruptingSteer !== undefined || replayed)
   ) {
     // The user stopped the turn before any text streamed. The CLI reports
     // that as an aborted error result, which is the stop that was asked for:
-    // settle as a stop does once text has streamed, never as a failure.
-    debugLog("[session-manager] Query stopped by the user", { sessionId });
+    // settle as a stop does once text has streamed, never as a failure. So is
+    // a step stopped for a steer that then never ran.
+    debugLog("[session-manager] Query stopped on request", { sessionId });
     finishTurnInputIfSettled(turn);
   } else {
     const startupFailure = resultMsg.startup_failure_reason

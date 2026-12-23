@@ -27,6 +27,7 @@ import {
   getNativeAgentTranscriptUpdateCommand,
   dismissNativeAsyncQuestionCommand,
   holdNativeAgentInteractionCommand,
+  interruptNativeAgentWaitingSteerCommand,
   listNativeAgentBranchesCommand,
   listNativeAgentSessionActivityCommand,
   listNativeAgentResumableSessionsCommand,
@@ -656,6 +657,16 @@ export function registerNativeAgentCommands(
       logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
       messageId: asNonBlankString(args.messageId, "messageId"),
       ...(args.interrupt === true ? { interrupt: true } : {}),
+    });
+  });
+
+  register(interruptNativeAgentWaitingSteerCommand, async (args, context) => {
+    if (!context.nativeAgents) throw new Error("Native agent service is unavailable");
+    return context.nativeAgents.interruptWaitingSteer({
+      environmentId: asNonBlankString(args.environmentId, "environmentId"),
+      agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
+      logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
+      requestId: asNonBlankString(args.requestId, "requestId"),
     });
   });
 

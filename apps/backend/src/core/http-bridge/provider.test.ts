@@ -1844,6 +1844,52 @@ describe("HTTP bridge provider", () => {
     });
   });
 
+  test.each([
+    [
+      Response.json({ outcome: "applied", reading: "waiting", interrupted: true }),
+      { outcome: "applied", reading: "waiting", interrupted: true },
+    ],
+    [
+      Response.json({ outcome: "applied", reading: "waiting", interrupted: false }),
+      { outcome: "applied", reading: "waiting" },
+    ],
+    [
+      Response.json({ outcome: "applied", reading: "read", interrupted: false }),
+      { outcome: "applied" },
+    ],
+    [Response.json({ outcome: "idle", reading: "unread" }), { outcome: "idle" }],
+    [Response.json({ outcome: "mismatch", reading: "waiting" }), { outcome: "mismatch" }],
+    [Response.json({ outcome: "unknown", reading: "unknown" }), { outcome: "unknown" }],
+    // Nothing below says what happened, so none of it may read as a result.
+    [Response.json({ outcome: "applied" }), { outcome: "unknown" }],
+    [
+      Response.json({ outcome: "applied", reading: "unknown", interrupted: true }),
+      { outcome: "unknown" },
+    ],
+    [Response.json({ outcome: "applied", reading: "unread" }), { outcome: "unknown" }],
+    [
+      Response.json({ outcome: "applied", interrupted: true }, { status: 500 }),
+      { outcome: "unknown" },
+    ],
+    [new Response("not json"), { outcome: "unknown" }],
+    [new Error("socket closed"), { outcome: "unknown" }],
+  ] as const)("interrupts for a waiting Claude steer, answer %#", async (answer, expected) => {
+    const { provider, requests } = httpProvider(() => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }, claudeConnection);
+    await expect(
+      provider.interruptForWaitingSteer!("claude-session", "steer-1", "run-1"),
+    ).resolves.toEqual({ ...expected, requestId: "steer-1" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toEndWith("/session/claude-session/steer/interrupt");
+    // The text is never sent: the bridge holds the one copy.
+    expect(JSON.parse(String(requests[0]!.init.body))).toEqual({
+      requestId: "steer-1",
+      expectedRunId: "run-1",
+    });
+  });
+
   test("does not qualify an older steering bridge whose no-touch route is absent", async () => {
     const { provider } = httpProvider(() => new Response(null, { status: 404 }), codexConnection);
 

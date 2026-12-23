@@ -17,6 +17,7 @@ import {
   readQueuedAttachmentTranscript,
   recordQueuedAttachmentSteer,
 } from "./queued-attachment-transcript";
+import { CoordinatorPlanDecisionFixture } from "./CoordinatorPlanDecisionFixture";
 import { CursorPlanCardFixture } from "./CursorPlanCardFixture";
 import { NativeDockNoticeFixture } from "./NativeDockNoticeFixture";
 import { AutoPipelineFixture, installAutoPipelineFixture } from "./AutoPipelineFixture";
@@ -2548,6 +2549,8 @@ function fixtureForPath() {
   }
   if (window.location.pathname === "/review-validation-tests")
     return <ReviewValidationTestsFixture />;
+  if (window.location.pathname === "/coordinator-plan-decision")
+    return <CoordinatorPlanDecisionFixture />;
   if (window.location.pathname === "/cursor-plan-card") return <CursorPlanCardFixture />;
   if (window.location.pathname === "/native-dock-notice") return <NativeDockNoticeFixture />;
   if (window.location.pathname === "/native-refresh-shimmer") {

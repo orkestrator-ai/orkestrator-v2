@@ -1817,6 +1817,35 @@ No bridge reads the old per-bridge policy environment variables
 (`CURSOR_BRIDGE_SANDBOX`, `PI_BRIDGE_REQUIRE_APPROVAL` and the rest); the
 backend policy is the only source.
 
+### Plan mode and Task environments
+
+A Task environment's agent works alone, so no turn sent to it may end in a plan
+nobody is there to approve. `interactionModePreventsPlanMode`
+(`packages/protocol/src/environment-interaction.ts`) is the one place that ties
+the environment's kind to the guard, and the backend adds `preventPlanMode` to
+every Build turn it sends there: the first prompt, later prompts, queued and
+scheduled ones, resends and a coordinator's messages. A coordinator's `/plan` worker command is refused
+there. Build-pipeline and review
+turns that change files carry it whatever the environment. A turn a person
+sends in Plan never carries it, so switching a tab to Plan by hand works in
+either kind.
+
+Only the agent's own switch is stopped, and each agent stops it in its own way:
+
+| Agent | How its own switch is stopped |
+| --- | --- |
+| Claude, native tab | the bridge refuses `EnterPlanMode` and tells the agent to carry on |
+| Claude, terminal and tmux tabs | the CLI starts with `--disallowedTools=EnterPlanMode`, for the life of the tab |
+| Cursor | the conversation is resumed without the SDK's `switchMode` tool, because the SDK approves that request itself and reports nothing. The toolset is fixed when the SDK agent is attached, so a turn whose guard differs from the attached agent's detaches and resumes it first. A person's Plan is the send's `mode`, not this tool |
+| Grok | the bridge refuses the permission request for `enter_plan_mode` (or a `switch_mode` call while the session is not planning) before any approval branch, since `auto-approve` would grant it. If the turn ends on that refusal, it continues in Build with `PLAN_MODE_REFUSAL_CONTINUATION`. If Grok enters plan mode without asking, its `exit_plan_mode` request is approved at once, so no plan waits |
+| Codex | nothing to stop: only the client sets its collaboration mode |
+| Pi | has no plan mode |
+| OpenCode, Antigravity | no guard of their own. OpenCode runs a Build turn with its build agent; Antigravity gets the ACP rule in the Grok row only if it asks permission to switch. Neither shows a waiting plan Orkestrator could accept |
+
+How a coordinator reads and answers a plan in an Interactive environment, and
+which agents support it, is in
+[coordinator.md](coordinator.md#reading-and-answering-a-workers-plan).
+
 ### Interaction deadlines and pausing
 
 Every question, approval and elicitation a bridge parks has a deadline after

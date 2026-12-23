@@ -557,6 +557,12 @@ function actions(environmentId: string): Record<string, Record<string, unknown>>
     pause_worker_goal: tab,
     clear_worker_goal: tab,
     fork_worker: request,
+    // A question on the same tool stays the user's to confirm, so only a plan is checked.
+    answer_worker_question: {
+      ...request,
+      tabId: "startup-agent",
+      plan: { planId: "a".repeat(64), decision: "accept" },
+    },
     start_environment: { environmentId },
     stop_environment: { environmentId },
     create_pr: request,
@@ -802,6 +808,7 @@ test("with the setting on, each action succeeds and reaches its effect", async (
     pause_worker_goal: "pause_coordinator_worker_goal",
     clear_worker_goal: "clear_coordinator_worker_goal",
     fork_worker: "fork_coordinator_worker",
+    answer_worker_question: "answer_coordinator_worker_plan",
     start_environment: "start_environment_background",
     stop_environment: "stop_environment",
     create_pr: "create_coordinator_pr",

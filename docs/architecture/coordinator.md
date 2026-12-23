@@ -2937,6 +2937,36 @@ accepts either a Multi Review or the coordinator's own read of the change
 decisions:
 [coordinator-live-conformance.md](../development/coordinator-live-conformance.md#routing-scenario-evidence-and-decisions).
 
+### Task and Interactive launches
+
+A prompt environment a coordinator launches has a kind, the same
+`interactionMode` the New Environment dialog stores
+([Interaction mode](build-pipeline-view.md)). `launch_environment` and
+`fork_worker` take it, and it is `task` unless the coordinator asks for
+`interactive`.
+
+| Kind | Use it for | Plan mode | Questions |
+| --- | --- | --- | --- |
+| Task (default) | Work the agent can carry out alone | The agent never enters it by itself, on any turn | None to the user. It may still message its coordinator, end its turn and carry on when answered |
+| Interactive | Work that should ask the user, or be planned and agreed first | Allowed; the coordinator can read, accept or return the plan | Allowed |
+
+- **The rule belongs to the environment.** Every prompt sent there carries the
+  `preventPlanMode` guard (`interactionModePreventsPlanMode`, applied in
+  `native-agent/prompt-dispatch.ts`): the opening one, a later prompt, a job, a
+  scheduled prompt and mail. It holds whoever created the environment. How each
+  agent keeps to it is in
+  [agent-engines.md](agent-engines.md#plan-mode-and-task-environments).
+- **A person still can.** The guard stops only the agent's own switch. A turn
+  whose mode a person set to Plan in the tab plans as before.
+- **Task and plan together are refused.** `conversationMode: "plan"` with a Task
+  launch, or a plan-mode job or prompt sent to a Task environment, fails before
+  anything starts and says plan mode needs an Interactive environment.
+- **No kind, no change.** Environments made before this, by the CLI without a
+  kind, or by a pipeline have none and behave as they did.
+- **Other machines.** A node that predates the kinds would ignore them, so a
+  launch or fork there is refused, before anything runs, with the advice to
+  update it (hello capability `coordinator-worker-plans`).
+
 ### The context block
 
 Every coordinator turn, including mail wakes, starts with a context block built
@@ -3071,8 +3101,11 @@ environment- or workflow-taking tool that is in no list:
   starts an agent in that environment.
 - **Not checked, reads:** they send nothing and start nothing, including
   `get_tab_transcript`, `get_worker_changes` and `list_worker_commands`.
-- **Not checked, user-approved requests:** `answer_worker_question`,
-  `request_root_changes`, `request_environment_deletion`,
+- **Checked only for a plan:** `answer_worker_question`. With `plan` it acts at
+  once, so it takes the check, and then its own stricter one
+  ([below](#reading-and-answering-a-workers-plan)). With an answer to a question
+  it only asks the user, like the next group.
+- **Not checked, user-approved requests:** `request_root_changes`, `request_environment_deletion`,
   `request_project_file_update`, `request_env_value_reveal`. The user is already
   the one deciding.
 - **The project home** keeps its own rule below, which ends in the user's approval.
@@ -3234,6 +3267,9 @@ Control MCP instructions, and in short form in the `launch_environment` and
   being built has been settled with the user.
 - A prompt environment is for investigation, or for interactive work that may
   stop, raise many questions or need back-and-forth with the user.
+- A prompt environment is a Task unless the coordinator passes
+  `interactionMode: "interactive"`, for work that needs questions or a plan
+  (see [Task and Interactive launches](#task-and-interactive-launches)).
 - With a prompt environment the coordinator owns the rest of the lifecycle.
   When it judges the work ready it launches Multi Review, then sees it through
   the fix, the PR and conflict resolution, as below. Investigation with no code
@@ -3313,10 +3349,12 @@ an approval or a question has not finished — that needs a person — so
 `working → waiting` does not close the delegation. Once the wait has lasted
 20 seconds the coordinator does get one status notice saying so (see
 [Status wakes](#status-wakes)), so it can tell the user; it still cannot
-answer on the worker's behalf. For a question it may propose an answer with
-`answer_worker_question`, which the user confirms, edits or declines in
-Orkestrator (see [Worker surfaces](#worker-surfaces)); approvals stay with the
-person in the worker's tab.
+answer on the worker's behalf, with one exception, a plan. For a question it
+may propose an answer with `answer_worker_question`, which the user confirms,
+edits or declines in Orkestrator (see [Worker surfaces](#worker-surfaces)). A
+plan in work it started, it accepts or sends back itself
+([Reading and answering a worker's plan](#reading-and-answering-a-workers-plan)).
+Every other approval stays with the person in the worker's tab.
 
 Whether a delegation has finished is decided in one place, `decideDelegation`
 (`coordinator/delegation-decision.ts`), for the turn-end edge, the sweep and
@@ -3878,6 +3916,7 @@ stable key; a key is sent once, recorded on the association
 | Multi Review | all reviewers finished and consolidation started (`reviews-finished`) | `stages` |
 | Build pipeline | `paused` by the supervisor on an error (a requested pause is not news) | `settled` |
 | Build pipeline | a stage `stalled` (`stallWarning`) | `settled` |
+| Build pipeline | a step of a pipeline it started has a plan waiting (`waiting`), keyed per plan request, with the step's address for `get_tab_state` | `settled` |
 | Build pipeline | `completed` (task, last verification, acceptance criteria, delivery), `failed` (error, acceptance criteria) | always |
 | Build pipeline | `cancelled` (task; the error only when stopping every agent could not be confirmed), keyed per cancel. Never reported as `failed`: it says the build was stopped on purpose, that a cancel the coordinator did not make itself is the user's decision, and not to restart, resume or rebuild it or start another build for the ticket unless the user asks. It offers only `get_build_pipeline` (to-do 7545 (retired) task 4, #2057) | always |
 | Build pipeline | a stage completed (`stage-completed`: build, review, address, verification) | `stages` |
@@ -3888,8 +3927,8 @@ stable key; a key is sent once, recorded on the association
 | Pull request | opened (`pr-opened`, with the URL), conflicts with its base (`pr-conflicts`), a required check failed (`pr-checks-failed`; any failing check when GitHub does not say which are required), ready to merge (`pr-ready`), merged (`pr-merged`) or closed (`pr-closed`); keyed per state and PR URL | `settled` |
 | Pull request | its Resolve tab finished (`resolve-finished`), with the PR's state after the PR monitor's recheck | `settled` |
 | Worker outcome | a worker the coordinator owns: its PR merged (`pr-merged`) or closed (`pr-closed`), naming the deletion when the environment is going too, or the environment deleted (`deleted`, resource `environment`) with its PR still open or without one; once per worker, unless a PR follow reports the merge or close | `settled` |
-| Delegated tab | `waiting` for 20 s: on an approval, a question, or both when its pending interactions say which (otherwise "input or an approval"), with its last message; for a question, a line that the coordinator may propose an answer with `answer_worker_question` for the user to confirm. Reading idle, working or stopped ends the episode, so a later wait is sent again; an unreadable state does not | `settled` |
-| Delegated tab | turn ended: the worker's report, or `completed`/`failed`/`stopped` with its last message | always (the delegation wake) |
+| Delegated tab | `waiting` for 20 s: on an approval, a question, or both when its pending interactions say which (otherwise "input or an approval"), with its last message; for a question, a line that the coordinator may propose an answer with `answer_worker_question` for the user to confirm; for a plan, how to read it and accept it or send it back, never the plan or the last message. Reading idle, working or stopped ends the episode, so a later wait is sent again; an unreadable state does not | `settled` |
+| Delegated tab | turn ended: the worker's report, or `completed`/`failed`/`stopped` with its last message, or, where the turn ended on a plan card (Codex, Cursor), that a plan is waiting | always (the delegation wake) |
 
 A graph run is reduced to two statuses only (`graphRunCoordinatorStatus` in
 `graph/run-coordinator-status.ts`): it ended, or it waits for a person.
@@ -4580,9 +4619,11 @@ not ready. A node from before these commands answers "update that node".
 `request_root_changes` also takes `nodeId`: its request and approval stay on
 the command node, and only the approved patch crosses the link
 (`apply_controller_root_patch`; see "Uncommitted changes in a worker" below).
-`answer_worker_question` also takes `nodeId`; its request stays on the command
-node and only the approved answer crosses the link
-(`answer_controller_worker_question`).
+`answer_worker_question` also takes `nodeId`; for a question its request stays
+on the command node and only the approved answer crosses the link
+(`answer_controller_worker_question`). For a plan the decision itself crosses it
+(`answer_controller_worker_plan`), once the command node has checked who started
+the work.
 
 | Tool | What it does | Retry with the same `requestId` | What the user sees and can undo |
 | --- | --- | --- | --- |
@@ -4600,6 +4641,7 @@ node and only the approved answer crosses the link
 | `request_root_changes` | Asks the user to apply some of the checkout's uncommitted changes to a worker (below). Takes `nodeId` for a worker on a connected node. | Replays the same approval request. | An approval dialog listing the checkout's changed files, naming the worker's node when it is another one. |
 | `get_worker_changes` | Reads what a worker changed, local or container, without fetching its branch (below). Read-only, capability `discovery`. | No receipt: a read. | Nothing; it changes nothing. |
 | `fork_worker` | The sidebar's **Fork** for a worker: a new worker on its own branch from the worker's last commit, with an optional prompt for its agent (below). Main coordinator only (`environments`). | Replays the receipt; the fork's record carries a control request ID derived from the request, so a retry after a crash finds the same fork, and its association and delegation are idempotent. | A new environment in the sidebar, started in the background. Deleting it is the user's. |
+| `answer_worker_question` with `plan` | Accepts the plan a worker waits on, or sends it back with a comment (below). No user confirmation. | Replays the receipt; a decision already made answers `repeated` and sends nothing. | A line in the worker's transcript: the coordinator accepted this plan, or sent it back, and when. |
 | `answer_worker_question` | Proposes an answer to a question a worker is waiting on, for the user to confirm (below). Takes `nodeId` for a worker on a connected node. | Replays the same approval request. | An approval dialog with the worker, its tab, the question, its options and the proposed answer, which the user may change. Declining leaves the question waiting in the worker's tab. |
 
 **Worker slash commands.** `list_worker_commands` and `run_worker_command`
@@ -4749,9 +4791,10 @@ question's own shape (each `questionId` with its `optionIds` and/or
 `freeText`) and a short reason. The backend command
 (`request_coordinator_worker_answer` in `worker-question-relay.ts`) reads the
 pending interaction from the tab, on this node or through the node link,
-and refuses anything that is not a `question`: command, file, plan and tool
+and refuses anything that is not a `question`: command, file and tool
 approvals, MCP forms and links, terminal selections and any question asking
-for a secret stay in the worker's tab. It checks the proposal against the
+for a secret stay in the worker's tab, and a plan is pointed at the `plan` form
+below. It checks the proposal against the
 question and creates an `answer-worker-question` node action request holding
 a bounded copy of the question, its revision and the proposed answer; it
 answers nothing. The user sees the worker, its tab, the question, its
@@ -4774,6 +4817,71 @@ too only creates a request. Answered, stale, declined and failed requests
 each mail the conversation a system notice, which wakes it; the notice,
 receipt and logs name the worker and tab only, never the question or the
 answer.
+
+#### Reading and answering a worker's plan
+
+Decided by the user on 2026-12-23: a coordinator may accept a plan itself,
+without the user confirming each one. Before that every approval stayed with
+the user, and a worker that went into plan mode waited on a plan nobody was
+told about until it expired. The exception is for plans only. The code is
+`worker-plans.ts` (backend) and `@orkestrator/protocol/worker-plans`.
+
+**Seeing it.** `get_tab_state` adds `plan` for a coordinator, with one of three
+states: `planning`, `waiting`, or `none` (neither; an expired, withdrawn or
+answered plan is `none`). A waiting plan comes with its text, its `planId` and
+when it expires. The worker wrote the text, so it is framed as data and marked
+untrusted, and the same text is taken out of `state.interactions`. For a
+pipeline step pass its worker address (`pipeline-worker:…`, from
+`get_build_pipeline`'s `workers`) as `tabId`.
+
+**Being told.** The status notice for a waiting tab says a plan is waiting and
+how to answer it. A Claude or Grok request expires after five minutes, so
+Orkestrator pauses its countdown just before it sends that notice (a paused
+request can wait 24 hours). A pipeline step waits one hour; then the plan is
+refused and the step fails, as an unattended plan always did.
+
+**Answering it.** `answer_worker_question` with
+`plan: { planId, decision, comment? }`: `accept` starts the work, `revise` sends
+the comment to the agent, which stays in plan mode. The coordinator decides each
+time; nothing accepts a plan automatically.
+
+| Agent | A plan waits as | Accept | Send back |
+| --- | --- | --- | --- |
+| Claude, Grok (native tab) | A `plan-approval` request that pauses the turn | Answers the request; the turn carries on | Declines it with the comment |
+| Codex, Cursor (native tab) | The turn ended; the tab shows a plan card | A new Build turn, through the code of the user's own **Approve and build** (`reviewed-prompt.ts`) | A new plan-mode turn with the comment |
+| OpenCode, Antigravity | They plan, but never ask for approval | Not supported. `plan.note` says to prompt the tab with `conversationMode: "build"` | The same, with a prompt |
+| Pi | No plan mode | — | — |
+| Any terminal or tmux tab | Only in the terminal | Refused: the user answers it there | Refused |
+
+**Limits.**
+
+- **Whose plan.** Only the main coordinator, and only in a tab it launched or
+  prompted (its delegation record) or a pipeline it started
+  (`coordinatorLaunchId`). Following a pipeline is not starting it. A plan that
+  answers a prompt a person sent, typed or queued, is that person's
+  (`ownedByUser`). A prompt sent through the public CLI is not marked as a
+  person's.
+- **Exactly the plan that was read.** `planId` is a digest of the request and
+  its whole text. A plan that was replaced, expired or answered in the tab
+  meanwhile is `stale`, with the reason, and nothing is sent.
+- **The whole plan.** One over 32,000 characters, or one that cannot be read in
+  full, can be sent back but not accepted.
+- **No wider rights.** The agent keeps its approval mode. Every command, file,
+  tool and secret request is refused to the coordinator as before, including
+  those that come once the work has started.
+- **Once.** Each decision is written to the conversation before it is sent. A
+  retry finds it and answers `repeated`. If it is not known whether the agent
+  received the answer, the tool says so, the decision stays marked unconfirmed,
+  and it is not sent again.
+- **Content-free records.** The decision keeps the plan's digest, what was
+  decided and when. The receipt, logs and notices never hold the plan or the
+  comment.
+
+The tab shows each decision as a line under the plan it answered: "The
+coordinator accepted this plan", with the time (`PlanDecisionRow.tsx`). A
+pipeline's transcript shows the same line, and its tab says **Plan waiting**
+while the coordinator has one to read. A machine that predates this refuses the
+answer with the advice to update it.
 
 ### Worker goals
 

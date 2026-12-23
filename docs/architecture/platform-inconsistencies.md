@@ -133,6 +133,7 @@ verified. **partial** = present but weaker, different, or vendor-dependent.
 | Approval mode picker | **partial** (`permissionMode`; not browser-qualified) | none | **partial** (`approvalPolicy` + reviewer; not browser-qualified) | none | none | none |
 | Tool approvals | auto-approve by default; **partial** fail-closed cards under `ask`, refusal outside the allow list under `deny` (not browser-qualified) | **fail-closed hooks** | fail-closed | fail-closed cards; CLI `--force` | `--always-approve` | full |
 | Plan-exit UI | plan-approval card | own plan card | `CodexPlanModeCard` | `createPlan` card (current/superseded, copy/export, implement bound to the current plan); `CodexPlanModeCard` links to the plan when its actions are out of view | permission/mode | none |
+| Coordinator accepts a waiting plan | full | **none** (answered in the terminal) | full (starts a Build turn) | full (starts a Build turn) | full | **none** (never asks for approval) |
 | MCP elicitations | **partial** form and URL cards (not browser-qualified) | **full** | Codex interactions | none | none | none |
 | Interactive TUI overlay | none | **unique** | none | none | none | none |
 | TUI selection prompts | none | **unique** | none | none | none | none |

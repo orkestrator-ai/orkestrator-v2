@@ -930,10 +930,12 @@ export const COORDINATOR_ROUTING_RULE =
  *
  * Coordinators otherwise launched a prompt environment for every piece of
  * work and then hand-ran review, fix and PR for a ticket a build pipeline
- * would have taken end to end. The PR mechanics stay in `COORDINATOR_PR_RULE`.
+ * would have taken end to end. Prompt environments launched without a kind also
+ * went into plan mode and sat on a plan nobody was told about. The PR mechanics
+ * stay in `COORDINATOR_PR_RULE`.
  */
 export const COORDINATOR_ENVIRONMENT_CHOICE_RULE =
-  "Environments: a pipeline environment is the default. Start one with start_build_pipeline whenever the whole spec is known (a ticket, or what is being built has been settled with the user); it builds, reviews, fixes, verifies, opens the PR and resolves conflicts on its own. Use a prompt environment (launch_environment) for investigation, or for interactive work that may stop, raise many questions or need back-and-forth with the user. The rest of its lifecycle is yours: when you judge the work ready, launch Multi Review, then see it through Address Findings, the pull request and conflict resolution. Investigation with no code change ends with the worker's report.";
+  "Environments: a pipeline environment is the default. Start one with start_build_pipeline whenever the whole spec is known (a ticket, or what is being built has been settled with the user); it builds, reviews, fixes, verifies, opens the PR and resolves conflicts on its own. Use a prompt environment (launch_environment) for investigation, or for interactive work that may stop, raise many questions or need back-and-forth with the user. It is a Task (works alone, never in plan mode) unless you pass interactionMode interactive, for work that needs questions or a plan. You accept or return its waiting plan; other approvals are the user's. The rest of its lifecycle is yours: when you judge the work ready, launch Multi Review, then see it through Address Findings, the pull request and conflict resolution. Investigation with no code change ends with the worker's report.";
 
 /**
  * How parallel workers share the checkout, told to every main coordinator

@@ -252,7 +252,9 @@ export async function sendReviewedPrompt(
     // request it may have run: that is uncertain, never "not sent".
     if (outcome.outcome === "rejected" && !outcome.requestIdRetired) {
       await advance("rejected");
-      await restorePlan();
+      // The user's own tab stays in Build, where their retry is one click away.
+      // A coordinator's plan must stay readable as a waiting plan.
+      if (by === "coordinator") await restorePlan();
     }
     throw new Error("Dispatch was not confirmed");
   }

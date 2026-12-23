@@ -67,7 +67,8 @@ conversation and session keys keep the chat available across project switches.
 The main and side conversations receive a home-only Control MCP credential
 (capability `home`; the main's also carries `home-projects` and
 `home-delegation`, below).
-`list_home_machines` identifies connected machines. `list_home_folder` and
+`list_home_machines` names the command node (`localName`) and identifies
+connected machines. `list_home_folder` and
 `read_home_file` default to the command node and accept a connected node's ID.
 The serving backend resolves `~` to its own user's home and checks its own
 **Settings → Coordinator → Orkestrator home folder access** switch before
@@ -637,7 +638,8 @@ restarts the clock.
 On a command node ([command-nodes.md](command-nodes.md)) a coordinator also
 works across the nodes that node controls:
 
-- `list_nodes` shows the connected nodes, whether each has a copy of this
+- `list_nodes` shows this machine (`self`) and the connected nodes by the names
+  they have in Orkestrator, whether each has a copy of this
   project (matched by repository identity) and, for this machine and each
   node, its running version, the commit it was built from and its OS and load
   (see [Choosing a machine](#choosing-a-machine)). A node's `version` comes
@@ -925,6 +927,11 @@ repository exchange ordinary node mail
 
 ### Choosing a machine
 
+Every project coordinator's context names the machine it runs on, in each node
+mode (`coordinatorNodeContext`). A leaf's coordinator has only that line, since
+`list_nodes` refuses there. On a command node `list_nodes` gives the same name as
+`self.name`, or `null` when the profile cannot be read.
+
 A node the user names always wins. Otherwise a coordinator stays on its own
 node unless load or OS gives a clear reason to move; the context line
 (`coordinatorNodeContext`) says so, and placement stays its decision: nothing
@@ -1009,7 +1016,9 @@ on `self` and on each node:
   error text does not reach the coordinator.
 - **Who sees it.** Read-only, for main coordinators and side agents
   (`list_nodes` is under `discovery`). The answer is parsed down to the fields
-  above; no hostname, account, path or process detail crosses. The operator
+  above; no hostname, account, path or process detail crosses. The one name shown
+  is the machine's Orkestrator name, which starts as its host name until the user
+  edits it. The operator
   `list_nodes` over `node.list` and the public action schema are unchanged. A
   coordinator on a leaf gets its usual refusal from `list_nodes`.
 

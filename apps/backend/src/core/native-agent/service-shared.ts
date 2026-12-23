@@ -743,7 +743,7 @@ export interface NativeAgentServiceOptions {
    * would be instructing it to use a tool it does not have.
    */
   coordinatorDelegationAvailable?: (platform: AgentPlatform) => Promise<boolean>;
-  /** The coordinator's node-role line (leaf mode or command node), or null. */
+  /** The coordinator's machine name and node-role lines (leaf mode or command node), or null. */
   coordinatorNodeContext?: () => Promise<string | null>;
   /** Test seam for exercising deterministic detail-cache capacity eviction. */
   toolDetailCacheMaxEntries?: number;

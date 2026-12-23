@@ -63,6 +63,7 @@ describe("Orkestrator home credential", () => {
         }),
       ).toThrow();
       harness.overrides.set("get_node_status", () => ({ mode: "command", nodeId: "bk_self" }));
+      harness.overrides.set("get_backend_profile", () => ({ revision: 1, displayName: "Mini" }));
       harness.overrides.set("list_nodes", () => ({
         nodes: [
           {
@@ -79,10 +80,38 @@ describe("Orkestrator home credential", () => {
       });
       expect(machines.body.result?.structuredContent).toEqual({
         localNodeId: "bk_self",
+        localName: "Mini",
         connected: [{ nodeId: "bk_other", name: "Other" }],
       });
     },
   );
+  test("an unreadable local name still lists the machines", async () => {
+    const { url, token } = open("main");
+    harness.overrides.set("get_node_status", () => ({ mode: "command", nodeId: "bk_self" }));
+    harness.overrides.set("get_backend_profile", () => {
+      throw new Error("unreadable profile");
+    });
+    harness.overrides.set("list_nodes", () => ({
+      nodes: [
+        {
+          nodeId: "bk_other",
+          displayName: "Other",
+          enabled: true,
+          connection: { state: "connected" },
+        },
+      ],
+    }));
+    const machines = await rpc(url, token, "tools/call", {
+      name: "list_home_machines",
+      arguments: {},
+    });
+    expect(machines.body.result?.isError).toBeFalsy();
+    expect(machines.body.result?.structuredContent).toEqual({
+      localNodeId: "bk_self",
+      localName: null,
+      connected: [{ nodeId: "bk_other", name: "Other" }],
+    });
+  });
   test("the main home credential lists home, directory and delegation tools from one server; a side cannot hold the directory or delegation", async () => {
     open("main");
     const main = harness.server.issueCoordinatorCredential({

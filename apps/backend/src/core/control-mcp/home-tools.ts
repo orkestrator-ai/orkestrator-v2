@@ -26,8 +26,12 @@ export function createHomeMcp(invoke: ControlMcpInvoker) {
       if (self.mode === "leaf") throw new Error("Use Orkestrator on the command node.");
       const nodes =
         self.mode === "command" ? (await invoke<NodeListResult>("list_nodes")).nodes : [];
+      const profile = await invoke<{ displayName: string }>("get_backend_profile").catch(
+        () => null,
+      );
       return toolResult({
         localNodeId: self.nodeId,
+        localName: profile?.displayName ?? null,
         connected: nodes
           .filter((node) => node.enabled && node.connection.state === "connected")
           .map((node) => ({ nodeId: node.nodeId, name: node.displayName || node.fallbackName })),

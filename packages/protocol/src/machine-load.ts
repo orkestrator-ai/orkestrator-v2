@@ -4,11 +4,20 @@
  *
  * Each backend samples itself (`apps/backend/src/core/machine-load.ts`) and
  * answers `get_machine_load`; `list_nodes` shows this machine's answer and each
- * connected node's. See `docs/architecture/coordinator.md`, "Multiple machines".
+ * connected node's, and `get_machine` shows an environment's agent its own. See `docs/architecture/coordinator.md`, "Multiple machines".
  */
 
 /** The backend command; its read verb makes routed calls count as reads. */
 export const MACHINE_LOAD_COMMAND = "get_machine_load";
+
+/** The tool an environment's agent calls to see the machine it runs on. */
+export const MACHINE_TOOL_NAME = "get_machine";
+
+/**
+ * Never prompts for approval: it takes no arguments, reads only what the
+ * backend already holds about its own machine, and writes nothing.
+ */
+export const AGENT_MACHINE_TOOL_NAMES = Object.freeze([MACHINE_TOOL_NAME] as const);
 
 /** A worker runs for hours, so these run longer than `os.loadavg()`'s 1, 5 and 15 minutes. */
 export const MACHINE_LOAD_WINDOW_SHORT = { window: "5m", seconds: 5 * 60 } as const;

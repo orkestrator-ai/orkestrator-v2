@@ -285,16 +285,18 @@ export function registerNodeTools(
     {
       title: "List connected nodes",
       description:
-        "This command node and the nodes it controls, with availability, mode, version, buildCommit, whether each has a copy of this project, and in machine its OS, size and average CPU and RAM percent over 5 minutes, 1 hour and 24 hours. version is the Orkestrator version the machine is running now, from its current connection; null means the node is not connected (disconnected, disabled or reconnecting), so its version is unknown, not that it is old. Builds can share a version number and hold different code, so a version alone does not prove a specific fix is on that machine. buildCommit is the Git commit the machine's running backend was built from. null means that commit is unknown: the node is not connected, runs an Orkestrator that does not report one, or runs a development, test or modified build. It does not mean a fix is missing. coveredSeconds below windowSeconds means that average rests on less history than its window. status unavailable means the load is unknown, not that the machine is idle.",
+        "This command node (self) and the nodes it controls, with name, availability, mode, version, buildCommit, whether each has a copy of this project, and in machine its OS, size and average CPU and RAM percent over 5 minutes, 1 hour and 24 hours. version is the Orkestrator version the machine is running now, from its current connection; null means the node is not connected (disconnected, disabled or reconnecting), so its version is unknown, not that it is old. Builds can share a version number and hold different code, so a version alone does not prove a specific fix is on that machine. buildCommit is the Git commit the machine's running backend was built from. null means that commit is unknown: the node is not connected, runs an Orkestrator that does not report one, or runs a development, test or modified build. It does not mean a fix is missing. coveredSeconds below windowSeconds means that average rests on less history than its window. status unavailable means the load is unknown, not that the machine is idle.",
       inputSchema: toolInput(Schema.Struct({})),
       annotations: READ,
     },
     async () => {
       const self = await status();
-      const [summaries, hint, ownMachine] = await Promise.all([
+      const [summaries, hint, ownMachine, ownProfile] = await Promise.all([
         invoke<NodeSummariesResult>("get_node_summaries"),
         ownRepository(),
         readOwnMachineLoad(invoke),
+        // Best effort, like the load: an unreadable name never hides the other machines.
+        invoke<{ displayName: string }>("get_backend_profile").catch(() => null),
       ]);
       const nodes = await Promise.all(
         summaries.nodes.map(async (node) => ({
@@ -318,6 +320,7 @@ export function registerNodeTools(
       return result({
         self: {
           nodeId: self.nodeId,
+          name: ownProfile?.displayName ?? null,
           mode: self.mode,
           version: APP_VERSION,
           buildCommit: BUILD_COMMIT,

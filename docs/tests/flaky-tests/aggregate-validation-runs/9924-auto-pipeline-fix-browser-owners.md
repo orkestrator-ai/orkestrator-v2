@@ -458,3 +458,17 @@ and passed on Playwright's retry. Review triage: flaky. The complete owner
 then passed in a one-worker run without retries. `mise run flaky:recurrence --
 9924 --base 27af89592 --registry-ref origin/main` reported `open`. No
 assertion, deadline, retry or skip changed.
+
+### Recurrence (2026-12-23) during worker settings layout review
+
+`responsive-machine-settings-d9089790791c-r1` at `23cef6fa1`, merge base
+`0fc289553`. The branch changes the machine settings popup and does not change
+the mail pill or its jump glow. `cd '.' && mise run test:browser` stopped at its
+global deadline. Mobile `e2e/CoordinatorActions.spec.ts:319` "with reduced
+motion the jump glow shows without fading and is removed" expected one glow and
+found none after 30 seconds, on both attempts. Review triage: undetermined. The
+complete unchanged owner then passed with `ProjectMachineSwitcher.spec.ts` in a
+two-worker run without retries (44 passed, 4 skipped, 2.9 min, host load about
+27). `mise run flaky:recurrence -- 9924 --base 0fc289553933619d741a145f9b25f690f543647b
+--registry-ref origin/main` reported `open`. No assertion, deadline, retry or
+skip changed.

@@ -1,4 +1,4 @@
-import { useId, useState, useEffect, useRef } from "react";
+import { useCallback, useId, useState, useEffect, useLayoutEffect, useRef } from "react";
 import type {
   NodeView,
   WorkerGitHubAccess,
@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
 import { Switch } from "@/components/ui/switch";
 import { setWorkerGithubAccess } from "@/lib/backend/command-nodes";
+import { cn } from "@/lib/utils";
 import { MachineSection, FormError } from "./machine-ui";
 
 export function syncMessage(node: NodeView) {
@@ -30,21 +31,158 @@ export function syncMessage(node: NodeView) {
   }
 }
 
-export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved: () => void }) {
+/** Where the focus goes when the control that had it is gone: Edit on the
+ * summary; on the form its sync state, or the trust switch without one. */
+const FOCUS_AFTER_CHANGE =
+  "[data-worker-github-edit], [data-worker-github-status], [data-worker-github-trust]";
+
+/**
+ * A worker's GitHub access: one line with an Edit button while it is set up
+ * and synced, and the whole form otherwise, so an unfinished or failing setup
+ * is never out of sight.
+ */
+export function WorkerGitHubSection({
+  node: listed,
+  startEditing = false,
+  onSaved,
+}: {
+  node: NodeView;
+  /** Open on the form even when access works, for a request to change it. */
+  startEditing?: boolean | undefined;
+  onSaved: () => void;
+}) {
+  // What a save answered with, shown until the list has something newer: the
+  // list can still say "synced" for a token this save replaced, and keeps
+  // saying it when its refresh fails.
+  const [answer, setAnswer] = useState<NodeView | null>(null);
+  const [answeredOver, setAnsweredOver] = useState(listed);
+  if (listed !== answeredOver) {
+    setAnsweredOver(listed);
+    setAnswer(null);
+  }
+  const node = answer ?? listed;
+
+  const access = node.workerGitHub;
+  const policy = JSON.stringify(access);
+  const [formPolicy, setFormPolicy] = useState(policy);
+  // Also true once a draft is started, so a sync that finishes meanwhile does
+  // not fold the form over it.
+  const [editing, setEditing] = useState(startEditing);
+  const keepEditing = useCallback(() => setEditing(true), []);
+  // Counts finished edits: each one restarts the form from what is saved.
+  const [edits, setEdits] = useState(0);
+  if (policy !== formPolicy) {
+    // The saved choice changed, here or on another client: the form restarts from it.
+    setFormPolicy(policy);
+    setEditing(false);
+  }
+
+  const working = access && node.workerGitHubSync === "synced" ? access : null;
+  const summarised = working && !editing ? working : null;
+  const folded = summarised !== null;
+  const formKey = `${edits}:${policy}`;
+
+  const container = useRef<HTMLDivElement>(null);
+  const focusNext = useRef<string | null>(null);
+  const hadFocus = useRef(false);
+  /** Nothing outside this section has the focus: only the page or dialog around it. */
+  const focusIsFree = () => {
+    const active = document.activeElement;
+    return !active || active.contains(container.current);
+  };
+  // Edit, Cancel, Save and a finished sync each remove the control in use; hand
+  // the focus to what replaces it. A layout effect, so it comes before the
+  // dialog's own focus recovery.
+  useLayoutEffect(() => {
+    const target =
+      focusNext.current ?? (hadFocus.current && focusIsFree() ? FOCUS_AFTER_CHANGE : null);
+    focusNext.current = null;
+    if (target) container.current?.querySelector<HTMLElement>(target)?.focus();
+  }, [folded, formKey]);
+
+  const finishEditing = () => {
+    setEditing(false);
+    setEdits((count) => count + 1);
+  };
+  const cancel = () => {
+    focusNext.current = FOCUS_AFTER_CHANGE;
+    finishEditing();
+  };
   return (
-    <MachineSection
-      title="GitHub access"
-      testId="worker-github"
-      description="Allow this portable worker to use private repositories and run pull request steps."
+    <div
+      ref={container}
+      // React reports no blur for an element it removes, so this stays true then.
+      onFocus={() => {
+        hadFocus.current = true;
+      }}
+      onBlur={() => {
+        hadFocus.current = false;
+      }}
     >
-      <WorkerGitHubForm node={node} onSaved={onSaved} />
-    </MachineSection>
+      {summarised ? (
+        <MachineSection
+          title="GitHub access"
+          testId="worker-github"
+          description={
+            <>
+              <span className="text-success">On and synced</span>
+              {summarised.source === "dedicated"
+                ? " · Dedicated token"
+                : " · Command node credential"}
+              {summarised.containers
+                ? " · Shared with containers"
+                : " · Not shared with containers"}
+            </>
+          }
+          action={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              data-worker-github-edit=""
+              aria-label="Edit GitHub access"
+              onClick={() => {
+                focusNext.current = "[data-worker-github-trust]";
+                setEditing(true);
+              }}
+            >
+              Edit
+            </Button>
+          }
+        />
+      ) : (
+        <MachineSection
+          title="GitHub access"
+          testId="worker-github"
+          description="Allow this portable worker to use private repositories and run pull request steps."
+        >
+          <WorkerGitHubForm
+            key={formKey}
+            node={node}
+            onDraft={keepEditing}
+            onSaved={(updated) => {
+              // A save takes a while: leave the focus alone if the user moved on.
+              if (focusIsFree() || container.current?.contains(document.activeElement)) {
+                focusNext.current = FOCUS_AFTER_CHANGE;
+              }
+              setAnswer(updated);
+              finishEditing();
+              onSaved();
+            }}
+            // Kept when the sync stops working mid-edit, so a draft can always be discarded.
+            {...(access && editing ? { onSkip: cancel, skipLabel: "Cancel" } : {})}
+          />
+        </MachineSection>
+      )}
+    </div>
   );
 }
 
 export function WorkerGitHubForm({
   node,
   onSaved,
+  onDraft,
   copying = false,
   onSkip,
   skipLabel = "Copy without sharing",
@@ -52,6 +190,8 @@ export function WorkerGitHubForm({
 }: {
   node: NodeView;
   onSaved: (updated: NodeView, requested: WorkerGitHubAccess) => void;
+  /** Runs when the form starts to differ from what is saved. */
+  onDraft?: () => void;
   copying?: boolean;
   onSkip?: () => void;
   skipLabel?: string;
@@ -78,6 +218,9 @@ export function WorkerGitHubForm({
     (trusted && (source !== saved?.source || containers !== saved?.containers || !!token.trim()));
   const dedicated = trusted && source === "dedicated";
   const needsToken = dedicated && saved?.source !== "dedicated" && !token.trim();
+  useEffect(() => {
+    if (dirty) onDraft?.();
+  }, [dirty, onDraft]);
   async function save() {
     setSaving(true);
     setError(false);
@@ -98,8 +241,24 @@ export function WorkerGitHubForm({
     }
   }
   const message = syncMessage(node);
+  const syncProblem = node.workerGitHubSync === "failed" || node.workerGitHubSync === "unavailable";
   return (
     <div className="space-y-3 rounded-md border border-zinc-800 p-3 text-xs text-zinc-300">
+      {/* First, so a failed sync shows without scrolling to the end of the form. */}
+      {!copying && message && (
+        <p
+          role="status"
+          // Takes the focus when a save or Cancel removes the button that had it.
+          tabIndex={-1}
+          data-worker-github-status=""
+          className={cn(
+            "rounded-sm focus-hairline [--focus-hairline-offset:3px]",
+            syncProblem && "text-failure",
+          )}
+        >
+          {message}
+        </p>
+      )}
       <p id={`${id}-worker-risk`} className="leading-relaxed text-amber-300">
         Anyone with admin access to this Docker host can read the token and use its GitHub
         permissions.
@@ -190,11 +349,10 @@ export function WorkerGitHubForm({
           copied it.
         </p>
       )}
-      {!copying && message && !dirty && <p role="status">{message}</p>}
       {error && (
         <FormError message="Could not save GitHub access. Check the token and the command node connection." />
       )}
-      <div className={copying ? "flex flex-wrap justify-end gap-2" : "contents"}>
+      <div className={copying || onSkip ? "flex flex-wrap justify-end gap-2" : "contents"}>
         {onSkip && (
           <Button type="button" size="sm" variant="outline" disabled={saving} onClick={onSkip}>
             {skipLabel}

@@ -201,6 +201,46 @@ test("a queue deadline that passes while queued releases the ticket and starts n
   }
 });
 
+test("capacity freed after the queue deadline starts no child", async () => {
+  const { scheduler, directory } = fixture({ workers: 2, memoryMiB: 4096 });
+  const blocker = scheduler.enqueue({ owner: "b".repeat(64), workers: 2, memoryMiB: 1 });
+  let wall = 1_000;
+  const admission = createTestAdmission(
+    directory,
+    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory },
+    () => {},
+    { now: () => wall },
+  );
+  let started = false;
+  try {
+    const pending = admission.run(
+      { name: "rerun a.test.ts", command: "unused", args: [], workers: 2, queueDeadline: 5_000 },
+      async () => {
+        started = true;
+        return { status: 0 };
+      },
+    );
+    // Both happen between two polls, so the next one is granted, but too late.
+    wall = 6_000;
+    scheduler.release(blocker);
+    expect(await pending).toMatchObject({
+      status: 75,
+      infrastructureError: true,
+      queuedMs: 5_000,
+      output: expect.stringContaining("No time left to wait for host capacity"),
+    });
+    expect(started).toBe(false);
+    // The refused grant holds nothing: the whole host is free again.
+    const whole = scheduler.enqueue({ owner: "c".repeat(64), workers: 2, memoryMiB: 1 });
+    expect(scheduler.poll(whole).state).toBe("running");
+    scheduler.release(whole);
+  } finally {
+    scheduler.release(blocker);
+    admission.cancel();
+    admission.close();
+  }
+});
+
 test("waiting for the host leaves an admitted group its whole running limit", async () => {
   const { scheduler, directory } = fixture({ workers: 2, memoryMiB: 4096 });
   const blocker = scheduler.enqueue({ owner: "b".repeat(64), workers: 2, memoryMiB: 1 });

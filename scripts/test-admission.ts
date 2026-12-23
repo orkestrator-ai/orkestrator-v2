@@ -448,6 +448,10 @@ export function createTestAdmission(
             status = scheduler.poll(id);
           }
           job.queueReason = status.queueReason;
+          // Before the grant: capacity freed between two polls does not start a
+          // group whose time to wait has passed. The ticket is released below.
+          if (!cancelled && queueDeadline !== undefined && now() >= queueDeadline)
+            throw new Error("No time left to wait for host capacity; tests did not run");
           if (status.state === "running") {
             // Ordinary admission also ends this queue wait. A Run request for
             // this epoch cannot spill over into another group.
@@ -465,8 +469,6 @@ export function createTestAdmission(
             log(`QUEUED ${group.name}: ${lastReason}`);
           }
           if (cancelled) throw new Error("Validation was cancelled while queued");
-          if (queueDeadline !== undefined && now() >= queueDeadline)
-            throw new Error("No time left to wait for host capacity; tests did not run");
           if (now() - queuedAt >= queueTimeout)
             throw new Error("Host capacity wait expired; tests did not run");
           // Opt-in gate: only a wait on another complete run's suite lock can

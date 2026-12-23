@@ -112,13 +112,15 @@ test("one keep-awake switch for every window, released on quit and on again at t
     };
     const type = "prevent-app-suspension";
 
+    // Keys, not clicks: a click waits for painted frames, and a compositor need
+    // not give any to these hidden windows.
     const first = await launch();
     await shown(first, false);
     expect(await requests()).toEqual([]);
-    await first[0]!.click();
+    await first[0]!.press("Space");
     await shown(first, true);
     expect(await requests()).toEqual([{ type, held: true }]);
-    await first[1]!.click();
+    await first[1]!.press("Space");
     await shown(first, false);
     expect(await requests()).toEqual([{ type, held: false }]);
     await first[1]!.press("Space");

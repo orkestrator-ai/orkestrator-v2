@@ -2,7 +2,12 @@
   "version": 1,
   "runners": [
     {
-      "files": ["e2e/agent-testing/**", "e2e/preview/**", "e2e/perf/**"],
+      "files": [
+        "e2e/agent-testing/**/*.spec.ts",
+        "e2e/**/*.integration.test.ts",
+        "e2e/preview/**",
+        "e2e/perf/**"
+      ],
       "command": null,
       "reason": "they need a running Orkestrator profile; the project's rules add their suites where a change needs them"
     },
@@ -191,7 +196,8 @@
       "bridges/pi-bridge/**/*.integration.test.ts",
       "bridges/pi-bridge/**/*.live.test.ts",
       "bridges/pi-bridge/src/http.test.ts",
-      "e2e/**",
+      "e2e/**/*.integration.test.ts",
+      "e2e/**/*.spec.ts",
       "packages/cli/tests/cli-client.test.ts",
       "packages/cli/tests/cli-packaged-backend.test.ts",
       "packages/cli/tests/client-waits.test.ts",

@@ -41,6 +41,11 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
     expect(runnerOf("e2e/public-site/landing.spec.ts")).toContain("test:browser:public-files");
     expect(runnerOf("e2e/agent-testing/design-canvas.spec.ts")).toBeNull();
     expect(runnerOf("e2e/preview/any.spec.ts")).toBeNull();
+    expect(runnerOf("e2e/agent-testing/mcp-probe-server.integration.test.ts")).toBeNull();
+    // The unit tests beside those specs need no profile: the default suite runs them.
+    const support = "e2e/agent-testing/process-tree.test.ts";
+    expect(runnerOf(support)).toContain("test:files");
+    expect(matchesAny(support, config.fullSuite!.except)).toBe(false);
   });
 
   test("name only mise tasks and files that exist", () => {

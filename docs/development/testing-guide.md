@@ -126,8 +126,8 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   `.orkestrator-test-scheduler.json` apply as they do for review.
 - Other `packages/protocol` source is traced like any code. It does not add the
   full suite, unlike the plan above.
-- Specs that need a running profile (`e2e/agent-testing/`, `e2e/preview/`) are
-  never run by file.
+- Specs that need a running profile (`e2e/agent-testing/*.spec.ts`,
+  `e2e/preview/`) are never run by file. The unit tests beside them are.
 
 A Build or Fix step lists the tests that own its change, and the browser specs
 of a screen it changed, because those cannot be traced from the code.

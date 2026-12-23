@@ -18,7 +18,7 @@ export const CHANGE_TEST_RULES_PATH = path.join(
 );
 
 /** Test files `mise run test` leaves out for another reason than the tier. */
-const OTHER_EXCEPTIONS = ["e2e/**", "test-fixtures/**"];
+const OTHER_EXCEPTIONS = ["e2e/**/*.spec.ts", "e2e/**/*.integration.test.ts", "test-fixtures/**"];
 
 /** Repository-relative globs of the files `mise run test` does not run. */
 export function defaultSuiteExceptions(): string[] {

@@ -4,6 +4,7 @@ import type { KeepAwakeApi } from "@orkestrator/protocol/keep-awake";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useKeepAwake } from "@/hooks/useKeepAwake";
+import { keepAwakeApi } from "@/lib/native/keep-awake";
 import { cn } from "@/lib/utils";
 
 function subscribeVisibility(listener: () => void): () => void {
@@ -73,6 +74,6 @@ function KeepAwakeToggle({ api, mobile }: { api: KeepAwakeApi; mobile: boolean }
  * nothing is rendered there. See docs/architecture/keep-awake.md.
  */
 export function KeepAwakeButton({ mobile = false }: { mobile?: boolean }) {
-  const api = window.orkestrator?.keepAwake;
+  const api = keepAwakeApi();
   return api ? <KeepAwakeToggle api={api} mobile={mobile} /> : null;
 }

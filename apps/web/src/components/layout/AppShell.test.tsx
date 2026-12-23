@@ -350,7 +350,9 @@ describe("AppShell", () => {
     const original = window.orkestrator;
     try {
       const inBrowser = renderInAppCommandScope(<AppShell>Workspace</AppShell>);
-      expect(screen.queryByRole("button", { name: "Keep this computer awake" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Keep this computer awake" }) === null).toBe(
+        true,
+      );
       inBrowser.unmount();
       window.orkestrator = {
         ...original,

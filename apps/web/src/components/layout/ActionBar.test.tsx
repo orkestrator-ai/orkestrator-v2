@@ -1203,7 +1203,9 @@ describe("ActionBar grid presentation", () => {
       cleanup();
       // The wide toolbar leaves it to the title bar.
       renderInAppCommandScope(<ActionBar />);
-      expect(screen.queryByRole("button", { name: "Keep this computer awake" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Keep this computer awake" }) === null).toBe(
+        true,
+      );
     } finally {
       cleanup();
       window.orkestrator = original;

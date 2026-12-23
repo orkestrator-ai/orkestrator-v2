@@ -9,6 +9,7 @@ import {
   randomUUID,
 } from "./shared.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
 import { recurringWorkMetrics } from "../recurring/index.js";
 import {
   BACKUP_CHECK_INTERVAL_MS,
@@ -76,7 +77,10 @@ export class StorageContext {
   private readonly snapshots: boolean;
   private snapshotTimers: Array<ReturnType<typeof setTimeout>> = [];
 
-  constructor(dataDir: string, options: { snapshots?: boolean } = {}) {
+  constructor(
+    dataDir: string,
+    private readonly options: { snapshots?: boolean; onUpgrade?: DatabaseUpgradeListener } = {},
+  ) {
     this.dataDir = dataDir;
     this.snapshots = options.snapshots ?? process.env.NODE_ENV !== "test";
     this.changes = new StorageChanges(this);
@@ -134,7 +138,9 @@ export class StorageContext {
   get database(): StorageDatabase {
     if (!this.storageDatabase || this.storageDatabase.isClosed()) {
       // Reads and fetched bytes are charged by the default observers.
-      this.storageDatabase = openBackendDatabase(this.dataDir);
+      this.storageDatabase = openBackendDatabase(this.dataDir, {
+        onUpgrade: this.options.onUpgrade,
+      });
     }
     return this.storageDatabase;
   }

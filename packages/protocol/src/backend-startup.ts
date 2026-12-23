@@ -72,3 +72,68 @@ export function parseBackendStartupLine(line: string): BackendStartupPhase | nul
     return null;
   }
 }
+
+/*
+ * Database upgrades. A migration is one synchronous transaction, so the backend
+ * reports nothing else while it runs, and a large database can need longer than
+ * the readiness limit. Around it the backend writes lines of their own type,
+ * which a launcher from before them ignores like any other line:
+ *
+ *   {"type":"orkestrator-backend-upgrade","state":"running","completed":1,"total":3}
+ *   {"type":"orkestrator-backend-upgrade","state":"ended"}
+ *
+ * A launcher does not count the time in between against its readiness limit, but
+ * against {@link DATABASE_UPGRADE_TIMEOUT_MS}. The lines carry counts only.
+ */
+
+export const BACKEND_UPGRADE_LINE_TYPE = "orkestrator-backend-upgrade";
+
+/**
+ * How long one start may spend upgrading databases before it is stopped. There
+ * is no limit per step, because one long migration reports nothing until it is
+ * done. `packages/cli/bin/orkestrator-launcher.js` repeats this number.
+ */
+export const DATABASE_UPGRADE_TIMEOUT_MS = 30 * 60_000;
+
+/**
+ * Steps of a running upgrade: the safety copy, when one is taken, each migration,
+ * and building the indexes, when some are missing.
+ */
+export interface DatabaseUpgradeProgress {
+  completed: number;
+  total: number;
+}
+
+/** Told as an upgrade starts and after each step, then once with null when it has ended. */
+export type DatabaseUpgradeListener = (progress: DatabaseUpgradeProgress | null) => void;
+
+/** The progress `value` holds, or null when it is not one. */
+export function parseDatabaseUpgradeProgress(value: unknown): DatabaseUpgradeProgress | null {
+  const { completed, total } = (value ?? {}) as { completed?: unknown; total?: unknown };
+  if (!Number.isSafeInteger(completed) || !Number.isSafeInteger(total)) return null;
+  const progress = { completed: completed as number, total: total as number };
+  return progress.completed >= 0 && progress.completed <= progress.total ? progress : null;
+}
+
+/** One upgrade line, newline-terminated. Null: the upgrade has ended. */
+export function backendUpgradeLine(progress: DatabaseUpgradeProgress | null): string {
+  return `${JSON.stringify({
+    type: BACKEND_UPGRADE_LINE_TYPE,
+    ...(progress
+      ? { state: "running", completed: progress.completed, total: progress.total }
+      : { state: "ended" }),
+  })}\n`;
+}
+
+/** What an upgrade line reports (null: it has ended), or undefined for any other line. */
+export function parseBackendUpgradeLine(line: string): DatabaseUpgradeProgress | null | undefined {
+  if (!line.startsWith(`{"type":"${BACKEND_UPGRADE_LINE_TYPE}"`)) return undefined;
+  try {
+    const message = JSON.parse(line) as { state?: unknown };
+    if (message.state === "ended") return null;
+    if (message.state !== "running") return undefined;
+    return parseDatabaseUpgradeProgress(message) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}

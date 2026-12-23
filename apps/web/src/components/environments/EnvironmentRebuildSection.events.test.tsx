@@ -281,9 +281,13 @@ describe("environment rebuild section lifecycle events", () => {
 
   test("a rebuild's poll stops while the window is hidden and reads on return", async () => {
     const { clock, document } = installFakeReadCoordinator();
+    const intervals = spyOn(coordinatedPoll, "startCoordinatedPoll");
     current = snapshot(1, "copying");
     renderSection();
     await screen.findByText(/Copying and verifying files/);
+    // The text commits before the effect that arms the poll runs, and the fake
+    // clock only fires timers that are already armed.
+    await waitFor(() => expect(pollDelays(intervals).at(-1)).toBe(REBUILD_BACKSTOP_POLL_MS));
     await act(async () => clock.advance(REBUILD_BACKSTOP_POLL_MS));
     const before = reads;
     expect(before).toBeGreaterThan(1);

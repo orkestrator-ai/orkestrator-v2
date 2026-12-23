@@ -46,6 +46,8 @@ export const BACKEND_LOG_AREAS = defineLogAreas({
         "The push layer threw while looking at an emitted event; the event was already delivered.",
       "startup.step-failed":
         "One part of startup failed and the backend carried on; `step` says which.",
+      "startup.upgrade-marker-failed":
+        "The service launcher could not be told that a database is being upgraded, so it applies its normal startup limit.",
       "startup.failed":
         "Startup failed; the backend released what it had started and exits with code 1.",
       "startup.setup-fence-failed": "An environment's interrupted setup could not be fenced.",

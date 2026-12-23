@@ -1266,8 +1266,10 @@ button):
   (`alertsStore`), and `apps/web/src/lib/attention-list.ts` decides which rows
   each filter lists and which still count. Use `rowsForFilter`, `needsUserNow`
   and `alert-navigation.ts` for anything else that walks the list.
-  - The pane's filters are Needs you (questions, failures and accounts),
-    Questions, Failures, Accounts and Finished, each with its count. The
+  - The pane's filters are Needs you (questions, failures, accounts and what
+    automations reported), Questions, Failures, Accounts, Automations
+    ([automations.md](automations.md#telling-someone)) and Finished, each with
+    its count. The
     choice is kept per window (`alertsFilterStore`).
   - A question counts until it is answered, even after it was opened, and
     cannot be dismissed while it is asked: hiding it would clear the app icon

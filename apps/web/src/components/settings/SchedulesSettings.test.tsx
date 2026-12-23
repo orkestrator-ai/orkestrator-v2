@@ -339,7 +339,7 @@ describe("SchedulesSettings", () => {
     // Nobody with no schedules needs to hear that none fire.
     schedules = [];
     requestViewSafetyChecks("resource-gap");
-    await screen.findByText(/No schedules yet/);
+    await screen.findByText(/No automations yet/);
     expectDomAbsent(screen.queryByTestId("scheduler-paused"), "scheduler notice with no schedules");
   });
 
@@ -407,7 +407,7 @@ describe("SchedulesSettings", () => {
   test("creates a one-shot mail schedule and previews its fire time", async () => {
     renderInAppCommandScope(<SchedulesSettings />);
     await screen.findAllByTestId("schedule-row");
-    fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "+30m" } });
     fireEvent.change(within(dialog).getByLabelText("Time zone"), {
@@ -428,7 +428,7 @@ describe("SchedulesSettings", () => {
   test("an invalid cron expression is reported in the preview", async () => {
     renderInAppCommandScope(<SchedulesSettings />);
     await screen.findAllByTestId("schedule-row");
-    fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("combobox", { name: "When" }));
     fireEvent.click(await screen.findByRole("option", { name: "Cron" }));
@@ -579,7 +579,7 @@ describe("graph schedules", () => {
       );
       renderInAppCommandScope(<SchedulesSettings />);
       await screen.findAllByTestId("schedule-row");
-      fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+      fireEvent.click(screen.getByRole("button", { name: "New automation" }));
       const dialog = await screen.findByRole("dialog");
       await chooseGraphAction(dialog);
       const picker = (await within(dialog).findByLabelText(/^Ticket/)) as HTMLSelectElement;
@@ -595,7 +595,7 @@ describe("graph schedules", () => {
     installGraphBackend();
     renderInAppCommandScope(<SchedulesSettings />);
     await screen.findAllByTestId("schedule-row");
-    fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "+30m" } });
     await chooseGraphAction(dialog);
@@ -623,7 +623,7 @@ describe("graph schedules", () => {
     installGraphBackend();
     renderInAppCommandScope(<SchedulesSettings />);
     await screen.findAllByTestId("schedule-row");
-    fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "+30m" } });
     await chooseGraphAction(dialog);

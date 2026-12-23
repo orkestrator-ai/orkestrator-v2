@@ -50,6 +50,7 @@ test("three environments on two machines are three, and one with two questions i
     questions: 2,
     failures: 2,
     accounts: 1,
+    automations: 0,
     finished: 1,
   });
 });

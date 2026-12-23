@@ -1156,19 +1156,28 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     locate: { ariaLabel: "Default automatic delivery" },
   },
 
-  // --- Schedules, self-improvement ----------------------------------------------------
+  // --- Automations, self-improvement ----------------------------------------------------
   {
     id: "schedules.jobs",
     section: "schedules",
-    label: "Schedules",
-    description: "Prompts and graphs that run on a schedule.",
-    aliases: ["cron", "recurring", "timer", "scheduled jobs", "automation"],
+    label: "Automations",
+    description: "Work that starts at a set time or when something happens.",
+    aliases: [
+      "schedules",
+      "scheduled jobs",
+      "cron",
+      "recurring",
+      "timer",
+      "hooks",
+      "events",
+      "triggers",
+    ],
     appliesWhen: "immediately",
     owner: "command-node",
-    locate: { heading: "Schedules" },
+    locate: { heading: "Automations" },
     availability: {
       isAvailable: ({ global }) => global.experimentalScheduling === true,
-      reason: "Turn on Scheduling in Experimental.",
+      reason: "Turn on Automations in Experimental.",
       via: "experimental.scheduling",
     },
   },
@@ -1335,9 +1344,9 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
   experimental(
     "scheduling",
     "experimentalScheduling",
-    "Scheduling",
-    "Run prompts and graphs on a schedule.",
-    ["cron", "schedules"],
+    "Automations",
+    "Start work at a set time or when something happens.",
+    ["cron", "schedules", "scheduling", "hooks", "events"],
   ),
   experimental(
     "self-improvement",

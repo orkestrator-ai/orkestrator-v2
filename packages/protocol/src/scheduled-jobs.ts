@@ -379,11 +379,11 @@ export type SchedulerStatus = { firing: true } | { firing: false; reason: Schedu
 export function schedulerPausedMessage(reason: SchedulerPausedReason): string {
   switch (reason) {
     case "writer-lease-lost":
-      return "Schedules have stopped firing on this backend. It lost control of its data directory, usually to another Orkestrator using the same directory. Close the other one and restart Orkestrator to resume them.";
+      return "Automations have stopped firing on this backend. It lost control of its data directory, usually to another Orkestrator using the same directory. Close the other one and restart Orkestrator to resume them.";
     case "another-backend":
-      return "Schedules fire in another Orkestrator that is using this data directory, not in this one. They run while that one is running.";
+      return "Automations fire in another Orkestrator that is using this data directory, not in this one. They run while that one is running.";
     case "newer-data-directory":
-      return "Schedules do not fire on this backend because a newer Orkestrator wrote its data directory. Update Orkestrator to run them here.";
+      return "Automations do not fire on this backend because a newer Orkestrator wrote its data directory. Update Orkestrator to run them here.";
   }
 }
 

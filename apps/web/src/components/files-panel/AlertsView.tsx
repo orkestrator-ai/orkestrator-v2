@@ -1,4 +1,5 @@
 import {
+  CalendarClock,
   CircleAlert,
   CircleCheck,
   CircleHelp,
@@ -12,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { activateAlert } from "@/lib/alert-navigation";
+import { removeAlert } from "@/lib/automation-alerts";
 import {
   ATTENTION_FILTERS,
   isOutstanding,
@@ -34,6 +36,11 @@ const FILTERS: Record<AttentionFilter, { label: string; outstanding: string; emp
     outstanding: "Needs you",
     empty: "No accounts need signing in",
   },
+  automations: {
+    label: "Automations",
+    outstanding: "Needs you",
+    empty: "Nothing from your automations",
+  },
   finished: {
     label: "Finished",
     outstanding: "Not viewed yet",
@@ -45,6 +52,7 @@ const icons = {
   question: MessageCircleQuestion,
   error: CircleAlert,
   account: UserRoundX,
+  automation: CalendarClock,
   finished: CircleCheck,
 };
 
@@ -61,7 +69,7 @@ function AlertRow({
   const Icon = icons[row.target.kind];
   // A question is listed until it is answered: dismissing it would only hide who waits.
   const canRemove = removable(row);
-  const remove = () => canRemove && useAlertsStore.getState().remove(row.id);
+  const remove = () => canRemove && removeAlert(row);
   const context = [row.machine, row.subtitle].filter(Boolean).join(" · ");
   const timestamp = new Date(row.at);
   // Finished work is news, not a request: it is never in the colour of one.
@@ -126,15 +134,18 @@ function named(names: string[], plural: string) {
 function ReadNotices({
   failedEnvironments,
   failedAccounts,
+  failedAutomations,
   partial,
   unavailable,
 }: {
   failedEnvironments: string[];
   failedAccounts: string[];
+  failedAutomations: string[];
   partial: string[];
   unavailable: string[];
 }) {
-  const failed = failedEnvironments.length > 0 || failedAccounts.length > 0;
+  const failed =
+    failedEnvironments.length > 0 || failedAccounts.length > 0 || failedAutomations.length > 0;
   return (
     <>
       {failed && (
@@ -150,6 +161,9 @@ function ReadNotices({
           )}
           {failedAccounts.length > 0 && (
             <p>Could not check every account on {named(failedAccounts, "machines")}.</p>
+          )}
+          {failedAutomations.length > 0 && (
+            <p>Could not read automations on {named(failedAutomations, "machines")}.</p>
           )}
           <Button
             size="sm"
@@ -228,13 +242,18 @@ export function AlertsView() {
   const mobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   const visible = rowsForFilter(rows, filter);
   const { label, outstanding, empty } = FILTERS[filter];
-  const environments = filter === "accounts" ? null : reads.environments;
+  const environments =
+    filter === "accounts" || filter === "automations" ? null : reads.environments;
   const accounts = filter === "accounts" || filter === "needs-you" ? reads.accounts : null;
-  const loading = !!environments?.loading || !!accounts?.loading;
+  const automations =
+    filter === "automations" || filter === "needs-you" ? reads.automations : undefined;
+  const loading = !!environments?.loading || !!accounts?.loading || !!automations?.loading;
   const failedEnvironments = environments?.failed ?? [];
   const failedAccounts = accounts?.failed ?? [];
+  const failedAutomations = automations?.failed ?? [];
   const partial = environments?.partial ?? [];
-  const incomplete = failedEnvironments.length > 0 || failedAccounts.length > 0;
+  const incomplete =
+    failedEnvironments.length > 0 || failedAccounts.length > 0 || failedAutomations.length > 0;
   const unavailable = new Set<string | null>(reads.unavailable.map(({ nodeId }) => nodeId));
   // A machine the user switched off is mentioned only where it has something listed.
   const missing = reads.unavailable.filter(
@@ -255,6 +274,7 @@ export function AlertsView() {
         <ReadNotices
           failedEnvironments={failedEnvironments}
           failedAccounts={failedAccounts}
+          failedAutomations={failedAutomations}
           partial={partial}
           unavailable={missing.map(({ name }) => name)}
         />

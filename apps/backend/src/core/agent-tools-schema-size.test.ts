@@ -24,6 +24,8 @@ import { StorageService } from "./storage/service.js";
 // 34,781 bytes once update_artifact and update_ticket took a patch that
 // points at create_artifact's and create_ticket's shapes instead of
 // publishing them again (network-bytes 2031).
+// 2026-12-23: 34,721 bytes with `on` and the `tell` action on create_schedule
+// (docs/architecture/automations.md); its other texts were trimmed to pay.
 const MAX_TOOLS = 41;
 const MAX_SCHEMA_BYTES = 34_800;
 /** Keywords the published lists leave to the backend's own validation. */

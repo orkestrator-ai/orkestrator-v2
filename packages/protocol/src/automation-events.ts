@@ -67,6 +67,8 @@ export interface AutomationEventField {
    * it is checked at once, and "wait for all" waits for each value listed.
    */
   identifies?: true;
+  /** The value is the project it belongs to: a project's own page fills it in. */
+  scope?: "project";
 }
 
 /** Someone an automation can tell, worked out when it fires. */

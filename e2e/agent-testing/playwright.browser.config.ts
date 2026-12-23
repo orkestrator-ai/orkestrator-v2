@@ -79,6 +79,7 @@ export default defineConfig({
     "failed-turn-bell-live.spec.ts",
     "failed-turn-bell-tmux-live.spec.ts",
     "schedules-two-backends-live.spec.ts",
+    "automations-live.spec.ts",
     "codex-saved-rules-live.spec.ts",
     "bug-report-live.spec.ts",
     "slash-command-inactive.spec.ts",

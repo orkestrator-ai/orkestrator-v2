@@ -2730,7 +2730,7 @@ export class OrkestratorBackend {
     // Exclusive container mutation for this data directory. A second backend,
     // or one older than the directory's schema marker, keeps serving reads
     // while every container mutation is refused.
-    // Schedules stop with the lease; Settings → Schedules reads why. A lease
+    // Schedules stop with the lease; Settings → Automations reads why. A lease
     // won late, from a holder that stopped refreshing it (a crash just before
     // this start), runs the writer-only startup work then instead of never,
     // with the won lease, and only once it settles do schedules fire and

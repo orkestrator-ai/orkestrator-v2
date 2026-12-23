@@ -46,6 +46,7 @@ import type {
   ScopedResourceRevisionManifest,
   ScopedResourceSnapshotBatch,
 } from "../../../resource-events.js";
+import type { AutomationChoice, AutomationEventType } from "../../../automation-events.js";
 import type {
   ScheduledJob,
   ScheduledJobSummary,
@@ -249,6 +250,26 @@ export const ScheduledJobCreateResultSchema = Schema.Struct({
 export const ScheduledJobRunResultSchema = Schema.Struct({
   job: ScheduledJobSchema,
   fire: ScheduleFireSchema,
+});
+
+const AutomationChoiceSchema = modelRecord<AutomationChoice>()({
+  value: Schema.String,
+  label: Schema.String,
+});
+
+export const AutomationChoicesSchema = Schema.Struct({
+  choices: Schema.Array(AutomationChoiceSchema),
+});
+
+export const AutomationCatalogueSchema = openRecord({
+  events: Schema.Array(
+    modelRecord<AutomationEventType>()({
+      name: Schema.String,
+      area: Schema.String,
+      label: Schema.String,
+      description: Schema.String,
+    }),
+  ),
 });
 
 export const ScheduledJobDeleteResultSchema = Schema.Struct({

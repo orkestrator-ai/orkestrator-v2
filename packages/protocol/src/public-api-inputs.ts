@@ -315,7 +315,56 @@ const createEnvironmentFields: Record<string, PublicJsonSchema> = {
 
 const scheduleId = id("Scheduled job ID (sch_...), from schedule.list.");
 const permissionRuleId = id("Permission rule ID, from permission.rule.list.");
+const automationCondition: PublicJsonSchema = {
+  type: "object",
+  properties: {
+    event: { type: "string", description: "Event name, from schedule.events." },
+    where: {
+      type: "object",
+      additionalProperties: true,
+      description:
+        "Field name to the value, or list of values, it must have. Fields are in schedule.events.",
+    },
+  },
+  required: ["event"],
+  additionalProperties: false,
+};
 const scheduleTiming: Record<string, PublicJsonSchema> = {
+  on: {
+    type: "object",
+    description:
+      "Fire on an event instead of at a time: use in place of at, cron and everySeconds. Read schedule.events for the events and their fields.",
+    properties: {
+      events: { type: "array", items: automationCondition, description: "What to wait for." },
+      wait: {
+        description:
+          '"any" (default) of them, "all" of them, or how many. Several values of a field that names one thing each count as one.',
+      },
+      repeat: {
+        type: "boolean",
+        description:
+          "Fire every time. Default false: once, and at once when what it names is already so.",
+      },
+      deadlineMinutes: {
+        type: "integer",
+        minimum: 1,
+        description: "Fire after this long anyway, saying what had not happened.",
+      },
+      until: {
+        type: "array",
+        items: automationCondition,
+        description: "End when one of these happens.",
+      },
+      limits: {
+        type: "object",
+        additionalProperties: true,
+        description:
+          "perHour (default 20), withoutProgress (default 10), failedReads and quietMinutes. Reaching one of the first three pauses it and says why; quietMinutes says when nothing followed.",
+      },
+    },
+    required: ["events"],
+    additionalProperties: false,
+  },
   at: {
     type: "string",
     minLength: 1,
@@ -361,9 +410,27 @@ const scheduleTiming: Record<string, PublicJsonSchema> = {
 const scheduleAction: PublicJsonSchema = {
   type: "object",
   description:
-    "What fires. kind action: run one public action (action plus input; a mutation other than schedule.* and actions that always need confirmation). kind prompt: send prompt to an idle agent session (sessionId). kind launch: launch an environment like environment.launch; without baseCommit the base branch's newest commit is resolved when it fires. kind graph: launch a saved graph template (request); the template must be launchable when the schedule is created.",
+    "What fires. kind action: run one public action (action plus input; a mutation other than schedule.* and actions that always need confirmation). kind prompt: send prompt to an idle agent session (sessionId). kind launch: launch an environment like environment.launch; without baseCommit the base branch's newest commit is resolved when it fires. kind graph: launch a saved graph template (request); the template must be launchable when the schedule is created. kind tell (with on only): send message about the event to someone.",
   properties: {
-    kind: { type: "string", enum: ["action", "prompt", "launch", "graph"] },
+    kind: { type: "string", enum: ["action", "prompt", "launch", "graph", "tell"] },
+    to: {
+      type: "object",
+      additionalProperties: true,
+      description:
+        'kind tell: {kind: "owner"} (default), {kind: "tab", environmentId, tabId}, or {kind: "event", role} with a role from the event\'s targets.',
+    },
+    message: { type: "string", maxLength: 4000, description: "kind tell: what to say." },
+    ifGone: {
+      type: "string",
+      enum: ["alert", "launch"],
+      description:
+        "kind tell: when the target is gone, show it in the alerts pane (default) or launch an environment.",
+    },
+    launch: {
+      type: "object",
+      additionalProperties: true,
+      description: "kind tell with ifGone launch: the fields of kind launch.",
+    },
     request: {
       type: "object",
       additionalProperties: true,
@@ -1662,6 +1729,20 @@ export const PUBLIC_ACTION_INPUTS: Readonly<Record<PublicActionName, PublicActio
       confirmation: "never",
       input: schema({ scheduleId }, ["scheduleId"]),
       examples: [{ scheduleId: "sch_0123456789abcdef0123" }],
+    },
+    "schedule.events": {
+      capability: "schedules",
+      confirmation: "never",
+      input: schema({
+        event: { type: "string", maxLength: 100, description: "Only this event." },
+        field: {
+          type: "string",
+          maxLength: 100,
+          description: "With event: list this field's current values instead.",
+        },
+        projectId: { ...projectId, description: "With field: only values of this project." },
+      }),
+      examples: [{}],
     },
     "schedule.create": {
       capability: "schedules",

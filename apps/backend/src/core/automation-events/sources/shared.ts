@@ -30,6 +30,7 @@ export const projectField = {
   label: "Project",
   description: "The project it belongs to",
   lookup: true,
+  scope: "project",
 } as const;
 
 /** A name someone in Orkestrator chose, on one short line. */

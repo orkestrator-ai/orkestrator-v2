@@ -69,7 +69,7 @@ export interface SettingAvailabilityContext {
 /** A setting that only appears in some states. */
 export interface SettingAvailability {
   readonly isAvailable: (context: SettingAvailabilityContext) => boolean;
-  /** Why it is hidden, phrased as what to do: "Turn on Scheduling in Experimental." */
+  /** Why it is hidden, phrased as what to do: "Turn on Automations in Experimental." */
   readonly reason: string;
   /** The setting that makes it available; navigation goes there instead. */
   readonly via?: string;

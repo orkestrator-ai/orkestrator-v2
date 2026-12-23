@@ -181,7 +181,7 @@ function TabStrip({ tabs }: { tabs: TabSpec[] }) {
 const PROJECT_TABS: Array<{ label: string; icon: Icon }> = [
   { label: "Home", icon: House },
   { label: "Coordinator", icon: MessagesSquare },
-  { label: "Scheduling", icon: CalendarClock },
+  { label: "Automations", icon: CalendarClock },
   { label: "Kanban", icon: Columns3 },
   { label: "Linear", icon: ListChecks },
   { label: "Notes", icon: FileText },

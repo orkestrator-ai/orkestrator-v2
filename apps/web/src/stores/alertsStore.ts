@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { isAgentPlatform, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import type { AutomationNoticeKind } from "@orkestrator/protocol/automation-events";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { countAttention, type AttentionCounts } from "@/lib/attention-list";
 import { windowStorageKey } from "@/lib/desktop-storage-key";
@@ -20,6 +21,15 @@ export interface AlertSource {
   settled?: boolean;
   target:
     | { kind: "account"; platform: AgentPlatform; accountId: string }
+    /** Something an automation had nobody else to tell, by the owner's id for it. */
+    | {
+        kind: "automation";
+        scheduleId: string;
+        noticeId: string;
+        notice: AutomationNoticeKind;
+        projectId?: string;
+        environmentId?: string;
+      }
     | {
         kind: "error" | "question" | "finished";
         projectId: string;
@@ -61,7 +71,7 @@ export interface WindowAlert extends AlertSource {
   retiredUnread?: true;
 }
 
-/** One kind of source behind the list: environments, or account sign-ins. */
+/** One kind of source behind the list: environments, account sign-ins or automations. */
 export interface AttentionRead {
   /** Some of it has not answered yet, so an empty list proves nothing. */
   loading: boolean;
@@ -84,12 +94,14 @@ export interface AttentionReads {
     partial: string[];
   };
   accounts: AttentionRead;
+  automations?: AttentionRead;
   unavailable: UnavailableMachine[];
 }
 
 export const UNREAD_ATTENTION: AttentionReads = {
   environments: { loading: true, failed: [], partial: [] },
   accounts: { loading: true, failed: [] },
+  automations: { loading: true, failed: [] },
   unavailable: [],
 };
 
@@ -119,15 +131,17 @@ function slot(source: AlertSource) {
   return JSON.stringify(
     t.kind === "account"
       ? [source.nodeId, t.platform, t.accountId]
-      : [
-          source.nodeId,
-          t.projectId,
-          t.environmentId,
-          t.kind,
-          t.tabId,
-          t.cause ?? null,
-          ...(t.request ? [t.request] : []),
-        ],
+      : t.kind === "automation"
+        ? [source.nodeId, t.kind, t.noticeId]
+        : [
+            source.nodeId,
+            t.projectId,
+            t.environmentId,
+            t.kind,
+            t.tabId,
+            t.cause ?? null,
+            ...(t.request ? [t.request] : []),
+          ],
   );
 }
 
@@ -135,6 +149,7 @@ function slot(source: AlertSource) {
 function identity(source: AlertSource): string | undefined {
   const t = source.target;
   if (t.kind === "account") return undefined;
+  if (t.kind === "automation") return t.noticeId;
   if (t.kind === "finished") return t.finishedAt;
   return t.kind === "question" ? (t.request ?? t.interactionId) : t.failureAt;
 }
@@ -143,6 +158,8 @@ function sameOccurrence(previous: AlertSource, next: AlertSource) {
   const a = previous.target,
     b = next.target;
   if (a.kind === "account" || b.kind === "account") return true;
+  // The slot already carries the notice's own id.
+  if (a.kind === "automation" || b.kind === "automation") return true;
   // A partial registry response may still lack the pending request. Enrich
   // the existing alert when it arrives, retaining any click or dismissal.
   return a.kind === "question"
@@ -187,6 +204,15 @@ function validRow(row: WindowAlert): boolean {
     return false;
   const t = row.target;
   if (t?.kind === "account") return isAgentPlatform(t.platform) && typeof t.accountId === "string";
+  if (t?.kind === "automation")
+    return (
+      typeof t.scheduleId === "string" &&
+      typeof t.noticeId === "string" &&
+      ["result", "paused", "quiet", "missed"].includes(t.notice) &&
+      [t.projectId, t.environmentId].every(
+        (value) => value === undefined || typeof value === "string",
+      )
+    );
   return (
     (t?.kind === "question" || t?.kind === "error" || t?.kind === "finished") &&
     typeof t.environmentId === "string" &&

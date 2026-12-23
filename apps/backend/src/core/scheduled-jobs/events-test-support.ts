@@ -80,6 +80,7 @@ export class KilnSource implements EventSource {
   reads = 0;
   fail: Error | null = null;
   hang: Promise<void> | null = null;
+  choices: EventSource["choices"];
 
   async read(): Promise<SourceReading> {
     this.reads += 1;

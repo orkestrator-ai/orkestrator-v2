@@ -6,7 +6,10 @@ import type {
 import {
   createScheduledJobCommand,
   deleteScheduledJobCommand,
+  dismissAutomationNoticeCommand,
   getScheduledJobCommand,
+  listAutomationEventChoicesCommand,
+  listAutomationEventsCommand,
   listScheduledJobsCommand,
   pauseScheduledJobCommand,
   resumeScheduledJobCommand,
@@ -64,7 +67,7 @@ function actorOf(invocation: CommandInvocation | undefined): ScheduleOwner {
 }
 
 export const SCHEDULING_DISABLED_MESSAGE =
-  "Scheduling is experimental and turned off. Turn it on in Settings → Experimental.";
+  "Automations are experimental and turned off. Turn them on in Settings → Experimental.";
 
 /**
  * Scheduling is an experimental feature, off unless
@@ -110,6 +113,8 @@ function optionalInteger(args: Record<string, unknown>, key: string): number | u
 export function scheduleTimingArgs(
   args: Record<string, unknown>,
 ): Omit<ScheduleUpdateInput, "action"> {
+  // The service checks an event trigger against the catalogue.
+  const on = args.on as ScheduleUpdateInput["on"] | null;
   const at = optionalString(args, "at");
   const cron = optionalString(args, "cron");
   const everySeconds = optionalInteger(args, "everySeconds");
@@ -118,6 +123,7 @@ export function scheduleTimingArgs(
   const name = optionalString(args, "name");
   const catchUpMinutes = optionalInteger(args, "catchUpMinutes");
   return {
+    ...(on !== undefined && on !== null ? { on } : {}),
     ...(at !== undefined ? { at } : {}),
     ...(cron !== undefined ? { cron } : {}),
     ...(everySeconds !== undefined ? { everySeconds } : {}),
@@ -165,7 +171,7 @@ export function scheduleListFilter(args: Record<string, unknown>): ScheduleListF
 /**
  * Adds the project's environments to a project filter, so a schedule that
  * prompts or mails one of them is listed with the project (the project's
- * Scheduling tab, `schedule list --project`).
+ * Automations tab, `schedule list --project`).
  */
 export async function withProjectEnvironments(
   filter: ScheduleListFilter,
@@ -281,6 +287,26 @@ export function registerScheduledJobCommands(register: CommandRegistrar): void {
     deleteScheduledJobCommand,
     async (args, context, invocation) =>
       (await service(context)).delete(actorOf(invocation), requiredString(args, "scheduleId")),
+    options,
+  );
+  register(
+    listAutomationEventsCommand,
+    async (_args, context) => (await service(context)).catalogue(),
+    options,
+  );
+  register(
+    listAutomationEventChoicesCommand,
+    async ({ event, field, projectId }, context) => ({
+      choices: await (
+        await service(context)
+      ).choices(event, field, optionalString({ projectId }, "projectId")),
+    }),
+    options,
+  );
+  register(
+    dismissAutomationNoticeCommand,
+    async ({ scheduleId, noticeId }, context, invocation) =>
+      (await service(context)).dismissNotice(actorOf(invocation), scheduleId, noticeId),
     options,
   );
 }

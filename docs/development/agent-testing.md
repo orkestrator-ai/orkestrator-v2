@@ -470,7 +470,7 @@ minutes.
 ## Schedules notice with two backends on one data directory
 
 `e2e/agent-testing/schedules-two-backends-live.spec.ts` shows Settings →
-Schedules on two real backends sharing one profile's data directory (to-do
+Automations on two real backends sharing one profile's data directory (to-do
 5160 (retired) task 3). It turns scheduling on, saves an operator schedule due in 2099,
 starts a second backend with the profile backend's own arguments and only
 another gateway port and gateway token, then overwrites the writer lease
@@ -496,6 +496,30 @@ It writes `output/agent-testing/<run>/schedules-two-backends.json` and
 `output/visual-previews/5160-schedules-*.png`. On beelink on 2026-11-14 it
 passed in 72 s: the first backend's open view reread 4.6 s after the
 takeover, and the second backend won the stale lease 37 s after it.
+
+## Automations on a real backend
+
+`e2e/agent-testing/automations-live.spec.ts` turns automations on in Settings,
+makes one through the dialog on an event read from the real catalogue, and
+opens the same screens from a project and at a phone's width. A one-minute
+deadline then passes with nothing happening, which is the one way an event
+automation fires without an agent or GitHub, and the result is read in the
+alerts pane and the history. It makes no provider call. It deletes every
+automation in the profile, so use a disposable one.
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
+  mise run dev:test --profile ork-automations --fixture --no-agent-credentials --no-host-seed \
+  --headless --agent-platforms pi
+ORKESTRATOR_AGENT_TEST_PROFILE=ork-automations ORKESTRATOR_AGENT_TEST_LIVE_AUTOMATIONS=1 \
+  mise run test:logged -- --name automations -- bunx playwright test \
+  --config e2e/agent-testing/playwright.browser.config.ts automations-live.spec.ts
+mise run dev:stop --profile ork-automations
+mise run dev:reset --profile ork-automations
+```
+
+It takes two to three minutes and writes
+`output/visual-previews/automations-*.png`.
 
 ## Report a bug qualification
 

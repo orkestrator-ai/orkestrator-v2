@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:7c9cfc75e517da4037754e8ab4f6047933fc2ee114c1627c88d4630ced37c0ce",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "noticeId": {
+          "type": "string"
+        },
+        "scheduleId": {
+          "type": "string"
+        }
+      },
+      "required": ["noticeId", "scheduleId"],
+      "type": "object"
+    }
+  }
+}

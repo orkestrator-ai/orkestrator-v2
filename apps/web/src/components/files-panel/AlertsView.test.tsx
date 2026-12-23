@@ -154,6 +154,7 @@ test("the filter counts each kind, opens on Needs you and remembers the last cho
     "Questions 2",
     "Failures 1",
     "Accounts 1",
+    "Automations 0",
     "Finished 1",
   ]);
   expect(screen.getByRole("button", { name: "Needs you 4" }).getAttribute("aria-pressed")).toBe(
@@ -186,6 +187,7 @@ test("an empty filter names its kind, and loading or failed reads never look emp
     ["Questions", "No open questions"],
     ["Failures", "No failures"],
     ["Accounts", "No accounts need signing in"],
+    ["Automations", "Nothing from your automations"],
     ["Finished", "No finished work to view"],
   ] as const) {
     act(() => alerts().setReads(ALL_READ));
@@ -198,6 +200,7 @@ test("an empty filter names its kind, and loading or failed reads never look emp
       alerts().setReads({
         environments: { loading: false, failed: ["app"], partial: [] },
         accounts: { loading: false, failed: ["this machine"] },
+        automations: { loading: false, failed: ["this machine"] },
         unavailable: [],
       }),
     );

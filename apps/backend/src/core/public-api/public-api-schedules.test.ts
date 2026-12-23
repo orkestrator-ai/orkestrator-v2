@@ -4,6 +4,8 @@ import type { ScheduledJob, ScheduledJobSummary } from "@orkestrator/protocol/sc
 import { createProject } from "../storage/service.js";
 import { AgentToolsServer } from "../agent-tools.js";
 import { ProjectGitService } from "../project-git-service.js";
+import { AutomationEventService } from "../automation-events/index.js";
+import { KilnSource } from "../scheduled-jobs/events-test-support.js";
 import { ScheduledJobExecutor } from "../scheduled-jobs/executor.js";
 import { ScheduledJobService } from "../scheduled-jobs/service.js";
 import { withPublicAuthority } from "./dispatch.js";
@@ -70,6 +72,7 @@ async function attachScheduler(
   harness: PublicApiHarness,
   clock: { now: number },
   agentTools?: AgentToolsServer,
+  events?: AutomationEventService,
 ) {
   await enableScheduling(harness);
   const handlers = publicActionHandlers();
@@ -95,10 +98,22 @@ async function attachScheduler(
           },
         }
       : {}),
+    ...(events
+      ? {
+          events: {
+            resolveTarget: (event, role) => events.resolveTarget(event, role),
+            details: (event, max) => events.details(event, max),
+            tabOpen: async () => true,
+            environmentCreatedAt: async () => null,
+            recordCauses: (causes, chain) => events.recordCauses(causes, chain),
+          },
+        }
+      : {}),
   });
   const service = new ScheduledJobService({
     store: harness.storage.scheduledJobStore(),
     executor,
+    ...(events ? { events } : {}),
     now: () => clock.now,
     defaultTimeZone: () => "Europe/London",
   });
@@ -443,6 +458,56 @@ describe("schedule.* public actions", () => {
     expect(!twoTimes.ok && twoTimes.error.code).toBe("invalid-input");
   });
 
+  test("an automation on an event is found, created and changed through schedule.*", async () => {
+    const { harness } = await setup();
+    const source = new KilnSource();
+    source.choices = async () => [{ value: "k1", label: "Kiln 1" }];
+    const events = new AutomationEventService({
+      ledger: harness.storage.automationEventLedger(),
+      sources: [source],
+      isWriter: () => true,
+      enabled: () => true,
+    });
+    await attachScheduler(harness, { now: Date.now() }, undefined, events);
+    const listed = await harness.call<{ events: Array<{ name: string }> }>("schedule.events", {
+      event: "kiln.cracked",
+    });
+    expect(listed.ok && listed.result.events.map(({ name }) => name)).toEqual(["kiln.cracked"]);
+    const missing = await harness.call("schedule.events", { event: "kiln.lost" });
+    expect(!missing.ok && missing.error.code).toBe("not-found");
+
+    const action = { kind: "tell", to: { kind: "event", role: "potter" }, message: "Look" };
+    const created = await harness.call<{ scheduleId: string }>(
+      "schedule.create",
+      { on: { events: [{ event: "kiln.cracked", where: { size: ["large"] } }] }, action },
+      { requestId: "on-event" },
+    );
+    if (!created.ok) throw new Error(created.error.message);
+    const updated = await harness.call(
+      "schedule.update",
+      {
+        scheduleId: created.result.scheduleId,
+        on: { events: [{ event: "kiln.done" }], repeat: true },
+      },
+      { requestId: "on-event-update" },
+    );
+    expect(updated.ok).toBe(true);
+    const read = await harness.call<{ schedule: ScheduledJob }>("schedule.get", {
+      scheduleId: created.result.scheduleId,
+    });
+    expect(read.ok && read.result.schedule.trigger).toMatchObject({
+      kind: "event",
+      on: [{ event: "kiln.done" }],
+      repeat: true,
+    });
+    const both = await harness.call(
+      "schedule.create",
+      { at: "+1h", on: { events: [{ event: "kiln.done" }] }, action },
+      { requestId: "both" },
+    );
+    expect(!both.ok && both.error.code).toBe("invalid-input");
+  });
+
   test("refuses every schedule action while experimental scheduling is off", async () => {
     const { harness } = await setup();
     const scheduler = await attachScheduler(harness, { now: Date.now() });
@@ -466,6 +531,7 @@ describe("schedule.* public actions", () => {
     const actions: Array<[PublicActionName, Record<string, unknown>]> = [
       ["schedule.list", {}],
       ["schedule.get", { scheduleId }],
+      ["schedule.events", {}],
       ["schedule.create", input],
       ["schedule.update", { scheduleId, name: "Changed" }],
       ["schedule.pause", { scheduleId }],
@@ -480,7 +546,9 @@ describe("schedule.* public actions", () => {
       const response = await harness.call(
         action,
         args,
-        action === "schedule.list" || action === "schedule.get" ? undefined : { requestId },
+        ["schedule.list", "schedule.get", "schedule.events"].includes(action)
+          ? undefined
+          : { requestId },
       );
       expect(response).toMatchObject({ ok: false, error: { code: "capability-unavailable" } });
       expect(response.receipt).toBeUndefined();
@@ -499,13 +567,13 @@ describe("schedule.* public actions", () => {
     const deleted = await harness.call(
       "schedule.delete",
       { scheduleId },
-      { requestId: "while-off-7" },
+      { requestId: "while-off-8" },
     );
     expect(deleted).toMatchObject({ ok: true, receipt: { state: "succeeded" } });
     expect(scheduler.service.list({ kind: "operator" })).toEqual([]);
     await harness.storage.updateGlobalConfig({ ...config.global, experimentalScheduling: false });
     await expect(harness.commands.get("list_scheduled_jobs")!({}, harness.context)).rejects.toThrow(
-      "Scheduling is experimental",
+      "Automations are experimental",
     );
   });
 });

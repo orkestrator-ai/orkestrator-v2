@@ -1,4 +1,9 @@
 import type {
+  AutomationChoice,
+  AutomationEventType,
+  AutomationTriggerInput,
+} from "@orkestrator/protocol/automation-events";
+import type {
   ScheduleAction,
   ScheduleFire,
   ScheduledJob,
@@ -19,6 +24,8 @@ export interface ScheduledJobTimingInput {
   at?: string;
   cron?: string;
   everySeconds?: number;
+  /** An event instead of a time. */
+  on?: AutomationTriggerInput;
   startAt?: string;
   timeZone?: string;
   catchUpMinutes?: number;
@@ -78,7 +85,28 @@ export function createScheduledJobsApi(client: BackendClient) {
     return system().delete_scheduled_job({ scheduleId });
   }
 
+  /** The events an automation can wait for. */
+  function listAutomationEvents(): Promise<{ events: AutomationEventType[] }> {
+    return asSystemModel(system().list_automation_events({}));
+  }
+
+  /** Current values of one field of an event. */
+  function listAutomationEventChoices(input: {
+    event: string;
+    field: string;
+    projectId?: string;
+  }): Promise<{ choices: AutomationChoice[] }> {
+    return asSystemModel(system().list_automation_event_choices(input));
+  }
+
+  function dismissAutomationNotice(scheduleId: string, noticeId: string): Promise<ScheduledJob> {
+    return system().dismiss_automation_notice({ scheduleId, noticeId });
+  }
+
   return {
+    listAutomationEvents,
+    listAutomationEventChoices,
+    dismissAutomationNotice,
     listScheduledJobs,
     getScheduledJob,
     createScheduledJob,
@@ -94,6 +122,9 @@ export type ScheduledJobsApi = ReturnType<typeof createScheduledJobsApi>;
 
 /** The window's command-scope binding (the counted shim, plan item 3002). */
 export const {
+  listAutomationEvents,
+  listAutomationEventChoices,
+  dismissAutomationNotice,
   listScheduledJobs,
   getScheduledJob,
   createScheduledJob,

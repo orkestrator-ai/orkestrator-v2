@@ -15,7 +15,7 @@ import {
 } from "@/components/graph-launch/graph-launch-model";
 
 /**
- * Settings → Schedules' "Run a graph" action (item 214): the form state and
+ * Settings → Automations' "Run a graph" action (item 214): the form state and
  * the pure rules over it. The form reuses the launch dialog's draft and
  * checks (`graph-launch-model.ts`), compiled for the schedule's project and
  * environment by `graph_launch_options`, and produces the stored

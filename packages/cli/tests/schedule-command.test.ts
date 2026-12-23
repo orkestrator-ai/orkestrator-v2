@@ -92,6 +92,93 @@ test("schedule CLI converts durations and constructs mail and timing fields", as
   ]);
 });
 
+test("schedule CLI builds an event trigger and who to tell", async () => {
+  const { box, inputs } = await fixture();
+  const run = await box.run([
+    "schedule",
+    "create",
+    "--on",
+    "kiln.done kiln=k1 kiln=k2 size=large",
+    "--on",
+    "kiln.cracked",
+    "--wait",
+    "2",
+    "--repeat",
+    "--until",
+    "kiln.sold kiln=k1",
+    "--deadline",
+    "2h",
+    "--per-hour",
+    "5",
+    "--failed-reads",
+    "8",
+    "--quiet",
+    "15m",
+    "--tell",
+    "potter",
+    "--body",
+    "Look",
+    "--launch-project",
+    "p1",
+    "--agent",
+    "claude",
+    "--prompt",
+    "Take over",
+  ]);
+  expect(run.code).toBe(0);
+  expect(run.out).toContain("it waits for its event");
+  expect(inputs()).toEqual([
+    {
+      on: {
+        events: [
+          { event: "kiln.done", where: { kiln: ["k1", "k2"], size: ["large"] } },
+          { event: "kiln.cracked" },
+        ],
+        wait: 2,
+        repeat: true,
+        until: [{ event: "kiln.sold", where: { kiln: ["k1"] } }],
+        deadlineMinutes: 120,
+        limits: { perHour: 5, failedReads: 8, quietMinutes: 15 },
+      },
+      action: {
+        kind: "tell",
+        to: { kind: "event", role: "potter" },
+        message: "Look",
+        ifGone: "launch",
+        launch: {
+          kind: "launch",
+          projectId: "p1",
+          agent: "claude",
+          type: "local",
+          prompt: "Take over",
+        },
+      },
+    },
+  ]);
+});
+
+test("schedule CLI tells a tab or its owner, and refuses event flags without --on", async () => {
+  const { box, inputs } = await fixture();
+  const create = (...flags: string[]) => box.run(["schedule", "create", ...flags]);
+  await create("--on", "kiln.done", "--tell", "env-1:tab-1", "--body", "x");
+  await create("--on", "kiln.done", "--tell", "owner", "--body", "x");
+  expect(inputs()).toMatchObject([
+    { action: { to: { kind: "tab", environmentId: "env-1", tabId: "tab-1" } } },
+    { action: { to: { kind: "owner" } } },
+  ]);
+  for (const [flags, message] of [
+    [["--at", "+1m", "--repeat"], "--repeat needs --on"],
+    [["--on", "kiln.done large"], '"large" must be field=value'],
+    [["--on", "kiln.done", "--wait", "some"], "--wait must be"],
+    [["--on", "kiln.done", "--deadline", "90s"], "--deadline must be whole minutes"],
+  ] as const) {
+    const run = await create(...flags, "--tell", "owner", "--body", "x");
+    expect(run.code).not.toBe(0);
+    expect(run.err).toContain(message);
+  }
+  expect(inputs()).toHaveLength(2);
+});
+
 for (const flags of [
   ["--mail", "env:tab", "--session", "ses_x", "--body", "x", "--prompt", "x"],
   ["--launch-project", "p", "--action", "ticket.comment", "--agent", "claude", "--prompt", "x"],
@@ -443,5 +530,5 @@ test("schedule list treats a pause reason it does not know as a pause", async ()
   const box = await listFixture({ firing: false, reason: "a-future-reason" });
   const human = await box.run(["schedule", "list"]);
   expect(human.code).toBe(0);
-  expect(human.err).toContain("warning: Schedules do not fire on this backend.\n");
+  expect(human.err).toContain("warning: Automations do not fire on this backend.\n");
 });

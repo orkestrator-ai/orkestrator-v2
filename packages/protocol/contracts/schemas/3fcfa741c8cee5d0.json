@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:3fcfa741c8cee5d0e94f751d45fb9f0268ca34449c51ea075acd42c4dd36c3c4",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "projectId": {}
+      },
+      "required": ["event", "field"],
+      "type": "object"
+    }
+  }
+}

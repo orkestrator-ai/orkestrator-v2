@@ -189,9 +189,16 @@ for (const presentation of ["bar", "grid"]) {
     await page.keyboard.press("Tab");
     const first = tabs.getByRole("tab", { name: "Home", exact: true });
     await first.focus();
-    for (const label of ["Home", "Coordinator", "Scheduling", "Kanban", "Pull requests", "Notes"]) {
+    for (const label of [
+      "Home",
+      "Coordinator",
+      "Automations",
+      "Kanban",
+      "Pull requests",
+      "Notes",
+    ]) {
       const tab = tabs.getByRole("tab", { name: label, exact: true });
-      if (["Coordinator", "Scheduling", "Kanban"].includes(label)) {
+      if (["Coordinator", "Automations", "Kanban"].includes(label)) {
         await page.keyboard.press("ArrowRight");
       } else if (label === "Pull requests") {
         await page.keyboard.press("End");
@@ -265,13 +272,13 @@ for (const width of [320, 390]) {
   });
 }
 
-test("Scheduling tab creates project work and reloads its saved schedules", async ({ page }) => {
+test("Automations tab creates project work and reloads its saved schedules", async ({ page }) => {
   await page.goto("/project-navigation");
   const tabs = page.getByRole("tablist", { name: "Project navigation" });
-  await tabs.getByRole("tab", { name: "Scheduling", exact: true }).click();
-  const panel = page.getByRole("tabpanel", { name: "Scheduling" });
+  await tabs.getByRole("tab", { name: "Automations", exact: true }).click();
+  const panel = page.getByRole("tabpanel", { name: "Automations" });
   await expect(panel).toContainText("No schedules for this project yet");
-  await panel.getByRole("button", { name: "New schedule" }).click();
+  await panel.getByRole("button", { name: "New automation" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Browser project schedule");
   await dialog.getByLabel("Time", { exact: true }).fill("+30m");
@@ -283,6 +290,6 @@ test("Scheduling tab creates project work and reloads its saved schedules", asyn
   await tabs.getByRole("tab", { name: "Kanban", exact: true }).click();
   await expect(panel).not.toBeVisible();
   await page.reload();
-  await tabs.getByRole("tab", { name: "Scheduling", exact: true }).click();
+  await tabs.getByRole("tab", { name: "Automations", exact: true }).click();
   await expect(panel.getByTestId("schedule-row")).toContainText("Browser project schedule");
 });

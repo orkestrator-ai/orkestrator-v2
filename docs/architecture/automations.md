@@ -27,6 +27,8 @@ or CLI knows what any event is about.
 | `apps/backend/src/core/scheduled-jobs/event-model.ts` | Pure transitions of an event automation: starting point, counting, deadlines, limits, health |
 | `apps/backend/src/core/scheduled-jobs/event-delivery.ts` | Who is told, and the text that is sent |
 | `apps/backend/src/core/scheduled-jobs/event-action-policy.ts` | What an event may never do |
+| `apps/web/src/components/automations/` | The event part of the automation dialog, built from the catalogue, and what an alert from an automation opens |
+| `apps/web/src/lib/automation-alerts.ts`, `components/layout/AutomationAlertObserver.tsx` | Automation notices as rows of the alerts pane |
 
 ## The catalogue
 
@@ -242,3 +244,29 @@ the same account of what happened added to their text.
 
 What an automation has to say to a person is kept on its own record
 (`watch.notices`, at most 10) until it is dismissed.
+
+The alerts pane lists the notices with `channel: "alerts"` under Needs you and
+under its own Automations filter, for every connected machine. A row holds only
+ids; opening it reads the text from the automation's record and offers the
+environment while that still exists. Dismissing it there, in the automation's
+history or with `dismiss_automation_notice` removes it for every window. It
+does not count toward the app icon, which counts environments that wait, and
+raises no desktop or phone notification.
+
+## Where automations are made
+
+Every surface asks the backend for the catalogue, so a new event appears in all
+of them without a change.
+
+| Surface | The catalogue | Making one |
+| --- | --- | --- |
+| Settings → Automations and a project's Automations tab | `list_automation_events`, and `list_automation_event_choices` for the values of a `lookup` field | "When something happens" in the dialog. In a project the field with `scope: "project"` is filled in and not shown |
+| Agents and coordinators | `list_schedules {"events": true}` | `create_schedule` with `on` and the action type `tell`; coordinators can also change one with `update_schedule` |
+| Public actions | `schedule.events`, with `event` and `field` for one field's values | `schedule.create` and `schedule.update` with `on` |
+| `orkestrator` CLI | `schedule events [EVENT] [--field FIELD]` | `schedule create --on "EVENT field=value"` with `--tell`, or any other action |
+
+The events are not listed in `create_schedule`'s description: that text is sent
+with every turn, and the list grows with every event
+(`agent-tools-schema-size.test.ts`, `coordinator-schema-size.test.ts`).
+
+An automation keeps its kind: an event cannot be changed into a time or back.

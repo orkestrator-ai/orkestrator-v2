@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:1c31fc5e49e8f85c71c82a75163374023fb94e6972f05fed86acb9a994744a02",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "action": {},
+        "at": {},
+        "catchUpMinutes": {},
+        "cron": {},
+        "everySeconds": {},
+        "name": {},
+        "on": {},
+        "paused": {},
+        "requestId": {},
+        "startAt": {},
+        "timeZone": {}
+      },
+      "type": "object"
+    }
+  }
+}

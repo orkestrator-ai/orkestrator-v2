@@ -8,6 +8,8 @@ import {
   automationTriggerEvents,
   newAutomationWatchState,
   normalizeAutomationTrigger,
+  type AutomationChoice,
+  type AutomationEventType,
   type AutomationNotice,
   type AutomationTriggerInput,
 } from "@orkestrator/protocol/automation-events";
@@ -529,6 +531,16 @@ export class ScheduledJobService {
   // -------------------------------------------------------------------------
   // Reads
 
+  /** What an automation can wait for, as every surface shows it. */
+  catalogue(): { events: AutomationEventType[] } {
+    return { events: this.options.events?.types() ?? [] };
+  }
+
+  /** Current values of one field of an event. */
+  async choices(event: string, field: string, projectId?: string): Promise<AutomationChoice[]> {
+    return (await this.options.events?.choices(event, field, projectId ? { projectId } : {})) ?? [];
+  }
+
   list(actor: ScheduleActor, filter: ScheduleListFilter = {}): ScheduledJobSummary[] {
     return this.options.store
       .list()
@@ -548,9 +560,15 @@ export class ScheduledJobService {
   // -------------------------------------------------------------------------
   // Mutations
 
-  /** Refuses an action `owner` could not run, before anything is stored. */
-  async validateFor(owner: ScheduleOwner, action: ScheduleAction): Promise<void> {
-    await this.options.executor.validate(owner, action);
+  /** Refuses what `owner` could not run, or an event it cannot wait for, before anything is stored. */
+  async validateFor(
+    owner: ScheduleOwner,
+    input: Pick<ScheduleCreateInput, "on" | "action">,
+  ): Promise<void> {
+    const action = normalizeAction(input.action);
+    const trigger = input.on ? await this.eventTrigger(input) : undefined;
+    if (trigger) this.assertRole(action, trigger);
+    await this.options.executor.validate(owner, action, trigger);
   }
 
   /**

@@ -280,6 +280,24 @@ test("an upgraded app shows and renames each machine by its own name, in every w
 
     // The upgraded app starts on the machine it was last connected to.
     const { launched, page: studioWindow } = await launch();
+    const saved = await studioWindow.evaluate(() =>
+      (globalThis as Globals).orkestrator.connections.list(),
+    );
+    if (saved.credentialStorage === "session-only") {
+      // Without a keyring (CI's Linux runner) no token outlives the app, so it
+      // starts on Local and asks for the token. The name is known already.
+      const kept = saved.connections.find((connection) => connection.id === studioId);
+      expect(kept).toMatchObject({ name: "Studio", requiresToken: true });
+      await studioWindow.evaluate(
+        async ({ id, token }) => {
+          const { connections } = (globalThis as Globals).orkestrator;
+          await connections.updateToken(id, token);
+          await connections.use(id);
+        },
+        { id: studioId, token: leaf.token },
+      );
+      await studioWindow.reload();
+    }
     await expect.poll(() => readTitles(launched), { timeout: 60_000 }).toEqual([title("Studio")]);
     await expect.poll(() => readWindowMenu(launched)).toEqual([title("Studio")]);
     await resizeWindow(launched, studioWindow, LAPTOP);

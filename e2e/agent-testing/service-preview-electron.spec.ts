@@ -3132,7 +3132,10 @@ test("a remote terminal link opens the native localhost forward in a separate br
       // xterm's stylesheet applies, its screen sits lower, so a point measured
       // then misses it. Wait for the dialog (a page-side wait, which the
       // dismiss handler does not race) and its dismissal, then hover a freshly
-      // measured point until xterm shows the link.
+      // measured point until xterm shows the link. xterm looks for a link only
+      // when the pointer enters another cell, and asks afresh only on another
+      // row, so each try comes from the row below: repeating the same point
+      // could never bring back a hover it had lost.
       await second
         .waitForFunction(
           () =>
@@ -3147,6 +3150,7 @@ test("a remote terminal link opens the native localhost forward in a separate br
       await expect(async () => {
         const bounds = await terminalScreen.boundingBox();
         if (!bounds) throw new Error("Missing remote terminal screen");
+        await second.mouse.move(bounds.x + 15, bounds.y + bounds.height * 0.8);
         await second.mouse.move(bounds.x + 15, bounds.y + 10);
         await expect(terminalScreen).toHaveClass(/xterm-cursor-pointer/, { timeout: 1_000 });
       }).toPass({ timeout: 15_000 });

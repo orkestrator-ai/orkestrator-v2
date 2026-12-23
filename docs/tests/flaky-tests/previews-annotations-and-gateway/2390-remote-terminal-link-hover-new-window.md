@@ -44,3 +44,34 @@
   once, as before; no assertion on the forward was relaxed.
 - **After the fix:** alone, 5 of 5, and 3 of 3 on two pinned CPU cores; the
   complete owner passed 18 of 18 in both runs that followed.
+
+## Recurrence (2026-12-23)
+
+- **Command:** `mise run test:agent:electron` in the "Electron qualification"
+  workflow ([run 51460893016](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/51460893016)),
+  `ubuntu-latest` under Xvfb, one worker, at `4b5a1b49b` on branch
+  `machine-settings-check-c291cb041a6d-r1`. Base commit `a2c24ed51`, which
+  contains the fix above (`8c9869bf7`).
+- **Failure:** the hover never showed the link pointer within 15 seconds. The
+  trace shows the first try measured the screen low again (y=106). The nine
+  later tries all moved to the same point (y=14), and none got the pointer.
+- **Elsewhere:** the test passed in the same workflow on `a2c24ed51`
+  ([run 51456897650](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/51456897650))
+  and in the whole owning file on a Mac.
+
+## Resolution (2026-12-23)
+
+- **Root cause:** the retry could not work. xterm's `Linkifier` looks for a
+  link only when the pointer enters another cell, and asks its link providers
+  afresh only when the row changes. Once one hover on a cell is lost, moving
+  to the same point again does nothing, so a single lost hover failed every
+  later try. What took the first hover in this run is not established: the
+  trace holds no page snapshots.
+- **Fix:** each try now moves to the row below the link first, then onto the
+  link, as a real pointer would. No assertion or timeout changed.
+- **Reproduced:** yes. A temporary step before the retry loop hovered the link
+  and then sent the terminal a `mouseleave`, so the hover was lost with the
+  pointer still on its cell. With the old loop the test failed as recorded;
+  with the new loop it passed under the same step (macOS, `-g "remote terminal
+  link"`, one run each).
+- **Stress:** none run; the evidence is the controlled reproduction above.

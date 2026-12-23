@@ -62,10 +62,7 @@ export interface AutomationEventField {
   choices?: AutomationChoice[];
   /** The backend can list current values (`list_automation_event_choices`). */
   lookup?: true;
-  /**
-   * The value names one particular thing. A one-time automation filtered on
-   * it is checked at once, and "wait for all" waits for each value listed.
-   */
+  /** The value names one particular thing: "wait for all" waits for each one listed. */
   identifies?: true;
   /** The value is the project it belongs to: a project's own page fills it in. */
   scope?: "project";
@@ -105,7 +102,7 @@ export interface AutomationEventType {
   timing?: string;
 }
 
-/** One saved event. Content-free: ids, closed choices and a composed summary. */
+/** One saved event. Content-free: ids, hashes, closed choices and a composed summary. */
 export interface AutomationEvent {
   seq: number;
   type: string;
@@ -113,11 +110,14 @@ export interface AutomationEvent {
   subject: string;
   projectId: string;
   environmentId?: string;
-  /** Values of the type's declared fields. */
+  /** Values of the type's declared fields, and ids its source needs to find it again. */
   facts: Record<string, string>;
   /** One line composed by the backend, never outside text. */
   summary: string;
+  /** When it was noticed. */
   at: string;
+  /** The earliest it can have happened, where its source knows that. */
+  occurredAt?: string;
   /** Automations whose actions led to this event, oldest first. */
   chain?: string[];
 }
@@ -546,6 +546,18 @@ export interface AutomationWatchState {
   armedAt: string | null;
   /** The last saved event this automation has considered. */
   cursor: number;
+  /** Events up to `cursor` that happened after the deadline: the next round's. */
+  later?: number[];
+  /**
+   * Present until everything asked about at the starting point has been read.
+   * `seq` is the newest event saved then, `unread` the sources not read yet.
+   */
+  start?: { seq: number; unread: string[] };
+  /**
+   * By source, the newest event found by its first successful read after the
+   * starting point. Whether those came before or after it is not known.
+   */
+  skip?: Record<string, number>;
   /** What has happened of what it waits for. */
   done: Array<{ item: string; event: AutomationEvent }>;
   deadlineAt?: string;
@@ -570,6 +582,8 @@ export interface AutomationFireCause {
   total: number;
   /** What had not happened when time ran out. */
   outstanding?: string[];
+  /** What could not be read when time ran out, so it may have happened. */
+  unchecked?: string[];
   /** Automations behind this firing, oldest first, this one last. */
   chain: string[];
 }

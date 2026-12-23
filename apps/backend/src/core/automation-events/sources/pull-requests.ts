@@ -15,7 +15,7 @@ import {
   prReadingFrom,
   type CoordinatorPrHealth,
 } from "../../coordinator/index.js";
-import { lastActiveAgentTab, type FailedCheckReport } from "../../git/index.js";
+import { pullRequestOpenerTab, type FailedCheckReport } from "../../git/index.js";
 import type { Environment, PersistedNativeAgentSession } from "../../models.js";
 import type { BuildPipelineStanding } from "../../storage/index.js";
 import type {
@@ -46,6 +46,9 @@ import {
  * The state is judged by `prCondition`, which coordinators use for the same
  * pull requests. While a build pipeline or a Resolve tab is working on one,
  * its problems are held back: whoever is working on it already knows.
+ *
+ * A pull request linked in two projects is followed once for each, so each
+ * project's automations hear about it and reach that project's own tab.
  */
 
 export interface PullRequestsHost {
@@ -91,7 +94,8 @@ const shared = {
     {
       role: "opener",
       label: "The tab that opened it",
-      description: "The agent tab that was working when the pull request appeared",
+      description:
+        "The only agent tab that was working when the pull request appeared. When several were, you are told instead",
     },
   ],
   timing:
@@ -171,6 +175,9 @@ type HeadState = keyof typeof HEAD_STATES;
 /** One failed read is ordinary; the monitor tries again by itself. */
 const UNREADABLE_AFTER_ERRORS = 2;
 
+/** On a failed-checks event: the commit that failed. Not a field to filter on. */
+const COMMIT_FACT = "commit";
+
 interface Linked {
   ref: GitHubPullRequestRef;
   environments: Environment[];
@@ -206,12 +213,22 @@ export class PullRequestsSource implements EventSource {
       this.host.storage.listBuildPipelineStates(),
     ]);
     const announced = this.host.monitor.announcedStates();
-    const working = new Set(
+    const building = new Set(
       builds.filter((item) => item.working).map((item) => item.environmentId),
+    );
+    // Somebody in one project is enough: it is the same pull request.
+    const handled = new Set(
+      [...linked.values()].flatMap(({ ref, environments }) =>
+        environments.some(
+          (item) => building.has(item.id) || Boolean(item.prRecheckAfterAgentCompletionArmedAt),
+        )
+          ? [gitHubPullRequestKey(ref)]
+          : [],
+      ),
     );
     return {
       readings: [...linked].map(([subject, item]) =>
-        this.readOne(subject, item, context.previous(subject), { sessions, announced, working }),
+        this.readOne(subject, item, context.previous(subject), { sessions, announced, handled }),
       ),
     };
   }
@@ -223,7 +240,7 @@ export class PullRequestsSource implements EventSource {
     now: {
       sessions: readonly PersistedNativeAgentSession[];
       announced: ReadonlyMap<string, PrMonitorEnvironmentState>;
-      working: ReadonlySet<string>;
+      handled: ReadonlySet<string>;
     },
   ): EventReading {
     const environment = this.home(environments, previous);
@@ -238,7 +255,7 @@ export class PullRequestsSource implements EventSource {
     const opener =
       environment.prOpenedByTab ??
       (previous?.memory.home === environment.id ? previous.memory.opener : undefined) ??
-      lastActiveAgentTab(now.sessions, environment.id) ??
+      pullRequestOpenerTab(now.sessions, environment.id) ??
       "";
     const url = gitHubPullRequestUrl(ref);
     const checks = prChecks(pr.checkSummary);
@@ -265,23 +282,28 @@ export class PullRequestsSource implements EventSource {
     if ((state?.consecutiveErrors ?? 0) >= UNREADABLE_AFTER_ERRORS) {
       return { ...base, events: [], unreadable: "GitHub could not be read for this pull request" };
     }
-    const handled = environments.some(
-      (item) => now.working.has(item.id) || Boolean(item.prRecheckAfterAgentCompletionArmedAt),
-    );
+    const handled = now.handled.has(gitHubPullRequestKey(ref));
     const events: ReadingEvent[] = [
-      { type: NAMES.opened, key: "open", summary: `${shortRef(ref)} is open` },
+      {
+        type: NAMES.opened,
+        key: "open",
+        summary: `${shortRef(ref)} is open`,
+        ...(!pr.confirmed && previous?.keys[NAMES.opened] ? { kept: true } : {}),
+      },
     ];
     for (const known of Object.keys(HEAD_STATES) as HeadState[]) {
       const told = previous?.keys[NAMES[known]];
       const summary = `${shortRef(ref)} ${HEAD_STATES[known]}`;
-      if (condition === known) {
-        const key = `${known}:${head}`;
-        if (known === "ready" || !handled || told === key) {
-          events.push({ type: NAMES[known], key, summary });
-        }
-      } else if (told && condition === "unknown") {
-        // GitHub has not said yet: neither over nor new.
-        events.push({ type: NAMES[known], key: told, summary });
+      const type = NAMES[known];
+      // What was saved before a restart says nothing about now.
+      const now = pr.confirmed ? condition : "unknown";
+      if (now === known && (known === "ready" || !handled)) {
+        const facts =
+          known === "checks-failed" && head ? { facts: { [COMMIT_FACT]: head } } : undefined;
+        events.push({ type, key: `${known}:${head}`, summary, ...facts });
+      } else if (told && (now === known || now === "unknown")) {
+        // Being dealt with, or GitHub has not said yet: neither over nor new.
+        events.push({ type, key: told, summary, kept: true });
       }
     }
     return { ...base, events };
@@ -296,13 +318,13 @@ export class PullRequestsSource implements EventSource {
     );
   }
 
-  /** Every linked pull request, with its environments oldest first. */
+  /** Every linked pull request of each project, with its environments oldest first. */
   private async linked(filter: { projectId?: string } = {}): Promise<Map<string, Linked>> {
     const found = new Map<string, Linked>();
     for (const environment of (await environmentsOf(this.host.storage, filter)).reverse()) {
       const ref = refOf(environment);
       if (!ref) continue;
-      const key = gitHubPullRequestKey(ref);
+      const key = `${environment.projectId}/${gitHubPullRequestKey(ref)}`;
       const entry = found.get(key) ?? { ref, environments: [] };
       entry.environments.push(environment);
       found.set(key, entry);
@@ -314,26 +336,38 @@ export class PullRequestsSource implements EventSource {
     if (field !== pullRequestField.name) {
       return (await places.choices(this.host.storage, field, filter)) ?? [];
     }
-    const open = [...(await this.linked(filter)).values()].reverse();
-    return offered(
-      open
-        .filter((item) => item.environments.some((environment) => environment.prState === "open"))
-        .map(({ ref, environments }) => ({
-          value: gitHubPullRequestUrl(ref),
-          label: `${shortRef(ref)} · ${shortName(environments[0]!.name)}`,
-        })),
-    );
+    const open = [...(await this.linked(filter)).values()]
+      .filter((item) => item.environments.some((environment) => environment.prState === "open"))
+      .map(({ ref, environments }) => ({
+        value: gitHubPullRequestUrl(ref),
+        label: `${shortRef(ref)} · ${shortName(environments[0]!.name)}`,
+      }));
+    // Newest first; one that two projects link to is offered once.
+    return offered([...new Map(open.map((choice) => [choice.value, choice])).values()].reverse());
   }
 
-  async label(field: string, value: string): Promise<string | null> {
-    if (field !== pullRequestField.name) return places.label(this.host.storage, field, value);
+  async label(
+    field: string,
+    value: string,
+    filter: { projectId?: string } = {},
+  ): Promise<string | null> {
+    if (field !== pullRequestField.name) {
+      return places.label(this.host.storage, field, value, filter);
+    }
+    // Only what the address itself says, so there is nothing to keep back.
     const ref = parseGitHubPullRequestLink(value);
     return ref ? shortRef(ref) : null;
   }
 
-  async exists(field: string, value: string): Promise<boolean | null> {
-    if (field !== pullRequestField.name) return places.exists(this.host.storage, field, value);
-    return [...(await this.linked()).values()].some(
+  async exists(
+    field: string,
+    value: string,
+    filter: { projectId?: string } = {},
+  ): Promise<boolean | null> {
+    if (field !== pullRequestField.name) {
+      return places.exists(this.host.storage, field, value, filter);
+    }
+    return [...(await this.linked(filter)).values()].some(
       ({ ref }) => gitHubPullRequestUrl(ref) === value,
     );
   }
@@ -348,13 +382,26 @@ export class PullRequestsSource implements EventSource {
       : null;
   }
 
-  /** The failed checks of the newest commit, read as they are delivered. */
+  /**
+   * The failed checks of the commit the event is about, read as they are
+   * delivered. GitHub answers for the newest commit, so when that is another
+   * one by then its results are left out: they are not what is being reported.
+   */
   async details(event: AutomationEvent, maxChars: number): Promise<EventDetails | null> {
     if (event.type !== NAMES["checks-failed"]) return null;
     const ref = parseGitHubPullRequestLink(event.facts.pullRequest ?? "");
     if (!ref) return null;
     const token = await this.host.github.token();
     const detail = await this.host.github.pullRequest(token, ref);
+    const commit = event.facts[COMMIT_FACT];
+    if (!commit || detail.headSha !== commit) {
+      return {
+        title: "Failed checks",
+        text: commit
+          ? `They are not included: the checks of ${commit.slice(0, 7)} failed, and the pull request has a newer commit since. Look at its current checks before acting.`
+          : "They are not included: which commit failed is not known. Look at its current checks before acting.",
+      };
+    }
     const reports = await this.host.github.failedChecks(token, ref, detail);
     if (reports.length === 0) return null;
     return {

@@ -43,8 +43,9 @@ no list of their own.
 
 A field may have a closed set of `choices`, may be a `lookup` (the source lists
 current values), and may be marked `identifies`: its value names one particular
-thing, such as one session. That mark is what "wait for all" and "already
-true" work from.
+thing, such as one session. That mark is what "wait for all" works from. Names
+and existence are looked up for the owner's project: an agent that asks about
+something in another project gets the answer something absent gets.
 
 `tests/unit/automation-generality.test.ts` fails when an engine, storage,
 screen, tool or CLI file names an event type or a template, or contains logic
@@ -79,35 +80,60 @@ polled is still polled. A catalogue entry says so in `timing`.
 - A firing that was interrupted runs again under the same request key, which
   mail, public actions and coordinator tools answer with the first attempt's
   result. Outside text is read again after a restart, so a repeated message can
-  differ and be refused as a conflict; for an interrupted firing that means it
-  was already sent.
+  differ and be refused because its request key was used already; for an
+  interrupted firing that means it was sent. Any other conflict is a failure.
 - Only the backend that holds the registry writer lease reads sources and
   fires.
 
 ### Nothing missed
 
 The remembered state outlives the backend, so the first sweep after a restart
-publishes what changed meanwhile, once. A deadline fires only after a sweep
-from past the deadline, so something that happened in time is never reported as
-late. The cursor waits while an earlier firing runs; a burst is worked through
+publishes what changed meanwhile, once. The cursor waits while an earlier firing runs; a burst is worked through
 one firing at a time. 2,000 events are kept. An automation that falls further
 behind says how many it missed.
 
-Something a source marks `deferred` (it is not settled, or someone is already
-dealing with it) changes nothing that is remembered, so its event is published
-later if it is still true then.
+Something a source marks `deferred` (it is not settled) changes nothing that is
+remembered, so its event is published later if it is still true then. An event
+marked `kept` was published before and is not known to be true now, or someone
+is dealing with it: its key is remembered, so the same occurrence is not
+published twice, but it does not count as being so.
+
+At most 5,000 things are remembered. Something gone is remembered for 7 days,
+so it can come back without repeating its events, and less long when its place
+is needed. A source with more things than fit is refused whole and shown as not
+readable, until it fits again.
+
+### Deadlines
+
+A deadline fires only after a sweep from past the deadline, so what happened in
+time is found first. An event may say the earliest it can have happened
+(`occurredAt`). One from after the deadline does not beat it: the deadline
+fires, and the event counts for the next round (`watch.later`). Where that time
+is not recorded, an event found by that sweep counts as in time.
+
+A deadline is kept when a source cannot be read. The message then says what
+could not be checked (`cause.unchecked`) instead of claiming that it had not
+happened. `quietMinutes` waits for a successful read, because silence and not
+knowing are different things.
 
 ### The starting point
 
 A new, resumed or edited automation starts at the newest saved event, taken by
 the next refresh:
 
-- **One-time**, naming particular things (a field marked `identifies`): it is
-  also checked against how those things are now, and fires at once if its
-  condition already holds. With "all", what is already true counts.
-- **One-time**, naming nothing in particular ("any pull request"): it waits
-  for the next event, since something of the kind is nearly always true.
+- **One-time**: its whole condition is also checked against how things are now,
+  and it fires at once if that already holds, also when it names nothing in
+  particular ("any pull request in this project"). With "all" or a count, what
+  is already true counts. The automations behind something already true count
+  toward the chain limit like those behind an event.
 - **Repeating**: it waits for the next event.
+
+What is not known at that moment (`kept`, `deferred` or unreadable) is asked
+again at every refresh until it is (`watch.start`). A source that cannot be read
+then does not hold up the others: their events count, and a deadline runs, from
+the first refresh. When that source is read at last, what it finds first is not
+delivered to a repeating automation, because it may be older than the
+automation (`watch.skip`).
 
 A source nobody uses is not read. When it is used again, its first reading is
 remembered without publishing anything. The same happens while the
@@ -129,16 +155,29 @@ every automation takes a new starting point when it is turned on again.
   machines' sessions and workflows.
 - **Held back:** `pr.checks-failed` and `pr.conflicts` wait while the
   environment's build pipeline runs or a Resolve tab works on it. If the
-  problem is still there afterwards it is published then.
+  problem is still there afterwards it is published then. After a restart,
+  nothing about a pull request is taken as so until the monitor has read it.
+- **Two projects:** a pull request linked in two projects is followed once for
+  each. An automation limited to one project hears about it once; one that
+  names no project hears about it for each.
+- **When it happened** (`occurredAt`) is known for a turn whose outcome was
+  recorded while the backend ran, a card or secret left with the user, a graph
+  run, and as a lower bound for a build pipeline or Multi Review: the end of
+  its last session. It is not known for pull requests.
 - **Cannot be checked:** a pull request whose container is stopped, or that
   GitHub refused to answer for twice in a row; an agent whose container
   stopped in the middle of a turn.
-- **`opener`**, the tab that opened a pull request, is the agent tab that
-  worked last when it was first detected (`Environment.prOpenedByTab`). For one
-  detected before that was recorded, it is the tab that worked last when an
-  automation first looked.
+- **`opener`**, the tab that opened a pull request, is noted when it is first
+  detected (`Environment.prOpenedByTab`, `git/pr-opener.ts`): the only agent tab
+  that ever worked in the environment, or the only one that worked since the
+  last check that did not find the pull request. When several could have opened
+  it nobody is named, and the message goes to the alerts pane instead of to an
+  agent that may know nothing about it. For one detected before that was
+  recorded, only the first rule applies, when an automation first looks.
 - **Details** of failed checks come from the reader "Fix with agent" uses
-  (`git/github-failed-checks.ts`), at the moment the message is sent.
+  (`git/github-failed-checks.ts`), at the moment the message is sent. The event
+  remembers its commit; when the pull request has a newer one by then, the
+  message says so and leaves the details out.
 
 ## Adding an event
 
@@ -152,14 +191,19 @@ every automation takes a new starting point when it is turned on again.
    the same thing happens again: a request id, a commit, a finish time. Never
    use the current time or a counter kept in memory, because a restart would
    publish it again.
-4. When the state is not known yet, repeat the previous key or return
-   `deferred`. When it cannot be read, return `unreadable` with a sentence a
+4. When the state is not known yet, or someone is already dealing with it,
+   repeat the previous key with `kept: true`, or return `deferred`. Never list
+   something as true from memory alone. When it cannot be read, return `unreadable` with a sentence a
    person understands. Returning nothing means "it is over".
 5. Return `causes` when you know what started it (`request:<id>`, `run:<id>`).
    The environment is added for you.
+   Return `occurredAt` when the time it happened is recorded, never the time it
+   was noticed.
 6. Put someone else's text only in `details`. Facts and `summary` are saved.
-7. Say in `timing` how soon it is noticed, if a person might expect it at once.
-8. Add it to `createEventSources`. Nothing else changes: the engine, screens,
+7. `label` and `exists` get the owner's project: answer for something outside it
+   as if it were absent.
+8. Say in `timing` how soon it is noticed, if a person might expect it at once.
+9. Add it to `createEventSources`. Nothing else changes: the engine, screens,
    agent tools and CLI read the catalogue.
 
 Test a source by reading it through a real ledger with the helpers in
@@ -222,9 +266,9 @@ until?, limits?}`.
 | Part | Meaning |
 | --- | --- |
 | `events` | Conditions, each an event type with `where`: field name to accepted values. Every named field must match one of its values |
-| `wait` | `any` (default), `all`, or a count. When a condition lists values of an `identifies` field, each value is one thing to wait for, and a count counts different things |
+| `wait` | `any` (default), `all`, or a count. When a condition lists values of an `identifies` field, each value is one thing to wait for, and a count counts different things. Otherwise a count counts events. Either way one event counts once, however many conditions it meets |
 | `repeat` | Fire every time, or once (default) |
-| `deadlineMinutes` | Fire after this long anyway, with the reason and what had not happened. A repeating automation starts the time again after each firing |
+| `deadlineMinutes` | Fire after this long anyway, with the reason and what had not happened, or how many more a count needed. A repeating automation starts the time again after each firing |
 | `until` | End when one of these happens. An event that also fires the automation fires it first |
 | `limits` | See below |
 
@@ -277,7 +321,8 @@ that.
   never in a saved event, the automation's record or a log.
 - **Told, not hidden.** When a source cannot be read, or something waited for
   by name no longer exists, the automation shows that it cannot be checked. An
-  action that fails for good is shown too, since its event will not come again.
+  action that fails for good, or is given up after too many restarts, is shown
+  too, since its event will not come again.
 
 ## Telling someone
 

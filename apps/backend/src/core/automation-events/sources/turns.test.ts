@@ -68,6 +68,64 @@ describe("agent finished", () => {
     expect(types(await sweep())).toEqual(["turn.ended"]);
   });
 
+  test("is not so any more while the agent works on, and not said twice", async () => {
+    const { machine, sweep, read } = await start();
+    await sweep();
+    const done = session("e1", "t1", ended("r1"));
+    machine.sessions = [done];
+    expect(types(await sweep())).toEqual(["turn.ended"]);
+    const kept = async () =>
+      (await read()).readings[0]!.events.find((event) => event.type === "turn.ended")?.kept;
+    expect(await kept()).toBeUndefined();
+
+    for (const busy of [
+      () => machine.activities.set("env-e1:t1", "working"),
+      () => {
+        machine.sessions = [{ ...done, goal: { status: "active" } } as typeof done];
+      },
+      () => {
+        machine.queues.set(nativePromptQueueKey("codex", "env-e1:t1"), {
+          messages: [{}],
+        } as unknown as PersistedPromptQueue);
+      },
+      () => {
+        machine.sessions = [{ ...done, dispatchedRequestIds: ["r1", "r2"] }];
+      },
+      () => {
+        machine.environments[0]!.pendingUserRequests = [
+          { id: "card:1", kind: "card", tabId: "t1", since: "2026-12-23T10:00:00.000Z" },
+        ];
+      },
+    ]) {
+      busy();
+      expect(await kept()).toBe(true);
+      expect(await sweep()).toEqual([]);
+      machine.activities.clear();
+      machine.queues.clear();
+      machine.sessions = [done];
+      delete machine.environments[0]!.pendingUserRequests;
+      expect(await kept()).toBeUndefined();
+      expect(await sweep()).toEqual([]);
+    }
+  });
+
+  test("says when it ended only when that was seen as it happened", async () => {
+    const { machine, sweep } = await start();
+    machine.sessions = [session("e1", "t1", { dispatchedRequestIds: ["r1"] })];
+    await sweep();
+    machine.now += 60_000;
+    const observedAt = new Date(machine.now - 5_000).toISOString();
+    const turn = (requestId: string, at: string) =>
+      session("e1", "t1", {
+        dispatchedRequestIds: [requestId],
+        turnOutcomes: [{ requestId, outcome: "completed", observedAt: at }],
+      });
+    machine.sessions = [turn("r1", observedAt)];
+    expect((await sweep())[0]!.occurredAt).toBe(observedAt);
+    machine.sessions = [turn("r2", "2026-12-23T09:00:00.000Z")];
+    expect((await sweep())[0]!.occurredAt).toBeUndefined();
+  });
+
   test("says when someone stopped it, and when the outcome was never recorded", async () => {
     const { machine, sweep } = await start();
     await sweep();
@@ -154,7 +212,14 @@ describe("agent waits", () => {
     ];
     await sweep();
     machine.now += 16_000;
-    expect(types(await sweep())).toEqual(["turn.waiting"]);
+    const [waiting] = await sweep();
+    expect(waiting).toMatchObject({
+      type: "turn.waiting",
+      occurredAt: "2026-12-23T10:00:15.000Z",
+    });
+    // Answered: the turn before it was reported already.
+    delete machine.environments[0]!.pendingUserRequests;
+    expect(await sweep()).toEqual([]);
   });
 });
 
@@ -171,6 +236,9 @@ describe("what the screens and tools ask", () => {
     expect(await source.exists("session", "e1/t1")).toBe(true);
     expect(await source.exists("session", "e1/t9")).toBe(false);
     expect(await source.exists("environment", "e9")).toBe(false);
+    expect(await source.label("session", "e2/t2", { projectId: "p1" })).toBeNull();
+    expect(await source.exists("session", "e2/t2", { projectId: "p1" })).toBe(false);
+    expect(await source.exists("session", "e2/t2", { projectId: "p2" })).toBe(true);
   });
 
   test("the agent itself can be told", async () => {

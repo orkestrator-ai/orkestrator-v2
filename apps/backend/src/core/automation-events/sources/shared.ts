@@ -51,13 +51,25 @@ export async function projectNames(host: PlacesHost): Promise<Map<string, string
   return new Map((await host.loadProjects()).map((project) => [project.id, project.name]));
 }
 
+/** Whether something of `projectId` may be named to whoever `filter` stands for. */
+export const isWithin = (filter: { projectId?: string }, projectId: string) =>
+  !filter.projectId || filter.projectId === projectId;
+
+/** The latest of some recorded times; what is not a time is left out. */
+export function latestTime(values: readonly unknown[]): string | undefined {
+  const times = values.flatMap((value) =>
+    typeof value === "string" && Number.isFinite(Date.parse(value)) ? [Date.parse(value)] : [],
+  );
+  return times.length > 0 ? new Date(Math.max(...times)).toISOString() : undefined;
+}
+
 /** Newest first, optionally one project's. */
 export async function environmentsOf(
   host: PlacesHost,
   filter: { projectId?: string },
 ): Promise<Environment[]> {
   return (await host.loadEnvironments())
-    .filter((item) => !filter.projectId || item.projectId === filter.projectId)
+    .filter((item) => isWithin(filter, item.projectId))
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 }
 
@@ -86,17 +98,31 @@ export const places = {
     );
   },
 
-  async label(host: PlacesHost, field: string, value: string): Promise<string | null> {
-    if (field === projectField.name) return (await projectNames(host)).get(value) ?? null;
+  async label(
+    host: PlacesHost,
+    field: string,
+    value: string,
+    filter: { projectId?: string },
+  ): Promise<string | null> {
+    if (field === projectField.name) {
+      return isWithin(filter, value) ? ((await projectNames(host)).get(value) ?? null) : null;
+    }
     if (field !== environmentField.name) return null;
-    const found = (await host.loadEnvironments()).find((item) => item.id === value);
+    const found = (await environmentsOf(host, filter)).find((item) => item.id === value);
     return found ? shortName(found.name) : null;
   },
 
-  async exists(host: PlacesHost, field: string, value: string): Promise<boolean | null> {
-    if (field === projectField.name) return (await projectNames(host)).has(value);
+  async exists(
+    host: PlacesHost,
+    field: string,
+    value: string,
+    filter: { projectId?: string },
+  ): Promise<boolean | null> {
+    if (field === projectField.name) {
+      return isWithin(filter, value) && (await projectNames(host)).has(value);
+    }
     if (field !== environmentField.name) return null;
-    return (await host.loadEnvironments()).some((item) => item.id === value);
+    return (await environmentsOf(host, filter)).some((item) => item.id === value);
   },
 };
 

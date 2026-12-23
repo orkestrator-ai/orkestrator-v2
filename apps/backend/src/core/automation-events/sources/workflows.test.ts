@@ -90,6 +90,22 @@ describe("workflow finished", () => {
     expect((await results()).sort()).toEqual(["graph completed", "review cancelled"]);
   });
 
+  test("says from when on it can have ended", async () => {
+    const { machine, sweep } = await start();
+    const [early, late] = ["2026-12-23T10:00:00.000Z", "2026-12-23T10:05:00.000Z"];
+    machine.runs = [run({ status: "complete", finishedAt: late })];
+    machine.builds = [build({ phase: "complete", endedAfter: early })];
+    machine.reviews = [
+      review({
+        phase: "completed",
+        reviewSession: { completedAt: early },
+        addressFindingsSession: { completedAt: late },
+      }),
+    ];
+    const times = (await sweep()).map((event) => [event.facts.kind, event.occurredAt]);
+    expect(Object.fromEntries(times)).toEqual({ build: early, review: late, graph: late });
+  });
+
   test("knows a workflow an automation launched", async () => {
     const { machine, sweep, ledger } = await start();
     ledger.recordCauses(["run:g1"], ["job-1"], machine.now);
@@ -104,5 +120,8 @@ describe("workflow finished", () => {
     expect((await source.choices("workflow", {})).map((item) => item.value)).toEqual(["b1", "b0"]);
     expect(await source.label("workflow", "b1")).toBe("Build pipeline in env e1");
     expect(await source.exists("workflow", "nope")).toBe(false);
+    expect(await source.label("workflow", "b1", { projectId: "p2" })).toBeNull();
+    expect(await source.exists("workflow", "b1", { projectId: "p2" })).toBe(false);
+    expect(await source.exists("workflow", "b1", { projectId: "p1" })).toBe(true);
   });
 });

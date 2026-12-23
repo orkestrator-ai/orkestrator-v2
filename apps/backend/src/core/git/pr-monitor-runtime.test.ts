@@ -124,19 +124,23 @@ test("runtime persistence maps mergeability and leaves omitted observations unto
     async (_id: string, _updates: Record<string, unknown>) => undefined,
   );
   let prUrl: string | null = null;
+  let sessionsReadable = true;
   const context = {
     runtime,
     storage: {
       loadEnvironments: async () => [],
       getEnvironment: async () => ({ id: "env-1", prUrl }),
-      listNativeAgentSessions: async () => [
-        {
-          environmentId: "env-1",
-          logicalSessionKey: "env-env-1:tab-7",
-          dispatchedRequestIds: ["r1"],
-          updatedAt: "2026-10-30T00:00:00.000Z",
-        },
-      ],
+      listNativeAgentSessions: async () => {
+        if (!sessionsReadable) throw new Error("sessions unreadable");
+        return [
+          {
+            environmentId: "env-1",
+            logicalSessionKey: "env-env-1:tab-7",
+            dispatchedRequestIds: ["r1"],
+            updatedAt: "2026-10-30T00:00:00.000Z",
+          },
+        ];
+      },
       updateEnvironment,
     } as unknown as StorageService,
     environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
@@ -160,7 +164,7 @@ test("runtime persistence maps mergeability and leaves omitted observations unto
       checkSummary: null,
       checkSummaryStatus: "skipped" as const,
     };
-    await effects.persistPr("env-1", { ...reading, mergeability: "clean" });
+    await effects.persistPr("env-1", { ...reading, mergeability: "clean" }, null);
     expect(updateEnvironment).toHaveBeenLastCalledWith(
       "env-1",
       expect.objectContaining({
@@ -172,13 +176,23 @@ test("runtime persistence maps mergeability and leaves omitted observations unto
       }),
     );
     prUrl = reading.url;
-    await effects.persistPr("env-1", { ...reading, mergeability: null });
+    await effects.persistPr("env-1", { ...reading, mergeability: null }, null);
     expect(updateEnvironment).toHaveBeenLastCalledWith(
       "env-1",
       expect.objectContaining({ prMergeability: null }),
     );
-    await effects.persistPr("env-1", reading);
+    await effects.persistPr("env-1", reading, null);
     expect(updateEnvironment.mock.calls.at(-1)?.[1]).not.toHaveProperty("prMergeability");
+    expect(updateEnvironment.mock.calls.at(-1)?.[1]).not.toHaveProperty("prOpenedByTab");
+
+    // Not knowing who opened it never keeps the pull request from being saved.
+    sessionsReadable = false;
+    const next = { ...reading, url: "https://github.com/o/r/pull/2" };
+    await effects.persistPr("env-1", next, null);
+    expect(updateEnvironment).toHaveBeenLastCalledWith(
+      "env-1",
+      expect.objectContaining({ prUrl: next.url, prState: "open", hasMergeConflicts: false }),
+    );
     expect(updateEnvironment.mock.calls.at(-1)?.[1]).not.toHaveProperty("prOpenedByTab");
   } finally {
     runtime.shutdown();

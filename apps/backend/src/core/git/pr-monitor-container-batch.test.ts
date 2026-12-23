@@ -252,6 +252,7 @@ test("staggered container entries make one background batch per normal scheduler
         updateEnvironment: async () => undefined,
         getEnvironment: async (id: string) => ({ id, projectId: "project" }),
         listBuildPipelinesForEnvironment: async () => [],
+        listNativeAgentSessions: async () => [],
         buildPipelineStoreRevision: () => 1,
         kanban: {
           kanbanStoreRevision: () => 1,

@@ -99,81 +99,130 @@ export class EventLedger {
    * Stops comparing `sources`. The next reading of each is a new starting
    * point, so what happened in between is never acted on.
    */
-  unfollow(sources: readonly string[]): void {
+  unfollow(sources: readonly string[], nowMs: number): void {
     const followed = sources.filter((source) => this.following(source));
     if (followed.length === 0) return;
+    const at = new Date(nowMs).toISOString();
     this.database().transaction(() => {
+      const { subjects } = this.load();
       for (const source of followed) this.rows().delete(source, "sources");
+      // Nobody reads these any more, so nothing else would ever let them go.
+      for (const [key, row] of subjects) {
+        if (followed.includes(row.source) && !row.goneAt) this.put(key, { ...row, goneAt: at });
+      }
     }, AUTOMATION_EVENTS_STORE);
   }
 
   /** Remembers `reading` and publishes what is new in it. */
   apply(source: string, reading: SourceReading, nowMs: number): AppliedReading {
-    const at = new Date(nowMs).toISOString();
-    const database = this.database();
-    return database.transaction(() => {
-      const rows = this.rows();
-      const baseline = !this.following(source);
+    const applied = this.database().transaction(() => {
+      // Loaded once, before the first write: rows read in between are not final.
       const { subjects } = this.load();
-      let head = this.head();
-      const first = head;
-      const present = new Set<string>();
-      let count = subjects.size;
-      const put = (key: string, row: SubjectRow) =>
-        rows.put(key, JSON.stringify(row), { collection: "subjects" });
-      for (const item of reading.readings) {
-        const key = subjectKey(source, item.subject);
-        present.add(key);
-        if (item.deferred || item.unreadable !== undefined) continue;
-        const row = subjects.get(key);
-        const next = nextRow(source, item, row, at);
-        if (!baseline) {
-          for (const event of item.events) {
-            if (row?.keys[event.type] === event.key) continue;
-            head += 1;
-            const chain = this.chainFor(item, event.causes ?? []);
-            const saved: AutomationEvent = {
-              seq: head,
-              type: event.type,
-              subject: key,
-              projectId: item.projectId,
-              ...(item.environmentId ? { environmentId: item.environmentId } : {}),
-              facts: boundedText({ ...item.facts, ...event.facts }, 24),
-              summary: event.summary.slice(0, AUTOMATION_LIMITS.summaryMaxChars),
-              at,
-              ...(chain.length > 0 ? { chain } : {}),
-            };
-            rows.put(eventKey(head), JSON.stringify(saved), { collection: "events" });
-          }
-        }
-        if (row && JSON.stringify(row) === JSON.stringify(next)) continue;
-        if (!row) {
-          count += 1;
-          if (count > AUTOMATION_LIMITS.maxSubjects) {
-            throw new EventCapacityError(
-              `More than ${AUTOMATION_LIMITS.maxSubjects} things would have to be followed`,
-            );
-          }
-        }
-        put(key, next);
-      }
-      if (reading.unreadable === undefined) {
-        for (const [key, row] of subjects) {
-          if (row.source !== source || present.has(key)) continue;
-          if (!row.goneAt) put(key, { ...row, goneAt: at });
-          else if (nowMs - Date.parse(row.goneAt) > GONE_KEEP_MS) rows.delete(key, "subjects");
-        }
-      }
-      if (baseline) rows.put(source, JSON.stringify({ since: at }), { collection: "sources" });
-      if (head !== first) {
-        rows.put("head", JSON.stringify({ seq: head }), { collection: "meta" });
-        const keep = eventKey(head - AUTOMATION_LIMITS.maxSavedEvents + 1);
-        for (const entry of rows.list({ collection: "events", values: false })) {
-          if (entry.key < keep) rows.delete(entry.key, "events");
-        }
-      }
-      return { head, published: head - first };
+      const room = this.makeRoom(source, reading, subjects, nowMs);
+      return room ? this.publish(source, reading, subjects, nowMs) : null;
     }, AUTOMATION_EVENTS_STORE);
+    // Thrown only now: what was let go of stays gone, so a later reading fits.
+    if (!applied) {
+      throw new EventCapacityError(
+        `More than ${AUTOMATION_LIMITS.maxSubjects} things would have to be followed`,
+      );
+    }
+    return applied;
+  }
+
+  /**
+   * Notes what `reading` no longer lists, and lets go of what has been gone
+   * for long, sooner when its place is needed. False when even that leaves too
+   * little room; the reading is then not remembered at all.
+   */
+  private makeRoom(
+    source: string,
+    reading: SourceReading,
+    subjects: ReadonlyMap<string, SubjectRow>,
+    nowMs: number,
+  ): boolean {
+    const at = new Date(nowMs).toISOString();
+    const listed = new Map(
+      reading.readings.map((item) => [subjectKey(source, item.subject), item] as const),
+    );
+    const gone: Array<{ key: string; goneAt: string }> = [];
+    let count = subjects.size;
+    for (const [key, row] of subjects) {
+      if (listed.has(key)) {
+        if (row.goneAt) {
+          const { goneAt: _back, ...present } = row;
+          this.put(key, present);
+        }
+        continue;
+      }
+      const missing = row.source === source && reading.unreadable === undefined;
+      const goneAt = row.goneAt ?? (missing ? at : undefined);
+      if (!goneAt) continue;
+      if (nowMs - Date.parse(goneAt) > GONE_KEEP_MS) {
+        this.rows().delete(key, "subjects");
+        count -= 1;
+        continue;
+      }
+      if (!row.goneAt) this.put(key, { ...row, goneAt });
+      gone.push({ key, goneAt });
+    }
+    for (const [key, item] of listed) if (!subjects.has(key) && isSettled(item)) count += 1;
+    gone.sort((left, right) => left.goneAt.localeCompare(right.goneAt));
+    const excess = Math.max(0, count - AUTOMATION_LIMITS.maxSubjects);
+    if (excess > gone.length) return false;
+    for (const { key } of gone.slice(0, excess)) this.rows().delete(key, "subjects");
+    return true;
+  }
+
+  private publish(
+    source: string,
+    reading: SourceReading,
+    subjects: ReadonlyMap<string, SubjectRow>,
+    nowMs: number,
+  ): AppliedReading {
+    const at = new Date(nowMs).toISOString();
+    const rows = this.rows();
+    const baseline = !this.following(source);
+    const first = this.head();
+    let head = first;
+    for (const item of reading.readings) {
+      if (!isSettled(item)) continue;
+      const key = subjectKey(source, item.subject);
+      const row = subjects.get(key);
+      for (const event of baseline ? [] : item.events) {
+        if (event.kept || row?.keys[event.type] === event.key) continue;
+        head += 1;
+        const chain = this.chainOf(item, event.causes ?? []);
+        const saved: AutomationEvent = {
+          seq: head,
+          type: event.type,
+          subject: key,
+          projectId: item.projectId,
+          ...(item.environmentId ? { environmentId: item.environmentId } : {}),
+          facts: boundedText({ ...item.facts, ...event.facts }, 24),
+          summary: event.summary.slice(0, AUTOMATION_LIMITS.summaryMaxChars),
+          at,
+          ...(event.occurredAt ? { occurredAt: event.occurredAt } : {}),
+          ...(chain.length > 0 ? { chain } : {}),
+        };
+        rows.put(eventKey(head), JSON.stringify(saved), { collection: "events" });
+      }
+      const next = nextRow(source, item, row, at);
+      if (!row || JSON.stringify(row) !== JSON.stringify(next)) this.put(key, next);
+    }
+    if (baseline) rows.put(source, JSON.stringify({ since: at }), { collection: "sources" });
+    if (head !== first) {
+      rows.put("head", JSON.stringify({ seq: head }), { collection: "meta" });
+      const keep = eventKey(head - AUTOMATION_LIMITS.maxSavedEvents + 1);
+      for (const entry of rows.list({ collection: "events", values: false })) {
+        if (entry.key < keep) rows.delete(entry.key, "events");
+      }
+    }
+    return { head, published: head - first };
+  }
+
+  private put(key: string, row: SubjectRow): void {
+    this.rows().put(key, JSON.stringify(row), { collection: "subjects" });
   }
 
   /**
@@ -202,7 +251,9 @@ export class EventLedger {
     }, AUTOMATION_EVENTS_STORE);
   }
 
-  private chainFor(reading: EventReading, causes: readonly string[]): string[] {
+  /** The automations that led to something about `reading`, oldest first. */
+  chainOf(reading: Pick<EventReading, "environmentId">, causes: readonly string[]): string[] {
+    if (!this.present()) return [];
     const chain: string[] = [];
     const keys = [
       ...causes,
@@ -241,6 +292,9 @@ export class EventLedger {
     return this.cache;
   }
 }
+
+/** Whether a reading says how its subject is now, so it can be remembered. */
+const isSettled = (item: EventReading) => !item.deferred && item.unreadable === undefined;
 
 function boundedText(values: Record<string, string>, entries: number): Record<string, string> {
   return Object.fromEntries(

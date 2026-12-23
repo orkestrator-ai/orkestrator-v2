@@ -107,9 +107,15 @@ describe("firing", () => {
     expect(bench.job(once).state).toBe("completed");
     const repeating = await watching(bench, { ...on, repeat: true });
     expect(fires(bench, repeating)).toEqual([]);
-    // One that names nothing in particular waits too: some kiln is always done.
-    const broad = await watching(bench, { events: [{ event: "kiln.done" }] });
-    expect(fires(bench, broad)).toEqual([]);
+    // The whole condition counts, also one that names nothing in particular.
+    const broad = await watching(bench, {
+      events: [{ event: "kiln.done", where: { project: "p1" } }],
+    });
+    expect(fires(bench, broad)).toEqual(["already-true"]);
+    const elsewhere = await watching(bench, {
+      events: [{ event: "kiln.done", where: { project: "p2" } }],
+    });
+    expect(fires(bench, elsewhere)).toEqual([]);
   });
 
   test("waiting for all fires once, when the last one has happened", async () => {
@@ -233,7 +239,9 @@ describe("once only", () => {
     await bench.service.tick();
     await bench.service.idle();
     expect(fires(bench, id)).toEqual([]);
-    bench.source.set("k1", "kiln.done");
+    bench.source.set("k1", "kiln.done", "1", {
+      occurredAt: new Date(T0 + 5 * MINUTE).toISOString(),
+    });
     await bench.step();
     expect(fires(bench, id)).toEqual(["event"]);
   });
@@ -248,6 +256,9 @@ describe("once only", () => {
       head: bench.events.head(),
       since: (cursor: number) => bench.events.since(cursor),
       sweptAt: () => bench.clock.now,
+      unread: () => [],
+      readSince: () => true,
+      chainOf: () => [],
       changedSince: () => false,
     };
     const claimed = claimDueFire(bench.job(id), bench.clock.now, "a", feed);

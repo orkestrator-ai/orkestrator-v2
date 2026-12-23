@@ -255,6 +255,26 @@ describe("repeating an attempt", () => {
     expect(again.ok).toBe(true);
     const never = await bench.executor.execute(job, fire, () => undefined);
     expect(never.ok).toBe(false);
+    // Only a refusal of the request key says so; other conflicts sent nothing.
+    for (const [code, ok] of [
+      ["request-conflict", true],
+      ["idempotency-conflict", true],
+      ["conflict", false],
+      ["revision-conflict", false],
+    ] as const) {
+      const acting = {
+        ...job,
+        action: { kind: "prompt" as const, environmentId: "env-1", tabId: "t1", prompt: "Go" },
+      };
+      bench.runtime.invoke = async () =>
+        ({ ok: false, error: { code, message: "Refused" } }) as never;
+      const refused = await bench.executor.execute(
+        acting,
+        { ...fire, interruptions: 1 },
+        () => undefined,
+      );
+      expect([code, refused.ok]).toEqual([code, ok]);
+    }
   });
 
   test("an action that fails for good is shown, since its event will not come again", async () => {

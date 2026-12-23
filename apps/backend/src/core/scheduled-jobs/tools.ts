@@ -429,7 +429,7 @@ function eventsView({ events, templates }: AutomationCatalogueListing) {
       ...(type.timing ? { timing: type.timing } : {}),
     })),
     notes:
-      "Without repeat it fires once, and at once if what it names is already so. Several values of one field that names a thing are several things to wait for with wait. limits: perHour, withoutProgress, failedReads, quietMinutes. A template needs no action; your own project is filled in.",
+      "Without repeat it fires once, and at once if that is already so. Several values of one field that names a thing are several things to wait for with wait. limits: perHour, withoutProgress, failedReads, quietMinutes. A template needs no action; your own project is filled in.",
   };
 }
 

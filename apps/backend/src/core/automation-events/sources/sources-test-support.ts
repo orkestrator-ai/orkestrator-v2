@@ -147,6 +147,7 @@ export class Machine {
       passed: 5 - failed - pending,
       requiredFailed: failed,
     };
+    this.detail = { headSha: reading.head ?? "sha1" } as GitHubPullRequestDetail;
     this.monitor.set(id, {
       environmentId: id,
       headSha: reading.head ?? "sha1",

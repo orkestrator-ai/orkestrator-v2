@@ -490,10 +490,16 @@ function FireCause({ fire }: { fire: ScheduleFire }) {
   const more = cause.total - cause.events.length;
   return (
     <div className="mt-1">
-      {cause.reason === "already-true" ? <div>Already so when it was saved.</div> : null}
+      {cause.reason === "already-true" ? <div>Already so when it was first checked.</div> : null}
       {cause.reason === "deadline" ? (
         <div className="text-amber-300">
-          Time ran out. Had not happened: {cause.outstanding?.join(", ") || "nothing listed"}.
+          Time ran out.
+          {cause.outstanding?.length || !cause.unchecked?.length
+            ? ` Had not happened: ${cause.outstanding?.join(", ") || "nothing listed"}.`
+            : null}
+          {cause.unchecked?.length
+            ? ` Could not be checked, so it may have happened: ${cause.unchecked.join(", ")}.`
+            : null}
         </div>
       ) : null}
       {cause.events.map((event) => (

@@ -277,7 +277,7 @@ test("Automations tab creates project work and reloads its saved schedules", asy
   const tabs = page.getByRole("tablist", { name: "Project navigation" });
   await tabs.getByRole("tab", { name: "Automations", exact: true }).click();
   const panel = page.getByRole("tabpanel", { name: "Automations" });
-  await expect(panel).toContainText("No schedules for this project yet");
+  await expect(panel).toContainText("No automations for this project yet");
   await panel.getByRole("button", { name: "New automation" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Browser project schedule");

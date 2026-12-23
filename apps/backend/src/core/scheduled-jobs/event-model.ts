@@ -38,9 +38,15 @@ export interface EventFeed {
   types: readonly AutomationEventType[];
   head: number;
   since(cursor: number): { events: AutomationEvent[]; missed: number };
-  /** When everything behind these event types was last read. */
+  /** When reading everything behind these event types was last tried. */
   sweptAt(types: readonly string[]): number | null;
+  /** What of an event type could not be read since then: `all` of it, or these things. */
+  unread(type: string, sinceMs: number): "all" | readonly EventReading[];
+  /** Whether the thing `subject` names was read since then. */
+  readSince(subject: string, sinceMs: number): boolean;
   changedSince(subject: string, since: string): boolean;
+  /** The automations that led to something about `reading`, oldest first. */
+  chainOf(reading: Pick<EventReading, "environmentId">, causes: readonly string[]): string[];
 }
 
 /** One transition's fixed inputs. */
@@ -147,27 +153,116 @@ function newRound(job: EventJob, nowMs: number): void {
   else delete job.watch.deadlineAt;
 }
 
+/** How many things have to be counted before it fires. */
+function neededCount(job: EventJob, items: readonly AutomationWaitItem[]): number {
+  const { wait } = job.trigger;
+  return wait === "any" ? 1 : wait === "all" ? items.length : wait;
+}
+
+function matchingItems(
+  job: EventJob,
+  items: readonly AutomationWaitItem[],
+  event: AutomationEvent,
+): AutomationWaitItem[] {
+  return items.filter((item) => {
+    const condition = job.trigger.on[item.condition];
+    if (!condition || !automationConditionMatches(condition, event)) return false;
+    return item.field === undefined || event.facts[item.field] === item.value;
+  });
+}
+
+/**
+ * Gives `event` one free item it matches, moving events already counted to
+ * another item they match when that makes room. This is what lets "2 of
+ * these" mean two things that happened, however much the conditions overlap.
+ */
+function placeEvent(
+  job: EventJob,
+  items: readonly AutomationWaitItem[],
+  event: AutomationEvent,
+  tried = new Set<string>(),
+): boolean {
+  for (const { key } of matchingItems(job, items, event)) {
+    if (tried.has(key)) continue;
+    tried.add(key);
+    const held = job.watch.done.find((done) => done.item === key);
+    if (held && !placeEvent(job, items, held.event, tried)) continue;
+    if (held) held.event = event;
+    else job.watch.done.push({ item: key, event });
+    return true;
+  }
+  return false;
+}
+
 /** Counts `event`; true when everything the trigger waits for has happened. */
 function collect(
   job: EventJob,
   items: readonly AutomationWaitItem[],
   event: AutomationEvent,
+  occurrence = String(event.seq),
 ): boolean {
-  const { wait } = job.trigger;
-  const distinct = wait === "all" || namesItems(items);
-  const matched = items.filter((item) => {
-    const condition = job.trigger.on[item.condition];
-    if (!condition || !automationConditionMatches(condition, event)) return false;
-    return item.field === undefined || event.facts[item.field] === item.value;
-  });
-  for (const item of matched) {
-    const key = distinct ? item.key : `${item.key}#${event.seq}`;
-    if (!job.watch.done.some((done) => done.item === key)) {
-      job.watch.done.push({ item: key, event });
+  const matched = matchingItems(job, items, event);
+  if (matched.length === 0) return false;
+  const { done } = job.watch;
+  if (typeof job.trigger.wait !== "number") {
+    for (const { key } of matched) {
+      if (!done.some((entry) => entry.item === key)) done.push({ item: key, event });
     }
+  } else if (namesItems(items)) {
+    placeEvent(job, items, event);
+  } else if (!done.some((entry) => entry.item === `#${occurrence}`)) {
+    done.push({ item: `#${occurrence}`, event });
   }
-  const needed = wait === "any" ? 1 : wait === "all" ? items.length : wait;
-  return matched.length > 0 && job.watch.done.length >= needed;
+  return done.length >= neededCount(job, items);
+}
+
+const LISTED = 5;
+
+/** What had not happened by `deadline`, and what nobody could look at then. */
+function missingAt(
+  job: EventJob,
+  items: readonly AutomationWaitItem[],
+  deadline: number,
+  feed: EventFeed,
+): { outstanding: string[]; unchecked: string[] } {
+  const done = new Set(job.watch.done.map(({ item }) => item));
+  const missing = items
+    .filter((item) => !done.has(item.key))
+    .map((item) => ({
+      text: describeAutomationItem(item, job.trigger),
+      unread: itemUnread(job, item, deadline, feed),
+    }));
+  if (typeof job.trigger.wait !== "number") {
+    return {
+      outstanding: missing.filter((item) => !item.unread).map((item) => item.text),
+      unchecked: missing.filter((item) => item.unread).map((item) => item.text),
+    };
+  }
+  const names = missing.slice(0, LISTED).map((item) => item.text);
+  const more = missing.length - names.length;
+  const line = `${job.trigger.wait - job.watch.done.length} more of: ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+  return missing.some((item) => item.unread)
+    ? { outstanding: [], unchecked: [line] }
+    : { outstanding: [line], unchecked: [] };
+}
+
+function itemUnread(
+  job: EventJob,
+  item: AutomationWaitItem,
+  sinceMs: number,
+  feed: EventFeed,
+): boolean {
+  const condition = job.trigger.on[item.condition]!;
+  const unread = feed.unread(condition.event, sinceMs);
+  if (unread === "all") return true;
+  return unread.some((reading) => {
+    const value = item.field && reading.facts[item.field];
+    return (
+      inScope(job, reading.projectId) &&
+      automationConditionConcerns(condition, reading.facts) &&
+      (value === undefined || value === item.value)
+    );
+  });
 }
 
 /**
@@ -212,7 +307,7 @@ function fireNow(
   job: EventJob,
   reason: "event" | "already-true" | "deadline",
   step: EventStep,
-  outstanding: string[] = [],
+  missing: { outstanding: string[]; unchecked: string[] } = { outstanding: [], unchecked: [] },
 ): ScheduleFire | null {
   const { nowMs, token } = step;
   const events = [
@@ -240,7 +335,8 @@ function fireNow(
       reason,
       events: events.slice(-AUTOMATION_LIMITS.maxEventsPerFire),
       total: events.length,
-      ...(outstanding.length > 0 ? { outstanding } : {}),
+      ...(missing.outstanding.length > 0 ? { outstanding: missing.outstanding } : {}),
+      ...(missing.unchecked.length > 0 ? { unchecked: missing.unchecked } : {}),
       chain,
     },
   };
@@ -271,36 +367,92 @@ function fireNow(
 // ---------------------------------------------------------------------------
 // Moving forward
 
+const sourceOf = (subject: string) => subject.slice(0, subject.indexOf(":"));
+
+/** Whether `event` came from a source whose own starting point was still to come. */
+function beforeStart(job: EventJob, event: AutomationEvent): boolean {
+  const source = sourceOf(event.subject);
+  return (
+    (job.watch.start?.unread.includes(source) ?? false) ||
+    event.seq <= (job.watch.skip?.[source] ?? 0)
+  );
+}
+
+/** The deadline, once it has passed. */
+function passedDeadline(job: EventJob, nowMs: number): number | null {
+  const deadline = job.watch.deadlineAt ? Date.parse(job.watch.deadlineAt) : null;
+  return deadline !== null && deadline <= nowMs ? deadline : null;
+}
+
+/** Known to have happened after `deadline`. One of unknown time counts as in time. */
+const isLate = (event: AutomationEvent, deadline: number | null) =>
+  deadline !== null && event.occurredAt !== undefined && Date.parse(event.occurredAt) > deadline;
+
 /**
  * Reads on from the cursor and starts at most one firing. The cursor stops
  * at the event that fired, so the events after it are considered once that
  * firing is over; a burst is worked through rather than merged or dropped.
+ * What happened after a deadline is set aside until the deadline has fired.
  */
 export function advanceEventJob(job: EventJob, step: EventStep): EventAdvance {
-  const { feed, nowMs } = step;
+  const { feed } = step;
   if (job.state !== "active" || job.watch.armedAt === null || job.watch.finished) {
     return { fire: null, change: "none" };
   }
+  const later = new Set(job.watch.later);
+  const before = JSON.stringify([...later]);
+  const setAside =
+    later.size > 0
+      ? feed.since(Math.min(...later) - 1).events.filter((event) => later.has(event.seq))
+      : [];
+  // One that is no longer saved cannot be looked at any more.
+  const lost = later.size - setAside.length;
+  if (lost > 0) {
+    later.clear();
+    for (const event of setAside) later.add(event.seq);
+  }
+  const advance = readOn(job, step, setAside, later, lost);
+  if (later.size > 0) job.watch.later = [...later];
+  else delete job.watch.later;
+  return advance.change === "none" && JSON.stringify([...later]) !== before
+    ? { ...advance, change: "cursor" }
+    : advance;
+}
+
+function readOn(
+  job: EventJob,
+  step: EventStep,
+  setAside: readonly AutomationEvent[],
+  later: Set<number>,
+  lost: number,
+): EventAdvance {
+  const { feed, nowMs } = step;
   const items = automationWaitItems(job.trigger, feed.types);
   const { events, missed } = feed.since(job.watch.cursor);
   let changed = false;
-  if (missed > 0) {
+  if (missed + lost > 0) {
     pushNotice(
       job,
       {
         kind: "missed",
         title: `“${job.name}” missed some events`,
-        body: `${missed} saved events were removed before this automation could look at them, because more happened than can be kept. Check by hand whether any of them mattered.`,
+        body: `${missed + lost} saved events were removed before this automation could look at them, because more happened than can be kept. Check by hand whether any of them mattered.`,
       },
       nowMs,
     );
     job.watch.cursor += missed;
     changed = true;
   }
+  const deadline = passedDeadline(job, nowMs);
   const before = job.watch.cursor;
-  for (const event of events) {
-    job.watch.cursor = event.seq;
-    if (!inScope(job, event.projectId)) continue;
+  for (const event of [...setAside, ...events]) {
+    job.watch.cursor = Math.max(job.watch.cursor, event.seq);
+    later.delete(event.seq);
+    if (!inScope(job, event.projectId) || beforeStart(job, event)) continue;
+    if (isLate(event, deadline)) {
+      later.add(event.seq);
+      continue;
+    }
     if (job.watch.quiet?.subject === event.subject) {
       delete job.watch.quiet;
       changed = true;
@@ -330,7 +482,12 @@ export function advanceEventJob(job: EventJob, step: EventStep): EventAdvance {
   }
   const swept = feed.sweptAt(automationTriggerEvents(job.trigger)) ?? 0;
   const quiet = job.watch.quiet;
-  if (quiet && Date.parse(quiet.until) <= nowMs && swept >= Date.parse(quiet.until)) {
+  // Only once it was really looked at: silence is not the same as not knowing.
+  if (
+    quiet &&
+    Date.parse(quiet.until) <= nowMs &&
+    feed.readSince(quiet.subject, Date.parse(quiet.until))
+  ) {
     if (!feed.changedSince(quiet.subject, quiet.since)) {
       pushNotice(
         job,
@@ -345,15 +502,12 @@ export function advanceEventJob(job: EventJob, step: EventStep): EventAdvance {
     delete job.watch.quiet;
     changed = true;
   }
-  const deadline = job.watch.deadlineAt ? Date.parse(job.watch.deadlineAt) : null;
   // Only after a sweep from past the deadline: what happened while the backend
-  // was stopped is found first, and counts as having happened.
-  if (deadline !== null && deadline <= nowMs && swept >= deadline) {
-    const done = new Set(job.watch.done.map(({ item }) => item));
-    const outstanding = items
-      .filter((item) => !done.has(item.key))
-      .map((item) => describeAutomationItem(item, job.trigger));
-    return { fire: fireNow(job, "deadline", step, outstanding), change: "job" };
+  // was stopped is found first, and counts as having happened. One that failed
+  // does too: the deadline is kept, and what could not be read is named as such.
+  if (deadline !== null && swept >= deadline) {
+    const missing = missingAt(job, items, deadline, feed);
+    return { fire: fireNow(job, "deadline", step, missing), change: "job" };
   }
   if (changed) return { fire: null, change: "job" };
   if (feed.head - before > CURSOR_LAG) {
@@ -396,16 +550,23 @@ function currentEvents(
     !reading.deferred && reading.unreadable === undefined && inScope(job, reading.projectId);
   return sources.flatMap(({ source, reading }) =>
     reading.readings.filter(settled).flatMap((item) =>
-      item.events.map((event): AutomationEvent => ({
-        seq: step.feed.head,
-        type: event.type,
-        subject: `${source.id}:${item.subject}`,
-        projectId: item.projectId,
-        ...(item.environmentId ? { environmentId: item.environmentId } : {}),
-        facts: { ...item.facts, ...event.facts },
-        summary: event.summary.slice(0, AUTOMATION_LIMITS.summaryMaxChars),
-        at: iso(step.nowMs),
-      })),
+      item.events
+        .filter((event) => !event.kept)
+        .map((event): AutomationEvent => {
+          const chain = step.feed.chainOf(item, event.causes ?? []);
+          return {
+            seq: step.feed.head,
+            type: event.type,
+            subject: `${source.id}:${item.subject}`,
+            projectId: item.projectId,
+            ...(item.environmentId ? { environmentId: item.environmentId } : {}),
+            facts: { ...item.facts, ...event.facts },
+            summary: event.summary.slice(0, AUTOMATION_LIMITS.summaryMaxChars),
+            at: iso(step.nowMs),
+            ...(event.occurredAt ? { occurredAt: event.occurredAt } : {}),
+            ...(chain.length > 0 ? { chain } : {}),
+          };
+        }),
     ),
   );
 }
@@ -422,35 +583,126 @@ function namesSomething(
   );
 }
 
+/** Whether how `reading` is now could still answer one of `conditions`, but is not known yet. */
+function isOpen(
+  job: EventJob,
+  reading: EventReading,
+  conditions: readonly AutomationCondition[],
+): boolean {
+  if (!inScope(job, reading.projectId)) return false;
+  const unsettled = reading.deferred || reading.unreadable !== undefined;
+  return conditions.some(
+    (condition) =>
+      (unsettled ||
+        reading.events.some((event) => event.kept === true && event.type === condition.event)) &&
+      automationConditionConcerns(condition, reading.facts),
+  );
+}
+
 /**
- * Takes the starting point: events after the newest saved one count. A
- * one-time automation that names particular things is also checked against
- * how they are now, and fires at once when its condition already holds. A
- * repeating one waits for the next event. Returns null when a source it needs
- * was not read in this refresh, or needs no new starting point.
+ * Takes the starting point: events after the newest saved one count, and a
+ * deadline runs from here. A one-time automation is also held against how
+ * things are now, and fires at once when that is enough; a repeating one waits
+ * for the next event.
+ *
+ * What could not be read at the starting point is asked again at every later
+ * refresh until it could. Until then the automation goes on with the rest, so
+ * nothing the readable sources publish is lost. A source read late gets its
+ * own starting point: whether what it finds first is old or new is not known.
+ *
+ * `busy` says that a firing is running, which keeps the automation's place.
+ * Returns null when nothing changed.
  */
 export function armEventJob(
   job: EventJob,
   refreshed: readonly RefreshedSource[],
   step: EventStep,
+  busy = false,
 ): { fire: ScheduleFire | null } | null {
   if (job.state !== "active" || job.watch.finished) return null;
   const sources = sourcesOf(job, refreshed);
-  if (!sources || sources.some((entry) => entry.reading.unreadable !== undefined)) return null;
-  if (job.watch.armedAt !== null && !sources.some((entry) => entry.baseline)) return null;
+  if (!sources) return null;
   const { feed, nowMs } = step;
-  disarm(job);
-  job.watch.armedAt = iso(nowMs);
-  job.watch.cursor = feed.head;
-  newRound(job, nowMs);
-  const current = currentEvents(job, sources, step);
-  if (!job.trigger.repeat) {
-    const items = automationWaitItems(job.trigger, feed.types).filter(
-      (item) => item.value !== undefined,
+  const readable = sources.filter((entry) => entry.reading.unreadable === undefined);
+  const unread = sources
+    .filter((entry) => !readable.includes(entry))
+    .map(({ source }) => source.id);
+  const expected = job.watch.start?.unread ?? [];
+  const before = JSON.stringify(job.watch);
+  if (
+    job.watch.armedAt === null ||
+    readable.some((entry) => entry.baseline && !expected.includes(entry.source.id))
+  ) {
+    if (busy) return null;
+    disarm(job);
+    job.watch.armedAt = iso(nowMs);
+    job.watch.cursor = feed.head;
+    job.watch.start = { seq: feed.head, unread };
+    newRound(job, nowMs);
+  } else if (!job.watch.start) {
+    return null;
+  } else {
+    for (const id of expected) {
+      if (!unread.includes(id)) job.watch.skip = { ...job.watch.skip, [id]: feed.head };
+    }
+    job.watch.start.unread = expected.filter((id) => unread.includes(id));
+  }
+  const fire = checkNow(job, readable, step);
+  if (job.watch.finished || isStartKnown(job, readable, feed.types)) delete job.watch.start;
+  if (!fire && JSON.stringify(job.watch) === before && job.state === "active") return null;
+  return { fire };
+}
+
+/** Whether everything the starting point asked about has been read by now. */
+function isStartKnown(
+  job: EventJob,
+  readable: readonly RefreshedSource[],
+  types: readonly AutomationEventType[],
+): boolean {
+  if (job.watch.start?.unread.length) return false;
+  const conditions = conditionsNow(job, types);
+  return !readable.some(({ source, reading }) => {
+    const own = conditions.filter((condition) =>
+      source.types.some((type) => type.name === condition.event),
     );
+    return reading.readings.some((item) => isOpen(job, item, own));
+  });
+}
+
+/** The conditions that are held against how things are now, not only against events. */
+function conditionsNow(
+  job: EventJob,
+  types: readonly AutomationEventType[],
+): AutomationCondition[] {
+  return [
+    ...(job.trigger.repeat ? [] : job.trigger.on),
+    ...(job.trigger.until ?? []).filter((condition) => namesSomething(condition, types)),
+  ];
+}
+
+/** Counts what is already so, except what was published since and is counted as an event. */
+function checkNow(
+  job: EventJob,
+  sources: readonly RefreshedSource[],
+  step: EventStep,
+): ScheduleFire | null {
+  const { feed, nowMs } = step;
+  const same = (left: AutomationEvent, right: AutomationEvent) =>
+    left.type === right.type && left.subject === right.subject;
+  const published = feed
+    .since(job.watch.start?.seq ?? feed.head)
+    .events.filter((event) => !beforeStart(job, event));
+  const deadline = passedDeadline(job, nowMs);
+  const current = currentEvents(job, sources, step).filter(
+    (event) => !published.some((item) => same(item, event)) && !isLate(event, deadline),
+  );
+  if (!job.trigger.repeat) {
+    const items = automationWaitItems(job.trigger, feed.types);
     for (const event of current) {
-      if (collectCurrent(job, items, event, feed.types)) {
-        return { fire: fireNow(job, "already-true", step) };
+      if (event.chain?.includes(job.id)) continue;
+      if (job.watch.done.some((done) => same(done.event, event))) continue;
+      if (collect(job, items, event, `${event.type}:${event.subject}`)) {
+        return fireNow(job, "already-true", step);
       }
     }
   }
@@ -465,22 +717,7 @@ export function armEventJob(
     job.watch.lastEvent = over;
     delete job.watch.deadlineAt;
   }
-  return { fire: null };
-}
-
-/** `collect` over the named items only, against what the whole trigger needs. */
-function collectCurrent(
-  job: EventJob,
-  named: readonly AutomationWaitItem[],
-  event: AutomationEvent,
-  types: readonly AutomationEventType[],
-): boolean {
-  if (named.length === 0) return false;
-  collect(job, named, event);
-  const { wait } = job.trigger;
-  const needed =
-    wait === "any" ? 1 : wait === "all" ? automationWaitItems(job.trigger, types).length : wait;
-  return job.watch.done.length >= needed;
+  return null;
 }
 
 /** What stops the automation from being checked right now, if anything. */

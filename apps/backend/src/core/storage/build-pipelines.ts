@@ -72,6 +72,8 @@ export interface BuildPipelineStanding {
   cancelled: boolean;
   /** Differs after a restart of a finished pipeline. */
   attempt: string;
+  /** When its last session was over or it was cancelled: it cannot have ended before. */
+  endedAfter?: string;
 }
 
 /** Committed control records and the store revision they were read at. */
@@ -642,6 +644,11 @@ export class BuildPipelinesRepository {
     return Object.values(await this.loadBuildPipelines()).flatMap((record) => {
       if (!isRecord(record.snapshot) || typeof record.snapshot.phase !== "string") return [];
       const snapshot = record.snapshot as unknown as BuildPipeline;
+      const sessions = Array.isArray(snapshot.sessions) ? snapshot.sessions : [];
+      const endedAfter = [snapshot.cancelledAt, ...sessions.map((item) => item.completedAt)]
+        .filter((at) => at !== undefined)
+        .sort()
+        .at(-1);
       return [
         {
           id: record.id,
@@ -650,7 +657,8 @@ export class BuildPipelinesRepository {
           phase: snapshot.phase,
           working: isActiveBuildPhase(snapshot.phase),
           cancelled: isCancelledBuildPipeline(snapshot),
-          attempt: `${snapshot.iteration ?? 0}:${Array.isArray(snapshot.sessions) ? snapshot.sessions.length : 0}`,
+          attempt: `${snapshot.iteration ?? 0}:${sessions.length}`,
+          ...(endedAfter ? { endedAfter } : {}),
         },
       ];
     });

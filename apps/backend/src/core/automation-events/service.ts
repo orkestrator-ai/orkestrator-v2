@@ -8,6 +8,7 @@ import { AUTOMATION_LIMITS } from "@orkestrator/protocol/automation-events";
 import { EventCapacityError, type EventLedger } from "./ledger.js";
 import type {
   EventDetails,
+  EventReading,
   EventRefresh,
   EventSource,
   EventTab,
@@ -46,12 +47,20 @@ export interface AutomationEventServiceOptions {
   log?: (warning: AutomationEventWarning, error?: unknown) => void;
 }
 
+/** How reading one source went last, and when it last worked. */
+interface SourceReads {
+  triedAt: number;
+  readAt: number | undefined;
+  /** Things that could not be read when the source itself could. */
+  unreadable: readonly EventReading[];
+}
+
 export class AutomationEventService {
   private readonly now: () => number;
   private readonly byType = new Map<string, EventSource>();
   private readonly stops: Array<() => void> = [];
   private readonly reading = new Map<string, Promise<unknown>>();
-  private readonly lastRead = new Map<string, number>();
+  private readonly reads = new Map<string, SourceReads>();
   private interest: () => ReadonlySet<string> = () => new Set();
   private refreshed: (refresh: EventRefresh) => void | Promise<void> = () => undefined;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -92,15 +101,23 @@ export class AutomationEventService {
     return declared.lookup ? ((await this.byType.get(event)?.choices?.(field, filter)) ?? []) : [];
   }
 
-  /** `trigger` with display names for the values it filters on. */
-  async labelled(trigger: AutomationEventTrigger): Promise<AutomationEventTrigger> {
+  /**
+   * `trigger` with display names for the values it filters on. An owner that
+   * belongs to a project gets no names of what is in another one.
+   */
+  async labelled(
+    trigger: AutomationEventTrigger,
+    projectId?: string,
+  ): Promise<AutomationEventTrigger> {
     const labels = { ...trigger.labels };
     for (const condition of [...trigger.on, ...(trigger.until ?? [])]) {
       const source = this.byType.get(condition.event);
       for (const [field, values] of Object.entries(condition.where ?? {})) {
         for (const value of values) {
           if (labels[value] !== undefined) continue;
-          const label = await source?.label?.(field, value).catch(() => null);
+          const label = await source
+            ?.label?.(field, value, projectId ? { projectId } : {})
+            .catch(() => null);
           if (label) labels[value] = label.slice(0, AUTOMATION_LIMITS.labelMaxChars);
         }
       }
@@ -108,8 +125,14 @@ export class AutomationEventService {
     return { ...trigger, labels };
   }
 
-  async exists(event: string, field: string, value: string): Promise<boolean | null> {
-    return (await this.byType.get(event)?.exists?.(field, value)) ?? null;
+  async exists(
+    event: string,
+    field: string,
+    value: string,
+    projectId?: string,
+  ): Promise<boolean | null> {
+    const filter = projectId ? { projectId } : {};
+    return (await this.byType.get(event)?.exists?.(field, value, filter)) ?? null;
   }
 
   async resolveTarget(event: AutomationEvent, role: string): Promise<EventTab | null> {
@@ -141,16 +164,37 @@ export class AutomationEventService {
     this.options.ledger.recordCauses(causes, chain, this.now());
   }
 
-  /** When every source of `types` was last read, or null when one never was. */
+  /** The automations that led to something about `reading`, oldest first. */
+  chainOf(reading: Pick<EventReading, "environmentId">, causes: readonly string[]): string[] {
+    return this.options.ledger.chainOf(reading, causes);
+  }
+
+  /** When reading every source of `types` was last tried, or null when one never was. */
   sweptAt(types: readonly string[]): number | null {
-    let oldest: number | null = Number.POSITIVE_INFINITY;
+    let oldest = Number.POSITIVE_INFINITY;
     for (const type of types) {
-      const source = this.byType.get(type);
-      const at = source && this.lastRead.get(source.id);
-      if (at === undefined) return null;
-      oldest = Math.min(oldest, at);
+      const reads = this.reads.get(this.byType.get(type)?.id ?? "");
+      if (!reads) return null;
+      oldest = Math.min(oldest, reads.triedAt);
     }
     return Number.isFinite(oldest) ? oldest : null;
+  }
+
+  /** What of `type` could not be read since `sinceMs`: `all` of it, or these things. */
+  unread(type: string, sinceMs: number): "all" | readonly EventReading[] {
+    const reads = this.reads.get(this.byType.get(type)?.id ?? "");
+    return reads?.readAt !== undefined && reads.readAt >= sinceMs ? reads.unreadable : "all";
+  }
+
+  /** Whether the thing `subject` names, with its source in front, was read since `sinceMs`. */
+  readSince(subject: string, sinceMs: number): boolean {
+    const at = subject.indexOf(":");
+    const reads = this.reads.get(subject.slice(0, at));
+    return (
+      reads?.readAt !== undefined &&
+      reads.readAt >= sinceMs &&
+      !reads.unreadable.some((item) => item.subject === subject.slice(at + 1))
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -235,7 +279,10 @@ export class AutomationEventService {
     if (!this.options.isWriter()) return;
     if (!(await this.options.enabled())) {
       // Nothing that happens while the feature is off is ever acted on.
-      this.options.ledger.unfollow(this.options.sources.map((source) => source.id));
+      this.options.ledger.unfollow(
+        this.options.sources.map((source) => source.id),
+        this.now(),
+      );
       return;
     }
     const interest = this.interest();
@@ -244,6 +291,7 @@ export class AutomationEventService {
     );
     this.options.ledger.unfollow(
       this.options.sources.filter((source) => !wanted.includes(source)).map((source) => source.id),
+      this.now(),
     );
     const sources = await Promise.all(wanted.map((source) => this.refreshSource(source)));
     // Read after every source has been applied, so it covers all of them.
@@ -271,7 +319,15 @@ export class AutomationEventService {
             : "It could not be read on this machine",
       };
     }
-    this.lastRead.set(source.id, startedAt);
+    const failed = reading.unreadable !== undefined;
+    const before = this.reads.get(source.id);
+    this.reads.set(source.id, {
+      triedAt: startedAt,
+      readAt: failed ? before?.readAt : startedAt,
+      unreadable: failed
+        ? (before?.unreadable ?? [])
+        : reading.readings.filter((item) => item.unreadable !== undefined),
+    });
     return { source, reading, baseline };
   }
 

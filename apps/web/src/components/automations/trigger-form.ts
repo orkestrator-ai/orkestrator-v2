@@ -105,13 +105,6 @@ export function waitCount(form: TriggerForm, types: readonly AutomationEventType
   return automationWaitItems({ on: form.events.map(conditionInput) }, types).length;
 }
 
-/** Whether it names particular things, so a one-time automation is checked at once. */
-export function namesThings(form: TriggerForm, types: readonly AutomationEventType[]): boolean {
-  return automationWaitItems({ on: form.events.map(conditionInput) }, types).some(
-    (item) => item.value !== undefined,
-  );
-}
-
 /** A condition for `event`, inside `projectId` when the dialog belongs to one. */
 export function conditionFor(type: AutomationEventType, projectId?: string): ConditionForm {
   const scope = projectId ? type.fields.find((field) => field.scope === "project") : undefined;

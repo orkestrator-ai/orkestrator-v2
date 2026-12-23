@@ -28,7 +28,6 @@ import { Z_FULLSCREEN_DIALOG_POPOVER } from "@/constants/z-index";
 import {
   conditionFor,
   emptyCondition,
-  namesThings,
   offeredFields,
   triggerInput,
   typeOf,
@@ -232,9 +231,7 @@ function Summary({
   return (
     <p className="text-xs text-muted-foreground" data-testid="automation-summary">
       {text}
-      {!form.repeat && namesThings(form, types)
-        ? ". If that is already so, it acts as soon as you save."
-        : ""}
+      {form.repeat ? "" : ". If that is already so, it acts as soon as you save."}
     </p>
   );
 }

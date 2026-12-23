@@ -60,7 +60,7 @@ describe("EventLedger", () => {
     const saved = await ledger();
     saved.apply("s", { readings: [reading("a", "1")] }, NOW);
     expect(saved.following("s")).toBe(true);
-    saved.unfollow(["s", "never-followed"]);
+    saved.unfollow(["s", "never-followed"], NOW);
     expect(saved.apply("s", { readings: [reading("a", "2")] }, NOW).published).toBe(0);
     expect(saved.following("s")).toBe(true);
   });
@@ -98,6 +98,49 @@ describe("EventLedger", () => {
     );
     expect(() => saved.apply("s", { readings }, NOW)).toThrow(EventCapacityError);
     expect(saved.following("s")).toBe(false);
+  });
+
+  test("something replaced while full does not leave it stuck", async () => {
+    const saved = await ledger();
+    const full = Array.from({ length: AUTOMATION_LIMITS.maxSubjects }, (_item, index) =>
+      reading(`n${index}`, "1"),
+    );
+    saved.apply("s", { readings: full }, NOW);
+    // One more than fits: refused whole, with nothing published or forgotten.
+    const over = { readings: [...full, reading("new", "1")] };
+    expect(() => saved.apply("s", over, NOW)).toThrow(EventCapacityError);
+    expect(saved.head()).toBe(0);
+    // Replacing one makes room at once.
+    const replaced = { readings: [...full.slice(1), reading("new", "1")] };
+    expect(saved.apply("s", replaced, NOW).published).toBe(1);
+    expect(saved.previous("s", "n0")).toBeNull();
+  });
+
+  test("a refused reading still notes what is gone, so it fits later", async () => {
+    const saved = await ledger();
+    const half = AUTOMATION_LIMITS.maxSubjects / 2;
+    const many = (name: string, count: number) => ({
+      readings: Array.from({ length: count }, (_item, index) => reading(`${name}${index}`, null)),
+    });
+    saved.apply("s", many("a", half), NOW);
+    saved.apply("t", many("b", half), NOW);
+    expect(() => saved.apply("s", many("c", half + 1), NOW)).toThrow(EventCapacityError);
+    // What nobody follows any more is let go as well.
+    saved.unfollow(["t"], NOW);
+    expect(saved.apply("s", many("c", half + 1), NOW).published).toBe(0);
+    saved.apply("s", many("c", 1), NOW + 8 * 24 * 60 * 60_000);
+    expect(saved.previous("t", "b0")).toBeNull();
+    expect(saved.previous("s", "a0")).toBeNull();
+  });
+
+  test("an event only kept is remembered and never published", async () => {
+    const saved = await ledger();
+    const kept = reading("a", "1");
+    kept.events[0] = { ...kept.events[0]!, kept: true } as never;
+    saved.apply("s", { readings: [reading("a", null)] }, NOW);
+    expect(saved.apply("s", { readings: [kept] }, NOW).published).toBe(0);
+    expect(saved.apply("s", { readings: [reading("a", "1")] }, NOW).published).toBe(0);
+    expect(saved.apply("s", { readings: [reading("a", "2")] }, NOW).published).toBe(1);
   });
 
   test("attributes an event to the automations behind its request and its environment", async () => {

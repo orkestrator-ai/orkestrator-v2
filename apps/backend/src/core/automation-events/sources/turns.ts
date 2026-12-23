@@ -138,6 +138,8 @@ export class TurnsSource implements EventSource {
   readonly id = "turns";
   readonly types = [ENDED, WAITING];
   private readonly now: () => number;
+  /** When the last read of this process began: an outcome recorded since is fresh. */
+  private readAt: number | null = null;
   private changed: (() => void) | null = null;
   private recheck: ReturnType<typeof setTimeout> | null = null;
 
@@ -160,6 +162,7 @@ export class TurnsSource implements EventSource {
   }
 
   async read(context: ReadContext) {
+    const startedAt = this.now();
     const [sessions, environments] = await Promise.all([
       this.host.storage.listNativeAgentSessions(),
       this.host.storage.loadEnvironments(),
@@ -173,6 +176,7 @@ export class TurnsSource implements EventSource {
         readings.push(await this.readSession(session, tab, environment, context));
       }
     }
+    this.readAt = startedAt;
     return { readings };
   }
 
@@ -213,9 +217,17 @@ export class TurnsSource implements EventSource {
       memory,
     });
 
-    const asked = environment.pendingUserRequests?.find((item) => item.tabId === tab.tabId)?.id;
+    // The turn reported last, for as long as the agent is not idle: it is not
+    // finished now, but the same turn is not reported a second time either.
+    const told = previous?.keys[ENDED.name];
+    const kept: ReadingEvent[] =
+      told === undefined
+        ? []
+        : [{ type: ENDED.name, key: told, summary: `${who} finished before`, kept: true }];
+
+    const asked = environment.pendingUserRequests?.find((item) => item.tabId === tab.tabId);
     if (activity === "waiting" || asked) {
-      const wait = asked ?? `turn:${request ?? ""}`;
+      const wait = asked?.id ?? `turn:${request ?? ""}`;
       const known = previous?.memory.wait === wait ? previous.memory.waitSince : undefined;
       const since = known ?? new Date(this.now()).toISOString();
       const left = Date.parse(since) + WAITING_SETTLE_MS - this.now();
@@ -223,13 +235,21 @@ export class TurnsSource implements EventSource {
       return reading(
         "waiting",
         left > 0
-          ? []
+          ? kept
           : [
+              ...kept,
               {
                 type: WAITING.name,
                 key: `${wait}@${since}`,
                 summary: `${who} is waiting for an answer`,
                 causes,
+                ...(asked && Number.isFinite(Date.parse(asked.since))
+                  ? {
+                      occurredAt: new Date(
+                        Date.parse(asked.since) + WAITING_SETTLE_MS,
+                      ).toISOString(),
+                    }
+                  : {}),
               },
             ],
         { wait, waitSince: since },
@@ -240,7 +260,7 @@ export class TurnsSource implements EventSource {
     if (outcome === null) {
       const stopped = environment.environmentType !== "local" && environment.status !== "running";
       return {
-        ...reading("working", []),
+        ...reading("working", kept),
         ...(request && stopped && activity === "unknown"
           ? { unreadable: "Its environment is not running, so whether it finished is not known" }
           : {}),
@@ -248,19 +268,19 @@ export class TurnsSource implements EventSource {
         ...(activity === "unknown" && previous?.keys[WAITING.name] ? { deferred: true } : {}),
       };
     }
-    const key = request ?? "";
-    // Once reported, a prompt queued afterwards does not take it back.
-    const reported = previous?.keys[ENDED.name] === key;
-    if (!reported && (activity === "working" || (await this.busy(session)))) {
-      return reading("working", []);
-    }
+    if (activity === "working" || (await this.busy(session))) return reading("working", kept);
+    const observedAt = Date.parse(recordedOutcome(session, requests)?.observedAt ?? "");
     return reading(`ended:${outcome}`, [
       {
         type: ENDED.name,
-        key,
+        key: request ?? "",
         facts: { outcome },
         summary: `${who} ${OUTCOME_TEXT[outcome]}`,
         causes,
+        // After a restart an old end is recorded as if it were new.
+        ...(this.readAt !== null && observedAt >= this.readAt
+          ? { occurredAt: new Date(observedAt).toISOString() }
+          : {}),
       },
     ]);
   }
@@ -315,25 +335,33 @@ export class TurnsSource implements EventSource {
     );
   }
 
-  async label(field: string, value: string): Promise<string | null> {
-    if (field !== sessionField.name) return places.label(this.host.storage, field, value);
-    const found = await this.find(value);
+  async label(
+    field: string,
+    value: string,
+    filter: { projectId?: string } = {},
+  ): Promise<string | null> {
+    if (field !== sessionField.name) return places.label(this.host.storage, field, value, filter);
+    const found = await this.find(value, filter);
     return found
       ? `${shortName(found.environment.name)} · ${AGENT_PLATFORM_LABELS[found.session.agent]}`
       : null;
   }
 
-  async exists(field: string, value: string): Promise<boolean | null> {
-    if (field !== sessionField.name) return places.exists(this.host.storage, field, value);
-    return (await this.find(value)) !== null;
+  async exists(
+    field: string,
+    value: string,
+    filter: { projectId?: string } = {},
+  ): Promise<boolean | null> {
+    if (field !== sessionField.name) return places.exists(this.host.storage, field, value, filter);
+    return (await this.find(value, filter)) !== null;
   }
 
   async resolveTarget(event: { facts: Record<string, string> }) {
     return parseSessionValue(event.facts.session ?? "");
   }
 
-  private async find(value: string) {
-    const environments = await this.host.storage.loadEnvironments();
+  private async find(value: string, filter: { projectId?: string }) {
+    const environments = await environmentsOf(this.host.storage, filter);
     for (const session of await this.host.storage.listNativeAgentSessions()) {
       const tab = tabOf(session);
       if (!tab || sessionValue(tab) !== value) continue;
@@ -353,6 +381,9 @@ const OUTCOME_TEXT: Record<Outcome, string> = {
   unknown: "is no longer working",
 };
 
+const recordedOutcome = (session: PersistedNativeAgentSession, requests: readonly string[]) =>
+  session.turnOutcomes?.findLast((item) => requests.includes(item.requestId));
+
 /** How the newest turn ended, or null while that is not settled. */
 function turnOutcome(
   session: PersistedNativeAgentSession,
@@ -361,7 +392,7 @@ function turnOutcome(
 ): Outcome | null {
   if (requests.length === 0) return null;
   if (requests.some((id) => session.interruptedRequestIds?.includes(id))) return "stopped";
-  const recorded = session.turnOutcomes?.findLast((item) => requests.includes(item.requestId));
+  const recorded = recordedOutcome(session, requests);
   if (recorded) return recorded.outcome;
   const { activityTurn } = session;
   const settled =

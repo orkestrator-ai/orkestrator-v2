@@ -10,6 +10,7 @@ import {
   AutomationEventService,
   type EventReading,
   type EventSource,
+  type ReadingEvent,
   type SourceReading,
 } from "../automation-events/index.js";
 import { StorageService } from "../storage/service.js";
@@ -125,8 +126,11 @@ export const KILN_TEMPLATES: AutomationTemplate[] = [
 
 /** A source whose state the test sets by hand. */
 export class KilnSource implements EventSource {
-  readonly id = "kilns";
-  readonly types = KILN_TYPES;
+  constructor(
+    readonly id = "kilns",
+    readonly types: readonly AutomationEventType[] = KILN_TYPES,
+  ) {}
+
   readonly kilns = new Map<string, EventReading>();
   unreadable: string | undefined;
   detail: string | null = null;
@@ -151,9 +155,12 @@ export class KilnSource implements EventSource {
     kiln: string,
     type: string | null,
     key = "1",
-    more: Partial<EventReading> & { eventFacts?: Record<string, string>; causes?: string[] } = {},
+    more: Partial<EventReading> &
+      Pick<ReadingEvent, "causes" | "occurredAt" | "kept"> & {
+        eventFacts?: Record<string, string>;
+      } = {},
   ): void {
-    const { eventFacts, causes, ...reading } = more;
+    const { eventFacts, causes, occurredAt, kept, ...reading } = more;
     const projectId = reading.projectId ?? "p1";
     this.kilns.set(kiln, {
       subject: kiln,
@@ -168,6 +175,8 @@ export class KilnSource implements EventSource {
               summary: `${type} in ${kiln}`,
               ...(eventFacts ? { facts: eventFacts } : {}),
               ...(causes ? { causes } : {}),
+              ...(occurredAt ? { occurredAt } : {}),
+              ...(kept ? { kept } : {}),
             },
           ]
         : [],
@@ -175,12 +184,24 @@ export class KilnSource implements EventSource {
     });
   }
 
-  async exists(_field: string, value: string): Promise<boolean> {
-    return !value.startsWith("gone");
+  /** Kilns only one project may know of; the others are everybody's. */
+  readonly owned = new Map<string, string>();
+
+  private hidden(value: string, filter?: { projectId?: string }): boolean {
+    const project = this.owned.get(value);
+    return project !== undefined && !!filter?.projectId && filter.projectId !== project;
   }
 
-  async label(_field: string, value: string): Promise<string | null> {
-    return value.startsWith("k") ? `Kiln ${value.slice(1)}` : null;
+  async exists(_field: string, value: string, filter?: { projectId?: string }): Promise<boolean> {
+    return !value.startsWith("gone") && !this.hidden(value, filter);
+  }
+
+  async label(
+    _field: string,
+    value: string,
+    filter?: { projectId?: string },
+  ): Promise<string | null> {
+    return value.startsWith("k") && !this.hidden(value, filter) ? `Kiln ${value.slice(1)}` : null;
   }
 
   async resolveTarget() {

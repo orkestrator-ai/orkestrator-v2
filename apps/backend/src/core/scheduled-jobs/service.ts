@@ -328,7 +328,10 @@ export class ScheduledJobService {
       head: events.head(),
       since: (cursor) => events.since(cursor),
       sweptAt: (types) => events.sweptAt(types),
+      unread: (type, sinceMs) => events.unread(type, sinceMs),
+      readSince: (subject, sinceMs) => events.readSince(subject, sinceMs),
       changedSince: (subject, since) => events.changedSince(subject, since),
+      chainOf: (reading, causes) => events.chainOf(reading, causes),
     };
   }
 
@@ -373,9 +376,8 @@ export class ScheduledJobService {
           const next = cloneJob(current) as EventJob;
           // A running fire keeps its automation's place until it is over.
           const busy = next.fires.some((item) => item.state === "running");
-          const armed = busy
-            ? null
-            : armEventJob(next, refresh.sources, { feed, nowMs: now, token: this.token });
+          const step = { feed, nowMs: now, token: this.token };
+          const armed = armEventJob(next, refresh.sources, step, busy);
           const changed = recordHealth(next, problem, now);
           if (!armed && !changed) return { result: null };
           finishJobIfDone(next);
@@ -399,8 +401,14 @@ export class ScheduledJobService {
   ): Promise<{ message: string; failedRead: boolean } | null> {
     const unread = eventJobProblem(job, refresh.sources, feed.types);
     if (unread) return { message: unread, failedRead: true };
+    const projectId = scheduleOwnerProjectId(job.owner);
     for (const item of outstandingItems(job, feed.types)) {
-      const exists = await this.options.events?.exists(item.event, item.field!, item.value!);
+      const exists = await this.options.events?.exists(
+        item.event,
+        item.field!,
+        item.value!,
+        projectId,
+      );
       if (exists === false) {
         return {
           message: `${item.label} no longer exists, so it cannot happen.`,
@@ -471,8 +479,10 @@ export class ScheduledJobService {
       const attention = nextAttentionAt(job, this.eventProgress(job, feed));
       if (attention === null) continue;
       if (isEventJob(job) && attention <= now && this.seenHead.get(job.id) === feed?.head) {
-        // A deadline passed and waits for a sweep from after it.
-        this.options.events?.refresh();
+        // Something is due and waits for a sweep from after it. When that sweep
+        // came and could not read it, the next ordinary one looks again.
+        const swept = feed?.sweptAt(automationTriggerEvents(job.trigger)) ?? 0;
+        if (swept < attention) this.options.events?.refresh();
         continue;
       }
       delay = Math.min(delay, Math.max(0, attention - now));
@@ -584,7 +594,7 @@ export class ScheduledJobService {
   ): Promise<void> {
     const filled = this.fillTemplate(owner, input);
     const action = normalizeAction(filled.action);
-    const trigger = filled.on ? await this.eventTrigger(filled) : undefined;
+    const trigger = filled.on ? await this.eventTrigger(owner, filled) : undefined;
     if (trigger) this.assertRole(action, trigger);
     await this.options.executor.validate(owner, action, trigger);
   }
@@ -628,7 +638,7 @@ export class ScheduledJobService {
     const filled = this.fillTemplate(owner, input);
     const action = normalizeAction(filled.action);
     const trigger = filled.on
-      ? await this.eventTrigger(filled)
+      ? await this.eventTrigger(owner, filled)
       : normalizeScheduleTrigger(input, timeZone, now);
     assertSelfTimerDelay(owner, action, trigger, now);
     this.assertRole(action, trigger);
@@ -726,6 +736,7 @@ export class ScheduledJobService {
   }
 
   private async eventTrigger(
+    owner: ScheduleOwner,
     input: ScheduleTriggerInput & { on?: AutomationTriggerInput },
   ): Promise<ScheduleTrigger> {
     if (
@@ -739,7 +750,10 @@ export class ScheduledJobService {
     const events = this.options.events;
     if (!events) throw new ScheduleInputError("Events are unavailable on this backend");
     try {
-      return await events.labelled(normalizeAutomationTrigger(input.on, events.types()));
+      return await events.labelled(
+        normalizeAutomationTrigger(input.on, events.types()),
+        scheduleOwnerProjectId(owner),
+      );
     } catch (error) {
       if (error instanceof AutomationInputError) throw new ScheduleInputError(error.message);
       throw error;
@@ -795,7 +809,7 @@ export class ScheduledJobService {
     if (isAutomationTemplateUse(input.on)) {
       throw new ScheduleInputError("A template is for a new automation; give events instead");
     }
-    const trigger = input.on ? await this.eventTrigger(input) : undefined;
+    const trigger = input.on ? await this.eventTrigger(existing.owner, input) : undefined;
     if (action || trigger) this.assertRole(action ?? existing.action, trigger ?? existing.trigger);
     if (action) {
       if (scheduleOwnerKey(actor) !== existing.ownerKey) {
@@ -1043,6 +1057,18 @@ function canManage(actor: ScheduleActor, job: ScheduledJob): boolean {
   }
 }
 
+/**
+ * The environments a job acts in or writes to. Wider than
+ * `scheduleActionEnvironmentIds`, which decides what pauses with an
+ * environment: a message to a closed tab reaches a person instead.
+ */
+function reachedEnvironmentIds(job: ScheduledJob): string[] {
+  const { action } = job;
+  return action.kind === "tell" && action.to.kind === "tab"
+    ? [action.to.environmentId]
+    : scheduleActionEnvironmentIds(action);
+}
+
 function matches(job: ScheduledJob, filter: ScheduleListFilter): boolean {
   if (filter.state && job.state !== filter.state) return false;
   if (filter.ownerKind && job.owner.kind !== filter.ownerKind) return false;
@@ -1050,8 +1076,7 @@ function matches(job: ScheduledJob, filter: ScheduleListFilter): boolean {
     const projects = [scheduleOwnerProjectId(job.owner), scheduleActionProjectId(job.action)];
     const environments = filter.projectEnvironmentIds;
     const targetsEnvironment =
-      environments !== undefined &&
-      scheduleActionEnvironmentIds(job.action).some((id) => environments.has(id));
+      environments !== undefined && reachedEnvironmentIds(job).some((id) => environments.has(id));
     const watches =
       job.trigger.kind === "event" &&
       job.trigger.on.some((condition) =>
@@ -1063,9 +1088,7 @@ function matches(job: ScheduledJob, filter: ScheduleListFilter): boolean {
   }
   if (filter.environmentId) {
     const owned = job.owner.kind === "agent" && job.owner.environmentId === filter.environmentId;
-    if (!owned && !scheduleActionEnvironmentIds(job.action).includes(filter.environmentId)) {
-      return false;
-    }
+    if (!owned && !reachedEnvironmentIds(job).includes(filter.environmentId)) return false;
   }
   return true;
 }

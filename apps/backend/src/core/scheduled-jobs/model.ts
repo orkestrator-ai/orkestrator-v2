@@ -17,6 +17,7 @@ import {
   isEventJob,
   pushNotice,
   type EventFeed,
+  type EventJob,
 } from "./event-model.js";
 
 /**
@@ -134,6 +135,7 @@ export function claimDueFire(
         message: `The backend running this fire stopped ${running.interruptions} times before it finished`,
       };
       delete running.claimedBy;
+      if (isEventJob(next)) noteFailure(next, running, running.error.message, nowMs);
       finishIfDone(next);
       touch(next, nowMs);
       return { job: next, fire: null };
@@ -244,6 +246,26 @@ export function claimDueFire(
   return { job: next, fire };
 }
 
+/** The event is spent, so an action that failed for good must not go unseen. */
+function noteFailure(
+  job: EventJob,
+  fire: ScheduleFire,
+  message: string,
+  nowMs: number,
+  paused = false,
+): void {
+  const what = fire.cause?.events.at(-1)?.summary;
+  pushNotice(
+    job,
+    {
+      kind: paused ? "paused" : "result",
+      title: paused ? `“${job.name}” was paused` : `“${job.name}” could not act`,
+      body: `${what ? `It fired for: ${what}. ` : ""}${message}`,
+    },
+    nowMs,
+  );
+}
+
 /** Refreshes the heartbeat of a fire this backend still holds. */
 export function heartbeatFire(
   job: ScheduledJob,
@@ -319,18 +341,8 @@ export function settleFire(
       fire.finishedAt = iso(nowMs);
     }
     if (result.pause) pauseJob(next, result.pause, result.error.message, nowMs, false);
-    // The event is spent, so an action that failed for good must not go unseen.
     if (isEventJob(next) && (fire.state as string) !== "pending") {
-      const what = fire.cause?.events.at(-1)?.summary;
-      pushNotice(
-        next,
-        {
-          kind: result.pause ? "paused" : "result",
-          title: result.pause ? `“${next.name}” was paused` : `“${next.name}” could not act`,
-          body: `${what ? `It fired for: ${what}. ` : ""}${result.error.message}`,
-        },
-        nowMs,
-      );
+      noteFailure(next, fire, result.error.message, nowMs, result.pause !== undefined);
     }
   }
   finishIfDone(next);

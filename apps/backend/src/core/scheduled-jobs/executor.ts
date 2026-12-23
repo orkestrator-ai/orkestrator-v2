@@ -1052,6 +1052,9 @@ const ALREADY_SENT: FireResult = {
   outcome: { summary: "already sent before the backend restarted" },
 };
 
+/** Refusals that are about the request key. Any other conflict means nothing was sent. */
+const REUSED_KEY_CODES = new Set(["request-conflict", "idempotency-conflict"]);
+
 /**
  * Whether a refusal means an earlier attempt of this firing went through
  * before the backend running it stopped. The outside text in a message is read
@@ -1061,7 +1064,7 @@ const ALREADY_SENT: FireResult = {
 function alreadySent(error: { code: string; message: string }, fire: ScheduleFire): boolean {
   return (
     (fire.interruptions ?? 0) > 0 &&
-    (/conflict/.test(error.code) || /was already used/i.test(error.message))
+    (REUSED_KEY_CODES.has(error.code) || /was already used/i.test(error.message))
   );
 }
 

@@ -52,11 +52,20 @@ export function eventFacts(fire: ScheduleFire): string[] {
   if (!cause) return [];
   const more = cause.total - cause.events.length;
   return [
-    ...(cause.reason === "deadline" ? ["Time ran out before everything had happened."] : []),
+    ...(cause.reason === "deadline"
+      ? [
+          cause.unchecked?.length
+            ? "Time ran out, and not everything could be checked."
+            : "Time ran out before everything had happened.",
+        ]
+      : []),
     ...(cause.reason === "manual" ? ["It was run by hand; the last event is shown."] : []),
     ...cause.events.map((event) => `${event.summary} (${event.at})`),
     ...(more > 0 ? [`and ${more} more`] : []),
     ...(cause.outstanding ?? []).map((item) => `Had not happened: ${item}`),
+    ...(cause.unchecked ?? []).map(
+      (item) => `Could not be checked, so it may have happened: ${item}`,
+    ),
   ];
 }
 

@@ -14,7 +14,7 @@ import type {
  * add one is in `docs/architecture/automations.md`.
  */
 
-/** One event type that is true of a subject right now. */
+/** One event type that is true of a subject right now, or was last reported of it. */
 export interface ReadingEvent {
   type: string;
   /**
@@ -29,6 +29,17 @@ export interface ReadingEvent {
   summary: string;
   /** Request keys (`request:<id>`) of whatever started this, if known. */
   causes?: string[];
+  /**
+   * The earliest it can have happened, when that is recorded. A deadline
+   * passed before then fires first. Never the time it was noticed.
+   */
+  occurredAt?: string;
+  /**
+   * This was reported before and is not known to be true now, or somebody is
+   * already dealing with it. Its key is remembered so the same occurrence is
+   * not published again, but it does not count as being so.
+   */
+  kept?: true;
 }
 
 export interface EventReading {
@@ -40,7 +51,7 @@ export interface EventReading {
   facts: Record<string, string>;
   /** Changes whenever anything about the subject moves, event or not. */
   state: string;
-  /** Every declared event that is true now. */
+  /** Every declared event that is true now, and those only `kept`. */
   events: ReadingEvent[];
   /** Small content-free notes the source wants back at the next reading. */
   memory?: Record<string, string>;
@@ -91,10 +102,13 @@ export interface EventSource {
   watch?(changed: () => void): () => void;
   /** Current values of a field declared `lookup`. */
   choices?(field: string, filter: { projectId?: string }): Promise<AutomationChoice[]>;
-  /** A short display name for a stored value, without outside text. */
-  label?(field: string, value: string): Promise<string | null>;
-  /** Whether what an identifying value names still exists; null when unknown. */
-  exists?(field: string, value: string): Promise<boolean | null>;
+  /**
+   * A short display name for a stored value, without outside text. With a
+   * project, something of another project gets the answer something absent gets.
+   */
+  label?(field: string, value: string, filter?: { projectId?: string }): Promise<string | null>;
+  /** Whether what an identifying value names still exists; null when unknown. Scoped like `label`. */
+  exists?(field: string, value: string, filter?: { projectId?: string }): Promise<boolean | null>;
   /** The open tab in a declared role, or null when it is gone. */
   resolveTarget?(
     event: AutomationEvent,

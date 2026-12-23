@@ -6,6 +6,8 @@ import type { BuildPipelineStanding } from "../../storage/index.js";
 import type { EventReading, EventSource, ReadContext } from "../types.js";
 import {
   environmentField,
+  isWithin,
+  latestTime,
   offered,
   onChange,
   places,
@@ -96,6 +98,8 @@ interface Standing {
   environmentId?: string;
   /** Null while it is not over. */
   ended: { result: Result; key: string } | null;
+  /** The earliest it can have ended, when that is recorded. */
+  endedAfter?: string | undefined;
   /** Between two states that belong together: keep what was known. */
   between?: boolean;
   state: string;
@@ -140,6 +144,7 @@ export class WorkflowsSource implements EventSource {
                   facts: { result: item.ended.result },
                   summary: `${KIND_LABELS[item.kind]}${name ? ` in “${name}”` : ""} ${RESULT_TEXT[item.ended.result]}`,
                   causes: [`run:${item.id}`],
+                  ...(item.endedAfter ? { occurredAt: item.endedAfter } : {}),
                 },
               ]
             : [],
@@ -149,7 +154,7 @@ export class WorkflowsSource implements EventSource {
     };
   }
 
-  private async standings(): Promise<Standing[]> {
+  private async standings(filter: { projectId?: string } = {}): Promise<Standing[]> {
     const { storage } = this.host;
     const [builds, reviews, runs] = await Promise.all([
       storage.listBuildPipelineStates(),
@@ -173,7 +178,7 @@ export class WorkflowsSource implements EventSource {
       ...builds.map(buildStanding),
       ...reviewed,
       ...runs.filter((run) => !run.mock && !views.has(run.id)).map(graphStanding),
-    ];
+    ].filter((item) => isWithin(filter, item.projectId));
   }
 
   async choices(field: string, filter: { projectId?: string }) {
@@ -183,9 +188,7 @@ export class WorkflowsSource implements EventSource {
     const names = new Map(
       (await this.host.storage.loadEnvironments()).map((item) => [item.id, item.name]),
     );
-    const standings = (await this.standings()).filter(
-      (item) => !filter.projectId || item.projectId === filter.projectId,
-    );
+    const standings = await this.standings(filter);
     return offered(
       // Those still running first: there is little to wait for in the others.
       standings
@@ -199,17 +202,25 @@ export class WorkflowsSource implements EventSource {
     );
   }
 
-  async label(field: string, value: string): Promise<string | null> {
-    if (field !== workflowField.name) return places.label(this.host.storage, field, value);
-    const found = (await this.standings()).find((item) => item.id === value);
+  async label(
+    field: string,
+    value: string,
+    filter: { projectId?: string } = {},
+  ): Promise<string | null> {
+    if (field !== workflowField.name) return places.label(this.host.storage, field, value, filter);
+    const found = (await this.standings(filter)).find((item) => item.id === value);
     if (!found) return null;
     const environments = await this.host.storage.loadEnvironments();
     return workflowLabel(found, environments.find((item) => item.id === found.environmentId)?.name);
   }
 
-  async exists(field: string, value: string): Promise<boolean | null> {
-    if (field !== workflowField.name) return places.exists(this.host.storage, field, value);
-    return (await this.standings()).some((item) => item.id === value);
+  async exists(
+    field: string,
+    value: string,
+    filter: { projectId?: string } = {},
+  ): Promise<boolean | null> {
+    if (field !== workflowField.name) return places.exists(this.host.storage, field, value, filter);
+    return (await this.standings(filter)).some((item) => item.id === value);
   }
 }
 
@@ -232,6 +243,7 @@ function buildStanding(build: BuildPipelineStanding): Standing {
     projectId: build.projectId,
     environmentId: build.environmentId,
     ended: result && { result, key: `${result}:${build.attempt}` },
+    endedAfter: build.endedAfter,
     state: `${build.phase}:${build.attempt}`,
   };
 }
@@ -274,6 +286,11 @@ function reviewStanding(
     projectId,
     environmentId,
     ended,
+    endedAfter: latestTime(
+      [snapshot.reviewSession, snapshot.addressFindingsSession].map(
+        (session) => (session as { completedAt?: unknown } | undefined)?.completedAt,
+      ),
+    ),
     ...(between ? { between } : {}),
     state: `${String(phase)}:${status?.key ?? ""}`,
   };
@@ -292,6 +309,7 @@ function graphStanding(run: GraphRun): Standing {
     projectId: run.projectId,
     ...(run.environmentId ? { environmentId: run.environmentId } : {}),
     ended: result && { result, key: `${result}:${run.finishedAt ?? ""}` },
+    endedAfter: latestTime([run.finishedAt]),
     state: `${run.status}:${run.activations.length}`,
   };
 }

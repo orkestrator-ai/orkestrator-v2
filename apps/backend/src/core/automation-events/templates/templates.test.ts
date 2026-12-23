@@ -292,6 +292,24 @@ describe("tell me when all of these agents finish", () => {
     expect(saved.watch!.notices).toMatchObject([{ kind: "result", channel: "alerts" }]);
   });
 
+  test("waits for one that finished before and works again", async () => {
+    const bench = await open();
+    await bench.service.create(OPERATOR, {
+      on: { events: [{ event: "turn.ended" }], repeat: true },
+      action: { kind: "tell", to: { kind: "owner" }, message: "Finished" },
+    });
+    await bench.step();
+    bench.machine.activities.set("env-e1:opener", "working");
+    const { job } = await bench.service.create(OPERATOR, use("agents-finished", { agents }));
+    await bench.step();
+    expect(bench.job(job.id).fires).toEqual([]);
+    working(bench.machine, 0);
+    await bench.step();
+    finish(bench.machine, 0);
+    await bench.step();
+    expect(bench.job(job.id).fires).toHaveLength(1);
+  });
+
   test("finds what finished while the backend was stopped, and fires once", async () => {
     const first = await open();
     working(first.machine, 0);

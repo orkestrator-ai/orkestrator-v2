@@ -34,7 +34,7 @@ function FlameIcon({ lit }: { lit: boolean }) {
 }
 
 function KeepAwakeToggle({ api, mobile }: { api: KeepAwakeApi; mobile: boolean }) {
-  const { enabled, toggle } = useKeepAwake(api);
+  const { enabled, unreadable, toggle } = useKeepAwake(api);
   const lit = enabled === true;
   return (
     <Tooltip>
@@ -42,22 +42,39 @@ function KeepAwakeToggle({ api, mobile }: { api: KeepAwakeApi; mobile: boolean }
         <Button
           variant="ghost"
           size={mobile ? "sm" : "icon"}
-          className={cn("h-8 gap-1", !mobile && "w-8 text-muted-foreground hover:text-foreground")}
-          aria-label="Keep this computer awake"
-          aria-pressed={lit}
-          disabled={enabled === null}
+          className={cn(
+            "h-8 gap-1",
+            !mobile && "w-8 text-muted-foreground hover:text-foreground",
+            unreadable && "opacity-50",
+          )}
+          // Unknown is not "off": the button then only offers to read it again.
+          aria-label={
+            unreadable ? "Check whether this computer is kept awake" : "Keep this computer awake"
+          }
+          aria-pressed={enabled ?? undefined}
+          disabled={enabled === null && !unreadable}
           onClick={toggle}
+          // The tools stay open, because the flame is the only sign that it worked.
+          data-keep-mobile-tools-open={mobile || undefined}
         >
           <FlameIcon lit={lit} />
-          {mobile && <span className="truncate text-xs">Keep awake</span>}
+          {mobile && (
+            <span className="truncate text-xs">
+              {unreadable ? "Check keep awake" : "Keep awake"}
+            </span>
+          )}
         </Button>
       </TooltipTrigger>
       <TooltipContent side="bottom" className="max-w-72 space-y-1 text-pretty">
-        <p className="font-medium">Keep awake is {lit ? "on" : "off"}</p>
+        <p className="font-medium">
+          {enabled === null ? "Keep awake is unknown" : `Keep awake is ${lit ? "on" : "off"}`}
+        </p>
         <p className="text-muted-foreground">
-          {lit
-            ? "This computer stays awake while Orkestrator is open. The screen can still turn off."
-            : "This computer sleeps as normal. Turn on to keep it awake while Orkestrator is open."}
+          {enabled === null
+            ? "Orkestrator could not read whether this computer is kept awake. Click to try again."
+            : lit
+              ? "This computer stays awake while Orkestrator is open. The screen can still turn off."
+              : "This computer sleeps as normal. Turn on to keep it awake while Orkestrator is open."}
         </p>
         <p className="text-muted-foreground">
           It is the computer running the app, not another machine you are viewing. Closing the lid

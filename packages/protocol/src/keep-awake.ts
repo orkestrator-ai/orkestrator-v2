@@ -12,9 +12,10 @@ export const KEEP_AWAKE_CHANNELS = {
 
 /**
  * Why the switch is off although it was asked to be on: the system refused, or
- * (Linux) this desktop runs no service that takes such a request.
+ * (Linux) this desktop runs no service that takes such a request, or whether
+ * it runs one could not be found out.
  */
-export type KeepAwakeFailure = "refused" | "no-service";
+export type KeepAwakeFailure = "refused" | "no-service" | "unknown-service";
 
 export interface KeepAwakeState {
   /** Whether this computer is being kept awake now. */
@@ -24,6 +25,11 @@ export interface KeepAwakeState {
    * or (once, to the first window that asks) restoring it as the app started.
    */
   failure?: KeepAwakeFailure;
+  /**
+   * Set only in the answer to a request whose outcome could not be saved:
+   * `enabled` holds now, but the next start uses the choice saved before it.
+   */
+  unsaved?: true;
 }
 
 /** `window.orkestrator.keepAwake`; absent outside the desktop app. */

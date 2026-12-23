@@ -36,16 +36,29 @@ A window reads the state when it mounts and follows `changed` broadcasts, which
 go to every window. Requests run one at a time in main, so two windows cannot
 start two blockers. The control is absent when the preload API is.
 
+When that first read fails, the state is unknown, not off: the button is dimmed,
+has no pressed state and is named "Check whether this computer is kept awake".
+A click reads again and switches nothing; a broadcast also makes it known. A
+broadcast takes down any keep-awake message in the window, because the switch
+has changed since.
+
+In a narrow window the switch is in the tools popover, which stays open on its
+click: the flame there is the only sign that it worked.
+
 The choice is `keep-awake.json` in the desktop's data directory. It is written
 at the click, not at quit, so a crash or an update keeps it. A missing or
 unreadable file means off.
+
+When it cannot be written, the switch still changes and the answer carries
+`unsaved`. The window that asked warns that the next start may use the earlier
+choice.
 
 ## When it cannot be turned on
 
 The flame stays out and a message says that it could not be turned on, and why:
 
 - `refused`: Electron did not start the blocker.
-- `no-service`: Linux only, see below.
+- `no-service` and `unknown-service`: Linux only, see below.
 
 A click that fails saves "off". A restore that fails at startup keeps the saved
 "on", tells the first window that asks, and tries again at the next start.
@@ -59,10 +72,11 @@ Electron asks `org.gnome.SessionManager` when it is running, otherwise
 it asks nobody, yet `powerSaveBlocker.isStarted()` still returns true, so the
 flame would light for nothing.
 
-Main therefore checks with `busctl` whether either service is on the session
-bus before it starts the blocker. When neither is, the switch reports
-`no-service`. When the bus cannot be asked (no `busctl`, a timeout), the answer
-is unknown and Electron decides.
+Main therefore checks whether either service is on the session bus before it
+starts the blocker. It asks with `busctl`, and with `dbus-send` when `busctl` is
+missing or fails. When neither service is there, the switch reports
+`no-service`. When neither tool gives an answer, it reports `unknown-service`
+and stays off: Electron's own answer cannot tell the two cases apart.
 
 Desktops that run only a compositor, such as Hyprland or Sway, usually have
 neither service, so the switch refuses there. Holding a
@@ -80,6 +94,8 @@ button is a toggle named "Keep this computer awake" with `aria-pressed`.
 
 - `apps/desktop/tests/keep-awake.test.ts`: blocker, saved choice, quit, refusal
   and the Linux check, with a fake `powerSaveBlocker`.
+- `apps/desktop/tests/main-keep-awake-wiring.test.ts`: main builds the switch,
+  hands it to IPC and restores the choice before the first window.
 - `apps/web/src/components/layout/KeepAwakeButton.test.tsx` and
   `e2e/KeepAwake.spec.ts`: the control, its messages and its motion.
 - `e2e/agent-testing/keep-awake-electron.spec.ts`: a real Electron process with

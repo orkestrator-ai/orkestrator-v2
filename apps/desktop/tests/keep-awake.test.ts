@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
@@ -124,13 +124,39 @@ describe("the keep-awake switch", () => {
     expect(await next.keepAwake.get()).toEqual({ enabled: false });
   });
 
-  test("a desktop with no service to ask is a refusal; an unknown one is left to Electron", async () => {
+  test("a desktop with no service to ask, or an unknown one, is a refusal Electron never sees", async () => {
     logs = captureLogs();
     const none = harness(undefined, { hasSleepService: async () => false });
     expect(await none.keepAwake.set(true)).toEqual({ enabled: false, failure: "no-service" });
     expect(none.blocker.types).toEqual([]);
+    // Electron would report this blocker as started although nothing took it.
     const unknown = harness(undefined, { hasSleepService: async () => null });
-    expect(await unknown.keepAwake.set(true)).toEqual({ enabled: true });
+    expect(await unknown.keepAwake.set(true)).toEqual({
+      enabled: false,
+      failure: "unknown-service",
+    });
+    expect(unknown.blocker.types).toEqual([]);
+    expect(unknown.told).toEqual([]);
+    expect(existsSync(path.join(unknown.dir, KEEP_AWAKE_FILE))).toBe(false);
+  });
+
+  test("quitting while the service check runs takes, tells and saves nothing", async () => {
+    const check = Promise.withResolvers<boolean>();
+    const asked = Promise.withResolvers<void>();
+    const { blocker, told, keepAwake, dir } = harness(undefined, {
+      hasSleepService: () => {
+        asked.resolve();
+        return check.promise;
+      },
+    });
+    const answer = keepAwake.set(true);
+    await asked.promise;
+    keepAwake.dispose();
+    check.resolve(true);
+    expect(await answer).toEqual({ enabled: false, failure: "refused" });
+    expect(blocker.types).toEqual([]);
+    expect(told).toEqual([]);
+    expect(existsSync(path.join(dir, KEEP_AWAKE_FILE))).toBe(false);
   });
 
   test("a failed restore is reported once and tried again at the next start", async () => {
@@ -147,7 +173,7 @@ describe("the keep-awake switch", () => {
     expect(await third.keepAwake.get()).toEqual({ enabled: true });
   });
 
-  test("an unreadable choice is off, and one that cannot be saved still applies now", async () => {
+  test("an unreadable choice is off, and one that cannot be saved applies now and says so", async () => {
     logs = captureLogs();
     const damaged = harness();
     writeFileSync(path.join(damaged.dir, KEEP_AWAKE_FILE), "{");
@@ -156,8 +182,28 @@ describe("the keep-awake switch", () => {
 
     const blocked = harness();
     mkdirSync(path.join(blocked.dir, KEEP_AWAKE_FILE));
-    expect(await blocked.keepAwake.set(true)).toEqual({ enabled: true });
+    expect(await blocked.keepAwake.set(true)).toEqual({ enabled: true, unsaved: true });
     expect(blocked.blocker.held.size).toBe(1);
+    expect(blocked.told).toEqual([true]);
+    // The next start finds nothing saved, which is off as well.
+    expect(await blocked.keepAwake.set(false)).toEqual({ enabled: false });
+  });
+
+  test("switching off without being able to save it warns that the next start is on", async () => {
+    logs = captureLogs();
+    const { dir, blocker, told, keepAwake, saved } = harness();
+    await keepAwake.set(true);
+    // The write goes to a temporary file first; a directory there makes it fail.
+    const temporary = path.join(dir, `${KEEP_AWAKE_FILE}.${process.pid}.tmp`);
+    mkdirSync(temporary);
+    expect(await keepAwake.set(false)).toEqual({ enabled: false, unsaved: true });
+    expect(blocker.held.size).toBe(0);
+    expect(told).toEqual([true, false]);
+    expect(saved()).toBe(true);
+    // Asking again saves it once it can.
+    rmSync(temporary, { recursive: true });
+    expect(await keepAwake.set(false)).toEqual({ enabled: false });
+    expect(saved()).toBe(false);
   });
 
   test("anything but on or off is refused", async () => {
@@ -197,12 +243,52 @@ test("the app's switch tells every open window and lets go as the app quits", as
   expect(blocker.held.size).toBe(0);
 });
 
-describe("Linux services that take the request", () => {
-  const answering = (answers: Record<string, string | Error>) => async (args: string[]) => {
-    const answer = answers[args.at(-1)!]!;
-    if (answer instanceof Error) throw answer;
-    return answer;
+test("only Linux asks for a session service, and lights nothing without one", async () => {
+  logs = captureLogs();
+  const start = async (platform: NodeJS.Platform, answer: string) => {
+    const blocker = fakeBlocker();
+    const commands: string[] = [];
+    const keepAwake = createDesktopKeepAwake({
+      app: { getPath: dataDir, on: () => undefined } as never,
+      powerSaveBlocker: blocker,
+      windows: () => [],
+      platform,
+      run: async (command) => {
+        commands.push(command);
+        return answer;
+      },
+    });
+    return { state: await keepAwake.set(true), held: blocker.held.size, asked: commands.length };
   };
+  expect(await start("linux", "b false\n")).toEqual({
+    state: { enabled: false, failure: "no-service" },
+    held: 0,
+    asked: 2,
+  });
+  expect(await start("linux", "b true\n")).toEqual({
+    state: { enabled: true },
+    held: 1,
+    asked: 2,
+  });
+  for (const platform of ["darwin", "win32"] as const)
+    expect(await start(platform, "b false\n")).toEqual({
+      state: { enabled: true },
+      held: 1,
+      asked: 0,
+    });
+});
+
+describe("Linux services that take the request", () => {
+  /** busctl's answer per service; dbus-send is missing unless `fallback` answers. */
+  const answering =
+    (answers: Record<string, string | Error>, fallback: Record<string, string> = {}) =>
+    async (command: string, args: string[]) => {
+      const service = args.at(-1)!.replace("string:", "");
+      const answer =
+        command === "busctl" ? answers[service] : (fallback[service] ?? new Error("ENOENT"));
+      if (answer === undefined || answer instanceof Error) throw answer;
+      return answer;
+    };
   const gnome = "org.gnome.SessionManager";
   const other = "org.freedesktop.PowerManagement";
   test.each([
@@ -213,5 +299,15 @@ describe("Linux services that take the request", () => {
     [{ [gnome]: new Error("ENOENT"), [other]: new Error("ENOENT") }, null],
   ])("case %#", async (answers, expected) => {
     expect(await linuxHasSleepService(answering(answers))).toBe(expected);
+  });
+
+  test.each([
+    [{ [gnome]: "   boolean false\n", [other]: "   boolean true\n" }, true],
+    [{ [gnome]: "   boolean false\n", [other]: "   boolean false\n" }, false],
+    [{ [gnome]: "   boolean false\n" }, null],
+    [{ [gnome]: "nonsense", [other]: "" }, null],
+  ])("without busctl, dbus-send answers: case %#", async (fallback, expected) => {
+    const missing = { [gnome]: new Error("ENOENT"), [other]: new Error("ENOENT") };
+    expect(await linuxHasSleepService(answering(missing, fallback))).toBe(expected);
   });
 });

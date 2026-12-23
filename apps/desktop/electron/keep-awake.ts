@@ -28,7 +28,11 @@ export interface KeepAwakeOptions {
   powerSaveBlocker: PowerSaveBlocker;
   /** Tells every open window. */
   broadcast(enabled: boolean): void;
-  /** Whether anything on this computer would take the request; null when that is unknown. */
+  /**
+   * Whether anything on this computer would take the request; null when that
+   * is unknown. Given only where Electron's own answer cannot be trusted, so
+   * unknown is a refusal too.
+   */
   hasSleepService?(): Promise<boolean | null>;
 }
 
@@ -72,12 +76,12 @@ export class KeepAwake {
       const failure = enabled ? await this.start() : this.stop();
       const now = this.blocker !== null;
       this.restoreFailure = undefined;
-      if (!this.disposed) this.saveChoice(now);
+      const saved = this.disposed || this.saveChoice(now);
       if (now !== before) {
         log.info("keep-awake.changed", { enabled: now });
         this.options.broadcast(now);
       }
-      return this.state(failure);
+      return { ...this.state(failure), ...(saved ? {} : { unsaved: true }) };
     });
   }
 
@@ -99,7 +103,11 @@ export class KeepAwake {
 
   private async start(): Promise<KeepAwakeFailure | undefined> {
     if (this.blocker !== null) return undefined;
-    if ((await this.options.hasSleepService?.()) === false) return this.failed("no-service");
+    if (this.options.hasSleepService) {
+      const available = await this.options.hasSleepService();
+      if (available !== true)
+        return this.failed(available === false ? "no-service" : "unknown-service");
+    }
     // The app may have begun to quit during the check; nothing would stop a blocker now.
     if (this.disposed) return "refused";
     const { powerSaveBlocker } = this.options;
@@ -138,16 +146,21 @@ export class KeepAwake {
     }
   }
 
-  /** Written at once, so a quit or an update right after the click keeps it. */
-  private saveChoice(enabled: boolean): void {
-    if (this.readChoice() === enabled) return;
+  /**
+   * Written at once, so a quit or an update right after the click keeps it.
+   * Returns whether the next start will find this choice.
+   */
+  private saveChoice(enabled: boolean): boolean {
+    if (this.readChoice() === enabled) return true;
     const temporary = `${this.file}.${process.pid}.tmp`;
     try {
       mkdirSync(path.dirname(this.file), { recursive: true });
       writeFileSync(temporary, `${JSON.stringify({ version: 1, enabled })}\n`, { mode: 0o600 });
       renameSync(temporary, this.file);
+      return true;
     } catch (error) {
       log.warn("keep-awake.save-failed", { error: formatLogError(error) });
+      return false;
     }
   }
 }
@@ -160,36 +173,55 @@ export class KeepAwake {
 const LINUX_SLEEP_SERVICES = ["org.gnome.SessionManager", "org.freedesktop.PowerManagement"];
 const SERVICE_CHECK_TIMEOUT_MS = 2_000;
 
-type RunBusctl = (args: string[]) => Promise<string>;
+type RunCommand = (command: string, args: string[]) => Promise<string>;
 
-const runBusctl: RunBusctl = (args) =>
+const runCommand: RunCommand = (command, args) =>
   new Promise((resolve, reject) => {
-    execFile("busctl", args, { timeout: SERVICE_CHECK_TIMEOUT_MS }, (error, stdout) =>
+    execFile(command, args, { timeout: SERVICE_CHECK_TIMEOUT_MS }, (error, stdout) =>
       error ? reject(error) : resolve(stdout),
     );
   });
 
-/** Null when the session bus could not be asked, which leaves it to Electron. */
-export async function linuxHasSleepService(run: RunBusctl = runBusctl): Promise<boolean | null> {
-  const owned = await Promise.all(
-    LINUX_SLEEP_SERVICES.map((service) =>
-      run([
-        "--user",
-        "call",
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-        "NameHasOwner",
-        "s",
-        service,
-      ]).then(
-        (output) => output.trim() === "b true",
-        () => null,
-      ),
-    ),
+const BUS = "org.freedesktop.DBus";
+const BUS_PATH = "/org/freedesktop/DBus";
+
+/**
+ * Ways to ask the session bus whether a service runs, tried in order: systemd's
+ * tool, then the one that comes with D-Bus, for a system without systemd.
+ */
+const SERVICE_CHECKS: ((service: string) => [command: string, args: string[]])[] = [
+  (service) => ["busctl", ["--user", "call", BUS, BUS_PATH, BUS, "NameHasOwner", "s", service]],
+  (service) => [
+    "dbus-send",
+    [
+      "--session",
+      "--print-reply=literal",
+      `--dest=${BUS}`,
+      BUS_PATH,
+      `${BUS}.NameHasOwner`,
+      `string:${service}`,
+    ],
+  ],
+];
+
+/** Null when no tool gave an answer. */
+async function serviceRuns(service: string, run: RunCommand): Promise<boolean | null> {
+  for (const check of SERVICE_CHECKS) {
+    const output = await run(...check(service)).catch(() => "");
+    // `b true` from busctl, `boolean true` from dbus-send.
+    const answer = /^\s*b(?:oolean)? (true|false)\s*$/.exec(output)?.[1];
+    if (answer) return answer === "true";
+  }
+  return null;
+}
+
+/** Null when the session bus could not be asked about every service. */
+export async function linuxHasSleepService(run: RunCommand = runCommand): Promise<boolean | null> {
+  const running = await Promise.all(
+    LINUX_SLEEP_SERVICES.map((service) => serviceRuns(service, run)),
   );
-  if (owned.includes(true)) return true;
-  return owned.includes(null) ? null : false;
+  if (running.includes(true)) return true;
+  return running.includes(null) ? null : false;
 }
 
 /** The app's one switch, released when the app quits. */
@@ -198,6 +230,7 @@ export function createDesktopKeepAwake(options: {
   powerSaveBlocker: PowerSaveBlocker;
   windows(): Electron.BrowserWindow[];
   platform?: NodeJS.Platform;
+  run?: RunCommand;
 }): KeepAwake {
   const keepAwake = new KeepAwake({
     dataDir: options.app.getPath("userData"),
@@ -207,7 +240,7 @@ export function createDesktopKeepAwake(options: {
         if (!window.isDestroyed()) window.webContents.send(KEEP_AWAKE_CHANNELS.changed, enabled);
     },
     ...((options.platform ?? process.platform) === "linux"
-      ? { hasSleepService: () => linuxHasSleepService() }
+      ? { hasSleepService: () => linuxHasSleepService(options.run) }
       : {}),
   });
   options.app.on("will-quit", () => keepAwake.dispose());

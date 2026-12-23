@@ -82,6 +82,7 @@ function installFixture(
  * the phone toolbar, `?mergeable=yes|conflicts|checking` the PR's
  * mergeability and `?autoMerge=off` turns auto-merge off.
  * `?terminalControls` registers a stub tab factory to enable the toolbar buttons.
+ * A `fixture:pr-base-branch` window event changes the PR's branch while open.
  */
 export function AutoMergeErrorFixture() {
   const params = new URLSearchParams(window.location.search);
@@ -98,6 +99,14 @@ export function AutoMergeErrorFixture() {
       params.has("unknownBase") ? null : (params.get("base") ?? "main"),
     ),
   );
+  useEffect(() => {
+    const changeBase = (event: Event) =>
+      appCommandStore(useEnvironmentStore.def)
+        .getState()
+        .updateEnvironment(ENVIRONMENT_ID, { prBaseBranch: (event as CustomEvent<string>).detail });
+    window.addEventListener("fixture:pr-base-branch", changeBase);
+    return () => window.removeEventListener("fixture:pr-base-branch", changeBase);
+  }, []);
   return (
     <TerminalProvider>
       <div className="h-screen bg-background text-foreground">

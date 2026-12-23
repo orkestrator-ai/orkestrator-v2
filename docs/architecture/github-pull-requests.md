@@ -717,8 +717,9 @@ computing, Resolve fixing conflicts) stay in the tooltip.
 
 A recorded auto-merge error (`autoMergeError`) shows in the desktop action bar
 as a red warning triangle before the toggle (`AutoMergeErrorButton.tsx`).
-Clicking it opens the whole message, and a hidden live region announces it
-once. The phone layout shows the message as text on its own row, and the
+Clicking it opens the whole message, which stays under the triangle as the
+toolbar changes. Tab leaves the message for the toolbar, and a click into an
+iframe keeps its focus there. A hidden live region announces the error once. The phone layout shows the message as text on its own row, and the
 ticket view's toggle shows it in its tooltip.
 
 Settings → Version control → Auto-merge → **Require checks to pass**

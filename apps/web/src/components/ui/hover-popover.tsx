@@ -9,6 +9,7 @@ import {
   type Ref,
 } from "react";
 import { createPortal } from "react-dom";
+import { rootCssZoom } from "@/lib/root-zoom";
 import { cn } from "@/lib/utils";
 import { useOverlayPortalLayer } from "./overlay-portal-layer";
 
@@ -190,8 +191,7 @@ export function HoverPopoverPanel({
       const anchor = getAnchor();
       if (!anchor) return;
       const rect = anchor.getBoundingClientRect();
-      const rootZoom = getComputedStyle(document.documentElement).zoom ?? "";
-      const zoom = Number.parseFloat(rootZoom) / (rootZoom.endsWith("%") ? 100 : 1) || 1;
+      const zoom = rootCssZoom();
       const left = rect.right / zoom;
       const viewportHeight = window.innerHeight / zoom;
       wrapper.style.setProperty(

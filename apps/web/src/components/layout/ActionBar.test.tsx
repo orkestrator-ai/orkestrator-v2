@@ -8332,6 +8332,22 @@ describe("ActionBar auto-merge", () => {
     expect(screen.getAllByText("Auto-merge: GitHub refused the merge")).toHaveLength(1);
   });
 
+  test("a failure already there at the first render is added to an empty live region", async () => {
+    failWith("GitHub refused the merge");
+    const view = renderInAppCommandScope(<ActionBar />);
+    const region = announcement();
+    expect(errorButton()).not.toBeNull();
+    expect(region?.getAttribute("aria-live")).toBe("polite");
+    expect(region?.textContent).toBe("");
+    await waitFor(() => expect(region?.textContent).toBe("Auto-merge: GitHub refused the merge"));
+    expect(announcement() === region).toBe(true);
+
+    // Later failures are announced as soon as they are known.
+    failWith("The base branch changed");
+    view.rerender(<ActionBar />);
+    expect(region?.textContent).toBe("Auto-merge: The base branch changed");
+  });
+
   test("opens the whole failure on click and closes it on a second click", () => {
     failWith("GitHub refused the merge");
     renderInAppCommandScope(<ActionBar />);
@@ -8357,9 +8373,11 @@ describe("ActionBar auto-merge", () => {
     failWith("GitHub refused the merge");
     const view = renderInAppCommandScope(<ActionBar />);
     fireEvent.click(errorButton()!);
+    errorMessage()!.scrollTop = 40;
 
     failWith("The base branch changed");
     view.rerender(<ActionBar />);
+    expect(errorMessage()?.scrollTop).toBe(0);
     expect(errorMessage()?.textContent).toContain("Auto-merge: The base branch changed");
     expect(screen.queryByText("Auto-merge: GitHub refused the merge") === null).toBe(true);
 
@@ -8375,7 +8393,21 @@ describe("ActionBar auto-merge", () => {
     expect(errorMessage()).toBeNull();
   });
 
-  test("a click inside an iframe closes the failure", () => {
+  test("Tab closes the failure and leaves from the triangle", async () => {
+    failWith("GitHub refused the merge");
+    renderInAppCommandScope(<ActionBar />);
+    for (const shiftKey of [false, true]) {
+      fireEvent.click(errorButton()!);
+      await waitFor(() => expect(document.activeElement === errorMessage()).toBe(true));
+      // Tab is left to the browser, which moves on from the triangle.
+      const leftToBrowser = fireEvent.keyDown(errorMessage()!, { key: "Tab", shiftKey });
+      expect(leftToBrowser).toBe(!shiftKey);
+      expect(errorMessage()).toBeNull();
+      expect(document.activeElement === errorButton()).toBe(true);
+    }
+  });
+
+  test("a click inside an iframe closes the failure and keeps the focus there", async () => {
     failWith("GitHub refused the merge");
     renderInAppCommandScope(<ActionBar />);
     fireEvent.click(errorButton()!);
@@ -8383,6 +8415,9 @@ describe("ActionBar auto-merge", () => {
     fireEvent.blur(window);
     expect(errorMessage()).not.toBeNull();
 
+    const focusHandedBack = new Promise((resolve) =>
+      errorMessage()!.addEventListener("focusScope.autoFocusOnUnmount", resolve, { once: true }),
+    );
     const frame = document.createElement("iframe");
     document.body.append(frame);
     try {
@@ -8390,6 +8425,9 @@ describe("ActionBar auto-merge", () => {
       expect(document.activeElement === frame).toBe(true);
       fireEvent.blur(window);
       expect(errorMessage()).toBeNull();
+      // Radix decides where focus goes in a timer after the close.
+      await focusHandedBack;
+      expect(document.activeElement === frame).toBe(true);
     } finally {
       frame.remove();
     }

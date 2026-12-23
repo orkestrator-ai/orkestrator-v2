@@ -78,7 +78,7 @@ function preloadViewer(kind: FileViewerKind, markdownOpensRaw: boolean): void {
 }
 
 const LazyFileConflictDiff = lazy(async () => ({
-  default: (await import("./FileConflictDiff")).FileConflictDiff,
+  default: (await import("./text-comparisons")).FileConflictDiff,
 }));
 
 /** Image file extensions that should be rendered as images */

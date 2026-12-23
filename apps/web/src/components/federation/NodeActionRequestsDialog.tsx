@@ -30,15 +30,16 @@ type EditorProps = { request: NodeActionRequestView; onSettled: () => void };
 type EditorKind =
   "apply-root-changes" | "update-agents-md" | "answer-worker-question" | "message-project-home";
 
-// Listen at startup, but load each editor only when it has a request to show.
+// Listen at startup, but load an editor only when it has a request to show.
+// The small ones share a chunk (`action-request-editors.ts`).
 const EDITOR_LOADERS: Record<EditorKind, () => Promise<ComponentType<EditorProps>>> = {
   "apply-root-changes": async () =>
-    (await import("./RootChangesApprovalDialog")).RootChangesApprovalDialog,
+    (await import("./action-request-editors")).RootChangesApprovalDialog,
   "update-agents-md": async () => (await import("./AgentsMdApprovalDialog")).AgentsMdApprovalDialog,
   "answer-worker-question": async () =>
-    (await import("./WorkerQuestionApprovalDialog")).WorkerQuestionApprovalDialog,
+    (await import("./action-request-editors")).WorkerQuestionApprovalDialog,
   "message-project-home": async () =>
-    (await import("./ProjectHomeMessageApprovalDialog")).ProjectHomeMessageApprovalDialog,
+    (await import("./action-request-editors")).ProjectHomeMessageApprovalDialog,
 };
 
 const editors = new Map<EditorKind, PreloadableLazy<ComponentType<EditorProps>>>();

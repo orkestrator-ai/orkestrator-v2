@@ -973,7 +973,8 @@ export class CoordinatorsRepository {
           throw new Error("Coordinator workflow association has too many request aliases");
         }
         owner.requestAliases = aliases;
-        store.workflows = store.workflows.filter((item) => item.id !== association.id);
+        // By identity: an older store may hold another record under this id.
+        store.workflows = store.workflows.filter((item) => item !== association);
         await this.saveCoordinatorChange(store, {
           workflows: [owner],
           removedWorkflows: [association],
@@ -1019,7 +1020,8 @@ export class CoordinatorsRepository {
       const store = await this.loadCoordinatorStore();
       const association = store.workflows.find((item) => item.id === associationId);
       if (!association?.pending || association.claimPid !== process.pid) return false;
-      store.workflows = store.workflows.filter((item) => item.id !== associationId);
+      // By identity: an older store may hold another record under this id.
+      store.workflows = store.workflows.filter((item) => item !== association);
       await this.saveCoordinatorChange(store, { removedWorkflows: [association] });
       return true;
     });

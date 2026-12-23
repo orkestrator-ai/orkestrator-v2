@@ -28,6 +28,7 @@ import { coordinatorReceiptVocabularyUpgradeMigration } from "./coordinator-rece
 import {
   coordinatorRecordRowsMigration,
   coordinatorStoreInArchivedShape,
+  coordinatorStoreWithRecordArrays,
 } from "./coordinator-record-rows.js";
 import {
   WEB_ANNOTATION_STORE_LAYOUT,
@@ -638,6 +639,21 @@ export function pruneRemovedContent(archived: unknown, next: unknown): unknown {
     return null;
   }
   return archived;
+}
+
+/**
+ * Whether saving `next` over `previous` removes content that `store`'s retired
+ * JSON copies may still hold. Compared in the shape those copies have, so the
+ * answer agrees with what {@link pruneRemovedContent} then takes out of them.
+ */
+export function saveRemovesArchivedContent(
+  store: string,
+  previous: unknown,
+  next: unknown,
+): boolean {
+  const archivedShape = store === "coordinators" ? coordinatorStoreWithRecordArrays : undefined;
+  const before = archivedShape ? archivedShape(previous) : previous;
+  return pruneRemovedContent(before, archivedShape ? archivedShape(next) : next) !== before;
 }
 
 /**

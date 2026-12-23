@@ -270,6 +270,55 @@ describe("upgrading to one row per coordinator record", () => {
     ]);
   });
 
+  // A retired JSON copy forces whole saves; without one, single rows are written.
+  for (const source of ["rows", "a retired JSON copy"] as const) {
+    test(`removes only the intended one of two records under one id (${source})`, async () => {
+      const directory = await dataDir();
+      const review = { kind: "multi-review", nodeId: "node", delegation: undefined } as const;
+      const pending = { pending: true, claimPid: process.pid, delegation: undefined };
+      const former = formerStore([
+        record("released", pending),
+        record("released", { requestId: "second-released" }),
+        record("merged", { ...review, ...pending }),
+        record("merged", { requestId: "second-merged" }),
+        record("owner", { ...review, resourceId: "shared" }),
+      ]);
+      if (source === "rows") seedFormer(directory, former);
+      else writeLegacyStore(directory, "coordinators.json", former);
+      const storage = await open(directory);
+      const { coordinators } = storage;
+      const requests = async () =>
+        (await coordinators.listAllCoordinatorWorkflowAssociations()).map((item) => item.requestId);
+
+      expect(await coordinators.releasePendingCoordinatorWorkflowAssociation("released")).toBe(
+        true,
+      );
+      expect(await requests()).toEqual([
+        "second-released",
+        "request-merged",
+        "second-merged",
+        "request-owner",
+      ]);
+
+      const owner = await coordinators.completeCoordinatorWorkflowAssociation("merged", "shared");
+      expect(owner.requestAliases?.map((alias) => alias.requestId)).toEqual(["request-merged"]);
+      const left = ["second-released", "second-merged", "request-owner"];
+      expect(await requests()).toEqual(left);
+
+      // The later records keep their own rows, so a further change and a restart find them.
+      expect(await coordinators.releasePendingCoordinatorWorkflowAssociation("released")).toBe(
+        false,
+      );
+      storage.close();
+      const reopened = await open(directory);
+      expect(
+        (await reopened.coordinators.listAllCoordinatorWorkflowAssociations()).map(
+          (item) => item.requestId,
+        ),
+      ).toEqual(left);
+    });
+  }
+
   test("imports a JSON store straight into rows", async () => {
     const directory = await dataDir();
     const workflows = records(3);
@@ -634,6 +683,44 @@ describe("saving one coordinator record", () => {
   });
 });
 
+async function readRetiredCopy(directory: string) {
+  const archive = path.join(directory, LEGACY_JSON_DIRECTORY);
+  const [stamp] = await fs.readdir(archive);
+  return JSON.parse(await fs.readFile(path.join(archive, stamp!, "coordinators.json"), "utf8")) as {
+    workspaces: Record<string, unknown>;
+    workflows: CoordinatorWorkflowAssociation[];
+    actionReceipts: CoordinatorActionReceipt[];
+  };
+}
+
+test("a receipt update takes the superseded receipt out of retired JSON copies", async () => {
+  const directory = await dataDir();
+  const handoff = receipt("handoff", {
+    action: "delegate-project-work",
+    result: { homeReports: true },
+    homeWork: { status: "progress", latestMessageId: "message-1", questions: [] },
+  });
+  const former = formerStore([record("kept")], [handoff, receipt("kept")]);
+  writeLegacyStore(directory, "coordinators.json", former);
+  const storage = await open(directory);
+  const { coordinators } = storageInternals(storage).repos;
+
+  // A save that removes nothing leaves the copy as it was archived.
+  await coordinators.markCoordinatorWorkflowNotified("kept", 4);
+  expect(await readRetiredCopy(directory)).toEqual(former as never);
+
+  await coordinators.recordHomeWork("coordinator-p1", "handoff", {
+    kind: "report",
+    messageId: "message-2",
+    status: "progress",
+  });
+  const retired = await readRetiredCopy(directory);
+  expect(retired.actionReceipts).toEqual([receipt("kept")]);
+  expect(retired.workflows).toEqual([record("kept")]);
+  const [stored] = await coordinators.homeHandoffs("coordinator-p1", "main");
+  expect(stored!.homeWork!.latestMessageId).toBe("message-2");
+});
+
 test("retired JSON copies lose only what a change removed", async () => {
   const directory = await dataDir();
   const kept = record("kept");
@@ -646,17 +733,6 @@ test("retired JSON copies lose only what a change removed", async () => {
     ),
   );
   const storage = await open(directory);
-  const archive = path.join(directory, LEGACY_JSON_DIRECTORY);
-  const copy = async () => {
-    const [stamp] = await fs.readdir(archive);
-    return JSON.parse(
-      await fs.readFile(path.join(archive, stamp!, "coordinators.json"), "utf8"),
-    ) as {
-      workspaces: Record<string, unknown>;
-      workflows: CoordinatorWorkflowAssociation[];
-      actionReceipts: CoordinatorActionReceipt[];
-    };
-  };
   await storage.coordinators.updateCoordinatorWorkflowAssociation("edited", (item) => {
     delete item.payloadHash;
     return true;
@@ -664,7 +740,7 @@ test("retired JSON copies lose only what a change removed", async () => {
   await storage.coordinators.deleteCoordinatorByProject("p2");
 
   const { payloadHash: _dropped, ...edited } = record("edited");
-  const archived = await copy();
+  const archived = await readRetiredCopy(directory);
   expect(archived.workflows).toEqual([kept, edited]);
   expect(archived.actionReceipts).toEqual([receipt("kept")]);
   expect(Object.keys(archived.workspaces)).toEqual(["p1"]);

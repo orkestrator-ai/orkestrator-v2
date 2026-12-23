@@ -48,6 +48,8 @@ export interface CoordinatorStoreChange {
 type RecordCollection = "workflows" | "actionReceipts";
 type StoredRecord = Record<string, unknown>;
 
+const RECORD_COLLECTIONS: readonly RecordCollection[] = ["workflows", "actionReceipts"];
+
 function isRecord(value: unknown): value is StoredRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -181,12 +183,30 @@ export function keyStoredCoordinatorRecords(stored: unknown): unknown {
  */
 export function coordinatorStoreInArchivedShape(copy: unknown, next: unknown): unknown {
   if (!isRecord(copy) || !isRecord(next)) return next;
-  const shaped = { ...next };
-  for (const collection of ["workflows", "actionReceipts"] as const) {
-    const records = next[collection];
-    if (Array.isArray(copy[collection]) && isRecord(records)) {
-      shaped[collection] = Object.values(records);
-    }
+  return withRecordArrays(
+    next,
+    RECORD_COLLECTIONS.filter((collection) => Array.isArray(copy[collection])),
+  );
+}
+
+/**
+ * A stored `coordinators` value with its records as arrays, the shape retired
+ * JSON copies keep. Whether a save removed anything from those copies has to
+ * be asked in this shape: a receipt has no `id`, so an edited one counts as
+ * removed from an array, while under its row key it only looks changed.
+ */
+export function coordinatorStoreWithRecordArrays(stored: unknown): unknown {
+  return isRecord(stored) ? withRecordArrays(stored, RECORD_COLLECTIONS) : stored;
+}
+
+function withRecordArrays(
+  stored: StoredRecord,
+  collections: readonly RecordCollection[],
+): StoredRecord {
+  const shaped = { ...stored };
+  for (const collection of collections) {
+    const records = stored[collection];
+    if (isRecord(records)) shaped[collection] = Object.values(records);
   }
   return shaped;
 }

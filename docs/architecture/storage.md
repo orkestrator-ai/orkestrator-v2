@@ -1379,7 +1379,10 @@ returned, is dropped. An interrupted upgrade rolls back to the arrays and runs
 again on the next start. Readers have no array branch: an array found later is
 an error, because reading it as empty would let the next save delete it.
 Retired JSON copies keep their arrays, so a pruning target is put back into
-that shape before it is applied (`coordinatorStoreInArchivedShape`).
+that shape before it is applied (`coordinatorStoreInArchivedShape`). Whether a
+save removed anything is decided in that shape too
+(`saveRemovesArchivedContent`), because an edited receipt, which has no `id`,
+counts as removed from an array.
 
 Every startup also extracts identities from stray `looped-reviews.json` files
 and their retained `legacy-json/` copies, including backups and interrupted

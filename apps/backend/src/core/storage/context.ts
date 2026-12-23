@@ -36,6 +36,7 @@ import {
   openBackendDatabase,
   pruneRemovedContent,
   replayLegacyJsonCleanup,
+  saveRemovesArchivedContent,
   scrubLegacyJsonStore,
   storeLayout,
 } from "./stores.js";
@@ -978,7 +979,7 @@ export class StorageContext {
       const cleanups: LegacyJsonCleanup[] =
         archived &&
         previous !== MISSING_PREVIOUS &&
-        (previous === UNKNOWN_PREVIOUS || pruneRemovedContent(previous, value) !== previous)
+        (previous === UNKNOWN_PREVIOUS || saveRemovesArchivedContent(store, previous, value))
           ? [{ store, kind: "prune", next: structuredClone(value) }]
           : [];
       // The intent and write share a commit, including inside atomically().

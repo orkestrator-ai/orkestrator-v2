@@ -104,6 +104,7 @@ import { ReviewValidationTestsFixture } from "./ReviewValidationTestsFixture";
 import { DeliveryPolicyFixture } from "./DeliveryPolicyFixture";
 import { TicketViewFixture } from "./TicketViewFixture";
 import { PipelineFlowFixture } from "./PipelineFlowFixture";
+import { ProjectReviewSettingsFixture } from "./ProjectReviewSettingsFixture";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { StrictMode, Suspense, lazy, createRef, useEffect, useRef, useState } from "react";
 import { renderFixtureRoot } from "./render-fixture-root";
@@ -2538,6 +2539,8 @@ function fixtureForPath() {
   if (window.location.pathname === "/key-information-tab") return <KeyInformationTabFixture />;
   if (window.location.pathname === "/multi-review-flow") return <MultiReviewFlowFixture />;
   if (window.location.pathname === "/pipeline-flow") return <PipelineFlowFixture />;
+  if (window.location.pathname === "/project-review-settings")
+    return <ProjectReviewSettingsFixture />;
   if (window.location.pathname === "/delivery-policy") return <DeliveryPolicyFixture />;
   if (window.location.pathname === "/linear-board-drag") return <LinearBoardDragFixture />;
   if (window.location.pathname === "/linear-board-labels") return <LinearBoardLabelsFixture />;

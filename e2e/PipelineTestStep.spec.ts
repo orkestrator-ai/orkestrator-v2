@@ -42,3 +42,21 @@ test("a build in its Test step names the step and takes no message", async ({ pa
   await expect(page.getByRole("textbox")).toHaveCount(0);
   await shot(page, "running", testInfo.project.name);
 });
+
+test("project settings explain both orders and start on the new one", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/project-review-settings");
+  // A narrow window lists the sections in a menu.
+  const menu = page.getByRole("combobox", { name: "Settings section" });
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole("option", { name: "Review & tests" }).click();
+  } else await page.getByRole("button", { name: "Review & tests" }).click();
+  const after = page.getByRole("radio", { name: /Only the tests a change needs/ });
+  const before = page.getByRole("radio", { name: /Full validation before every review/ });
+  await expect(after).toBeChecked();
+  await shot(page, "setting", testInfo.project.name);
+  await before.check();
+  await expect(after).not.toBeChecked();
+});

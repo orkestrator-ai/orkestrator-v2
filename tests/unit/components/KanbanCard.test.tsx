@@ -407,6 +407,29 @@ describe("KanbanCard", () => {
   });
 });
 
+test.each([
+  ["after-fixes", "preparing-package", "Testing"],
+  ["after-fixes", "reworking", "Fixing"],
+  [undefined, "preparing-package", "Preparing Package"],
+] as const)("a build with test order %s in %s is badged %s", (testOrder, phase, label) => {
+  const previous = appCommandStore(buildPipelineStore).getState().pipelines;
+  const pipeline = {
+    id: "p-1",
+    taskId: "task-1",
+    phase,
+    testOrder,
+    createdAt: "2026-02-01",
+  } as BuildPipeline;
+  try {
+    appCommandStore(buildPipelineStore).setState({ pipelines: new Map([[pipeline.id, pipeline]]) });
+    renderCard(makeTask({ buildPipelineId: "p-1" }));
+    expect(screen.getByText(label)).toBeTruthy();
+  } finally {
+    cleanup();
+    appCommandStore(buildPipelineStore).setState({ pipelines: previous });
+  }
+});
+
 test.each([undefined, "current"])(
   "the badge uses one current pipeline with link %s despite older runs",
   (buildPipelineId) => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Database } from "bun:sqlite";
@@ -36,15 +36,24 @@ async function temporaryDirectory() {
   return directory;
 }
 
+const FILES = ["orkestrator.sqlite", "change-tracking.sqlite"] as const;
+
 async function launch(options: {
   migrationMs: number;
   /** Never becomes ready once the database is open. */
   stall?: boolean;
   limits: { readyMs: number; upgradeMs: number };
   current?: boolean;
+  /** Upgrades a second database in the same way, after the first. */
+  second?: boolean;
+  forceStopMs?: number;
+  /** The directory of an earlier launch, to start again on what it left. */
+  root?: string;
 }) {
-  const root = await temporaryDirectory();
-  new StorageDatabase(root).close();
+  const root = options.root ?? (await temporaryDirectory());
+  if (!options.root) {
+    for (const file of FILES) new StorageDatabase(root, { file }).close();
+  }
   const entry = path.join(root, "backend.ts");
   await writeFile(
     entry,
@@ -53,6 +62,7 @@ import { writeFileSync } from "node:fs";
 import { StorageDatabase } from ${JSON.stringify(path.join(BACKEND, "storage/database.ts"))};
 import { createDatabaseUpgradeReporter } from ${JSON.stringify(path.join(BACKEND, "backend-startup-progress.ts"))};
 process.on("SIGTERM", () => process.exit(0));
+writeFileSync(${JSON.stringify(path.join(root, "backend.pid"))}, String(process.pid));
 const migrations = ${
       options.current
         ? "[]"
@@ -65,10 +75,13 @@ const migrations = ${
   },
 }))`
     };
-new StorageDatabase(${JSON.stringify(root)}, {
-  migrations,
-  onUpgrade: createDatabaseUpgradeReporter((text) => process.stdout.write(text)),
-});
+for (const file of ${JSON.stringify(FILES.slice(0, options.second ? 2 : 1))}) {
+  new StorageDatabase(${JSON.stringify(root)}, {
+    file,
+    migrations,
+    onUpgrade: createDatabaseUpgradeReporter((text) => process.stdout.write(text)),
+  });
+}
 setInterval(() => {}, 1000);
 if (!${options.stall === true}) {
   const authFile = ${JSON.stringify(path.join(root, "auth.json"))};
@@ -79,7 +92,7 @@ if (!${options.stall === true}) {
 }
 `,
   );
-  await mkdir(path.join(root, "bin"));
+  await mkdir(path.join(root, "bin"), { recursive: true });
   const bun = path.join(root, "bin", "bun");
   await writeFile(bun, `#!/bin/sh\nexec '${process.execPath}' '${entry}'\n`);
   await chmod(bun, 0o755);
@@ -95,6 +108,7 @@ if (!${options.stall === true}) {
     gatewayPort: 0,
     onEvent: () => undefined,
     startupLimits: options.limits,
+    forceStopMs: options.forceStopMs,
     onDatabaseUpgrade: (progress) => reports.push(progress),
   });
   ready.catch(() => undefined);
@@ -107,6 +121,16 @@ const schemaOf = (root: string) => {
     return database.query("PRAGMA user_version").get();
   } finally {
     database.close();
+  }
+};
+
+/** Signal 0 only asks; the process is this test's own child. */
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
 };
 
@@ -160,6 +184,41 @@ test("an upgrade that passes its own limit fails with where the logs are", async
   await expect(ready).rejects.toThrow(path.join(root, "logs"));
 }, 30_000);
 
+test("all the upgrades of one start share the upgrade limit", async () => {
+  // Each fits the limit; together they do not. Neither counts towards readiness.
+  const { ready, reports } = await launch({
+    migrationMs: 4_000,
+    second: true,
+    limits: { readyMs: 30_000, upgradeMs: 6_000 },
+  });
+  await expect(ready).rejects.toThrow("The database upgrade did not finish within");
+  // The first one ended, and the limit passed during the second.
+  expect(reports.filter((report) => report === null)).toHaveLength(1);
+  expect(reports.at(-1)).toEqual({ completed: 1, total: 2 });
+}, 30_000);
+
+test("a backend stuck in an upgrade is killed, and the next launch upgrades", async () => {
+  const limits = { readyMs: 20_000, upgradeMs: 500 };
+  // Far longer than the test waits: only SIGKILL can end it in time.
+  const stuck = await launch({ migrationMs: 25_000, limits, forceStopMs: 500 });
+  await expect(stuck.ready).rejects.toThrow("The database upgrade did not finish within");
+  const pid = Number(await readFile(path.join(stuck.root, "backend.pid"), "utf8"));
+  expect(pid).toBeGreaterThan(1);
+  const deadline = performance.now() + 10_000;
+  while (isRunning(pid) && performance.now() < deadline) await Bun.sleep(20);
+  expect(isRunning(pid)).toBe(false);
+  // Killed inside the transaction, so nothing of the upgrade was kept.
+  expect(schemaOf(stuck.root)).toEqual({ user_version: 1 });
+
+  const next = await launch({
+    root: stuck.root,
+    migrationMs: 0,
+    limits: { readyMs: 20_000, upgradeMs: 20_000 },
+  });
+  await next.ready;
+  expect(schemaOf(stuck.root)).toEqual({ user_version: 3 });
+}, 60_000);
+
 test("a desktop attached to a service waits for the service's upgrade", async () => {
   const dataDir = await temporaryDirectory();
   const layout = standaloneLayout(dataDir);
@@ -186,4 +245,36 @@ test("a desktop attached to a service waits for the service's upgrade", async ()
   await expect(
     awaitServiceRoute(dataDir, signal, { limits: { readyMs: 600, upgradeMs: 100 } }),
   ).rejects.toThrow(layout.logs);
+}, 30_000);
+
+test("the limit that passed decides the error, whatever the service's marker says next", async () => {
+  const dataDir = await temporaryDirectory();
+  const layout = standaloneLayout(dataDir);
+  await mkdir(layout.root, { recursive: true });
+  await setDesktopService(dataDir, true);
+  const { signal } = new AbortController();
+
+  // The upgrade limit passes, and the marker is gone before the next look.
+  const UPGRADING = { completed: 1, total: 3 };
+  recordDatabaseUpgrade(layout, UPGRADING);
+  await expect(
+    awaitServiceRoute(dataDir, signal, {
+      limits: { readyMs: 20_000, upgradeMs: 20 },
+      onDatabaseUpgrade: () => setTimeout(() => recordDatabaseUpgrade(layout, null), 60),
+    }),
+  ).rejects.toThrow(layout.logs);
+
+  // The readiness limit passes, and another upgrade starts before the next look.
+  recordDatabaseUpgrade(layout, UPGRADING);
+  const reports: Array<DatabaseUpgradeProgress | null> = [];
+  await expect(
+    awaitServiceRoute(dataDir, signal, {
+      limits: { readyMs: 20, upgradeMs: 20_000 },
+      onDatabaseUpgrade: (progress) => {
+        reports.push(progress);
+        setTimeout(() => recordDatabaseUpgrade(layout, progress ? null : UPGRADING), 60);
+      },
+    }),
+  ).rejects.toThrow("local service is unavailable");
+  expect(reports).toEqual([UPGRADING, null]);
 }, 30_000);

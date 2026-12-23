@@ -1668,6 +1668,8 @@ export class BackendProcess {
     onDatabaseUpgrade?: DatabaseUpgradeListener;
     /** Shorter limits for tests. */
     startupLimits?: StartupLimits;
+    /** For tests: a shorter wait before a backend stuck in an upgrade is killed. */
+    forceStopMs?: number;
   }): Promise<BackendHttpClient> {
     if (this.client) return this.client;
     if (this.starting) return this.starting;
@@ -1881,7 +1883,10 @@ export class BackendProcess {
           }
           // A migration never lets the SIGTERM below be handled. Killing it is
           // safe: its transaction is rolled back at the next open.
-          const force = setTimeout(() => child.kill("SIGKILL"), FORCE_STOP_MS);
+          const force = setTimeout(
+            () => child.kill("SIGKILL"),
+            options.forceStopMs ?? FORCE_STOP_MS,
+          );
           force.unref();
           child.once("close", () => clearTimeout(force));
           reject(upgradeTimeoutError(limits, desktopLogDirectory(options.dataDir)));

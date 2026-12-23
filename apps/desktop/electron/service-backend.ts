@@ -123,7 +123,8 @@ const UPGRADE_POLL_MS = 250;
 /**
  * {@link serviceRoute}, but a service that is upgrading its database is waited
  * for, and after the upgrade gets the normal limit to become ready. One that is
- * unavailable for any other reason is refused at once.
+ * unavailable for any other reason is refused at once. The limit that passes
+ * first decides the error, whatever the service reports by the next look.
  */
 export async function awaitServiceRoute(
   dataDir: string,
@@ -133,13 +134,17 @@ export async function awaitServiceRoute(
   const layout = standaloneLayout(dataDir);
   if (!readDatabaseUpgrade(layout)) return serviceRoute(dataDir, signal);
   const limits = options.limits ?? STARTUP_LIMITS;
-  let expired: "ready" | "upgrade" | null = null;
+  let expired = null as "ready" | "upgrade" | null;
+  let unavailable: unknown;
   const deadline = new StartupDeadline(limits, (limit) => {
     expired = limit;
   });
   let reported = "";
   try {
     for (;;) {
+      if (expired === "upgrade") throw upgradeTimeoutError(limits, layout.logs);
+      // The readiness limit only runs while the route is being tried below.
+      if (expired === "ready") throw unavailable;
       const progress = readDatabaseUpgrade(layout);
       deadline.setUpgrading(progress !== null);
       if (JSON.stringify(progress) !== reported) {
@@ -151,9 +156,8 @@ export async function awaitServiceRoute(
           return await serviceRoute(dataDir, signal);
         } catch (error) {
           if (signal.aborted || expired) throw error;
+          unavailable = error;
         }
-      } else if (expired) {
-        throw upgradeTimeoutError(limits, layout.logs);
       }
       await delay(UPGRADE_POLL_MS, undefined, { signal });
     }

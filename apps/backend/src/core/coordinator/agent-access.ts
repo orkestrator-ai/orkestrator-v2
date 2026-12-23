@@ -217,8 +217,8 @@ export const AGENT_ABILITIES: readonly AgentAbility[] = [
   },
   {
     id: "schedules",
-    label: "schedule its own later actions",
-    note: "Only while scheduling is turned on in Settings.",
+    label: "run most of its actions later or on events",
+    note: "Needs Automations on in Settings.",
     capability: "schedules",
     agentTools: ["create_schedule", "list_schedules", "cancel_schedule"],
     environment: "some-steps",

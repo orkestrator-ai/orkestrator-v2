@@ -31,6 +31,7 @@ import { PipelineErrorNotice } from "./PipelineErrorNotice";
 import { PipelineFlowView } from "./PipelineFlowView";
 import { usePipelineFlowPin } from "./pipeline-flow-pin";
 import { buildErrorLabel } from "./pipeline-flow";
+import { laterPhaseLabel } from "./pipeline-test-step";
 import { PipelineKeyInformationButton } from "./PipelineKeyInformation";
 import { usePipelineControls } from "./usePipelineControls";
 import { PipelineDetailStatus } from "./PipelineDetailStatus";
@@ -139,7 +140,9 @@ export function BuildChatTab({
       ? (COMPLETE_DELIVERY_LABELS[pipeline.delivery.policy] ?? PHASE_LABELS.complete!)
       : pipeline.phase === "creating-pr" && pushesOnly
         ? "Pushing branch"
-        : (PHASE_LABELS[pipeline.phase] ?? pipeline.phase);
+        : (laterPhaseLabel(pipeline, pipeline.phase, "now") ??
+          PHASE_LABELS[pipeline.phase] ??
+          pipeline.phase);
   const active = !["paused", "complete", "failed"].includes(pipeline.phase);
   const interactionFailure =
     pipeline.phase === "failed" && pipeline.failureContext?.kind === "interactive-request";
@@ -155,7 +158,8 @@ export function BuildChatTab({
         : undefined;
   const validationRestartTarget = reviewValidationStage(pipeline, currentStagePhase);
   const restartCurrentStageLabel =
-    validationRestartTarget === "validation"
+    laterPhaseLabel(pipeline, currentStagePhase, "restart") ??
+    (validationRestartTarget === "validation"
       ? "Restart validation"
       : validationRestartTarget === "review-package"
         ? "Restart review preparation"
@@ -163,7 +167,7 @@ export function BuildChatTab({
           ? "Restart push stage"
           : currentStagePhase
             ? RESTART_STAGE_LABELS[currentStagePhase]
-            : undefined;
+            : undefined);
   const canRestartCurrentStage =
     Boolean(restartCurrentStageLabel) &&
     pipeline.sessions.length > 0 &&
@@ -199,7 +203,8 @@ export function BuildChatTab({
       label:
         pipeline.failureContext!.phase === "creating-pr" && pushesOnly
           ? "Retry push stage"
-          : RETRY_STAGE_LABELS[pipeline.failureContext!.phase],
+          : (laterPhaseLabel(pipeline, pipeline.failureContext!.phase, "retry") ??
+            RETRY_STAGE_LABELS[pipeline.failureContext!.phase]),
       icon: RefreshCw,
       onClick: controls.retryStage,
     });

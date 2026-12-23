@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
-import { isSupersededPipelineSession } from "@orkestrator/protocol/build-pipeline";
+import { isSupersededPipelineSession, isTestStep } from "@orkestrator/protocol/build-pipeline";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { type BuildPipeline, type PipelineSession } from "@/stores/buildPipelineStore";
@@ -132,6 +132,8 @@ export function pipelineAcceptsMessages(pipeline: BuildPipeline): boolean {
   return (
     pipeline.phase !== "complete" &&
     pipeline.phase !== "failed" &&
+    // No agent works in the Test step, so a message would wait for nobody.
+    !isTestStep(pipeline) &&
     !(
       (pipeline.reviewers?.length ?? 0) > 1 &&
       (pipeline.phase === "reviewing" ||

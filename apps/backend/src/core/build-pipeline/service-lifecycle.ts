@@ -134,7 +134,8 @@ import {
   type RestartTarget,
 } from "./restart-targets.js";
 import { retainWaitingUserSteers, settleWaitingUserSteers } from "./user-steers.js";
-import { forgetTestRun, holdsReviewPackage, restartTestStep } from "./test-step.js";
+import { holdsReviewPackage } from "@orkestrator/protocol/pipeline-test-order";
+import { forgetTestRun, restartTestStep } from "./test-step.js";
 import { resumeHandoverPrompt } from "./test-step-prompts.js";
 
 const log = createLogger("build-pipeline");

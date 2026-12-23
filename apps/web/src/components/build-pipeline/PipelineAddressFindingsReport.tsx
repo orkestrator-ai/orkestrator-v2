@@ -12,12 +12,16 @@ function omittedNote(count: number | undefined): string | null {
 /**
  * The typed report an Address session submitted, as Verify read it: the
  * session's bounded `fixResult`. Collapsed to one summary line; the lists open
- * on demand. Shown only for Address sessions that have one.
+ * on demand. Shown only for sessions that have one: Address, and in a build that
+ * tests after its fixes Build and Fix too.
  */
 export function PipelineAddressFindingsReport({
   result,
+  stage = "Address",
 }: {
   result: PipelineAddressFindingsResult;
+  /** The step's name in this build. */
+  stage?: "Address" | "Build" | "Fix";
 }) {
   const failed = result.commandsRun.filter((command) => command.result === "failed").length;
   const facts = [
@@ -41,7 +45,7 @@ export function PipelineAddressFindingsReport({
       className="rounded-md border border-border/45 bg-background/30 px-3 py-2 text-foreground"
     >
       <summary className="cursor-pointer select-none text-xs">
-        <span className="font-medium">Address report</span>
+        <span className="font-medium">{stage} report</span>
         <span className="text-muted-foreground"> · {facts.join(" · ")}</span>
       </summary>
       <div className="mt-2 flex flex-col gap-2 text-xs leading-relaxed">
@@ -90,7 +94,7 @@ export function PipelineAddressFindingsReport({
             </section>
           ))}
         <p className="text-muted-foreground">
-          The Address stage&apos;s own claims; Verify checks them against the diff.
+          The {stage} stage&apos;s own claims; Verify checks them against the diff.
         </p>
       </div>
     </details>

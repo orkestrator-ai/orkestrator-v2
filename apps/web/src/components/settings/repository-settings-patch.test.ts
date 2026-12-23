@@ -26,3 +26,20 @@ describe("repositorySettingsPatch: the coordinator's other environments", () => 
     expect(editableRepositorySettings(base).coordinatorOtherEnvironments).toBeUndefined();
   });
 });
+
+describe("repositorySettingsPatch: the pipeline test order", () => {
+  test("a project that never chose is not given an explicit choice by another save", () => {
+    const shown: RepositoryConfig = { ...base, pipelineTestOrder: "after-fixes" };
+    expect(repositorySettingsPatch(shown, base)).toEqual({ updates: {}, unset: [] });
+  });
+
+  test("the other order is stored, and going back removes it", () => {
+    const other: RepositoryConfig = { ...base, pipelineTestOrder: "before-review" };
+    expect(repositorySettingsPatch(other, base).updates).toEqual({
+      pipelineTestOrder: "before-review",
+    });
+    expect(
+      repositorySettingsPatch({ ...base, pipelineTestOrder: "after-fixes" }, other).unset,
+    ).toEqual(["pipelineTestOrder"]);
+  });
+});

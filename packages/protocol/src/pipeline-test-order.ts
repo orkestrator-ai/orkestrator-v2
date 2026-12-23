@@ -45,3 +45,20 @@ export function resolvePipelineTestOrder(
     ? repository.pipelineTestOrder
     : DEFAULT_PIPELINE_TEST_ORDER;
 }
+
+/** Id prefix of the package a build that tests after its fixes opens its review with. */
+export const PIPELINE_REVIEW_PACKAGE_PREFIX = "review-package-";
+
+/**
+ * Whether the sealed package is still the one the review read. Once the Test
+ * step ran, a build's package holds that run's results instead, so a single
+ * reviewer can no longer be rerun against it.
+ */
+export function holdsReviewPackage(pipeline: { reviewPackage?: unknown }): boolean {
+  const reviewPackage = pipeline.reviewPackage as { kind?: unknown; id?: unknown } | undefined;
+  return (
+    typeof reviewPackage?.id === "string" &&
+    reviewPackage.kind !== undefined &&
+    reviewPackage.id.startsWith(PIPELINE_REVIEW_PACKAGE_PREFIX)
+  );
+}

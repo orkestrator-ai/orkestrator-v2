@@ -21,6 +21,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import { changeTestSizeText } from "@orkestrator/protocol/change-tests";
 import { pipelineReviewerConfigs, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import {
   FlowGraph,
@@ -175,6 +176,11 @@ function nodeDetail(
       return attemptDetail(node, pipeline);
     default:
       break;
+  }
+  if (node.testStep) {
+    if (node.changeTests?.items.length) return changeTestSizeText(node.changeTests);
+    const run = node.validationRun ?? (node.hasValidation ? pipeline.validationRun : undefined);
+    return run ? plural(run.plan.commands.length, "command") : "The tests this change needs";
   }
   if (node.kind === "prepare" && !node.agent) {
     const run = node.validationRun ?? pipeline.validationRun;

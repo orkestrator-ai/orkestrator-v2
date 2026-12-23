@@ -36,6 +36,7 @@ import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { ticketCardTime } from "./ticket-view/ticket-times";
 import { ticketLabelClassName } from "./ticket-label-style";
 import { TicketContextMenu } from "./TicketContextMenu";
+import { laterPhaseLabel } from "@/components/build-pipeline/pipeline-test-step";
 import { kanbanEnvironmentError, pipelineSetupError } from "./kanban-build-start";
 import type { EnvironmentStatus } from "@/types";
 
@@ -308,10 +309,11 @@ export const KanbanCard = memo(function KanbanCard({
   const showClearStatus = canClearStatus && !buildStarting;
   const buildPhase = pipeline?.phase ?? fallbackBuildPhase;
   const pushesOnly = pipeline?.delivery?.policy === "push-no-pr";
+  const laterLabel = pipeline && laterPhaseLabel(pipeline, pipeline.phase, "now");
   const phaseDisplay = buildPhase
     ? buildPhase === "creating-pr" && pushesOnly
       ? { ...getBuildPhaseDisplay(buildPhase), label: "Pushing" }
-      : getBuildPhaseDisplay(buildPhase)
+      : { ...getBuildPhaseDisplay(buildPhase), ...(laterLabel ? { label: laterLabel } : {}) }
     : null;
   const isActivelyBuilding = buildPhase ? isActiveBuildPhase(buildPhase) : false;
   const commentCount = kanbanCommentCount(task);

@@ -26,6 +26,7 @@ import {
   isSupersededPipelineSession,
   pipelineDeliverySummary,
   pipelineReachedPullRequestStage,
+  testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import { DELIVERY_POLICY_LABELS } from "@orkestrator/protocol/ticket-sections";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -84,6 +85,8 @@ import { PipelineNotesView } from "./PipelineNotesView";
 import { PipelinePullRequestView, usePipelinePullRequest } from "./PipelinePullRequestView";
 import { PipelineSessionTranscript, pipelineAcceptsMessages } from "./PipelineSessionTranscript";
 import { PipelineTicketView } from "./PipelineTicketView";
+import { PipelineTestStep } from "./PipelineTestStep";
+import { laterStepTitle } from "./pipeline-test-step";
 import { PipelineAddressFindingsReport } from "./PipelineAddressFindingsReport";
 import { usePipelineCodeRewind } from "./PipelineCodeRewindDialog";
 import { usePipelineRestartIn } from "./PipelineRestartInDialog";
@@ -302,6 +305,7 @@ export function PipelineFlowView({
     Boolean(pipeline.reviewFanout) &&
     !pipeline.reviewFanout?.report;
   const shipped = pipelineReachedPullRequestStage(pipeline);
+  const testsLast = testsRunAfterFixes(pipeline);
 
   const openSession = (node: PipelineFlowNode) => {
     const options = pipelineSessionTabOptions(pipeline, node);
@@ -363,7 +367,7 @@ export function PipelineFlowView({
     if (node.session && createTab) {
       actions.push({
         key: "open",
-        label: node.kind === "fix" ? "Open rework session" : "Open session",
+        label: node.kind === "fix" && !testsLast ? "Open rework session" : "Open session",
         icon: ExternalLink,
         onSelect: () => openSession(node),
       });
@@ -458,7 +462,7 @@ export function PipelineFlowView({
     ) {
       actions.push({
         key: "restart",
-        label: "Restart validation",
+        label: testsLast ? "Restart tests" : "Restart validation",
         icon: RotateCcw,
         disabled,
         onSelect: () => controls.restartStage(node.id),
@@ -766,7 +770,7 @@ export function PipelineFlowView({
                   </p>
                 </details>
               )}
-              <InspectorNotes node={selected} visibleError={visibleError} />
+              <InspectorNotes node={selected} visibleError={visibleError} testsLast={testsLast} />
               {!showTranscript ? (
                 <div className="min-h-0 flex-1 overflow-y-auto pb-4">
                   <InspectorBody
@@ -852,8 +856,20 @@ export function PipelineFlowView({
   );
 }
 
+/** Stages that change code; `session.phase` names. */
+const IMPLEMENTATION_PHASES: ReadonlySet<string> = new Set(["build", "rework", "address-findings"]);
+
 /** What the record says about a stage beyond its status: substitutions, declines, retries. */
-function InspectorNotes({ node, visibleError }: { node: PipelineFlowNode; visibleError?: string }) {
+function InspectorNotes({
+  node,
+  visibleError,
+  testsLast,
+}: {
+  node: PipelineFlowNode;
+  visibleError?: string;
+  /** The build tests after its fixes, so Build and Fix hand over a report and a test list. */
+  testsLast: boolean;
+}) {
   const session = node.session;
   const notes: ReactNode[] = [];
   if (session?.supersededBy) {
@@ -915,20 +931,27 @@ function InspectorNotes({ node, visibleError }: { node: PipelineFlowNode; visibl
         key="result"
         state={session.resultSubmission}
         kind={
-          session.phase === "review"
-            ? "review-report"
-            : session.phase === "verify"
-              ? "verification-result"
-              : session.phase === "address-findings"
-                ? "address-findings-result"
-                : "review-preparation"
+          testsLast && IMPLEMENTATION_PHASES.has(session.phase)
+            ? "implementation-handover"
+            : session.phase === "review"
+              ? "review-report"
+              : session.phase === "verify"
+                ? "verification-result"
+                : session.phase === "address-findings"
+                  ? "address-findings-result"
+                  : "review-preparation"
         }
       />,
     );
   }
-  if (session?.phase === "address-findings" && session.addressFindingsResult) {
+  const report = session?.addressFindingsResult ?? session?.implementationReport;
+  if (session && report) {
     notes.push(
-      <PipelineAddressFindingsReport key="address-report" result={session.addressFindingsResult} />,
+      <PipelineAddressFindingsReport
+        key="address-report"
+        result={report}
+        stage={testsLast ? (session.phase === "build" ? "Build" : "Fix") : "Address"}
+      />,
     );
   }
   if (notes.length === 0) return null;
@@ -986,8 +1009,16 @@ function InspectorBody({
       />
     );
   }
-  if (node.hasValidation && (node.validationRun ?? pipeline.validationRun)) {
+  if (node.testStep && (node.placeholder || !node.hasValidation)) {
     return (
+      <>
+        <p className="mb-3 text-sm text-muted-foreground">{testStepNote(node)}</p>
+        {node.changeTests ? <PipelineTestStep state={node.changeTests} /> : null}
+      </>
+    );
+  }
+  if (node.hasValidation && (node.validationRun ?? pipeline.validationRun)) {
+    const status = (
       <ReviewValidationStatus
         environmentId={environmentId}
         run={node.validationRun ?? pipeline.validationRun!}
@@ -996,6 +1027,14 @@ function InspectorBody({
         runNowCommand={node.superseded ? null : undefined}
         {...validationStop}
       />
+    );
+    return node.changeTests ? (
+      <>
+        <PipelineTestStep state={node.changeTests} />
+        {status}
+      </>
+    ) : (
+      status
     );
   }
   if (node.kind === "setup") {
@@ -1042,6 +1081,17 @@ function InspectorBody({
   );
 }
 
+/** What a Test step without a run of its own to show is waiting for, or did. */
+function testStepNote(node: PipelineFlowNode): string {
+  if (node.placeholder) {
+    return "This step has not started. Once the fixes are in, Orkestrator checks the list of tests the change needs, adds what is missing and runs that list once.";
+  }
+  if (node.state === "running") return "Orkestrator is checking the list of tests before it runs.";
+  if (node.state === "paused") return "The pipeline paused here.";
+  if (node.state === "failed") return "This step stopped before it had a run to show.";
+  return "Every result still applied, so nothing had to run again.";
+}
+
 const RESTART_STEP_LABEL: Record<string, string> = {
   build: "Build",
   fix: "Rework",
@@ -1065,11 +1115,12 @@ function PreviousAttempt({
   const rewind = pipeline.rewinds?.find((entry) => entry.id === node.attemptId);
   const keys = new Set(node.attemptSessionKeys ?? []);
   const sessions = pipeline.sessions.filter((session) => keys.has(session.sessionKey));
+  const validationTitle = laterStepTitle(pipeline, "prepare") ?? "Validation";
   const step = rewind
     ? rewind.step.kind === "session"
-      ? RESTART_STEP_LABEL[rewind.step.phase]
-      : rewind.step.kind === "validation"
-        ? "Validation"
+      ? (laterStepTitle(pipeline, rewind.step.phase) ?? RESTART_STEP_LABEL[rewind.step.phase])
+      : rewind.step.kind === "validation" || laterStepTitle(pipeline, "prepare")
+        ? validationTitle
         : "Package preparation"
     : undefined;
   return (
@@ -1098,7 +1149,7 @@ function PreviousAttempt({
               className="w-full rounded-md px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted/40 hover:text-foreground"
               onClick={() => onShowStep(node.attemptId!, `validation:${node.validationRun!.id}`)}
             >
-              Validation
+              {validationTitle}
             </button>
           </li>
         )}

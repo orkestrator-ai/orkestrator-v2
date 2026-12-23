@@ -64,6 +64,21 @@ test("a build on another machine carries the test coverage mode it was launched 
   expect((await admit(home, request(leaf, "y"))).launchReviewTestCoverage).toBeUndefined();
 });
 
+test("a build on another machine keeps the test order it was launched with", async () => {
+  const { home, leaves, request } = await fleet(1);
+  const [leaf] = leaves as [(typeof leaves)[0]];
+  const execute = leaf.h.commands.get("execute_ticket_build")!;
+  const orders: unknown[] = [];
+  leaf.h.commands.set("execute_ticket_build", async (args, context) => {
+    orders.push(args.pipelineTestOrder);
+    return execute(args, context);
+  });
+  await admit(home, { ...request(leaf, "x"), pipelineTestOrder: "before-review" });
+  // Without a choice in the launch, the project on that machine decides.
+  await admit(home, request(leaf, "y"));
+  expect(orders).toEqual(["before-review", undefined]);
+});
+
 test("a node from before the test coverage mode runs a Lenient launch without it", async () => {
   /** `def` as a release that predates `reviewTestCoverage` declares it. */
   const older = <C extends AnyCommandDef>(def: C) => {

@@ -9,6 +9,8 @@
  *
  * - Steps the pipeline will definitely reach (Prepare, Review, Verify, PR,
  *   PR status, Notes) are drawn ahead as faded placeholders.
+ * - In a build that tests after its fixes the Prepare node is the Test step
+ *   (`pipeline-test-step.ts`), drawn between Fix and Verify.
  * - Steps that only sometimes happen (Address, Fix, conflict resolution, an
  *   extra review pass) are never drawn ahead; they appear once they start.
  * - Steps a restart superseded stay on the line, greyed, as one "Previous
@@ -32,6 +34,7 @@ import {
   pipelineIndependentReviewSlot,
   pipelineReviewIssueCounts,
   pipelineReviewerConfigs,
+  testsRunAfterFixes,
   usesReviewFanout,
   type BuildPipeline,
   type BuildPipelineAgent,
@@ -40,6 +43,8 @@ import {
   type PipelineSession,
   type ResumableBuildPhase,
 } from "@orkestrator/protocol/build-pipeline";
+import type { ChangeTestState } from "@orkestrator/protocol/change-tests";
+import { holdsReviewPackage } from "@orkestrator/protocol/pipeline-test-order";
 import { reviewerCouldNotStart, type ReviewerRecord } from "@orkestrator/protocol/review-fanout";
 import type { PrCheckSummary } from "@orkestrator/protocol/pr-monitor";
 import {
@@ -55,6 +60,7 @@ import {
   validationRunFromSummary,
   type ValidationSummary,
 } from "./pipeline-stage-groups";
+import { atTestStep, changeTestsPassed, laterStepTitle, runHasFailure } from "./pipeline-test-step";
 
 /** Format the stored cancellation prefix for display, including stop warnings. */
 export function buildErrorLabel(error: string): string {
@@ -109,6 +115,10 @@ export interface PipelineFlowNode {
   passKey?: string;
   /** The prepare node carries a validation run: the latest unless {@link validationRun} is set. */
   hasValidation?: boolean;
+  /** The node is the Test step of a build that tests after its fixes. */
+  testStep?: true;
+  /** On the newest Test node: the checked list, with each entry's result. */
+  changeTests?: ChangeTestState;
   /** The exact retained run for a historical validation node, or an earlier pass's summary. */
   validationRun?: BuildPipeline["validationRun"];
   agent?: BuildPipelineAgent;
@@ -226,6 +236,14 @@ const COLUMN_LABELS: Record<PipelineFlowColumnKind, string> = {
 
 const CONSOLIDATION_LABEL = "Consolidation";
 
+/** A step's name in this build. */
+export function pipelineStepTitle(
+  pipeline: Pick<BuildPipeline, "testOrder">,
+  kind: PipelineFlowNodeKind,
+): string {
+  return laterStepTitle(pipeline, kind) ?? KIND_TITLES[kind];
+}
+
 /** A delivery that only pushes (`push-no-pr`). */
 const PUSH_TITLE = "Push";
 
@@ -282,6 +300,12 @@ export function pipelineSessionKind(session: PipelineSession): PipelineFlowNodeK
   }
 }
 
+/** In a build that tests after its fixes; its Test step cannot be skipped. */
+const LATER_SKIP_LABELS: Partial<Record<PipelineFlowNodeKind, string>> = {
+  fix: "Skip to tests",
+  address: "Skip to tests",
+};
+
 const SKIP_LABELS: Partial<Record<PipelineFlowNodeKind, string>> = {
   build: "Skip to review",
   fix: "Skip to review",
@@ -304,7 +328,9 @@ export function pipelineSkipAction(
   const paused = pipeline.phase === "paused";
   if (node.placeholder || node.superseded || (!isActiveBuildPhase(pipeline.phase) && !paused))
     return null;
-  const run = pipeline.validationRun;
+  const later = testsRunAfterFixes(pipeline);
+  if (later && node.kind === "prepare") return null;
+  const run = later ? undefined : pipeline.validationRun;
   // While a validation run is unsealed it is the step the pipeline is on. A
   // pause cancels it, and skipping then seals what it had.
   if (run && !pipeline.reviewPackage) {
@@ -318,7 +344,7 @@ export function pipelineSkipAction(
   }
   if (node.state !== "running" && node.state !== "paused") return null;
   const session = node.session;
-  const label = SKIP_LABELS[node.kind];
+  const label = (later ? LATER_SKIP_LABELS[node.kind] : undefined) ?? SKIP_LABELS[node.kind];
   if (!session || session.superseded || !label) return null;
   return { stageId: session.sdkSessionId, label };
 }
@@ -375,6 +401,7 @@ export function pipelineRestartableReviewerId(
   // A slot of a pass the pipeline has moved on from reruns alone while its
   // round is current: the backend rewinds to the panel and consolidates again.
   if (!pipeline.reviewPackage) return null;
+  if (testsRunAfterFixes(pipeline) && !holdsReviewPackage(pipeline)) return null;
   if (node.session) {
     return node.session.iteration === pipeline.iteration ? node.session.sessionKey : null;
   }
@@ -533,12 +560,13 @@ function issueCountsOf(
 
 /** A superseded step's title: the round it ran in, which the rerun reuses. */
 function supersededTitle(
+  pipeline: BuildPipeline,
   kind: PipelineFlowNodeKind,
   session: PipelineSession,
   slot: number | undefined,
 ): string {
   if (kind === "reviewer") return `${KIND_TITLES.reviewer} ${(slot ?? 0) + 1}`;
-  return `${KIND_TITLES[kind]} · round ${session.iteration + 1}`;
+  return `${pipelineStepTitle(pipeline, kind)} · round ${session.iteration + 1}`;
 }
 
 /** How a superseded step ended. The turn a restart stopped ended at the rewind. */
@@ -580,7 +608,11 @@ export function pipelineFlowModel(
   // Keep boundaries even when the visible slot replaces an earlier attempt.
   const startsByColumn = new Map<PipelineFlowColumn, number[]>();
   const occurrences = new Map<string, number>();
-  const nextOccurrence = (kind: string) => {
+  const later = testsRunAfterFixes(pipeline);
+  const titleOf = (kind: PipelineFlowNodeKind) => pipelineStepTitle(pipeline, kind);
+  const nextOccurrence = (of: string) => {
+    // Both repair stages are one step, Fix, in this order.
+    const kind = later ? of.replace(/address$/, "fix") : of;
     const next = (occurrences.get(kind) ?? 0) + 1;
     occurrences.set(kind, next);
     return next;
@@ -590,7 +622,7 @@ export function pipelineFlowModel(
     const column: PipelineFlowColumn = {
       key: key ?? `${kind}-${occurrence}`,
       kind,
-      label: numbered(COLUMN_LABELS[kind], occurrence),
+      label: numbered(laterStepTitle(pipeline, kind) ?? COLUMN_LABELS[kind], occurrence),
       nodeIds: [],
     };
     columns.push(column);
@@ -783,6 +815,17 @@ export function pipelineFlowModel(
     const run = validationRunFromSummary(summary);
     const state = archivedState(run);
     const error = run.status === "failed" ? run.error : undefined;
+    if (later) {
+      placeTestNode(`validation:${run.id}`, {
+        state: state === "complete" && runHasFailure(run) ? "failed" : state,
+        hasValidation: true,
+        validationRun: run,
+        startedAt: run.startedAt,
+        completedAt: run.completedAt,
+        ...(error ? { error } : {}),
+      });
+      return;
+    }
     if (
       lastPrepare &&
       !lastPrepare.hasValidation &&
@@ -799,7 +842,7 @@ export function pipelineFlowModel(
     const node: PipelineFlowNode = {
       id: `validation:${run.id}`,
       kind: "prepare",
-      title: numbered(KIND_TITLES.prepare, nextOccurrence("prepare")),
+      title: numbered(titleOf("prepare"), nextOccurrence("prepare")),
       state,
       placeholder: false,
       hasValidation: true,
@@ -809,6 +852,37 @@ export function pipelineFlowModel(
       ...(error ? { error } : {}),
     };
     place(addColumn("prepare"), node);
+    lastPrepare = node;
+  }
+
+  /** The Test node the live line ends with, if it does. */
+  const openTestNode = (): PipelineFlowNode | null =>
+    lastPrepare?.testStep && columns.at(-1)?.nodeIds.includes(lastPrepare.id) ? lastPrepare : null;
+  /**
+   * Puts a Test node at the end of the line. Runs with no other step between
+   * them are one Test step: a run that was cut off and the one that finished
+   * what it left share a node, which shows the newest.
+   */
+  function placeTestNode(id: string, fields: Partial<PipelineFlowNode>) {
+    const open = openTestNode();
+    const node: PipelineFlowNode = {
+      kind: "prepare",
+      title: open?.title ?? numbered(titleOf("prepare"), nextOccurrence("prepare")),
+      state: "running",
+      placeholder: false,
+      testStep: true,
+      ...fields,
+      id,
+      startedAt: open?.startedAt ?? fields.startedAt,
+    };
+    if (open) {
+      nodes.delete(open.id);
+      columns.at(-1)!.nodeIds = [];
+    } else {
+      closePass();
+      addColumn("prepare");
+    }
+    place(columns.at(-1)!, node);
     lastPrepare = node;
   }
 
@@ -848,15 +922,16 @@ export function pipelineFlowModel(
     let reviewerColumn: PipelineFlowColumn | undefined;
     const run = pipeline.rewinds?.find((rewind) => rewind.id === id)?.validationRun;
     let validationPlaced = false;
+    const runTitle = laterStepTitle(pipeline, "prepare") ?? "Validation";
     function placeValidation() {
       if (!run || validationPlaced) return;
       validationPlaced = true;
       reviewerColumn = undefined;
       const outcome = validationOutcome(run);
-      place(supersededColumn("prepare", "Validation"), {
+      place(supersededColumn("prepare", runTitle), {
         id: `validation:${run.id}`,
         kind: "prepare",
-        title: "Validation",
+        title: runTitle,
         state: outcome === "passed" ? "complete" : outcome === "cancelled" ? "cancelled" : "failed",
         placeholder: false,
         superseded: true,
@@ -875,7 +950,7 @@ export function pipelineFlowModel(
       const node: PipelineFlowNode = {
         id: session.sessionKey,
         kind,
-        title: supersededTitle(kind, session, slot),
+        title: supersededTitle(pipeline, kind, session, slot),
         state: supersededState(session),
         placeholder: false,
         superseded: true,
@@ -901,10 +976,10 @@ export function pipelineFlowModel(
       place(supersededColumn(kind as PipelineFlowColumnKind, node.title), node);
       for (const summary of archivedByAnchor.get(session.sessionKey) ?? []) {
         const archived = validationRunFromSummary(summary);
-        place(supersededColumn("prepare", "Validation"), {
+        place(supersededColumn("prepare", runTitle), {
           id: `validation:${archived.id}`,
           kind: "prepare",
-          title: "Validation",
+          title: runTitle,
           state: archivedState(archived),
           placeholder: false,
           superseded: true,
@@ -972,6 +1047,25 @@ export function pipelineFlowModel(
             : outcome === "failed" || outcome === "incomplete"
               ? "failed"
               : "complete";
+      if (later) {
+        const stopped = active ? "running" : pipeline.phase === "paused" ? "paused" : undefined;
+        placeTestNode(`validation:${run.id}`, {
+          // The step is over once its results are settled, not when a run ends.
+          state:
+            (atTestStep(pipeline) ? stopped : undefined) ??
+            (changeTestsPassed(pipeline.changeTests)
+              ? "complete"
+              : validationState === "complete" &&
+                  (pipeline.changeTests?.status === "finished" || runHasFailure(run))
+                ? "failed"
+                : validationState),
+          hasValidation: true,
+          startedAt: run.startedAt,
+          completedAt: run.completedAt,
+          ...(run.status === "failed" && run.error ? { error: run.error } : {}),
+        });
+        continue;
+      }
       if (
         lastPrepare &&
         !lastPrepare.validationRun &&
@@ -988,7 +1082,7 @@ export function pipelineFlowModel(
       const node: PipelineFlowNode = {
         id: `validation:${run.id}`,
         kind: "prepare",
-        title: numbered(KIND_TITLES.prepare, occurrence),
+        title: numbered(titleOf("prepare"), occurrence),
         state: validationState,
         placeholder: false,
         hasValidation: true,
@@ -1129,13 +1223,25 @@ export function pipelineFlowModel(
       continue;
     }
 
+    if (later && kind === "verify") {
+      // Verify only follows a Test step that let the build go on. One with
+      // nothing left to run started no run of its own.
+      const tested = openTestNode();
+      if (tested) tested.state = "complete";
+      else {
+        placeTestNode(`test:${session.sessionKey}`, {
+          state: "complete",
+          completedAt: session.startedAt,
+        });
+      }
+    }
     closePass();
     const occurrence = nextOccurrence(kind);
     const state = sessionState(session, pipeline, current);
     const node: PipelineFlowNode = {
       id: session.sessionKey,
       kind,
-      title: numbered(isBranchPushSession(session) ? PUSH_TITLE : KIND_TITLES[kind], occurrence),
+      title: numbered(isBranchPushSession(session) ? PUSH_TITLE : titleOf(kind), occurrence),
       state,
       placeholder: false,
       ...sessionFields(session, pipeline),
@@ -1204,6 +1310,16 @@ export function pipelineFlowModel(
       (left, right) => (nodes.get(left)?.slot ?? 0) - (nodes.get(right)?.slot ?? 0),
     );
   }
+
+  // Checking the list comes before the step's first run.
+  if (atTestStep(pipeline) && !openTestNode()) {
+    placeTestNode(`test:${pipeline.iteration}`, {
+      state: active ? "running" : pipeline.phase === "paused" ? "paused" : "failed",
+      ...(pipeline.phase === "failed" && pipeline.error ? { error: pipeline.error } : {}),
+    });
+  }
+  const newestTest = [...nodes.values()].findLast((node) => node.testStep && !node.superseded);
+  if (newestTest && pipeline.changeTests) newestTest.changeTests = pipeline.changeTests;
 
   // A stop with no node to carry it: a stage that failed or paused before its
   // session existed, or a fan-out that failed without consolidating.
@@ -1292,7 +1408,7 @@ export function pipelineFlowModel(
     place(column, {
       id: `stopped:${phase}`,
       kind,
-      title: numbered(KIND_TITLES[kind], occurrence),
+      title: numbered(titleOf(kind), occurrence),
       state,
       placeholder: false,
       ...(error ? { error } : {}),
@@ -1303,13 +1419,14 @@ export function pipelineFlowModel(
 
   function addPlaceholders() {
     const fanoutConfigured = usesReviewFanout(pipeline);
-    const separatePreparation = fanoutConfigured || Boolean(pipeline.reviewPreparation);
+    const separatePreparation = !later && (fanoutConfigured || Boolean(pipeline.reviewPreparation));
     const route: PipelineFlowColumnKind[] = [
       "setup",
       "build",
       ...(separatePreparation ? (["prepare"] as const) : []),
       "review",
       ...(fanoutConfigured ? (["consolidation"] as const) : []),
+      ...(later ? (["prepare"] as const) : []),
       "verify",
       // `commit-only` ends at Verify: no agent turn follows it.
       ...(plannedDelivery === "commit-only" ? [] : (["ship"] as const)),
@@ -1319,11 +1436,11 @@ export function pipelineFlowModel(
     const position: number = (() => {
       switch (lastKind) {
         case "prepare":
-          return route.indexOf("review") - 1;
+          return route.indexOf(later ? "verify" : "review") - 1;
         case "fix":
-          return route.indexOf("build");
+          return later ? route.indexOf("prepare") - 1 : route.indexOf("build");
         case "address":
-          return route.indexOf("verify") - 1;
+          return route.indexOf(later ? "prepare" : "verify") - 1;
         case "conflicts":
           return pendingPrPublication(pipeline) ? route.indexOf("verify") : route.length;
         case "ship":
@@ -1373,12 +1490,14 @@ export function pipelineFlowModel(
         id: `placeholder:${kind}`,
         kind,
         title: numbered(
-          kind === "ship" && plannedDelivery === "push-no-pr" ? PUSH_TITLE : KIND_TITLES[kind],
+          kind === "ship" && plannedDelivery === "push-no-pr" ? PUSH_TITLE : titleOf(kind),
           occurrence,
         ),
         state: "not-started",
         placeholder: true,
-        ...stepFields(placeholderStep(pipeline, kind)),
+        ...(later && kind === "prepare"
+          ? { testStep: true as const }
+          : stepFields(placeholderStep(pipeline, kind))),
       });
     }
   }

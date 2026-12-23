@@ -1,4 +1,5 @@
 /** Pipeline records for the build pipeline's unit tests. */
+import type { ChangeTestState } from "@orkestrator/protocol/change-tests";
 import type { BuildPipeline, PipelineSession } from "@/stores/buildPipelineStore";
 import type { ValidationRun } from "./pipeline-stage-groups";
 
@@ -171,4 +172,67 @@ export function rewoundToFirstVerify(overrides: Partial<BuildPipeline> = {}): Bu
     ],
     ...overrides,
   });
+}
+
+const TESTED_COMMIT = "c".repeat(40);
+
+/** The checked list of a build that tests after its fixes, with every result in. */
+export function changeTests(overrides: Partial<ChangeTestState> = {}): ChangeTestState {
+  return {
+    version: 1,
+    status: "finished",
+    headRef: TESTED_COMMIT,
+    suiteFiles: 5_208,
+    items: [
+      {
+        id: "t1",
+        kind: "file",
+        target: "tests/unit/totals.test.ts",
+        addedBy: "build",
+        reason: "Covers the new rounding rule.",
+        status: "passed",
+        durationMs: 1_840,
+        attempts: 1,
+      },
+      {
+        id: "t2",
+        kind: "file",
+        target: "tests/unit/invoice.test.ts",
+        addedBy: "orkestrator",
+        reason: "Uses src/totals.ts, which the change edits, and was not on the list.",
+        status: "passed",
+        durationMs: 920,
+        attempts: 2,
+        rerunReason: "src/totals.ts changed after it passed.",
+      },
+      {
+        id: "t3",
+        kind: "check",
+        target: "bun run typecheck",
+        addedBy: "build",
+        reason: "Type check",
+        status: "passed",
+        durationMs: 6_200,
+        attempts: 1,
+      },
+    ],
+    notes: ["2 test files use the changed code directly."],
+    notCovered: ["Browser tests cannot be traced from the code they use."],
+    runs: [
+      {
+        runId: "validation-1",
+        headRef: TESTED_COMMIT,
+        startedAt: CREATED,
+        completedAt: CREATED,
+        items: 3,
+      },
+    ],
+    attempts: 1,
+    ...overrides,
+  };
+}
+
+/** A build in the order Build, Review, Fix, Test, Verify, PR. */
+export function testsLastBuild(overrides: Partial<BuildPipeline>): BuildPipeline {
+  return build({ testOrder: "after-fixes", ...overrides });
 }

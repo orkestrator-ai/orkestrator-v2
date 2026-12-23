@@ -18,6 +18,7 @@ import { useConfigStore } from "../../apps/web/src/stores/configStore";
 import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore";
 import { useKanbanStore } from "../../apps/web/src/stores/kanbanStore";
 import { TEST_STRUCTURED_REVIEW_REPORT } from "../../apps/web/src/components/build-pipeline/structured-review-test-fixture";
+import { testsLastPipeline } from "./tests-last-pipeline";
 import { keyInformation } from "../../apps/web/src/components/build-pipeline/key-information-test-fixture";
 import { validationRun } from "../../apps/web/src/components/build-pipeline/pipeline-test-fixture";
 import { usePrMonitorStore } from "../../apps/web/src/stores/prMonitorStore";
@@ -50,6 +51,8 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  * - `reviewer-rerun`: a two-reviewer panel that consolidated, paused in Address
  *   Findings, so one reviewer can be rerun on its own; the fake backend answers
  *   "Restart reviewer" with the rewind the real one records.
+ * - `tests-last`: a finished build that ran its listed tests after a clean
+ *   review; `tests-last-running` is in its Test step after a repair.
  * - `error-notice`: a failed pipeline with multi-line diagnostics.
  *   `&unbrokenError` starts with a single long error token instead.
  *
@@ -505,6 +508,9 @@ function scenario(): BuildPipeline {
         ? "W".repeat(64)
         : "Build failed.\n\n- Web typecheck failed\n  Exit code: 1\n    Cannot find module",
     });
+  }
+  if (name === "tests-last" || name === "tests-last-running") {
+    return base(testsLastPipeline(name === "tests-last-running", stage, at));
   }
   if (name === "reviewer-rerun") return reviewerRerun();
   if (name === "validation-history") return validationHistory();

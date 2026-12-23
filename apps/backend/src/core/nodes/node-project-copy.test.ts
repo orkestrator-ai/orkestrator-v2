@@ -188,6 +188,7 @@ async function network() {
       prBaseBranch: "develop",
       entryPort: 4321,
       reviewTestCoverage: "lenient",
+      pipelineTestOrder: "before-review",
     },
   });
   return { root, a, b, copies, events, source };
@@ -228,6 +229,7 @@ describe("NodeProjectCopies", () => {
     expect(settings.prBaseBranch).toBe("develop");
     expect(settings.entryPort).toBe(4321);
     expect(settings.reviewTestCoverage).toBe("lenient");
+    expect(settings.pipelineTestOrder).toBe("before-review");
     expect([...(settings.filesToCopy ?? [])].sort()).toEqual([
       ".env",
       "config/deep/more.json",

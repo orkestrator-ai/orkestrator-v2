@@ -43,6 +43,10 @@ import {
   parseImplementationHandover,
   type ImplementationHandover,
 } from "@orkestrator/protocol/implementation-handover";
+import {
+  holdsReviewPackage,
+  PIPELINE_REVIEW_PACKAGE_PREFIX,
+} from "@orkestrator/protocol/pipeline-test-order";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   isReviewValidationRun,
@@ -89,7 +93,6 @@ export const FIX_CHANGED_NOTHING_MESSAGE =
   "Paused: tests this change needs still fail or give no result, and the last Fix step committed nothing.";
 
 const TEST_RUN_PREFIX = "change-tests-";
-const REVIEW_PACKAGE_PREFIX = "review-package-";
 
 /** The stage operations the step hands back to the supervisor. */
 export interface BuildPipelineTestStepHost {
@@ -121,16 +124,6 @@ export function testedPackagePath(
   return reviewPackage && "kind" in reviewPackage && reviewPackage.id.startsWith(TEST_RUN_PREFIX)
     ? reviewPackage.filePath
     : undefined;
-}
-
-/** Whether the sealed package is still the one the review read, not a test run's. */
-export function holdsReviewPackage(pipeline: Pick<BuildPipeline, "reviewPackage">): boolean {
-  const reviewPackage = pipeline.reviewPackage;
-  return (
-    reviewPackage !== undefined &&
-    "kind" in reviewPackage &&
-    reviewPackage.id.startsWith(REVIEW_PACKAGE_PREFIX)
-  );
 }
 
 /** What the newest live Fix session reported, for Verify. */
@@ -234,7 +227,7 @@ export class BuildPipelineTestStep {
       pipeline.phase = "reviewing";
       await this.ctx.save(pipeline, pipeline.backendRevision);
       const targetBranch = await this.targetBranch(pipeline);
-      const packageId = `${REVIEW_PACKAGE_PREFIX}${randomUUID()}`;
+      const packageId = `${PIPELINE_REVIEW_PACKAGE_PREFIX}${randomUUID()}`;
       const round = pipeline.iteration + 1;
       const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
       pipeline.reviewPackage = parseReviewPackageReference(

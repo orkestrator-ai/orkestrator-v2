@@ -210,6 +210,17 @@ async function closeTab(page: Page, platform: Platform) {
   await page.getByRole("button", { name: /^Close / }).click();
   await expect(composer(page, platform)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Close / })).toHaveCount(0);
+  // The layout is saved after the tab is gone from the screen. A reload before
+  // that save arrives would restore the tab.
+  const environmentId = new URL(page.url()).searchParams.get("environment")!;
+  await expect
+    .poll(async () => {
+      const layout = await invoke<{ root: { tabs?: unknown[] } }>(page.request, "get_pane_layout", {
+        environmentId,
+      });
+      return layout.root.tabs;
+    })
+    .toEqual([]);
 }
 
 /** Open a new agent tab and resume the conversation whose row shows `prompt`. */

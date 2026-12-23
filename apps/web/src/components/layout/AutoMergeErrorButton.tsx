@@ -50,8 +50,8 @@ export function AutoMergeErrorAnnouncement({ message }: { message: string | null
  * the whole message. The message is a non-modal dialog, which brings Escape
  * (claimed, so it does not also stop a running turn), dismissal by a click
  * outside, and focus returning to the triangle. Tab closes it too, and moves
- * on from the triangle. The caller unmounts it with
- * the error, which closes an open message.
+ * on from the triangle. The caller unmounts it with the error, which closes an
+ * open message.
  */
 export function AutoMergeErrorButton({ message }: { message: string }) {
   const [open, setOpen] = useState(false);

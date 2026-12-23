@@ -488,3 +488,19 @@ no retries. `mise run flaky:recurrence -- 6460` reported this case open.
   the change to try.
 - The branch changes event automations, no sidebar code. No assertion,
   deadline, retry or skip changed.
+
+## Recurrence (2026-12-23) during auto-merge warning address-findings
+
+On `auto-merge-warning-3d4607432589-r1`, uncommitted fixes on `14c6f1b8c`,
+merge base `7bfd213d3`, on a shared 12-core Linux host.
+`mise run flaky:recurrence -- 6460` reported this case open.
+
+- Mobile `root CSS zoom 0.8 …` and `root CSS zoom 1.25 keeps pins in layout
+  pixels` (`e2e/SidebarMotion.spec.ts:225`) both failed at line 239 with
+  `NaN`: the pinned width was already gone when the test read it. The run was
+  `mise run test:logged -- --name ame-e2e -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/AutoMergeError.spec.ts e2e/CompactRepositoryPopover.spec.ts e2e/SidebarMotion.spec.ts e2e/MergeButton.spec.ts`
+  (default workers; 48 passed, 18 skipped, 2 failed), beside a typecheck, the
+  guards and a unit run.
+- The unchanged spec then passed alone on both projects (24.2 s).
+- The branch moves this hook's reading of the root zoom into a shared helper
+  that returns the same value. No assertion, deadline, retry or skip changed.

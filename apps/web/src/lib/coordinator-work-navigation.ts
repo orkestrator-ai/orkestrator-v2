@@ -20,7 +20,7 @@ import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
 import { requestPaneTabActivation } from "@/lib/pane-layout-authoritative";
 import { isPaneNode } from "@/lib/pane-layout-merge";
 import { openPullRequestUrl } from "@/lib/pull-request-opener";
-import { requestInteractionFocus } from "./native-interaction-navigation";
+import { requestComposerFocus, requestInteractionFocus } from "./native-interaction-navigation";
 import { getAllLeaves, paneLayoutStore, type PaneLayoutState } from "@/stores/paneLayoutStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { finishedUnreadTabId } from "./unread-result-view";
@@ -345,6 +345,16 @@ export function openCoordinatorWorkTarget(
       requestInteractionFocus(
         scope,
         target.tabId && target.interactionId
+          ? {
+              environmentId: target.environmentId,
+              tabId: target.tabId,
+              interactionId: target.interactionId,
+            }
+          : null,
+      );
+      requestComposerFocus(
+        scope,
+        target.tabId && target.focusComposer
           ? {
               environmentId: target.environmentId,
               tabId: target.tabId,

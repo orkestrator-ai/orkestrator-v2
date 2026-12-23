@@ -12,6 +12,7 @@ import { TerminalProvider } from "../../apps/web/src/contexts";
 import { DockerAvailabilityProvider } from "../../apps/web/src/contexts/DockerAvailabilityContext";
 import { PaneTree } from "../../apps/web/src/components/pane-layout/PaneTree";
 import { TerminalPortalHost } from "../../apps/web/src/components/terminal/TerminalPortalHost";
+import { useAlertsStore } from "../../apps/web/src/stores/alertsStore";
 import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore";
 import { usePaneLayoutStore } from "../../apps/web/src/stores/paneLayoutStore";
 import {
@@ -25,14 +26,19 @@ const ENVIRONMENT_ID = "breakpoint-environment";
 const TERMINAL_TAB_ID = "breakpoint-terminal";
 const AGENT_TAB_ID = "breakpoint-agent";
 
-const identity: NativeAgentViewIdentity = {
+/** With `?agents`: a second Codex tab in place of the shell, finished and not yet looked at. */
+const FINISHED_TAB_ID = "breakpoint-finished";
+const twoAgents = new URLSearchParams(window.location.search).has("agents");
+
+const identityOf = (tabId: string): NativeAgentViewIdentity => ({
   backendInstanceId: "breakpoint-fixture",
   environmentId: ENVIRONMENT_ID,
   platform: "codex",
-  logicalSessionKey: `env-${ENVIRONMENT_ID}:${AGENT_TAB_ID}`,
-  providerSessionId: "breakpoint-session",
+  logicalSessionKey: `env-${ENVIRONMENT_ID}:${tabId}`,
+  providerSessionId: tabId === AGENT_TAB_ID ? "breakpoint-session" : "finished-session",
   sourceGeneration: "generation-1",
-};
+});
+const identity = identityOf(AGENT_TAB_ID);
 
 const root: PaneSplit = {
   kind: "split",
@@ -41,17 +47,36 @@ const root: PaneSplit = {
   sizes: [50, 50],
   depth: 1,
   children: [
-    {
-      kind: "leaf",
-      id: "terminal-pane",
-      tabs: [
-        { id: TERMINAL_TAB_ID, type: "plain", displayTitle: "Shell" },
-        ...(new URLSearchParams(window.location.search).has("keyboard")
-          ? [{ id: "spare-terminal", type: "plain" as const, displayTitle: "Spare shell" }]
-          : []),
-      ],
-      activeTabId: TERMINAL_TAB_ID,
-    },
+    twoAgents
+      ? {
+          kind: "leaf",
+          id: "finished-pane",
+          tabs: [
+            {
+              id: FINISHED_TAB_ID,
+              type: "agent-native",
+              displayTitle: "Codex 2",
+              nativeAgentData: {
+                platform: "codex",
+                environmentId: ENVIRONMENT_ID,
+                sessionId: identityOf(FINISHED_TAB_ID).providerSessionId,
+                isLocal: true,
+              },
+            },
+          ],
+          activeTabId: FINISHED_TAB_ID,
+        }
+      : {
+          kind: "leaf",
+          id: "terminal-pane",
+          tabs: [
+            { id: TERMINAL_TAB_ID, type: "plain", displayTitle: "Shell" },
+            ...(new URLSearchParams(window.location.search).has("keyboard")
+              ? [{ id: "spare-terminal", type: "plain" as const, displayTitle: "Spare shell" }]
+              : []),
+          ],
+          activeTabId: TERMINAL_TAB_ID,
+        },
     {
       kind: "leaf",
       id: "agent-pane",
@@ -110,7 +135,7 @@ const transcript = Array.from({ length: 60 }, (_, index) => {
   };
 });
 
-function sessionSnapshot(): NativeAgentSessionStateUpdate {
+function sessionSnapshot(identity: NativeAgentViewIdentity): NativeAgentSessionStateUpdate {
   return {
     viewVersion: 1,
     status: "snapshot",
@@ -136,6 +161,24 @@ function installBackend() {
   const pending: string[] = [];
   window.paneBreakpointPendingCommands = pending;
   const drafts = new Map<string, unknown>();
+  if (twoAgents)
+    useAlertsStore.getState().reconcile(
+      () => true,
+      [
+        {
+          nodeId: null,
+          title: "Agent finished",
+          subtitle: "Breakpoint fixture",
+          target: {
+            kind: "finished",
+            projectId: "breakpoint-project",
+            environmentId: ENVIRONMENT_ID,
+            tabId: FINISHED_TAB_ID,
+            finishedAt: "2026-10-16T00:00:00.000Z",
+          },
+        },
+      ],
+    );
   appCommandStore(useEnvironmentStore.def).setState({
     environments: [
       {
@@ -152,6 +195,7 @@ function installBackend() {
   });
   appCommandStore(usePaneLayoutStore.def).setState({
     activeEnvironmentId: ENVIRONMENT_ID,
+    hydration: new Map([[ENVIRONMENT_ID, "done"]]),
     environments: new Map([
       [ENVIRONMENT_ID, { containerId: null, activePaneId: "agent-pane", root }],
     ]),
@@ -161,12 +205,17 @@ function installBackend() {
     listen: () => () => {},
     invoke: async <T,>(command: string, args?: Record<string, unknown>) => {
       let result: unknown;
+      // Commands name their session flat or under `input`.
+      const input = { ...args, ...(args?.input as Record<string, unknown> | undefined) };
+      const viewed = String(input.logicalSessionKey).endsWith(`:${FINISHED_TAB_ID}`)
+        ? identityOf(FINISHED_TAB_ID)
+        : identity;
       switch (command) {
         case "adopt_native_agent_session":
           result = {};
           break;
         case "get_native_agent_session_state_update":
-          result = sessionSnapshot();
+          result = sessionSnapshot(viewed);
           break;
         case "get_native_agent_transcript_update":
           result = {
@@ -174,7 +223,7 @@ function installBackend() {
             status: "snapshot",
             token: "transcript-1",
             value: {
-              identity,
+              identity: viewed,
               freshness: "current",
               messages: transcript,
               historyEpoch: "epoch-1",
@@ -187,8 +236,11 @@ function installBackend() {
             viewVersion: 1,
             status: "snapshot",
             token: "discovery-1",
-            value: { identity, sections: {} },
+            value: { identity: viewed, sections: {} },
           };
+          break;
+        case "dispatch_native_agent_intent":
+          result = { outcome: "accepted", requestId: input.requestId };
           break;
         case "get_compose_draft":
           result = drafts.get(String(args?.draftKey)) ?? null;
@@ -264,6 +316,9 @@ function installBackend() {
 /**
  * An environment's real pane tree, composed as `TerminalContainer` composes it:
  * a shell pane served by the terminal portal host beside a native Codex pane.
+ *
+ * With `?agents` a second Codex tab, with finished work in the alerts, takes
+ * the shell's place.
  *
  * With `?shell=app` it renders inside the real `AppShell`, as the app does, so
  * a breakpoint crossing moves the shell's content host between its layouts at

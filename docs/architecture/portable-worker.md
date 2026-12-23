@@ -68,7 +68,8 @@ A lock left by a run that no longer exists is replaced automatically.
 - `ork-worker pair` signs in if needed and prints a new code, for another
   command node or one that lost its token. For a worker that is already
   added, open that machine and save the address and code together as its
-  **Connection token** under **Address and connection**: adding it again
+  **Connection token** under **Address and connection** (select the heading if
+  the section is folded): adding it again
   spends the code and is refused.
 - `ork-worker reset` removes the saved sign-in and pairing after you confirm
   ([Reset access](#reset-access)).
@@ -634,7 +635,9 @@ its permissions.** Code running as the worker user can also read it.
 Use only the repository permissions your work needs.
 
 On the command node, open **Settings → Machines**, select the paired
-worker and find **GitHub access**. Credential sharing starts off for each
+worker and find **GitHub access**. Once access is on and synced, the section
+shows one line with an **Edit** button; while it is off, pending or failing it
+shows the sync state and every option. Credential sharing starts off for each
 worker, and it is the only way a worker gets GitHub access: the worker
 refuses `start_github_cli_login` for every caller, so a workspace grant
 cannot sign it in behind the command node's back or replace the login the
@@ -684,7 +687,8 @@ request steps. It selects the worker's `host-cli` container credential. Every
 agent in those containers can read the token. See [GitHub CLI](github-cli.md)
 for container delivery and credential selection.
 
-To revoke, turn off the trust switch and confirm **Remove GitHub access**.
+To revoke, choose **Edit** if the section shows its one-line summary, then turn
+off the trust switch and confirm **Remove GitHub access**.
 If the worker is offline, the command node keeps the removal pending until
 the worker confirms it on a later sync. Whenever sharing stops (a removal,
 or a replacement for local use only), the worker first commits container

@@ -194,8 +194,8 @@ export class CoordinatorService {
   private readonly backgroundWorkSince = new Map<string, { since: number; requestedAt: string }>();
   /**
    * Failed wake attempts per delegation since its last success. In memory so a
-   * failing sweep writes nothing to a store that is rewritten whole; a restart
-   * only restarts the count.
+   * failing sweep commits nothing and does not move the store's revision, which
+   * would make every reader parse it again; a restart only restarts the count.
    */
   private readonly delegationWakeFailures = new Map<string, { attempts: number; since: number }>();
   /**

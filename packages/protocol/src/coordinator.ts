@@ -396,9 +396,9 @@ export interface CoordinatorDelegation {
 
 /**
  * What the Work panel shows about one request: a one-line summary of the ask and
- * the selection it ran with. The coordinator store is rewritten whole and holds
- * up to `MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS` records, so every field is short
- * and bounded by {@link normalizeCoordinatorDelegationRequest}. Never read back
+ * the selection it ran with. The coordinator store holds up to
+ * `MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS` records and every read parses them all,
+ * so every field is short and bounded by {@link normalizeCoordinatorDelegationRequest}. Never read back
  * as the prompt: it is a display line, cut at the bound.
  */
 export interface CoordinatorDelegationRequest {

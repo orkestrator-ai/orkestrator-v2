@@ -284,6 +284,9 @@ the window includes a release that needs them:
   refuses the database rather than misreading preparation sessions, graph
   templates and runs, workflow results or coordinator receipts stored under
   the new names;
+- the coordinator record rows migration (storage schema 17,
+  `storage/coordinator-record-rows.ts`): an older backend refuses the
+  database rather than reading every work record and receipt as missing;
 - the container lifecycle schema floor ([container-lifecycle.md](container-lifecycle.md),
   "Schema floor and downgrade").
 

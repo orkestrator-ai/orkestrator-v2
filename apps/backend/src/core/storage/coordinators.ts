@@ -41,6 +41,13 @@ import {
 } from "../coordinator/index.js";
 import { assertValidPromptImages, mimeTypeForImageData } from "../prompt-attachments.js";
 import type { StorageContext } from "./context.js";
+import {
+  coordinatorChangeRows,
+  readCoordinatorRecords,
+  storedCoordinatorStore,
+  type CoordinatorStore,
+  type CoordinatorStoreChange,
+} from "./coordinator-record-rows.js";
 import type { StorageDatabase } from "./database.js";
 import { deepFreeze } from "./frozen-snapshot.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
@@ -118,25 +125,20 @@ export class CoordinatorsRepository {
     return this.context.serialize(this.files.coordinatorsFile(), "coordinator storage", operation);
   }
 
-  async loadCoordinatorStore(): Promise<{
-    version: 1;
-    revision: number;
-    workspaces: Record<string, CoordinatorWorkspace>;
-    workflows: CoordinatorWorkflowAssociation[];
-    actionReceipts: CoordinatorActionReceipt[];
-  }> {
-    const value = await this.context.loadJson<unknown>(this.files.coordinatorsFile(), () => ({
+  async loadCoordinatorStore(): Promise<CoordinatorStore> {
+    // Absent, or stored but unreadable: either way the next save writes it whole.
+    let unread = false;
+    const value = await this.context.loadJson<unknown>(this.files.coordinatorsFile(), () => {
+      unread = true;
+      return { version: COORDINATOR_WORKSPACE_VERSION, revision: 0, workspaces: {} };
+    });
+    const empty = (): CoordinatorStore => ({
       version: COORDINATOR_WORKSPACE_VERSION,
       revision: 0,
       workspaces: {},
       workflows: [],
-    }));
-    const empty = () => ({
-      version: COORDINATOR_WORKSPACE_VERSION,
-      revision: 0,
-      workspaces: {} as Record<string, CoordinatorWorkspace>,
-      workflows: [] as CoordinatorWorkflowAssociation[],
-      actionReceipts: [] as CoordinatorActionReceipt[],
+      actionReceipts: [],
+      replaceStored: true,
     });
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       log.warn("store.malformed");
@@ -166,31 +168,83 @@ export class CoordinatorsRepository {
         continue;
       }
       // Read-time migration to one main plus side agents, and to the session
-      // key the renderer uses; persisted on the next write, and idempotent
-      // until then.
+      // key the renderer uses; persisted when that workspace is next
+      // written, and idempotent until then.
       workspaces[projectId] = normalizeCoordinatorSessionKeys(normalizeCoordinatorRoles(workspace));
     }
-    const workflows = Array.isArray(store.workflows)
-      ? store.workflows.filter(
-          (item): item is CoordinatorWorkflowAssociation =>
-            Boolean(item) &&
-            typeof item === "object" &&
-            !Array.isArray(item) &&
-            typeof (item as CoordinatorWorkflowAssociation).id === "string" &&
-            typeof (item as CoordinatorWorkflowAssociation).projectId === "string" &&
-            typeof (item as CoordinatorWorkflowAssociation).coordinatorId === "string",
-        )
-      : [];
-    const actionReceipts = Array.isArray(store.actionReceipts)
-      ? store.actionReceipts.filter(isActionReceipt)
-      : [];
+    const workflows = readCoordinatorRecords(
+      "workflows",
+      store.workflows,
+      (item): item is CoordinatorWorkflowAssociation =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        !Array.isArray(item) &&
+        typeof (item as CoordinatorWorkflowAssociation).id === "string" &&
+        typeof (item as CoordinatorWorkflowAssociation).projectId === "string" &&
+        typeof (item as CoordinatorWorkflowAssociation).coordinatorId === "string",
+    );
+    const actionReceipts = readCoordinatorRecords(
+      "actionReceipts",
+      store.actionReceipts,
+      isActionReceipt,
+    );
     return {
       version: COORDINATOR_WORKSPACE_VERSION,
       revision: Number.isSafeInteger(store.revision) ? (store.revision as number) : 0,
       workspaces,
       workflows,
       actionReceipts,
+      ...(unread ? { replaceStored: true } : {}),
     };
+  }
+
+  /**
+   * Commits a change made to `store`, loaded under the store lock, with the
+   * store's next revision in one transaction. Only the rows `change` names are
+   * serialized and written, so every record the caller edited, added or
+   * removed must be in it. The whole value is saved instead when rows cannot
+   * be written alone (`StorageContext.updateStoreRows`): a store not written
+   * yet, an open atomic scope, or a retired JSON copy that this save may have
+   * to prune.
+   */
+  private async saveCoordinatorChange(
+    store: CoordinatorStore,
+    change: CoordinatorStoreChange,
+  ): Promise<void> {
+    store.revision += 1;
+    if (this.writeCoordinatorRows(store, change)) return;
+    await this.context.saveSensitiveJson(
+      this.files.coordinatorsFile(),
+      storedCoordinatorStore(store),
+    );
+  }
+
+  /**
+   * One workspace, saved synchronously so a project move can commit it in the
+   * transaction that writes the project. Leaves retired JSON copies alone.
+   */
+  saveCoordinatorWorkspaceNow(store: CoordinatorStore, projectId: string): void {
+    store.revision += 1;
+    if (this.writeCoordinatorRows(store, { workspaces: [projectId] }, "leave")) return;
+    this.context.saveJsonNow(this.files.coordinatorsFile(), storedCoordinatorStore(store));
+  }
+
+  private writeCoordinatorRows(
+    store: CoordinatorStore,
+    change: CoordinatorStoreChange,
+    archive?: "leave",
+  ): boolean {
+    if (store.replaceStored) return false;
+    return this.context.updateStoreRows(
+      this.files.coordinatorsFile(),
+      coordinatorChangeRows(store, change),
+      {
+        document: (envelope) => {
+          envelope.revision = store.revision;
+        },
+        archive,
+      },
+    );
   }
 
   /**
@@ -200,12 +254,13 @@ export class CoordinatorsRepository {
    * finished) and leaves the caller to write the result with its own record.
    * Returns a synchronous cleanup action to run immediately before the write,
    * so no await separates reading resource activity from saving the selection.
+   * It returns the records it cleared, for the caller to delete in that write.
    * Refuses, saying why, when every record is still in use.
    */
   private async makeRoomForWorkflowAssociation(store: {
     workflows: CoordinatorWorkflowAssociation[];
-  }): Promise<() => void> {
-    if (store.workflows.length < MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS) return () => {};
+  }): Promise<() => CoordinatorWorkflowAssociation[]> {
+    if (store.workflows.length < MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS) return () => [];
     const environmentIds = new Set(
       (await this.repos.projects.loadEnvironments()).map((environment) => environment.id),
     );
@@ -224,11 +279,13 @@ export class CoordinatorsRepository {
         });
         throw new Error(COORDINATOR_WORKFLOW_STORE_IN_USE_ERROR);
       }
+      const removed = store.workflows.filter((association) => cleared.has(association.id));
       store.workflows = store.workflows.filter((association) => !cleared.has(association.id));
       log.info("store.workflows-cleared", {
         cleared: cleared.size,
         remaining: store.workflows.length,
       });
+      return removed;
     };
   }
 
@@ -386,10 +443,10 @@ export class CoordinatorsRepository {
         }
         if (ownerAlive) return { receipt: existing, claimed: false };
         existing.claimPid = process.pid;
-        store.revision += 1;
-        await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+        await this.saveCoordinatorChange(store, { receipts: [existing] });
         return { receipt: existing, claimed: true };
       }
+      let evicted: CoordinatorActionReceipt[] = [];
       if (store.actionReceipts.length >= MAX_COORDINATOR_ACTION_RECEIPTS) {
         // Drop the oldest completed receipt; a pending one is still owed. A
         // delegated task still being worked on is the user's to follow and
@@ -405,7 +462,7 @@ export class CoordinatorsRepository {
             });
         }
         if (oldest === -1) throw new Error("Coordinator action receipt store is full");
-        store.actionReceipts.splice(oldest, 1);
+        evicted = store.actionReceipts.splice(oldest, 1);
       }
       const receipt: CoordinatorActionReceipt = {
         ...input,
@@ -414,8 +471,7 @@ export class CoordinatorsRepository {
         createdAt: new Date().toISOString(),
       };
       store.actionReceipts.push(receipt);
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { receipts: [receipt], removedReceipts: evicted });
       return { receipt, claimed: true };
     });
   }
@@ -441,8 +497,7 @@ export class CoordinatorsRepository {
       receipt.state = "completed";
       receipt.completedAt = new Date().toISOString();
       delete receipt.claimPid;
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { receipts: [receipt] });
       return receipt;
     });
   }
@@ -461,9 +516,8 @@ export class CoordinatorsRepository {
           item.state === "pending",
       );
       if (index === -1) return;
-      store.actionReceipts.splice(index, 1);
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      const released = store.actionReceipts.splice(index, 1);
+      await this.saveCoordinatorChange(store, { removedReceipts: released });
     });
   }
 
@@ -575,8 +629,7 @@ export class CoordinatorsRepository {
           ...(answered.length ? { answered } : {}),
         };
       }
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { receipts: [receipt] });
     });
   }
 
@@ -701,8 +754,7 @@ export class CoordinatorsRepository {
       if (next === current) return current;
       if (next) store.workspaces[projectId] = next;
       else delete store.workspaces[projectId];
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workspaces: [projectId] });
       this.context.changes.announce("coordinator", projectId, projectId);
       if (
         (current ? coordinatorLastUserPromptAt(current) : undefined) !==
@@ -721,7 +773,7 @@ export class CoordinatorsRepository {
       return;
     await this.enqueueCoordinatorMutation(async () => {
       const store = await this.loadCoordinatorStore();
-      let changed = false;
+      const changed: CoordinatorWorkflowAssociation[] = [];
       for (const association of store.workflows) {
         if (
           association.kind !== "graph-run" ||
@@ -732,11 +784,10 @@ export class CoordinatorsRepository {
         )
           continue;
         association.createdEnvironmentId = run.environmentId;
-        changed = true;
+        changed.push(association);
       }
-      if (!changed) return;
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      if (changed.length === 0) return;
+      await this.saveCoordinatorChange(store, { workflows: changed });
     });
   }
 
@@ -750,7 +801,7 @@ export class CoordinatorsRepository {
     if (!environmentId || !coordinatorLaunchId) return;
     await this.enqueueCoordinatorMutation(async () => {
       const store = await this.loadCoordinatorStore();
-      let changed = false;
+      const changed: CoordinatorWorkflowAssociation[] = [];
       for (const association of store.workflows) {
         if (
           association.kind !== "build-pipeline" ||
@@ -763,11 +814,10 @@ export class CoordinatorsRepository {
         )
           continue;
         association.createdEnvironmentId = environmentId;
-        changed = true;
+        changed.push(association);
       }
-      if (!changed) return;
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      if (changed.length === 0) return;
+      await this.saveCoordinatorChange(store, { workflows: changed });
     });
   }
 
@@ -778,10 +828,12 @@ export class CoordinatorsRepository {
       const store = await this.loadCoordinatorStore();
       const duplicate = existingWorkflowAssociation(store.workflows, association);
       if (duplicate) return duplicate;
-      (await this.makeRoomForWorkflowAssociation(store))();
-      store.workflows.push(association);
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      const cleared = (await this.makeRoomForWorkflowAssociation(store))();
+      addWorkflowAssociation(store, association);
+      await this.saveCoordinatorChange(store, {
+        workflows: [association],
+        removedWorkflows: cleared,
+      });
       return association;
     });
   }
@@ -797,12 +849,13 @@ export class CoordinatorsRepository {
   ): Promise<{ added: number; refused: number }> {
     return this.enqueueCoordinatorMutation(async () => {
       const store = await this.loadCoordinatorStore();
-      let added = 0;
+      const added: CoordinatorWorkflowAssociation[] = [];
+      const cleared: CoordinatorWorkflowAssociation[] = [];
       let refused = 0;
       for (const [index, association] of associations.entries()) {
         if (existingWorkflowAssociation(store.workflows, association)) continue;
         try {
-          (await this.makeRoomForWorkflowAssociation(store))();
+          cleared.push(...(await this.makeRoomForWorkflowAssociation(store))());
         } catch (error) {
           if (
             !(error instanceof Error) ||
@@ -812,14 +865,16 @@ export class CoordinatorsRepository {
           refused = associations.length - index;
           break;
         }
-        store.workflows.push(association);
-        added += 1;
+        addWorkflowAssociation(store, association);
+        added.push(association);
       }
-      if (added > 0) {
-        store.revision += 1;
-        await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      if (added.length > 0) {
+        await this.saveCoordinatorChange(store, {
+          workflows: added,
+          removedWorkflows: cleared,
+        });
       }
-      return { added, refused };
+      return { added: added.length, refused };
     });
   }
 
@@ -854,15 +909,13 @@ export class CoordinatorsRepository {
         }
         if (ownerAlive) return { association: existing, claimed: false };
         existing.claimPid = process.pid;
-        store.revision += 1;
-        await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+        await this.saveCoordinatorChange(store, { workflows: [existing] });
         return { association: existing, claimed: true };
       }
-      (await this.makeRoomForWorkflowAssociation(store))();
+      const cleared = (await this.makeRoomForWorkflowAssociation(store))();
       const reserved = { ...association, pending: true, claimPid: process.pid };
-      store.workflows.push(reserved);
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      addWorkflowAssociation(store, reserved);
+      await this.saveCoordinatorChange(store, { workflows: [reserved], removedWorkflows: cleared });
       return { association: reserved, claimed: true };
     });
   }
@@ -920,9 +973,12 @@ export class CoordinatorsRepository {
           throw new Error("Coordinator workflow association has too many request aliases");
         }
         owner.requestAliases = aliases;
-        store.workflows = store.workflows.filter((item) => item.id !== association.id);
-        store.revision += 1;
-        await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+        // By identity: an older store may hold another record under this id.
+        store.workflows = store.workflows.filter((item) => item !== association);
+        await this.saveCoordinatorChange(store, {
+          workflows: [owner],
+          removedWorkflows: [association],
+        });
         return owner;
       }
       association.resourceId = resourceId;
@@ -945,8 +1001,7 @@ export class CoordinatorsRepository {
       if (createdEnvironmentId) association.createdEnvironmentId = createdEnvironmentId;
       association.pending = false;
       delete association.claimPid;
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       // A completed launch makes this conversation the environment's creator,
       // which changes how its mail is routed.
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
@@ -965,9 +1020,9 @@ export class CoordinatorsRepository {
       const store = await this.loadCoordinatorStore();
       const association = store.workflows.find((item) => item.id === associationId);
       if (!association?.pending || association.claimPid !== process.pid) return false;
-      store.workflows = store.workflows.filter((item) => item.id !== associationId);
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      // By identity: an older store may hold another record under this id.
+      store.workflows = store.workflows.filter((item) => item !== association);
+      await this.saveCoordinatorChange(store, { removedWorkflows: [association] });
       return true;
     });
   }
@@ -1014,8 +1069,7 @@ export class CoordinatorsRepository {
         ...aliases,
         { requestId, payloadHash, receivedAt: new Date().toISOString() },
       ];
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       return association;
     });
   }
@@ -1029,7 +1083,7 @@ export class CoordinatorsRepository {
     associationId: string,
     workerTabId: string,
     at = new Date().toISOString(),
-    /** What was asked and on what; bounded here, because this store is rewritten whole. */
+    /** What was asked and on what; bounded here, because every read parses every record. */
     request?: CoordinatorDelegationRequest,
   ): Promise<CoordinatorWorkflowAssociation | null> {
     if (!workerTabId.trim()) throw new Error("Coordinator delegation worker tab id is required");
@@ -1081,8 +1135,7 @@ export class CoordinatorsRepository {
           state: "running",
           ...(boundedRequest ? { request: boundedRequest } : {}),
         };
-        store.revision += 1;
-        await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+        await this.saveCoordinatorChange(store, { workflows: [association] });
         this.context.changes.announce("coordinator", association.projectId, association.projectId);
         return association;
       } finally {
@@ -1174,6 +1227,7 @@ export class CoordinatorsRepository {
     return this.enqueueCoordinatorMutation(async () => {
       const store = await this.loadCoordinatorStore();
       const owed: CoordinatorWorkflowAssociation[] = [];
+      const changed: CoordinatorWorkflowAssociation[] = [];
       const projects = new Set<string>();
       for (const association of store.workflows) {
         if (association.nodeId !== nodeId || association.nodeRelease || association.pending)
@@ -1204,11 +1258,11 @@ export class CoordinatorsRepository {
         }
         association.nodeRelease = { at, reason, ...(live ? {} : { notifiedAt: at }) };
         projects.add(association.projectId);
+        changed.push(association);
         if (live) owed.push(association);
       }
       if (projects.size === 0) return [];
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: changed });
       for (const projectId of projects)
         this.context.changes.announce("coordinator", projectId, projectId);
       return owed;
@@ -1230,7 +1284,7 @@ export class CoordinatorsRepository {
     const ids = new Set(associationIds);
     await this.enqueueCoordinatorMutation(async () => {
       const store = await this.loadCoordinatorStore();
-      let changed = false;
+      const changed: CoordinatorWorkflowAssociation[] = [];
       for (const association of store.workflows) {
         if (
           !ids.has(association.id) ||
@@ -1239,11 +1293,10 @@ export class CoordinatorsRepository {
         )
           continue;
         association.nodeRelease = { ...association.nodeRelease, notifiedAt: at };
-        changed = true;
+        changed.push(association);
       }
-      if (!changed) return;
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      if (changed.length === 0) return;
+      await this.saveCoordinatorChange(store, { workflows: changed });
     });
   }
 
@@ -1308,8 +1361,7 @@ export class CoordinatorsRepository {
           : {}),
         ...(wakeKind ? { wakeKind } : {}),
       };
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       if (options.announce !== false) {
         this.context.changes.announce("coordinator", association.projectId, association.projectId);
       }
@@ -1338,8 +1390,7 @@ export class CoordinatorsRepository {
       if (!association?.delegation || association.delegation.state === "running") return null;
       if (association.delegation.wakeKind) return association;
       association.delegation = { ...association.delegation, wakeKind };
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       return association;
     });
   }
@@ -1354,8 +1405,7 @@ export class CoordinatorsRepository {
       const association = store.workflows.find((item) => item.id === associationId);
       if (!association?.delegation || association.delegation.wokenAt) return;
       association.delegation = { ...association.delegation, wokenAt: at };
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
     });
   }
@@ -1375,8 +1425,7 @@ export class CoordinatorsRepository {
       const association = store.workflows.find((item) => item.id === associationId);
       if (!association?.delegation || association.delegation.wokenAt) return;
       association.delegation = { ...association.delegation, wokenAt: at, wakeFailedAt: at };
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
     });
   }
@@ -1400,8 +1449,7 @@ export class CoordinatorsRepository {
       const waitingBefore = association.delegation?.waiting?.since;
       const finalBefore = association.pullRequest?.final;
       if (!mutate(association)) return association;
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       if (
         association.delegation?.waiting?.since !== waitingBefore ||
         association.pullRequest?.final !== finalBefore
@@ -1427,14 +1475,13 @@ export class CoordinatorsRepository {
     if (mutations.length === 0) return;
     await this.enqueueCoordinatorMutation(async () => {
       const store = await this.loadCoordinatorStore();
-      let changed = false;
+      const changed: CoordinatorWorkflowAssociation[] = [];
       for (const { associationId, mutate } of mutations) {
         const association = store.workflows.find((item) => item.id === associationId);
-        if (association && mutate(association)) changed = true;
+        if (association && mutate(association)) changed.push(association);
       }
-      if (!changed) return;
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      if (changed.length === 0) return;
+      await this.saveCoordinatorChange(store, { workflows: changed });
     });
   }
 
@@ -1556,11 +1603,10 @@ export class CoordinatorsRepository {
         }
         if (!changed) return live;
         live.pullRequest = follow;
-        store.revision += 1;
-        await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+        await this.saveCoordinatorChange(store, { workflows: [live] });
         return live;
       }
-      (await this.makeRoomForWorkflowAssociation(store))();
+      const cleared = (await this.makeRoomForWorkflowAssociation(store))();
       const createdAt = new Date().toISOString();
       const association: CoordinatorWorkflowAssociation = {
         id: randomUUID(),
@@ -1583,9 +1629,11 @@ export class CoordinatorsRepository {
           ? { statusNotice: { key: input.seedNoticeKey, notifiedAt: createdAt } }
           : {}),
       };
-      store.workflows.push(association);
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      addWorkflowAssociation(store, association);
+      await this.saveCoordinatorChange(store, {
+        workflows: superseded ? [superseded, association] : [association],
+        removedWorkflows: cleared,
+      });
       // The Work panel moves the superseded follow's row to Finished on this.
       if (superseded)
         this.context.changes.announce("coordinator", superseded.projectId, superseded.projectId);
@@ -1604,8 +1652,7 @@ export class CoordinatorsRepository {
         return;
       association.lastNotifiedRevision = revision;
       association.terminalNotifiedAt = new Date().toISOString();
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       // The Work panel moves a followed pull request's row to Finished on this.
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
     });
@@ -1656,8 +1703,7 @@ export class CoordinatorsRepository {
       delete association.lastNotifiedRevision;
       delete association.terminalNotifiedAt;
       delete association.statusNotice;
-      store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
       return association;
     });
@@ -1783,7 +1829,11 @@ export class CoordinatorsRepository {
       store.workflows = store.workflows.filter((item) => item.projectId !== projectId);
       store.actionReceipts = store.actionReceipts.filter((item) => item.projectId !== projectId);
       store.revision += 1;
-      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+      // Saved whole: it also drops what no reader can attribute to a project.
+      await this.context.saveSensitiveJson(
+        this.files.coordinatorsFile(),
+        storedCoordinatorStore(store),
+      );
     });
     if (coordinatorId) {
       await Promise.all([
@@ -1861,6 +1911,17 @@ export type CoordinatorsStorage = Pick<
   | "completeCoordinatorActionReceipt"
   | "releaseCoordinatorActionReceipt"
 >;
+
+/** Adds a new record, last. Its id is its row's key, so one already stored would be overwritten. */
+function addWorkflowAssociation(
+  store: CoordinatorStore,
+  association: CoordinatorWorkflowAssociation,
+): void {
+  if (store.workflows.some((item) => item.id === association.id)) {
+    throw new Error("A coordinator workflow record with this id is already stored");
+  }
+  store.workflows.push(association);
+}
 
 /**
  * The stored record for the same coordinator request, or `undefined`. Throws

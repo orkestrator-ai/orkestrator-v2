@@ -25,6 +25,7 @@ import {
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/hooks";
+import { useRequestedComposerFocus } from "@/hooks/useRequestedComposerFocus";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { Button } from "@/components/ui/button";
 import { AgentModelPicker } from "@/components/chat/AgentModelPicker";
@@ -861,6 +862,9 @@ export interface TmuxComposeBarProps {
   settingsSwitching?: boolean;
   autoFocus?: boolean;
   active?: boolean;
+  tabId: string;
+  /** The tab's pane is the focused one, so it answers a request for its composer. */
+  ownsGlobalShortcuts: boolean;
   onSubmit: (text: string, attachments: TmuxAttachment[]) => Promise<boolean> | boolean | void;
   onQueue?: (text: string, attachments: TmuxAttachment[]) => Promise<void> | void;
   onQueueError?: (message: string) => void;
@@ -897,6 +901,8 @@ export function TmuxComposeBar({
   settingsSwitching = false,
   autoFocus,
   active,
+  tabId,
+  ownsGlobalShortcuts,
   onSubmit,
   onQueue,
   onQueueError,
@@ -956,6 +962,12 @@ export function TmuxComposeBar({
       ? composeDraftKey("claude-tmux", environmentId, sessionKey)
       : undefined,
   );
+  useRequestedComposerFocus({
+    environmentId,
+    tabId,
+    isActive: ownsGlobalShortcuts,
+    focus: () => textareaRef.current?.focus(),
+  });
   const queueRecovery = usePromptQueueDispatchRecovery("claude-tmux", sessionKey);
   const setValue = useClaudeTmuxStore((state) => state.setDraftText);
   const setFileMentions = useClaudeTmuxStore((state) => state.setDraftMentions);

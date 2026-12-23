@@ -284,9 +284,13 @@ decision items are ticked. Their checks over a real link stay open.
 Updated 2026-12-23: Task environments and coordinator plan acceptance added two
 live checks under Coordinator and Multi Review. Both need real agent logins.
 
+Updated 2026-12-23 for ork-1144. Task 1 gained the keep-awake flame's check on
+computers that really go to sleep, under Cross-cutting, and its item count was
+recounted.
+
 ### Tasks
 
-1. **Manual tests and live checks** (407 items): run each check under
+1. **Manual tests and live checks** (412 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -468,12 +472,12 @@ agent can apply it.
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 89 | 3 |
-| Cross-cutting | 115 | 5 |
+| Cross-cutting | 117 | 5 |
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 20 | 1 |
-| Transcripts, observation and bandwidth | 40 | 2 |
-| **Total** | 407 | 14 |
+| Transcripts, observation and bandwidth | 43 | 2 |
+| **Total** | 412 | 14 |
 
 
 ## Outstanding work
@@ -972,6 +976,7 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 
 #### Cross-cutting
 
+- [ ] **[1144](../../architecture/keep-awake.md) Kanban ticket ork-1144: the keep-awake flame on computers that really sleep.** Agents tested only the request and its release, never a real sleep. On a Mac, a Windows PC and a Linux desktop with GNOME or KDE (each a machine you can leave alone), set the system to sleep after a few minutes idle and the screen to turn off sooner. With the flame out, leave the computer idle: it must sleep. Light the flame and leave it idle for twice that time: the screen must turn off and the computer must stay awake (a `while :; do date; sleep 30; done` log has no gap; on macOS `pmset -g assertions` lists the app). Quit with the flame lit: the computer must sleep again. Reopen: the flame is lit and the computer stays awake. On a laptop on battery, close the lid with the flame lit and note what happens. On Hyprland or Sway, click it: expect the "no power service" message and an unlit flame. Then restore your power settings. Record: the app version, OS and desktop, and the result of each step; reply to the coordinator (a failure becomes a new to-do).
 - [ ] **1202 (retired) task 1: `gh-spawn` per hour for the PR monitor (BG-6 batching, BG-13).** You need a `gh` login that can see a repository with open PRs: ideally three or more on one GitHub host, at least one with pending checks and one quiet (no pending checks, auto-merge off). Use your own install, or a `mise run dev:test` profile you sign `gh` into. Run Orkestrator idle for one hour on `0bd214ee` and for one hour on current `main`, each from its own worktree, with the same environments and PRs. At the start and end of each hour, read the `gh-spawn` counter per job kind from `get_recurring_work_diagnostics` (or the `recurringWork` block of `/__orkestrator/metrics`). Record: `gh-spawn` per hour per job kind on both commits, the number of open PRs and how many were quiet, and any rate-limit cooldown seen. Reply to the coordinator. The behaviour is described in [recurring-work.md](../../architecture/recurring-work.md#inventory) ("Per-pass skips", B01) and [github-pull-requests.md](../../architecture/github-pull-requests.md#when-github-rate-limits-the-monitor).
 - [ ] **1202 (retired) task 1: BG-12 live, container Claude login keeper.** On a host with your real Claude login, use the Claude credential source handed to containers. Run one or more container environments with the login unchanged, and leave them idle for 10 minutes on `0bd214ee` and for 10 minutes on current `main`. Meanwhile run `docker events --filter event=exec_start`, or read `docker-exec` in `get_recurring_work_diagnostics`. Expected: on `0bd214ee` each keeper pass costs one login-marker `docker exec` per container; on `main` it costs none while the pushed digest matches the keeper's handover. Record: login-marker execs per container per minute on both commits, the number of containers, and whether the login was refreshed during the window. Reply to the coordinator. The behaviour is described in [recurring-work.md](../../architecture/recurring-work.md#inventory) ("Per-pass skips").
 
@@ -1112,6 +1117,7 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **3001 (retired) efficiency plan item: desktop launch timings on your real install.** (Background: [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings), whose recorded baselines hold the throwaway-profile before and after numbers.) Agents measured launch only on `dev:test` profiles, whose login shell, toolchain directory and permission state are not yours. On your everyday Mac, compare the last release before 3001 and the first one containing it. On each release, quit the app, then screen-record three Dock launches at the same frame rate. Count from the Dock click to the first visible main window, and divide by the recording's frames per second. Use the same display and similar system load for both releases. For the release containing 3001, also record the corresponding `[desktop.launch] complete` and `path.discovered loginShellMs` entries. On a launch when the weekly audit is due, verify that `toolchain.full-check-ready` follows `first-window-shown` and `first-window-loaded`. Record both versions, the three external timings per release, and the available launch log timings beside the recorded baselines in [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings) or as a reply to the coordinator. A slower launch on the newer release is agent work in a new efficiency item.
 - [ ] **3005 (retired) efficiency plan item: the first window while the backend starts, on your real install.** (Background: [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings), whose recorded baselines hold the throwaway-profile before and after numbers.) Agents measured only `dev:test` profiles on mini. On your everyday Mac, compare the last release before 3005 and the first one containing it. On each release, quit the app, then screen-record three Dock launches at the same frame rate. Count from the Dock click to the first visible window, and to the moment the workspace (sidebar and projects) appears, and divide by the recording's frames per second. On the release containing 3005, the first window should show "Starting Orkestrator… Connecting to your workspace…" before the workspace appears, never "Orkestrator couldn't connect"; also record its `[desktop.launch] complete` entry (`first-window-shown` and `workspace-mounted`). Use the same display and similar system load for both releases. Record both versions and the timings beside the recorded baselines in [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings) or as a reply to the coordinator. A later first window or workspace on the newer release is agent work in a new efficiency item.
 - [ ] **3001 (retired) efficiency plan item: the macOS privacy prompt path at launch.** (Background: 3001's D-3 change; the splash is now created only if the permission probe has not settled within 300 ms or reports a missing permission.) Needs a person to answer macOS's Files and Folders prompts, so agents cannot run it. On a spare macOS account (not your working one) with a release containing 3001 installed: reset its folder permissions (`tccutil reset SystemPolicyDocumentsFolder <bundle id>`, likewise `SystemPolicyDesktopFolder` and `SystemPolicyDownloadsFolder`), start Orkestrator and check that the "macOS file access" splash appears while the first prompt is open, that the prompts come one at a time, and that the main window opens only after you answer them. Then deny one folder, quit, start again, and check the splash shows briefly and the app still opens. Finally, with every folder granted, start again and check no splash appears. Record: the macOS version, the release, and pass or fail per check (screenshots without personal file names), as a reply to the coordinator. A failure is agent work on the launch path.
+- [ ] **[7568](7568-manual-test-checklist.md) ticket "Send and go to the next tab that needs you": the menu on a real phone, the key on a Mac, and a real second machine.** (Background: [Send and go to next](../../architecture/keyboard-shortcuts.md#send-and-go-to-next).) Agents checked it only in Chromium on Linux, with an emulated phone and two profiles on one host. Start with a finished or waiting tab on another machine. On an iPhone and an Android phone, type a message and press and hold the send button. Expected: the menu opens above the button, the browser's own menu does not, and nothing is sent until you choose. Choose Send and go to next. Expected: the message is sent and the other machine's tab opens. On a Mac, do the same with ⌘↵. Expected: the same, and you can type in the tab that opened. Record: device, browser and result for each.
 
 ##### 0004 Safari
 

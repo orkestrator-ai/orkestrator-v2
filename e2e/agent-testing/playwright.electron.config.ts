@@ -26,6 +26,7 @@ export default defineConfig({
   testMatch: [
     "renderer-permissions-electron.spec.ts",
     "attention-badge-electron.spec.ts",
+    "keep-awake-electron.spec.ts",
     "application-menu-electron.spec.ts",
     "electron-main.spec.ts",
     "electron-cleanup.spec.ts",

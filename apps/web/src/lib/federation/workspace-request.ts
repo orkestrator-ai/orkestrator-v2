@@ -42,6 +42,8 @@ export type WorkspaceWorkTarget =
       environmentId: string;
       tabId?: string;
       interactionId?: string;
+      /** Move the keyboard to the tab's composer (`requestComposerFocus`). */
+      focusComposer?: true;
       /**
        * A transcript link asked: only navigate, drop the tab when the user
        * goes elsewhere, and say so when the environment has no such tab.

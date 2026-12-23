@@ -158,6 +158,7 @@ const columnBoxes = (dialog: Locator) =>
 
 for (const [machine, viewport] of [
   ["worker", { width: 1735, height: 1197 }],
+  ["worker", { width: 1440, height: 900 }],
   ["node", { width: 1440, height: 900 }],
 ] as const) {
   test(`a ${machine}'s settings fit two columns without scrolling at ${viewport.width}x${viewport.height}`, async ({
@@ -179,22 +180,129 @@ for (const [machine, viewport] of [
   });
 }
 
-test("a phone stacks the settings in one column, with Remove last", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/machines-settings?machine=worker&machineName=ork-worker");
+async function openWorker(page: Page, query = "", viewport = { width: 1440, height: 900 }) {
+  await page.setViewportSize(viewport);
+  await page.goto(`/machines-settings?machine=worker&machineName=ork-worker${query}`);
   await page.getByRole("button", { name: /^Settings for ork-worker/ }).click();
-  const dialog = page.getByRole("dialog", { name: "ork-worker" });
-  await expect(
-    dialog.getByRole("combobox", { name: "Claude Code account on ork-worker" }),
-  ).toBeVisible();
-  const [first, second] = await columnBoxes(dialog);
-  expect(second!.left).toBeCloseTo(first!.left, 0);
-  expect(second!.top).toBeGreaterThanOrEqual(first!.bottom);
-  await expectNoHorizontalOverflow(dialog);
-  const remove = dialog.getByRole("button", { name: "Remove ork-worker", exact: true });
-  await remove.scrollIntoViewIfNeeded();
-  await expect(remove).toBeInViewport({ ratio: 1 });
+  return page.getByRole("dialog", { name: "ork-worker" });
+}
+
+const TOKEN_WARNING = /Anyone with admin access to this Docker host can read the token/;
+
+for (const [state, message] of [
+  ["off", "Off by default. Without it, this worker has no GitHub access."],
+  ["pending", "Waiting for this worker to sync."],
+  ["failed", /^Sync failed\./],
+  ["unavailable", /^No usable GitHub credential/],
+] as const) {
+  test(`GitHub access that is ${state} shows its state and options on a laptop without scrolling`, async ({
+    page,
+  }) => {
+    const section = (await openWorker(page, `&github=${state}`)).getByTestId("worker-github");
+    for (const item of [
+      section.getByText(message),
+      section.getByText(TOKEN_WARNING),
+      section.getByRole("switch", { name: "Trust this host with GitHub access" }),
+    ]) {
+      await expect(item).toBeInViewport({ ratio: 1 });
+    }
+    await expect(section.getByRole("button", { name: "Edit GitHub access" })).toHaveCount(0);
+  });
+}
+
+for (const input of ["mouse", "keyboard"] as const) {
+  test(`summarised GitHub access opens every option by ${input}, and folds again`, async ({
+    page,
+  }) => {
+    const section = (await openWorker(page)).getByTestId("worker-github");
+    const press = async (button: Locator) => {
+      if (input === "mouse") return button.click();
+      await button.focus();
+      await page.keyboard.press("Enter");
+    };
+    const edit = section.getByRole("button", { name: "Edit GitHub access" });
+    await expect(section).toContainText("On and synced");
+    await press(edit);
+    await expect(
+      section.getByRole("switch", { name: "Trust this host with GitHub access" }),
+    ).toBeFocused();
+    await expect(section.getByText(TOKEN_WARNING)).toBeInViewport({ ratio: 1 });
+    await expect(section.getByRole("switch", { name: "Share with containers" })).toBeVisible();
+    await press(section.getByRole("button", { name: "Dedicated token" }));
+    await expect(section.getByLabel("GitHub personal access token")).toBeVisible();
+    await expect(section.getByRole("button", { name: "Save GitHub access" })).toBeVisible();
+    await press(section.getByRole("button", { name: "Cancel" }));
+    await expect(edit).toBeFocused();
+    await expect(section.getByText(TOKEN_WARNING)).toHaveCount(0);
+  });
+}
+
+for (const [sync, message] of [
+  ["synced", "On and synced"],
+  ["pending", "Waiting for this worker to sync."],
+  ["failed", /^Sync failed\./],
+] as const) {
+  test(`saving GitHub access that is then ${sync} says so and keeps the keyboard focus`, async ({
+    page,
+  }) => {
+    const section = (await openWorker(page, `&savedSync=${sync}`)).getByTestId("worker-github");
+    const edit = section.getByRole("button", { name: "Edit GitHub access" });
+    await edit.press("Enter");
+    await section.getByRole("switch", { name: "Share with containers" }).press("Space");
+    await section.getByRole("button", { name: "Save GitHub access" }).press("Enter");
+    // The fixture's list never catches up, so this is the save's own answer.
+    await expect(section.getByText(message)).toBeVisible();
+    if (sync === "synced") {
+      await expect(section).toContainText("Not shared with containers");
+      await expect(edit).toBeFocused();
+    } else {
+      await expect(edit).toHaveCount(0);
+      await expect(section.getByRole("status")).toBeFocused();
+    }
+  });
+}
+
+test("a dropped device connection shows in the folded section and still fits a laptop", async ({
+  page,
+}) => {
+  const dialog = await openWorker(page, "&reconnecting");
+  const section = dialog.getByTestId("machine-device-connection");
+  await expect(section.getByText("Connection lost; reconnecting.")).toBeInViewport({ ratio: 1 });
+  await expect(section.getByRole("button", { name: "On this device" })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  const settings = dialog.getByTestId("machine-settings");
+  expect(await settings.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0);
 });
+
+for (const access of ["summarised", "edited", "failed"] as const) {
+  test(`a phone stacks the settings in one column, with Remove last and GitHub access ${access}`, async ({
+    page,
+  }) => {
+    const dialog = await openWorker(page, access === "failed" ? "&github=failed" : "", {
+      width: 390,
+      height: 844,
+    });
+    await expect(
+      dialog.getByRole("combobox", { name: "Claude Code account on ork-worker" }),
+    ).toBeVisible();
+    if (access === "edited") {
+      await dialog.getByRole("button", { name: "Edit GitHub access" }).click();
+      await dialog.getByRole("button", { name: "Dedicated token" }).click();
+      for (const name of ["Address and connection", "On this device"]) {
+        await dialog.getByRole("button", { name, exact: true }).click();
+      }
+    }
+    const [first, second] = await columnBoxes(dialog);
+    expect(second!.left).toBeCloseTo(first!.left, 0);
+    expect(second!.top).toBeGreaterThanOrEqual(first!.bottom);
+    await expectNoHorizontalOverflow(dialog);
+    const remove = dialog.getByRole("button", { name: "Remove ork-worker", exact: true });
+    await remove.scrollIntoViewIfNeeded();
+    await expect(remove).toBeInViewport({ ratio: 1 });
+  });
+}
 
 for (const inputMethod of ["typing", "paste"] as const) {
   test(`adding a machine accepts the Unicode name boundary through ${inputMethod}`, async ({

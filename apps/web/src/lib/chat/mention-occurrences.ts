@@ -1,5 +1,5 @@
 import type { FileMention } from "@/types";
-import { isEnvironmentMention, isProjectMention } from "./environment-mentions";
+import { isNamedMention } from "./environment-mentions";
 
 interface MentionOccurrence {
   start: number;
@@ -40,7 +40,7 @@ export function mentionOccurrences(
         .map((token) => {
           const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
           const candidate = legacy.get(token)!;
-          return isEnvironmentMention(candidate) || isProjectMention(candidate)
+          return isNamedMention(candidate)
             ? `(?<!\\S)${escaped}(?!\\S)`
             : escaped + legacyFileSuffix;
         })
@@ -58,11 +58,7 @@ export function mentionOccurrences(
       const token = match[0];
       const mention = legacy.get(token)!;
       const start = match.index;
-      if (
-        (isEnvironmentMention(mention) || isProjectMention(mention)) &&
-        (ambiguous.has(token) || repeated.has(token))
-      )
-        continue;
+      if (isNamedMention(mention) && (ambiguous.has(token) || repeated.has(token))) continue;
       if (
         occurrences.some(
           (span) =>

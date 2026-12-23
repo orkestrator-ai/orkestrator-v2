@@ -1,3 +1,4 @@
+import type { DatabaseUpgradeProgress } from "./backend-startup.js";
 import type { BackendId } from "./federation.js";
 
 export const LOCAL_CONNECTION_ID = "local";
@@ -109,6 +110,8 @@ export interface ConnectionList {
   localAvailable?: boolean;
   /** Present only on the asynchronous IPC reply to the tagged startup document. */
   startupState?: "starting" | "failed";
+  /** With `starting`: the Local backend is upgrading its database. */
+  startupUpgrade?: DatabaseUpgradeProgress;
   /** Client feature flags (federation, SSH routes, route fallback). */
   features?: { federation: boolean; sshRoutes: boolean; routeFallback: boolean };
   /** Route kinds this client can open itself. */

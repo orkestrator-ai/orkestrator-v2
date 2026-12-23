@@ -3,21 +3,30 @@ import {
   environmentHasDeletionTombstone,
   type NodeSummary,
 } from "@orkestrator/protocol/node-summaries";
-import { homeDirectory, type PortalLayout } from "@orkestrator/protocol/portal-layout";
+import {
+  homeDirectory,
+  machineOrder,
+  shownMachineIds,
+  type PortalLayout,
+} from "@orkestrator/protocol/portal-layout";
 import type {
   Environment,
   EnvironmentMentionTarget,
   FileCandidate,
   FileMention,
+  MachineMentionTarget,
   Project,
   ProjectMentionTarget,
 } from "@/types";
 import {
   environmentMentionCandidate,
   isEnvironmentMention,
+  isMachineMention,
   isProjectMention,
+  mentionNameRank,
   searchEnvironmentMentions,
 } from "./environment-mentions";
+import { machineMentions, placeMachineMentions } from "./machine-mentions";
 
 /**
  * Rows of each directory section the menu shows for one query. A broad query
@@ -38,6 +47,10 @@ interface HomeProjectEntry {
 export interface HomeMentionDirectory {
   projects: HomeProjectEntry[];
   environments: EnvironmentMentionTarget[];
+  /** The connected machines the filter shows, this one included. */
+  machines: MachineMentionTarget[];
+  /** Whether other machines are registered; alone, this one is not worth offering. */
+  multiMachine: boolean;
 }
 
 export interface HomeMentionDirectoryInput {
@@ -161,7 +174,30 @@ export function buildHomeMentionDirectory({
   return {
     projects: entries.map(({ project, label, terms }) => ({ project, label, terms })),
     environments: targets,
+    machines: visibleMachines(layout, selfId, displayName, nodes, filter),
+    multiMachine: nodes.length > 0,
   };
+}
+
+/** The connected machines the filter shows, in the sidebar's machine order. */
+function visibleMachines(
+  layout: PortalLayout,
+  selfId: BackendId,
+  displayName: string,
+  nodes: readonly NodeSummary[],
+  filter: readonly string[],
+): MachineMentionTarget[] {
+  const known = [selfId, ...nodes.map((node) => node.nodeId)].map((id) => ({ connectionId: id }));
+  // Every known machine counts here, so filtering to an offline one shows
+  // nothing, as for its projects, rather than falling back to all of them.
+  const shown = shownMachineIds(known, filter);
+  const machines = machineMentions(nodes, { nodeId: selfId, name: displayName }).filter((machine) =>
+    shown.has(machine.nodeId),
+  );
+  const position = new Map(
+    machineOrder(known, layout, selfId).map((id, index) => [id, index] as const),
+  );
+  return machines.sort((a, b) => position.get(a.nodeId)! - position.get(b.nodeId)!);
 }
 
 /**
@@ -179,36 +215,46 @@ export function searchHomeProjects(
   if (!needle) return projects.slice(0, limit).map(({ project }) => project);
   const ranked: Array<{ project: ProjectMentionTarget; rank: number; index: number }> = [];
   projects.forEach(({ project, label, terms }, index) => {
-    const name = label.toLowerCase();
+    const nameRank = mentionNameRank(label, needle);
     const rank =
-      project.key.toLowerCase() === needle || name === needle
+      project.key.toLowerCase() === needle
         ? 0
-        : name.startsWith(needle)
-          ? 1
-          : name.includes(needle)
-            ? 2
-            : terms.some((term) => term.includes(needle))
-              ? 3
-              : -1;
+        : nameRank >= 0
+          ? nameRank
+          : terms.some((term) => term.includes(needle))
+            ? 3
+            : -1;
     if (rank >= 0) ranked.push({ project, rank, index });
   });
   ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
   return ranked.slice(0, limit).map(({ project }) => project);
 }
 
-/** Matching projects, then workers, then `searchFiles`' results, in one keyboard list. */
+/**
+ * Matching projects, workers and machines, then `searchFiles`' results, in one
+ * keyboard list. Machines whose names match best come first
+ * (`placeMachineMentions`).
+ */
 export function homeMentionSearch(
   searchFiles: (query: string, limit?: number) => FileCandidate[],
   directory: HomeMentionDirectory,
 ) {
   return (query: string, limit?: number): FileCandidate[] => [
-    ...searchHomeProjects(directory.projects, query).map((project) => ({
-      filename: project.name,
-      relativePath: "",
-      project,
-    })),
-    ...searchEnvironmentMentions(directory.environments, query, MAX_HOME_ENVIRONMENT_RESULTS).map(
-      environmentMentionCandidate,
+    ...placeMachineMentions(
+      [
+        ...searchHomeProjects(directory.projects, query).map((project) => ({
+          filename: project.name,
+          relativePath: "",
+          project,
+        })),
+        ...searchEnvironmentMentions(
+          directory.environments,
+          query,
+          MAX_HOME_ENVIRONMENT_RESULTS,
+        ).map(environmentMentionCandidate),
+      ],
+      directory.multiMachine ? directory.machines : [],
+      query,
     ),
     ...searchFiles(query, limit),
   ];
@@ -231,6 +277,11 @@ export function refreshHomeMentions(
         ...mention,
         project: current ? current.project : { ...mention.project, status: "outside-view" },
       };
+    }
+    if (isMachineMention(mention)) {
+      const { nodeId } = mention.machine;
+      const current = directory.machines.find((machine) => machine.nodeId === nodeId);
+      return { ...mention, machine: current ?? { ...mention.machine, status: "outside-view" } };
     }
     if (isEnvironmentMention(mention) && mention.environment.project) {
       const { id, nodeId } = mention.environment;

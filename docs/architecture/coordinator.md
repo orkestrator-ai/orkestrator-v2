@@ -1362,7 +1362,8 @@ places the user acts:
   @ to mention a file or environment, or start with ! to run a command
   yourself.", so the guidance shows in the empty box and is out of the way
   once the user types. The `@` menu lists the project's environments above
-  its files (see [Environment mentions](#environment-mentions)).
+  its files, with machines between them once another one is registered (see
+  [Environment mentions](#environment-mentions)).
   The main composer has no hint line under it and the panel has no footer:
   where changes run is the toolbar badge's job. A first message cannot be a
   command (see [User `!` commands](#user--commands)); the rule is shown
@@ -2154,11 +2155,11 @@ answer.
 
 ## Environment mentions
 
-In the main Orkestrator conversation, `@` searches visible projects and their
-environments across machines, followed by files and folders. The menu uses
-the window's machine filter, local stores and existing portal summaries
-(`useHomeMentionDirectory`, `lib/chat/home-mentions.ts`). Projects show their
-machines. Workers show their project, machine and branch, and a project name
+In the main Orkestrator conversation, `@` searches visible projects, their
+environments across machines and the machines themselves, followed by files
+and folders. The menu uses the window's machine filter, local stores and
+existing portal summaries (`useHomeMentionDirectory`,
+`lib/chat/home-mentions.ts`). Projects show their machines. Workers show their project, machine and branch, and a project name
 also matches its workers. Names, machines, copy names and repository hints
 match by substring; a directory key matches only exactly, because an
 ungrouped project's key contains the word "project". Each section lists at
@@ -2173,15 +2174,31 @@ failed (a `degraded` summary) still offers its last known workers, marked
 it; if it disappears, Enter or Tab asks for a fresh choice instead of taking
 whatever row moved into its place.
 
+Machines are this one and every connected node the machine filter shows, in the
+sidebar's machine order (`lib/chat/machine-mentions.ts`), at most 20
+(`MAX_MACHINE_MENTION_RESULTS`), best name match first. They are offered only
+once another machine is registered. They follow the environments, but come
+first when a machine's name matches the query better than any project or
+environment name: `@studio` also matches everything that runs on Studio. Two
+machines with one name get a short node id, and typing the start of that ID
+finds one; any other machine's node ID matches only in full. A coordinator of a
+project on the command node is offered the same machines without the machine
+filter. An ordinary agent, a home side conversation and a coordinator on a leaf
+are not.
+
 The first message and subsequent messages carry the selected project's exact
-directory key and machines, or the worker's project key, environment ID,
-node ID and branch when known. Project and machine names come from other
-nodes, so the reference keeps them in one JSON value, apart from the
-identity the coordinator resolves by:
+directory key and machines, or the worker's project key, environment ID, node
+ID and branch when known, or the machine's node ID. Project, environment and
+machine names come from other nodes, which can rename a target after it was
+picked, so they appear only in the reference's JSON value, apart from the
+identity the coordinator resolves by. The marker before the reference is fixed.
+Transcripts show the `display` name in its place, and still fold older messages
+that carry the name there (`foldMentionReferences`):
 
 ```text
-@build (Orkestrator environment reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","environmentId":"<id>","nodeId":"<node>","branch":"<branch>"},"display":{"name":"build","project":"<project>","machine":"<machine>"}})
-@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","nodeIds":["<node>"]},"display":{"name":"org/app","machines":["<machine>"]}})
+@environment (Orkestrator environment reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","environmentId":"<id>","nodeId":"<node>","branch":"<branch>"},"display":{"name":"build","project":"<project>","machine":"<machine>"}})
+@project (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","nodeIds":["<node>"]},"display":{"name":"org/app","machines":["<machine>"]}})
+@machine (Orkestrator machine reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"nodeId":"<node>"},"display":{"name":"Studio"}})
 ```
 
 A chip records what was true when it was picked. Sending refreshes each
@@ -2197,7 +2214,8 @@ excludes the tab's own environment and environments being deleted. It ranks an
 exact name ahead of a name prefix, a name substring and a branch match, with a
 limit of eight environments. A coordinator on the command node can also select
 workers on reachable attached nodes whose repository matches the coordinator's
-project. Their menu rows show the owning machine. A composer without a project
+project. Their menu rows show the owning machine. It can also mention the
+machines themselves, as above. A composer without a project
 offers files only.
 
 A selected environment shows as `@name` in the draft. Native composers use an

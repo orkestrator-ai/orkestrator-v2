@@ -414,7 +414,7 @@ export function openChangeLedgerDatabase(
   dataDir: string,
   options: Pick<
     StorageDatabaseOptions,
-    "busyTimeoutMs" | "cacheGaugeRegistry" | "backgroundCheckpoint"
+    "busyTimeoutMs" | "cacheGaugeRegistry" | "backgroundCheckpoint" | "onUpgrade"
   > = {},
 ): StorageDatabase {
   return new StorageDatabase(dataDir, {

@@ -115,7 +115,6 @@ describe("message History source", () => {
 
   test("searches and quotes a sent mention as the user typed it", async () => {
     const reference = formatDirectoryReference(
-      "org/app",
       "project",
       { projectKey: "github.com/org/app", nodeIds: ["bk_node_0"] },
       { name: "org/app", machines: ["Studio"] },

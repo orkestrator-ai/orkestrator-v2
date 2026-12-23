@@ -50,7 +50,6 @@ describe("session title text", () => {
     const prompt =
       "Can you ask " +
       formatDirectoryReference(
-        "orkestrator-ai/orkestrator-v2",
         "project",
         { projectKey: "github.com/orkestrator-ai/orkestrator-v2", nodeIds: ["bk_a", "bk_b"] },
         { name: "orkestrator-ai/orkestrator-v2", machines: ["Alpha", "Beta"] },

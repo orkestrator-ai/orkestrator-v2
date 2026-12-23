@@ -1875,18 +1875,20 @@ describe("project coordinator", () => {
     // Inside the replay window, so cleanup may not clear any of them and the
     // store is genuinely full.
     const seededAt = Date.now() - 60_000;
-    const length = MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS + 1;
-    const associations = Array.from({ length }, (_, index) => ({
-      id: `association-${index}`,
-      coordinatorId: "coordinator-capacity",
-      projectId: `project-${index % 3}`,
-      kind: "environment" as const,
-      resourceId: index === 0 ? "pending:old" : `environment-${index}`,
-      requestId: `request-${index}`,
-      payloadHash: `hash-${index}`,
-      pending: index === 0,
-      createdAt: new Date(seededAt + index).toISOString(),
-    }));
+    const associations = Array.from(
+      { length: MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS },
+      (_, index) => ({
+        id: `association-${index}`,
+        coordinatorId: "coordinator-capacity",
+        projectId: `project-${index % 3}`,
+        kind: "environment" as const,
+        resourceId: index === 0 ? "pending:old" : `environment-${index}`,
+        requestId: `request-${index}`,
+        payloadHash: `hash-${index}`,
+        pending: index === 0,
+        createdAt: new Date(seededAt + index).toISOString(),
+      }),
+    );
     seedStore(storage.getDataDir(), "coordinators.json", {
       version: 1,
       revision: 1,
@@ -1911,6 +1913,10 @@ describe("project coordinator", () => {
         payloadHash: "new-hash",
       }),
     ).rejects.toThrow("store is full");
+    // The refusal cost no existing record: the completed reservation still replays.
+    await expect(
+      storage.coordinators.reserveCoordinatorWorkflowAssociation(associations[0]!),
+    ).resolves.toMatchObject({ claimed: false, association: { resourceId: "environment-old" } });
   });
 
   test("creates a local delegated worktree from the exact unpublished commit", async () => {

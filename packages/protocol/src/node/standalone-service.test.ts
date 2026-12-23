@@ -1,3 +1,4 @@
+import { fakePid } from "../testing/fake-pids.js";
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { loseBunExitEvents } from "../testing/lost-exit.js";
 import { existsSync, readdirSync } from "node:fs";
@@ -15,7 +16,9 @@ import {
   readReleaseManifest,
   readServiceConfig,
   readStartupFailure,
+  readDatabaseUpgrade,
   recordBackendServed,
+  recordDatabaseUpgrade,
   RELEASE_RUNTIME_PATH,
   releaseDirectory,
   runFile,
@@ -84,6 +87,36 @@ describe("the record that a backend became ready", () => {
   test("is not written where no service was ever installed", async () => {
     await recordBackendServed(dataDir, "1.0.0");
     expect(readdirSync(dataDir)).toEqual([]);
+  });
+});
+
+describe("the record of a running database upgrade", () => {
+  test("is there from the first step until it ends", async () => {
+    const layout = standaloneLayout(dataDir);
+    await mkdir(layout.root, { recursive: true });
+    expect(readDatabaseUpgrade(layout)).toBeNull();
+    recordDatabaseUpgrade(layout, { completed: 0, total: 2 });
+    recordDatabaseUpgrade(layout, { completed: 1, total: 2 });
+    expect(readDatabaseUpgrade(layout)).toEqual({ completed: 1, total: 2 });
+    expect(await Bun.file(layout.upgradeMarker).json()).toMatchObject({ pid: process.pid });
+    recordDatabaseUpgrade(layout, null);
+    expect(readDatabaseUpgrade(layout)).toBeNull();
+    expect(readdirSync(layout.root)).toEqual([]);
+  });
+
+  test("one that a killed backend left behind, or a damaged one, does not count", async () => {
+    const layout = standaloneLayout(dataDir);
+    await mkdir(layout.root, { recursive: true });
+    for (const record of [
+      { pid: fakePid(1), completed: 1, total: 2 },
+      { pid: 0, completed: 1, total: 2 },
+      { pid: process.pid, completed: 3, total: 2 },
+      { pid: process.pid },
+      null,
+    ]) {
+      await writeFile(layout.upgradeMarker, JSON.stringify(record));
+      expect(readDatabaseUpgrade(layout)).toBeNull();
+    }
   });
 });
 

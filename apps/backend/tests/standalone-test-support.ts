@@ -54,7 +54,13 @@ export async function startBackend(
   extraArgs: string[] = [],
   extraEnv: Record<string, string> = {},
   prepare?: (paths: { dataDir: string; rendererRoot: string }) => Promise<void>,
-  launch?: { bunArgs?: string[]; entry?: string; cwd?: string; appRoot?: string },
+  launch?: {
+    bunArgs?: string[];
+    entry?: string;
+    cwd?: string;
+    appRoot?: string;
+    onLine?: (line: string) => void;
+  },
 ): Promise<{
   url: string;
   token: string;
@@ -99,7 +105,7 @@ export async function startBackend(
   );
   processes.push(child);
 
-  const ready = await waitForStandaloneBackendReady(child);
+  const ready = await waitForStandaloneBackendReady(child, { onLine: launch?.onLine });
   return { ...ready, child, dataDir };
 }
 

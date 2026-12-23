@@ -26,6 +26,7 @@ import {
   waitingBlocker,
 } from "./coordinator/index.js";
 import { usageLimitAccountRouting } from "./coordinator/usage-limit-account-routing.js";
+import type { DatabaseUpgradeListener } from "@orkestrator/protocol/backend-startup";
 import type { BackendStartupProgress } from "./backend-startup-progress.js";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import type { CommandAccess } from "@orkestrator/protocol/contract/command";
@@ -591,6 +592,8 @@ export class OrkestratorBackend {
     agentToolsPort?: number;
     /** Told as `init()` reaches each startup phase (see `backend-startup-progress.ts`). */
     onStartupPhase?: BackendStartupProgress;
+    /** Told while a database is being upgraded, which blocks this process. */
+    onDatabaseUpgrade?: DatabaseUpgradeListener;
     /**
      * The event transport (the gateway's fan-out). Read at emit time; the
      * backend wraps it in its typed, checked `BackendEmit`.
@@ -691,7 +694,7 @@ export class OrkestratorBackend {
       }
     });
     this.activityJobClock = options.activityJobClock;
-    const storage = new StorageService(options.dataDir);
+    const storage = new StorageService(options.dataDir, { onUpgrade: options.onDatabaseUpgrade });
     this.push = new BackendPush({
       nativeAgents: () => this.nativeAgents,
       sessionExists: async (environmentId, agent, logicalSessionKey) => {
@@ -928,6 +931,7 @@ export class OrkestratorBackend {
       this.runtime.attachChangeTracking(
         createBackendChangeTracking({
           dataDir: options.dataDir,
+          onDatabaseUpgrade: options.onDatabaseUpgrade,
           storage,
           emit,
           diffStats: this.runtime.diffStats,

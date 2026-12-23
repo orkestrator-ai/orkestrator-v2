@@ -1364,9 +1364,8 @@ function registerIpc(): void {
     listConnections: (event) => {
       // The startup document loaded before its connection: it keeps its
       // connecting state until main loads the window's workspace document.
-      const startupState = startupConnection.stateFor(event);
-      if (startupState)
-        return { activeConnectionId: LOCAL_CONNECTION_ID, connections: [], startupState };
+      const startup = startupConnection.replyFor(event);
+      if (startup) return { activeConnectionId: LOCAL_CONNECTION_ID, connections: [], ...startup };
       return manager().getList(controlScopeForEvent(event));
     },
     probeConnection: (connectionId) => {
@@ -1739,6 +1738,7 @@ async function startApplication(): Promise<void> {
       agentToolsPort: agentToolsPortForRuntime(runtimeFlavor, runtimeProfile),
       onLogPolicyChanged: applyStoredLogPolicy,
       launchTimeline,
+      onDatabaseUpgrade: (progress) => startupConnection.setUpgrade(progress),
       onEvent: (event, payload) => {
         hostUpdates?.handleEvent(event, payload);
         liveLogPolicy.onEvent(event, payload);

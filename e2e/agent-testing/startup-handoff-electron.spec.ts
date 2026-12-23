@@ -1,12 +1,13 @@
 import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { _electron as electron } from "playwright";
+import { backendUpgradeLine } from "@orkestrator/protocol/backend-startup";
 import {
   listenEphemeral,
   retryOnAddressInUse,
@@ -72,7 +73,11 @@ const authFile = root + "/fixture-auth.json";
 const wait = async (name) => {
   while (!(await Bun.file(root + "/" + name).exists())) await Bun.sleep(25);
 };
+let upgrade = "";
 while (!(await Bun.file(root + "/ready").exists())) {
+  // The lines a backend writes while it upgrades its database.
+  const next = await Bun.file(root + "/upgrade").text().catch(() => "");
+  if (next !== upgrade) console.log((upgrade = next));
   if (await Bun.file(root + "/exit").exists()) process.exit(11);
   await Bun.sleep(25);
 }
@@ -382,6 +387,27 @@ for (const mode of ["start failure", "exit after ready"] as const) {
         await page.screenshot({
           path: path.join(previewDir, "startup-review-starting-desktop.png"),
         });
+      }
+      if (mode === "start failure") {
+        // Renamed into place, so the backend never reads half a line.
+        const report = async (progress: Parameters<typeof backendUpgradeLine>[0]) => {
+          await writeFile(path.join(root, "upgrade.tmp"), backendUpgradeLine(progress).trimEnd());
+          await rename(path.join(root, "upgrade.tmp"), path.join(root, "upgrade"));
+        };
+        const status = page.locator("[data-startup-frame]").getByRole("status");
+        await report({ completed: 1, total: 3 });
+        await expect(status).toContainText("Upgrading your data");
+        await expect(status).toContainText("Leave the app open");
+        await expect(status).toContainText("1 of 3 steps complete");
+        await report({ completed: 2, total: 3 });
+        await expect(status).toContainText("2 of 3 steps complete");
+        if (previewDir) {
+          await page.screenshot({
+            path: path.join(previewDir, "startup-review-upgrading-desktop.png"),
+          });
+        }
+        await report(null);
+        await expect(status).toHaveText("Starting…");
       }
       if (mode === "exit after ready") {
         await expect.poll(() => Boolean(releaseLoad)).toBe(true);

@@ -705,6 +705,7 @@ const interruptWaiting = [
 function NativeComposeFixture() {
   const [fastModeEnabled, setFastModeEnabled] = useState(false);
   const [sentCount, setSentCount] = useState(0);
+  const [nextCount, setNextCount] = useState(0);
   const [queueOpen, setQueueOpen] = useState(false);
   const attachmentQueue = new URLSearchParams(window.location.search).has("attachment-queue");
   const interruptible = new URLSearchParams(window.location.search).has("interrupt");
@@ -812,6 +813,7 @@ function NativeComposeFixture() {
           showAddressAll
           onAddressAll={async () => setSentCount((count) => count + 1)}
           onSend={async () => setSentCount((count) => count + 1)}
+          onSendAndGoToNext={() => setNextCount((count) => count + 1)}
           onInterruptAndSend={
             interruptible && text.trim()
               ? () => setInterrupted((current) => [...current, "draft"])
@@ -847,6 +849,7 @@ function NativeComposeFixture() {
         />
         {attachmentQueue ? <QueuedAttachmentTranscript messages={delivered} /> : null}
         <output data-testid="native-send-count">{sentCount}</output>
+        <output data-testid="native-send-next-count">{nextCount}</output>
         <output data-testid="native-steered">{steered.join(",")}</output>
         <output data-testid="native-interrupted">{interrupted.join(",")}</output>
         <button onClick={() => setSteeringAvailable(false)}>Finish turn</button>

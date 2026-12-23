@@ -333,7 +333,8 @@ message ahead of one that is about to come back.
 **Interrupt and send** is the same steer with `interrupt: true`. It is offered
 as `capabilities.actions.interruptAndSend`, which is set for Claude and
 withdrawn when the running bridge does not support it
-(`native-agent/steer-support.ts`). A session that cannot do it refuses the
+(`native-agent/steer-support.ts`). The send button's menu offers it under the
+same capability. A session that cannot do it refuses the
 request; it is never downgraded to a plain steer. Agent mail never asks for it.
 The urgent message goes ahead of steers already waiting, which return to the
 queue. The outcome carries `interrupted: true` only when the CLI confirmed that

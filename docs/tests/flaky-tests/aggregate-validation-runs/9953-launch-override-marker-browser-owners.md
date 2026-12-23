@@ -151,3 +151,16 @@ the five-worker Chromium batch. Need per-frame pin widths at both zoom levels
 during a failure. This run did not exercise the original full-suite watchdog. The
 17-spec Chromium run used five workers and zero retries (223 passed, 32 skipped,
 one failure in 10326).
+
+## Recurrence 2026-12-23 (worker settings layout review, address findings)
+
+`responsive-machine-settings-d9089790791c-r1` at `a48e8b27d`, merge base
+`0fc289553`. The branch changes the machine settings popup, not the sidebar. In
+the component suite with default workers and no retries, mobile
+`e2e/SidebarMotion.spec.ts:225` "root CSS zoom 1.25 keeps pins in layout pixels"
+read `NaN` for the pinned width at `:239`. The run stopped at its 30-minute
+limit (1,362 passed, 1 failed, 4 interrupted, 1,128 not run; host load about 28
+on 12 cores). The complete owner then passed in a one-worker run without retries
+(22 passed, 1.8 min, host load about 20). `mise run flaky:recurrence -- 9953
+--base 0fc289553933619d741a145f9b25f690f543647b --registry-ref origin/main`
+reported `open`. No assertion, deadline, retry or skip changed.

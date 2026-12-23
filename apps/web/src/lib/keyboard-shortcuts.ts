@@ -190,6 +190,14 @@ function appShortcutEntry(
   };
 }
 
+/** Also named, with its keys, in the send button's menu (`SendButtonMenu`). */
+export const SEND_AND_GO_TO_NEXT_SHORTCUT = {
+  id: "chat-send-next",
+  description: "Send and go to next",
+  mac: ["⌘", "↵"],
+  other: ["Ctrl", "Enter"],
+} as const satisfies KeyboardShortcut;
+
 export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
   {
     id: "general",
@@ -377,6 +385,10 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
         mac: ["↵"],
         other: ["Enter"],
         keywords: ["submit", "prompt"],
+      },
+      {
+        ...SEND_AND_GO_TO_NEXT_SHORTCUT,
+        keywords: ["submit", "attention", "waiting", "alerts", "next tab", "jump"],
       },
       {
         id: "chat-newline",
@@ -622,7 +634,8 @@ export function isKeyboardShortcutsShortcut(event: KeyboardEvent): boolean {
 
 /**
  * ⌘↵ / Ctrl+Enter: the "send this" chord for a multi-line field whose plain
- * Enter inserts a new line (question cards, comments). Shift and Alt
+ * Enter inserts a new line (question cards, comments), and "Send and go to
+ * next" in an agent tab's composer, whose plain Enter sends. Shift and Alt
  * variants and keys pressed while an IME is composing do not count.
  */
 export function isSubmitShortcut(event: {

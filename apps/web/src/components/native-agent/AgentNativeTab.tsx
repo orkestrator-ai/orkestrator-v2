@@ -30,6 +30,8 @@ import {
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { type AgentNativeTabProps, findNativeAgentAdapter } from "./adapter";
 import { UnassignedNativeAgentComposer } from "./AgentNativeTab.helpers";
+import { useNextAttention } from "./useNextAttention";
+import type { NextAttention } from "@/lib/next-attention";
 import { FirstPromptPending, type FirstPromptPendingState } from "./FirstPromptPending";
 import { SharedNativeAgentController } from "./AgentNativeTab.controller";
 import { PreviewLinkSourceContext } from "@/components/chat/link-source-context";
@@ -86,6 +88,9 @@ async function persistFirstPromptDraftToLockedProvider(
 
 export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTabProps) {
   const pendingFirstPrompt = useRef<Parameters<typeof dispatchNativeAgentIntent>[0] | null>(null);
+  // Where "Send and go to next" takes the user once `pendingFirstPrompt` is
+  // accepted. Kept with it, so Retry save goes there too.
+  const firstPromptNextRef = useRef<NextAttention | null>(null);
   // What `pendingFirstPrompt` holds, drawn as an already-sent message while the
   // backend answers. Written alongside every assignment to the ref, and kept
   // with it through a failed save so Retry save shows the same message.
@@ -103,6 +108,22 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
   >(null);
   const [resumeRequestedPlatform, setResumeRequestedPlatform] = useState<AgentPlatform | null>(
     null,
+  );
+  const nextAttention = useNextAttention({
+    environmentId: props.data.environmentId,
+    tabId: props.tabId,
+    isActive: props.isActive,
+    ownsGlobalShortcuts: props.ownsGlobalShortcuts,
+  });
+  // Held until the controller has sent the coordinator's opening prompt.
+  const openingNextRef = useRef<NextAttention | null>(null);
+  const onOpeningPromptSent = useCallback(
+    (accepted: boolean) => {
+      const next = openingNextRef.current;
+      openingNextRef.current = null;
+      if (accepted && next) nextAttention.open(next);
+    },
+    [nextAttention],
   );
   const adapter = useMemo(
     () => (props.data.platform ? findNativeAgentAdapter(props.data.platform) : undefined),
@@ -127,7 +148,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
     return request && request.platform === props.data.platform ? { ref, request } : null;
   });
   const persistLockedPane = useCallback(
-    async (operation: "send" | "resume") => {
+    async (operation: "send" | "resume"): Promise<void> => {
       setAwaitingDurability(true);
       setDurabilityError(null);
       setPendingDurabilityOperation(operation);
@@ -152,6 +173,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
         }
         return;
       }
+      let next: NextAttention | null = null;
       try {
         if (submission) {
           await persistFirstPromptDraftToLockedProvider(
@@ -185,6 +207,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             const store = composeDrafts.getState();
             const ownsDraft = store.drafts.get(sessionKey)?.requestId === submission.requestId;
             if (outcome.outcome === "accepted") {
+              next = firstPromptNextRef.current;
               discardFirstPromptDrafts(
                 props.data.environmentId,
                 sessionKey,
@@ -231,6 +254,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             });
           }
           pendingFirstPrompt.current = null;
+          firstPromptNextRef.current = null;
           setFirstPromptPending(null);
         }
         setPendingDurabilityOperation(null);
@@ -248,8 +272,9 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
           });
         }
       }
+      if (next) nextAttention.open(next);
     },
-    [composeDrafts, props.data.environmentId, props.tabId, scope, paneLayouts],
+    [composeDrafts, nextAttention, props.data.environmentId, props.tabId, scope, paneLayouts],
   );
   const lockAndSend = useCallback(
     async (
@@ -263,6 +288,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
         executionProfileId?: string;
         approvalMode?: string;
       },
+      next?: NextAttention,
     ) => {
       setAwaitingDurability(true);
       setDurabilityError(null);
@@ -313,6 +339,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
           filename: attachment.name,
         })),
       };
+      firstPromptNextRef.current = next ?? null;
       // Drawn on this frame: the message and what is being waited on appear the
       // moment the person presses send, before anything is saved or dispatched.
       setFirstPromptPending({
@@ -348,6 +375,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
       if (!lockedPlatform) {
         composeStore.updateDraft(sessionKey, { submissionPending: false });
         pendingFirstPrompt.current = null;
+        firstPromptNextRef.current = null;
         setFirstPromptPending(null);
         setDurabilityError("This tab could not be locked to an agent.");
         setPendingDurabilityOperation(null);
@@ -380,14 +408,17 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
         mode?: "build" | "plan";
         executionProfileId?: string;
       },
+      next?: NextAttention,
     ) => {
       setAwaitingDurability(true);
       setDurabilityError(null);
       setPendingDurabilityOperation("send");
+      openingNextRef.current = next ?? null;
       try {
         await props.onAssignPlatform?.(platform, prompt, options);
         setPendingDurabilityOperation(null);
       } catch (error) {
+        openingNextRef.current = null;
         setDurabilityError(
           error instanceof Error ? error.message : "This conversation could not be started.",
         );
@@ -472,10 +503,11 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
             initialExecutionProfileId={props.initialExecutionProfileId}
             // A coordinator's read-only policy leaves nothing to choose.
             offerApprovalModes={!props.onAssignPlatform}
-            onSend={(platform, prompt, options) => {
+            onSend={(platform, prompt, options, sendOptions) => {
+              const next = sendOptions?.next ? nextAttention.choose() : undefined;
               void (props.onAssignPlatform
-                ? assignAndSend(platform, prompt, options)
-                : lockAndSend(platform, prompt, options));
+                ? assignAndSend(platform, prompt, options, next)
+                : lockAndSend(platform, prompt, options, next));
             }}
             // A coordinator conversation owns its provider session, so there is no
             // rollout for it to adopt.
@@ -563,6 +595,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
   const controller = (
     <SharedNativeAgentController
       {...props}
+      onOpeningPromptSent={onOpeningPromptSent}
       initialResumeOpen={resumeRequestedPlatform === props.data.platform || initialResume !== null}
       initialResume={initialResume ?? undefined}
     />

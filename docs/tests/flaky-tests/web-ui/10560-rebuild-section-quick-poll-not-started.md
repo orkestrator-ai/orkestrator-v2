@@ -25,3 +25,16 @@ whether 10490, in the same file, has the same cause.
 
 **Next evidence:** whether waiting for the first recorded poll, instead of for
 the text, removes the failure under a reproduced load.
+
+## Reproduced, 2026-12-23
+
+On base `0fc289553`, with this test unchanged, CPU contention reproduces the
+failure. From `apps/web`,
+`bun ../../scripts/test-under-contention.ts -- bun test ./src/components/environments/EnvironmentRebuildSection.events.test.tsx --rerun-each=150`
+failed this test in 65 of 150 runs, each with `Received: []`, and no other test
+in the file.
+
+This supports the hypothesis above.
+[10490](10490-environment-rebuild-hidden-poll-read-count.md) had that cause and
+was fixed by waiting for the poll to start. The same wait has not been tried
+here, so this case stays open.

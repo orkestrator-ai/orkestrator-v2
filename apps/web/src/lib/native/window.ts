@@ -1,3 +1,5 @@
+import type { KeepAwakeApi } from "@orkestrator/protocol/keep-awake";
+
 /** The desktop app's host API; absent in a browser tab. */
 const desktopApi = () => window.orkestrator;
 
@@ -31,4 +33,9 @@ export function windowAttention() {
     shareDecisions: host?.shareAttentionDecisions,
     onDecisions: host?.onAttentionDecisions,
   };
+}
+
+/** The desktop app's keep-awake switch; absent in a browser tab, on a phone and in an older shell. */
+export function windowKeepAwake(): KeepAwakeApi | undefined {
+  return desktopApi()?.keepAwake;
 }

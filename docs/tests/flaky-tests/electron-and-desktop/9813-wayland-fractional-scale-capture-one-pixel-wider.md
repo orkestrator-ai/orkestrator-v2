@@ -112,3 +112,8 @@ Reproduced on a private headless sway 1.12 (`WLR_BACKENDS=headless`), with only
 the output's scale changed: at scale 1 it passed, at scale 1.25 it failed with
 the same four numbers. Give this case a Wayland display at scale 1. This does
 not explain the one-pixel failures above.
+
+Seen again the same day at base `0fc289553933619d741a145f9b25f690f543647b`, on a
+Hyprland laptop whose monitor has scale 1.25: 938 x 458 captured, 750 x 366
+expected, the expected size times 1.25 again. On a private headless sway display
+at scale 1 the unchanged test passed.

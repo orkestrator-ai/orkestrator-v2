@@ -41,6 +41,11 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       "dev-mode.ignored-packaged":
         "A packaged app was launched with ELECTRON_DEV=1 and ignored it; it loads its bundled renderer.",
       "instance.already-running": "Another instance holds this data directory; this one will quit.",
+      "keep-awake.changed": "The user switched keeping this computer awake on or off.",
+      "keep-awake.refused":
+        "Keeping this computer awake could not be turned on. `reason` is `refused` (Electron's `powerSaveBlocker` did not start), `no-service` (Linux: no session service takes the request) or `unknown-service` (Linux: the session bus could not be asked).",
+      "keep-awake.save-failed":
+        "The keep-awake choice could not be saved, so the next start uses the previous one. The window that asked says so.",
       "main-thread.stalled": {
         description:
           "A timer fired late, so windows, IPC and the stdout reader waited. `cpuMs` is the CPU time the process used in the window: near `lagMs` the main thread was busy, far below it the thread waited. Time the host slept is not in `lagMs` (see `main-thread.host-suspended`); `hostSuspendedMs` says how much was taken out of a stall that remained.",

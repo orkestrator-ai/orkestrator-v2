@@ -459,6 +459,20 @@ then passed in a one-worker run without retries. `mise run flaky:recurrence --
 9924 --base 27af89592 --registry-ref origin/main` reported `open`. No
 assertion, deadline, retry or skip changed.
 
+### Recurrence (2026-12-23) during keep-awake review
+
+`keep-awake-toggle-900a12e06478-r1`, merge base
+`0fc289553933619d741a145f9b25f690f543647b`. The branch adds a title bar button
+and its own CSS rules, and does not change the mail pill or its jump glow.
+`e2e/CoordinatorActions.spec.ts:319` "with reduced motion the jump glow shows
+without fading and is removed" expected one glow and found none for 30 seconds
+in `measureJumpGlow` (`:216`): on mobile Chromium in `mise run test:browser` at
+`5dcab3d53`, and on desktop Chromium at `104d44435` in a two-shard run (three
+workers each) under host load 25 to 45. Both runs hit the 30-minute deadline.
+The complete unchanged owner passed alone with one worker (229 s).
+`mise run flaky:recurrence -- 9924 --base 0fc289553 --registry-ref origin/main`
+reported `open`. No assertion, deadline, retry or skip changed.
+
 ### Recurrence (2026-12-23) during worker settings layout review
 
 `responsive-machine-settings-d9089790791c-r1` at `23cef6fa1`, merge base

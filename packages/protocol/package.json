@@ -472,6 +472,7 @@
     "./transcript-artifact-commands": "./src/transcript-artifact-commands.ts",
     "./transcript-media-pins": "./src/transcript-media-pins.ts",
     "./artifact-host-ipc": "./src/artifact-host-ipc.ts",
+    "./keep-awake": "./src/keep-awake.ts",
     "./testing/rich-content-fixtures": "./src/testing/rich-content-fixtures.ts",
     "./testing/artifact-tool-fixtures": "./src/testing/artifact-tool-fixtures.ts",
     "./testing/static-html-fixtures": "./src/testing/static-html-fixtures.ts",

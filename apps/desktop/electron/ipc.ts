@@ -62,6 +62,8 @@ import {
 } from "./browser-preview-capture-validation.js";
 import type { AttentionBadge } from "./attention-badge.js";
 import { registerAttentionHandlers } from "./attention-ipc.js";
+import type { KeepAwake } from "./keep-awake.js";
+import { registerKeepAwakeHandlers } from "./keep-awake-ipc.js";
 import { registerArtifactHostIpc, type ArtifactHostController } from "./artifact-host-ipc.js";
 import { parseNodeId } from "./node-ipc.js";
 import { incompatibilityIpcMessage } from "@orkestrator/protocol/contract/errors";
@@ -324,6 +326,8 @@ export type MainIpcDependencies = {
   setRendererDebugLogging?: (event: IpcEventLike, enabled: boolean) => void;
   /** The app icon's count and which window notifies, over every window. */
   attentionBadge?: Pick<AttentionBadge, "report" | "claim" | "share">;
+  /** Whether this computer may sleep, one switch for every window. */
+  keepAwake?: Pick<KeepAwake, "get" | "set">;
   trustedRendererUrl: string;
 };
 
@@ -411,6 +415,7 @@ export function registerMainIpc({
   getArtifactHosts,
   setRendererDebugLogging,
   attentionBadge,
+  keepAwake,
   trustedRendererUrl,
   nodes,
 }: MainIpcDependencies): void {
@@ -734,6 +739,7 @@ export function registerMainIpc({
     return true;
   });
   registerAttentionHandlers(handle, attentionBadge);
+  if (keepAwake) registerKeepAwakeHandlers(handle, keepAwake);
 
   const previews = (event: IpcEventLike): BrowserPreviewController => {
     const resolved = getBrowserPreviews?.(event) ?? browserPreviews;

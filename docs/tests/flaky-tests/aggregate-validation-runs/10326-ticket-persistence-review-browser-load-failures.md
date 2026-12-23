@@ -116,6 +116,20 @@ Local log: `/tmp/orkestrator-test-run.n8IyEi/batch2.log.gz`.
 - **Status:** stays `open`. The third record of this one case, desktop only
   since 2026-12-21, so it is worth a case of its own if it is investigated.
 
+## Recurrence (2026-12-23)
+
+- **Base:** `0fc289553933619d741a145f9b25f690f543647b`;
+  `mise run flaky:recurrence -- 10326 --base 0fc289553 --registry-ref origin/main`
+  reported the case open.
+- **Command:** the component suite in two shards of three workers each on
+  `keep-awake-toggle-900a12e06478-r1` at `104d44435`, Linux host, load average
+  about 25 to 45.
+- **Failure:** `[desktop-chromium] find reveals a match below the mail preview and restores the saved expansion choice`
+  (`e2e/MailTiles.spec.ts:106`): the predicate polled at line 140 stayed false
+  for 30 s. The mobile case passed.
+- **Rerun:** the complete owner alone with one worker passed (90 s).
+- **Status:** stays `open`; the branch changed no mail or find code.
+
 ## Recurrence 2026-12-23 (worker settings layout review, address findings)
 
 `responsive-machine-settings-d9089790791c-r1` at `b8d0cab79`, merge base

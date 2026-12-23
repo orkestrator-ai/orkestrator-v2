@@ -1185,6 +1185,33 @@ afterEach(() => {
 });
 
 describe("ActionBar grid presentation", () => {
+  test("keep-awake joins the tools beside alerts in the desktop app", () => {
+    const original = window.orkestrator;
+    window.orkestrator = {
+      ...original,
+      keepAwake: {
+        get: () => new Promise(() => {}),
+        set: () => new Promise(() => {}),
+        onChange: () => () => undefined,
+      },
+    } as unknown as Window["orkestrator"];
+    try {
+      renderInAppCommandScope(<ActionBar presentation="grid" />);
+      const keepAwake = screen.getByRole("button", { name: "Keep this computer awake" });
+      expect(keepAwake.textContent).toBe("Keep awake");
+      expect(keepAwake.previousElementSibling?.getAttribute("aria-label")).toContain("Alerts");
+      cleanup();
+      // The wide toolbar leaves it to the title bar.
+      renderInAppCommandScope(<ActionBar />);
+      expect(screen.queryByRole("button", { name: "Keep this computer awake" }) === null).toBe(
+        true,
+      );
+    } finally {
+      cleanup();
+      window.orkestrator = original;
+    }
+  });
+
   test("does not show tooltips when mobile toolbar controls receive focus", async () => {
     jest.useFakeTimers();
     try {

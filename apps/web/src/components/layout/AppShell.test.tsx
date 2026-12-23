@@ -213,6 +213,7 @@ mock.module("@/stores/filesPanelChromeStore", () => ({
 }));
 
 mock.module("@/lib/native/window", () => ({
+  ...realNativeWindowSnapshot,
   getCurrentWindow: () => ({ startDragging: startDraggingMock }),
 }));
 
@@ -343,6 +344,33 @@ describe("AppShell", () => {
     act(() => useRemoteWorkspaceStore.getState().showLocal());
     expect(screen.getByRole("complementary", { name: "Workspace files" })).toBeTruthy();
     expect(screen.getByText("Files panel")).toBeTruthy();
+  });
+
+  test("the desktop title bar has keep-awake between alerts and agent info, only in the desktop app", () => {
+    isMobile = false;
+    const original = window.orkestrator;
+    try {
+      const inBrowser = renderInAppCommandScope(<AppShell>Workspace</AppShell>);
+      expect(screen.queryByRole("button", { name: "Keep this computer awake" }) === null).toBe(
+        true,
+      );
+      inBrowser.unmount();
+      window.orkestrator = {
+        ...original,
+        keepAwake: {
+          get: () => new Promise(() => {}),
+          set: () => new Promise(() => {}),
+          onChange: () => () => undefined,
+        },
+      } as unknown as Window["orkestrator"];
+      renderInAppCommandScope(<AppShell>Workspace</AppShell>);
+      const keepAwake = screen.getByRole("button", { name: "Keep this computer awake" });
+      expect(keepAwake.previousElementSibling?.getAttribute("aria-label")).toBe("Alerts");
+      expect(keepAwake.nextElementSibling).toBe(screen.getByTestId("agent-info-button"));
+    } finally {
+      cleanup();
+      window.orkestrator = original;
+    }
   });
 
   test("derives the mobile title and uses the grid action presentation", () => {

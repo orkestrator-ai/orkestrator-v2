@@ -18,7 +18,13 @@ import {
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
-import { matchesAny, parseChangeTestConfig, type ChangeTestConfig } from "./config.js";
+import {
+  CHANGE_TEST_RULES_FILE,
+  matchesAny,
+  parseChangeTestConfig,
+  SCHEDULER_RULES_FILE,
+  type ChangeTestConfig,
+} from "./config.js";
 import type { ChangeTestScan } from "./scanner.js";
 
 /** A changed file with more direct tests than this is named as the reason for the list's size. */
@@ -228,7 +234,16 @@ export function checkTestList(input: {
     changed.length > 0 && changed.every((file) => isDocumentationFile(file, config));
   const notes: string[] = [];
   const notCovered: string[] = [];
-  if (config.problem) notes.push(config.problem);
+  if (config.problem) notes.push(clip(config.problem, limits.note));
+  // The rules in force are the branch's own, so say when the change edits them.
+  const editedRules = changed.filter(
+    (file) => file === CHANGE_TEST_RULES_FILE || file === SCHEDULER_RULES_FILE,
+  );
+  if (editedRules.length > 0) {
+    notes.push(
+      `The change edits the project's own test rules (${names(editedRules)}), and this list follows the edited rules.`,
+    );
+  }
 
   // A listed file that is not there cannot pass by being absent.
   const missing = new Set(scan.missing);
@@ -363,6 +378,18 @@ export function checkTestList(input: {
           `The change edits shared settings, dependencies or test setup (${files}), and no full suite command is known to check the rest of the project.`,
         );
       }
+    }
+    // The project's own rules decide what shared settings need; say where they
+    // are silent instead of passing over the change.
+    const unruled = scan.globalChanges.filter(
+      (file) =>
+        config.suites.length > 0 &&
+        ![...config.suites, ...config.onDemand].some((rule) => matchesAny(file, rule.when)),
+    );
+    if (unruled.length > 0) {
+      notCovered.push(
+        `The change edits shared settings that none of the project's test rules name (${names(unruled, 3)}), so no wider suite was added for them.`,
+      );
     }
     const wide = [...perFile]
       .filter(([, count]) => count > WIDELY_USED_TESTS)

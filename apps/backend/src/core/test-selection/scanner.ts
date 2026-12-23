@@ -59,8 +59,8 @@ export interface ChangeTestScan {
     /** Tests the later commits may affect, with the changed file behind each. */
     affected: Array<{ file: string; via: string | null; reason: string }>;
   }>;
-  /** `.orkestrator-test-scheduler.json`, when the project has one. */
-  config: string | null;
+  /** The project's own rule files (`config.ts`), each null when it has none. */
+  config: { rules: string | null; scheduler: string | null };
   /** Set when the scan stopped at its time limit, so tests may be missing. */
   incomplete: boolean;
 }
@@ -297,13 +297,18 @@ export function scanChangeTests(
       missing.push(file);
     }
   }
-  let config: string | null = null;
-  try {
-    const file = path.join(root, ".orkestrator-test-scheduler.json");
-    if (fs.statSync(file).size <= 65_536) config = fs.readFileSync(file, "utf8");
-  } catch {
-    // The project has no test rules.
-  }
+  const settings = (name: string): string | null => {
+    try {
+      const file = path.join(root, name);
+      return fs.statSync(file).size <= 262_144 ? fs.readFileSync(file, "utf8") : null;
+    } catch {
+      return null; // The project has no such file.
+    }
+  };
+  const config = {
+    rules: settings(".orkestrator-change-tests.json"),
+    scheduler: settings(".orkestrator-test-scheduler.json"),
+  };
   return {
     head,
     mergeBase,

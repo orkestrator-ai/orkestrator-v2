@@ -257,11 +257,9 @@ describe("a build that tests after its fixes", () => {
     const repo = repository();
     repo.changed = ["src/app.ts", "package.json"];
     repo.globalChanges = ["package.json"];
-    repo.config = JSON.stringify({
-      changeTests: {
-        suites: [{ when: ["package.json"], command: "bun run test:all", reason: "Dependencies" }],
-        checks: ["bun run lint"],
-      },
+    repo.rules = JSON.stringify({
+      suites: [{ when: ["package.json"], command: "bun run test:all", reason: "Dependencies" }],
+      checks: ["bun run lint"],
     });
     await withNewOrderBuild(repo, async (build) => {
       const done = await build.until(complete);

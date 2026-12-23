@@ -23,6 +23,8 @@ import type { ChangeTestScan } from "./scanner.js";
 import { markRunStarted, requeueUnfinished, settleTestRun } from "./settle.js";
 import { relatedFailureReason, summarizeTestResults, unsettledReason } from "./summary.js";
 
+const NO_RULES = { rules: null, scheduler: null };
+
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 
@@ -46,7 +48,7 @@ function scanOf(overrides: Partial<ChangeTestScan> = {}, tests: string[] = []): 
     missing: [],
     directories: [],
     since: [],
-    config: null,
+    config: { rules: null, scheduler: null },
     incomplete: false,
     ...overrides,
   };
@@ -282,15 +284,13 @@ describe("checking a handed-over list", () => {
   });
 
   test("browser tests a project rule marks as unrunnable are reported, not listed", () => {
-    const config = JSON.stringify({
-      changeTests: {
-        runners: [{ files: ["e2e/**"], command: null, reason: "they need a live backend" }],
-        checks: ["lint"],
-      },
+    const rules = JSON.stringify({
+      runners: [{ files: ["e2e/**"], command: null, reason: "they need a live backend" }],
+      checks: ["lint"],
     });
     const { state } = checkTestList({
       state: handed(list(["src/app.test.ts", "e2e/live.spec.ts"])),
-      scan: scanOf({ config }, ["src/app.test.ts", "e2e/live.spec.ts"]),
+      scan: scanOf({ config: { rules, scheduler: null } }, ["src/app.test.ts", "e2e/live.spec.ts"]),
     });
     expect(targets(state)).toEqual(["src/app.test.ts"]);
     expect(state.notCovered.join()).toContain("e2e/live.spec.ts: not run, because they need");
@@ -352,7 +352,7 @@ describe("keeping results across commits", () => {
       planTestRun({
         state,
         scan: scanOf({}, files),
-        config: parseChangeTestConfig(null),
+        config: parseChangeTestConfig(NO_RULES),
         listDirectory: "lists",
       }),
     ).toBeNull();
@@ -412,7 +412,7 @@ describe("recording a run", () => {
     const plan = planTestRun({
       state,
       scan,
-      config: parseChangeTestConfig(null),
+      config: parseChangeTestConfig(NO_RULES),
       listDirectory: "lists",
     })!.plan;
     expect(plan.commands.map(({ command }) => command)).toEqual([
@@ -469,7 +469,7 @@ describe("recording a run", () => {
     const planned = planTestRun({
       state,
       scan,
-      config: parseChangeTestConfig(null),
+      config: parseChangeTestConfig(NO_RULES),
       listDirectory: ".orkestrator/lists",
     })!;
     expect(planned.plan.commands.length).toBeLessThanOrEqual(30);
@@ -488,17 +488,43 @@ describe("recording a run", () => {
 });
 
 describe("a project's test rules", () => {
-  test("reports an unreadable section and still uses the on-demand suites", () => {
-    const config = parseChangeTestConfig(
-      JSON.stringify({
-        changeTests: { runners: [{ files: ["a"], command: "run it" }] },
-        commandProfiles: { "bun run e2e": { onDemand: { when: ["docker/**"] } } },
-      }),
-    );
+  const scheduler = JSON.stringify({
+    commandProfiles: { "bun run e2e": { onDemand: { when: ["docker/**"] } } },
+  });
+
+  test("reports an unreadable file and still uses the on-demand suites", () => {
+    const config = parseChangeTestConfig({
+      rules: JSON.stringify({ runners: [{ files: ["a"], command: "run it" }] }),
+      scheduler,
+    });
     expect(config.problem).toContain("must contain {files}");
     expect(config.declared).toBe(false);
     expect(config.onDemand).toEqual([{ command: "bun run e2e", when: ["docker/**"] }]);
-    expect(parseChangeTestConfig("{").problem).toContain("could not be read");
-    expect(parseChangeTestConfig(null).problem).toBeUndefined();
+    const broken = parseChangeTestConfig({ rules: "{", scheduler: "{" });
+    expect(broken.problem).toContain(".orkestrator-change-tests.json could not be read");
+    expect(broken.problem).toContain(".orkestrator-test-scheduler.json could not be read");
+    expect(parseChangeTestConfig(NO_RULES).problem).toBeUndefined();
+  });
+
+  test("an unreadable scheduler file leaves the project's own rules in force", () => {
+    const config = parseChangeTestConfig({ rules: '{"checks":["lint"]}', scheduler: "{" });
+    expect(config).toMatchObject({ declared: true, checks: ["lint"], onDemand: [] });
+    expect(config.problem).toContain(".orkestrator-test-scheduler.json");
+  });
+
+  test("a change that edits the rules says so", () => {
+    const { state } = checkTestList({
+      state: handed(list(["src/app.test.ts"])),
+      scan: scanOf(
+        {
+          changedFiles: [
+            { path: "src/app.ts", deleted: false },
+            { path: ".orkestrator-change-tests.json", deleted: false },
+          ],
+        },
+        ["src/app.test.ts"],
+      ),
+    });
+    expect(state.notes.join()).toContain("edits the project's own test rules");
   });
 });

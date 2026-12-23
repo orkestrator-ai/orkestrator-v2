@@ -214,7 +214,10 @@ export const ReviewValidationTestReportSchema = modelRecord<ReviewValidationTest
 export const ChangeTestScanSchema = Schema.Struct({
   head: Schema.String,
   testFileCount: Schema.Finite,
-  config: Schema.NullOr(Schema.String),
+  config: Schema.Struct({
+    rules: Schema.NullOr(Schema.String),
+    scheduler: Schema.NullOr(Schema.String),
+  }),
 });
 
 /** `get_review_validation_output`: one command's bounded output tails. */

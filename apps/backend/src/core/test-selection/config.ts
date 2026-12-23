@@ -1,12 +1,21 @@
 /**
- * A project's own rules for its changes' tests: the `changeTests` section of
- * `.orkestrator-test-scheduler.json`, plus the on-demand suites its
- * `commandProfiles` already declare. Older workers ignore the section.
+ * A project's own rules for its changes' tests: `.orkestrator-change-tests.json`,
+ * plus the on-demand suites the `commandProfiles` of
+ * `.orkestrator-test-scheduler.json` already declare. They are two files
+ * because a validation worker ignores a scheduler file over 16 KiB.
  *
  * Every part is optional. A project without the file, or without a part,
- * falls back to what the agent handed over; an unreadable section is reported
- * in the list's notes, never silently ignored.
+ * falls back to what the agent handed over; an unreadable file is reported in
+ * the list's notes, never silently ignored.
  */
+export const CHANGE_TEST_RULES_FILE = ".orkestrator-change-tests.json";
+export const SCHEDULER_RULES_FILE = ".orkestrator-test-scheduler.json";
+
+/** The two files' contents, as the scan read them. */
+export interface ChangeTestConfigSources {
+  rules: string | null;
+  scheduler: string | null;
+}
 
 export interface ChangeTestRunner {
   files: string[];
@@ -31,7 +40,7 @@ export interface ChangeTestConfig {
   fullSuite?: { command: string; covers: string[]; except: string[] };
   /** On-demand suites from `commandProfiles`, already reduced to one command each. */
   onDemand: ChangeTestSuiteRule[];
-  /** Whether the project states any rule of its own under `changeTests`. */
+  /** Whether the project states any rule of its own in its rules file. */
   declared: boolean;
   problem?: string;
 }
@@ -82,21 +91,30 @@ function onDemandSuites(profiles: unknown): ChangeTestSuiteRule[] {
   );
 }
 
-export function parseChangeTestConfig(source: string | null): ChangeTestConfig {
-  if (source === null) return EMPTY;
+const unread = (file: string, error: unknown): string =>
+  `The project's test rules in ${file} could not be read (${error instanceof Error ? error.message : String(error)}), so they were not applied.`;
+
+export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeTestConfig {
   let onDemand: ChangeTestSuiteRule[] = [];
+  let schedulerProblem: string | undefined;
   try {
-    const root = section(JSON.parse(source), "the file");
-    onDemand = onDemandSuites(root.commandProfiles);
-    if (root.changeTests === undefined) return { ...EMPTY, onDemand };
-    const rules = section(root.changeTests, "changeTests");
+    if (sources.scheduler !== null) {
+      onDemand = onDemandSuites(section(JSON.parse(sources.scheduler), "the file").commandProfiles);
+    }
+  } catch (error) {
+    schedulerProblem = unread(SCHEDULER_RULES_FILE, error);
+  }
+  const base = { ...EMPTY, onDemand, ...(schedulerProblem ? { problem: schedulerProblem } : {}) };
+  if (sources.rules === null) return base;
+  try {
+    const rules = section(JSON.parse(sources.rules), "the file");
     const list = (value: unknown, name: string): Record<string, unknown>[] => {
       if (value === undefined) return [];
       if (!Array.isArray(value) || value.length > 50) throw new Error(`${name} must be a list`);
       return value.map((entry, index) => section(entry, `${name}[${index}]`));
     };
-    const runners = list(rules.runners, "changeTests.runners").map((entry, index) => {
-      const name = `changeTests.runners[${index}]`;
+    const runners = list(rules.runners, "runners").map((entry, index) => {
+      const name = `runners[${index}]`;
       if (entry.command !== null && !(word(entry.command) && entry.command.includes("{files}"))) {
         throw new Error(`${name}.command must contain {files}, or be null`);
       }
@@ -106,8 +124,8 @@ export function parseChangeTestConfig(source: string | null): ChangeTestConfig {
         ...(word(entry.reason) ? { reason: entry.reason } : {}),
       };
     });
-    const suites = list(rules.suites, "changeTests.suites").map((entry, index) => {
-      const name = `changeTests.suites[${index}]`;
+    const suites = list(rules.suites, "suites").map((entry, index) => {
+      const name = `suites[${index}]`;
       if (!word(entry.command)) throw new Error(`${name}.command must be a command`);
       return {
         when: words(entry.when, `${name}.when`),
@@ -116,23 +134,22 @@ export function parseChangeTestConfig(source: string | null): ChangeTestConfig {
       };
     });
     const documentation =
-      rules.documentation === undefined
-        ? undefined
-        : section(rules.documentation, "changeTests.documentation");
+      rules.documentation === undefined ? undefined : section(rules.documentation, "documentation");
     const fullSuite =
-      rules.fullSuite === undefined ? undefined : section(rules.fullSuite, "changeTests.fullSuite");
+      rules.fullSuite === undefined ? undefined : section(rules.fullSuite, "fullSuite");
     if (fullSuite && !word(fullSuite.command)) {
-      throw new Error("changeTests.fullSuite.command must be a command");
+      throw new Error("fullSuite.command must be a command");
     }
     return {
+      ...base,
       runners,
       suites,
-      checks: words(rules.checks, "changeTests.checks", 12),
+      checks: words(rules.checks, "checks", 12),
       ...(documentation
         ? {
             documentation: {
-              files: words(documentation.files, "changeTests.documentation.files"),
-              checks: words(documentation.checks, "changeTests.documentation.checks", 12),
+              files: words(documentation.files, "documentation.files"),
+              checks: words(documentation.checks, "documentation.checks", 12),
             },
           }
         : {}),
@@ -140,19 +157,17 @@ export function parseChangeTestConfig(source: string | null): ChangeTestConfig {
         ? {
             fullSuite: {
               command: fullSuite.command as string,
-              covers: words(fullSuite.covers, "changeTests.fullSuite.covers"),
-              except: words(fullSuite.except, "changeTests.fullSuite.except", 400),
+              covers: words(fullSuite.covers, "fullSuite.covers"),
+              except: words(fullSuite.except, "fullSuite.except", 400),
             },
           }
         : {}),
-      onDemand,
       declared: true,
     };
   } catch (error) {
     return {
-      ...EMPTY,
-      onDemand,
-      problem: `The project's test rules in .orkestrator-test-scheduler.json could not be read (${error instanceof Error ? error.message : String(error)}), so they were not applied.`,
+      ...base,
+      problem: [schedulerProblem, unread(CHANGE_TEST_RULES_FILE, error)].filter(Boolean).join(" "),
     };
   }
 }

@@ -1,0 +1,71 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { CHANGE_TEST_RULES_PATH, defaultSuiteExceptions } from "../../scripts/change-test-rules";
+import { slowTestFiles } from "../../scripts/test-tiers";
+import {
+  matchesAny,
+  parseChangeTestConfig,
+} from "../../apps/backend/src/core/test-selection/config";
+
+const root = path.resolve(import.meta.dir, "../..");
+const config = parseChangeTestConfig({
+  rules: readFileSync(CHANGE_TEST_RULES_PATH, "utf8"),
+  scheduler: readFileSync(path.join(root, ".orkestrator-test-scheduler.json"), "utf8"),
+});
+const runnerOf = (file: string) =>
+  config.runners.find((runner) => matchesAny(file, runner.files))?.command;
+
+describe("this repository's test rules (.orkestrator-change-tests.json)", () => {
+  test("are readable", () => {
+    expect(config.problem).toBeUndefined();
+    expect(config.declared).toBe(true);
+  });
+
+  test("leave out of the default suite exactly what scripts/test-tiers.ts does", () => {
+    // Out of date? Run `bun scripts/change-test-rules.ts`.
+    expect(config.fullSuite!.except).toEqual(defaultSuiteExceptions());
+    const slow = slowTestFiles(root, "apps/backend").map((file) => `apps/backend/${file}`);
+    expect(slow.length).toBeGreaterThan(0);
+    for (const file of slow) {
+      expect({ file, except: matchesAny(file, config.fullSuite!.except) }).toEqual({
+        file,
+        except: true,
+      });
+    }
+  });
+
+  test("run each kind of test file with the task that owns it", () => {
+    expect(runnerOf("apps/web/src/App.test.tsx")).toContain("test:files");
+    expect(runnerOf("e2e/TabStyles.spec.ts")).toContain("test:browser:files");
+    expect(runnerOf("e2e/public-site/landing.spec.ts")).toContain("test:browser:public-files");
+    expect(runnerOf("e2e/agent-testing/design-canvas.spec.ts")).toBeNull();
+    expect(runnerOf("e2e/preview/any.spec.ts")).toBeNull();
+  });
+
+  test("name only mise tasks and files that exist", () => {
+    const tasks = readFileSync(path.join(root, "mise.toml"), "utf8");
+    const commands = [
+      ...config.runners.flatMap(({ command }) => (command ? [command] : [])),
+      ...config.checks,
+      ...config.documentation!.checks,
+      ...config.suites.map(({ command }) => command),
+      config.fullSuite!.command,
+    ];
+    for (const command of commands) {
+      const task = /^mise run ([\w:-]+)/.exec(command)?.[1];
+      expect({
+        command,
+        known: tasks.includes(`[tasks."${task}"]`) || tasks.includes(`[tasks.${task}]`),
+      }).toEqual({ command, known: true });
+    }
+    for (const { when } of config.suites) {
+      for (const pattern of when.filter((entry) => !entry.includes("*"))) {
+        expect({ pattern, exists: existsSync(path.join(root, pattern)) }).toEqual({
+          pattern,
+          exists: true,
+        });
+      }
+    }
+  });
+});

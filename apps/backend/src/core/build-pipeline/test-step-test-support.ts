@@ -70,7 +70,7 @@ export class FakeRepository {
   direct: ChangeTestScan["direct"] = [];
   globalChanges: string[] = [];
   missing: string[] = [];
-  config: string | null = null;
+  rules: string | null = null;
   suiteFiles = 500;
   /** Tests a commit after `from` affects. */
   affected: Array<{ from: string; file: string; via: string }> = [];
@@ -111,7 +111,7 @@ export class FakeRepository {
           .filter((entry) => entry.from === headRef && headRef !== this.head)
           .map(({ file, via }) => ({ file, via, reason: "imports" })),
       })),
-      config: this.config,
+      config: { rules: this.rules, scheduler: null },
       incomplete: false,
     };
   }

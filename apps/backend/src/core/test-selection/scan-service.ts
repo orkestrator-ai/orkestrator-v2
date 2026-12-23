@@ -43,7 +43,10 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
     strings(value.missing) &&
     entries(value.directories, "path") &&
     entries(value.since, "headRef") &&
-    (value.config === null || typeof value.config === "string")
+    record(value.config) &&
+    [value.config.rules, value.config.scheduler].every(
+      (source) => source === null || typeof source === "string",
+    )
   );
 }
 

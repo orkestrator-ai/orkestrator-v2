@@ -46,6 +46,16 @@ A denylist is never complete, and Debian's maintainer scripts run as root.
 They are Debian's signed code, not the repository's; the image's
 `policy-rc.d` stops any of them starting a service.
 
+## Python
+
+The image installs Debian's `python3` with its standard library only: no pip,
+no venv, no compilers and no `python` command. A project that needs
+`python3-pip` or `python3-venv` declares it here. Declaring `python3` itself is
+harmless: the installer finds it installed and does nothing. A Python the
+project selects through mise is found first, because `runtime-env.sh` puts
+mise's shims ahead of `/usr/bin`. `docker/tests/final-image-smoke.sh` checks
+all three: the standard library as `node`, the installer, and the mise order.
+
 ## The installer
 
 `/usr/local/bin/orkestrator-apt-install` (`docker/orkestrator-apt-install.sh`,

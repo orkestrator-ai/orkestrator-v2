@@ -32,7 +32,7 @@ Compatibility requirements (strict):
      - Container environments install these from Debian's signed archive before \`root\` and \`setupContainer\`, in restricted and full-network containers alike. Local environments ignore it.
      - Use it for system libraries and tools (anything you would otherwise \`apt-get install\`), and put the package name only: lowercase letters, digits, \`+\`, \`-\` and \`.\`, no versions (\`name=1.2\`), architectures (\`name:amd64\`), releases or wildcards, at most ${MAX_APT_PACKAGES} names.
      - Each must be a real Debian 13 (trixie) package, not a virtual one. Packages that could change the container's protections are refused (sudo and similar, firewalls such as iptables or nftables, SSH and telnet servers), as is any package that would pull one in, and setup then stops.
-     - The image already has git, curl, wget, jq, ripgrep, unzip, gnupg, the GitHub CLI, tmux, vim, nano, mise, Bun and Node, so do not list those.
+     - The image already has git, curl, wget, jq, ripgrep, unzip, gnupg, the GitHub CLI, tmux, vim, nano, mise, Bun, Node and Python 3 (\`python3\` with its standard library only), so do not list those. It has no pip or venv: list \`python3-pip\` or \`python3-venv\` when the project needs one.
    - \`root\`: string OR array of strings (optional).
      - Runs as root inside container environments before container setup.
      - Only honored when the container has full network access. Default restricted containers fail setup if this field is present, so omit it unless the environment is created with full networking. Never use it to install Debian packages; use \`aptPackages\` instead.

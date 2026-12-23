@@ -20,10 +20,11 @@ import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import type { ReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import { testGeneratedReviewPackage } from "../build-pipeline/test-fixtures.js";
 import { rewritePipeline } from "../build-pipeline/review-fanout-test-support.js";
+import { validatesBeforeReview } from "../build-pipeline/test-order-test-support.js";
 
 async function harness(validationCommand = "project-check") {
   const directory = await mkdtemp(path.join(tmpdir(), "validation-controllers-"));
-  const storage = new StorageService(directory);
+  const storage = validatesBeforeReview(new StorageService(directory));
   await storage.init();
   await storage.addEnvironment({
     id: "env-1",

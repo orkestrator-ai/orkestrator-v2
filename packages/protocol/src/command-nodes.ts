@@ -667,6 +667,7 @@ const NAMED_NODE_READ_COMMANDS: ReadonlySet<string> = new Set([
   "auto_pipeline_sources",
   "preview_build_pipeline_code_rewind",
   "preview_multi_review_code_rewind",
+  "scan_change_tests",
 ]);
 
 /**

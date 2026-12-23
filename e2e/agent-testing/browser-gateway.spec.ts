@@ -1829,6 +1829,11 @@ test("coordinator Multi Review action reconciles a mounted renderer and survives
   };
   const environments: Environment[] = [];
   try {
+    // This case follows the validation that one order runs before the reviewers.
+    await invoke("patch_repository_settings", {
+      projectId: fixture!.id,
+      updates: { pipelineTestOrder: "before-review" },
+    });
     for (const name of ["review-action", "review-inactive"]) {
       const environment = await invoke<Environment>("create_environment", {
         projectId: fixture!.id,
@@ -1926,6 +1931,10 @@ test("coordinator Multi Review action reconciles a mounted renderer and survives
     });
     expect(opened.ui.tabId).toBe(launched.ui.tabId);
   } finally {
+    await invoke("patch_repository_settings", {
+      projectId: fixture!.id,
+      unset: ["pipelineTestOrder"],
+    }).catch(() => undefined);
     for (const environment of environments) {
       await invoke("stop_environment", { environmentId: environment.id }).catch(() => undefined);
       await invoke("delete_environment", { environmentId: environment.id }).catch(() => undefined);

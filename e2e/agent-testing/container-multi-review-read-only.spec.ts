@@ -265,6 +265,12 @@ test("Docker fixture Multi Review with Claude read-only reviewers runs without t
       REVIEW_QUALIFICATION_COMMIT,
     ]);
     const reviewer = { agent: "claude", model: "haiku" };
+    // The scripted preparation answers with a validation plan; the reviewers'
+    // read-only turns, which this spec is about, are the same in both orders.
+    await invoke("patch_repository_settings", {
+      projectId: container!.projectId,
+      updates: { pipelineTestOrder: "before-review" },
+    });
     const started = await invoke<MultiReviewWorkflow>("start_multi_review", {
       environmentId: container!.id,
       projectId: container!.projectId,
@@ -391,5 +397,10 @@ test("Docker fixture Multi Review with Claude read-only reviewers runs without t
   } finally {
     release();
     undo();
+    if (container)
+      await invoke("patch_repository_settings", {
+        projectId: container.projectId,
+        unset: ["pipelineTestOrder"],
+      }).catch(() => undefined);
   }
 });

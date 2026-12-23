@@ -55,7 +55,10 @@ import { expect, test, type Page } from "./browser-test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { openSync, promises as fs } from "node:fs";
 import path from "node:path";
-import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
+import {
+  joinMultiReviewTesting,
+  type MultiReviewWorkflow,
+} from "@orkestrator/protocol/multi-review";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
 
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
@@ -222,9 +225,12 @@ async function restartProfile(logFile: string): Promise<Status> {
 
 /** The authoritative snapshot of one workflow. */
 async function readWorkflow(invoke: Invoke, workflowId: string): Promise<MultiReviewWorkflow> {
-  return (
-    await invoke<{ snapshot: MultiReviewWorkflow }>("get_multi_review_workflow", { workflowId })
-  ).snapshot;
+  return joinMultiReviewTesting(
+    await invoke<{ snapshot: MultiReviewWorkflow; testing?: unknown }>(
+      "get_multi_review_workflow",
+      { workflowId },
+    ),
+  ) as MultiReviewWorkflow;
 }
 
 /** Phase, errors and reviewer states, without any prompt, transcript or report content. */
@@ -1138,6 +1144,7 @@ test.describe("live Multi Review inactive-environment cycle", () => {
             reviewers: SCALE_REVIEWERS,
             phase: workflow.phase,
             consolidated: workflow.consolidatedReport !== undefined,
+            tests: workflow.testing?.outcome,
             statuses: workflow.reviewers.map((reviewer) => reviewer.status),
             submissions: fakeCalls?.submissions,
           }),

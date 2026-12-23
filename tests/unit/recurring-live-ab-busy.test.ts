@@ -349,6 +349,7 @@ function busyHarness(scenario: Scenario = {}) {
         environments.push({ id: "env-busy-ask", name: String(args.name), projectId: "p1" });
         return { id: "env-busy-ask" };
       }
+      if (command === "patch_repository_settings") return {};
       if (command !== "public_action") throw new Error(`unexpected ${command}`);
       const action = args.action;
       if (action === "session.interactions") {

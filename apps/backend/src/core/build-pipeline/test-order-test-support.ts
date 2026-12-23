@@ -11,6 +11,7 @@ export function validatesBeforeReview<T extends StorageService>(
   storage: T,
   projectIds: readonly string[] = ["project-1"],
 ): T {
+  const unsaved = { defaultBranch: "main", prBaseBranch: "main" };
   const load = storage.loadConfig.bind(storage);
   storage.loadConfig = async () => {
     const config = await load();
@@ -22,8 +23,7 @@ export function validatesBeforeReview<T extends StorageService>(
           projectIds.map((id) => [
             id,
             {
-              defaultBranch: "main",
-              prBaseBranch: "main",
+              ...unsaved,
               pipelineTestOrder: "before-review" as const,
               ...config.repositories[id],
             },

@@ -301,7 +301,7 @@ export function writeScaleFakePiModels(dataDir: string, baseUrl: string): () => 
 
 /** The submission tool of each Multi Review step the fake model answers. */
 export const SCALE_FAKE_SUBMISSION_TOOLS = {
-  preparation: "submit_validation_plan",
+  preparation: "submit_implementation_handover",
   reviewer: "submit_review_report",
   consolidation: "submit_consolidated_review",
 } as const;
@@ -311,6 +311,8 @@ export interface ScaleFakeOutcome {
   reviewers: number;
   phase: string;
   consolidated: boolean;
+  /** The Test step's outcome: a clean review runs its tests before it is ready. */
+  tests: "passed" | "blocked" | undefined;
   statuses: readonly string[];
   /** The fake model's `GET /__calls` submission counts, by tool. */
   submissions: Readonly<Record<string, number>> | undefined;
@@ -326,6 +328,7 @@ export function scaleFakeOutcomeProblems(outcome: ScaleFakeOutcome): string[] {
   const problems: string[] = [];
   if (outcome.phase !== "ready") problems.push(`phase is ${outcome.phase}, not ready`);
   if (!outcome.consolidated) problems.push("no consolidated report");
+  if (outcome.tests !== "passed") problems.push(`tests are ${outcome.tests ?? "not run"}`);
   if (outcome.statuses.length !== outcome.reviewers) {
     problems.push(`${outcome.statuses.length} reviewers, expected ${outcome.reviewers}`);
   }

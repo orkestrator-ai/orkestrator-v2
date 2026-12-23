@@ -97,7 +97,10 @@ import {
 } from "@orkestrator/protocol/agent-settings";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { createLogger } from "@orkestrator/protocol/logger";
-import { isEnvironmentInteractionMode } from "@orkestrator/protocol/environment-interaction";
+import {
+  isEnvironmentInteractionMode,
+  taskPlanModeProblem,
+} from "@orkestrator/protocol/environment-interaction";
 import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import { environmentMailMarkers, isWorkingPipelineRecord } from "../nodes/index.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
@@ -424,6 +427,11 @@ export function registerEnvironmentCommands(
       if (asOptionalString(buildPipelineId)) {
         throw new Error("Pipeline environments use the pipeline interaction policy");
       }
+      const planProblem = taskPlanModeProblem(
+        promptLaunch.interactionMode,
+        initialConversationMode,
+      );
+      if (planProblem) throw new Error(planProblem);
     }
     const requestedEnvironmentType = asEnvironmentType(environmentType);
     if (requestedEnvironmentType === "local" && !project.localPath) {

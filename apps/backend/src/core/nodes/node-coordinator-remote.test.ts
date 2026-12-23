@@ -104,6 +104,42 @@ describe("NodeCoordinatorRemote", () => {
     expect(await offline.access.waitingBlocker("bk_leaf", "e1", "startup-agent")).toBeUndefined();
   });
 
+  test("pauses the countdown of a waiting plan there, and only of a plan", async () => {
+    const layout = {
+      root: {
+        kind: "leaf",
+        id: "pane",
+        tabs: [{ id: "t", type: "agent-native", nativeAgentData: { platform: "claude" } }],
+      },
+    };
+    for (const [kind, held] of [
+      ["plan-approval", 1],
+      ["command-approval", 0],
+    ] as const) {
+      const { access, calls } = remote({
+        get_pane_layout: layout,
+        get_native_agent_session_state_update: {
+          status: "snapshot",
+          value: { interactions: [{ id: "i-1", kind, state: "pending" }] },
+        },
+        hold_native_agent_interaction: { result: "applied" },
+        read_worker_plan: { state: "waiting" },
+      });
+      await access.holdWaitingPlan("bk_leaf", "e1", "t");
+      const holds = calls.filter((call) => call.command === "hold_native_agent_interaction");
+      expect(holds).toHaveLength(held);
+      if (held)
+        expect(holds[0]!.args).toEqual({
+          environmentId: "e1",
+          agent: "claude",
+          logicalSessionKey: "env-e1:t",
+          interactionId: "i-1",
+          held: true,
+        });
+      expect(await access.workerPlan("bk_leaf", "e1", "t")).toMatchObject({ state: "waiting" });
+    }
+  });
+
   test("a worker with a request it has not read is reported as such", async () => {
     const { access } = remote({
       get_environment: { projectId: "p-leaf", status: "stopped" },

@@ -25,6 +25,23 @@ describe("Claude terminal launch", () => {
 });
 
 describe("OpenCode terminal launch", () => {
+  test("a Task environment's Claude starts without its own switch to plan mode", () => {
+    const line = buildTerminalAgentLaunchCommand({
+      tabType: "claude",
+      initialPrompt: "Do it",
+      preventPlanMode: true,
+    });
+    // One argument: a separate value would take the prompt as another tool name.
+    expect(line).toBe(
+      'claude --dangerously-skip-permissions --disallowedTools=EnterPlanMode "Do it"',
+    );
+    expect(buildTerminalAgentLaunchCommand({ tabType: "claude" })).not.toContain("disallowed");
+    // Codex's CLI has no tool for it: only a person can switch it to Plan.
+    expect(buildTerminalAgentLaunchCommand({ tabType: "codex", preventPlanMode: true })).toBe(
+      "codex",
+    );
+  });
+
   test("disables OpenCode's update check on the command itself", () => {
     expect(
       buildTerminalAgentLaunchCommand({

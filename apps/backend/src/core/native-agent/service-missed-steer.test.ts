@@ -165,6 +165,7 @@ describe("a steer that misses its turn", () => {
             text: "Use the new schema",
             command: { kind: "literal" },
             preserveSessionMode: true,
+            fromPerson: true,
           },
         ]);
         expect(

@@ -1388,6 +1388,62 @@ describe("coordinator status wakes", () => {
       expect(world.carriers(coordinator)[0]![0]!.body).toContain("Please decide");
     });
 
+    test("a waiting plan is held, and its notice says how to read and accept it", async () => {
+      const order: string[] = [];
+      const context = await createWorld(
+        {},
+        {
+          holdWaitingPlan: async (environmentId, tabId) => {
+            order.push(`hold ${environmentId}:${tabId}`);
+          },
+        },
+      );
+      const { world, activity, blockers, excerpts } = context;
+      const worker = await world.addEnvironment("planner", { launched: true });
+      const coordinator = await world.main();
+      const key = `${worker.environmentId}:${worker.tabId}`;
+      activity.set(key, "waiting");
+      blockers.set(key, "plan");
+      excerpts.set(key, "The plan itself");
+      await world.coordinator.noteWorkerActivity({ ...worker, state: "waiting" });
+      await advance(context, COORDINATOR_WAITING_DEBOUNCE_MS);
+      await world.coordinator.statusWakes.settled();
+      // Its countdown stops before the coordinator is told, so there is time to read it.
+      expect(order).toEqual([`hold ${key}`]);
+      await advance(context, COORDINATOR_STATUS_COALESCE_MS + 1);
+      await world.deliver();
+      const [carrier] = world.carriers(coordinator)[0]!;
+      expect(carrier!.subject).toContain("has a plan waiting to be accepted");
+      expect(carrier!.body).toContain("get_tab_state");
+      expect(carrier!.body).toContain("answer_worker_question");
+      expect(carrier!.body).not.toContain("The plan itself");
+    });
+
+    test("a worker whose turn ended on a plan is reported as waiting, unless the user plans there", async () => {
+      for (const ownedByUser of [false, true]) {
+        const world = await MailWorld.create({
+          delegations: {
+            workerPlan: async () => ({ state: "waiting", ...(ownedByUser ? { ownedByUser } : {}) }),
+          },
+          statusWakes: { lastAssistantExcerpt: async () => "The plan itself" },
+        });
+        try {
+          const worker = await world.addEnvironment("planner", { launched: true });
+          const coordinator = await world.main();
+          await world.finishTurn(worker);
+          await world.deliver();
+          const [carrier] = world.carriers(coordinator)[0]!;
+          expect(carrier!.body.includes("It has a plan waiting to be accepted.")).toBe(
+            !ownedByUser,
+          );
+          expect(carrier!.subject!.includes("has a plan waiting")).toBe(!ownedByUser);
+          expect(carrier!.body).not.toContain("The plan itself");
+        } finally {
+          await world.close();
+        }
+      }
+    });
+
     test("a waiting episode starting or ending announces a coordinator change", async () => {
       const context = await createWorld();
       const { world, activity } = context;
@@ -1850,7 +1906,7 @@ describe("waiting blockers", () => {
     expect(waitingBlocker(undefined)).toBeUndefined();
     expect(waitingBlocker([])).toBeUndefined();
     expect(waitingBlocker([{ kind: "command-approval", state: "pending" }])).toBe("approval");
-    expect(waitingBlocker([{ kind: "plan-approval", state: "answering" }])).toBe("approval");
+    expect(waitingBlocker([{ kind: "plan-approval", state: "answering" }])).toBe("plan");
     expect(waitingBlocker([{ kind: "question", state: "pending" }])).toBe("question");
     expect(waitingBlocker([{ kind: "elicitation", state: "pending" }])).toBe("question");
     expect(
@@ -1884,6 +1940,12 @@ describe("waiting blockers", () => {
     expect(
       waitingStatus(delegation, "e", "t", undefined, "approval")!.details.join(" "),
     ).not.toContain("answer_worker_question");
+    const plan = waitingStatus(delegation, "e", "t", "the plan's own words", "plan")!;
+    expect(plan.headline).toBe("has a plan waiting to be accepted");
+    expect(plan.details.join(" ")).toContain("get_tab_state");
+    expect(plan.details.join(" ")).toContain("answer_worker_question");
+    // The worker wrote the plan: it is read framed as data, never quoted in a notice.
+    expect(JSON.stringify(plan)).not.toContain("the plan's own words");
     const combined = waitingStatus(delegation, "e", "t", undefined, "approval-and-question")!;
     expect(combined.headline).toBe("is waiting for an approval and an answer to a question");
     expect(combined.details[0]).toContain("cannot approve or answer on its behalf");

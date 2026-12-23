@@ -15,6 +15,7 @@ import {
   waitingBlocker,
 } from "../coordinator/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import type { WorkerPlanView } from "@orkestrator/protocol/worker-plans";
 
 const log = createLogger("coordinator");
 
@@ -24,7 +25,8 @@ const log = createLogger("coordinator");
  * relayed environment and workflow changes settle remote delegations and
  * observe remote workflows within seconds rather than on the next sweep.
  *
- * Reads only. A node that is not connected, or a call that fails, reads as
+ * Reads only, apart from pausing the countdown of a plan a coordinator has
+ * just been told about. A node that is not connected, or a call that fails, reads as
  * `"unavailable"`, which callers treat as no news.
  */
 
@@ -163,6 +165,41 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
     const state =
       update?.status === "snapshot" && isRecord(update.value) ? update.value : undefined;
     return state ? waitingBlocker(state.interactions) : undefined;
+  }
+
+  async holdWaitingPlan(nodeId: string, environmentId: string, tabId: string): Promise<void> {
+    let identity: JsonRecord = {};
+    const update = await this.workerRead(
+      nodeId,
+      environmentId,
+      tabId,
+      (logicalSessionKey, agent) => {
+        identity = { environmentId, agent, logicalSessionKey };
+        return [
+          "get_native_agent_session_state_update",
+          { ...identity, viewVersion: 1, forceSnapshot: true },
+        ];
+      },
+    );
+    const interactions =
+      update?.status === "snapshot" && isRecord(update.value) ? update.value.interactions : [];
+    const plan = (Array.isArray(interactions) ? interactions : []).find(
+      (item) => isRecord(item) && item.kind === "plan-approval" && item.state === "pending",
+    );
+    if (plan)
+      await read(this.deps, nodeId, "hold_native_agent_interaction", {
+        ...identity,
+        interactionId: plan.id,
+        held: true,
+      });
+  }
+
+  async workerPlan(nodeId: string, environmentId: string, tabId: string) {
+    const view = await read<unknown>(this.deps, nodeId, "read_worker_plan", {
+      environmentId,
+      tabId,
+    });
+    return isRecord(view) ? (view as unknown as WorkerPlanView) : undefined;
   }
 
   /** One read of the worker tab's native session on its node, or undefined when it cannot be read. */

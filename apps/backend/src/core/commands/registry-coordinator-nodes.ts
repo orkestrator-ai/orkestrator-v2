@@ -258,6 +258,23 @@ export async function coordinatorNodeTarget(
   };
 }
 
+/**
+ * Refuse, before anything runs, a node whose release predates Task and
+ * Interactive launches and plan answers: it would ignore the kind.
+ */
+export function requireNodeWorkerPlans(
+  context: CommandContext,
+  target: Pick<CoordinatorNodeTarget, "nodeId" | "nodeName">,
+): void {
+  const capabilities = isBackendId(target.nodeId)
+    ? context.nodes?.link(target.nodeId)?.hello?.capabilities
+    : undefined;
+  if ((capabilities?.[BACKEND_CAPABILITIES.coordinatorWorkerPlans] ?? 0) < 1)
+    throw new Error(
+      `${target.nodeName} runs an older Orkestrator that cannot keep a Task agent out of plan mode or answer a plan for you. Nothing was done there; update Orkestrator on that machine, then retry.`,
+    );
+}
+
 export const RETRY_SAME_REQUEST =
   "Retry with the same requestId: the node replays what the first attempt made rather than acting twice.";
 
@@ -443,6 +460,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
       ) {
         throw new Error("Coordinator launches require a scoped base branch and commit");
       }
+      if (input.promptLaunch !== undefined) requireNodeWorkerPlans(context, target);
       const baseBranch = input.delegationBaseBranch;
       const baseCommit = input.delegationBaseCommit;
       const payloadHash = actionHash({

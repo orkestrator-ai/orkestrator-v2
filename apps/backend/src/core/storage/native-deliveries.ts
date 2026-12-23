@@ -122,6 +122,7 @@ export type NativeAgentDispatchOutcome =
       goalCarrier?: { goalId: string };
       mode?: "plan" | "build";
       preventPlanMode?: boolean;
+      userInteraction?: boolean;
       executionAgent?: string;
     }
   | {
@@ -454,6 +455,7 @@ export class NativeAgentDeliveries {
               requestId,
               ...(outcome.mode ? { mode: outcome.mode } : {}),
               ...(outcome.preventPlanMode ? { preventPlanMode: true } : {}),
+              ...(outcome.userInteraction ? { userInteraction: true } : {}),
               ...(outcome.executionAgent ? { executionAgent: outcome.executionAgent } : {}),
             }
           : undefined,
@@ -628,6 +630,7 @@ export class NativeAgentDeliveries {
           requestId,
           mode: session.pendingDispatch.mode ?? session.controls?.mode,
           ...(session.pendingDispatch.preventPlanMode ? { preventPlanMode: true } : {}),
+          ...(session.pendingDispatch.userInteraction ? { userInteraction: true } : {}),
           ...(pendingAgent ? { executionAgent: pendingAgent } : {}),
         },
         pendingDispatch: undefined,
@@ -967,6 +970,7 @@ export class NativeAgentDeliveries {
                 session.lastDispatchedTurn?.requestId ??
                 session.dispatchedRequestIds?.at(-1),
               ...(session.lastDispatchedTurn?.preventPlanMode ? { preventPlanMode: true } : {}),
+              ...(session.lastDispatchedTurn?.userInteraction ? { userInteraction: true } : {}),
               ...(session.lastDispatchedTurn?.executionAgent
                 ? { executionAgent: session.lastDispatchedTurn.executionAgent }
                 : {}),

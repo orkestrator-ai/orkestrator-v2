@@ -272,6 +272,14 @@ export const BACKEND_CAPABILITIES = {
    * this gets single invokes, as every peer did before.
    */
   invokeBatches: "invoke-batches",
+  /**
+   * A command node's coordinator may launch Task and Interactive environments
+   * here (`promptLaunch`, `launch.interactionMode`), have a Task agent kept out
+   * of plan mode, and read and answer a waiting plan
+   * (`read_worker_plan`, `answer_controller_worker_plan`). An older
+   * leaf would ignore the kind, so the command node refuses the launch there.
+   */
+  coordinatorWorkerPlans: "coordinator-worker-plans",
 } as const;
 
 /** Smallest invoke body a client codes: below it the header costs more than it saves. */

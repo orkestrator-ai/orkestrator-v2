@@ -28,11 +28,13 @@ import {
   UNATTENDED_AGENT_INTERACTION_POLICY,
   agentInteractionPolicyAction,
   type AgentInteractionOutcome,
+  type AgentInteractionRequest,
   AGENT_INTERACTION_CONTRACT_VERSION,
 } from "@orkestrator/protocol/agent-interactions";
 import type { BuildPipelineContext } from "./context.js";
 import type { BuildPipelineAgents } from "./service-agents.js";
 import type { BuildPipelineRecovery } from "./service-recovery.js";
+import { notePlanWait } from "./worker-plans.js";
 
 export class BuildPipelineInteractions {
   constructor(
@@ -122,13 +124,17 @@ export class BuildPipelineInteractions {
     }
 
     if (!pending) {
-      const request = snapshot.requests[0];
+      const policy = session.interactionPolicy ?? UNATTENDED_AGENT_INTERACTION_POLICY;
+      const actionOf = (item: AgentInteractionRequest) =>
+        agentInteractionPolicyAction(policy, item.kind);
+      // A plan its coordinator may answer waits; anything beside it is refused as usual.
+      const waiting = snapshot.requests.find((item) => actionOf(item) === "await-user");
+      const mayWait = await notePlanWait(this.ctx, pipeline, provider, session, waiting);
+      const request =
+        snapshot.requests.find((item) => actionOf(item) !== "await-user") ??
+        (mayWait ? undefined : waiting);
       if (!request) return false;
-      const policyAction = agentInteractionPolicyAction(
-        session.interactionPolicy ?? UNATTENDED_AGENT_INTERACTION_POLICY,
-        request.kind,
-      );
-      if (policyAction === "await-user") return false;
+      const policyAction = actionOf(request);
       journalEntry = await this.recovery.claimInteraction(pipeline, session, request);
       if (journalEntry.state === "workflow-recorded") {
         throw new ProviderUnavailableError(

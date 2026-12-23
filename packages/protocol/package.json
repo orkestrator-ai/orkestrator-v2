@@ -219,6 +219,7 @@
     "./coordinator-surfaces": "./src/coordinator-surfaces.ts",
     "./validation-failure-triage": "./src/validation-failure-triage.ts",
     "./validation-report": "./src/validation-report.ts",
+    "./worker-plans": "./src/worker-plans.ts",
     "./worker-question-relay": "./src/worker-question-relay.ts",
     "./project-home-message": "./src/project-home-message.ts",
     "./codex-background-task": "./src/codex-background-task.ts",

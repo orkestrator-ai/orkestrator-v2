@@ -38,6 +38,7 @@ export {
   coordinatorReceiptPayloadHash,
   requireCoordinatorConversation,
   withCoordinatorReceipt,
+  type CoordinatorCaller,
 } from "./action-scope.js";
 export { findCoordinatorCheckoutTurn } from "./checkout-turn.js";
 export { pendingCheckoutUpdate, renderCheckoutUpdate } from "./checkout-update.js";

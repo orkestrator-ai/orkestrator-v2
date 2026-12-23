@@ -418,6 +418,8 @@ describe("Orkestrator control MCP server", () => {
       "place_node_mail_attachments",
       "answer_project_worker_question",
       "answer_controller_worker_question",
+      // The tool checks who started the work; the node command trusts its caller.
+      "answer_controller_worker_plan",
       "resolve_native_agent_interaction",
       "resolve_node_action_request",
       // Root changes reach a worker only from the user's approval.

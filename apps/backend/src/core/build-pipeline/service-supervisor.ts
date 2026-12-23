@@ -105,7 +105,6 @@ import {
   workflowResultInstruction,
   workflowResultToolName,
 } from "@orkestrator/protocol/workflow-results";
-import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
 import {
   pullRequestStageOnlyRule,
   buildPipelineReviewPackageContext,
@@ -165,6 +164,7 @@ import {
 } from "./long-checks.js";
 import { detachedLongCheckPolicyAllows } from "../native-agent/index.js";
 import { observePipelinePass } from "./pass-observation.js";
+import { stageInteractionPolicy } from "./worker-plans.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("build-pipeline");
@@ -1856,6 +1856,7 @@ export class BuildPipelineSupervisor {
         (readOnlyReview ? "plan" : executionModeForSessionPhase(sessionPhase, agent));
       const sessionKey = `${pipeline.id}:${sessionPhase}:${pipeline.iteration}:${randomUUID()}`;
       const policy = await this.ctx.executionPolicy(pipeline);
+      const interactionPolicy = stageInteractionPolicy(pipeline, readOnlyReview || mode === "plan");
       if (
         sessionPhase === "build" &&
         this.ctx.linearFilePreparations.get(pipeline.id)?.signal.aborted
@@ -1872,7 +1873,7 @@ export class BuildPipelineSupervisor {
         policy,
         interaction: {
           origin: "build-pipeline",
-          interactionPolicy: UNATTENDED_AGENT_INTERACTION_POLICY,
+          interactionPolicy,
           ...(readOnlyReview ? { reviewerSession: true } : {}),
           phase: sessionPhase,
           workflowId: pipeline.id,
@@ -1882,7 +1883,7 @@ export class BuildPipelineSupervisor {
       });
       provider.registerSession?.(sessionId, {
         origin: "build-pipeline",
-        interactionPolicy: UNATTENDED_AGENT_INTERACTION_POLICY,
+        interactionPolicy,
         ...(readOnlyReview ? { reviewerSession: true } : {}),
         phase: sessionPhase,
         workflowId: pipeline.id,
@@ -1917,7 +1918,7 @@ export class BuildPipelineSupervisor {
         ...(effort ? { reasoningEffort: effort } : {}),
         ...(typeof fastMode === "boolean" ? { fastMode } : {}),
         origin: "build-pipeline",
-        interactionPolicy: UNATTENDED_AGENT_INTERACTION_POLICY,
+        interactionPolicy,
         iteration: pipeline.iteration,
         sessionKey,
         ...(detachedLongCheckPolicyAllows(policy) && !readOnlyReview && mode !== "plan"

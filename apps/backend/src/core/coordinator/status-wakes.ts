@@ -92,6 +92,7 @@ const log = createLogger("coordinator");
 export {
   boundedLine,
   lastAssistantText,
+  PLAN_WAITING_HINT,
   waitingBlocker,
   waitingStatus,
   type CoordinatorWaitingBlocker,
@@ -602,6 +603,11 @@ export interface CoordinatorStatusWakeOptions {
     environmentId: string,
     tabId: string,
   ) => Promise<CoordinatorWaitingBlocker | undefined>;
+  /**
+   * Pause the countdown of the plan a worker waits on, best effort: the agent
+   * gives up after a few minutes, and the coordinator needs its own turn first.
+   */
+  holdWaitingPlan?: (environmentId: string, tabId: string) => Promise<void>;
   /**
    * This node's PR monitor health for a followed pull request (its check
    * rollup, merge permission, confirmation and last answer), from announced
@@ -1972,6 +1978,16 @@ export class CoordinatorStatusWakes {
             .waitingBlocker?.(association.resourceId, delegation.workerTabId)
             .catch(() => undefined),
     ]);
+    if (blocker === "plan")
+      await (
+        remote
+          ? remote.holdWaitingPlan?.(
+              association.nodeId!,
+              association.resourceId,
+              delegation.workerTabId,
+            )
+          : this.options.holdWaitingPlan?.(association.resourceId, delegation.workerTabId)
+      )?.catch(() => undefined);
     const nodeName = remote
       ? await remote.nodeName(association.nodeId!).catch(() => association.nodeId!)
       : null;

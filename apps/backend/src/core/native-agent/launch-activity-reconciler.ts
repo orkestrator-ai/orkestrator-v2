@@ -78,7 +78,10 @@ import {
   type SavedInitialPromptAttachment,
 } from "@orkestrator/protocol/initial-prompt-attachments";
 import { buildTerminalAgentLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
-import { withEnvironmentInteraction } from "@orkestrator/protocol/environment-interaction";
+import {
+  interactionModePreventsPlanMode,
+  withEnvironmentInteraction,
+} from "@orkestrator/protocol/environment-interaction";
 import { EvidencePositionAgreement, readActivityGroup } from "./activity-reads.js";
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import { queueString } from "./queue-message.js";
@@ -2161,6 +2164,7 @@ export class NativeAgentLaunchActivityReconciler {
             model,
             reasoningEffort,
             fastMode,
+            preventPlanMode: interactionModePreventsPlanMode(environment.interactionMode),
           });
           if (!command) throw new Error(`${agent} does not support terminal launch`);
           await this.invoke("launch_terminal_job", {

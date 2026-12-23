@@ -2895,6 +2895,8 @@ export interface NativeAgentSessionProjection<TMessage = unknown> {
   contextUsage?: NativeAgentContextUsage;
   /** The session's goal, read from the session record. Absent: no goal. */
   goal?: import("./native-agent-goal.js").NativeAgentGoalView;
+  /** Plans the coordinator accepted or sent back here, newest last. Absent: none. */
+  planDecisions?: import("./worker-plans.js").PlanDecision[];
   /** The session's `ask_agents` calls, oldest first. Absent: none. */
   suborks?: import("./suborks.js").NativeAgentSuborkBatchView[];
   /** Backend-owned policy actually supplied to the provider session. */
@@ -3008,6 +3010,8 @@ export interface NativeAgentSessionStateView {
   contextUsage?: NativeAgentContextUsage;
   /** The session's goal, read from the session record. Absent: no goal. */
   goal?: import("./native-agent-goal.js").NativeAgentGoalView;
+  /** Plans the coordinator accepted or sent back here, newest last. Absent: none. */
+  planDecisions?: import("./worker-plans.js").PlanDecision[];
   /** The session's `ask_agents` calls, oldest first. Absent: none. */
   suborks?: import("./suborks.js").NativeAgentSuborkBatchView[];
   policy?: NativeAgentExecutionPolicy;

@@ -43,6 +43,7 @@ import type {
   NativeAgentModelSubstitution,
 } from "../../../native-agent.js";
 import type { NativeAgentGoal } from "../../../native-agent-goal.js";
+import type { PlanDecision } from "../../../worker-plans.js";
 import type { TrustedUserPromptPresentation } from "../../../review-evidence-frames.js";
 import type { UsageLimitStopRecord } from "../../../usage-limit-resume.js";
 import { asModel, mutableArray, OpenObject, openRecord } from "../../model-schema.js";
@@ -439,6 +440,7 @@ export const PendingDispatchSchema = openRecord({
   schema: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   mode: Schema.optional(ConversationModeSchema),
   preventPlanMode: optionalBoolean,
+  userInteraction: optionalBoolean,
   fastMode: optionalBoolean,
   subAgent: optionalString,
   executionAgent: optionalString,
@@ -640,6 +642,8 @@ const nativeAgentSessionFields = {
       executionAgent: optionalString,
       // A steer has its own receipt but belongs to the current model turn.
       modelRequestId: optionalString,
+      /** A person sent it, so a plan it produces is theirs to answer. */
+      userInteraction: optionalBoolean,
     }),
   ),
   /** Retained only while the provider outcome is ambiguous. */
@@ -681,6 +685,8 @@ const nativeAgentSessionFields = {
   ),
   /** The session's goal. */
   goal: selfValidated<NativeAgentGoal>(),
+  /** Plans the coordinator accepted or sent back here, newest last (`worker-plans.ts`). */
+  planDecisions: selfValidated<PlanDecision[]>(),
   /** The last few ended goals, without their check output. */
   goalHistory: selfValidated<NativeAgentGoal[]>(),
   /** Bounded request ids whose turn was still active when a stop was requested. */

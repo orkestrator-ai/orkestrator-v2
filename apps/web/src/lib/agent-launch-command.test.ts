@@ -28,6 +28,12 @@ describe("buildAgentLaunchCommand", () => {
     );
   });
 
+  test("keeps a Task environment's Claude out of plan mode by itself", () => {
+    expect(buildAgentLaunchCommand({ tabType: "claude", preventPlanMode: true })).toBe(
+      "claude --dangerously-skip-permissions --disallowedTools=EnterPlanMode",
+    );
+  });
+
   test("passes explicit Fast and Normal choices to Claude's one-shot settings", () => {
     expect(
       buildAgentLaunchCommand({ tabType: "claude", initialPrompt: "Review", fastMode: true }),

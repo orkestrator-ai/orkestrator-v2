@@ -338,6 +338,33 @@ describe("startup launch interaction mode", () => {
     },
   );
 
+  test("every turn in a Task environment keeps the agent out of plan mode, whoever sends it", async () => {
+    for (const [interactionMode, guarded] of [
+      ["task", true],
+      ["interactive", undefined],
+      [undefined, undefined],
+    ] as const) {
+      const { provider, send } = providerStub({ agent: "claude" });
+      await withService({ interactionMode }, { provider }, async ({ service, storage }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "claude" as const,
+          logicalSessionKey: "env-env-1:manual",
+        };
+        await service.dispatchPrompt({ ...identity, requestId: "first", prompt: "Start" });
+        await service.dispatchPrompt({ ...identity, requestId: "follow-up", prompt: "Carry on" });
+        // Queued work, such as a scheduled job's prompt or mail, takes the same path.
+        await storage.savePromptQueue(`claude\0${identity.logicalSessionKey}`, "env-1", [
+          { id: "queued", text: "Later", preserveSessionMode: true },
+        ]);
+        await service.drainPromptQueueForSession(identity);
+        expect(send).toHaveBeenCalledTimes(3);
+        for (const call of send.mock.calls)
+          expect((call[2] as { preventPlanMode?: boolean }).preventPlanMode).toBe(guarded);
+      });
+    }
+  });
+
   test.each(["retired", "discarded", "refused"] as const)(
     "gives a fresh prompt the opening mode after a %s dispatch",
     async (settlement) => {

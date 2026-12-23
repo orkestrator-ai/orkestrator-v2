@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   INTERACTIVE_INTERACTION_INSTRUCTION,
   TASK_INTERACTION_INSTRUCTION,
+  interactionModePreventsPlanMode,
   isEnvironmentInteractionMode,
+  taskPlanModeProblem,
   withEnvironmentInteraction,
 } from "./environment-interaction";
 import { stripSystemInstructions, wrapSystemInstructions } from "./review-evidence-frames";
@@ -52,5 +54,29 @@ describe("isEnvironmentInteractionMode", () => {
     expect(isEnvironmentInteractionMode("pipeline")).toBe(false);
     expect(isEnvironmentInteractionMode(undefined)).toBe(false);
     expect(isEnvironmentInteractionMode(true)).toBe(false);
+  });
+});
+
+describe("Task environments and plan mode", () => {
+  test("a task carries on without plan mode and can still hand over to its coordinator", () => {
+    expect(TASK_INTERACTION_INSTRUCTION).toContain("Do not switch to plan mode");
+    expect(TASK_INTERACTION_INSTRUCTION).toContain("message the coordinator, end your turn");
+    expect(INTERACTIVE_INTERACTION_INSTRUCTION).not.toContain("Do not switch to plan mode");
+  });
+
+  test("only a Task environment is bound; one without a kind is unchanged", () => {
+    expect(["task", "interactive", undefined].map(interactionModePreventsPlanMode)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(taskPlanModeProblem("task", "plan")).toContain("needs an Interactive environment");
+    for (const [mode, conversation] of [
+      ["task", "build"],
+      ["task", undefined],
+      ["interactive", "plan"],
+      [undefined, "plan"],
+    ])
+      expect(taskPlanModeProblem(mode, conversation)).toBeNull();
   });
 });

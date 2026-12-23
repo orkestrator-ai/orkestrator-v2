@@ -89,6 +89,8 @@ export async function deliverMissedSteer(
       interactionPolicy: steer.session.interactionPolicy,
       prompt: steer.text,
       requestId: steer.requestId,
+      // Only a person steers this way; agent mail has its own path.
+      queuedByPerson: true,
       // Steering text is literal, exactly as mail is: never a provider command.
       allowProviderCommands: false,
       // The provider can become busy even after the fenced idle check below.
@@ -142,6 +144,7 @@ async function enqueueMissedSteer(
       // as a goal continuation does.
       command: { kind: "literal" },
       preserveSessionMode: true,
+      fromPerson: true,
     },
   );
   try {

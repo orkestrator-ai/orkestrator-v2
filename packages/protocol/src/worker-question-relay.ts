@@ -6,9 +6,10 @@
  * "Answering a worker's question").
  *
  * Only `question` interactions are relayed. Approvals and permissions
- * (commands, files, plans, tool permissions) stay with the person in the
- * worker's tab, and so do MCP forms, URLs, elicitations, terminal selections
- * and any question that asks for a secret.
+ * (commands, files, tool permissions) stay with the person in the worker's
+ * tab, and so do MCP forms, URLs, elicitations, terminal selections and any
+ * question that asks for a secret. A plan is not relayed either: the
+ * coordinator that started the work answers it itself (`worker-plans.ts`).
  *
  * The request record carries a bounded copy of the question, which the user
  * reads in the dialog, and the proposed answer the user may edit. Nothing
@@ -71,9 +72,9 @@ export interface WorkerQuestionRelay {
 /** Why a pending interaction cannot be relayed, or null when it can. */
 export function workerQuestionRefusal(request: AgentInteractionRequest): string | null {
   if (request.kind !== WORKER_QUESTION_RELAY_KIND) {
-    return ["plan-approval", "command-approval", "file-approval", "permission"].includes(
-      request.kind,
-    )
+    if (request.kind === "plan-approval")
+      return "That is a plan, not a question. Read it with get_tab_state, then pass plan with its planId to answer_worker_question.";
+    return ["command-approval", "file-approval", "permission"].includes(request.kind)
       ? `That is a ${request.kind} request. Only the user approves or denies it, in the worker's tab; answer_worker_question relays answers to questions only.`
       : `That is a ${request.kind} request, which the user completes in the worker's tab; answer_worker_question relays answers to questions only.`;
   }

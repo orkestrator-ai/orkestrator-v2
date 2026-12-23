@@ -50,6 +50,7 @@ export {
   wrapRegistrar,
 } from "./registry-contracts.js";
 export type { CoordinatorNodeTarget } from "./registry-coordinator-nodes.js";
+export { resetAgentMailBudget } from "./registry-mail.js";
 export { registerPreviewCommands } from "./registry-previews.js";
 export {
   scheduleListFilter,

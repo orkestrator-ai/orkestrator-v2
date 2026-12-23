@@ -22,6 +22,7 @@ import {
   sessionGoal,
   type NativeAgentGoal,
 } from "@orkestrator/protocol/native-agent-goal";
+import { withPlanDecision, type PlanDecision } from "@orkestrator/protocol/worker-plans";
 import {
   NATIVE_AGENT_SESSION_VERSION,
   createHash,
@@ -880,6 +881,29 @@ export class NativeAgentSessionsRepository {
       await this.saveNativeAgentSession(key, updated);
       this.announceNativeAgentRecord(updated, "record-goal");
       return updated;
+    });
+  }
+
+  /** Record, confirm or (`null`) withdraw the coordinator's answer to one plan. */
+  async updateNativeAgentPlanDecision(
+    key: string,
+    planId: string,
+    decision: PlanDecision | null,
+  ): Promise<void> {
+    if (!isNonBlankString(key)) throw new Error("Native agent plan decision key is invalid");
+    await this.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.readNativeAgentSessionUnderLease(key);
+      if (!session) {
+        if (decision) throw new Error("Native agent session was not found");
+        return;
+      }
+      const updated: PersistedNativeAgentSession = {
+        ...session,
+        planDecisions: withPlanDecision(session.planDecisions, planId, decision),
+        updatedAt: nowIso(),
+      };
+      await this.saveNativeAgentSession(key, updated);
+      this.announceNativeAgentRecord(updated, "record-plan-decision");
     });
   }
 

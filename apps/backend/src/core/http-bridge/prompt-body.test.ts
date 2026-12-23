@@ -6,7 +6,7 @@ const connection = {} as never;
 const directory = "/data/capability-session-plugins/abc";
 const binding = { directory, treeDigest: `sha256:${"a".repeat(64)}` };
 
-test("only Claude receives the automated Build restriction, and never on a Plan or read-only turn", () => {
+test("the Build restriction reaches agents that can switch themselves, never on a Plan or read-only turn", () => {
   const options = { requestId: "r1", mode: "build", preventPlanMode: true } as const;
   expect(bridgePromptBody("claude", connection, "resolve", options, [])).toMatchObject({
     preventPlanMode: true,
@@ -21,9 +21,19 @@ test("only Claude receives the automated Build restriction, and never on a Plan 
       bridgePromptBody("claude", connection, "hi", { ...options, ...override }, []),
     ).not.toHaveProperty("preventPlanMode");
   }
-  expect(bridgePromptBody("codex", connection, "hi", options, [])).not.toHaveProperty(
-    "preventPlanMode",
-  );
+  for (const agent of ["cursor", "grok", "antigravity"] as const) {
+    expect(bridgePromptBody(agent, connection, "hi", options, [])).toMatchObject({
+      preventPlanMode: true,
+    });
+    expect(
+      bridgePromptBody(agent, connection, "hi", { ...options, mode: "plan" }, []),
+    ).not.toHaveProperty("preventPlanMode");
+  }
+  for (const agent of ["codex", "pi"] as const) {
+    expect(bridgePromptBody(agent, connection, "hi", options, [])).not.toHaveProperty(
+      "preventPlanMode",
+    );
+  }
   // A pipeline recovery attempt can omit the mode; Claude runs that as Build.
   expect(
     bridgePromptBody(

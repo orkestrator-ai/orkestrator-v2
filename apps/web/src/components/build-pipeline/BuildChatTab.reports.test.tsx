@@ -1012,6 +1012,44 @@ describe("BuildChatTab reports and verdicts", () => {
     expect(warning.textContent).not.toContain("Build Session is still running");
   });
 
+  test("says a stage's plan waits for the coordinator instead of calling it stalled", () => {
+    const active = reviewed.sessions.at(-1)!;
+    const waiting = {
+      ...reviewed,
+      phase: "verifying" as const,
+      planWaiting: {
+        sessionKey: active.sessionKey,
+        interactionId: "plan-1",
+        since: "2026-07-29T00:10:00.000Z",
+      },
+      stallWarning: { sessionId: "verify-session", detectedAt: "2026-07-29T00:12:00.000Z" },
+      sessions: reviewed.sessions.map((session) =>
+        session === active
+          ? {
+              ...session,
+              planDecisions: [
+                {
+                  planId: "a".repeat(64),
+                  decision: "accepted" as const,
+                  by: "coordinator" as const,
+                  at: "2026-07-29T00:09:00.000Z",
+                },
+              ],
+            }
+          : session,
+      ),
+    };
+    renderTab({ ...waiting, backendRevision: 60 });
+    expect(screen.getByText(/has a plan waiting for the coordinator/)).toBeTruthy();
+    expect(screen.queryByText(/transcript has not changed/) === null).toBe(true);
+    // An earlier plan the coordinator accepted stays in the stage's transcript.
+    expect(screen.getByText("The coordinator accepted this plan")).toBeTruthy();
+
+    cleanup();
+    renderTab({ ...waiting, phase: "failed", error: "Stopped", backendRevision: 61 });
+    expect(screen.queryByText(/has a plan waiting for the coordinator/) === null).toBe(true);
+  });
+
   test("keeps the stall warning off a pipeline that is no longer running", () => {
     const stalled = {
       sessionId: "verify-session",

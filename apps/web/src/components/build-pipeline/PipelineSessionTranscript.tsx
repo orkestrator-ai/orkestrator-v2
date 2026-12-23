@@ -45,6 +45,7 @@ import {
 } from "@/lib/chat/native-message-adapters";
 import { isLiveBackgroundTask } from "@/lib/chat/background-task-records";
 import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
+import { withPlanDecisionRows } from "@/lib/chat/plan-decision-rows";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
 import { StructuredReviewReportView } from "@/components/review/StructuredReviewReportView";
 import { INSPECTOR_SPLIT_MIN_WIDTH_PX } from "@/components/review/MultiReviewInspectorViews";
@@ -441,8 +442,12 @@ export function PipelineSessionTranscript({
   // Pin after inserting publications so running cards stay beside the wait
   // status. Only provider transcript rows can anchor a settled card.
   const messages = useMemo(
-    () => pinNativeAgentParts(transcriptWithArtifacts, coalescedRows),
-    [transcriptWithArtifacts, coalescedRows],
+    () =>
+      withPlanDecisionRows(
+        pinNativeAgentParts(transcriptWithArtifacts, coalescedRows),
+        session?.planDecisions,
+      ),
+    [transcriptWithArtifacts, coalescedRows, session?.planDecisions],
   );
 
   const displayedAgent = session?.agent ?? pipeline.agentType;

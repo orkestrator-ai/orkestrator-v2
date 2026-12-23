@@ -581,6 +581,26 @@ describe("prompt dispatch", () => {
     expect(agent.sends).toHaveLength(1);
   });
 
+  test("a prompt says whether the agent may switch itself to plan mode", async () => {
+    const prompt = async (body: Record<string, unknown>) => {
+      const state = await createSession();
+      // What a turn that names no mode change would find attached.
+      state.preventPlanMode = true;
+      state.attachedPreventPlanMode = body.preventPlanMode === true || body.mode === "plan";
+      attachFake(state);
+      const response = await call(`/session/${state.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "go", requestId: crypto.randomUUID(), ...body }),
+      });
+      expect(response.status).toBe(202);
+      return state.preventPlanMode;
+    };
+    expect(await prompt({ mode: "build", preventPlanMode: true })).toBe(true);
+    expect(await prompt({ mode: "build" })).toBe(false);
+    // A person's Plan is the send's own mode; the attached toolset stays.
+    expect(await prompt({ mode: "plan" })).toBe(true);
+  });
+
   test("accepts a turn, records it, and renders the streamed reply", async () => {
     const state = await createSession();
     let release = () => undefined as void;

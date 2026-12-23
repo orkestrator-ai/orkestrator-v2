@@ -56,6 +56,7 @@ import { BuildPipelineUserMessages } from "./service-user-messages.js";
 import { BuildPipelineRecovery } from "./service-recovery.js";
 import { BuildPipelineSupervisor } from "./service-supervisor.js";
 import { BuildPipelineWorkerMail } from "./worker-mail.js";
+import { BuildPipelineWorkerPlans } from "./worker-plans.js";
 import {
   applyLongCheckRun,
   createBuildPipelineLongCheckHost,
@@ -88,6 +89,8 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
   private readonly transcriptArtifacts: WorkflowTranscriptArtifacts;
   /** Each worker's mail state, steer and restart reconciliation, for the mail drain. */
   readonly workerMail: BuildPipelineWorkerMail;
+  /** The plan a step waits on, for the coordinator that started the pipeline. */
+  readonly workerPlans: BuildPipelineWorkerPlans;
 
   constructor(
     storage: StorageService,
@@ -131,6 +134,7 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     // result (`read-only-guard.ts`).
     if (options.workflowResults) this.stageSupervisor.readOnly.register(options.workflowResults);
     this.workerMail = new BuildPipelineWorkerMail(this.context, this.agents);
+    this.workerPlans = new BuildPipelineWorkerPlans(this.context, this.agents);
   }
 
   /**

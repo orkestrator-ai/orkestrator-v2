@@ -851,6 +851,8 @@ export async function route(
       assertPromptContentsDeclared(promptContents, child.promptCapabilities, provider);
       const promptPatch = parseComposerPatch(body);
       if (promptPatch) await applyComposerPatch(state, promptPatch, clientSignal);
+      state.preventPlanMode =
+        body.preventPlanMode === true && state.sessionConfig?.composer.selectedModeId !== "plan";
       // Attaching can reload the session, and the agent re-announces its
       // inventory when it does. Check the selection against that list too.
       if (selectedCommand) {

@@ -44,11 +44,13 @@ function request(overrides: Partial<AgentInteractionRequest> = {}): AgentInterac
 describe("worker question relay", () => {
   test("only plain questions are relayed; approvals, forms and secrets are refused", () => {
     expect(workerQuestionRefusal(request())).toBeNull();
-    for (const kind of ["command-approval", "file-approval", "permission", "plan-approval"]) {
+    for (const kind of ["command-approval", "file-approval", "permission"]) {
       expect(
         workerQuestionRefusal(request({ kind: kind as AgentInteractionRequest["kind"] })),
       ).toContain("Only the user approves or denies it");
     }
+    // A plan is answered by the coordinator that started the work, not relayed.
+    expect(workerQuestionRefusal(request({ kind: "plan-approval" }))).toContain("planId");
     expect(workerQuestionRefusal(request({ kind: "mcp-form" }))).toContain("questions only");
     const secret = request();
     secret.presentation.questions[0]!.secret = true;

@@ -5,6 +5,7 @@ import { createLogger, formatLogError } from "@/lib/logger";
 import { parseCommandToken } from "@orkestrator/protocol/agent-slash-commands";
 import { parseUserCommand } from "@orkestrator/protocol/user-commands";
 import { resolvedDefaultAgent, resolvedPlatformSettings } from "@/lib/agent-settings";
+import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { History } from "lucide-react";
 import {
@@ -413,6 +414,8 @@ export function UnassignedNativeAgentComposer({
       executionProfileId?: string;
       approvalMode?: string;
     },
+    /** `next`: "Send and go to next". */
+    sendOptions?: { next?: true },
   ) => void;
   /** False where the session's policy is fixed, as a coordinator's is. */
   offerApprovalModes?: boolean;
@@ -989,7 +992,7 @@ export function UnassignedNativeAgentComposer({
     Boolean(draft.text.trim()) ||
     draft.attachments.length > 0 ||
     hasStandaloneAnnotations(tabId, draft.annotations);
-  const send = () => {
+  const send = (sendOptions?: { next?: true }) => {
     if (
       disabled ||
       !hasSendableContent ||
@@ -1014,7 +1017,7 @@ export function UnassignedNativeAgentComposer({
     // The launch's draft ownership check rebuilds this exact prompt.
     const prompt = firstPromptFromDraft(draft, tabId, serializeForLLM);
     if (!prompt.trim()) return;
-    onSend(platform, prompt, {
+    const launchOptions = {
       modelId: selectedModel?.id,
       reasoningId: selectedReasoningId,
       fastMode: canConfigureSpeed && effectiveFastMode,
@@ -1032,7 +1035,8 @@ export function UnassignedNativeAgentComposer({
       ...(launchApprovalModes.length > 0 && selectedLaunchApprovalMode
         ? { approvalMode: selectedLaunchApprovalMode }
         : {}),
-    });
+    };
+    onSend(platform, prompt, launchOptions, sendOptions);
   };
 
   const composerShows = composerContent(draft, promptSent);
@@ -1138,7 +1142,7 @@ export function UnassignedNativeAgentComposer({
             }
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
             event.preventDefault();
-            send();
+            send(!isBugReportRuntime && isSubmitShortcut(event) ? { next: true } : undefined);
           }}
           placeholder={placeholder ?? "Ask an agent anything…"}
           preservePlaceholder={disabledByOwner || isBugReportRuntime}
@@ -1325,7 +1329,8 @@ export function UnassignedNativeAgentComposer({
           }
           sendDisabled={disabled || Boolean(draft.uploadId) || !hasSendableContent}
           sendTitle="Start agent"
-          onSend={send}
+          onSend={() => send()}
+          onSendAndGoToNext={isBugReportRuntime ? undefined : () => send({ next: true })}
           footer={
             commandRefused ? (
               <p

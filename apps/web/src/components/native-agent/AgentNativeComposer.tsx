@@ -39,6 +39,7 @@ import type { useFileSearch } from "@/hooks/useFileSearch";
 import { hasStandaloneAnnotations } from "@/lib/chat/design-opening-context";
 import { sendableTranscriptAnnotations } from "@/lib/chat/transcript-annotations";
 import { buildInitialPromptWithAttachmentReferences } from "@/lib/initial-prompt-attachments";
+import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import {
   composerContentIsEmpty,
   nativeComposeDraft,
@@ -142,7 +143,9 @@ export interface AgentNativeComposerProps {
   preservePlaceholder?: boolean;
   isLoading: boolean;
   /** Send what the composer shows. */
-  onSend: (text: string, options?: { literal?: true; interrupt?: true }) => void;
+  onSend: (text: string, options?: { literal?: true; interrupt?: true; next?: true }) => void;
+  /** Offer "Send and go to next" (`onSend` with `next`): in the send button's menu and on ⌘↵. */
+  offersNext: boolean;
   cycleMode?: () => void;
   onOpenMigratedAnnotation: (annotationId: string) => void;
   send: AgentNativeComposerSendState;
@@ -191,6 +194,7 @@ export function AgentNativeComposer({
   preservePlaceholder = false,
   isLoading,
   onSend,
+  offersNext,
   cycleMode,
   onOpenMigratedAnnotation,
   send,
@@ -456,6 +460,11 @@ export function AgentNativeComposer({
         }
         if (event.key !== "Enter" || event.shiftKey) return;
         event.preventDefault();
+        if (offersNext && isSubmitShortcut(event)) {
+          // A list still open with nothing to pick: Escape closes it first.
+          if (!commandMenu.menuOpen) onSend(shows.text, { next: true });
+          return;
+        }
         onSend(shows.text);
       }}
       inputComboboxAria={commandMenu.inputComboboxAria}
@@ -515,6 +524,7 @@ export function AgentNativeComposer({
       sendDisabled={sendDisabled}
       sendTitle={sendTitle}
       onSend={() => onSend(shows.text)}
+      onSendAndGoToNext={offersNext ? () => onSend(shows.text, { next: true }) : undefined}
       // Only where Send itself would steer: a prompt that queues gets the
       // action on its queue row.
       onInterruptAndSend={

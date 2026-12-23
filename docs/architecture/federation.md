@@ -1264,8 +1264,20 @@ button):
   environment needs the user, for the window and for the coordinator's
   `list_waiting_on_user`. `AlertObserver` turns that into the window's rows
   (`alertsStore`), and `apps/web/src/lib/attention-list.ts` decides which rows
-  each filter lists and which still count. Use `rowsForFilter`, `needsUserNow`
-  and `alert-navigation.ts` for anything else that walks the list.
+  each filter lists and which still count. Use `rowsForFilter`, `needsUserNow`,
+  `rowsToVisitNext` and `alert-navigation.ts` for anything else that walks the
+  list.
+  - **Send and go to next** (`next-attention.ts`,
+    [the key and the menu](keyboard-shortcuts.md#send-and-go-to-next)) walks it
+    too: questions, then failures, then finished work, oldest first in each,
+    over every machine. It leaves out accounts, the tab the message was sent
+    from, machines that are not connected and alerts that lead to no tab
+    (setup approval, an environment's own failure, work no tab owns). An
+    agent's wait whose tab the owner has not named yet is kept: it opens the
+    environment, then the tab. If the first choice was settled or its machine
+    dropped while the message was sending, the next one chosen opens instead.
+    With none left, a brief notice says so and the tab stays; it also says
+    when the alerts still list something that is not in a tab.
   - The pane's filters are Needs you (questions, failures and accounts),
     Questions, Failures, Accounts and Finished, each with its count. The
     choice is kept per window (`alertsFilterStore`).

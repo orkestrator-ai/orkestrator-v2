@@ -835,7 +835,7 @@ describe("MultiReviewLaunchDialog launch value", () => {
     );
     const summary = screen.getByTestId("multi-review-work-summary");
     expect(summary.textContent).toContain("2 reviewer turns");
-    expect(summary.textContent).toContain("validation run once and shared");
+    expect(summary.textContent).toContain("Tests run outside these turns");
     expect(summary.textContent).not.toMatch(/[$€£]/);
     fireEvent.click(screen.getByRole("button", { name: "Add model" }));
     expect(summary.textContent).toContain("3 reviewer turns");

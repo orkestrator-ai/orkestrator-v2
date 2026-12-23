@@ -15,12 +15,14 @@ import {
 import { MultiReviewTab } from "../../apps/web/src/components/review/MultiReviewTab";
 import { useMultiReviewStore } from "../../apps/web/src/stores/multiReviewStore";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
+import { testedMultiReview, type TestedReviewState } from "./tested-multi-review";
 
 /**
  * A Multi Review in any phase, for the flow graph's browser checks and
  * screenshots. `?phase=` picks the phase (`paused-prepare`, `paused-consolidate`
  * and `paused-address-findings` choose the paused step), `?reviewers=` the panel size,
- * `?worktreeChanged` a review whose worktree moved.
+ * `?worktreeChanged` a review whose worktree moved, `?tests=` a review that tests
+ * after its fixes and where its Test step stands (`tested-multi-review.ts`).
  */
 
 type FixturePhase = Exclude<MultiReviewPhase, "paused"> | `paused-${MultiReviewStepKind}`;
@@ -511,7 +513,11 @@ export function MultiReviewFlowFixture() {
         snapshot.consolidatedReport = { ...report([]), issues: [], testCoverageGaps: [] };
       }
     }
-    return snapshot;
+    const tests = params.get("tests") as TestedReviewState | null;
+    if (tests === "clean") {
+      snapshot.consolidatedReport = { ...report([]), issues: [], testCoverageGaps: [] };
+    }
+    return tests ? testedMultiReview(snapshot, tests) : snapshot;
   });
   const [isActive, setIsActive] = useState(true);
   const paneControls = params.has("paneControls");

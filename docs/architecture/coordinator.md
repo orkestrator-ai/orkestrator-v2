@@ -3385,11 +3385,10 @@ same (`COORDINATOR_WORKER_NO_PR_INSTRUCTION` in
 `packages/protocol/src/review-evidence-frames.ts`): commit and report, and do
 not open a pull request even if the prompt asks for one.
 
-Full validation follows the same split. Multi Review starts by running it once
-against the committed branch ([review preparation](review-preparation.md)), and
-a build pipeline runs the tests its change needs after its fixes
+Full validation follows the same split. Multi Review and build pipelines run
+the tests the change needs once, after their fixes
 ([the Test step](test-step.md)), or the full validation before review where the
-project chose that order. A full pass just before either repeats work on the
+project chose that order ([review preparation](review-preparation.md)). A full pass just before either repeats work on the
 same commit. `COORDINATOR_VALIDATION_RULE` tells the main
 coordinator to ask for focused checks when review comes next, in the same places
 as the PR rule (the tool descriptions in short form). A full run is still right

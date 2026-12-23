@@ -46,13 +46,14 @@ describe("Multi Review launch facts", () => {
       reviewerTurns: 3,
       preparationTurns: 1,
       consolidationTurns: 1,
-      validationRuns: 1,
       fixTurns: 0,
       prTurns: 0,
     });
     const summary = multiReviewWorkSummary(estimate);
     expect(summary).toContain("3 reviewer turns");
     expect(summary).toContain("not included");
+    // Either test order: nothing says when they run.
+    expect(summary).toContain("Tests run outside these turns");
     expect(summary).not.toMatch(/[$€£]/);
     expect(
       multiReviewWorkSummary(

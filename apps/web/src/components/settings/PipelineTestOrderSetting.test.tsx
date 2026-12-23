@@ -16,8 +16,9 @@ describe("PipelineTestOrderSetting", () => {
     render(<PipelineTestOrderSetting value="after-fixes" onChange={() => {}} />);
     const text = document.body.textContent ?? "";
     expect(text).toContain("Build, Review, Fix, Test, Verify, PR.");
-    expect(text).toContain("Build, Validate, Review, Fix, Verify, PR.");
-    expect(text).toContain("A build already started keeps the order it began with.");
+    expect(text).toContain("Multi Review runs Review, Fix, Test, PR.");
+    expect(text).toContain("before each review in build pipelines and Multi Review");
+    expect(text).toContain("One already started keeps the order it began with.");
   });
 
   test("lets the user choose the full validation order", () => {

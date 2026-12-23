@@ -53,8 +53,11 @@ export interface MultiReviewFlowEdges {
   /** Reviewer → consolidation, one per reviewer in panel order. */
   intoConsolidation: MultiReviewFlowEdgeState[];
   intoAddressFindings: MultiReviewFlowEdgeState;
-  intoPr: MultiReviewFlowEdgeState;
+  /** Into the Test step; only in a review that tests after its fixes. */
+  intoTest?: MultiReviewFlowEdgeState;
+  /** Where the tests, when there is a Test step, or else the PR take their work from. */
   prSource?: "consolidation" | "fix";
+  intoPr: MultiReviewFlowEdgeState;
 }
 
 export function multiReviewFlowEdges(states: {
@@ -62,13 +65,16 @@ export function multiReviewFlowEdges(states: {
   reviewers: readonly MultiReviewFlowState[];
   consolidation: MultiReviewFlowState;
   fix: MultiReviewFlowState;
+  /** Only in a review that tests after its fixes. */
+  test?: MultiReviewFlowState;
   pr: MultiReviewFlowState;
   /**
-   * A clean report goes straight to the PR without a Fix, so the work flowing
-   * into the PR is consolidation's.
+   * A clean report, or findings accepted as they are, goes straight to the
+   * tests or the PR without a Fix, so the work flowing in is consolidation's.
    */
   prFromConsolidation?: boolean;
 }): MultiReviewFlowEdges {
+  const result = states.prFromConsolidation ? states.consolidation : states.fix;
   return {
     // A queued reviewer is waiting for admission, not for more input, so the
     // edge into it stays pending rather than ready.
@@ -82,11 +88,10 @@ export function multiReviewFlowEdges(states: {
       waitingIsReady: true,
     }),
     prSource: states.prFromConsolidation ? "consolidation" : "fix",
-    intoPr: multiReviewFlowEdgeState(
-      states.prFromConsolidation ? states.consolidation : states.fix,
-      states.pr,
-      { waitingIsReady: true },
-    ),
+    ...(states.test
+      ? { intoTest: multiReviewFlowEdgeState(result, states.test, { waitingIsReady: true }) }
+      : {}),
+    intoPr: multiReviewFlowEdgeState(states.test ?? result, states.pr, { waitingIsReady: true }),
   };
 }
 
@@ -98,6 +103,9 @@ export function flowPendingLabel(
   if (kind === "reviewer") return "queued";
   if (statusLabel.startsWith("Waiting")) return "waiting";
   if (statusLabel === "Ready to start") return "ready";
+  if (statusLabel === "Nothing to fix" || statusLabel === "Findings accepted") {
+    return statusLabel.toLowerCase();
+  }
   return "not started";
 }
 
@@ -314,15 +322,16 @@ const PAD_BOTTOM = 24;
 const REVIEWER_GAP_MAX = 36;
 const REVIEWER_GAP_MIN = 12;
 /**
- * Package, reviewer, consolidation, fix and PR widths that fit each node's
- * name and a typical `{elapsed} · {tokens}` row without truncating.
+ * Package, reviewer, consolidation, fix, test and PR widths that fit each
+ * node's name and a typical `{elapsed} · {tokens}` row without truncating. The
+ * test column is only there in a review that tests after its fixes.
  */
-const COLUMN_NEEDS = [236, 266, 230, 160, 160] as const;
+const COLUMN_NEEDS = [236, 266, 230, 160, 160, 160] as const;
 /** The same columns at full width, as designed. */
-const COLUMN_FULL = [260, 270, 230, 230, 230] as const;
+const COLUMN_FULL = [260, 270, 230, 230, 230, 230] as const;
 /**
- * The columns the width is shared between. The PR column follows them at the
- * same spacing, past the right edge when there is no room for it, so the
+ * The columns the width is shared between. Test and PR follow them at the
+ * same spacing, past the right edge when there is no room for them, so the
  * pipeline keeps its proportions and the canvas scrolls instead.
  */
 const FITTED_COLUMNS = 4;
@@ -335,11 +344,19 @@ export interface MultiReviewFlowLayout {
   width: number;
   height: number;
   /** Left edge of each column, where its label starts. */
-  columns: { prepare: number; review: number; consolidate: number; fix: number; pr: number };
+  columns: {
+    prepare: number;
+    review: number;
+    consolidate: number;
+    fix: number;
+    test?: number;
+    pr: number;
+  };
   package: FlowRect;
   reviewers: FlowRect[];
   consolidation: FlowRect;
   fix: FlowRect;
+  test?: FlowRect;
   pr: FlowRect;
 }
 
@@ -353,6 +370,7 @@ export interface MultiReviewNodeHeights {
   reviewers?: readonly number[];
   consolidation?: number;
   fix?: number;
+  test?: number;
   pr?: number;
 }
 
@@ -366,9 +384,9 @@ function clamp(value: number, min: number, max: number): number {
  * Width goes to the nodes first, up to what their content needs and then to
  * their full size, and only then to the gaps that carry the edges, so a
  * narrower canvas shortens edges before it truncates names. Below the needed
- * width everything shrinks together. Package to Fix share the width; the PR
- * column follows at the same size and spacing, and widens the canvas past the
- * width when it does not fit beside them. Reviewers stack in the second
+ * width everything shrinks together. Package to Fix share the width; Test and
+ * PR follow at the same size and spacing, and widen the canvas past the
+ * width when they do not fit beside them. Reviewers stack in the second
  * column; their spacing tightens to keep up to five inside the minimum height,
  * and past that the canvas grows rather than overlapping nodes. The other
  * nodes centre on the reviewer stack. A taller node (one with a runtime row)
@@ -378,11 +396,13 @@ export function multiReviewFlowLayout({
   width,
   reviewerCount,
   packageHasChips,
+  hasTestStep = false,
   nodeHeights = {},
 }: {
   width: number;
   reviewerCount: number;
   packageHasChips: boolean;
+  hasTestStep?: boolean;
   nodeHeights?: MultiReviewNodeHeights;
 }): MultiReviewFlowLayout {
   const canvasWidth = Math.max(width, FLOW_GRAPH_STACK_BELOW);
@@ -403,9 +423,10 @@ export function multiReviewFlowLayout({
     gap = Math.min(COLUMN_GAP_MAX, COLUMN_GAP_MIN + Math.max(0, extra - growth) / gaps);
   }
   widths = widths.map((columnWidth) => Math.floor(columnWidth));
+  if (!hasTestStep) widths.splice(4, 1);
   const used = sum(widths) + gap * (widths.length - 1);
-  // Centred when everything fits, otherwise flush left so only the PR column
-  // runs past the right edge.
+  // Centred when everything fits, otherwise flush left so only Test and PR
+  // run past the right edge.
   const left = Math.max(PAD_X, (canvasWidth - used) / 2);
   const xs: number[] = [];
   let x = left;
@@ -432,6 +453,7 @@ export function multiReviewFlowLayout({
   const singleHeights = [
     nodeHeights.consolidation ?? FLOW_NODE_HEIGHT,
     nodeHeights.fix ?? FLOW_NODE_HEIGHT,
+    ...(hasTestStep ? [nodeHeights.test ?? FLOW_NODE_HEIGHT] : []),
     nodeHeights.pr ?? FLOW_NODE_HEIGHT,
   ];
   const height = Math.max(
@@ -455,7 +477,14 @@ export function multiReviewFlowLayout({
   return {
     width: contentWidth,
     height,
-    columns: { prepare: xs[0]!, review: xs[1]!, consolidate: xs[2]!, fix: xs[3]!, pr: xs[4]! },
+    columns: {
+      prepare: xs[0]!,
+      review: xs[1]!,
+      consolidate: xs[2]!,
+      fix: xs[3]!,
+      ...(hasTestStep ? { test: xs[4]! } : {}),
+      pr: xs.at(-1)!,
+    },
     package: { x: xs[0]!, y: centred(packageHeight), width: widths[0]!, height: packageHeight },
     reviewers: reviewerHeights.map((reviewerHeight, index) => ({
       x: xs[1]!,
@@ -465,6 +494,7 @@ export function multiReviewFlowLayout({
     })),
     consolidation: single(2),
     fix: single(3),
-    pr: single(4),
+    ...(hasTestStep ? { test: single(4) } : {}),
+    pr: single(hasTestStep ? 5 : 4),
   };
 }

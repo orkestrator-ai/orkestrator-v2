@@ -1269,6 +1269,7 @@ export {
   cancelMultiReview,
   stopMultiReviewReviewer,
   stopMultiReviewValidation,
+  runMultiReviewTests,
   restartMultiReviewReviewer,
   skipMultiReviewStep,
   previewMultiReviewCodeRewind,

@@ -1594,6 +1594,12 @@ describe("backend native agent and review workflow wrappers", () => {
       expect(invokeMock).toHaveBeenLastCalledWith(command, { workflowId: "multi-1" });
     }
 
+    await expect(backendWrappers.runMultiReviewTests("multi-1", true)).resolves.toBe(workflow);
+    expect(invokeMock).toHaveBeenLastCalledWith("run_multi_review_tests", {
+      workflowId: "multi-1",
+      all: true,
+    });
+
     // Stopping is reviewer-scoped: the workflow keeps running without it.
     await expect(backendWrappers.stopMultiReviewReviewer("multi-1", "reviewer-1")).resolves.toBe(
       workflow,

@@ -1,0 +1,84 @@
+import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
+import {
+  changeTests,
+  validationRun,
+} from "../../apps/web/src/components/build-pipeline/pipeline-test-fixture";
+
+/**
+ * Where a review that tests after its fixes stands, for `?tests=`: `waiting`
+ * and `running` are the steps before a result; `passed`, `blocked` and `clean`
+ * have one, the last after a report with nothing to fix.
+ */
+export type TestedReviewState = "waiting" | "running" | "passed" | "blocked" | "clean";
+
+const BLOCKED =
+  "1 listed entry failed or gave no result: test `tests/unit/invoice.test.ts` (1 failed).";
+
+/** `workflow` in the order Review, Address Findings, Test, PR. */
+export function testedMultiReview(
+  workflow: MultiReviewWorkflow,
+  state: TestedReviewState,
+): MultiReviewWorkflow {
+  const tests = changeTests();
+  for (const item of tests.items) if (item.addedBy === "build") item.addedBy = "fix";
+  const base: MultiReviewWorkflow = {
+    ...workflow,
+    id: `${workflow.id}-tests-${state}`,
+    validationRun: undefined,
+    autoPr: true,
+    testing: { order: "after-fixes" },
+  };
+  if (state === "waiting") return base;
+  const startedAt = new Date(Date.now() - 40_000).toISOString();
+  const { "address-findings": fixes, ...earlier } = base.stepRuntimes ?? {};
+  if (fixes) {
+    base.addressFindingsLaunch = { kind: "default" };
+    base.stepRuntimes = {
+      ...earlier,
+      "address-findings": { ...fixes, completedAt: startedAt, tokenCount: 64_000 },
+    };
+  }
+  const completedAt = new Date(Date.now() - 10_000).toISOString();
+  if (state === "running") {
+    for (const item of tests.items.slice(1)) {
+      item.status = "pending";
+      delete item.durationMs;
+    }
+    return {
+      ...base,
+      phase: "preparing",
+      validationRun: validationRun({ status: "running", startedAt, completedAt: undefined }),
+      testing: {
+        order: "after-fixes",
+        active: true,
+        startedAt,
+        tests: { ...tests, status: "running" },
+      },
+    };
+  }
+  const finished = { ...base, validationRun: validationRun({ startedAt, completedAt }) };
+  if (state === "blocked") {
+    tests.items[1] = {
+      ...tests.items[1]!,
+      status: "failed",
+      detail: "1 failed: rounds each line",
+    };
+    return {
+      ...finished,
+      autoPrLaunch: { state: "skipped", requestId: "", message: `No pull request. ${BLOCKED}` },
+      testing: {
+        order: "after-fixes",
+        startedAt,
+        completedAt,
+        repairs: 3,
+        outcome: "blocked",
+        problem: BLOCKED,
+        tests,
+      },
+    };
+  }
+  return {
+    ...finished,
+    testing: { order: "after-fixes", startedAt, completedAt, outcome: "passed", tests },
+  };
+}

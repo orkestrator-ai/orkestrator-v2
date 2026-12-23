@@ -1,4 +1,11 @@
-import { Clock3, GitMerge, GitPullRequest, Wrench, type LucideIcon } from "lucide-react";
+import {
+  Clock3,
+  FlaskConical,
+  GitMerge,
+  GitPullRequest,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import {
   FlowGraph,
@@ -9,7 +16,8 @@ import {
 import { flowNodeHeight, summarizeFlowEdges } from "@/components/flow-graph/flow-graph-model";
 import { multiReviewFlowLayout, type MultiReviewFlowEdges } from "./multi-review-flow";
 
-export type MultiReviewFlowNodeKind = "package" | "reviewer" | "consolidation" | "fix" | "pr";
+export type MultiReviewFlowNodeKind =
+  "package" | "reviewer" | "consolidation" | "fix" | "test" | "pr";
 
 /** Everything one node shows, plus how it opens and what its context menu holds. */
 export interface MultiReviewFlowNodeModel extends FlowNodeModel {
@@ -20,6 +28,7 @@ const IDLE_ICON: Partial<Record<MultiReviewFlowNodeKind, LucideIcon>> = {
   reviewer: Clock3,
   consolidation: GitMerge,
   fix: Wrench,
+  test: FlaskConical,
   pr: GitPullRequest,
 };
 
@@ -28,6 +37,8 @@ export interface MultiReviewFlowGraphProps {
   reviewerNodes: MultiReviewFlowNodeModel[];
   consolidationNode: MultiReviewFlowNodeModel;
   addressFindingsNode: MultiReviewFlowNodeModel;
+  /** Only in a review that tests after its fixes. */
+  testNode?: MultiReviewFlowNodeModel;
   prNode: MultiReviewFlowNodeModel;
   edges: MultiReviewFlowEdges;
   reviewLabel: string;
@@ -53,15 +64,17 @@ export interface MultiReviewFlowGraphProps {
 
 /**
  * The Multi Review pipeline as a left-to-right graph: package, the reviewer
- * panel stacked in one column, consolidation, Address Findings, then the pull request. The
+ * panel stacked in one column, consolidation, Address Findings, the tests when
+ * the review runs them after its fixes, then the pull request. The
  * drawing, zoom, pan and stacking are the shared {@link FlowGraph}'s; this
- * places the five columns and says which edges join them.
+ * places the columns and says which edges join them.
  */
 export function MultiReviewFlowGraph({
   packageNode,
   reviewerNodes,
   consolidationNode,
   addressFindingsNode,
+  testNode,
   prNode,
   edges,
   reviewLabel,
@@ -77,12 +90,24 @@ export function MultiReviewFlowGraph({
   // The height dragged with the divider, shared by every Multi Review.
   const storedHeight = useUIChromeStore((state) => state.multiReviewGraphHeight);
   const setStoredHeight = useUIChromeStore((state) => state.setMultiReviewGraphHeight);
-  const nodes = [packageNode, ...reviewerNodes, consolidationNode, addressFindingsNode, prNode].map(
-    withIdleIcon,
-  );
+  const nodes = [
+    packageNode,
+    ...reviewerNodes,
+    consolidationNode,
+    addressFindingsNode,
+    ...(testNode ? [testNode] : []),
+    prNode,
+  ].map(withIdleIcon);
   const [packageView, ...rest] = nodes;
   const reviewerViews = rest.slice(0, reviewerNodes.length);
-  const [consolidationView, addressFindingsView, prView] = rest.slice(reviewerNodes.length);
+  const [consolidationView, addressFindingsView] = rest.slice(reviewerNodes.length);
+  const testView = testNode ? nodes.at(-2) : undefined;
+  const prView = nodes.at(-1);
+  // A clean report skips the Fix column, into the tests or else the PR.
+  const bypassesFix = edges.prSource === "consolidation";
+  const afterFix = testNode
+    ? { id: "into-test", to: testNode.id, state: edges.intoTest ?? "pending" }
+    : { id: "into-pr", to: prNode.id, state: edges.intoPr };
 
   const graphEdges: FlowGraphEdge[] = [];
   reviewerNodes.forEach((node, index) => {
@@ -108,22 +133,12 @@ export function MultiReviewFlowGraph({
       to: addressFindingsNode.id,
       state: edges.intoAddressFindings,
     },
-    edges.prSource === "consolidation"
-      ? {
-          id: "into-pr",
-          from: consolidationNode.id,
-          to: prNode.id,
-          state: edges.intoPr,
-          source: "consolidation",
-          route: "bypass",
-        }
-      : {
-          id: "into-pr",
-          from: addressFindingsNode.id,
-          to: prNode.id,
-          state: edges.intoPr,
-          source: edges.prSource ?? "fix",
-        },
+    bypassesFix
+      ? { ...afterFix, from: consolidationNode.id, source: "consolidation", route: "bypass" }
+      : { ...afterFix, from: addressFindingsNode.id, source: edges.prSource ?? "fix" },
+    ...(testNode
+      ? [{ id: "into-pr", from: testNode.id, to: prNode.id, state: edges.intoPr, source: "test" }]
+      : []),
   );
 
   const stages: FlowStackStage[] = [
@@ -146,10 +161,20 @@ export function MultiReviewFlowGraph({
       label: "Address Findings",
       nodes: [addressFindingsView!],
       edgeIn: { id: "into-fix", state: edges.intoAddressFindings },
-      ...(edges.prSource === "consolidation"
-        ? { bypass: { id: "into-pr", source: "consolidation", state: edges.intoPr } }
+      ...(bypassesFix
+        ? { bypass: { id: afterFix.id, source: "consolidation", state: afterFix.state } }
         : {}),
     },
+    ...(testView
+      ? [
+          {
+            key: "test",
+            label: "Test",
+            nodes: [testView],
+            edgeIn: { id: "into-test", state: afterFix.state },
+          },
+        ]
+      : []),
     {
       key: "pr",
       label: "PR",
@@ -166,11 +191,13 @@ export function MultiReviewFlowGraph({
           width,
           reviewerCount: reviewerNodes.length,
           packageHasChips: Boolean(packageNode.validation?.length),
+          hasTestStep: testNode !== undefined,
           nodeHeights: {
             package: flowNodeHeight(packageView!),
             reviewers: reviewerViews.map(flowNodeHeight),
             consolidation: flowNodeHeight(consolidationView!),
             fix: flowNodeHeight(addressFindingsView!),
+            ...(testView ? { test: flowNodeHeight(testView) } : {}),
             pr: flowNodeHeight(prView!),
           },
         });
@@ -179,6 +206,7 @@ export function MultiReviewFlowGraph({
           ...reviewerNodes.map((node, index) => [node.id, geometry.reviewers[index]!] as const),
           [consolidationNode.id, geometry.consolidation],
           [addressFindingsNode.id, geometry.fix],
+          ...(testNode && geometry.test ? [[testNode.id, geometry.test] as const] : []),
           [prNode.id, geometry.pr],
         ]);
         return {
@@ -190,6 +218,9 @@ export function MultiReviewFlowGraph({
             { key: "review", x: geometry.columns.review, text: reviewLabel, title: reviewTitle },
             { key: "consolidate", x: geometry.columns.consolidate, text: "Consolidate" },
             { key: "fix", x: geometry.columns.fix, text: "Address Findings" },
+            ...(geometry.columns.test !== undefined
+              ? [{ key: "test", x: geometry.columns.test, text: "Test" }]
+              : []),
             { key: "pr", x: geometry.columns.pr, text: "PR" },
           ],
         };
@@ -199,6 +230,7 @@ export function MultiReviewFlowGraph({
         { nodeId: packageNode.id, side: "out" },
         { nodeId: consolidationNode.id, side: "in" },
         { nodeId: addressFindingsNode.id, side: "in" },
+        ...(testNode ? [{ nodeId: testNode.id, side: "in" as const }] : []),
         { nodeId: prNode.id, side: "in" },
       ]}
       stages={stages}

@@ -83,8 +83,6 @@ export interface MultiReviewWorkEstimate {
   reviewerTurns: number;
   preparationTurns: number;
   consolidationTurns: number;
-  /** Validation commands run once and are shared by every reviewer. */
-  validationRuns: number;
   /** Fix turns included in this launch (auto-fix only). */
   fixTurns: number;
   /** Pull request turns that follow a successful fix (auto-PR only). */
@@ -102,7 +100,6 @@ export function multiReviewWorkEstimate(input: {
     reviewerTurns: Math.max(0, Math.floor(input.reviewerCount)),
     preparationTurns: 1,
     consolidationTurns: 1,
-    validationRuns: 1,
     fixTurns: input.autoAddressFindings ? 1 : 0,
     prTurns: input.autoPr ? 1 : 0,
     maxRepairTurnsPerStep: REVIEW_FANOUT_MAX_SCHEMA_REPAIR_ATTEMPTS,
@@ -119,5 +116,5 @@ export function multiReviewWorkSummary(estimate: MultiReviewWorkEstimate): strin
       : estimate.prTurns > 0
         ? "; Address Findings is launched separately and is not included, but a successful run is followed by 1 pull request turn"
         : "; Address Findings is launched separately and is not included";
-  return `Expected work: 1 preparation turn, validation run once and shared, ${reviewers}, and 1 consolidation turn${fix}. Each model step may add up to ${estimate.maxRepairTurnsPerStep} repair turns if its structured output is invalid.`;
+  return `Expected work: 1 preparation turn, ${reviewers}, and 1 consolidation turn${fix}. Tests run outside these turns; repairing one that fails can add a turn. Each model step may add up to ${estimate.maxRepairTurnsPerStep} repair turns if its structured output is invalid.`;
 }

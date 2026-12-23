@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import {
   AlertCircle,
   ExternalLink,
+  FlaskConical,
   GitPullRequest,
   History,
   Loader2,
@@ -16,7 +17,10 @@ import {
   Wrench,
 } from "lucide-react";
 import {
+  canRunMultiReviewTests,
+  isMultiReviewTestStep,
   multiReviewStepSessionAccess,
+  multiReviewTestStepText,
   type MultiReviewPhase,
   type MultiReviewRewindStep,
   type MultiReviewSkippableStep,
@@ -92,6 +96,7 @@ import {
   multiReviewReviewSession,
   multiReviewReviewSessionTabOptions,
   multiReviewStepError,
+  multiReviewSkipsFix,
   multiReviewStepRuntimeParts,
   openAddressFindingsSessionError,
   pullRequestDetail,
@@ -112,6 +117,14 @@ import {
   type MultiReviewStepKey,
   type MultiReviewStepStatus,
 } from "./multi-review-steps";
+import {
+  INSPECTOR_BUTTON_CLASS,
+  multiReviewTestView,
+  runsAllTests,
+  runTestsLabel,
+  runTestsTitle,
+  type MultiReviewFlowNodeView,
+} from "./MultiReviewTestNode";
 import { ReviewerStartFailureNotice } from "./ReviewerStartFailureNotice";
 import { FloatingNotice, FloatingNoticeLayer } from "@/components/ui/floating-notice";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
@@ -126,6 +139,8 @@ interface MultiReviewCommands {
   retry: (workflowId: string) => Promise<MultiReviewWorkflow>;
   cancel: (workflowId: string) => Promise<MultiReviewWorkflow>;
   stopValidation?: (workflowId: string) => Promise<MultiReviewWorkflow>;
+  /** Starts the Test step of a review that tests after its fixes. */
+  runTests?: (workflowId: string, all: boolean) => Promise<MultiReviewWorkflow>;
   stopReviewer: (workflowId: string, reviewerId: string) => Promise<MultiReviewWorkflow>;
   restartReviewer?: (
     workflowId: string,
@@ -161,6 +176,7 @@ function nodeMultiReviewCommands(node: ScopeBackend): MultiReviewCommands {
     retry: (...args) => node.retryMultiReview(...args),
     cancel: (...args) => node.cancelMultiReview(...args),
     stopValidation: (...args) => node.stopMultiReviewValidation(...args),
+    runTests: (...args) => node.runMultiReviewTests(...args),
     stopReviewer: (...args) => node.stopMultiReviewReviewer(...args),
     restartReviewer: (...args) => node.restartMultiReviewReviewer(...args),
     skipStep: (...args) => node.skipMultiReviewStep(...args),
@@ -200,6 +216,14 @@ function phaseCopy(workflow: MultiReviewWorkflow): string {
     cancelled: "Multi Review canceled",
     failed: "Multi Review needs attention",
   } as const;
+  const testing = workflow.testing;
+  if (testing) {
+    if (workflow.phase === "preparing" || (testing.outcome && !isBusyPhase(workflow.phase))) {
+      return testing.active || testing.outcome
+        ? multiReviewTestStepText(workflow)!
+        : "Preparing the review package and the list of tests to run later";
+    }
+  }
   if (
     workflow.phase === "interactive" &&
     workflow.addressPromptPending !== true &&
@@ -240,11 +264,13 @@ const AUTO_PR_NOTICE_TONE_CLASS = {
 function AutoPrLaunchNotice({
   launch,
   graphEngine,
+  tested,
 }: {
   launch: NonNullable<MultiReviewWorkflow["autoPrLaunch"]>;
   graphEngine: boolean;
+  tested: boolean;
 }) {
-  const notice = autoPrLaunchNotice(launch, graphEngine);
+  const notice = autoPrLaunchNotice(launch, graphEngine, tested);
   return (
     <div
       data-testid="multi-review-auto-pr-notice"
@@ -293,8 +319,6 @@ export function allowsReviewTileActivation(
 ): boolean {
   return !requireDirectActivation || hasDirectActivation || (clickDetail === 0 && isTrusted);
 }
-
-const INSPECTOR_BUTTON_CLASS = "h-7 gap-1.5 px-2.5 text-xs";
 
 /**
  * Open session for the selected node.
@@ -400,14 +424,6 @@ function SessionOpenButton({
   );
 }
 
-/** A node in the graph, plus what the inspector shows when it is selected. */
-interface MultiReviewFlowNodeView {
-  node: MultiReviewFlowNodeModel;
-  actions: ReactNode;
-  body: ReactNode;
-  activityAt?: number;
-}
-
 /**
  * The graph and inspector's shared scroll area. A stable gutter keeps the
  * graph's width, and so its zoom, from changing when the inspector grows enough
@@ -486,15 +502,32 @@ function StepFacts({
 /**
  * A graph-engine review whose run is live (item 301). Its steps are graph
  * activations controlled from the graph run view, so the bespoke step
- * controls are never offered for it; once its run ends only the manual Address Findings
- * works as on any review.
+ * controls are never offered for it; once its run ends the manual Address Findings
+ * and the Test step work as on any review.
  */
 function graphRunLive(workflow: MultiReviewWorkflow | undefined): boolean {
   return workflow?.engine === "graph" && workflow.graphRun?.settled !== true;
 }
 
-function withoutBespokeStepControls(commands: MultiReviewCommands): MultiReviewCommands {
+function withoutBespokeStepControls(
+  commands: MultiReviewCommands,
+  workflow: MultiReviewWorkflow,
+): MultiReviewCommands {
+  // The Test step is the review's own, whatever ran the steps before it.
+  const testStep: Partial<MultiReviewCommands> = workflow.testing
+    ? {
+        runTests: commands.runTests,
+        ...(isMultiReviewTestStep(workflow)
+          ? {
+              stopValidation: commands.stopValidation,
+              pauseStep: commands.pauseStep,
+              resumeStep: commands.resumeStep,
+            }
+          : {}),
+      }
+    : {};
   return {
+    ...testStep,
     address: commands.address,
     ...(commands.customAddressFindings
       ? { customAddressFindings: commands.customAddressFindings }
@@ -524,9 +557,11 @@ function MultiReviewOverviewTab({
   const workflow = useMultiReviewStore((state) => state.workflows.get(data.workflowId));
   const replaceWorkflow = useMultiReviewStore((state) => state.replaceWorkflow);
   // A graph-engine review refuses bespoke step controls even once its run has
-  // ended (only the manual Address Findings is ordinary then), so none are offered.
+  // ended (only Address Findings and the Test step are ordinary then), so none are offered.
   const commands =
-    workflow?.engine === "graph" ? withoutBespokeStepControls(providedCommands) : providedCommands;
+    workflow?.engine === "graph"
+      ? withoutBespokeStepControls(providedCommands, workflow)
+      : providedCommands;
   const [error, setError] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const detailRead = useRef(0);
@@ -992,10 +1027,7 @@ function MultiReviewOverviewTab({
   const containerId =
     useEnvironmentStore((state) => state.getEnvironmentById(data.environmentId)?.containerId) ??
     undefined;
-  const cleanReviewPr =
-    workflow?.phase === "ready" &&
-    workflow.consolidatedReport?.issues.length === 0 &&
-    workflow.consolidatedReport.testCoverageGaps.length === 0;
+  const cleanReviewPr = workflow?.phase === "ready" && multiReviewSkipsFix(workflow);
   // A delivered launch survives restarts as history, not as the rerun's outcome.
   const currentPrLaunch =
     workflow?.autoPrLaunch?.basis === "clean-review" && !cleanReviewPr
@@ -1079,6 +1111,9 @@ function MultiReviewOverviewTab({
   const packageStatus = reviewPackageGenerationStep(workflow);
   const consolidationStatus = consolidationStep(workflow);
   const addressFindingsStatus = addressFindingsStep(workflow);
+  const atTestStep = isMultiReviewTestStep(workflow);
+  // A graph run opens the pull request only for a review it covers to the end.
+  const graphOpensPr = workflow.engine === "graph" && !workflow.testing;
   const reviewSelection = workflow.reviewModel ?? workflow.addressFindingsModel;
   const consolidationSelection = workflow.consolidationModel ?? reviewSelection;
   const hasReviewSession = Boolean(multiReviewReviewSession(workflow)?.providerSessionId);
@@ -1386,7 +1421,7 @@ function MultiReviewOverviewTab({
     kind: "prepare",
     title: "Review package",
     status: packageStatus,
-    stalled: workflow.phase === "preparing" && reviewSessionStalled,
+    stalled: workflow.phase === "preparing" && !atTestStep && reviewSessionStalled,
     model: reviewSelection,
     runtimeLabel: "Review package generation runtime",
     openLabel: "Open review package generation session",
@@ -1399,14 +1434,24 @@ function MultiReviewOverviewTab({
     canOpen: packageStatus.state !== "not-started" && hasPreparationSession && Boolean(createTab),
     onOpen: () => presentReviewSession(workflow, "prepare"),
     requireDirectActivation: true,
-    canPause: workflow.phase === "preparing" && Boolean(commands.pauseStep),
+    canPause: workflow.phase === "preparing" && !atTestStep && Boolean(commands.pauseStep),
     canResume:
       workflow.phase === "paused" &&
       workflow.pausedStep === "prepare" &&
+      !atTestStep &&
       Boolean(commands.resumeStep),
-    activityAt: latestActivityAt(workflow.stepRuntimes?.prepare, workflow.validationRun),
+    activityAt: latestActivityAt(
+      workflow.stepRuntimes?.prepare,
+      workflow.testing ? undefined : workflow.validationRun,
+    ),
     splitDetails: true,
-    details: workflow.validationRun ? (
+    // A review that tests after its fixes shows its run on the Test step.
+    details: workflow.testing ? (
+      <p className="text-xs text-foreground/85">
+        Nothing is tested before the reviewers. This step lists the tests the change needs; they run
+        once, after the fixes.
+      </p>
+    ) : workflow.validationRun ? (
       <ReviewValidationStatus
         environmentId={data.environmentId}
         run={workflow.validationRun}
@@ -1526,20 +1571,39 @@ function MultiReviewOverviewTab({
     ) : null,
   });
 
+  const testView = multiReviewTestView({
+    workflow,
+    pending: pending || lifecyclePending,
+    stopping: stoppingValidation,
+    onRun: commands.runTests
+      ? (all) => void run(() => commands.runTests!(workflow.id, all))
+      : undefined,
+    onStop: commands.stopValidation ? () => void stopValidation() : undefined,
+    onPause: commands.pauseStep
+      ? () => void runStepLifecycle("prepare", "pause", commands.pauseStep)
+      : undefined,
+    onResume: commands.resumeStep
+      ? () => void runStepLifecycle("prepare", "resume", commands.resumeStep)
+      : undefined,
+  });
+
   const prStatus = pullRequestStep({
     autoPr: workflow.autoPr === true,
     launch: currentPrLaunch,
     prUrl: prUrl,
     prState: prState,
     agentPhase: prAgentPhase,
-    upstreamComplete: cleanReviewPr
-      ? consolidationStatus.state === "complete"
-      : addressFindingsStatus.state === "complete",
-    graphEngine: workflow.engine === "graph",
+    upstreamComplete: testView
+      ? testView.node.state === "complete"
+      : cleanReviewPr
+        ? consolidationStatus.state === "complete"
+        : addressFindingsStatus.state === "complete",
+    graphEngine: graphOpensPr,
+    tested: testView !== null,
   });
   const canOpenPrTab = workflow.autoPrLaunch?.state === "launched" && prTabOpen;
   const prLaunchNotice = currentPrLaunch
-    ? autoPrLaunchNotice(currentPrLaunch, workflow.engine === "graph").text
+    ? autoPrLaunchNotice(currentPrLaunch, graphOpensPr, testView !== null).text
     : null;
   const prView: MultiReviewFlowNodeView = {
     node: {
@@ -1582,7 +1646,7 @@ function MultiReviewOverviewTab({
         <SessionOpenButton
           label="Open PR session"
           title={
-            workflow.engine === "graph"
+            graphOpensPr
               ? "The graph run's pull request step opens it; there is no PR session"
               : canOpenPrTab
                 ? "Show the PR agent's tab"
@@ -1904,8 +1968,15 @@ function MultiReviewOverviewTab({
     };
   });
 
-  const views = [packageView, ...reviewerViews, consolidationView, addressFindingsView, prView];
-  const stage = { package: 0, reviewer: 1, consolidation: 2, fix: 3, pr: 4 } as const;
+  const views = [
+    packageView,
+    ...reviewerViews,
+    consolidationView,
+    addressFindingsView,
+    ...(testView ? [testView] : []),
+    prView,
+  ];
+  const stage = { package: 0, reviewer: 1, consolidation: 2, fix: 3, test: 4, pr: 5 } as const;
   const defaultSelectionId = defaultFlowSelection(
     views.map((view) => ({
       id: view.node.id,
@@ -1924,8 +1995,9 @@ function MultiReviewOverviewTab({
     reviewers: reviewerViews.map((view) => view.node.state),
     consolidation: consolidationView.node.state,
     fix: addressFindingsView.node.state,
+    ...(testView ? { test: testView.node.state } : {}),
     pr: prView.node.state,
-    prFromConsolidation: cleanReviewPr,
+    prFromConsolidation: workflow.testing ? multiReviewSkipsFix(workflow) : cleanReviewPr,
   });
   const { findings, reviewerCount, provisionalCount } = mergeReviewerFindings(workflow.reviewers);
   const totalTokens = multiReviewTotalTokens(workflow);
@@ -2082,16 +2154,14 @@ function MultiReviewOverviewTab({
     workflow.autoPrLaunch &&
     (workflow.autoPrLaunch.state !== "launched" ||
       workflow.autoPrLaunch.basis === "clean-review") &&
-    (workflow.autoPrLaunch.basis !== "clean-review" ||
-      (workflow.phase === "ready" &&
-        workflow.consolidatedReport?.issues.length === 0 &&
-        workflow.consolidatedReport.testCoverageGaps.length === 0))
+    (workflow.autoPrLaunch.basis !== "clean-review" || cleanReviewPr)
   ) {
     notices.push(
       <AutoPrLaunchNotice
         key="auto-pr"
         launch={workflow.autoPrLaunch}
-        graphEngine={workflow.engine === "graph"}
+        graphEngine={graphOpensPr}
+        tested={testView !== null}
       />,
     );
   }
@@ -2168,6 +2238,7 @@ function MultiReviewOverviewTab({
                 reviewerNodes={reviewerViews.map((view) => view.node)}
                 consolidationNode={consolidationView.node}
                 addressFindingsNode={addressFindingsView.node}
+                testNode={testView?.node}
                 prNode={prView.node}
                 edges={edges}
                 reviewLabel={reviewerColumnLabel(workflow.reviewers)}
@@ -2210,7 +2281,7 @@ function MultiReviewOverviewTab({
           </OverviewScroll>
         </FloatingNoticeLayer>
 
-        <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-background/90 px-4 py-3 sm:px-5">
+        <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/60 bg-background/90 px-4 py-3 sm:px-5">
           {workflow.phase === "failed" && workflow.engine !== "graph" && (
             <Button
               variant="outline"
@@ -2244,6 +2315,25 @@ function MultiReviewOverviewTab({
                 Open Address Findings session
               </Button>
             )}
+          {commands.runTests && canRunMultiReviewTests(workflow) && (
+            <Button
+              variant="outline"
+              disabled={pending}
+              title={runTestsTitle(workflow)}
+              onClick={() =>
+                void run(() => commands.runTests!(workflow.id, runsAllTests(workflow)))
+              }
+            >
+              <FlaskConical className="mr-2 size-4" />
+              {runTestsLabel(workflow)}
+            </Button>
+          )}
+          {workflow.phase === "interactive" && workflow.testing?.outcome === "blocked" && (
+            <Button disabled={pending} onClick={() => void addressAll()}>
+              <Wrench className="mr-2 size-4" />
+              Address failed tests
+            </Button>
+          )}
           {workflow.phase === "ready" && (
             <>
               <Button disabled={pending} onClick={() => void addressAll()}>

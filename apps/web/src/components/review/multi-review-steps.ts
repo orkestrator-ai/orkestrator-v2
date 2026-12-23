@@ -11,6 +11,7 @@ import type {
   MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import {
+  isMultiReviewTestStep,
   MULTI_REVIEW_ADDRESS_FINDINGS_TAB_TITLE,
   MULTI_REVIEW_REVIEW_TAB_TITLE,
   multiReviewSharedSessionStep,
@@ -145,6 +146,8 @@ function cancellationStep(phase: MultiReviewPhase): MultiReviewStepStatus | null
 
 /** Keep preparation visible as a completed step after the workflow moves on. */
 export function reviewPackageGenerationStep(workflow: MultiReviewWorkflow): MultiReviewStepStatus {
+  // The Test step runs in the `preparing` phase, long after the package.
+  if (isMultiReviewTestStep(workflow)) return step("Package ready", "complete");
   if (workflow.phase === "preparing") return step("Generating package", "running");
   if (workflow.phase === "paused" && workflow.pausedStep === "prepare") {
     return step("Paused", "paused");
@@ -203,6 +206,14 @@ export function consolidationStep(workflow: MultiReviewWorkflow): MultiReviewSte
 
 /** The Address Findings turn is the last step, and only the user can start it. */
 export function addressFindingsStep(workflow: MultiReviewWorkflow): MultiReviewStepStatus {
+  const testing = workflow.testing;
+  // Tested, or being tested: whatever Address Findings had to do is done.
+  if (testing && (testing.active || (workflow.phase === "ready" && testing.outcome))) {
+    if (testing.accepted) return step("Findings accepted", "not-started");
+    return workflow.addressFindingsLaunch
+      ? step("Complete", "complete")
+      : step("Nothing to fix", "not-started");
+  }
   if (workflow.phase === "completed") return step("Complete", "complete");
   if (workflow.phase === "addressing-findings") return step("Addressing findings", "running");
   if (workflow.phase === "paused" && workflow.pausedStep === "address-findings") {
@@ -237,6 +248,37 @@ export function addressFindingsStep(workflow: MultiReviewWorkflow): MultiReviewS
     (workflow.engine === "graph" && workflow.addressFindingsSession?.status === "failed");
   if (workflow.phase === "failed" && dispatched) return step("Failed", "failed");
   if (workflow.phase === "ready") return step("Ready to start", "not-started");
+  return step("Not started", "not-started");
+}
+
+/** Whether the tests or the PR follow consolidation: nothing to fix, or accepted as it is. */
+export function multiReviewSkipsFix(workflow: MultiReviewWorkflow): boolean {
+  const report = workflow.consolidatedReport;
+  const testing = workflow.testing;
+  if (testing?.accepted) return true;
+  if (testing ? workflow.addressFindingsLaunch : workflow.phase !== "ready") return false;
+  return report?.issues.length === 0 && report.testCoverageGaps.length === 0;
+}
+
+/** The Test step of a review that tests after its fixes; null in the other order. */
+export function multiReviewTestStep(workflow: MultiReviewWorkflow): MultiReviewStepStatus | null {
+  const testing = workflow.testing;
+  if (!testing) return null;
+  if (testing.active) {
+    if (workflow.phase === "paused") return step("Paused", "paused");
+    if (workflow.phase === "failed") return step("Failed", "failed");
+    const cancelled = cancellationStep(workflow.phase);
+    if (cancelled) return cancelled;
+    return step(workflow.validationRun ? "Testing" : "Choosing tests", "running");
+  }
+  if (testing.outcome === "passed") return step("Tests passed", "complete");
+  if (testing.outcome === "blocked") return step("Tests not passing", "failed");
+  const cancelled = cancellationStep(workflow.phase);
+  if (cancelled) return cancelled;
+  if (workflow.phase === "ready") return step("Ready to start", "not-started");
+  if (workflow.phase === "interactive" || workflow.phase === "addressing-findings") {
+    return step("Waiting for Address Findings", "not-started");
+  }
   return step("Not started", "not-started");
 }
 
@@ -298,12 +340,17 @@ export function autoPrLaunchNotice(
   launch: NonNullable<MultiReviewWorkflow["autoPrLaunch"]>,
   /** A graph-engine review (item 301): a system step, not an agent tab, opens it. */
   graphEngine = false,
+  /** The review tests after its fixes, so passed tests authorized the launch. */
+  tested = false,
 ): {
   text: string;
   tone: "muted" | "success" | "warning";
 } {
-  const reason =
-    launch.basis === "clean-review" ? "The review found nothing to fix" : "The fix completed";
+  const reason = tested
+    ? "The tests passed"
+    : launch.basis === "clean-review"
+      ? "The review found nothing to fix"
+      : "The fix completed";
   if (launch.state === "launched") {
     return {
       text: graphEngine
@@ -362,6 +409,7 @@ export function pullRequestStep({
   agentPhase,
   upstreamComplete,
   graphEngine = false,
+  tested = false,
 }: {
   autoPr: boolean;
   launch: MultiReviewWorkflow["autoPrLaunch"];
@@ -375,6 +423,8 @@ export function pullRequestStep({
    * system step opens it, so `launched` means it exists and no agent runs.
    */
   graphEngine?: boolean;
+  /** The review tests after its fixes, and the PR waits for that. */
+  tested?: boolean;
 }): PullRequestStepStatus {
   const launched = launch?.state === "launched";
   if (prUrl && (launched || upstreamComplete)) {
@@ -452,7 +502,9 @@ export function pullRequestStep({
       return autoPr
         ? {
             state: "not-started",
-            label: "The PR agent starts once Address Findings completes",
+            label: tested
+              ? "The PR agent starts once the tests pass"
+              : "The PR agent starts once Address Findings completes",
             pendingLabel: "waiting",
           }
         : {

@@ -81,6 +81,12 @@ describe("StorageService store writers", () => {
         (site) => site.member === "AgentMailStore.saveRows" && site.store === "agentMailFile",
       ),
     ).toMatchObject({ kind: "whole" });
+    // Coordinator rows and the whole-value fallback share the store's lease,
+    // the project move's synchronous save included.
+    expect(stores.get("coordinatorsFile")).toMatchObject({
+      kind: "whole",
+      leases: ["coordinatorsFile"],
+    });
     expect(stores.get("linearAuthFile")).toMatchObject({
       kind: "whole",
       leases: ["linearAuthFile"],

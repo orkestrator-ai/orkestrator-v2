@@ -8,11 +8,11 @@ import {
  * shared on purpose: cleanup reclaims eligible history while protecting live
  * work, replay receipts and resources whose state cannot be established.
  *
- * Why not per project as well: every project's records live in one store that
- * is rewritten whole on each change, so its total size is what each write
- * costs, and a per-project limit does not bound that total. A second, lower
- * limit would also refuse a user whose one busy project needs the room while
- * the store has plenty. The cost is that one project holding many live or
+ * Why not per project as well: every project's records live in one store. A
+ * change writes only its own record's row, but it and every reader first parse
+ * all of them, so the total is what they cost, and a per-project limit does not
+ * bound that total. A second, lower limit would also refuse a user whose one
+ * busy project needs the room while the store has plenty. The cost is that one project holding many live or
  * remote records can still fill the store for every other; the coordinator is
  * told when a refusal costs it a wake (`send_message`'s warning), and the
  * panel says when the store is near its limit or full (`workflowStore`).
@@ -21,7 +21,7 @@ export const MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS = 3_000;
 
 /**
  * How many finished records one cleanup clears. A batch, so a store near the
- * limit does not rewrite itself on every launch.
+ * limit does not clean up again on every launch.
  */
 export const COORDINATOR_WORKFLOW_CLEANUP_BATCH = 200;
 

@@ -41,7 +41,7 @@ const artifacts = await finalizeTestLogs(
 );
 
 console.log(
-  `${status === 0 ? "PASS" : "FAIL"} ${name} (${(elapsedMs / 1_000).toFixed(1)}s, ${result.outputBytes ?? 0} output bytes)`,
+  `${status === 0 ? "PASS" : "FAIL"} ${name} (${(elapsedMs / 1_000).toFixed(1)}s, ${result.queuedMs ? `${(result.queuedMs / 1_000).toFixed(1)}s of it waiting for the machine, ` : ""}${result.outputBytes ?? 0} output bytes)`,
 );
 if (status !== 0 && result.output) console.error(result.output);
 if (status === 0 && showOutput && result.output) console.log(result.output);

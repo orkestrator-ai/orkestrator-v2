@@ -36,7 +36,65 @@ async function runLogged(args: string[], env: NodeJS.ProcessEnv = {}) {
   };
 }
 
+/** A nested run that queues `waitMs` for the host behind another build, then runs `runMs`. */
+function queuedRun(waitMs: number, runMs: number): string {
+  const admission = path.join(root, "scripts/test-admission.ts");
+  const scheduler = path.join(root, "packages/protocol/src/node/host-test-scheduler.ts");
+  return `import { mkdtempSync, rmSync } from "node:fs";
+    import os from "node:os"; import path from "node:path";
+    import { createTestAdmission } from ${JSON.stringify(admission)};
+    import { createHostTestScheduler } from ${JSON.stringify(scheduler)};
+    const directory = mkdtempSync(path.join(os.tmpdir(), "ork-run-logged-queue-"));
+    const env = { ORKESTRATOR_TEST_SCHEDULER_DIR: directory, ORKESTRATOR_TEST_HOST_WORKERS: "2", ORKESTRATOR_TEST_HOST_MEMORY_MIB: "4096" };
+    const other = createHostTestScheduler({ directory, workers: 2, memoryMiB: 4096 });
+    const build = other.enqueue({ owner: "b".repeat(64), workers: 2, memoryMiB: 1 });
+    other.poll(build);
+    setTimeout(() => other.release(build), ${waitMs});
+    const admission = createTestAdmission(process.cwd(), { ...process.env, ...env, ORKESTRATOR_TEST_PARENT_RESERVATION: "" }, console.log);
+    const result = await admission.run({ name: "web", command: "unused", args: [], workers: 2 }, async () => {
+      await Bun.sleep(${runMs});
+      return { status: 0 };
+    });
+    admission.close(); other.close(); rmSync(directory, { recursive: true, force: true });
+    process.exit(result.status);`;
+}
+
 describe("scripts/run-logged.ts", () => {
+  test("waiting for another build does not use up the limit of a wrapped run", async () => {
+    const result = await runLogged(
+      ["--name", "queued tests", "--", process.execPath, "-e", queuedRun(6_000, 100)],
+      // Less than the wait, so counting it would stop the run.
+      { ORKESTRATOR_TEST_GROUP_TIMEOUT_MS: "5000" },
+    );
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/PASS queued tests \(.*s of it waiting for the machine/);
+    const summary = JSON.parse(
+      await readFile(path.join(result.logDirectory, "summary.json"), "utf8"),
+    ) as { groups: Array<{ elapsedMs: number; queuedMs: number }> };
+    const [group] = summary.groups;
+    expect(group!.queuedMs).toBeGreaterThan(5_000);
+    expect(group!.queuedMs).toBeLessThan(group!.elapsedMs);
+  }, 30_000);
+
+  test("a test that hangs after its wait is still stopped and reported", async () => {
+    const result = await runLogged(
+      ["--name", "hung tests", "--", process.execPath, "-e", queuedRun(1_000, 60_000)],
+      { ORKESTRATOR_TEST_GROUP_TIMEOUT_MS: "4000" },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/Exceeded the 4000ms group deadline \(not counting \d+ms/);
+  }, 30_000);
+
+  test("a run that only ever waits reaches the separate waiting limit", async () => {
+    const result = await runLogged(
+      ["--name", "stuck in the queue", "--", process.execPath, "-e", queuedRun(60_000, 100)],
+      { ORKESTRATOR_TEST_GROUP_WAIT_LIMIT_MS: "2000" },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Waited more than 2000ms for the machine");
+  }, 30_000);
+
   test("a live design heartbeat keeps an unchanged wait alive beyond the silence deadline", async () => {
     const heartbeat = path.join(root, "e2e/agent-testing/design-live-heartbeat.ts");
     const result = await runLogged(

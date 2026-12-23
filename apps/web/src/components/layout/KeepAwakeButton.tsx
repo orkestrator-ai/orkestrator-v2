@@ -4,7 +4,7 @@ import type { KeepAwakeApi } from "@orkestrator/protocol/keep-awake";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useKeepAwake } from "@/hooks/useKeepAwake";
-import { keepAwakeApi } from "@/lib/native/keep-awake";
+import { windowKeepAwake } from "@/lib/native/window";
 import { cn } from "@/lib/utils";
 
 function subscribeVisibility(listener: () => void): () => void {
@@ -56,12 +56,12 @@ function KeepAwakeToggle({ api, mobile }: { api: KeepAwakeApi; mobile: boolean }
         <p className="font-medium">Keep awake is {lit ? "on" : "off"}</p>
         <p className="text-muted-foreground">
           {lit
-            ? "The computer running this app won’t go to sleep on its own while Orkestrator is open. The screen can still turn off."
-            : "The computer running this app sleeps as normal. Turn on to keep it awake while Orkestrator is open."}
+            ? "This computer stays awake while Orkestrator is open. The screen can still turn off."
+            : "This computer sleeps as normal. Turn on to keep it awake while Orkestrator is open."}
         </p>
         <p className="text-muted-foreground">
-          This never affects another machine whose workspace you are viewing. Closing the lid or
-          running out of battery can still put this computer to sleep.
+          It is the computer running the app, not another machine you are viewing. Closing the lid
+          or an empty battery can still put it to sleep.
         </p>
       </TooltipContent>
     </Tooltip>
@@ -74,6 +74,6 @@ function KeepAwakeToggle({ api, mobile }: { api: KeepAwakeApi; mobile: boolean }
  * nothing is rendered there. See docs/architecture/keep-awake.md.
  */
 export function KeepAwakeButton({ mobile = false }: { mobile?: boolean }) {
-  const api = keepAwakeApi();
+  const api = windowKeepAwake();
   return api ? <KeepAwakeToggle api={api} mobile={mobile} /> : null;
 }

@@ -213,6 +213,7 @@ mock.module("@/stores/filesPanelChromeStore", () => ({
 }));
 
 mock.module("@/lib/native/window", () => ({
+  ...realNativeWindowSnapshot,
   getCurrentWindow: () => ({ startDragging: startDraggingMock }),
 }));
 

@@ -128,7 +128,7 @@ describe("KeepAwakeButton", () => {
     await renderReady();
     fireEvent.focus(buttons()[0]!);
     const tip = await screen.findByRole("tooltip");
-    expect(tip.textContent).toContain("computer running this app");
+    expect(tip.textContent).toContain("computer running the app");
     expect(tip.textContent).toContain("another machine");
     expect(tip.textContent).toContain("Closing the lid");
     expect(buttons()[0]!.getAttribute("aria-describedby")).toBe(tip.id);

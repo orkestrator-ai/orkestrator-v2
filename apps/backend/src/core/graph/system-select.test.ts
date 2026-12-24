@@ -1,3 +1,5 @@
+import { GIT_FSMONITOR_DISABLED_ARGS, LOCK_FREE_GIT_READ_ARGS } from "../git/fsmonitor.js";
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { describe, expect, mock, test } from "bun:test";
 import { graphRunBranchRefPrefix } from "@orkestrator/protocol/graphs/run";
 import type { GraphSystemActionContext } from "./system-action.js";
@@ -26,13 +28,14 @@ describe("select-workspace status fallback", () => {
           expect(env).toBe(environment);
           expect(options).toEqual({ signal: controller.signal });
           calls.push(args);
-          switch (args[0]) {
+          switch (withoutGitReadFlags(args)[0]) {
             case "symbolic-ref":
               return environment.branch;
             case "status":
-              if (outcome === "cancelled") controller.abort(cancelled);
-              throw new CommandFailedError("timeout", { timedOut: true });
-            case "-c":
+              if (!args.includes("core.fsmonitor=false")) {
+                if (outcome === "cancelled") controller.abort(cancelled);
+                throw new CommandFailedError("timeout", { timedOut: true });
+              }
               if (outcome === "failed") throw exhausted;
               return outcome === "dirty" ? " M changed.txt\n" : "";
             case "rev-parse":
@@ -103,9 +106,16 @@ describe("select-workspace status fallback", () => {
           );
           expect(output).not.toHaveBeenCalled();
         }
-        const status = ["status", "--porcelain", "--untracked-files=no"];
+        const status = [
+          ...LOCK_FREE_GIT_READ_ARGS,
+          "status",
+          "--porcelain",
+          "--untracked-files=no",
+        ];
         expect(calls.filter((args) => args.includes("status"))).toEqual(
-          outcome === "cancelled" ? [status] : [status, ["-c", "core.fsmonitor=false", ...status]],
+          outcome === "cancelled"
+            ? [status]
+            : [status, [...GIT_FSMONITOR_DISABLED_ARGS, ...status]],
         );
       },
     );

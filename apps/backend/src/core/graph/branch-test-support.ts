@@ -4,6 +4,7 @@
  * reflogs, `select-workspace`'s fast-forward of the run's branch, and a
  * shell and command runner over the same state. Test-only.
  */
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import type { Environment } from "../models.js";
 import type { EnvironmentCommandRunner } from "../commands/review.js";
 import { FakeGraphRepo } from "./agent-test-support.js";
@@ -160,7 +161,7 @@ export class FakeBranchRepo {
   }
 
   private inWorktree(worktree: FakeWorktree, args: string[]): string {
-    const [command, ...rest] = args;
+    const [command, ...rest] = withoutGitReadFlags(args);
     switch (command) {
       case "rev-parse":
         return `${worktree.head}\n`;

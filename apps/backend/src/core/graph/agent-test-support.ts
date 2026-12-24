@@ -7,6 +7,7 @@
  * crash and restart over the same store and provider. The provider outlives
  * the processes, as an environment outlives the backend. Test-only.
  */
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -415,7 +416,7 @@ export class FakeGraphRepo {
   }
 
   readonly git = async (_environmentId: string, args: string[]): Promise<string> => {
-    const [command, ...rest] = args;
+    const [command, ...rest] = withoutGitReadFlags(args);
     if (command === "rev-parse") return `${this.head}\n`;
     if (command === "symbolic-ref") return `${this.branch}\n`;
     if (command === "status") return "";

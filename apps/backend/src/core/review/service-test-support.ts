@@ -1,3 +1,4 @@
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { REVIEW_VALIDATION_PLAN_SCHEMA } from "./validation-prompts.js";
 import { randomUUID } from "node:crypto";
 import { captureReviewWorktreeSnapshot } from "./fanout.js";
@@ -1157,7 +1158,7 @@ export function rewindGit(head: { value: string }, options: { pushed?: number } 
       return "origin/change\n";
     }
     if (args[0] === "rev-parse") throw new Error("no backup");
-    if (args[0] === "status") return "";
+    if (withoutGitReadFlags(args)[0] === "status") return "";
     if (args[0] === "rev-list" && args[2]?.startsWith("HEAD..")) return "0\n";
     if (args[0] === "rev-list" && args[2]?.endsWith("..@{upstream}")) {
       return `${options.pushed ?? 0}\n`;

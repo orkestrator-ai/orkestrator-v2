@@ -13,7 +13,7 @@ import { serializeFileWrite } from "../file-write-precondition.js";
 import { quoteShell } from "../commands/agent-support.js";
 import { CONTAINER_SAFE_BASE64_READER } from "../containers/index.js";
 import { GuardedNodeUpload } from "./node-file-publication.js";
-import { runGitWithFsmonitorFallback } from "../git/index.js";
+import { runGitWithFsmonitorFallback, withoutStatOnlyBinaries } from "../git/index.js";
 import {
   mailAttachmentSpoolDir,
   sweepProjectHomeMailAttachments,
@@ -617,22 +617,20 @@ export class NodeFiles {
     if (input.include.includes("diff")) {
       const root = await this.root({ environmentId: input.environmentId });
       // Each read scans the working tree, so each retries without the fsmonitor daemon.
-      const git = async (args: string[], limit: number) => {
-        const { stdout: text } = await runGitWithFsmonitorFallback(["-C", root, ...args], {
-          timeoutMs: 20_000,
-        });
-        return { text: text.slice(0, limit), truncated: text.length > limit };
-      };
-      const [status, stat, diff] = await Promise.all([
-        git(["status", "--porcelain=v1"], 16 * 1024),
-        git(["diff", "HEAD", "--stat"], 16 * 1024),
-        git(["diff", "HEAD"], 64 * 1024),
+      const git = async (args: string[]) =>
+        (await runGitWithFsmonitorFallback(["-C", root, ...args], { timeoutMs: 20_000 })).stdout;
+      const [status, stat, patch] = await Promise.all([
+        git(["status", "--porcelain=v1"]),
+        git(["diff", "HEAD", "--stat"]),
+        git(["diff", "HEAD"]),
       ]);
+      const listLimit = 16 * 1024;
+      const patchLimit = 64 * 1024;
       details.diff = {
-        status: status.text,
-        stat: stat.text,
-        patch: diff.text,
-        truncated: diff.truncated || status.truncated,
+        status: status.slice(0, listLimit),
+        stat: withoutStatOnlyBinaries(stat, status).slice(0, listLimit),
+        patch: patch.slice(0, patchLimit),
+        truncated: patch.length > patchLimit || status.length > listLimit,
       };
     }
     if (input.include.includes("file")) {

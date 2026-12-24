@@ -73,8 +73,9 @@ export function createAgentHandoffsApi(client: BackendClient) {
     requestId: string;
     action: UsageLimitResumeAction;
   }): Promise<UsageLimitStopView | null> {
-    // Loaded here, not with the shell: only the resume card, which holds it, calls this.
-    // Before the request, so a failed load cannot hide an accepted action.
+    // Loaded here because this client is on the startup path and only the native
+    // tab, which loads the module itself, calls it. First, so that a failed load
+    // changes nothing.
     const { parseUsageLimitStopView } = await import("@orkestrator/protocol/usage-limit-resume");
     const { stop } = await native().set_native_agent_usage_limit_resume(input);
     return parseUsageLimitStopView(stop) ?? null;

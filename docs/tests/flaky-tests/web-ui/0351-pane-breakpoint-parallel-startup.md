@@ -372,3 +372,16 @@ one-row shift matches the earlier observations. Its cause remains unknown.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. All 32 split-pane runs passed, including both mobile fallback paths.
 
 Still open. A failing frame trace needs to pair the first visible row offset with the scroll position and measured heights across the breakpoint. The one-row shift did not recur.
+
+## Recurrence on 2026-12-24
+
+On base `ab6d099b4a171b68457b919dfcaca932f41e8690`, a review preparation's
+`mise run test:browser` (2,507 passed, 194 skipped, 2 flaky, 1 failed) failed
+the mobile Chromium case
+`split panes keep terminal output, scroll positions and the draft across the breakpoint (in the app shell, moveBefore)`
+at `e2e/PaneBreakpoint.spec.ts:145`, after crossing back to the phone width. The
+expected first message was 37 and the observed message was 35, two rows rather
+than one. The retry passed.
+
+`mise run test:logged -- --name graph-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/GraphRunFlow.spec.ts e2e/PaneBreakpoint.spec.ts --workers=2 --retries=0`
+passed both owners in 22.2 s. The cause remains unknown.

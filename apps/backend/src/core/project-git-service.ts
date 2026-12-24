@@ -13,6 +13,9 @@ import { canFastForwardUpstream } from "@orkestrator/protocol/coordinator-upstre
 import { CommandFailedError, runCommand } from "./shell.js";
 import {
   backgroundBranchFetchRefspec,
+  describeGitLock,
+  findGitLockFailure,
+  GIT_ENGLISH_MESSAGES_ENV,
   isMissingRemoteRefFailure,
   NO_TAGS,
   NO_WRITE_FETCH_HEAD,
@@ -98,6 +101,45 @@ function gitError(operation: ProjectGitError["operation"], error: unknown): Proj
     occurredAt: new Date().toISOString(),
     retryable: true,
   };
+}
+
+/** {@link gitError} for a command that changes the checkout, which a lock file can refuse. */
+async function checkoutGitError(
+  operation: "sync" | "switch",
+  error: unknown,
+  root: string,
+): Promise<ProjectGitError> {
+  const failure = gitError(operation, error);
+  const lockPath = await findGitLockFailure(error, root);
+  return withCurrentLock(lockPath ? { ...failure, lockPath } : failure);
+}
+
+/** The error, saying what its lock means now: a lock ages, and is released or replaced. */
+async function withCurrentLock<T extends ProjectGitError | null>(error: T): Promise<T> {
+  if (!error?.lockPath) return error;
+  // Both fields: clients prefer `stderr`, and the thrown error carries `message`.
+  const message = cleanErrorText(await describeGitLock(error.lockPath));
+  return { ...error, message, stderr: message };
+}
+
+/** The failed update in `previous`, unless the checkout caught up or changed branch since. */
+function retainedUpdateFailure(
+  previous: ProjectGitStatus | undefined,
+  branch: string | null,
+  behind: number | null,
+): ProjectGitError | null {
+  if (!previous) return null;
+  const { lastError } = previous;
+  const failure = previous.failedUpdate ?? (lastError?.operation === "sync" ? lastError : null);
+  if (!failure || previous.branch !== branch) return null;
+  // An unknown count is no evidence. Nor is a zero that already stood when the
+  // update failed (an unreachable remote), until a later fetch confirms it.
+  const caughtUp =
+    behind === 0 &&
+    (previous.behind !== 0 ||
+      (previous.fetchedAt !== null &&
+        Date.parse(previous.fetchedAt) >= Date.parse(failure.occurredAt)));
+  return caughtUp ? null : failure;
 }
 
 type Operation = ProjectGitStatus["operationState"];
@@ -368,26 +410,21 @@ export class ProjectGitService {
     root: string,
     status: ProjectGitStatus,
   ): Promise<CheckoutInspection> {
-    const [indexTree, trackedDiff, unstagedDiff, untrackedList, cleanPreview, submoduleStatus] =
+    // These bind a confirmation to the content it discards, so one that cannot
+    // be read refuses the confirmation instead of counting as "no changes".
+    const readChanges = (args: string[]) =>
+      runGitWithFsmonitorFallback(args, { cwd: root, timeoutMs: 10_000 }).catch((error) => {
+        throw new Error(
+          `The checkout's changes could not be read, so discarding them cannot be confirmed: ${cleanErrorText(error)}`,
+        );
+      });
+    const [stagedDiff, worktreeDiff, untrackedList, cleanPreview, submoduleStatus] =
       await Promise.all([
-        runGitWithFsmonitorFallback(["write-tree"], { cwd: root, timeoutMs: 10_000 }).catch(() => ({
-          stdout: "",
-        })),
-        status.headCommit
-          ? runGitWithFsmonitorFallback(["diff-index", "--raw", "-z", "HEAD"], {
-              cwd: root,
-              timeoutMs: 10_000,
-            }).catch(() => ({ stdout: "" }))
-          : runCommand("git", ["diff", "--cached", "--raw", "-z"], {
-              cwd: root,
-              timeoutMs: 10_000,
-            }).catch(() => ({ stdout: "" })),
-        runGitWithFsmonitorFallback(["diff", "--raw", "-z"], {
-          cwd: root,
-          timeoutMs: 10_000,
-        }).catch(() => ({
-          stdout: "",
-        })),
+        readChanges(["diff", "--cached", "--raw", "--no-abbrev", "-z"]),
+        // A patch, not `--raw`: raw records give a changed file no object ID and
+        // list one that was only touched. The full index line hashes the content
+        // of every changed file, binary ones included.
+        readChanges(["diff", "--full-index", "--no-ext-diff", "--no-textconv"]),
         runGitWithFsmonitorFallback(["ls-files", "-z", "-o", "--exclude-standard"], {
           cwd: root,
           timeoutMs: 10_000,
@@ -452,11 +489,9 @@ export class ProjectGitService {
     const fingerprint = createHash("sha256")
       .update(status.headCommit ?? "unborn")
       .update("\0")
-      .update(indexTree.stdout.trim())
+      .update(stagedDiff.stdout)
       .update("\0")
-      .update(trackedDiff.stdout)
-      .update("\0")
-      .update(unstagedDiff.stdout)
+      .update(worktreeDiff.stdout)
       .update("\0")
       .update(untrackedHashes.join("\n"))
       .update("\0")
@@ -603,6 +638,10 @@ export class ProjectGitService {
       conflicts,
       trackedChanges + untrackedChanges > 0,
     );
+    const failedUpdate = await withCurrentLock(
+      retainedUpdateFailure(previous, branch, upstreamName ? behind : null),
+    );
+    const lastError = previous?.lastError ?? null;
     return {
       projectId,
       repositoryRoot: root,
@@ -627,7 +666,11 @@ export class ProjectGitService {
       operationState: this.fetching.has(projectId) ? "fetching" : "idle",
       repositoryOperationBlockedReason: blockedReason,
       branches,
-      lastError: previous?.lastError ?? null,
+      lastError:
+        lastError && lastError.operation !== "sync"
+          ? await withCurrentLock(lastError)
+          : failedUpdate,
+      failedUpdate,
     };
   }
 
@@ -831,6 +874,7 @@ export class ProjectGitService {
               // A repository without remotes is a valid local-only state, so do
               // not retain an error that makes the checkout look broken.
               lastError: null,
+              failedUpdate: null,
             }),
           };
         }
@@ -888,14 +932,21 @@ export class ProjectGitService {
         this.fetching.delete(projectId);
         const current = (await this.storage.coordinators.getCoordinatorWorkspace(projectId))
           ?.repositoryStatus;
-        const refreshed = await this.readStatus(projectId, root, current).catch((error) => {
+        const fetchedAt = new Date().toISOString();
+        const refreshed = await this.readStatus(
+          projectId,
+          root,
+          current && !fetchError ? { ...current, fetchedAt } : current,
+        ).catch((error) => {
           if (!current) throw error;
           fetchError ??= gitError("fetch", error);
           return { ...current, revision: current.revision + 1, operationState: "idle" as const };
         });
         refreshed.remoteState = fetchError ? "stale" : "fresh";
-        if (!fetchError) refreshed.fetchedAt = new Date().toISOString();
-        refreshed.lastError = fetchError;
+        if (!fetchError) refreshed.fetchedAt = fetchedAt;
+        // A fetch says nothing about a failed update: until the checkout catches
+        // up, clearing it would leave "N commits behind" with no reason.
+        refreshed.lastError = fetchError ?? refreshed.failedUpdate ?? null;
         return this.persist(projectId, refreshed);
       });
     })().finally(() => {
@@ -1127,13 +1178,19 @@ export class ProjectGitService {
         try {
           await action(root, before);
           const refreshed = await this.readStatus(projectId, root, before);
-          refreshed.lastError = null;
+          if (state === "syncing") refreshed.failedUpdate = null;
+          refreshed.lastError = refreshed.failedUpdate ?? null;
           return this.persist(projectId, refreshed, state === "syncing" ? "upstream" : "switch");
         } catch (error) {
           const refreshed = await this.readStatus(projectId, root, before).catch(() => before);
-          const lastError = gitError(state === "syncing" ? "sync" : "switch", error);
+          const lastError = await checkoutGitError(
+            state === "syncing" ? "sync" : "switch",
+            error,
+            root,
+          );
           refreshed.operationState = "idle";
           refreshed.lastError = lastError;
+          if (state === "syncing") refreshed.failedUpdate = lastError;
           await this.persist(projectId, refreshed);
           throw new Error(lastError.message);
         }
@@ -1227,17 +1284,20 @@ export class ProjectGitService {
       // fetch may move while this runs.
       await runCommand("git", ["merge", "--ff-only", "--no-stat", before.upstreamCommit], {
         cwd: root,
+        env: { ...process.env, ...GIT_ENGLISH_MESSAGES_ENV },
         timeoutMs: 30_000,
       });
     } catch (error) {
       const refreshed = await this.readStatus(projectId, root, before).catch(() => before);
       refreshed.operationState = this.fetching.has(projectId) ? "fetching" : "idle";
-      refreshed.lastError = gitError("sync", error);
+      refreshed.lastError = await checkoutGitError("sync", error, root);
+      refreshed.failedUpdate = refreshed.lastError;
       await this.persist(projectId, refreshed);
       throw new Error(refreshed.lastError.message);
     }
     const refreshed = await this.readStatus(projectId, root, before);
     // A failed or unfinished fetch is still news; an earlier sync failure is not.
+    refreshed.failedUpdate = null;
     if (refreshed.lastError?.operation !== "fetch") refreshed.lastError = null;
     return {
       outcome: "fast-forwarded",
@@ -1265,6 +1325,7 @@ export class ProjectGitService {
         {
           cwd: root,
           github: this.github,
+          env: { ...process.env, ...GIT_ENGLISH_MESSAGES_ENV },
           gitOptions: ["-c", "rebase.autoStash=false"],
           timeoutMs: 60_000,
         },
@@ -1359,6 +1420,11 @@ export class ProjectGitService {
           switchArgs = ["switch", "--track", "-c", remoteBranch, branch.ref];
         }
 
+        const change = {
+          cwd: root,
+          env: { ...process.env, ...GIT_ENGLISH_MESSAGES_ENV },
+          timeoutMs: 30_000,
+        };
         const dirty = status.trackedChanges > 0 || status.untrackedChanges > 0;
         if (dirty) {
           const inspection = await this.inspectCheckout(root, status);
@@ -1379,14 +1445,11 @@ export class ProjectGitService {
           }
           if (enhanced) switchArgs.splice(1, 0, "--discard-changes", "--recurse-submodules");
           else switchArgs.splice(1, 0, "--discard-changes");
-          await runCommand("git", switchArgs, { cwd: root, timeoutMs: 30_000 });
-          await runCommand("git", ["clean", enhanced ? "-ff" : "-f", "-d"], {
-            cwd: root,
-            timeoutMs: 30_000,
-          });
+          await runCommand("git", switchArgs, change);
+          await runCommand("git", ["clean", enhanced ? "-ff" : "-f", "-d"], change);
           return;
         }
-        await runCommand("git", switchArgs, { cwd: root, timeoutMs: 30_000 });
+        await runCommand("git", switchArgs, change);
       },
       { allowDirty },
     );

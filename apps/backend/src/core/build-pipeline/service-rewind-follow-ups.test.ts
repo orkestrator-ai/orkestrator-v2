@@ -1,3 +1,4 @@
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { CommandFailedError } from "../shell.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import {
@@ -306,7 +307,7 @@ function fakeGit() {
   };
   const git: EnvironmentGit = async (_environmentId, args) => {
     calls.push(args);
-    const [command, ...rest] = args;
+    const [command, ...rest] = withoutGitReadFlags(args);
     if (command === "rev-list" && rest[0] === "--count") {
       const [from, to] = rest[1]!.split("..");
       return `${Math.max(0, index(to!) - index(from!))}\n`;
@@ -640,7 +641,7 @@ describe("rewinding the code to a step", () => {
       const git: EnvironmentGit = async (id, args) => {
         if (confirming && args[0] === "rev-parse" && args[1] === "HEAD" && disagreement === "head")
           return C2;
-        if (confirming && args[0] === "status" && disagreement === "dirty") return "?? new-file";
+        if (confirming && args.includes("status") && disagreement === "dirty") return "?? new-file";
         if (confirming && args[0] === "rev-list" && args[2] === `HEAD..${C0}`) {
           if (disagreement === "missing-target") throw new Error("missing commit");
           if (disagreement === "rewritten-target") return "1";

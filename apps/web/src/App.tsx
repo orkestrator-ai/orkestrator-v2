@@ -24,7 +24,6 @@ import { LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
 import { Checkbox } from "@/components/ui/checkbox";
 import { BackendVersionReminder } from "@/components/BackendVersionReminder";
-import { HostUpdateBanner } from "@/components/HostUpdateBanner";
 import {
   checkDocker,
   checkClaudeCli,
@@ -81,7 +80,11 @@ import { SshPromptDialog } from "@/components/federation/SshPromptDialog";
 import { FederationEffects } from "@/components/federation/FederationEffects";
 import { RemoteShellApprovalDialog } from "@/components/federation/RemoteShellApprovalDialog";
 import { NodeActionRequestsDialog } from "@/components/federation/NodeActionRequestsDialog";
-import { loadAlertObserver, loadContainerHostReachabilityNotice } from "@/lib/window-view-loaders";
+import {
+  loadAlertObserver,
+  loadContainerHostReachabilityNotice,
+  loadHostUpdateBanner,
+} from "@/lib/window-view-loaders";
 import { CoordinatorAccountSwitchNotices } from "@/components/federation/CoordinatorAccountSwitchNotices";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { LazyCommandHandoverDialog } from "@/components/federation/LazyCommandHandoverDialog";
@@ -106,6 +109,7 @@ import { commandClient, getWindowScope } from "@/lib/node-scope/app-window-scope
 const log = createLogger("web.app");
 const LazyAlertObserver = lazy(loadAlertObserver);
 const LazyContainerHostReachabilityNotice = lazy(loadContainerHostReachabilityNotice);
+const LazyHostUpdateBanner = lazy(loadHostUpdateBanner);
 
 export const DOCKER_AVAILABILITY_POLL_INTERVAL_MS = 60_000;
 export const DOCKER_STARTUP_CONFIRMATION_DELAY_MS = 1_500;
@@ -1064,7 +1068,9 @@ function ConnectedApp() {
             <LazyContainerHostReachabilityNotice />
           </LazyLoadBoundary>
           <BackendVersionReminder />
-          <HostUpdateBanner />
+          <LazyLoadBoundary>
+            <LazyHostUpdateBanner />
+          </LazyLoadBoundary>
 
           {macOsPermissionsReady && dockerCheckStatus === "error" && dockerAvailable === null && (
             <div

@@ -274,7 +274,9 @@ repository-relative paths (or directories) from anywhere in the repository,
 runs each from its owning package with that package's preloads, prints the
 tests run in every file, and fails when a file is missing, is not a Bun test,
 or runs no tests (`--allow-skipped` accepts a file whose tests are all
-skipped). Focused CLI tests build their artifacts before running. Put `--cwd` after `test`: `bun --cwd apps/backend test`
+skipped). It prints a dot per finished test, so the no-output limit of
+`test:logged` does not stop a long file that is still passing tests.
+Focused CLI tests build their artifacts before running. Put `--cwd` after `test`: `bun --cwd apps/backend test`
 dispatches the package's `test` script instead, broadening discovery to the
 package suite. Run focused commands through `test:logged` as above.
 

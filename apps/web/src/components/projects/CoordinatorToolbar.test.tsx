@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import {
   ORKESTRATOR_WORKSPACE_ID,
   type CoordinatorSnapshot,
+  type ProjectGitStatus,
 } from "@orkestrator/protocol/coordinator";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -23,12 +24,13 @@ function renderToolbar(
   freshness: FreshnessNotice | null,
   toolbarSnapshot: CoordinatorSnapshot = snapshot,
   selectedAgent?: AgentPlatform,
+  git: ProjectGitStatus | null = null,
 ) {
   return render(
     <TooltipProvider>
       <CoordinatorToolbar
         snapshot={toolbarSnapshot}
-        git={null}
+        git={git}
         gitBusy={false}
         fetching={false}
         conversationBusy={false}
@@ -60,6 +62,62 @@ describe("CoordinatorToolbar freshness", () => {
     expect(status.textContent).toContain("May be out of date");
     expect(status.getAttribute("title")).toBe(notice.detail);
     expect(status.getAttribute("title")).toContain("the last state received");
+  });
+});
+
+describe("CoordinatorToolbar checkout status", () => {
+  const summaryOf = (git: Partial<ProjectGitStatus>) => {
+    renderToolbar(null, snapshot, undefined, {
+      upstream: "origin/main",
+      ahead: 0,
+      behind: 0,
+      remoteState: "fresh",
+      trackedChanges: 0,
+      untrackedChanges: 0,
+      branches: [],
+      lastError: null,
+      ...git,
+    } as unknown as ProjectGitStatus);
+    return document.querySelector("[data-coordinator-git-summary]")!;
+  };
+
+  test("is green when up to date", () => {
+    const summary = summaryOf({});
+    expect(summary.textContent).toContain("Up to date");
+    expect(summary.className).toContain("text-success");
+  });
+
+  test("is not green when a fresh fetch finds the checkout behind", () => {
+    const summary = summaryOf({ behind: 59 });
+    expect(summary.textContent).toContain("59 commits behind");
+    expect(summary.className).not.toContain("text-success");
+    expect(screen.queryByText("Update failed") === null).toBe(true);
+  });
+
+  test.each([
+    ["Detached HEAD", { detached: true, branch: null, upstream: null, ahead: null, behind: null }],
+    ["No upstream configured", { upstream: null, ahead: null, behind: null }],
+    ["Upstream comparison unavailable", { ahead: null, behind: null }],
+  ])("shows no success mark without an upstream comparison: %s", (label, git) => {
+    const summary = summaryOf(git);
+    expect(summary.textContent).toBe(label);
+    expect(summary.className).not.toContain("text-success");
+    expect(summary.querySelector("svg") === null).toBe(true);
+  });
+
+  test("warns and says why when the update failed", () => {
+    const summary = summaryOf({
+      behind: 59,
+      lastError: {
+        operation: "sync",
+        message: "A Git lock file is blocking this checkout",
+        occurredAt: new Date(0).toISOString(),
+        retryable: true,
+      },
+    });
+    expect(summary.className).toContain("text-amber-300");
+    expect(screen.getByText("Update failed")).toBeTruthy();
+    expect(screen.getByText("A Git lock file is blocking this checkout")).toBeTruthy();
   });
 });
 

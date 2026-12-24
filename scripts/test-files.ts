@@ -39,6 +39,7 @@ import process from "node:process";
 import { checkPatchedDependencies } from "../tests/source-guards/patched-dependencies";
 import { isRootNodeTestFile, ROOT_NODE_TEST_ENV } from "./root-test-sets";
 import { junitReportPath } from "./test-report-dir";
+import { withProgressDots } from "./test-progress-dots";
 import { CONTENTION_SENSITIVE_TESTS, SLOW_TESTS } from "./test-tiers";
 
 const repositoryRoot = path.resolve(import.meta.dir, "..");
@@ -398,11 +399,15 @@ export function planFocusedRuns(
       args: [
         // A `./` prefix makes Bun treat each argument as a path, never a name filter.
         ...owned.map((file) => `./${ownerRelative(file, owner)}`),
-        ...flags,
-        ...(extraFlags.some((flag) => PARALLEL_FLAG.test(flag))
-          ? []
-          : [`--parallel=${Math.min(MAX_FOCUSED_WORKERS, owned.length)}`]),
-        ...extraFlags,
+        // Dots feed the no-output watchdog of `test:logged` while a long file
+        // passes, which `--only-failures` alone leaves silent.
+        ...withProgressDots([
+          ...flags,
+          ...(extraFlags.some((flag) => PARALLEL_FLAG.test(flag))
+            ? []
+            : [`--parallel=${Math.min(MAX_FOCUSED_WORKERS, owned.length)}`]),
+          ...extraFlags,
+        ]),
       ],
     };
   });

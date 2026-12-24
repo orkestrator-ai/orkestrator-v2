@@ -111,9 +111,13 @@ describe("planning focused runs", () => {
           "../../tests/setup-node.ts",
           "--only-failures",
           "--parallel=1",
+          "--dots",
         ],
       ],
-      [".", ["./tests/unit/inheritance-chains.test.ts", "--only-failures", "--parallel=1"]],
+      [
+        ".",
+        ["./tests/unit/inheritance-chains.test.ts", "--only-failures", "--parallel=1", "--dots"],
+      ],
     ]);
     // inheritance-chains is in the root node set (V-7): it runs without the DOM.
     expect(runs[1]!.env).toEqual({ [NODE_ONLY_TEST_ENV]: "1" });
@@ -627,6 +631,7 @@ async function withFocusedFixture(run: (root: string) => Promise<void>): Promise
       [
         "scripts/test-files.ts",
         "scripts/test-tiers.ts",
+        "scripts/test-progress-dots.ts",
         "scripts/test-report-dir.ts",
         // The root node set (V-7) the focused runner splits root files by.
         "scripts/root-test-sets.ts",

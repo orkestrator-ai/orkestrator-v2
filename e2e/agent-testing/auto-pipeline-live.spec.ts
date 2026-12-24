@@ -502,10 +502,13 @@ test.describe("Auto-pipeline on a fake model", () => {
       expect(final.completions).toBeGreaterThan(sourceCalls);
       expect(final.submissions).toMatchObject({
         convert_to_pipeline: 1,
-        submit_validation_plan: 1,
         submit_review_report: REVIEWERS,
+        submit_implementation_handover: 1,
         [VERIFY_TOOL]: 1,
       });
+      // The default order runs the test list Fix hands over, once, after the
+      // review; nothing plans validation before it.
+      expect(final.submissions).not.toHaveProperty("submit_validation_plan");
       note("fake-model-calls", { completions: final.completions, submissions: final.submissions });
       note("pipeline", {
         phase: finished.phase,

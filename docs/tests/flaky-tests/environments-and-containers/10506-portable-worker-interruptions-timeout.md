@@ -46,6 +46,19 @@ timed out the same three cases (60,074, 60,146 and 60,159 ms) with the same grou
 counts, and the owning file then passed alone in 137.3 s. The same cases failing
 twice suggests the group reproduces it on this host.
 
+## Recurrence (2026-12-24, macOS)
+
+macOS 27.2.1 arm64, 10 cores, base `ab6d099b4`, branch commit `6348d5ccc`, which
+changes how `check.sh` stops a check at its limit. The file ran as two halves
+side by side (load average 16 to 19):
+`ork-worker works against a fake engine under bash: helper` was stopped at the
+limit (60,181 ms) after 13 passing checks. The other 22 cases that ran passed.
+
+Alone, that case took 59.0 s and 57.9 s on the branch and 58.0 s with the base's
+`check.sh` and test file, so on this host it has about 2 s to spare without other
+suites of ours beside it. The complete owner then passed alone: 23 pass, 1 skip
+(no ShellCheck), 516.9 s.
+
 ## Hypothesis
 
 Load, not a hang. The part runs ten scenarios at once, each killing and

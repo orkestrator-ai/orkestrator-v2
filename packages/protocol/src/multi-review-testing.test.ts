@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import {
+  MAX_PIPELINE_VALIDATION_HISTORY,
+  type PipelineValidationSummary,
+} from "./build-pipeline.js";
 import { newChangeTestState } from "./change-tests.js";
 import {
   canRunMultiReviewTests,
   joinMultiReviewTesting,
   multiReviewFailedAfterReport,
+  multiReviewTestRound,
+  multiReviewTestStepEnded,
   multiReviewTestStepText,
   omitMultiReviewTestDetail,
   splitMultiReviewTesting,
@@ -15,6 +21,16 @@ const testing = (patch: Partial<MultiReviewTesting> = {}): MultiReviewTesting =>
   order: "after-fixes",
   ...patch,
 });
+
+const kept = (runId: string, iteration = 0, minute = 0): PipelineValidationSummary => ({
+  runId,
+  iteration,
+  status: "completed",
+  headRef: "a".repeat(40),
+  startedAt: new Date(Date.UTC(2026, 11, 24, 0, minute)).toISOString(),
+  commands: [{ id: "test-01", command: "bun test", status: "failed", exitCode: 1, durationMs: 5 }],
+});
+const history = (length: number) => Array.from({ length }, (_, index) => kept(`run-${index}`));
 
 describe("a Multi Review's Test step", () => {
   test("accepts its own fields and refuses anything else", () => {
@@ -28,6 +44,7 @@ describe("a Multi Review's Test step", () => {
           repairs: 2,
           outcome: "blocked",
           problem: "A test failed.",
+          history: history(MAX_PIPELINE_VALIDATION_HISTORY),
         }),
       ),
     ).toBe(true);
@@ -43,6 +60,8 @@ describe("a Multi Review's Test step", () => {
       { ...testing(), startedAt: "yesterday-ish" },
       { ...testing(), problem: "x".repeat(5_000) },
       { ...testing(), tests: { items: "none" } },
+      { ...testing(), history: history(MAX_PIPELINE_VALIDATION_HISTORY + 1) },
+      { ...testing(), history: [{ runId: "run-1" }] },
     ]) {
       expect(isMultiReviewTesting(bad)).toBe(false);
     }
@@ -59,9 +78,33 @@ describe("a Multi Review's Test step", () => {
     expect(joinMultiReviewTesting({ testing: testing() })).toBeUndefined();
   });
 
-  test("a list row drops the tests only", () => {
+  test("a run after another Address Findings turn is the next round", () => {
+    const fixed = (minute: number) => ({
+      stepRuntimes: { "address-findings": { startedAt: kept("", 0, minute).startedAt } },
+    });
+    expect(multiReviewTestRound({ testing: testing() }, "first")).toBe(0);
+    const review = { testing: testing({ history: [kept("first", 0, 10), kept("second", 1, 30)] }) };
+    // Its own Address Findings turn came before the newest run, then another one after it.
+    expect(multiReviewTestRound({ ...review, ...fixed(20) }, "third")).toBe(1);
+    expect(multiReviewTestRound({ ...review, ...fixed(40) }, "third")).toBe(2);
+    expect(multiReviewTestRound({ ...review, ...fixed(40) }, "second")).toBe(1);
+    expect(multiReviewTestRound(review, "third")).toBe(1);
+  });
+
+  test("has ended only with an outcome, and not while it runs again", () => {
+    expect(multiReviewTestStepEnded({})).toBe(false);
+    expect(multiReviewTestStepEnded({ testing: testing() })).toBe(false);
+    expect(multiReviewTestStepEnded({ testing: testing({ outcome: "blocked" }) })).toBe(true);
     expect(
-      omitMultiReviewTestDetail(testing({ tests: newChangeTestState(), outcome: "passed" })),
+      multiReviewTestStepEnded({ testing: testing({ outcome: "passed", active: true }) }),
+    ).toBe(false);
+  });
+
+  test("a list row drops the tests and earlier runs only", () => {
+    expect(
+      omitMultiReviewTestDetail(
+        testing({ tests: newChangeTestState(), history: history(1), outcome: "passed" }),
+      ),
     ).toEqual(testing({ outcome: "passed" }));
     expect(omitMultiReviewTestDetail(undefined)).toBeUndefined();
   });

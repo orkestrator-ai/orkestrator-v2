@@ -141,4 +141,5 @@ export {
   transcriptSessionKey,
 } from "./transcript-store.js";
 export { LEGACY_BUILD_PIPELINE_SNAPSHOT_LIMIT_BYTES, readInlineTranscript } from "./transcripts.js";
+export { summarizeValidationRun } from "./validation-history.js";
 export { readPipelineWorkerTranscript } from "./worker-transcript.js";

@@ -13,6 +13,7 @@
  * on the workflow record, so each pass re-derives what to do next.
  */
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
+import { MAX_PIPELINE_VALIDATION_HISTORY } from "@orkestrator/protocol/build-pipeline";
 import {
   blockingChangeTestFailures,
   handOverTests,
@@ -24,10 +25,12 @@ import {
 import { createLogger } from "@orkestrator/protocol/logger";
 import {
   MULTI_REVIEW_MAX_TEST_REPAIRS,
+  multiReviewTestRound,
   type MultiReviewTesting,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import type { ReviewValidationRun } from "@orkestrator/protocol/review-workflow";
+import { summarizeValidationRun } from "../build-pipeline/index.js";
 import {
   createGitEnvironmentCommandRunner,
   writeEnvironmentReviewArtifact,
@@ -73,13 +76,32 @@ export interface MultiReviewTestStepHost {
   ): void;
 }
 
+/**
+ * Keeps what the step's run gave. Called when the step ends, before the next
+ * Address Findings turn moves the round on, and when the run is dropped, with
+ * the stopped copy of it when the caller has one.
+ */
+function keepRun(workflow: MultiReviewWorkflow, run = workflow.validationRun): void {
+  const testing = workflow.testing;
+  if (!testing || !run) return;
+  const summary = summarizeValidationRun(run, multiReviewTestRound(workflow, run.id), false);
+  if (!summary) return;
+  testing.history = [
+    ...(testing.history ?? []).filter((entry) => entry.runId !== run.id),
+    summary,
+  ].slice(-MAX_PIPELINE_VALIDATION_HISTORY);
+}
+
+function dropRun(workflow: MultiReviewWorkflow, run?: ReviewValidationRun): void {
+  keepRun(workflow, run);
+  delete workflow.validationRun;
+}
+
 function forgetRun(workflow: MultiReviewWorkflow): void {
   forgetChangeTestRun({
     tests: workflow.testing?.tests,
     run: workflow.validationRun,
-    archiveRun: () => {
-      delete workflow.validationRun;
-    },
+    archiveRun: (run) => dropRun(workflow, run),
   });
 }
 
@@ -370,6 +392,7 @@ export class MultiReviewTestStep {
     const repairs = (testing.repairs ?? 0) + 1;
     delete testing.active;
     testing.completedAt = new Date().toISOString();
+    keepRun(workflow);
     this.host.queueRepair(workflow, await this.host.preExistingFailures());
     testing.repairs = repairs;
     await this.host.save(workflow);
@@ -391,6 +414,7 @@ export class MultiReviewTestStep {
     testing.completedAt = new Date().toISOString();
     testing.outcome = outcome;
     delete testing.problem;
+    keepRun(workflow);
     workflow.phase = testing.accepted || !workflow.addressFindingsLaunch ? "ready" : "interactive";
     const state = testing.tests;
     // Also for a stopped run and an unusable list: nothing is running any more.
@@ -447,9 +471,7 @@ export class MultiReviewTestStep {
         if (reference) testing.resultPackage = reference;
         else delete testing.resultPackage;
       },
-      archiveRun: () => {
-        delete workflow.validationRun;
-      },
+      archiveRun: (run) => dropRun(workflow, run),
       save: () => this.host.save(workflow),
       targetBranch: async () => workflow.targetBranch,
       limitations: async () => [],

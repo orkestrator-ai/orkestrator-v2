@@ -274,6 +274,8 @@ starts. No phase was added: while the Test step is current the phase is
 apart. A record read carries `testing` beside the snapshot, because an older
 client refuses a snapshot with a field it does not know
 ([version compatibility](version-compatibility.md)).
+`validationRun` is the newest run; `testing.history` keeps a summary of each one
+for the [work history](work-history.md#a-multi-review-with-a-test-step).
 
 **On another machine** the launching project's order travels with a
 coordinator's review (`launch_controller_multi_review`). Otherwise the project

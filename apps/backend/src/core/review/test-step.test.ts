@@ -10,6 +10,7 @@ import {
   ENGINES,
   settled,
   withTestedReview,
+  type TestedReview,
   type TestedReviewOptions,
 } from "./test-step-test-support.js";
 
@@ -134,6 +135,108 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
       expect(done.testing!.problem).toContain("src/app.test.ts");
       expect(done.autoPrLaunch).toMatchObject({ state: "skipped" });
       expect(done.autoPrLaunch!.message).toContain("src/app.test.ts");
+    });
+  });
+
+  /** The review's kept record, as a coordinator reads it. */
+  const keptRecord = async (r: TestedReview) => {
+    const { projectId } = await r.read();
+    return (await r.storage.workHistory.listRecentWork(projectId)).work;
+  };
+  /** Records belong to a project, and the bespoke fixture has none. */
+  const withProject = async (r: TestedReview) => {
+    const { projectId } = await r.read();
+    if ((await r.storage.loadProjects()).some((project) => project.id === projectId)) return;
+    await r.storage.addProject({
+      id: projectId,
+      name: "Kept records",
+      gitUrl: "https://github.com/acme/app.git",
+      localPath: null,
+      addedAt: new Date(0).toISOString(),
+      order: 0,
+    });
+  };
+
+  test("the kept record is written when the tests end, with every run of them", async () => {
+    const repo = repository();
+    repo.outcomes.set("src/app.test.ts", "failed");
+    await review(repo, { autoPr: true, findings: true }, async (r) => {
+      await withProject(r);
+      await r.settle();
+      // The report is ready, and its findings and tests are still ahead.
+      expect(await keptRecord(r)).toEqual([]);
+      await r.service.address(r.id);
+      await r.until(testing);
+      expect(await keptRecord(r)).toEqual([]);
+      const blocked = await r.settle();
+      const [failed, ...others] = await keptRecord(r);
+      expect(others).toEqual([]);
+      expect(failed).toMatchObject({
+        outcome: "failed",
+        failureKind: "tests-failed",
+        reachedStep: "tests",
+        testOrder: "after-fixes",
+        endedAt: blocked.testing!.completedAt,
+        rounds: 1,
+        tests: { runs: [{ id: blocked.validationRun!.id, round: 1, result: "failed" }] },
+      });
+
+      // The user asks for another fix: the record shows both rounds.
+      repo.outcomes.clear();
+      repo.handovers = [{ list: testList(["src/app.test.ts"]), commit: commit("c") }];
+      // Rounds are told apart by start times, which have milliseconds.
+      await Bun.sleep(3);
+      await r.service.address(r.id);
+      const done = await r.settle();
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(await keptRecord(r)).toMatchObject([
+        {
+          outcome: "completed",
+          endedAt: done.testing!.completedAt,
+          rounds: 2,
+          tests: {
+            runs: [
+              { id: blocked.validationRun!.id, round: 1, result: "failed" },
+              { id: done.validationRun!.id, round: 2, result: "passed" },
+            ],
+            selected: { files: 1, passed: expect.any(Number), failed: 0, noResult: 0 },
+          },
+        },
+      ]);
+    });
+  });
+
+  test("the kept record of a review whose tests were stopped has both runs once they end", async () => {
+    const repo = repository();
+    repo.holdRuns = true;
+    await review(repo, { autoPr: true }, async (r) => {
+      await withProject(r);
+      const running = await r.until(testing);
+      await r.service.stopValidation(r.id);
+      await r.settle();
+      expect(await keptRecord(r)).toMatchObject([
+        {
+          outcome: "failed",
+          failureKind: "tests-stopped",
+          tests: { runs: [{ result: "cancelled" }] },
+        },
+      ]);
+      repo.holdRuns = false;
+      await r.service.runTests(r.id, false);
+      const done = await r.settle();
+      // Running what was left is the same round.
+      expect(await keptRecord(r)).toMatchObject([
+        {
+          outcome: "completed",
+          rounds: 1,
+          tests: {
+            runs: [
+              { id: running.validationRun!.id, result: "cancelled" },
+              { id: done.validationRun!.id, result: "passed" },
+            ],
+          },
+        },
+      ]);
     });
   });
 

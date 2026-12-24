@@ -10,6 +10,11 @@
  * Browser-safe. See `docs/architecture/test-step.md`, "Multi Review".
  */
 import {
+  isPipelineValidationSummary,
+  MAX_PIPELINE_VALIDATION_HISTORY,
+  type PipelineValidationSummary,
+} from "./build-pipeline.js";
+import {
   changeTestSizeText,
   countChangeTests,
   isChangeTestState,
@@ -37,6 +42,12 @@ export interface MultiReviewTesting {
   tests?: ChangeTestState;
   /** The sealed results of the newest finished run. `reviewPackage` stays the reviewers' one. */
   resultPackage?: ReviewPackageReference;
+  /**
+   * What each run of the step gave, oldest first and at most
+   * {@link MAX_PIPELINE_VALIDATION_HISTORY}. `validationRun` is only the newest
+   * run; the work history reads the earlier ones here.
+   */
+  history?: PipelineValidationSummary[];
   /** The Test step is the current step, also while the review is paused or failed in it. */
   active?: true;
   startedAt?: string;
@@ -62,6 +73,31 @@ type TestedReview = { phase: string; testing?: MultiReviewTesting };
 /** Whether this review runs only its change's tests, once, after the fixes. */
 export function multiReviewTestsRunAfterFixes(workflow: Pick<TestedReview, "testing">): boolean {
   return workflow.testing !== undefined;
+}
+
+/** Whether the review's Test step has ended and nothing started it again, so the review is over. */
+export function multiReviewTestStepEnded(workflow: Pick<TestedReview, "testing">): boolean {
+  return workflow.testing?.outcome !== undefined && !workflow.testing.active;
+}
+
+/**
+ * The round of one of the step's runs, from 0: a run after another Address
+ * Findings turn belongs to the next round, and one that only finishes or
+ * repeats tests stays in its round. A run in the history keeps the round it has.
+ */
+export function multiReviewTestRound(
+  workflow: Pick<TestedReview, "testing"> & {
+    stepRuntimes?: { "address-findings"?: { startedAt: string } | undefined } | undefined;
+  },
+  runId: string,
+): number {
+  const history = workflow.testing?.history ?? [];
+  const kept = history.find((run) => run.runId === runId);
+  if (kept) return kept.iteration;
+  const last = history.at(-1);
+  if (!last) return 0;
+  const fixedAt = workflow.stepRuntimes?.["address-findings"]?.startedAt;
+  return last.iteration + (fixedAt && Date.parse(fixedAt) > Date.parse(last.startedAt) ? 1 : 0);
 }
 
 /** Whether the Test step is the review's current step (running, paused or failed). */
@@ -131,6 +167,7 @@ const KEYS = new Set<string>([
   "order",
   "tests",
   "resultPackage",
+  "history",
   "active",
   "startedAt",
   "completedAt",
@@ -156,6 +193,10 @@ export function isMultiReviewTesting(value: unknown): value is MultiReviewTestin
     testing.order === "after-fixes" &&
     (testing.tests === undefined || isChangeTestState(testing.tests)) &&
     (testing.resultPackage === undefined || isReviewPackageReference(testing.resultPackage)) &&
+    (testing.history === undefined ||
+      (Array.isArray(testing.history) &&
+        testing.history.length <= MAX_PIPELINE_VALIDATION_HISTORY &&
+        testing.history.every(isPipelineValidationSummary))) &&
     flag(testing.active) &&
     date(testing.startedAt) &&
     date(testing.completedAt) &&
@@ -172,10 +213,10 @@ export function isMultiReviewTesting(value: unknown): value is MultiReviewTestin
   );
 }
 
-/** A list row's copy: without the tests, which only the review tab shows. */
+/** A list row's copy: without the tests and earlier runs, which no list shows. */
 export function omitMultiReviewTestDetail<T>(testing: T): T {
   if (typeof testing !== "object" || testing === null) return testing;
-  const { tests: _tests, ...rest } = testing as Record<string, unknown>;
+  const { tests: _tests, history: _history, ...rest } = testing as Record<string, unknown>;
   return rest as T;
 }
 

@@ -2,7 +2,15 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { WorkRecord } from "@orkestrator/protocol/work-history";
-import { build, minute, PRIVATE, review, session, testRun } from "../work-history/test-support.js";
+import {
+  build,
+  minute,
+  PRIVATE,
+  review,
+  session,
+  testedReview,
+  testRun,
+} from "../work-history/test-support.js";
 import type { StorageService } from "./service.js";
 import {
   readStoredValue,
@@ -194,6 +202,93 @@ describe("the work history", () => {
       await Bun.sleep(5);
       await store({ ...rerun, autoPr: true });
       expect(await list(storage)).toEqual(ended);
+    });
+  });
+
+  describe("a Multi Review with a Test step", () => {
+    const waiting = { outcome: undefined, startedAt: undefined, completedAt: undefined };
+    const store = (storage: StorageService, testing = {}, overrides = {}) =>
+      storage.saveMultiReviewWorkflow(
+        "review-1",
+        "environment-1",
+        1,
+        // As stored: JSON has no undefined fields.
+        JSON.parse(JSON.stringify(testedReview(testing, overrides))),
+      );
+
+    test("is recorded when that step ends, not when its report is ready", async () => {
+      await withProject(async (storage) => {
+        const stored = () => readStoredValue(storage.getDataDir(), "work-history.json");
+        for (const [testing, overrides] of [
+          [waiting, { phase: "ready", validationRun: undefined }],
+          [waiting, { phase: "interactive", validationRun: undefined }],
+          [
+            { ...waiting, startedAt: minute(30), active: true },
+            { phase: "preparing", validationRun: testRun("run-2", 31, undefined, []) },
+          ],
+        ] as const) {
+          await store(storage, testing, overrides);
+          await storage.workHistory.sweepWorkHistory();
+          setNow(storage, Date.now() + 2 * 60 * 60 * 1_000);
+          expect(stored() ?? {}).toEqual({});
+        }
+        await store(storage);
+        const first = await list(storage);
+        expect(first).toMatchObject([
+          { outcome: "completed", reachedStep: "tests", endedAt: minute(41), waitedMs: 120_000 },
+        ]);
+        // The pull request's launch is a later save of a review that is over.
+        await store(storage, {}, { autoPr: true });
+        expect(await list(storage)).toEqual(first);
+      });
+    });
+
+    test("that runs its tests again leaves the list and ends with the new run", async () => {
+      await withProject(async (storage) => {
+        await store(storage, { outcome: "blocked" });
+        expect(await list(storage)).toMatchObject([{ outcome: "failed", endedAt: minute(41) }]);
+        await store(
+          storage,
+          { ...waiting, startedAt: minute(60), active: true },
+          { phase: "preparing" },
+        );
+        expect(await list(storage)).toEqual([]);
+        await store(
+          storage,
+          { startedAt: minute(60), completedAt: minute(70) },
+          { validationRun: testRun("run-3", 61, 69, [{ command: "mise run test" }]) },
+        );
+        expect(await list(storage)).toMatchObject([
+          { outcome: "completed", endedAt: minute(70), tests: { runs: [{ id: "run-3" }] } },
+        ]);
+      });
+    });
+
+    test("keeps its outcome when it is abandoned after the step", async () => {
+      await withProject(async (storage) => {
+        await store(storage, { outcome: "blocked" });
+        const before = await list(storage);
+        await store(storage, { outcome: "blocked" }, { phase: "cancelled" });
+        await storage.deleteMultiReviewWorkflow("review-1");
+        expect(await list(storage)).toEqual(before);
+      });
+    });
+
+    test("deleted before the step ended is stopped", async () => {
+      await withProject(async (storage) => {
+        await store(storage, waiting, { phase: "ready", validationRun: undefined });
+        await storage.deleteMultiReviewWorkflow("review-1");
+        expect(await list(storage)).toMatchObject([{ outcome: "stopped" }]);
+      });
+    });
+
+    test("recorded by the sweep ends when its step ended", async () => {
+      await withProject(async (storage) => {
+        await store(storage);
+        seedStore(storage.getDataDir(), "work-history.json", {});
+        await storage.workHistory.sweepWorkHistory();
+        expect(await list(storage)).toMatchObject([{ outcome: "completed", endedAt: minute(41) }]);
+      });
     });
   });
 

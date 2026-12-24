@@ -2683,7 +2683,7 @@ function isPipelineValidationCommandSummary(
   );
 }
 
-function isPipelineValidationSummary(value: unknown): value is PipelineValidationSummary {
+export function isPipelineValidationSummary(value: unknown): value is PipelineValidationSummary {
   return (
     isRecord(value) &&
     isNonBlankString(value.runId) &&

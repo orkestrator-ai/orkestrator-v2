@@ -16,13 +16,13 @@ take, and why" can be answered after the environments are deleted.
 | --- | --- |
 | `kind`, `id`, `projectId`, `environmentId`, `environmentName` | What it was |
 | `ticket` | Id, number (board number, Linear identifier or GitHub issue number) and title. A Multi Review has the ticket of the build that made its environment, when that build has a record |
-| `startedAt`, `endedAt`, `elapsedMs` | A Multi Review ends when its report is ready, and again when a step that ran after that ends |
+| `startedAt`, `endedAt`, `elapsedMs` | A Multi Review ends with its [Test step](#a-multi-review-with-a-test-step). One that tests before its reviewers ends when its report is ready, and again when a step that ran after that ends |
 | `outcome` | `completed`, `failed`, `cancelled`, or `stopped` when its environment or record was deleted first |
 | `reachedStep`, `failureKind` | The step it was on when it ended, never a long check running beside it, and the kind of failure |
-| `rounds`, `testOrder`, `change` | Rounds, when its tests ran, and files, additions and deletions |
+| `rounds`, `testOrder`, `change` | Rounds (of a Multi Review, of its tests), when its tests ran, and files, additions and deletions |
 | `steps` | Every step of every round with its start, end and result. Reviewers of one pass are one step with a count. A step a restart replaced is `superseded` |
 | `tests.runs` | Each test run with its commands: result, exit code, running time, waiting time, test counts |
-| `tests.selected` | In a build that tests after the fixes, how many tests were chosen and how they ended |
+| `tests.selected` | In work that tests after the fixes, how many tests were chosen and how they ended |
 | `pullRequest` | Address and state |
 
 Rules for the format:
@@ -53,16 +53,18 @@ The build and Multi Review repositories call `storage/work-history.ts` where a
 record is stored or deleted, because every path that ends or removes work passes
 there:
 
-- a save that leaves a build `complete` or `failed`, or a Multi Review `ready`,
-  `interactive`, `completed`, `cancelled` or `failed`;
+- a save that leaves a build `complete` or `failed`, or a Multi Review
+  `completed`, `cancelled` or `failed`, or `ready` or `interactive` with nothing
+  left to test;
 - when a record is deleted, alone or with its environment. This catches
   unfinished work and a pull request merged since. A Multi Review deleted alone
   is recorded right after its row goes, from the row that was removed, so the
   delete reads it once.
 
 A later write replaces the row but keeps what only an earlier one could know,
-such as the size of a change whose worktree is being removed. A Multi Review
-records no end of its own, so its end is the save that ended it. While nothing
+such as the size of a change whose worktree is being removed. Apart from its
+Test step a Multi Review records no end of its own, so its end is the save that
+ended it. While nothing
 in it has started since, later saves keep that end, and abandoning it keeps its
 outcome too: a ready review stays `completed` and a failed one `failed`.
 
@@ -89,8 +91,28 @@ ran.
 
 ## A Multi Review with a Test step
 
-`work-history/summary.ts` reads a Multi Review's tests through `TestSource`,
-which names the same fields a build has (`validationRun`, `validationHistory`,
-`changeTests`, `testOrder`), and takes every entry of `stepRuntimes`. A review
-that starts to keep them is recorded with them; until then they are absent or
-`unknown`.
+A Multi Review in the default order ends with its
+[Test step](test-step.md#multi-review), and so does its record:
+
+- **When it has ended.** Its phase alone does not say: it rests on `ready` or
+  `interactive` before its tests too. `reviewHasEnded` therefore asks for the
+  step's outcome (`multiReviewTestStepEnded`). A review whose findings wait for
+  the user, or whose Address Findings turn was stopped, has no record yet, and is
+  `stopped` if it is deleted like that. Running the tests again takes the record
+  off the list until they end.
+- **Its end** is the step's own, so launching the pull request does not move it.
+- **Its outcome** is `completed` when the step passed and `failed` when it did
+  not. `failureKind` says why: `tests-failed`, `tests-stopped` (the user stopped
+  them), `tests-unfinished` (a test gave no result) or `test-list` (the list
+  could not be used).
+- **Its test runs.** The live record's `validationRun` is only the newest run.
+  `testing.history` keeps a summary of up to 20, written when the step ends and
+  when a run is dropped, so runs before a repair or a stop are recorded with
+  their waiting and results. An earlier run has no test counts, as in a build. A
+  run after another Address Findings turn is the next round.
+- **A step that ran nothing** (no test was needed, the list could not be used, or
+  it ended before its first run) is a `tests` step without a `runId`.
+
+Two things are not in it. Only the newest Address Findings turn has times,
+because `stepRuntimes` keeps one turn per step. And restarting preparation
+starts the review over, on its live record and so in this one.

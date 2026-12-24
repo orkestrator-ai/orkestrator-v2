@@ -59,7 +59,7 @@ export type WorkStepResult = (typeof WORK_STEP_RESULTS)[number];
 const StepSchema = Schema.Struct({
   /** `setup`, `build`, `tests`, `review`, `consolidation`, `address-findings`, `verify`, `pr`, ... */
   step: text,
-  /** One-based round of the build; 1 for a Multi Review. */
+  /** One-based round of the build; of a Multi Review only its test runs have a later one. */
   round: count,
   startedAt: text,
   endedAt: text,

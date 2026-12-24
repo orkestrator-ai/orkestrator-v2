@@ -1,8 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import { isWorkRecord, WORK_HISTORY_LIMITS } from "@orkestrator/protocol/work-history";
 import { summarizeValidationRun } from "../build-pipeline/validation-history.js";
-import { MAX_WORK_RECORD_BYTES, summarizeBuild, summarizeReview } from "./summary.js";
-import { build, minute, PRIVATE, review, session, testRun } from "./test-support.js";
+import {
+  MAX_WORK_RECORD_BYTES,
+  reviewHasEnded,
+  reviewLastStartedAt,
+  summarizeBuild,
+  summarizeReview,
+} from "./summary.js";
+import {
+  build,
+  minute,
+  PRIVATE,
+  review,
+  session,
+  testedReview,
+  testItem,
+  testRun,
+} from "./test-support.js";
 
 const NOW = new Date(minute(500));
 const RECORD = { id: "pipeline-1", projectId: "project-1", environmentId: "environment-1" };
@@ -520,7 +535,7 @@ describe("a Multi Review", () => {
       reachedStep: "consolidation",
       endedAt: minute(24),
       rounds: 1,
-      testOrder: "unknown",
+      testOrder: "before-review",
       ticket: "unknown",
       waitedMs: 60_000,
     });
@@ -536,19 +551,6 @@ describe("a Multi Review", () => {
       waitedMs: 60_000,
       tests: { ran: 12, passed: "unknown", failed: "unknown", skipped: "unknown" },
     });
-  });
-
-  test("picks up a Test step's fields once a review has them", () => {
-    const record = reviewed({
-      testOrder: "after-fixes",
-      stepRuntimes: { test: { startedAt: minute(30), completedAt: minute(35) } },
-      validationHistory: [
-        { runId: "earlier", iteration: 0, status: "completed", startedAt: minute(1), commands: [] },
-      ],
-    });
-    expect(record.testOrder).toBe("after-fixes");
-    expect(record.steps.map((entry) => entry.step)).toContain("test");
-    expect(record.tests.runs.map((run) => run.id)).toEqual(["earlier", "run-1"]);
   });
 
   test("that failed, was cancelled or was deleted says where it stopped", () => {
@@ -579,6 +581,165 @@ describe("a Multi Review", () => {
       reachedStep: "review",
       endedAt: "unknown",
       elapsedMs: "unknown",
+    });
+  });
+
+  describe("with a Test step", () => {
+    const run = (extra = {}, results = [{ command: "mise run test", durationMs: 60_000 }]) =>
+      testRun("run-2", 31, 40, results, extra);
+    const tested = (testing = {}, overrides = {}, context = {}) => {
+      const workflow = testedReview(testing, overrides);
+      const record = summarizeReview(RECORD_REVIEW, workflow, {
+        now: NOW,
+        environment: ENVIRONMENT,
+        // The save that recorded it came later than the step's end.
+        endedAt: minute(50),
+        ...context,
+      });
+      expect(isWorkRecord(record)).toBe(true);
+      expect(JSON.stringify(record)).not.toContain(PRIVATE);
+      return { record, ended: reviewHasEnded(workflow) };
+    };
+
+    test("keeps the step's times, waiting and commands, and ends with it", () => {
+      const { record, ended } = tested();
+      expect(ended).toBe(true);
+      expect(record).toMatchObject({
+        outcome: "completed",
+        reachedStep: "tests",
+        testOrder: "after-fixes",
+        rounds: 1,
+        endedAt: minute(41),
+        waitedMs: 120_000,
+        tests: {
+          runs: [
+            {
+              id: "run-2",
+              result: "passed",
+              waitedMs: 120_000,
+              ranMs: 360_000,
+              commands: [{ command: "mise run test", result: "passed", exitCode: 0 }],
+            },
+          ],
+          selected: { files: 1, passed: 1, failed: 0, noResult: 0, suiteFiles: 400 },
+        },
+      });
+      expect(record).not.toHaveProperty("failureKind");
+      expect(times(record.steps)).toEqual([
+        ["preparation", minute(0), minute(3)],
+        ["review", minute(12), minute(20)],
+        ["consolidation", minute(20), minute(24)],
+        ["address-findings", minute(25), minute(30)],
+        ["tests", minute(31), minute(40)],
+      ]);
+      expect(record.steps.at(-1)).toMatchObject({ waitedMs: 120_000, runId: "run-2" });
+    });
+
+    test.each([
+      ["a test failed", "failed", {}, "failed", "tests-failed"],
+      ["a test gave no result", "incomplete", {}, "incomplete", "tests-unfinished"],
+      ["they were stopped", "incomplete", { status: "cancelled" }, "cancelled", "tests-stopped"],
+    ] as const)("has failed when %s", (_name, status, extra, result, failureKind) => {
+      const { record, ended } = tested(
+        {
+          outcome: "blocked",
+          problem: PRIVATE,
+          tests: testItem(status === "failed" ? "failed" : "unfinished"),
+        },
+        { validationRun: run(extra, [{ command: "mise run test", status } as never]) },
+      );
+      expect(ended).toBe(true);
+      expect(record).toMatchObject({
+        outcome: "failed",
+        failureKind,
+        reachedStep: "tests",
+        endedAt: minute(41),
+        tests: {
+          runs: [{ result, commands: [{ result: status }] }],
+          selected: status === "failed" ? { failed: 1, noResult: 0 } : { failed: 0, noResult: 1 },
+        },
+      });
+      expect(record.steps.at(-1)).toMatchObject({ step: "tests", result });
+    });
+
+    test("keeps the runs its repairs replaced, each in its round", () => {
+      const first = summarizeValidationRun(
+        testRun("run-1", 6, 9, [
+          { command: "mise run test", status: "failed", exitCode: 1, queuedMs: 30_000 },
+        ]),
+        0,
+        false,
+      )!;
+      // The newest run is in the history too once its step has ended.
+      const second = summarizeValidationRun(run(), 1, false)!;
+      for (const history of [[first], [first, second]]) {
+        const { record } = tested({ history });
+        expect(record).toMatchObject({ outcome: "completed", rounds: 2 });
+        expect(record.waitedMs).toBe(150_000);
+        expect(record.tests.runs).toMatchObject([
+          { id: "run-1", round: 1, result: "failed", waitedMs: 30_000 },
+          { id: "run-2", round: 2, result: "passed", waitedMs: 120_000 },
+        ]);
+        // The full run, not its summary, which counts no tests.
+        expect(record.tests.runs[1]!.commands[0]!.tests).toMatchObject({ ran: 12 });
+      }
+    });
+
+    test("says so when the step ran nothing", () => {
+      const nothing = { validationRun: undefined };
+      const passed = tested({ tests: undefined }, nothing).record;
+      expect(passed).toMatchObject({ outcome: "completed", reachedStep: "tests" });
+      expect(passed.steps.at(-1)).toMatchObject({
+        step: "tests",
+        startedAt: minute(30),
+        endedAt: minute(41),
+        result: "passed",
+      });
+      const unusable = tested(
+        { outcome: "blocked", tests: { ...testItem("pending"), listProblem: PRIVATE } },
+        nothing,
+      ).record;
+      expect(unusable).toMatchObject({ outcome: "failed", failureKind: "test-list" });
+      expect(unusable.steps.at(-1)).toMatchObject({ step: "tests", result: "incomplete" });
+    });
+
+    test("has not ended before the step has, whatever its phase says", () => {
+      const waiting = { outcome: undefined, completedAt: undefined };
+      const none = { ...waiting, startedAt: undefined, tests: undefined };
+      for (const phase of ["ready", "interactive"] as const) {
+        // Resting on its report, or after an Address Findings turn that was stopped.
+        const { record, ended } = tested(none, { phase, validationRun: undefined });
+        expect(ended).toBe(false);
+        expect(record).toMatchObject({ outcome: "stopped", reachedStep: "address-findings" });
+      }
+      for (const overrides of [
+        { phase: "preparing" },
+        { phase: "paused", pausedFromPhase: "preparing" },
+      ]) {
+        const { record, ended } = tested({ ...waiting, active: true }, overrides);
+        expect(ended).toBe(false);
+        expect(record).toMatchObject({ outcome: "stopped", reachedStep: "tests" });
+      }
+    });
+
+    test("that failed or was cancelled in the step ends there", () => {
+      const waiting = { outcome: undefined, completedAt: undefined };
+      const failed = tested({ ...waiting, active: true }, { phase: "failed", error: PRIVATE });
+      expect(failed.ended).toBe(true);
+      expect(failed.record).toMatchObject({
+        outcome: "failed",
+        reachedStep: "tests",
+        endedAt: minute(50),
+      });
+      // Cancelled before its first run started.
+      const { record } = tested(waiting, { phase: "cancelled", validationRun: undefined });
+      expect(record).toMatchObject({ outcome: "cancelled", reachedStep: "tests" });
+      expect(record.steps.at(-1)).toMatchObject({ step: "tests", result: "cancelled" });
+    });
+
+    test("last started when the step did, so running it again moves the end", () => {
+      const again = testedReview({ startedAt: minute(60) }, { validationRun: undefined });
+      expect(reviewLastStartedAt(again)).toBe(minute(60));
     });
   });
 });

@@ -15,6 +15,7 @@ import {
   checkFiniteNumber,
   checkObject,
   checkString,
+  isPlainRecord,
   joinPath,
   jsonDepthExceeds,
   type FieldValidation,
@@ -456,6 +457,18 @@ function validateDonut(spec: Record<string, unknown>, errors: FieldErrorCollecto
   });
 }
 
+/**
+ * A Chart.js config (`{type, data: {datasets}}`), the format models fall back on
+ * when they were not given ours. Only recognised to name the mistake, never converted.
+ */
+function looksLikeChartJsConfig(record: Record<string, unknown>): boolean {
+  return (
+    typeof record.type === "string" &&
+    isPlainRecord(record.data) &&
+    Array.isArray(record.data.datasets)
+  );
+}
+
 /** Validate an already-decoded value as a ChartSpecV1. */
 export function validateChartSpec(value: unknown): FieldValidation<ChartSpecV1> {
   const errors = new FieldErrorCollector();
@@ -468,8 +481,22 @@ export function validateChartSpec(value: unknown): FieldValidation<ChartSpecV1> 
     return errors.result(value as ChartSpecV1);
   }
   const record = value as Record<string, unknown>;
+  if (looksLikeChartJsConfig(record)) {
+    errors.add(
+      "$",
+      "chartjs_config",
+      "This looks like a Chart.js config, which is not supported. Use Orkestrator's chart format: schemaVersion 1 with kind, title and description",
+    );
+    return errors.result(value as ChartSpecV1);
+  }
   if (record.schemaVersion !== CHART_SCHEMA_VERSION) {
-    errors.add("schemaVersion", "unsupported_version", "Only schemaVersion 1 is supported");
+    errors.add(
+      "schemaVersion",
+      "unsupported_version",
+      record.schemaVersion === undefined
+        ? "Missing; set schemaVersion to 1"
+        : "Only schemaVersion 1 is supported",
+    );
     return errors.result(value as ChartSpecV1);
   }
   if (!checkEnum(record.kind, "kind", errors, CHART_KINDS))

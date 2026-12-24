@@ -37,6 +37,31 @@ describe("ChartSpecV1 validation", () => {
     expect(errorsOf({ ...REPRESENTATIVE_BAR_CHART, kind: "pie3d" })[0]?.path).toBe("kind");
   });
 
+  test("says a missing schema version is missing", () => {
+    const { schemaVersion: _, ...unversioned } = REPRESENTATIVE_BAR_CHART;
+    expect(errorsOf(unversioned)).toEqual([
+      {
+        path: "schemaVersion",
+        code: "unsupported_version",
+        message: "Missing; set schemaVersion to 1",
+      },
+    ]);
+  });
+
+  test("names a Chart.js config instead of blaming its schema version", () => {
+    const errors = errorsOf({
+      type: "doughnut",
+      data: {
+        labels: ["Completed", "In progress", "Backlog"],
+        datasets: [{ data: [161, 11, 74] }],
+      },
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ path: "$", code: "chartjs_config" });
+    expect(errors[0]!.message).toContain("Chart.js");
+    expect(errors[0]!.message).toContain("schemaVersion 1");
+  });
+
   test("requires exactly one point per category with explicit null for gaps", () => {
     const missing = structuredClone(REPRESENTATIVE_BAR_CHART);
     missing.series[1]!.points.pop();

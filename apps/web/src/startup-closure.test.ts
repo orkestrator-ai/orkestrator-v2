@@ -20,6 +20,7 @@ const ON_DEMAND_MODULES = [
   // Window-level observers that load just after first paint.
   "components/layout/AlertObserver.tsx",
   "components/docker/ContainerHostReachabilityNotice.tsx",
+  "components/HostUpdateBanner.tsx",
   "components/chat/MessageMarkdown.tsx",
   "components/chat/NativeMessage.tsx",
   "components/chat/native-message-search.ts",
@@ -260,6 +261,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * The failing-checks branch merged with main at 5351339ce (all of these
  * repairs) measures 875 modules and 7,545,414 bytes, under the unchanged
  * budget.
+ * Main at ef4a1752a measured 890 modules and 7,654,906 bytes, over both.
+ * Loading the host update banner just after first paint (it renders nothing
+ * and reads the update job when it mounts) left 887 modules and 7,644,705
+ * bytes with the steer recovery branch it was repaired on, under the
+ * unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

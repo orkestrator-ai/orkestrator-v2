@@ -1,7 +1,8 @@
-import { describe, expect, mock, spyOn, test } from "bun:test";
+import { describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import type { NativeAgentSessionActionOutcome } from "@orkestrator/protocol/native-agent";
-import { nativeAgentSessionStorageKey } from "./service.js";
+import { recoverableDispatchOf } from "./recoverable-dispatch.js";
+import { nativeAgentSessionStorageKey, type NativeAgentService } from "./service.js";
 import { createProviderStub, withService } from "./service-projection-test-support.js";
 import { StorageService, isPersistedNativeAgentSession } from "../storage/service.js";
 import { restoreSteeredQueueItem } from "../storage/native-deliveries.js";
@@ -43,6 +44,7 @@ async function fixture(
       send: ReturnType<typeof createProviderStub>["send"];
     },
   ) => Promise<void>,
+  options: { now?: () => number } = {},
 ) {
   let status: "dispatched" | "absent" | "unknown" = "unknown";
   let response: NativeAgentSessionActionOutcome | Error = { outcome: "applied" };
@@ -58,7 +60,7 @@ async function fixture(
     performSessionAction: perform,
   });
   await withService(
-    { prefix: "queued-steer-", provider: async () => stub.provider },
+    { prefix: "queued-steer-", provider: async () => stub.provider, ...options },
     async (context) => {
       await context.service.ensureSession(identity);
       await context.storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, item);
@@ -79,6 +81,13 @@ async function fixture(
       });
     },
   );
+}
+
+/** The parked request as the tab's state read reports it. */
+async function parkedDispatch(service: NativeAgentService) {
+  const update = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+  if (update.status !== "snapshot") throw new Error(`Unexpected ${update.status}`);
+  return update.value.recoverableDispatch;
 }
 
 async function reopened(storage: StorageService) {
@@ -163,49 +172,116 @@ describe("durable queue-to-steer handoff", () => {
     });
   });
 
-  test("a steer still being sent is reported as settling, not as a decision", async () => {
-    await fixture(async ({ service, perform }) => {
-      const sent = Promise.withResolvers<void>();
-      const answer = Promise.withResolvers<NativeAgentSessionActionOutcome>();
-      perform.mockImplementationOnce(async () => {
-        sent.resolve();
-        return answer.promise;
-      });
-      const parked = async () => {
-        const update = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
-        if (update.status !== "snapshot") throw new Error(`Unexpected ${update.status}`);
-        return update.value.recoverableDispatch;
-      };
-      const steer = service.steerQueuedPrompt({ ...identity, messageId: item.id });
-      await sent.promise;
-      try {
-        expect(await parked()).toMatchObject({ kind: "steer", status: "reconciling" });
-      } finally {
-        // A failed check must not leave the send open: cleanup waits for it.
-        answer.resolve({ outcome: "applied" });
-      }
-      await steer;
-      expect(await parked()).toBeUndefined();
-    });
+  test("a steer still being sent is reported as settling, however long the send takes", async () => {
+    const start = Date.parse("2026-12-24T12:00:00.000Z");
+    let now = start;
+    setSystemTime(new Date(start));
+    try {
+      await fixture(
+        async ({ service, perform }) => {
+          const sent = Promise.withResolvers<void>();
+          const answer = Promise.withResolvers<NativeAgentSessionActionOutcome>();
+          perform.mockImplementationOnce(async () => {
+            sent.resolve();
+            return answer.promise;
+          });
+          const steer = service.steerQueuedPrompt({ ...identity, messageId: item.id });
+          await sent.promise;
+          try {
+            for (const elapsed of [0, 34_999, 35_000, 120_000]) {
+              now = start + elapsed;
+              expect(await parkedDispatch(service)).toMatchObject({
+                kind: "steer",
+                status: "reconciling",
+              });
+            }
+          } finally {
+            // A failed check must not leave the send open: cleanup waits for it.
+            answer.resolve({ outcome: "applied" });
+          }
+          await steer;
+          expect(await parkedDispatch(service)).toBeUndefined();
+        },
+        { now: () => now },
+      );
+    } finally {
+      setSystemTime();
+    }
   });
 
-  test("an unanswered steer keeps when its send ended, also through a Retry", async () => {
-    await fixture(async ({ service, storage, setResponse }) => {
-      setResponse(new Error("Response lost"));
-      const before = Date.now();
-      await service.steerQueuedPrompt({ ...identity, messageId: item.id });
-      const unconfirmedAt = (await storage.getNativeAgentSession(key))?.pendingSteer?.unconfirmedAt;
-      expect(Date.parse(unconfirmedAt!)).toBeGreaterThanOrEqual(before);
-      expect((await service.getProjection(identity))?.recoverableDispatch).toMatchObject({
-        kind: "steer",
-        status: "reconciling",
-      });
-      await service.retryRecoverableDispatch({ ...identity, requestId: item.requestId });
-      expect((await storage.getNativeAgentSession(key))?.pendingSteer).toMatchObject({
-        state: "unknown",
-        unconfirmedAt,
-      });
-    });
+  test("a steer whose send was abandoned needs the user once the cutoff passes", async () => {
+    const start = Date.parse("2026-12-24T12:00:00.000Z");
+    let now = start;
+    setSystemTime(new Date(start));
+    try {
+      await fixture(
+        async ({ service, storage }) => {
+          // What a backend that stopped mid-send leaves: a record nothing sends.
+          await storage.reservePromptQueueSteer(key, item.id, "run-1");
+          now = start + 34_999;
+          expect(await parkedDispatch(service)).toMatchObject({ status: "reconciling" });
+          now = start + 35_000;
+          expect(await parkedDispatch(service)).toMatchObject({
+            requestId: item.requestId,
+            kind: "steer",
+            status: "action-required",
+          });
+        },
+        { now: () => now },
+      );
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("an unanswered steer counts from when its send ended, after a reload and a Retry", async () => {
+    const reserved = Date.parse("2026-12-24T12:00:00.000Z");
+    const lost = reserved + 40_000;
+    let now = reserved;
+    setSystemTime(new Date(reserved));
+    try {
+      await fixture(
+        async ({ service, storage, perform, setResponse }) => {
+          const sent = Promise.withResolvers<void>();
+          const answer = Promise.withResolvers<NativeAgentSessionActionOutcome>();
+          perform.mockImplementationOnce(async () => {
+            sent.resolve();
+            return answer.promise;
+          });
+          const steer = service.steerQueuedPrompt({ ...identity, messageId: item.id });
+          await sent.promise;
+          now = lost;
+          setSystemTime(new Date(lost));
+          answer.reject(new Error("Response lost"));
+          await steer;
+
+          const unconfirmedAt = new Date(lost).toISOString();
+          const stored = {
+            state: "unknown",
+            createdAt: new Date(reserved).toISOString(),
+            unconfirmedAt,
+          };
+          const reloaded = await (await reopened(storage)).getNativeAgentSession(key);
+          expect(reloaded?.pendingSteer).toMatchObject(stored);
+          expect(recoverableDispatchOf(reloaded!, lost + 14_999, [])?.status).toBe("reconciling");
+          expect(recoverableDispatchOf(reloaded!, lost + 15_000, [])?.status).toBe(
+            "action-required",
+          );
+          now = lost + 14_999;
+          expect(await parkedDispatch(service)).toMatchObject({ status: "reconciling" });
+          now = lost + 15_000;
+          expect(await parkedDispatch(service)).toMatchObject({ status: "action-required" });
+
+          setSystemTime(new Date(now));
+          setResponse(new Error("Response lost again"));
+          await service.retryRecoverableDispatch({ ...identity, requestId: item.requestId });
+          expect((await storage.getNativeAgentSession(key))?.pendingSteer).toMatchObject(stored);
+        },
+        { now: () => now },
+      );
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("a lost applied response cannot dispatch the item twice", async () => {

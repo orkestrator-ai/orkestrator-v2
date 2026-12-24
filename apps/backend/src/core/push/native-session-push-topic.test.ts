@@ -287,20 +287,26 @@ describe("NativeSessionPushTopic", () => {
     topic.dispose();
   });
 
-  test.each(["running", "idle"])(
-    "a settling dispatch keeps a %s session on a timer, because time alone ends it",
-    async (phase) => {
+  test.each([
+    ["revisions", "running", NATIVE_SESSION_OBSERVE_RESPONSIVE_MS],
+    ["revisions", "idle", NATIVE_SESSION_OBSERVE_IDLE_MS],
+    ["hints", "idle", NATIVE_SESSION_OBSERVE_IDLE_MS],
+  ] as const)(
+    "on a %s bridge a settling dispatch keeps a %s session on a timer, because time alone ends it",
+    async (bridge, phase, cadenceMs) => {
       const clock = new ManualClock();
       const published: string[][] = [];
+      let reads = 0;
       let status: "reconciling" | "action-required" = "reconciling";
       const model = { transcript: 1, state: 1, phase };
       const topic = new NativeSessionPushTopic({
         timers: clock,
         now: () => clock.now(),
         sessionExists: async () => true,
-        canWakeFromBridge: () => "revisions",
+        canWakeFromBridge: () => bridge,
         publish: (_key, _stamp, parts) => published.push([...parts]),
         readLiveUpdate: async (input) => {
+          reads += 1;
           const update = liveUpdate(model, input);
           if (update.state.status === "snapshot") {
             Object.assign(update.state.value, {
@@ -317,11 +323,25 @@ describe("NativeSessionPushTopic", () => {
       await flushMicrotasks();
       published.length = 0;
 
+      // Reads that find nothing new leave it settling, so they go on.
+      for (let unchanged = 1; unchanged <= 5; unchanged += 1) {
+        await clock.advanceAsync(cadenceMs);
+        await flushMicrotasks();
+        expect(reads).toBe(1 + unchanged);
+      }
+      expect(published).toEqual([]);
+
       status = "action-required";
       model.state = 2;
-      await clock.advanceAsync(NATIVE_SESSION_OBSERVE_IDLE_MS);
+      await clock.advanceAsync(cadenceMs);
       await flushMicrotasks();
       expect(published).toEqual([["state"]]);
+
+      // Settled: the bridge's hints and the backstop are enough again.
+      const settledReads = reads;
+      await clock.advanceAsync(NATIVE_SESSION_BRIDGE_BACKSTOP_MS - 1);
+      await flushMicrotasks();
+      expect(reads).toBe(settledReads);
       topic.dispose();
     },
   );

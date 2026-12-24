@@ -249,10 +249,11 @@ A parked record is not yet a problem. The projection's `recoverableDispatch`
 says `reconciling` while it may still settle by itself and `action-required`
 once only Retry or Discard can resolve it (`native-agent/recoverable-dispatch.ts`,
 also used by the public session summary). A prompt gets 15 seconds from its
-send. A steer's record is saved before the provider is asked, so while the send
-runs it stays `reconciling`, up to the bridge's request limit plus 5 seconds;
-an unanswered one then gets 15 seconds from when its send ended
-(`unconfirmedAt`). The tab locks Send meanwhile, shows nothing for the first
+send. A steer's record is saved before the provider is asked, so it stays
+`reconciling` for as long as this backend is sending it, however many requests
+that takes; one nothing is sending any more (the backend stopped mid-send)
+needs the user 35 seconds after it was saved. An unanswered one gets 15 seconds
+from when its send ended (`unconfirmedAt`). The tab locks Send meanwhile, shows nothing for the first
 2 seconds and then "Confirming delivery…". Time alone ends the wait, which no
 provider hint announces, so a session with a `reconciling` record keeps its
 timed reads instead of a back-off or the bridge backstop.

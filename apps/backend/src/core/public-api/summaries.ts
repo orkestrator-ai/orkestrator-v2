@@ -142,8 +142,9 @@ export function publicSessionSummary(
   session: PersistedNativeAgentSession | null,
   activity: PublicSessionActivity,
   pendingInteractionCount: number | null,
+  sendingSteerIds: readonly string[],
 ): PublicSessionSummary {
-  const pending = session ? recoverableDispatchOf(session, Date.now()) : undefined;
+  const pending = session ? recoverableDispatchOf(session, Date.now(), sendingSteerIds) : undefined;
   const goal = session ? sessionGoal(session) : undefined;
   return {
     id: encodePublicSessionId(environmentId, tab.tabId),

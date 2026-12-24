@@ -14,10 +14,13 @@ function promptStatus(createdAt: string) {
     requestId: "prompt-1",
     createdAt,
   } as PersistedNativeAgentPendingDispatch;
-  return recoverableDispatchOf({ pendingDispatch }, now)?.status;
+  return recoverableDispatchOf({ pendingDispatch }, now, [])?.status;
 }
 
-function steerStatus(steer: Partial<PersistedNativeAgentPendingSteer>) {
+function steerStatus(
+  steer: Partial<PersistedNativeAgentPendingSteer>,
+  sendingSteerIds: readonly string[] = [],
+) {
   const pendingSteer: PersistedNativeAgentPendingSteer = {
     requestId: "steer-1",
     text: "Keep it small",
@@ -27,12 +30,12 @@ function steerStatus(steer: Partial<PersistedNativeAgentPendingSteer>) {
     createdAt: ago(0),
     ...steer,
   };
-  return recoverableDispatchOf({ pendingSteer }, now)?.status;
+  return recoverableDispatchOf({ pendingSteer }, now, sendingSteerIds)?.status;
 }
 
 describe("recoverableDispatchOf", () => {
   test("reports nothing for a session with no parked record", () => {
-    expect(recoverableDispatchOf({}, now)).toBeUndefined();
+    expect(recoverableDispatchOf({}, now, [])).toBeUndefined();
   });
 
   test("gives a prompt a grace window before it needs the user", () => {
@@ -40,7 +43,16 @@ describe("recoverableDispatchOf", () => {
     expect(promptStatus(ago(15_000))).toBe("action-required");
   });
 
-  test("a steer that is still being sent never needs the user", () => {
+  test("a steer that is still being sent never needs the user, however long it takes", () => {
+    const old = { createdAt: ago(10 * DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS) };
+    expect(steerStatus(old, ["steer-1"])).toBe("reconciling");
+    // Another steer's send says nothing about this one.
+    expect(steerStatus(old, ["steer-2"])).toBe("action-required");
+    // Once its send has ended unanswered, the grace window decides.
+    expect(steerStatus({ ...old, state: "unknown" }, ["steer-1"])).toBe("action-required");
+  });
+
+  test("an abandoned send outlasts one bridge request before it is offered", () => {
     expect(steerStatus({ createdAt: ago(0) })).toBe("reconciling");
     expect(steerStatus({ createdAt: ago(DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS) })).toBe("reconciling");
   });

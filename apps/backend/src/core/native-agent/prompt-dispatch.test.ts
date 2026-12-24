@@ -161,6 +161,8 @@ function harness(
     promptQueues: {
       withSessionMutationIntent: fence("intent"),
       withSessionMutationFence: fence("mutation"),
+      withSteerSend: (input: unknown, requestId: string, run: () => Promise<unknown>) =>
+        fence(`send:${requestId}`)(input, run),
       withSessionWorkFence: fence("work"),
       scheduleAmbiguousSteerSettle: () => undefined,
     } as unknown as NativeAgentPromptDispatchHost["promptQueues"],
@@ -505,7 +507,7 @@ describe("NativeAgentPromptDispatch", () => {
     expect(events).not.toContain("intent:enter");
   });
 
-  test("a steer takes the mutation fence around its storage lease", async () => {
+  test("a steer's send is marked around its storage lease, and a Retry only fenced", async () => {
     const { dispatch, events, provider } = harness();
     provider.performSessionAction = async () => {
       events.push("steer");
@@ -527,12 +529,18 @@ describe("NativeAgentPromptDispatch", () => {
     );
     expect(outcome).toEqual({ outcome: "applied" });
     expect(events).toEqual([
-      "mutation:enter",
+      "send:steer-1:enter",
       "steer-lease:enter",
       "steer",
       "steer-lease:exit",
-      "mutation:exit",
+      "send:steer-1:exit",
     ]);
+    events.length = 0;
+    await dispatch.dispatchPersistedSteer(provider, "provider-session", sessionKey, pending, {
+      requirePending: true,
+    });
+    expect(events[0]).toBe("mutation:enter");
+    expect(events.at(-1)).toBe("mutation:exit");
   });
 
   test("a steer for a replaced provider session is cleared without a provider call", async () => {

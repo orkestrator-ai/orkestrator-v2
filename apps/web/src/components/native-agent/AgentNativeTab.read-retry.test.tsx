@@ -30,6 +30,7 @@ import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore"
 import { nativeComposeDraft, nativeComposeStore } from "@/stores/nativeComposeStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
+import { holdTimeouts } from "./held-timeouts.test-support";
 import { installSessionWaitClock } from "./session-wait-clock.test-support";
 
 interface TestMessage {
@@ -392,10 +393,20 @@ describe("AgentNativeTab read Retry", () => {
     expect(screen.getByRole("button", { name: "Discard" }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
     fallbackStateRead = parkedSteer("steer-2", "reconciling");
-    await pollUntil(clock, () =>
-      expect(screen.queryByText(/Could not confirm the retry/) === null).toBe(true),
-    );
-    expect(screen.queryByRole("button", { name: "Retry steer" }) === null).toBe(true);
+    // How long a dispatch must stay unconfirmed before the tab mentions it.
+    const delay = holdTimeouts(2_000);
+    try {
+      await pollUntil(clock, () =>
+        expect(screen.queryByText(/Could not confirm the retry/) === null).toBe(true),
+      );
+      expect(screen.queryByRole("button", { name: "Retry steer" }) === null).toBe(true);
+      expect(screen.queryByText(/Confirming delivery with/) === null).toBe(true);
+      // The lock is explained even though the retry before it failed.
+      act(() => delay.elapse());
+      expect(screen.getByText(/Confirming delivery with/)).toBeTruthy();
+    } finally {
+      delay.restore();
+    }
     fireEvent.keyDown(composer, { key: "Enter" });
     expect(dispatched).toEqual([]);
     expect(currentDraft().text).toBe("Next request");

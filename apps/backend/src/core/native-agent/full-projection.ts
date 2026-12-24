@@ -430,6 +430,11 @@ export class NativeAgentFullProjection {
           generation: savedGeneration,
         };
       }
+      // `key` may name the detail-recovery view, not the session.
+      const sendingSteerIds =
+        this.host.sendingSteerIds?.(
+          nativeAgentSessionStorageKey(input.environmentId, input.agent, input.logicalSessionKey),
+        ) ?? [];
       const resolved = resolvedSession ?? (await this.host.resolveProjectionSession(input));
       if (!resolved) {
         if ((this.context.projectionEpochs.get(key) ?? 0) === epoch) {
@@ -759,7 +764,11 @@ export class NativeAgentFullProjection {
       }
       if (!resolved.transient) this.host.watchWaitingSteers(resolved.session);
       const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
-      const recoverableDispatch = recoverableDispatchOf(resolved.session, this.host.now());
+      const recoverableDispatch = recoverableDispatchOf(
+        resolved.session,
+        this.host.now(),
+        sendingSteerIds,
+      );
       const retiredDispatch = projectedRetiredDispatch(
         input.agent,
         resolved.session,

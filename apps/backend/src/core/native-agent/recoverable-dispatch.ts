@@ -15,20 +15,25 @@ import type { PersistedNativeAgentSession } from "../models.js";
 const UNCONFIRMED_GRACE_MS = 15_000;
 
 /**
- * How long a steer may still be on its way to the provider. Its record is
- * saved before the provider is asked, so a read during the send always sees
- * it, and a long conversation can take seconds to answer. Past the bridge's
- * 30 s request limit (`DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS`; the test holds the
- * two together) nothing is in flight any more: the backend stopped mid-send,
- * and only Retry or Discard resolves the record.
+ * How long a `prepared` steer that nothing here is sending may stay
+ * `reconciling`. Its record is saved before the provider is asked, so a read
+ * during the send always sees it. A send can make several requests, each with
+ * its own limit, so its age never ends the wait while this process is still
+ * sending it. Once abandoned (the backend stopped mid-send) only Retry or
+ * Discard resolves the record. The window outlasts one bridge request
+ * (`DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS`; the test holds the two together).
  */
-const STEER_SEND_LIMIT_MS = 35_000;
+const ABANDONED_STEER_SEND_MS = 35_000;
 
 type ParkedSession = Pick<PersistedNativeAgentSession, "pendingDispatch" | "pendingSteer">;
 
 /**
  * The prompt or steer that holds this session, and whether it is still
  * settling (`reconciling`) or needs the user (`action-required`).
+ *
+ * `sendingSteerIds` are the steers this process is sending. Take them before
+ * loading the session: a send that ends in between then still reads as
+ * settling, rather than its `prepared` record reading as abandoned.
  *
  * An unparseable or future-dated timestamp needs the user: a decision they can
  * make beats a record that can never leave the reconciling state. A timestamp
@@ -38,6 +43,7 @@ type ParkedSession = Pick<PersistedNativeAgentSession, "pendingDispatch" | "pend
 export function recoverableDispatchOf(
   { pendingDispatch, pendingSteer }: ParkedSession,
   now: number,
+  sendingSteerIds: readonly string[],
 ):
   | (NativeAgentRecoverableDispatch &
       Required<Pick<NativeAgentRecoverableDispatch, "kind" | "status">>)
@@ -59,7 +65,9 @@ export function recoverableDispatchOf(
     kind: "steer",
     status:
       state === "prepared"
-        ? statusWithin(createdAt, STEER_SEND_LIMIT_MS, now)
+        ? sendingSteerIds.includes(requestId)
+          ? "reconciling"
+          : statusWithin(createdAt, ABANDONED_STEER_SEND_MS, now)
         : statusWithin(unconfirmedAt ?? createdAt, UNCONFIRMED_GRACE_MS, now),
   };
 }

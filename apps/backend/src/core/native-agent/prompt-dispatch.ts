@@ -166,6 +166,7 @@ export interface NativeAgentPromptDispatchHost {
     | "scheduleAmbiguousSteerSettle"
     | "withSessionMutationFence"
     | "withSessionMutationIntent"
+    | "withSteerSend"
     | "withSessionWorkFence"
   >;
   observations: Pick<NativeAgentObservationBroker, "beginDispatch" | "recordDispatchAccepted">;
@@ -1579,31 +1580,31 @@ export class NativeAgentPromptDispatch {
         await this.host.storage.clearPendingNativeAgentSteer(key, pending.requestId);
         return { outcome: "mismatch" };
       }
-      const outcome = await this.host.promptQueues.withSessionMutationFence(
-        {
-          environmentId: session.environmentId,
-          agent: session.agent,
-          logicalSessionKey: session.logicalSessionKey,
-        },
-        () =>
-          this.host.storage.dispatchNativeAgentSteerOnce(
-            key,
-            pending,
-            () =>
-              provider.performSessionAction!(providerSessionId, {
-                kind: "steer",
-                text: pending.text,
-                requestId: pending.requestId,
-                expectedRunId: pending.expectedRunId,
-                ...(pending.origin ? { origin: pending.origin } : {}),
-                ...(pending.interrupt ? { interrupt: true as const } : {}),
-              }),
-            options,
-          ),
-        // A state read that starts before this steer must still see it when
-        // it hands off its identity write (`progressive-session-state.ts`).
-        { steer: true },
-      );
+      const input = {
+        environmentId: session.environmentId,
+        agent: session.agent,
+        logicalSessionKey: session.logicalSessionKey,
+      };
+      const send = () =>
+        this.host.storage.dispatchNativeAgentSteerOnce(
+          key,
+          pending,
+          () =>
+            provider.performSessionAction!(providerSessionId, {
+              kind: "steer",
+              text: pending.text,
+              requestId: pending.requestId,
+              expectedRunId: pending.expectedRunId,
+              ...(pending.origin ? { origin: pending.origin } : {}),
+              ...(pending.interrupt ? { interrupt: true as const } : {}),
+            }),
+          options,
+        );
+      // A state read that starts before this steer must still see it when it
+      // hands off its identity write (`progressive-session-state.ts`).
+      const outcome = options.requirePending
+        ? await this.host.promptQueues.withSessionMutationFence(input, send, { steer: true })
+        : await this.host.promptQueues.withSteerSend(input, pending.requestId, send);
       if (outcome.outcome === "applied" && outcome.reading === "waiting") {
         this.host.wakeWaitingSteers(session);
       }

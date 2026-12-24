@@ -143,6 +143,11 @@ export class NativeAgentProgressiveSessionState {
     timer: ProgressiveReadPhaseTimer,
     awaitModelCatalog: boolean,
   ): Promise<NativeAgentSessionStateView | null> {
+    const sendingSteers = () =>
+      this.host.sendingSteerIds?.(
+        nativeAgentSessionStorageKey(input.environmentId, input.agent, input.logicalSessionKey),
+      ) ?? [];
+    let sendingSteerIds = sendingSteers();
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
     const advertisedCapabilities = nativeCapabilities(input.agent);
@@ -209,13 +214,16 @@ export class NativeAgentProgressiveSessionState {
     // snapshot. A steer that began since has persisted its record under the
     // lease before delivering, so read it again rather than publish a state
     // that hides the request now blocking the composer.
-    const parked =
+    let parked: Awaited<ReturnType<typeof this.latestParkedRecord>> = resolved.session;
+    if (
       !input.seedSession &&
       !resolved.session.pendingDispatch &&
       !resolved.session.pendingSteer &&
       steerInFlight()
-        ? await this.latestParkedRecord(resolved.key, resolved.session)
-        : resolved.session;
+    ) {
+      sendingSteerIds = sendingSteers();
+      parked = await this.latestParkedRecord(resolved.key, resolved.session);
+    }
     const commandRevision = (snapshot as ProviderSessionStateSnapshot).commandCatalogueRevision;
     if (!input.seedSession && commandRevision !== undefined) {
       this.catalogs.observeCommandRevision(
@@ -335,7 +343,7 @@ export class NativeAgentProgressiveSessionState {
     }
     if (!input.seedSession) this.host.watchWaitingSteers(resolved.session);
     const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
-    const recoverableDispatch = recoverableDispatchOf(parked, this.host.now());
+    const recoverableDispatch = recoverableDispatchOf(parked, this.host.now(), sendingSteerIds);
     const retiredDispatch = projectedRetiredDispatch(
       input.agent,
       resolved.session,

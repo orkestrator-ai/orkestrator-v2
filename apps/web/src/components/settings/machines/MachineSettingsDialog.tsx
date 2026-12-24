@@ -41,7 +41,7 @@ import { DeviceConnectionSection, SaveOnDeviceForm } from "./DeviceConnectionSec
 import { WorkerGitHubSection } from "./WorkerGitHubSection";
 import { NodeRoutesSection } from "./NodeRoutesSection";
 import { machineInvoke } from "./machine-access";
-import type { MachineEntry } from "./machine-list";
+import { machineConnectedNow, type MachineEntry } from "./machine-list";
 import { MachineSection, MachineStatusDot, errorText, formatMachineTime } from "./machine-ui";
 import type { ConnectionsApi } from "./useMachines";
 import { MachineDiagnostics } from "./MachineDiagnostics";
@@ -419,10 +419,11 @@ function StatusSection({
     rows.push({ label: "Mode", value: MODE_TEXT[node.connection.remoteMode] });
   }
   if (snapshot) rows.push({ label: "Orkestrator", value: snapshot.version });
-  const lastConnected = formatMachineTime(machine.lastConnectedAt);
   rows.push({
     label: "Last connected",
-    value: machine.role === "self" && machine.connected ? "Now" : (lastConnected ?? "Never"),
+    value: machineConnectedNow(machine)
+      ? "Now"
+      : (formatMachineTime(machine.lastConnectedAt) ?? "Never"),
   });
   const lastHello = formatMachineTime(connection?.lastHelloAt);
   if (lastHello) rows.push({ label: "Last handshake", value: lastHello });

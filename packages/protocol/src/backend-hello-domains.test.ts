@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   domainRange,
   isPreContract,
@@ -270,3 +270,28 @@ describe("hellos from published releases", () => {
     });
   }
 });
+
+for (const [elapsedMs, latencyMs] of [
+  [0, 1],
+  [0.2, 1],
+  [1.4, 1],
+  [4.8, 5],
+  [12.3, 12],
+] as const) {
+  test(`a hello that took ${elapsedMs} ms reports a round trip of ${latencyMs} ms`, async () => {
+    let now = 100;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const outcome = await checkBackendRoute("http://127.0.0.1:1", "token", {
+        timeoutMs: 1_000,
+        fetchImpl: (async () => {
+          now += elapsedMs;
+          return Response.json(hello());
+        }) as unknown as typeof fetch,
+      });
+      expect(outcome.latencyMs).toBe(latencyMs);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}

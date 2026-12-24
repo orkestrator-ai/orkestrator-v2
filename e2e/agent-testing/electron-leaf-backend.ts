@@ -1,5 +1,5 @@
 import { expect } from "./electron-fixtures";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -40,6 +40,8 @@ export interface LeafNames {
   readonly name?: string;
   /** Its one environment's name (default `leaf-env`). */
   readonly environmentName?: string;
+  /** Receives the backend's process at once, so a caller can stop one whose setup then fails. */
+  readonly onSpawn?: (child: ChildProcess) => void;
 }
 
 /** A standalone backend from source: the leaf the desktop's command node attaches. */
@@ -77,6 +79,7 @@ export async function startLeaf(root: string, names: LeafNames = {}) {
       },
     },
   );
+  names.onSpawn?.(child);
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("the leaf did not start")), 90_000);
     let buffer = "";

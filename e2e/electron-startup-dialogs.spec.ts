@@ -1,12 +1,24 @@
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { EventEmitter } from "node:events";
-import { dismissStartupDialogs } from "./agent-testing/electron-startup-dialogs";
+import {
+  dismissStartupDialogs,
+  STARTUP_DIALOG_BUTTONS,
+} from "./agent-testing/electron-startup-dialogs";
+
+/** Spelled out, not read from the helper, so a mistyped or dropped label fails here. */
+const DISMISS_LABELS = [
+  "Continue without Docker",
+  "Continue without GitHub CLI",
+  "Continue without Claude",
+];
 
 test("startup dialog handlers dismiss delayed notices in existing and new windows", async ({
   context,
   page,
 }) => {
+  // A label added to the helper has to be exercised below too.
+  expect([...STARTUP_DIALOG_BUTTONS].sort()).toEqual([...DISMISS_LABELS].sort());
   // Only the window catalogue is substituted. Locator handlers and actionability
   // checks run in Chromium, just as they do on Electron's Playwright Pages.
   const windows = new EventEmitter();
@@ -18,7 +30,7 @@ test("startup dialog handlers dismiss delayed notices in existing and new window
       <button id="workspace" onclick="this.textContent='Workspace ready'">Workspace</button>
       <div id="notices"></div>
     `);
-    for (const button of ["Continue without Docker", "Continue without GitHub CLI"]) {
+    for (const button of DISMISS_LABELS) {
       await window.locator("#notices").evaluate((element, label) => {
         element.innerHTML = `<div role="dialog"><button onclick="this.parentElement.remove()">${label}</button></div>`;
       }, button);

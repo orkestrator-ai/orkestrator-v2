@@ -29,6 +29,7 @@ export default defineConfig({
     "keep-awake-electron.spec.ts",
     "application-menu-electron.spec.ts",
     "electron-main.spec.ts",
+    "machine-names-electron.spec.ts",
     "electron-cleanup.spec.ts",
     "headless-stop-electron.spec.ts",
     "quit-signals-electron.spec.ts",

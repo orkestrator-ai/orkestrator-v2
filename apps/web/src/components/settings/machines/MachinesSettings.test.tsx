@@ -1284,6 +1284,23 @@ describe("Machine settings", () => {
     expect((await build.findByTestId("machine-ping")).textContent).toMatch(/^\d+ ms$/);
   });
 
+  test("this device's own connected machine is never shown as never connected", async () => {
+    install({ nodes: [] });
+    installDesktop({
+      ...desktopList,
+      activeConnectionId: "build",
+      connections: [
+        { ...desktopList.connections[0]!, backendId: "bk_mac" as never, active: false },
+        { ...desktopList.connections[1]!, active: true, transport: "connected" },
+      ].map((connection) => ({ ...connection, transport: "connected" as const })),
+    });
+    await renderPage();
+
+    expect(within(row("Local")).getByText("Connected now")).toBeTruthy();
+    const status = within(within(await openSettings("Local")).getByTestId("machine-status"));
+    expect(status.getByText("Last connected").nextElementSibling?.textContent).toBe("Now");
+  });
+
   test("edits addresses and the token the command node uses, without showing the saved token", async () => {
     const backend = install();
     installDesktop();

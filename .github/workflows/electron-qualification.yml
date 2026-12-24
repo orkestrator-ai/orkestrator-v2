@@ -66,6 +66,12 @@ jobs:
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n' \
             | sudo tee /etc/apt/apt.conf.d/99orkestrator-ci-timeouts >/dev/null
           bunx playwright install --with-deps chromium
+      # The runner has no agent CLI, and the specs' profiles download none. The
+      # Cursor bridge is the one agent that runs from the checkout; without it
+      # every window opens under the "AI CLI required" dialog. `dev:test` builds
+      # the bridges for the same reason.
+      - name: Build the bridges
+        run: mise run build:bridges
       # The local gateway transport spec starts the built backend and renderer.
       - name: Build the backend and renderer
         run: |

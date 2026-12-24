@@ -2474,14 +2474,19 @@ The toolbar shows the canonical path, branch, upstream freshness, ahead/behind
 state, local changes, and any retained Git error. On a phone it is a single
 line that never wraps: **?**, Refresh, the branch, its status, Sync when it
 applies, and Pause. The branch and status shorten to fit, and the **?** menu
-shows both in full. The status is green only when the checkout has nothing to
-bring in. A failed update (**Update failed**) stays shown, with its reason,
-until the checkout catches up or changes branch: a later successful fetch does
-not clear it, though a failed one replaces it. When a Git `.lock` file is what
-refused the update, the reason names the file and, once it is ten minutes old,
-since when; Orkestrator never deletes it, because a live Git process may own it
-(`git/lock-failure.ts`). **Refresh** fetches remote state. **Sync** performs only a fast-forward pull. Branch switching and sync are
-disabled for conflicted repositories, an ongoing merge or rebase, an occupied
+shows both in full. The status is green only when the checkout was compared with
+an upstream and has nothing to bring in; without that comparison it has no mark.
+A failed update (**Update failed**) stays shown, with its reason, until the
+checkout is known to have caught up, or changes branch. A later successful fetch
+does not clear it, and an unknown behind count does not either. A failed fetch
+or switch is shown in its place, and the update's reason returns with the next
+successful fetch (`failedUpdate` in `ProjectGitStatus`). When one of the
+checkout's own Git `.lock` files refused the update or switch, the reason names
+the file and, once it is ten minutes old, since when; each status read checks the
+file again, so the advice changes when the lock ages or goes. Orkestrator never
+deletes it, because a live Git process may own it (`git/lock-failure.ts`).
+**Refresh** fetches remote state. **Sync** performs only a fast-forward pull.
+Branch switching and sync are disabled for conflicted repositories, an ongoing merge or rebase, an occupied
 worktree branch, or an active coordinator turn. A dirty checkout blocks sync,
 but the branch picker remains available and asks the user to confirm discarding
 tracked and untracked changes before switching. A branch without an upstream is

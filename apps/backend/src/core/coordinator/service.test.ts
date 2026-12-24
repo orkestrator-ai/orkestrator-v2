@@ -26,6 +26,7 @@ import * as remoteGit from "../git/noninteractive-env.js";
 import { ProjectGitService } from "../project-git-service.js";
 import { createEnvironment, createProject, StorageService } from "../storage/service.js";
 import { readStoredValue, seedStore, writeLegacyStore } from "../storage/test-support.js";
+import * as shell from "../shell.js";
 import { runCommand } from "../shell.js";
 import { prepareCoordinatorCodexHome } from "../commands/servers.js";
 import { coordinatorRuntimeId, type CoordinatorSnapshot } from "@orkestrator/protocol/coordinator";
@@ -1220,6 +1221,67 @@ describe("project coordinator", () => {
     expect(await fs.readFile(path.join(checkout, "newer.txt"), "utf8")).toBe(
       "added after prepare\n",
     );
+  });
+
+  test("a discard confirmation covers the content of tracked files, not their timestamps", async () => {
+    const { project, git } = await discardFixture();
+    const readme = path.join(checkout, "README.md");
+    const binary = path.join(checkout, "image.bin");
+    await fs.writeFile(binary, Buffer.from([0, 1, 2, 3]));
+    await runCommand("git", ["add", "image.bin"], { cwd: checkout });
+    await runCommand("git", ["commit", "-m", "binary"], { cwd: checkout });
+    const original = await fs.readFile(readme, "utf8");
+    await fs.writeFile(path.join(checkout, "untracked.txt"), "untracked\n");
+    const touch = (seconds: number) =>
+      Promise.all([readme, binary].map((file) => fs.utimes(file, seconds, seconds)));
+    const attempt = async (change: () => Promise<unknown>) => {
+      const { token } = await git.prepareSwitchBranch(project.id, "refs/heads/other");
+      await change();
+      return git.switchBranch(project.id, "refs/heads/other", { confirmationToken: token });
+    };
+
+    // Only touched when confirmed, then edited: the preview never showed that edit.
+    await touch(1_700_000_000);
+    await expect(attempt(() => fs.writeFile(readme, "new edit\n"))).rejects.toThrow(
+      "checkout changed after confirmation",
+    );
+    expect(await fs.readFile(readme, "utf8")).toBe("new edit\n");
+    // Already modified when confirmed, then edited again.
+    await expect(attempt(() => fs.writeFile(readme, "newer edit\n"))).rejects.toThrow(
+      "checkout changed after confirmation",
+    );
+    expect(await fs.readFile(readme, "utf8")).toBe("newer edit\n");
+    // The same for a binary file, which a patch does not spell out.
+    await fs.writeFile(binary, Buffer.from([0, 9, 9, 9]));
+    await expect(attempt(() => fs.writeFile(binary, Buffer.from([0, 8, 8, 8])))).rejects.toThrow(
+      "checkout changed after confirmation",
+    );
+    expect([...(await fs.readFile(binary))]).toEqual([0, 8, 8, 8]);
+    expect(await fs.readFile(path.join(checkout, "untracked.txt"), "utf8")).toBe("untracked\n");
+
+    // A new timestamp alone is no change, so the confirmation still holds.
+    await fs.writeFile(readme, original);
+    await fs.writeFile(binary, Buffer.from([0, 1, 2, 3]));
+    expect(await attempt(() => touch(1_700_000_100))).toMatchObject({ branch: "other" });
+  });
+
+  test("changes that cannot be read refuse a discard confirmation", async () => {
+    const { project, git } = await discardFixture();
+    await fs.writeFile(path.join(checkout, "README.md"), "kept\n");
+    const original = shell.runCommand;
+    const command = spyOn(shell, "runCommand").mockImplementation(
+      async (executable, args = [], options) => {
+        if (args.includes("--full-index")) throw new shell.CommandFailedError("read failed");
+        return original(executable, args, options);
+      },
+    );
+    try {
+      await expect(git.prepareSwitchBranch(project.id, "refs/heads/other")).rejects.toThrow(
+        "changes could not be read",
+      );
+    } finally {
+      command.mockRestore();
+    }
   });
 
   test("bound discard confirmations refuse reused tokens", async () => {

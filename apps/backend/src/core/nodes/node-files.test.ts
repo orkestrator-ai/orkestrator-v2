@@ -2,7 +2,7 @@ import { GIT_FSMONITOR_DISABLED_ARGS, LOCK_FREE_GIT_READ_ARGS } from "../git/fsm
 import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, symlink, mkdir, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, symlink, mkdir, readdir, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -287,6 +287,33 @@ describe("environmentDetails fsmonitor fallback", () => {
 });
 
 describe("CO-06 interrogating an environment's diff, files and tests", () => {
+  test("a file that was only touched is not part of the diff", async () => {
+    const files = {
+      "text.txt": "same\n",
+      "touched.bin": Buffer.from([0, 1, 2, 3]),
+      "changed.bin": Buffer.from([0, 1, 2, 3]),
+    };
+    const a = await node("touched", files);
+    const git = (args: string[]) => shell.runCommand("git", args, { cwd: a.checkout });
+    await git(["init", "-q", "-b", "main"]);
+    await git(["add", "."]);
+    await git(["-c", "user.email=qa@example.com", "-c", "user.name=QA", "commit", "-qm", "init"]);
+    for (const file of Object.keys(files))
+      await utimes(path.join(a.checkout, file), 1_700_000_000, 1_700_000_000);
+    const read = async () =>
+      (await a.files.environmentDetails({ environmentId: "e1", include: ["diff"] })).diff;
+    expect(await read()).toEqual({ status: "", stat: "", patch: "", truncated: false });
+
+    // A real change of the same size is listed the same way, and stays.
+    await Bun.write(path.join(a.checkout, "changed.bin"), Buffer.from([0, 9, 9, 9]));
+    const diff = (await read()) as { status: string; stat: string; patch: string };
+    expect(diff.status).toBe(" M changed.bin\n");
+    expect(diff.stat).toContain("changed.bin | Bin 4 -> 4 bytes");
+    expect(diff.stat).toContain(" 1 file changed");
+    expect(`${diff.stat}${diff.patch}`).not.toContain("touched.bin");
+    expect(diff.patch).not.toContain("text.txt");
+  });
+
   test("reads git status and diff, a text file and pipeline state, without writing", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "ork-node-details-"));
     dirs.push(root);

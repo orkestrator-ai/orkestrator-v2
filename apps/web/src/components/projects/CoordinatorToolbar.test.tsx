@@ -94,6 +94,17 @@ describe("CoordinatorToolbar checkout status", () => {
     expect(screen.queryByText("Update failed") === null).toBe(true);
   });
 
+  test.each([
+    ["Detached HEAD", { detached: true, branch: null, upstream: null, ahead: null, behind: null }],
+    ["No upstream configured", { upstream: null, ahead: null, behind: null }],
+    ["Upstream comparison unavailable", { ahead: null, behind: null }],
+  ])("shows no success mark without an upstream comparison: %s", (label, git) => {
+    const summary = summaryOf(git);
+    expect(summary.textContent).toBe(label);
+    expect(summary.className).not.toContain("text-success");
+    expect(summary.querySelector("svg") === null).toBe(true);
+  });
+
   test("warns and says why when the update failed", () => {
     const summary = summaryOf({
       behind: 59,

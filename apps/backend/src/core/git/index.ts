@@ -37,6 +37,7 @@ export {
   parseGitFileChanges,
   parseGitNumstat,
   splitNulTerminatedGitFields,
+  withoutStatOnlyBinaries,
   withoutStatOnlyModifications,
   type GitFileChange,
 } from "./diff-summary.js";
@@ -66,7 +67,7 @@ export {
   type GitHubCliConfigSource,
   type GitHubCredentialSource,
 } from "./github-credentials.js";
-export { describeGitLockFailure } from "./lock-failure.js";
+export { describeGitLock, findGitLockFailure, GIT_ENGLISH_MESSAGES_ENV } from "./lock-failure.js";
 export {
   type GitHubTransferContext,
   gitHubGitCredentials,

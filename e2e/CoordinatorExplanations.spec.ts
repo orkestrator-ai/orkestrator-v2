@@ -141,10 +141,15 @@ test("the checkout status is green only when current, and a failed update says w
   page,
 }, testInfo) => {
   const summary = page.locator("[data-coordinator-git-summary]");
-  for (const git of ["up-to-date", "behind", "update-failed"]) {
+  for (const [git, text] of [
+    ["up-to-date", "Up to date"],
+    ["behind", "59 commits behind"],
+    ["update-failed", "59 commits behind"],
+    ["no-comparison", "Upstream comparison unavailable"],
+  ] as const) {
     await page.goto(`/coordinator-explanations?git=${git}`);
-    await expect(summary).toContainText(git === "up-to-date" ? "Up to date" : "59 commits behind");
-    await expect(summary.locator("svg")).toBeVisible();
+    await expect(summary).toContainText(text);
+    await expect(summary.locator("svg")).toHaveCount(git === "no-comparison" ? 0 : 1);
     await expect(summary).toHaveClass(
       git === "up-to-date" ? /text-success/ : /^(?!.*text-success)/,
     );
@@ -152,7 +157,7 @@ test("the checkout status is green only when current, and a failed update says w
     await expect(failure).toHaveCount(git === "update-failed" ? 1 : 0);
     if (git === "update-failed") {
       await failure.click();
-      await expect(page.getByText(/delete the file and sync again/)).toBeInViewport();
+      await expect(page.getByText(/delete the file and try again/)).toBeInViewport();
     }
     await page.screenshot({
       path: path.resolve(

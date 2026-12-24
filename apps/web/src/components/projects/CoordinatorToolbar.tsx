@@ -55,6 +55,7 @@ function gitSummary(status: ProjectGitStatus | null): string {
   if (!status) return "Reading repository…";
   if (!status.upstream) return status.detached ? "Detached HEAD" : "No upstream configured";
   if (status.remoteState !== "fresh") return "Remote status is stale";
+  if (status.behind === null) return "Upstream comparison unavailable";
   if ((status.ahead ?? 0) > 0 && (status.behind ?? 0) > 0) {
     return `${status.ahead} ahead, ${status.behind} behind — diverged`;
   }
@@ -63,13 +64,16 @@ function gitSummary(status: ProjectGitStatus | null): string {
   return "Up to date";
 }
 
-/** Green only with nothing to bring in: a successful fetch can still find the checkout behind. */
+/**
+ * Green only when compared with an upstream and not behind it: a successful
+ * fetch can still find the checkout behind, or have nothing to compare it with.
+ */
 function gitSummaryMark(
   status: ProjectGitStatus | null,
 ): { icon: LucideIcon; tone: string } | null {
   if (status?.lastError) return { icon: TriangleAlert, tone: "text-amber-300" };
-  if (status?.remoteState !== "fresh") return null;
-  if ((status.behind ?? 0) > 0) return { icon: ArrowDown, tone: "" };
+  if (status?.remoteState !== "fresh" || !status.upstream || status.behind === null) return null;
+  if (status.behind > 0) return { icon: ArrowDown, tone: "" };
   return { icon: CheckCircle2, tone: "text-success" };
 }
 

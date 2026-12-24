@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   COORDINATOR_EXECUTION_POLICY,
   COORDINATOR_WORKSPACE_VERSION,
@@ -11,7 +11,7 @@ import {
   syncBeforeCoordinatorMessage,
 } from "./coordinator/message-upstream.js";
 import { ProjectGitService } from "./project-git-service.js";
-import { runCommand } from "./shell.js";
+import * as shell from "./shell.js";
 import { createProject, StorageService } from "./storage/service.js";
 
 // Real repositories and a fetch held open on purpose: slow tier by name.
@@ -27,7 +27,39 @@ describe("fast-forwarding to the upstream already fetched", () => {
   let publisher: string;
 
   const git = (args: string[], cwd = checkout) =>
-    runCommand("git", args, { cwd, timeoutMs: 20_000 }).then((result) => result.stdout.trim());
+    shell
+      .runCommand("git", args, { cwd, timeoutMs: 20_000 })
+      .then((result) => result.stdout.trim());
+
+  const indexLock = () => path.join(checkout, ".git", "index.lock");
+  const lockedSince = async (at: number) => {
+    await fs.writeFile(indexLock(), "");
+    await fs.utimes(indexLock(), at / 1000, at / 1000);
+  };
+  const failureOf = (operation: Promise<unknown>) =>
+    operation.then(
+      () => null,
+      (error: Error) => error.message,
+    );
+
+  /** Runs `action` while Git calls that `matches` accepts fail. */
+  async function whileGitFails<T>(
+    matches: (args: string[]) => boolean,
+    action: () => Promise<T>,
+  ): Promise<T> {
+    const original = shell.runCommand;
+    const command = spyOn(shell, "runCommand").mockImplementation(
+      async (executable, args = [], options) => {
+        if (matches(args)) throw new shell.CommandFailedError("injected failure");
+        return original(executable, args, options);
+      },
+    );
+    try {
+      return await action();
+    } finally {
+      command.mockRestore();
+    }
+  }
 
   async function commit(cwd: string, file: string): Promise<void> {
     await fs.writeFile(path.join(cwd, file), `${file}\n`);
@@ -218,16 +250,10 @@ describe("fast-forwarding to the upstream already fetched", () => {
 
   test("a failed update stays explained through later fetches until the checkout catches up", async () => {
     const service = new ProjectGitService(storage);
-    const lock = path.join(checkout, ".git", "index.lock");
-    await fs.writeFile(lock, "");
-    const left = Date.parse("2026-12-22T12:47:35Z") / 1000;
-    await fs.utimes(lock, left, left);
+    await lockedSince(Date.parse("2026-12-22T12:47:35Z"));
     await fs.writeFile(release, "success");
 
-    const failure = await service.sync(projectId).then(
-      () => null,
-      (error: Error) => error.message,
-    );
+    const failure = await failureOf(service.sync(projectId));
     expect(failure).toContain("left since 2026-12-22 12:47 UTC");
     expect(failure).toContain("index.lock");
     // The success this used to hide behind: the fetch works, the update does not.
@@ -240,9 +266,165 @@ describe("fast-forwarding to the upstream already fetched", () => {
     }
 
     // Caught up outside Orkestrator: a plain status read drops the old failure.
-    await fs.unlink(lock);
+    await fs.unlink(indexLock());
     await git(["merge", "-q", "--ff-only", "origin/main"]);
     expect(await service.status(projectId)).toMatchObject({ behind: 0, lastError: null });
+  });
+
+  test("an unknown behind count keeps a failed update's reason", async () => {
+    const service = new ProjectGitService(storage);
+    await lockedSince(Date.now());
+    const failure = await failureOf(service.fastForwardToFetchedUpstream(projectId));
+    const retained = { operation: "sync", message: failure };
+
+    const unread = await whileGitFails(
+      (args) => args.includes("--symbolic-full-name"),
+      () => service.status(projectId),
+    );
+    expect(unread).toMatchObject({ behind: null, lastError: retained });
+    await git(["branch", "-q", "--unset-upstream"]);
+    expect(await service.status(projectId)).toMatchObject({ behind: null, lastError: retained });
+    await git(["branch", "-q", "--set-upstream-to", "origin/main"]);
+    expect(await service.status(projectId)).toMatchObject({ behind: 2, lastError: retained });
+  });
+
+  test("a failure recorded with an unknown count clears at a confirmed zero", async () => {
+    const service = new ProjectGitService(storage);
+    await git(["branch", "-q", "--unset-upstream"]);
+    await expect(service.sync(projectId)).rejects.toThrow("tracking branch");
+    expect(await service.status(projectId)).toMatchObject({
+      behind: null,
+      lastError: { operation: "sync" },
+    });
+    await git(["merge", "-q", "--ff-only", "origin/main"]);
+    await git(["branch", "-q", "--set-upstream-to", "origin/main"]);
+    expect(await service.status(projectId)).toMatchObject({ behind: 0, lastError: null });
+  });
+
+  test("a zero that predates the failure clears it only after a fetch confirms it", async () => {
+    const service = new ProjectGitService(storage);
+    await git(["merge", "-q", "--ff-only", "origin/main"]);
+    await fs.writeFile(release, "failure");
+    await expect(service.sync(projectId)).rejects.toThrow();
+    // The remote was never reached, so "0 behind" is only the last known count.
+    expect(await service.status(projectId)).toMatchObject({
+      behind: 0,
+      lastError: { operation: "sync" },
+    });
+    await fs.writeFile(release, "success");
+    expect(await service.fetch(projectId, true)).toMatchObject({ behind: 0, lastError: null });
+  });
+
+  test("a failed fetch hides a failed update's reason only until a fetch succeeds", async () => {
+    const service = new ProjectGitService(storage);
+    await lockedSince(Date.now());
+    const failure = await failureOf(service.fastForwardToFetchedUpstream(projectId));
+    await fs.writeFile(release, "failure");
+    expect(await service.fetch(projectId, true)).toMatchObject({
+      remoteState: "stale",
+      lastError: { operation: "fetch" },
+    });
+    expect((await service.status(projectId)).lastError?.operation).toBe("fetch");
+    await fs.writeFile(release, "success");
+    expect(await service.fetch(projectId, true)).toMatchObject({
+      behind: 2,
+      lastError: { operation: "sync", message: failure },
+    });
+  });
+
+  test("an update that fails during a fetch stays explained when that fetch succeeds", async () => {
+    const service = new ProjectGitService(storage);
+    const fetching = service.fetch(projectId, true);
+    // The status published before the network I/O: the fetch now waits for the remote.
+    while (
+      (await storage.coordinators.getCoordinatorWorkspace(projectId))!.repositoryStatus
+        ?.operationState !== "fetching"
+    )
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    await lockedSince(Date.now());
+    const failure = await failureOf(service.fastForwardToFetchedUpstream(projectId));
+    expect(failure).toContain("index.lock");
+    await fs.writeFile(release, "success");
+    expect(await fetching).toMatchObject({
+      remoteState: "fresh",
+      behind: 2,
+      lastError: { operation: "sync", message: failure },
+    });
+  });
+
+  test("a failed update does not follow the checkout to another branch that is behind", async () => {
+    const service = new ProjectGitService(storage);
+    await lockedSince(Date.now());
+    await failureOf(service.fastForwardToFetchedUpstream(projectId));
+    await fs.unlink(indexLock());
+    await git(["switch", "-q", "-c", "second"]);
+    await git(["branch", "-q", "--set-upstream-to", "origin/main"]);
+    expect(await service.status(projectId)).toMatchObject({
+      branch: "second",
+      behind: 2,
+      lastError: null,
+    });
+  });
+
+  test("a retained lock's advice follows the lock as it ages and goes", async () => {
+    const service = new ProjectGitService(storage);
+    await lockedSince(Date.now());
+    expect(await failureOf(service.fastForwardToFetchedUpstream(projectId))).toContain(
+      "Another Git process is using this checkout",
+    );
+    await fs.writeFile(release, "success");
+    await lockedSince(Date.now() - 11 * 60_000);
+    for (const read of [() => service.status(projectId), () => service.fetch(projectId, true)]) {
+      const { lastError } = await read();
+      expect(lastError?.message).toContain("delete the file and try again");
+      expect(lastError?.stderr).toBe(lastError!.message);
+    }
+    await fs.unlink(indexLock());
+    for (const read of [() => service.status(projectId), () => service.fetch(projectId, true)]) {
+      const { behind, lastError } = await read();
+      expect(behind).toBe(2);
+      expect(lastError?.message).toContain("is gone now");
+      expect(lastError?.message).not.toContain("delete");
+    }
+  });
+
+  test("a locked checkout is explained the same way for every operation and locale", async () => {
+    const service = new ProjectGitService(storage);
+    await git(["branch", "other", "origin/main"]);
+    await lockedSince(Date.now() - 11 * 60_000);
+    await fs.writeFile(release, "success");
+    const locale = { LC_ALL: process.env.LC_ALL, LANGUAGE: process.env.LANGUAGE };
+    Object.assign(process.env, { LC_ALL: "de_DE.UTF-8", LANGUAGE: "de" });
+    const original = shell.runCommand;
+    const environments = new Map<string, NodeJS.ProcessEnv | undefined>();
+    const command = spyOn(shell, "runCommand").mockImplementation(
+      async (executable, args = [], options) => {
+        const changing = ["merge", "switch", "pull"].find((name) => args.includes(name));
+        if (changing) environments.set(changing, options?.env);
+        return original(executable, args, options);
+      },
+    );
+    try {
+      for (const operation of [
+        () => service.fastForwardToFetchedUpstream(projectId),
+        () => service.switchBranch(projectId, "refs/heads/other"),
+        () => service.sync(projectId),
+      ]) {
+        const failure = await failureOf(operation());
+        expect(failure).toContain("delete the file and try again");
+        expect(failure).not.toContain("sync");
+      }
+    } finally {
+      command.mockRestore();
+      for (const [name, value] of Object.entries(locale)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    expect([...environments.keys()].sort()).toEqual(["merge", "pull", "switch"]);
+    for (const env of environments.values()) {
+      expect(env).toMatchObject({ LC_ALL: "C.UTF-8", LANGUAGE: "" });
+    }
   });
 
   test("leaves an uncommitted, diverged or busy checkout alone", async () => {

@@ -435,9 +435,8 @@ test("completion discovers only a same-repository PR targeting the home base", a
 });
 
 for (const read of [
-  ["write-tree"],
-  ["diff-index", "--raw", "-z", "HEAD"],
-  ["diff", "--raw", "-z"],
+  ["diff", "--cached", "--raw", "--no-abbrev", "-z"],
+  ["diff", "--full-index", "--no-ext-diff", "--no-textconv"],
   ["ls-files", "-z", "-o", "--exclude-standard"],
 ]) {
   test(`dirty checkout confirmation recovers a timed-out ${read.join(" ")}`, async () => {

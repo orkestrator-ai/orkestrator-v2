@@ -20,6 +20,7 @@ const ON_DEMAND_MODULES = [
   // Window-level observers that load just after first paint.
   "components/layout/AlertObserver.tsx",
   "components/docker/ContainerHostReachabilityNotice.tsx",
+  "components/HostUpdateBanner.tsx",
   "components/chat/MessageMarkdown.tsx",
   "components/chat/NativeMessage.tsx",
   "components/chat/native-message-search.ts",
@@ -264,10 +265,16 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * The failing-checks branch merged with main at 5351339ce (all of these
  * repairs) measures 875 modules and 7,545,414 bytes, under the unchanged
  * budget.
+ * Main at ab6d099b4 measured 890 modules and 7,654,906 bytes, over both.
+ * Loading the host update banner (three modules, about 11 KB), which renders
+ * nothing and reads the update when it mounts, just after first paint left 887
+ * modules and 7,644,518 bytes, under the unchanged budget.
  * Main at ab6d099b4 was over both; the branch it was repaired on measured 890
  * modules and 7,654,906 bytes. Loading the usage limit rules (44 KB with the
  * account switch rules they read) on the first resume command left 888 modules
  * and about 7,611,000 bytes, under the unchanged budget.
+ * The nightly test fixes branch merged with main at 7b3a69fa8 (both repairs)
+ * measures 885 modules and 7,600,838 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

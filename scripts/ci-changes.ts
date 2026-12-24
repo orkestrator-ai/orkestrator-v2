@@ -34,6 +34,7 @@ export const SHARED_PATHS = [
   "scripts/test-all.ts",
   "scripts/test-admission.ts",
   "scripts/test-files.ts",
+  "scripts/test-progress-dots.ts",
   "scripts/test-report-dir.ts",
   "scripts/test-tiers.ts",
   "scripts/test-wait-state.ts",

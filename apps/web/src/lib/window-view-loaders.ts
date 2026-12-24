@@ -13,3 +13,7 @@ export async function loadContainerHostReachabilityNotice() {
       .ContainerHostReachabilityNotice,
   };
 }
+
+export async function loadHostUpdateBanner() {
+  return { default: (await import("@/components/HostUpdateBanner")).HostUpdateBanner };
+}

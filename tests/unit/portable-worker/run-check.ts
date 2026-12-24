@@ -4,7 +4,7 @@ const root = path.resolve(import.meta.dir, "../../..");
 
 /**
  * Starts one part of check.sh under `shell`. It is stopped, with everything it
- * started, once `stop` is aborted or this process is gone.
+ * started, once `stop` is aborted or this process or check.sh itself is gone.
  */
 export function startCheck(
   part: string,
@@ -30,7 +30,11 @@ export function startCheck(
   const end = () => void child.stdin.end();
   if (stop.aborted) end();
   else stop.addEventListener("abort", end, { once: true });
-  void child.exited.then(() => stop.removeEventListener("abort", end));
+  // Something that check.sh started can outlive it when it is killed itself.
+  void child.exited.then(() => {
+    stop.removeEventListener("abort", end);
+    end();
+  });
   return child;
 }
 

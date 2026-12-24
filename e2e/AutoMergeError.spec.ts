@@ -33,26 +33,42 @@ test("a failure adds one icon to the desktop toolbar and pushes nothing out of v
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-chromium", DESKTOP_ONLY);
-  // The toolbar's buttons fit here, and did not with the failure as text.
-  await page.setViewportSize({ width: 1130, height: 420 });
-  await page.goto("/auto-merge-error?message=none&terminalControls");
+  const buttons = toolbarRow(page).getByRole("button");
   const merge = page.getByRole("button", { name: "Merge PR" });
-  await expect(merge).toBeVisible();
-  const rowEnd = () =>
-    toolbarRow(page).evaluate((row) => {
-      const buttons = [...row.querySelectorAll("button")];
-      return Math.max(...buttons.map((button) => button.getBoundingClientRect().right));
-    });
-  const width = () => toolbarRow(page).evaluate((row) => row.scrollWidth);
   const mergeLeft = async () => (await merge.boundingBox())!.x;
-  const mergeLeftWithout = await mergeLeft();
+  /** Every button is in view, and the row has nothing left to scroll to. */
+  const expectAllInView = async (windowWidth: number) => {
+    const { content, visible, end } = await toolbarRow(page).evaluate((row) => ({
+      content: row.scrollWidth,
+      visible: row.clientWidth,
+      end: Math.max(
+        ...[...row.querySelectorAll("button")].map((each) => each.getBoundingClientRect().right),
+      ),
+    }));
+    expect(content).toBe(visible);
+    expect(end).toBeLessThanOrEqual(windowWidth);
+  };
 
+  // Labels are wider in one system's font than in another's, so measure what the
+  // buttons need without a failure: the row's content where it does not fit.
+  await page.setViewportSize({ width: 800, height: 420 });
+  await page.goto("/auto-merge-error?message=none&terminalControls");
+  await expect(merge).toBeVisible();
+  const needed = await toolbarRow(page).evaluate((row) => row.scrollWidth);
+  expect(needed).toBeGreaterThan(800);
+  await page.setViewportSize({ width: needed, height: 420 });
+  await expectAllInView(needed);
+  const mergeLeftWithout = await mergeLeft();
+  const buttonsWithout = await buttons.count();
+
+  // The icon button and one gap, whatever the message's length.
+  const added = 32 + 8;
+  await page.setViewportSize({ width: needed + added, height: 420 });
   await page.goto("/auto-merge-error?message=long&terminalControls");
   await expect(triangle(page)).toBeVisible();
-  // The icon button and one gap, whatever the message's length.
-  expect((await mergeLeft()) - mergeLeftWithout).toBe(32 + 8);
-  expect(await width()).toBeLessThanOrEqual(1130);
-  expect(await rowEnd()).toBeLessThanOrEqual(1130);
+  expect((await mergeLeft()) - mergeLeftWithout).toBeCloseTo(added, 1);
+  expect(await buttons.count()).toBe(buttonsWithout + 1);
+  await expectAllInView(needed + added);
   // The text is there for a screen reader only.
   expect((await announcement(page).boundingBox())!.width).toBeLessThanOrEqual(1);
   await preview(page, "after-closed");

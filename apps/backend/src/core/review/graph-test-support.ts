@@ -4,6 +4,8 @@
  * executor, with pass-through agent and system executors whose outputs the
  * tests script (item 301). Deterministic: a manual graph clock, no waits.
  */
+import type { PipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
+import { validatesBeforeReview } from "../build-pipeline/test-order-test-support.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { GraphRun } from "@orkestrator/protocol/graphs/run";
@@ -135,10 +137,19 @@ export interface GraphReviewWorld {
 }
 
 export async function graphReviewWorld(
-  options: { serviceOptions?: Partial<MultiReviewServiceOptions> } = {},
+  options: {
+    serviceOptions?: Partial<MultiReviewServiceOptions>;
+    /** Defaults to the order that validates before the reviewers. */
+    testOrder?: PipelineTestOrder;
+    /** Answers the service's backend commands; the graph's own nodes are faked. */
+    invoke?: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+  } = {},
 ): Promise<GraphReviewWorld> {
   const fixture = await createGraphTemplateFixture();
-  const storage = fixture.storage;
+  const storage =
+    options.testOrder === "after-fixes"
+      ? fixture.storage
+      : validatesBeforeReview(fixture.storage, [fixture.projectId]);
   const projectId = fixture.projectId;
   const worktree = path.join(fixture.root, "worktree");
   await fs.mkdir(worktree);
@@ -201,12 +212,13 @@ export async function graphReviewWorld(
   const efficiency = new RecordingEfficiencyObserver();
   const service = new MultiReviewService(
     storage,
-    async <T>(command: string): Promise<T> => {
-      if (command === "get_environment_uncommitted_paths") {
-        return { head: GRAPH_REVIEW_HEAD, paths: [], fingerprint: FINGERPRINT } as T;
-      }
-      throw new Error(`unexpected command ${command}`);
-    },
+    options.invoke ??
+      (async <T>(command: string): Promise<T> => {
+        if (command === "get_environment_uncommitted_paths") {
+          return { head: GRAPH_REVIEW_HEAD, paths: [], fingerprint: FINGERPRINT } as T;
+        }
+        throw new Error(`unexpected command ${command}`);
+      }),
     {
       autoAdvance: false,
       efficiency,

@@ -728,6 +728,12 @@ export async function measureBusy(
     );
     if (refreshed.status !== 0 || !refreshed.stdout.includes(FAKE_PI_MODEL_REF))
       throw new Error("The Pi catalogue did not list the fake model after a refresh");
+    // The phases timed below are those of the order that validates before the
+    // reviewers, which both arms know; a checkout before the setting always does.
+    await gateway.invoke("patch_repository_settings", {
+      projectId,
+      updates: { pipelineTestOrder: "before-review" },
+    });
     // The approval environment asks before every command; the execution
     // policy is not a CLI setting, so it is created through the registry.
     const ask = (await gateway.invoke("create_environment", {

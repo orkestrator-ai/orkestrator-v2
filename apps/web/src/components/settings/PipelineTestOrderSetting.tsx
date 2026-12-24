@@ -13,7 +13,7 @@ const ORDER_CHOICES: SettingChoice<PipelineTestOrder>[] = PIPELINE_TEST_ORDERS.m
   description: PIPELINE_TEST_ORDER_DESCRIPTIONS[id],
 }));
 
-/** When this project's build pipelines run their tests. */
+/** When this project's build pipelines and Multi Reviews run their tests. */
 export function PipelineTestOrderSetting({
   value,
   onChange,
@@ -26,8 +26,8 @@ export function PipelineTestOrderSetting({
   return (
     <SettingChoices
       name="project-pipeline-test-order"
-      heading="Build pipeline tests"
-      description="When a build pipeline of this project runs tests. A build already started keeps the order it began with."
+      heading="Build pipeline and Multi Review tests"
+      description="When build pipelines and Multi Reviews of this project run tests. One already started keeps the order it began with."
       choices={ORDER_CHOICES}
       value={value}
       onChange={onChange}

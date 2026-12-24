@@ -12,6 +12,7 @@
  */
 import {
   CHANGE_TEST_LIMITS,
+  isChangeTestHandoverStep,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   type ChangeTestItem,
@@ -207,7 +208,7 @@ export function earlierResults(
  * Everything else on the list stays on it.
  */
 function isUnusableEntry(item: ChangeTestItem, missing: ReadonlySet<string>): boolean {
-  if (item.addedBy !== "build" && item.addedBy !== "fix") return false;
+  if (!isChangeTestHandoverStep(item.addedBy)) return false;
   return item.kind === "file"
     ? missing.has(item.target)
     : item.status === "failed" && /^Exit code 12[67]\b/.test(item.detail ?? "");
@@ -220,6 +221,11 @@ export function checkTestList(input: {
    */
   state: ChangeTestState;
   scan: ChangeTestScan;
+  /**
+   * Set by a workflow that goes on without an agent's list when Orkestrator or
+   * the project's rules found something to run. Says why there is none.
+   */
+  withoutList?: string;
 }): CheckedTestList {
   const { scan } = input;
   const handovers = input.state.handovers ?? [];
@@ -517,7 +523,7 @@ export function checkTestList(input: {
   const tests = items.filter(
     (item) => item.kind !== "check" && leftOutSuiteNote(item) === undefined,
   );
-  const named = tests.some((item) => item.addedBy === "build" || item.addedBy === "fix");
+  const named = tests.some((item) => isChangeTestHandoverStep(item.addedBy));
   const editsCode = changed.some(
     (file) =>
       TRACEABLE_CODE.test(file) || OTHER_CODE.test(file) || scan.globalChanges.includes(file),
@@ -528,22 +534,21 @@ export function checkTestList(input: {
   let problem: string | undefined;
   if (!documentationOnly && !named && (editsCode || !reason)) problem = EMPTY_TEST_LIST_PROBLEM;
   else if (needsFilesCommand) problem = NO_TEST_FILES_COMMAND_PROBLEM;
-  // Asked once and answered with a reason: the change goes on with what
-  // Orkestrator and the project's rules found. That has to be something, and
-  // code tracing cannot follow needs a rule or a named test of its own.
+  // Asked once and answered with a reason, or nobody to ask: the change goes on
+  // with what Orkestrator and the project's rules found. That has to be
+  // something, and code tracing cannot follow needs a rule or a named test of
+  // its own.
   const unruledCode = untraced.filter(
     (file) => ![...config.suites, ...config.onDemand].some((rule) => matchesAny(file, rule.when)),
   );
-  if (
-    problem === EMPTY_TEST_LIST_PROBLEM &&
-    input.state.listProblem !== undefined &&
-    reason &&
-    tests.length > 0 &&
-    unruledCode.length === 0
-  ) {
+  const why =
+    input.state.listProblem !== undefined || input.withoutList
+      ? reason || input.withoutList
+      : undefined;
+  if (problem === EMPTY_TEST_LIST_PROBLEM && why && tests.length > 0 && unruledCode.length === 0) {
     problem = undefined;
     notCovered.unshift(
-      `No step named a test for this change, so only the tests Orkestrator found run. The reason given: ${reason}`,
+      `No step named a test for this change, so only the tests Orkestrator found run. The reason given: ${why}`,
     );
   }
 

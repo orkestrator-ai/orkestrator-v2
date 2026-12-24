@@ -554,7 +554,7 @@ export function MultiReviewLaunchDialog({
             Configure Multi Review
           </DialogTitle>
           <DialogDescription>
-            The preparation model commits relevant pending changes and collects validation once.
+            The preparation model commits relevant pending changes and prepares one shared package.
             Independent read-only reviewers share that package, then the same model consolidates
             their findings.
           </DialogDescription>

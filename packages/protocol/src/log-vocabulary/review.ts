@@ -4,6 +4,16 @@ export const REVIEW_LOG_AREAS = defineLogAreas({
   review: {
     description: "Multi Review workflows: scheduling, graph runs and interactive fix sessions.",
     events: {
+      "test-step.run-started":
+        "A Multi Review's Test step started a run of the tests its change needs (counts only).",
+      "test-step.commit-moved":
+        "The branch got a new commit while a Multi Review's Test step ran; the unfinished tests run again.",
+      "test-step.report-unavailable":
+        "The per-test report of one Test step command could not be read; its exit status decides.",
+      "test-step.finished":
+        "A Multi Review's Test step ended, with its `outcome` and how many entries failed or have no result.",
+      "test-step.list-unreadable":
+        "An Address Findings turn ended without a usable test list; the Test step uses Orkestrator's own.",
       "fix-tab.publish-failed":
         "A Address Findings request was delivered but its tab could not be opened; the user is told.",
       "graph-run.not-started": "A workflow's graph run did not start.",

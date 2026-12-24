@@ -1,5 +1,6 @@
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
-import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
+import type { ChangeTestState } from "@orkestrator/protocol/change-tests";
+import type { MultiReviewTesting, MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 
 /** Content no record may ever hold, planted in every free-text field of the fixtures. */
 export const PRIVATE = "PRIVATE-CONTENT";
@@ -124,4 +125,52 @@ export function review(overrides: Partial<MultiReviewWorkflow> = {}): MultiRevie
     backendRevision: 1,
     ...overrides,
   } as MultiReviewWorkflow;
+}
+
+/** A checked list of one test file with this result. */
+export function testItem(status: ChangeTestState["items"][number]["status"]): ChangeTestState {
+  return {
+    status: "finished",
+    items: [
+      {
+        id: "test-1",
+        kind: "file",
+        target: "src/app.test.ts",
+        addedBy: "fix",
+        reason: PRIVATE,
+        status,
+      },
+    ],
+    notes: [PRIVATE],
+    notCovered: [PRIVATE],
+    runs: [],
+    attempts: 1,
+    suiteFiles: 400,
+  } as unknown as ChangeTestState;
+}
+
+/** A review with findings, its Address Findings turn, and a Test step that passed. */
+export function testedReview(
+  testing: Partial<MultiReviewTesting> = {},
+  overrides: Partial<MultiReviewWorkflow> = {},
+): MultiReviewWorkflow {
+  return review({
+    phase: "interactive",
+    stepRuntimes: {
+      ...review().stepRuntimes,
+      "address-findings": { startedAt: minute(25), completedAt: minute(30) },
+    },
+    validationRun: testRun("run-2", 31, 40, [
+      { command: "mise run test", durationMs: 360_000, queuedMs: 120_000, testsRun: 12 },
+    ]),
+    testing: {
+      order: "after-fixes",
+      tests: testItem("passed"),
+      startedAt: minute(30),
+      completedAt: minute(41),
+      outcome: "passed",
+      ...testing,
+    },
+    ...overrides,
+  });
 }

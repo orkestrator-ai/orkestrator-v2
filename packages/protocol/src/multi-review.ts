@@ -37,7 +37,27 @@ import {
   type ReviewWorktreeSnapshotRecord,
 } from "./review-fanout.js";
 import { isWorkflowResultSubmissionState } from "./workflow-results.js";
+import {
+  isMultiReviewTesting,
+  omitMultiReviewTestDetail,
+  type MultiReviewTesting,
+} from "./multi-review-testing.js";
 import { READ_ONLY_COMMAND_SANDBOX_REASON_MAX_CHARS } from "./native-agent-policy-effects.js";
+
+export {
+  MULTI_REVIEW_MAX_TEST_REPAIRS,
+  canRunMultiReviewTests,
+  isMultiReviewTestStep,
+  joinMultiReviewTesting,
+  multiReviewFailedAfterReport,
+  multiReviewTestRound,
+  multiReviewTestStepEnded,
+  multiReviewTestStepText,
+  multiReviewTestsRunAfterFixes,
+  omitMultiReviewTestDetail,
+  splitMultiReviewTesting,
+  type MultiReviewTesting,
+} from "./multi-review-testing.js";
 
 export const MULTI_REVIEW_WORKFLOW_VERSION = 1 as const;
 export const MULTI_REVIEW_MIN_REVIEWERS = REVIEW_FANOUT_MIN_REVIEWERS;
@@ -46,7 +66,13 @@ export const MULTI_REVIEW_MAX_SNAPSHOT_PATHS = REVIEW_FANOUT_MAX_SNAPSHOT_PATHS;
 export const MULTI_REVIEW_CUSTOM_ADDRESS_FINDINGS_INSTRUCTION_MAX_LENGTH = 100_000;
 export const MULTI_REVIEW_PLAN_TOOL_PROHIBITION =
   "Do not invoke CreatePlan, create_plan, EnterPlanMode, or any equivalent planning or mode-switch tool, even if the provider offers one.";
-export const MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION = `This is an implementation turn, not a planning turn. You are already in build mode: remain in build mode and begin editing the files now. Do not enter, propose, switch to, or imitate plan mode. ${MULTI_REVIEW_PLAN_TOOL_PROHIBITION} A plan, plan-review card, or approval request is not a valid response to this prompt. Do not ask the user to approve a plan or switch modes, and do not pause before implementation. Use the file-editing and command tools directly, complete the necessary edits, and run relevant validation in this turn.`;
+const implementationMode = (finish: string) =>
+  `This is an implementation turn, not a planning turn. You are already in build mode: remain in build mode and begin editing the files now. Do not enter, propose, switch to, or imitate plan mode. ${MULTI_REVIEW_PLAN_TOOL_PROHIBITION} A plan, plan-review card, or approval request is not a valid response to this prompt. Do not ask the user to approve a plan or switch modes, and do not pause before implementation. Use the file-editing and command tools directly, complete the necessary edits, and ${finish} in this turn.`;
+export const MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION =
+  implementationMode("run relevant validation");
+/** The same rule for a turn whose tests run in a later step. */
+export const MULTI_REVIEW_TESTS_LATER_IMPLEMENTATION_INSTRUCTION =
+  implementationMode("commit them");
 /**
  * Ends the automated preparation/consolidation contract when their session
  * becomes an ordinary, user-facing Address Findings conversation.
@@ -56,13 +82,25 @@ export const MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION = `This is an implemen
  * instructions remain in conversation history and can keep constraining the
  * model unless the interactive handoff supersedes them.
  */
-export const MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION =
+const interactiveResponse = (implement: string, finish: string) =>
   "This is now a manual interactive Address Findings conversation, not an automated pipeline stage. " +
   "Any JSON-only or structured-output contract from earlier turns has ended and does not apply to this turn or later replies. " +
   "Earlier review-stage instructions not to edit files, run commands, or fix findings have also ended and no longer apply. " +
-  "Implement the requested fixes, run relevant validation, and commit every relevant change. " +
-  "When you finish, respond in ordinary Markdown prose with a concise summary and validation results. Do not return JSON unless the user explicitly asks for JSON.\n\n" +
-  MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION;
+  `${implement} ${finish}\n\n`;
+export const MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION =
+  interactiveResponse(
+    "Implement the requested fixes, run relevant validation, and commit every relevant change.",
+    "When you finish, respond in ordinary Markdown prose with a concise summary and validation results. Do not return JSON unless the user explicitly asks for JSON.",
+  ) + MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION;
+/**
+ * The same hand-over for a review that tests after its fixes: the turn runs no
+ * suite and ends with the list of tests the change needs.
+ */
+export const MULTI_REVIEW_TESTS_LATER_RESPONSE_INSTRUCTION =
+  interactiveResponse(
+    "Implement the requested fixes and commit every relevant change.",
+    "When you finish, respond in ordinary Markdown prose with a concise summary, followed by the test list described below. Return no other JSON unless the user explicitly asks for it.",
+  ) + MULTI_REVIEW_TESTS_LATER_IMPLEMENTATION_INSTRUCTION;
 export const MULTI_REVIEW_ADDRESS_USER_INSTRUCTION =
   "Please address all the issues and coverage gaps.";
 /**
@@ -89,17 +127,20 @@ export const MULTI_REVIEW_REPLACED_ADDRESS_FINDINGS_SESSION_NOTICE =
 /**
  * Build the complete prompt for a fresh custom Address Findings session.
  * `validationInstruction` is the backend's recorded-validation instruction for
- * the round (empty when the review has no review package).
+ * the round (empty when the review has no review package). A review that
+ * tests after its fixes passes its test list rules there, with
+ * {@link MULTI_REVIEW_TESTS_LATER_RESPONSE_INSTRUCTION}.
  */
 export function multiReviewCustomAddressFindingsPrompt(
   report: StructuredReviewReport,
   instruction: string,
   validationInstruction: string,
+  responseInstruction: string = MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION,
 ): string {
   return `${MULTI_REVIEW_CUSTOM_FIX_INSTRUCTIONS_PREFIX}
 ${instruction}
 
-${wrapSystemInstructions(MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION, validationInstruction)}
+${wrapSystemInstructions(responseInstruction, validationInstruction)}
 
 ${wrapSystemInstructions(STRUCTURED_REVIEW_FINDINGS_FRAME_INSTRUCTION)}
 
@@ -509,6 +550,13 @@ export interface MultiReviewWorkflow {
   validationRun?: ReviewValidationRun;
   /** User asked the supervisor to stop validation and package the partial evidence. */
   validationStopRequested?: boolean;
+  /**
+   * The Test step of a review that tests after its fixes; absent on one that
+   * validates before its reviewers. Record reads send it beside the snapshot
+   * (`splitMultiReviewTesting`), because an older client refuses a key it does
+   * not know.
+   */
+  testing?: MultiReviewTesting;
   /** Immutable evidence shared by all reviewers; absent on legacy workflows. */
   reviewPackage?: ReviewPackageReference;
   /** Set when the live worktree changed during review, or immutable package evidence went stale. */
@@ -1113,6 +1161,7 @@ export function isMultiReviewWorkflow(value: unknown): value is MultiReviewWorkf
       "reviewPackage",
       "validationRun",
       "validationStopRequested",
+      "testing",
       "reviewSnapshotStale",
       "reviewWorktreeChanged",
       "reviewPackagePaths",
@@ -1181,6 +1230,7 @@ export function isMultiReviewWorkflow(value: unknown): value is MultiReviewWorkf
     (value.validationRun !== undefined && !isReviewValidationRun(value.validationRun)) ||
     (value.validationStopRequested !== undefined &&
       typeof value.validationStopRequested !== "boolean") ||
+    (value.testing !== undefined && !isMultiReviewTesting(value.testing)) ||
     (value.reviewPackage !== undefined &&
       (!isReviewPackageReference(value.reviewPackage) ||
         value.reviewPackage.targetBranch !== value.targetBranch)) ||
@@ -1341,6 +1391,10 @@ export function multiReviewSharedSessionStep(
     // preparation's finished turn for the whole review stage.
     case "preparing":
     case "reviewing":
+      // The Test step uses no session: the last turn stays with the step that ran it.
+      if (workflow.testing?.active) {
+        return workflow.addressFindingsLaunch ? "address-findings" : "consolidate";
+      }
       return "prepare";
     case "consolidating":
     case "ready":
@@ -1349,6 +1403,9 @@ export function multiReviewSharedSessionStep(
     case "completed":
       return "address-findings";
     case "paused":
+      if (workflow.testing?.active) {
+        return workflow.addressFindingsLaunch ? "address-findings" : "consolidate";
+      }
       return workflow.pausedStep ?? null;
     // The address turn has not been dispatched yet, so the session still
     // carries consolidation's turn and no step may claim it.
@@ -1534,6 +1591,7 @@ export function omitMultiReviewListDetail<T>(workflow: T): T {
   if (!record(workflow)) return workflow;
   const copy: Record<string, unknown> = { ...workflow };
   for (const key of MULTI_REVIEW_LIST_DETAIL_FIELDS) delete copy[key];
+  if (copy.testing !== undefined) copy.testing = omitMultiReviewTestDetail(copy.testing);
   if (Array.isArray(workflow.reviewers)) {
     copy.reviewers = (workflow.reviewers as unknown[]).map((reviewer) => {
       if (!record(reviewer)) return reviewer;

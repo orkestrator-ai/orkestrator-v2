@@ -1,6 +1,7 @@
 import {
   isMultiReviewTerminalPhase,
   isMultiReviewWorkflow,
+  joinMultiReviewTesting,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import { applyMultiReviewLive } from "@orkestrator/protocol/multi-review-live";
@@ -37,6 +38,7 @@ function workflowReadsApi(scope: NodeScope) {
  */
 interface DetailOmittedMarker {
   detailOmitted?: true;
+  testing?: unknown;
 }
 
 /** Whether `workflow` is a list row stored without its detail. */
@@ -51,7 +53,8 @@ export function isMultiReviewWorkflowDetailOmitted(
 function snapshot(
   entry: PersistedWorkflowRecord<unknown> & DetailOmittedMarker,
 ): MultiReviewWorkflow | null {
-  const workflow = entry.snapshot;
+  // A Test step is read beside the snapshot (`splitMultiReviewTesting`).
+  const workflow = joinMultiReviewTesting(entry);
   if (
     !isMultiReviewWorkflow(workflow) ||
     workflow.id !== entry.id ||

@@ -120,6 +120,19 @@ const CLEAN_REPORT = {
   reviewSummary: "No findings; a scripted fake model reviewed nothing.",
 };
 
+/** Consolidation leaves out the scope lists, which the backend fills in from the reviewers' reports. */
+const CONSOLIDATED_CLEAN_REPORT = {
+  ...CLEAN_REPORT,
+  reviewScope: {
+    targetBranch: CLEAN_REPORT.reviewScope.targetBranch,
+    baseRef: CLEAN_REPORT.reviewScope.baseRef,
+    commit: CLEAN_REPORT.reviewScope.commit,
+    limitations: CLEAN_REPORT.reviewScope.limitations,
+    outcome: CLEAN_REPORT.reviewScope.outcome,
+    blockedReason: CLEAN_REPORT.reviewScope.blockedReason,
+  },
+};
+
 /** The result each Multi Review tool submits: valid, and with no findings. */
 export const FAKE_WORKFLOW_RESULTS: Readonly<Record<string, unknown>> = {
   submit_validation_plan: {
@@ -143,7 +156,7 @@ export const FAKE_WORKFLOW_RESULTS: Readonly<Record<string, unknown>> = {
     limitations: ["A scripted fake model ran no validation."],
   },
   submit_review_report: CLEAN_REPORT,
-  submit_consolidated_review: CLEAN_REPORT,
+  submit_consolidated_review: CONSOLIDATED_CLEAN_REPORT,
 };
 
 /** Marker ids are driver tokens: short, and never prompt text. */

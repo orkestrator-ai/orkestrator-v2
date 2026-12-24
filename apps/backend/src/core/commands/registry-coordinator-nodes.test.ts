@@ -1057,8 +1057,10 @@ describe("workflows on a node", () => {
     const { run, scope, routed, associations } = await setup({
       answers: {
         get_multi_review_workflow: { snapshot: review("active-review", "preparing"), revision: 1 },
+        // A Test step travels beside the workflow, for command nodes that predate it.
         launch_controller_multi_review: () => ({
           workflow: review("active-review", "preparing"),
+          testing: { order: "after-fixes" },
           reused: true,
           outcome: "opened",
           ui: { status: "opened" },
@@ -1088,6 +1090,8 @@ describe("workflows on a node", () => {
     const launch = routed.find((entry) => entry.command === "launch_controller_multi_review")!;
     expect(String(launch.args.reservedId)).toMatch(/^action-[0-9a-f]{32}$/);
     expect(launch.args.reviewTestCoverage).toBe("strict");
+    expect(launch.args.pipelineTestOrder).toBe("after-fixes");
+    expect(result.workflow).toMatchObject({ testing: { order: "after-fixes" } });
     expect(await associations()).toEqual([
       expect.objectContaining({
         kind: "multi-review",

@@ -1,24 +1,27 @@
 # The Test step: running only the tests a change needs
 
-Status: Living — the default order of build pipelines since December 2026.
+Status: Living — the default order of build pipelines and Multi Review since December 2026.
 
 A build pipeline runs **Build, Review, Fix, Test, Verify, PR**. Build and Fix
 hand over a list of the tests the change needs. Orkestrator checks the list,
 adds what is missing and runs it once, after the fixes. No agent runs a suite.
 
+Multi Review runs **Review, Fix, Test, PR** with the same list, checking and
+runner. What differs there is under [Multi Review](#multi-review).
+
 The older order, with the project's full validation before every review, is
 described in [review preparation](review-preparation.md). A project chooses
-between the two, and Multi Review still uses the older one.
+between the two for both.
 
 ## Choosing the order
 
 `pipelineTestOrder` in the project's repository settings, under Project
-settings, Review & tests, Build pipeline tests:
+settings, Review & tests, Build pipeline and Multi Review tests:
 
-| Value | Order |
-| --- | --- |
-| `after-fixes` (default) | Build, Review, Fix, Test, Verify, PR |
-| `before-review` | Build, Validate, Review, Fix, Verify, PR: the project's full validation before each review |
+| Value | Build pipeline | Multi Review |
+| --- | --- | --- |
+| `after-fixes` (default) | Build, Review, Fix, Test, Verify, PR | Review, Fix, Test, PR |
+| `before-review` | Build, Validate, Review, Fix, Verify, PR: the project's full validation before each review | Validate, Review, Fix, PR |
 
 - **A project that never chose uses the default**, existing projects included.
   The setting is stored only when it differs from the default, so saving
@@ -239,14 +242,103 @@ which runs what the new commits affect and returns.
 
 ## Where it is shown
 
-The pipeline view draws Test between Fix and Verify and names both repair
+In a build, the pipeline view draws Test between Fix and Verify and names both repair
 stages Fix ([build pipeline view](build-pipeline-view.md#a-build-that-tests-after-its-fixes)).
 The step's panel lists every entry with who added it, why, its result, its time
 and any repeat, then what was not covered. Coordinators get the counts in build
 status, completion messages and workflow summaries.
 
-The [built-in graph template](graphs.md) has the same order with two
+The [built-in graph templates](graphs.md) have the same orders with two
 differences: an agent plans the tests, and no list is checked.
+
+## Multi Review
+
+A Multi Review has no Build step, and a person can stop between its steps. The
+rest is the same code: `core/test-selection/` with its runner (`run.ts`).
+`review/test-step.ts` holds what a Multi Review does around it, and
+`review/test-step-prompts.ts` what its agents are told.
+
+| Step | In this order |
+| --- | --- |
+| Prepare | Commits the safe changes and starts the list from the branch's changes. Runs nothing |
+| Review | Opens on a package without test results. Its first limitation says tests have not run yet, and reviewers are told not to report that |
+| Address Findings | Makes every fix without running tests between them, then ends its answer with the finished list. Skipped after a clean review, and the first list is used |
+| Test | No agent. The same step as in a build |
+| PR | The automatic pull request opens only after a pass at the commit being shipped |
+
+**On the record.** `MultiReviewWorkflow.testing`
+(`packages/protocol/src/multi-review-testing.ts`) is present only in this order,
+so a review without it finishes in the older one. It is written when the review
+starts. No phase was added: while the Test step is current the phase is
+`preparing` with `testing.active`, and `isMultiReviewTestStep` tells the uses
+apart. A record read carries `testing` beside the snapshot, because an older
+client refuses a snapshot with a field it does not know
+([version compatibility](version-compatibility.md)).
+`validationRun` is the newest run; `testing.history` keeps a summary of each one
+for the [work history](work-history.md#a-multi-review-with-a-test-step).
+
+**On another machine** the launching project's order travels with a
+coordinator's review (`launch_controller_multi_review`). Otherwise the project
+on the machine that runs the review decides.
+
+### When it runs
+
+| Situation | Next |
+| --- | --- |
+| Clean report | Test, on the first list |
+| Findings, automatic fixes on | Address Findings, then Test |
+| Findings, automatic fixes off | Nothing runs until the user starts Address Findings or the Test step |
+| **Run tests** on a report with findings | Test. The findings are accepted as they are |
+| Address Findings ended on its own, was custom, or the user kept talking to it | Test, once the conversation is idle |
+| Address Findings was stopped or failed | Nothing runs |
+
+An Address Findings answer ends with a fenced `orkestrator-test-list` block. A
+missing or unreadable one never blocks: Orkestrator's own checked list covers
+those changes and the result says so.
+
+### What happens after a run
+
+| Result | Next |
+| --- | --- |
+| Every entry has a result, and nothing fails that the change could have caused | Passed. The automatic pull request opens if it was asked for |
+| Something blocks, automatic fixes on | Address Findings in the same session, then what failed and what the repair affects |
+| Something blocks, automatic fixes off | Blocked, naming the entries. The user can address them or run the tests again |
+| A repair committed nothing, or three repairs were used | Blocked |
+
+- **There is no Verify**, so a failure the evidence cannot place blocks. Only
+  one that the merge base has too does not.
+- **No pull request opens** while the step is blocked, and the reason is on the
+  review. A pull request for a clean review waits for the tests as well.
+- **A pass counts for its commit.** If the branch has moved when the pull
+  request would open, the tests run again for the new commit, repeating only
+  what it could affect, and the pull request opens once they pass. The branch
+  is read again right before the PR session starts, and the session may push
+  only the tested commit: if the branch moved after that, or the push is
+  rejected, it stops and says the tests have to run again (`pr-prompt.ts`,
+  `tested-commits`).
+- **A list that cannot run** stays on the record with its problem, so the next
+  Address Findings turn is asked to correct it, whoever starts that turn. **Run
+  tests** clears it and checks the list afresh.
+- **Skip** on an Address Findings turn that answers the tests ends blocked, with
+  the reason. It never leaves the review without one.
+- **A step that failed** (Address Findings could not start, or the runner
+  itself failed) keeps the report. **Retry** repeats that step only.
+- **Stop** in the Test step keeps finished results and ends blocked. **Pause**
+  and **Resume** use the preparation step's controls.
+- **Run tests again** repeats what has no passing result, and after a pass
+  every entry (`run_multi_review_tests`).
+
+**Both engines.** On the graph runtime the run covers preparation to the
+consolidated report. The service then continues with the code above, so the
+order and the results are the same. So are the controls of Address Findings and
+Test once the run has ended: retry, restart and skip, and stop, pause and resume
+of the tests. The steps before them stay with the graph run.
+
+**Where it is shown.** The review tab draws Test between Address Findings and
+the pull request (`MultiReviewTestNode.tsx`) with the build pipeline's list.
+Coordinators hear of a clean or repaired review once its tests have ended, with
+the counts and any reason no pull request opened
+(`coordinator/review-test-status.ts`).
 
 ## Decisions
 
@@ -277,3 +369,15 @@ differences: an agent plans the tests, and no list is checked.
 **Reuse the `preparing-package` phase.**
 - A new phase: clearer on the record, but older clients would drop the build.
 - Reuse (chosen): every surface has to ask `isTestStep`.
+
+**Multi Review reads its fix list from the answer, not a result tool.**
+- A submitted result: typed, but Address Findings is a conversation the user
+  can join, and a tool that ends the turn would change that.
+- A fenced block in the final answer (chosen): works for standard, custom and
+  interactive turns. It can be missing, so Orkestrator's own list stands in.
+
+**The Multi Review service runs the steps after the report on both engines.**
+- Everything in the graph: one place to look, but the graph has no list, repair
+  loop or kept results, so the engines would differ.
+- The service (chosen): one implementation. The graph run view ends at the
+  consolidated report.

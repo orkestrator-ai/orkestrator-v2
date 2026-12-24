@@ -3,11 +3,11 @@
  * at the end of Build and Fix, the review package without test results, and
  * the Test step itself (`docs/architecture/test-step.md`).
  *
- * Choosing, checking, planning and recording the tests is
- * `core/test-selection/`, which knows nothing about pipelines. The run is the
- * detached validation worker's, as for the other order: it queues for the
- * machine, survives a backend restart and keeps finished commands. This module
- * only moves the pipeline between the two.
+ * Choosing, checking, running and recording the tests is
+ * `core/test-selection/`, which knows nothing about pipelines and serves Multi
+ * Review as well. The run is the detached validation worker's, as for the
+ * other order: it queues for the machine, survives a backend restart and keeps
+ * finished commands. This module only moves the pipeline between the two.
  *
  * Everything the step needs is on the pipeline record, so each pass re-derives
  * what to do next: a restart, a pause or an unreachable workspace costs at most
@@ -46,35 +46,22 @@ import {
   holdsReviewPackage,
   PIPELINE_REVIEW_PACKAGE_PREFIX,
 } from "@orkestrator/protocol/pipeline-test-order";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import {
-  isReviewValidationRun,
-  newReviewValidationRun,
-  type ReviewValidationRun,
-  type ReviewValidationTestReport,
-} from "@orkestrator/protocol/review-workflow";
+import { createLogger } from "@orkestrator/protocol/logger";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
 import {
   createGitEnvironmentCommandRunner,
   writeEnvironmentReviewArtifact,
 } from "../commands/review.js";
 import { parseReviewPackageReference } from "../review/index.js";
-import { validationPreparation } from "../review/validation-service.js";
+import { nameItems, requeueForRetry } from "../test-selection/index.js";
 import {
-  checkTestList,
-  earlierResults,
-  listedTestFiles,
-  MAX_TEST_RUN_ATTEMPTS,
-  markRunStarted,
-  nameItems,
-  parseChangeTestConfig,
-  planTestRun,
-  requeueForRetry,
-  requeueUnfinished,
-  runnableItems,
-  settleTestRun,
-  type ChangeTestScan,
-} from "../test-selection/index.js";
+  advanceChangeTests,
+  forgetChangeTestRun,
+  isTestRunPackage,
+  requeueEveryTest,
+  stopChangeTestRun,
+  type ChangeTestSubject,
+} from "../test-selection/run.js";
 import type { BuildPipelineContext } from "./context.js";
 import { buildPipelineReviewPackageContext } from "./prompts.js";
 import type { BuildPipelineProvider } from "./provider.js";
@@ -91,8 +78,6 @@ export const TESTS_NOT_RUN_LIMITATION =
 
 export const FIX_CHANGED_NOTHING_MESSAGE =
   "Paused: tests this change needs still fail or give no result, and the last Fix step committed nothing.";
-
-const TEST_RUN_PREFIX = "change-tests-";
 
 /** The stage operations the step hands back to the supervisor. */
 export interface BuildPipelineTestStepHost {
@@ -121,7 +106,7 @@ export function testedPackagePath(
   pipeline: Pick<BuildPipeline, "reviewPackage">,
 ): string | undefined {
   const reviewPackage = pipeline.reviewPackage;
-  return reviewPackage && "kind" in reviewPackage && reviewPackage.id.startsWith(TEST_RUN_PREFIX)
+  return reviewPackage && "kind" in reviewPackage && isTestRunPackage(reviewPackage)
     ? reviewPackage.filePath
     : undefined;
 }
@@ -137,31 +122,19 @@ export function latestFixReport(
   )?.implementationReport;
 }
 
-/**
- * Drops the run a restart, a review retry or a new step replaces. Its entries
- * go back to the queue unless they already have a result.
- */
-export function forgetTestRun(pipeline: BuildPipeline, run?: ReviewValidationRun): void {
-  const current = run ?? pipeline.validationRun;
-  const entry = pipeline.changeTests?.runs.find((candidate) => candidate.runId === current?.id);
-  if (entry) entry.completedAt ??= new Date().toISOString();
-  archiveValidationRun(pipeline, current);
+/** Drops the run a restart, a review retry or a new step replaces. */
+export function forgetTestRun(pipeline: BuildPipeline): void {
+  forgetChangeTestRun({
+    tests: pipeline.changeTests,
+    run: pipeline.validationRun,
+    archiveRun: (run) => archiveValidationRun(pipeline, run),
+  });
 }
 
 /** A person asked for the Test step again: every entry runs again, and says so. */
 export function restartTestStep(pipeline: BuildPipeline): void {
   forgetTestRun(pipeline);
-  const state = pipeline.changeTests;
-  if (!state) return;
-  for (const item of state.items) {
-    if (item.status !== "pending") item.rerunReason = "The Test step was started again.";
-    item.status = "pending";
-    delete item.coveredBy;
-  }
-  state.attempts = 0;
-  state.status = "listed";
-  delete state.repair;
-  delete state.listProblem;
+  requeueEveryTest(pipeline.changeTests);
 }
 
 export class BuildPipelineTestStep {
@@ -349,246 +322,78 @@ export class BuildPipelineTestStep {
   }
 
   /** Stops a run this build no longer waits for and keeps its summary. */
-  private async stopRun(pipeline: BuildPipeline): Promise<void> {
-    const run = pipeline.validationRun;
-    if (!run) return;
-    let stopped = run;
-    if (run.status === "planned" || run.status === "running") {
-      const cancelled = await this.ctx.invoke<unknown>("cancel_review_validation", {
-        environmentId: pipeline.environmentId,
-        run,
-      });
-      if (isReviewValidationRun(cancelled)) stopped = cancelled;
-    }
-    forgetTestRun(pipeline, stopped);
+  private stopRun(pipeline: BuildPipeline): Promise<void> {
+    return stopChangeTestRun(this.subject(pipeline), {
+      invoke: (command, args) => this.ctx.invoke(command, args),
+    });
   }
 
   private async advanceTests(pipeline: BuildPipeline): Promise<void> {
-    const state = (pipeline.changeTests ??= newChangeTestState());
-    const run = pipeline.validationRun;
-    const started = run && state.runs.find((entry) => entry.runId === run.id);
-    if (run && started && !started.completedAt) {
-      if (!(await this.advanceRun(pipeline, state, run))) return;
-    } else if (!(await this.startRun(pipeline, state))) {
-      return;
-    }
-    await this.finish(pipeline);
-  }
-
-  private scan(
-    pipeline: BuildPipeline,
-    state: ChangeTestState,
-    targetBranch: string,
-  ): Promise<ChangeTestScan> {
-    return this.ctx.invoke<ChangeTestScan>("scan_change_tests", {
-      environmentId: pipeline.environmentId,
-      targetBranch,
-      listed: listedTestFiles(state),
-      since: earlierResults(state),
-    });
-  }
-
-  /**
-   * Checks the list against the committed change and starts a run for what it
-   * still needs. Resolves true when nothing is left to run.
-   */
-  private async startRun(pipeline: BuildPipeline, current: ChangeTestState): Promise<boolean> {
-    const targetBranch = await this.targetBranch(pipeline);
-    const scan = await this.scan(pipeline, current, targetBranch);
-    // Between two runs of one step on one commit the list is already checked.
-    const continues =
-      current.status === "running" && current.headRef === scan.head && !current.handovers?.length;
-    let state = current;
-    let config = parseChangeTestConfig(scan.config);
-    if (!continues) {
-      const checked = checkTestList({ state: current, scan });
-      if (checked.problem) {
-        if (current.listProblem !== undefined) {
-          pipeline.changeTests = checked.state;
-          throw new Error(
-            `${checked.problem} The Fix step was asked for it and did not provide it, so the build cannot pass. Retry the stage to ask again.`,
-          );
-        }
-        checked.state.listProblem = checked.problem;
-        pipeline.changeTests = checked.state;
-        await this.askForList(pipeline, checked.state, checked.problem, targetBranch);
-        return false;
-      }
-      ({ state, config } = checked);
-      pipeline.changeTests = state;
-    }
-    if (runnableItems(state).length === 0) return true;
-
-    const runId = `${TEST_RUN_PREFIX}${randomUUID()}`;
-    const planned = planTestRun({
-      state,
-      scan,
-      config,
-      listDirectory: `.orkestrator/review-artifacts/${runId}-files`,
-    })!;
-    if (planned.listFiles.length > 0) {
-      const environment = await this.ctx.storage.getEnvironment(pipeline.environmentId);
-      if (!environment) throw new Error("The Test step's workspace is unavailable");
-      const runner = createGitEnvironmentCommandRunner(environment, this.ctx.workspaceFence);
-      for (const file of planned.listFiles) {
+    const advanced = await advanceChangeTests(this.subject(pipeline), {
+      invoke: (command, args) => this.ctx.invoke(command, args),
+      writeArtifact: async (environmentId, path, contents) => {
+        const environment = await this.ctx.storage.getEnvironment(environmentId);
+        if (!environment) throw new Error("The Test step's workspace is unavailable");
         await writeEnvironmentReviewArtifact(
           environment,
-          runner,
-          file.path,
-          Buffer.from(file.contents),
+          createGitEnvironmentCommandRunner(environment, this.ctx.workspaceFence),
+          path,
+          contents,
         );
-      }
-    }
-    archiveValidationRun(pipeline);
-    const run = newReviewValidationRun(runId, planned.plan);
-    markRunStarted(state, run, planned.itemsByCommand, this.runReason(state));
-    pipeline.validationRun = run;
-    delete pipeline.reviewPackage;
-    // The run is on the record before the worker starts, so a restart between
-    // the two finds it and starts it once.
-    await this.ctx.save(pipeline, pipeline.backendRevision);
-    log.info("test-step.run-started", {
-      pipelineId: pipeline.id,
-      runId,
-      commands: planned.plan.commands.length,
-      entries: state.runs.at(-1)?.items ?? 0,
+      },
+      log,
+      logFields: { pipelineId: pipeline.id },
     });
-    return false;
-  }
-
-  /** Why there is more than one run, for the reader. */
-  private runReason(state: ChangeTestState): string | undefined {
-    const previous = state.runs.at(-1);
-    if (!previous) return undefined;
-    const waiting = runnableItems(state);
-    return waiting.some((item) => item.rerunReason)
-      ? "Some listed tests had to run again; each says why."
-      : "It runs listed tests that had not run yet.";
-  }
-
-  /** Follows the run and records it once it ends. Resolves true when nothing is left to run. */
-  private async advanceRun(
-    pipeline: BuildPipeline,
-    state: ChangeTestState,
-    current: ReviewValidationRun,
-  ): Promise<boolean> {
-    let run = current;
-    if (run.status === "planned" || run.status === "running") {
-      const next = await this.ctx.invoke<ReviewValidationRun>(
-        run.status === "planned" ? "start_review_validation" : "status_review_validation",
-        { environmentId: pipeline.environmentId, run },
+    if (advanced.kind === "waiting") return;
+    if (advanced.kind === "settled") {
+      await this.finish(pipeline);
+      return;
+    }
+    if (advanced.repeated) {
+      throw new Error(
+        `${advanced.problem} The Fix step was asked for it and did not provide it, so the build cannot pass. Retry the stage to ask again.`,
       );
-      // A long list makes a large record: write it only when something moved.
-      const changed = JSON.stringify(next) !== JSON.stringify(run);
-      run = next;
-      pipeline.validationRun = run;
-      if (changed) await this.ctx.save(pipeline, pipeline.backendRevision);
-      if (run.status === "planned" || run.status === "running") return false;
     }
-    const sealed = pipeline.reviewPackage;
-    if (!sealed || !("kind" in sealed) || sealed.id !== run.id) {
-      if (!(await this.sealRun(pipeline, state, run))) return false;
-    }
-    settleTestRun(state, run, await this.testReports(pipeline, run));
-    // A stop or a pause is not the tests' doing.
-    if (run.status === "cancelled") state.attempts = Math.max(0, state.attempts - 1);
-    const produced = run.results.some(
-      (result) => result.status === "passed" || result.status === "failed",
+    await this.askForList(
+      pipeline,
+      pipeline.changeTests!,
+      advanced.problem,
+      await this.targetBranch(pipeline),
     );
-    if (run.status === "failed" && !produced && state.attempts >= MAX_TEST_RUN_ATTEMPTS) {
-      await this.ctx.save(pipeline, pipeline.backendRevision);
-      throw new Error(run.error ?? "The test runner stopped before any listed test finished");
-    }
-    requeueUnfinished(state);
-    await this.ctx.save(pipeline, pipeline.backendRevision);
-    return runnableItems(state).length === 0;
   }
 
-  /**
-   * Seals the run's evidence and classifies its failures against the merge
-   * base, without asking GitHub. Resolves false when the commit moved under
-   * the run, which makes its results nobody's.
-   */
-  private async sealRun(
-    pipeline: BuildPipeline,
-    state: ChangeTestState,
-    run: ReviewValidationRun,
-  ): Promise<boolean> {
-    const targetBranch = await this.targetBranch(pipeline);
-    const round = pipeline.iteration + 1;
-    const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
-    let generated: unknown;
-    try {
-      generated = await this.ctx.invoke<unknown>("generate_review_package", {
-        environmentId: pipeline.environmentId,
-        packageId: run.id,
-        round,
-        targetBranch,
-        // Whatever ended the run, its finished commands count.
-        preparation: validationPreparation(
-          run.status === "completed" ? run : { ...run, status: "cancelled" },
-          { allowCancelled: true },
-        ),
-        expectedHead: run.plan.headRef,
-        validationPlan: run.plan,
-        additionalLimitations: buildPipelineReviewPackageContext(pipeline, notes).limitations,
-        targetCi: false,
-      });
-    } catch (error) {
-      if (!/HEAD changed/.test(errorMessage(error)) || state.attempts >= MAX_TEST_RUN_ATTEMPTS) {
-        throw error;
-      }
-      log.warn("test-step.commit-moved", {
-        pipelineId: pipeline.id,
-        runId: run.id,
-        error: formatLogError(error),
-      });
-      for (const item of state.items) {
-        if (item.runId === run.id && item.status === "pending") {
-          item.rerunReason = "The branch got a new commit while it ran.";
-        }
-      }
-      forgetTestRun(pipeline, run);
-      await this.ctx.save(pipeline, pipeline.backendRevision);
-      return false;
-    }
-    pipeline.reviewPackage = parseReviewPackageReference(generated, {
-      id: run.id,
-      round,
-      targetBranch,
-    });
-    // The per-test reader finds the package through the saved pipeline.
-    await this.ctx.save(pipeline, pipeline.backendRevision);
-    return true;
-  }
-
-  private async testReports(
-    pipeline: BuildPipeline,
-    run: ReviewValidationRun,
-  ): Promise<Map<string, ReviewValidationTestReport>> {
-    const reports = new Map<string, ReviewValidationTestReport>();
-    for (const result of run.results) {
-      if (!result.stdoutPath) continue;
-      try {
-        reports.set(
-          result.id,
-          await this.ctx.invoke<ReviewValidationTestReport>("get_review_validation_tests", {
-            environmentId: pipeline.environmentId,
-            runId: run.id,
-            resultId: result.id,
-          }),
-        );
-      } catch (error) {
-        // The exit status still decides; only the detail per test is missing.
-        log.warn("test-step.report-unavailable", {
-          pipelineId: pipeline.id,
-          runId: run.id,
-          resultId: result.id,
-          error: formatLogError(error),
-        });
-      }
-    }
-    return reports;
+  private subject(pipeline: BuildPipeline): ChangeTestSubject {
+    return {
+      archiveRun: (run) => archiveValidationRun(pipeline, run),
+      environmentId: pipeline.environmentId,
+      round: pipeline.iteration + 1,
+      get tests() {
+        return pipeline.changeTests;
+      },
+      set tests(tests) {
+        pipeline.changeTests = tests;
+      },
+      get run() {
+        return pipeline.validationRun;
+      },
+      set run(run) {
+        pipeline.validationRun = run;
+      },
+      get resultPackage() {
+        const reviewPackage = pipeline.reviewPackage;
+        return reviewPackage && "kind" in reviewPackage ? reviewPackage : undefined;
+      },
+      set resultPackage(reviewPackage) {
+        if (reviewPackage) pipeline.reviewPackage = reviewPackage;
+        else delete pipeline.reviewPackage;
+      },
+      save: () => this.ctx.save(pipeline, pipeline.backendRevision),
+      targetBranch: () => this.targetBranch(pipeline),
+      limitations: async () => {
+        const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
+        return buildPipelineReviewPackageContext(pipeline, notes).limitations;
+      },
+    };
   }
 
   /** Every entry has its result, or none can be had: Verify, or back to Fix. */

@@ -69,6 +69,17 @@ async function wouldRun(w: GraphMockWorld, run: GraphRun) {
   }));
 }
 
+/** The inlined Multi Review's Test node, whose tests all passed; the type's example failed. */
+const PASSED_TESTS = {
+  outputs: {
+    results: {
+      ...(graphBuiltInType("validation-results@1")!.example as Record<string, unknown>),
+      state: "passed",
+      failures: [],
+    },
+  },
+};
+
 describe("mock runs of the report §9 examples", () => {
   for (const { section, template } of phase2Examples()) {
     test(`§${section} (${template.id}) completes with zero provider sessions and no side effects`, async () => {
@@ -135,7 +146,9 @@ describe("mock runs of the report §9 examples", () => {
   test("§9.3 opens no pull request: the PR node records what it would have done", async () => {
     const w = await world();
     const template = phase2Examples().find((entry) => entry.section === "9.3")!.template;
-    const run = await w.finish((await w.launch(await w.save(template))).id);
+    const run = await w.finish(
+      (await w.launch(await w.save(template), { pins: { "review/test": [PASSED_TESTS] } })).id,
+    );
     expect(run.status).toBe("complete");
     const pr = (await wouldRun(w, run)).find((effect) => effect.nodeId === "pr")!;
     expect(pr.wouldRun).toMatchObject({
@@ -394,7 +407,10 @@ describe("pinned sequences", () => {
     const example = graphBuiltInType("review-report@1")!.example as Record<string, unknown>;
     const clean = { ...example, issues: [], testCoverageGaps: [] };
     const launched = await w.launch(ref, {
-      pins: { "review/consolidate": [{ outputs: { report: clean } }] },
+      pins: {
+        "review/consolidate": [{ outputs: { report: clean } }],
+        "review/test": [PASSED_TESTS],
+      },
     });
     expect(launched.mockOptions?.pins?.["review/consolidate"]).toHaveLength(1);
     const shipped = await w.finish(launched.id);
@@ -404,7 +420,9 @@ describe("pinned sequences", () => {
     expect(state(shipped, "review/address-findings")).toEqual(["skipped"]);
     const pr = shipped.activations.find((a) => a.nodeId === "pr")!;
     expect(pr.state).toBe("complete");
-    expect(pr.inputs.code).toBe(gate.outputs.code!);
+    const tested = shipped.activations.find((a) => a.nodeId === "review/test")!;
+    expect(tested.inputs.code).toBe(gate.outputs.code!);
+    expect(pr.inputs.code).toBe(tested.outputs.code!);
     const records = await wouldRun(w, shipped);
     expect(records.find((effect) => effect.nodeId === "pr")?.wouldRun?.action).toBe(
       "open-pull-request",

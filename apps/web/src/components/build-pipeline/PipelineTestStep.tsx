@@ -120,7 +120,7 @@ function Notes({ title, entries }: { title: string; entries: readonly string[] }
 }
 
 /**
- * The checked test list of a build that tests after its fixes: how long it is
+ * The checked test list of a build or Multi Review that tests after its fixes: how long it is
  * and why, what each entry did, and what nothing on it covers. A projection of
  * the backend's record; nothing here decides what runs.
  */

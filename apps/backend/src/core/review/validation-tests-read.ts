@@ -107,9 +107,15 @@ async function findSealedReference(
     storage.listMultiReviewWorkflows(environmentId),
   ]);
   for (const { snapshot } of [...pipelines, ...workflows]) {
-    if (!snapshot || typeof snapshot !== "object" || !("reviewPackage" in snapshot)) continue;
-    const reference = snapshot.reviewPackage;
-    if (isReviewPackageReference(reference) && reference.id === runId) return reference;
+    if (!snapshot || typeof snapshot !== "object") continue;
+    const { reviewPackage, testing } = snapshot as {
+      reviewPackage?: unknown;
+      // A Multi Review keeps its Test step's results beside the reviewers' package.
+      testing?: { resultPackage?: unknown };
+    };
+    for (const reference of [reviewPackage, testing?.resultPackage]) {
+      if (isReviewPackageReference(reference) && reference.id === runId) return reference;
+    }
   }
   return undefined;
 }

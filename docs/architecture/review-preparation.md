@@ -2,11 +2,15 @@
 
 Status: Living — multi-review pipeline; queue wait is 30 minutes.
 
-Build pipelines prepare a review this way only in projects that chose full
-validation before every review. By default a build reviews first and runs the
-tests its change needs after the fixes ([the Test step](test-step.md)); what
-this page says about a pipeline's validation, Address Findings and Verify
-describes the other order. Multi Review always works as described here.
+Reviews run validation this way only in projects that chose full validation
+before every review. By default a build pipeline or Multi Review reviews first
+and runs the tests its change needs after the fixes
+([the Test step](test-step.md), with its [Multi Review](test-step.md#multi-review)
+section). There, preparation commits, starts the test list and seals the
+package without running anything. What this page says about validation before
+review, the repair of its failures, Verify and the automatic pull request after
+a clean review describes the other order. The package, the panel, consolidation
+and the controls are the same in both.
 
 Manual multi-review and pipeline review preparation use the same three stages:
 
@@ -810,6 +814,10 @@ log hashes remain readable during upgrades.
 
 ## Auto-fix and auto-PR
 
+This section describes the order that validates before review. In the default
+order the same settings lead through the Test step, and every automatic pull
+request waits for it ([when it runs](test-step.md#when-it-runs)).
+
 `autoAddressFindings` and `autoPr` are fixed on the workflow at launch. The
 launch dialog opens its two checkboxes on the saved app-level settings
 (`multiReview.autoFix` and `multiReview.autoPr`). Coordinator launches
@@ -843,8 +851,9 @@ later Address Findings; that the Address Findings step's changes need a manual P
 means a PR after an Address Findings run the user (or `address_multi_review`) starts. The PR
 session pushes the branch and opens the pull request; nothing merges.
 
-The built-in Multi Review graph template (`@orkestrator/protocol/graphs/builtins`,
-plan item 108) describes these rules: `multiReviewAutoFixDue`,
+The Multi Review graph template for this order (`multiReviewValidateFirstTemplate`,
+`@orkestrator/protocol/graphs/builtins`) describes these rules; the built-in the
+designer shows describes the default order: `multiReviewAutoFixDue`,
 `queueCleanReviewAutoPr`, `queueAutoPr` and `fixResultCompletes` in
 `review/auto-pr.ts` decide the route, and `review/steps.ts` holds
 each step's result kind and turn (`MULTI_REVIEW_STEP_TURNS`,
@@ -866,8 +875,11 @@ Every launch surface (the dialog, `launch_multi_review`, an operator's
 `start_multi_review`, the CLI's `review launch`) still calls
 `MultiReviewService.start`, so all of them follow the setting. On `graph` the
 service records `engine: "graph"` and `graphRun.runId`
-(`multi-review-<workflow id>`), and its first pass launches a graph run of the
-built-in Multi Review template inlined as a copy
+(`multi-review-<workflow id>`), and its first pass launches a graph run of a
+Multi Review template inlined as a copy. In the default order that is the
+built-in up to the consolidated report, and the service runs Address Findings,
+the Test step and the pull request itself, as on the bespoke engine. In the
+order that validates before review it is the whole of that order's template
 (`review/graph-template.ts`): `engine` dropped, `targetBranch` and
 `reviewInstruction` added as parameters, and the target branch written onto the
 package and pull request system nodes. Roles are bound from the review's own
@@ -896,7 +908,10 @@ same functions as for a bespoke review. The run's saves wake the review, so the
 record follows within a pass. Once the run ends the record is marked
 `graphRun.settled` and is an ordinary settled review from then on.
 
-What differs on the graph engine:
+What differs on the graph engine in the order that validates before review (in
+the default order only the refused controls apply; once the run settles, those
+of Address Findings and the Test step work, and those of the steps the run owned
+stay refused):
 
 - The automatic Address Findings is an unattended graph agent node that submits a fix
   result (it may `ask_human`), not the interactive Address Findings tab: the review shows

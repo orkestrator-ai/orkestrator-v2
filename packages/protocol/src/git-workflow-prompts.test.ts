@@ -406,6 +406,21 @@ describe("createPRPrompt", () => {
     expect(stagingStep(prompt)).toContain("Stage nothing: the PR is the reviewed commits.");
   });
 
+  test("a tested review's auto-PR pushes the tested commit or nothing", () => {
+    const testedCommit = "a".repeat(40);
+    const prompt = createPRPrompt("main", { kind: "tested-commits", testedCommit });
+    const preflight = before(prompt, "Only stop early");
+    expect(preflight).toContain(`tests passed on commit \`${testedCommit}\``);
+    expect(preflight).toContain("if it prints another commit");
+    expect(prompt).toContain(`git push origin ${testedCommit}:refs/heads/<branch-name>`);
+    expect(prompt).toContain("If the push is rejected, stop. Do not pull, rebase, merge");
+    expect(prompt).not.toContain("git push -u origin");
+    expect(prompt).not.toContain("pull --rebase");
+    expect(stagingStep(prompt)).toContain("Stage nothing: the PR is the tested commits.");
+    // Other launches still bring a branch up to date themselves.
+    expect(createPRPrompt("main")).toContain("pull --rebase if needed, then push again");
+  });
+
   test("an auto-PR after Address Findings needs evidence and keeps recorded exclusions", () => {
     const prompt = createPRPrompt("main", {
       kind: "address-findings",

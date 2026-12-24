@@ -78,6 +78,22 @@ describe("workflow finished", () => {
     expect(await results()).toEqual([]);
   });
 
+  test("a review that tests after its fixes ends with its tests, and again when they rerun", async () => {
+    const { machine, results } = await start();
+    const reviewSession = { sessionKey: "s", startedAt: "a", completedAt: "b" };
+    const ready = (testing: object) => [
+      review({ phase: "ready", reviewSession, testing: { order: "after-fixes", ...testing } }),
+    ];
+    // The clean report goes on to its tests.
+    machine.reviews = ready({});
+    expect(await results()).toEqual([]);
+    machine.reviews = ready({ outcome: "blocked", completedAt: "2026-12-23T10:00:00.000Z" });
+    expect(await results()).toEqual(["review failed"]);
+    expect(await results()).toEqual([]);
+    machine.reviews = ready({ outcome: "passed", completedAt: "2026-12-23T10:05:00.000Z" });
+    expect(await results()).toEqual(["review completed"]);
+  });
+
   test("graph runs, but not the one a review is a view of, nor a mock", async () => {
     const { machine, results } = await start();
     const finished = { status: "complete", finishedAt: "2026-12-23T10:00:00.000Z" } as const;

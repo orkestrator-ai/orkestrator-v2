@@ -19,6 +19,7 @@ import {
   multiReviewAddressFindingsValidationInstruction,
 } from "../build-pipeline/index.js";
 import { MULTI_REVIEW_INTERACTIVE_ADDRESS_FINDINGS } from "./steps.js";
+import { multiReviewFixPrompt } from "./test-step-prompts.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   verifyAddressFindingsValidation,
@@ -129,7 +130,9 @@ export async function recoverMissingMultiReviewAddressFindingsSession(
       "The Multi Review Address Findings session replacement targeted an unexpected tab",
     );
   }
-  const validation = await validationInstruction(workflow, false, verifyPackage, preExisting);
+  const validation = workflow.testing
+    ? ""
+    : await validationInstruction(workflow, false, verifyPackage, preExisting);
   const interactiveSessionKeyPrefix = `multi-review:${workflow.id}:interactive`;
   const logicalSessionKey =
     workflow.addressSessionKey ??
@@ -165,7 +168,9 @@ export async function recoverMissingMultiReviewAddressFindingsSession(
   const requestId = replacementRequestId(workflow, replacement.replacementProviderSessionId);
   const outcome = await nativeAgents.dispatchIntent({
     ...identity,
-    prompt: `${addressFindingsReportPrompt(workflow.consolidatedReport, validation)}\n\n${wrapSystemInstructions(MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION)}`,
+    prompt: workflow.testing
+      ? multiReviewFixPrompt(workflow, preExisting)
+      : `${addressFindingsReportPrompt(workflow.consolidatedReport, validation)}\n\n${wrapSystemInstructions(MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION)}`,
     requestId,
     mode: MULTI_REVIEW_INTERACTIVE_ADDRESS_FINDINGS.mode,
     preventPlanMode: true,
@@ -213,18 +218,24 @@ export async function dispatchMultiReviewAddressFindingsPrompt(
   const session = workflow.addressFindingsSession;
   const selection = workflow.customAddressFindingsModel ?? workflow.addressFindingsModel;
   const customAddressFindings = workflow.customAddressFindingsInstruction !== undefined;
-  const createsFreshAddressFindingsSession = Boolean(workflow.reviewModel || customAddressFindings);
+  // A review that tests after its fixes always has its own Address Findings
+  // conversation: a later repair continues it, and how its turn ended is known.
+  const createsFreshAddressFindingsSession = Boolean(
+    workflow.reviewModel || customAddressFindings || workflow.testing,
+  );
   if (createsFreshAddressFindingsSession && workflow.consolidatedReport === undefined) {
     throw new InvalidMultiReviewAddressFindingsStateError(
       "The consolidated review report is missing from the Address Findings request",
     );
   }
-  const validation = await validationInstruction(
-    workflow,
-    customAddressFindings || !createsFreshAddressFindingsSession,
-    verifyPackage,
-    preExisting,
-  );
+  const validation = workflow.testing
+    ? ""
+    : await validationInstruction(
+        workflow,
+        customAddressFindings || !createsFreshAddressFindingsSession,
+        verifyPackage,
+        preExisting,
+      );
   const logicalSessionKey = workflow.addressSessionKey ?? `multi-review:${workflow.id}:interactive`;
   const model = selection.model === "default" ? undefined : selection.model;
   const identity = {
@@ -272,15 +283,17 @@ export async function dispatchMultiReviewAddressFindingsPrompt(
     }
   }
   const requestId = workflow.addressRequestId ?? `multi-review-address:${workflow.id}`;
-  const prompt = customAddressFindings
-    ? multiReviewCustomAddressFindingsPrompt(
-        workflow.consolidatedReport!,
-        workflow.customAddressFindingsInstruction!,
-        validation,
-      )
-    : createsFreshAddressFindingsSession
-      ? addressFindingsReportPrompt(workflow.consolidatedReport!, validation)
-      : multiReviewAddressFindingsPrompt(validation);
+  const prompt = workflow.testing
+    ? multiReviewFixPrompt(workflow, preExisting)
+    : customAddressFindings
+      ? multiReviewCustomAddressFindingsPrompt(
+          workflow.consolidatedReport!,
+          workflow.customAddressFindingsInstruction!,
+          validation,
+        )
+      : createsFreshAddressFindingsSession
+        ? addressFindingsReportPrompt(workflow.consolidatedReport!, validation)
+        : multiReviewAddressFindingsPrompt(validation);
   const preparedSession: MultiReviewAddressFindingsSession | undefined =
     createsFreshAddressFindingsSession
       ? {
@@ -292,6 +305,10 @@ export async function dispatchMultiReviewAddressFindingsPrompt(
             : [...(session?.requestIds?.slice(-255) ?? []), requestId],
           status: "idle",
           startedAt: new Date().toISOString(),
+          // A repair continues the same session, whose counter keeps running.
+          ...(session?.providerSessionId === providerSessionId && session.tokenCount !== undefined
+            ? { tokenCount: session.tokenCount }
+            : {}),
         }
       : undefined;
   let outcome: Awaited<ReturnType<AddressFindingsNativeAgents["dispatchIntent"]>>;

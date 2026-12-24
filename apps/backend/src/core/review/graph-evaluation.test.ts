@@ -104,7 +104,9 @@ const TARGET_BRANCH = "main";
 const HEAD = "2".repeat(40);
 const BASE = "3".repeat(40);
 const corpus = evaluationCorpus();
-const plan = compiledPlan(multiReviewGraphEngineTemplate({ targetBranch: TARGET_BRANCH }));
+const plan = compiledPlan(
+  multiReviewGraphEngineTemplate({ targetBranch: TARGET_BRANCH, testOrder: "before-review" }),
+);
 
 function byId(id: string): EvaluationCase {
   return corpus.find((entry) => entry.id === id)!;

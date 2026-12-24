@@ -1,9 +1,15 @@
 /**
  * The template a graph-engine Multi Review runs (item 301, plan Phase 3, D5).
  *
- * It is the built-in Multi Review template (`builtins/multi-review.ts`) inlined
- * as a copy: its `engine` is dropped, so the graph runtime runs it, and two
- * launch values the built-in leaves to its engine become explicit:
+ * It is a Multi Review template inlined as a copy: its `engine` is dropped, so
+ * the graph runtime runs it. A review that validates before its reviewers runs
+ * the whole of `builtins/multi-review-validate-first.ts`. A review that tests
+ * after its fixes runs the built-in (`builtins/multi-review.ts`) up to the
+ * consolidated report ({@link MULTI_REVIEW_REVIEW_NODES}): Address Findings is
+ * a conversation the user can join, and the Test step repairs, repeats and
+ * keeps results, so the service runs both on either engine.
+ *
+ * Two launch values the template leaves to its engine become explicit:
  *
  * - `targetBranch` is a string parameter, which agent prompts read
  *   (`graph/agent-host.ts`), and a literal on the two system nodes that use
@@ -20,9 +26,15 @@
  * the built-in it came from. Nothing here holds content beyond the launch's
  * own branch name. Browser-free backend code.
  */
-import { multiReviewBuiltInTemplate } from "@orkestrator/protocol/graphs/builtins";
+import {
+  MULTI_REVIEW_REVIEW_NODES,
+  multiReviewBuiltInTemplate,
+  multiReviewValidateFirstTemplate,
+} from "@orkestrator/protocol/graphs/builtins";
 import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import { graphBuiltInType, validateGraphArtifactValue } from "@orkestrator/protocol/graphs/types";
+import type { PipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
+import { multiReviewGraphPreparationPrompt } from "./test-step-prompts.js";
 
 /** The parameter agent prompts read their target branch from. */
 export const MULTI_REVIEW_GRAPH_TARGET_BRANCH_PARAM = "targetBranch";
@@ -56,9 +68,51 @@ export function multiReviewGraphInstructionProblem(instruction: string | undefin
   return `The review instruction is too long for Multi Review on the graph runtime, which takes at most ${limit} bytes (${Math.floor(limit / 1024)} KiB, encoded). Shorten it, or start the review with the Multi Review engine set to bespoke.`;
 }
 
-/** The built-in Multi Review template as the graph runtime runs it for one launch. */
-export function multiReviewGraphEngineTemplate(input: { targetBranch: string }): GraphTemplateV1 {
+/** The built-in up to its consolidated report, with the preparation prompt of the bespoke engine. */
+function reviewOnlyTemplate(targetBranch: string): GraphTemplateV1 {
   const template = multiReviewBuiltInTemplate();
+  const kept = new Set<string>(MULTI_REVIEW_REVIEW_NODES);
+  template.nodes = template.nodes
+    .filter((node) => kept.has(node.id))
+    .map((node) =>
+      node.kind === "agent" && node.id === "plan"
+        ? {
+            ...node,
+            prompt: { template: literalPrompt(multiReviewGraphPreparationPrompt(targetBranch)) },
+            // The list itself: which tests, and why, not yet the commands to run.
+            outputs: [
+              { name: "tests", type: "markdown@1" },
+              { name: "code", type: "workspace@1" },
+            ],
+          }
+        : node,
+    );
+  template.edges = template.edges.filter(
+    ({ from, to }) => kept.has(to.node) && ("input" in from || kept.has(from.node)),
+  );
+  template.outputs = template.outputs?.filter(({ name }) => name === "report");
+  const roles = new Set(
+    template.nodes.flatMap((node) => (node.kind === "agent" ? [node.role] : [])),
+  );
+  template.roles = template.roles.filter(({ key }) => roles.has(key));
+  template.parameters = [];
+  return template;
+}
+
+/** A prompt template that renders as exactly this text. */
+function literalPrompt(text: string): string {
+  return text.replaceAll("{{", "{ {");
+}
+
+/** The Multi Review template as the graph runtime runs it for one launch. */
+export function multiReviewGraphEngineTemplate(input: {
+  targetBranch: string;
+  testOrder: PipelineTestOrder;
+}): GraphTemplateV1 {
+  const template =
+    input.testOrder === "after-fixes"
+      ? reviewOnlyTemplate(input.targetBranch)
+      : multiReviewValidateFirstTemplate();
   delete template.engine;
   template.description =
     "Multi Review on the graph runtime (item 301): the built-in template inlined as a copy, with the review's target branch as a parameter and its instruction as a run input.";

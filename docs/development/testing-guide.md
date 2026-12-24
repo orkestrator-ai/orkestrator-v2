@@ -50,17 +50,16 @@ A normal code implementation loop is:
 
 Only a pre-review implementation worker whose branch goes to Multi Review or
 a build pipeline next runs only focused checks: the tests that own its changes
-and static checks on the files it touched. Multi Review's preparation runs the
-plan below once against the committed branch, and a build pipeline's Test step
-runs the tests the change needs once after its fixes, so a full pass just
-before either repeats the same work. Run `mise run test`
+and static checks on the files it touched. The Test step of a Multi Review or a
+build pipeline runs the tests the change needs once after its fixes, so a full
+pass just before either repeats the same work. Run `mise run test`
 yourself when no review follows, when you are told to, or when the suite's result
 is what you are investigating.
 
-A build pipeline in its default order does not use the plan below: its Build and
-Fix steps hand over a test list, and [the change test rules](#change-test-rules)
-extend it. Review preparation (Multi Review, and a build pipeline of a project
-that chose full validation before every review) must discover and schedule every applicable validation command below, including
+A build pipeline or Multi Review in the default order does not use the plan
+below: its steps hand over a test list, and
+[the change test rules](#change-test-rules) extend it. Review preparation of a
+project that chose full validation before every review must discover and schedule every applicable validation command below, including
 `mise run test` when required, once against the committed branch. The pre-review
 implementation-worker exemption does not apply to review preparation; it must
 not defer validation to a later review. Scale the plan to what the changed paths

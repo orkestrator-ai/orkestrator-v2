@@ -158,12 +158,13 @@ test("launch persists the root and selection, announces both resources, and rehy
 
 test("a command node's Multi Review starts in the mode it sends", async () => {
   const { requestId: _requestId, ...fields } = input();
-  const controllerLaunch = async (reservedId: string, mode?: string) => {
+  const controllerLaunch = async (reservedId: string, mode?: string, order?: string) => {
     const outcome = (await commands.get("launch_controller_multi_review")!(
       {
         input: { ...fields, requestId: reservedId },
         reservedId,
         ...(mode ? { reviewTestCoverage: mode } : {}),
+        ...(order ? { pipelineTestOrder: order } : {}),
       },
       context,
     )) as MultiReviewActionResult;
@@ -190,6 +191,16 @@ test("a command node's Multi Review starts in the mode it sends", async () => {
   // No mode, or one this node does not know, leaves it to this node's settings.
   expect((await controllerLaunch("without-mode")).slice(1)).toEqual(["without-mode"]);
   expect((await controllerLaunch("from-newer", "future")).slice(1)).toEqual(["from-newer"]);
+  // The command node's test order decides too.
+  expect((await controllerLaunch("ordered", "strict", "after-fixes")).slice(1)).toEqual([
+    "ordered",
+    "strict",
+    "after-fixes",
+  ]);
+  expect((await controllerLaunch("odd-order", "strict", "sideways")).slice(1)).toEqual([
+    "odd-order",
+    "strict",
+  ]);
 });
 
 test("concurrent retries and a fresh registry use the same durable identity and reject changed payloads", async () => {

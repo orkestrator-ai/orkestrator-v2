@@ -62,6 +62,7 @@ describe("the report §9 examples", () => {
       "review/plan",
       "review/package",
       "review/address-findings",
+      "review/test",
       "review/pr",
       "pr",
     ];

@@ -69,9 +69,13 @@ import {
   MULTI_REVIEW_REPLACED_ADDRESS_FINDINGS_SESSION_NOTICE,
   MULTI_REVIEW_WORKFLOW_VERSION,
   MULTI_REVIEW_UNSTICK_PROMPT,
+  canRunMultiReviewTests,
   isMultiReviewTerminalPhase,
+  isMultiReviewTestStep,
+  multiReviewFailedAfterReport,
   isMultiReviewWorkflow,
   isStartMultiReviewInput,
+  multiReviewTestsRunAfterFixes,
   type MultiReviewAddressFindingsSession,
   type MultiReviewPausablePhase,
   type MultiReviewPhase,
@@ -92,6 +96,15 @@ import {
 } from "@orkestrator/protocol/agent-interactions";
 import { REVIEW_FANOUT_MAX_FINAL_USAGE_POLLS } from "@orkestrator/protocol/review-fanout";
 import { multiReviewDuplicateReviewerCount } from "@orkestrator/protocol/multi-review-launch";
+import {
+  resolvePipelineTestOrder,
+  type PipelineTestOrder,
+} from "@orkestrator/protocol/pipeline-test-order";
+import { handOverTests } from "@orkestrator/protocol/change-tests";
+import {
+  IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
+  parseImplementationHandover,
+} from "@orkestrator/protocol/implementation-handover";
 import { reviewLensField } from "@orkestrator/protocol/review-lens";
 import {
   resolveReviewTestCoverageMode,
@@ -286,6 +299,20 @@ import {
   type InteractiveAddressFindingsTurnOutcome,
 } from "./auto-pr.js";
 import type { ReviewPackageVerification } from "../commands/index.js";
+import {
+  beginTestStep,
+  MultiReviewTestStep,
+  noteAddressFindingsQueued,
+  noteAddressFindingsSkipped,
+  resetTestStep,
+  retryTestStep,
+  settleAddressFindingsTurn,
+  startTestStepForUser,
+} from "./test-step.js";
+import {
+  MULTI_REVIEW_TESTS_NOT_RUN_LIMITATION,
+  multiReviewPreparationPrompt,
+} from "./test-step-prompts.js";
 import {
   StaleAddressFindingsEvidenceError,
   verifyAddressFindingsValidation,
@@ -505,6 +532,7 @@ function queueDefaultAddressFindings(
   preExisting: AddressFindingsPreExistingFailurePolicy,
 ): void {
   supersedePendingAutoPr(workflow);
+  noteAddressFindingsQueued(workflow);
   workflow.phase = "interactive";
   workflow.addressFindingsLaunch = { kind: "default" };
   workflow.addressPromptPending = true;
@@ -528,6 +556,7 @@ function queueRestartedAddressFindings(
   workflow.addressFindingsLaunch = launch;
   const launchId = randomUUID();
   supersedePendingAutoPr(workflow);
+  noteAddressFindingsQueued(workflow);
   workflow.phase = "interactive";
   workflow.addressPromptPending = true;
   workflow.addressPromptAttempts = 0;
@@ -542,6 +571,40 @@ function queueRestartedAddressFindings(
     delete workflow.customAddressFindingsInstruction;
     delete workflow.customAddressFindingsModel;
   }
+  delete workflow.presentationError;
+  delete workflow.activeRequest;
+  delete workflow.error;
+}
+
+/**
+ * An Address Findings turn that answers the Test step: failed tests, or a list
+ * that cannot run. It continues the review's own Address Findings
+ * conversation, or opens one when none ran (a clean report).
+ */
+function queueTestRepair(
+  workflow: MultiReviewWorkflow,
+  preExisting: AddressFindingsPreExistingFailurePolicy,
+): void {
+  const launchId = randomUUID();
+  const interactive = `multi-review:${workflow.id}:interactive`;
+  const current = workflow.addressFindingsSession;
+  const continues =
+    current?.sessionKey.startsWith(interactive) === true && current.status !== "failed";
+  supersedePendingAutoPr(workflow);
+  noteAddressFindingsQueued(workflow);
+  workflow.testing!.repairRequested = true;
+  workflow.phase = "interactive";
+  workflow.addressFindingsLaunch ??= { kind: "default" };
+  workflow.addressPromptPending = true;
+  workflow.addressPromptAttempts = 0;
+  workflow.addressSessionKey = continues ? current!.sessionKey : `${interactive}:${launchId}`;
+  workflow.addressRequestId = `multi-review-address:${workflow.id}:${launchId}`;
+  recordAddressFindingsPreExistingFailures(workflow, workflow.addressRequestId, preExisting);
+  workflow.addressTabId =
+    (continues ? workflow.addressFindingsTabId : undefined) ??
+    `multi-review-fix:${workflow.id}:${launchId}`;
+  delete workflow.customAddressFindingsInstruction;
+  delete workflow.customAddressFindingsModel;
   delete workflow.presentationError;
   delete workflow.activeRequest;
   delete workflow.error;
@@ -627,6 +690,13 @@ export function workflowCompletionOutcome(
   const addressFindingsEnded =
     workflow.phase === "interactive" ? workflow.addressFindingsSession?.status : undefined;
   if (workflow.phase === "failed" || addressFindingsEnded === "failed") return "failed";
+  // The review is over, but its tests are not passing.
+  if (
+    workflow.testing?.outcome === "blocked" &&
+    (workflow.phase === "ready" || workflow.phase === "interactive")
+  ) {
+    return "failed";
+  }
   if (
     workflow.phase === "cancelled" ||
     workflow.phase === "paused" ||
@@ -820,6 +890,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
 
   private readonly transcriptArtifacts: WorkflowTranscriptArtifacts;
   private readonly sharedTranscripts = new SharedReviewTranscripts();
+  /** The Test step of a review that tests after its fixes. */
+  private readonly testStep: MultiReviewTestStep;
 
   constructor(
     private readonly storage: StorageService,
@@ -827,6 +899,17 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     private readonly options: MultiReviewServiceOptions = {},
   ) {
     this.transcriptArtifacts = new WorkflowTranscriptArtifacts(options.artifactLedger);
+    this.testStep = new MultiReviewTestStep({
+      invoke,
+      save: async (workflow) => {
+        await this.assertFence(workflow.id, workflow.controllerFence!);
+        return this.save(workflow, workflow.controllerFence!);
+      },
+      storage,
+      fence: options.environmentFence ?? this.rewindFence,
+      preExistingFailures: () => this.addressFindingsPreExistingFailures(),
+      queueRepair: queueTestRepair,
+    });
     this.progress = new MultiReviewProgressTracker(
       options.progressProbeIntervalMs ?? DEFAULT_PROGRESS_PROBE_INTERVAL_MS,
     );
@@ -1369,6 +1452,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     reservedWorkflowId?: string,
     /** The mode of the project a command node started this review for; else this node's settings. */
     requestedTestCoverage?: ReviewTestCoverageMode,
+    /** When that project runs its tests; else this node's settings. */
+    requestedTestOrder?: PipelineTestOrder,
   ): Promise<MultiReviewWorkflow> {
     if (!isStartMultiReviewInput(input)) throw new Error("Invalid multi review start request");
     // Reviews deliver structured results, which Antigravity has not been
@@ -1433,6 +1518,10 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       "lenient"
         ? { reviewTestCoverage: "lenient" as const }
         : {}),
+      // Taken once too: a changed setting never moves a running review.
+      ...((requestedTestOrder ?? resolvePipelineTestOrder(repository)) === "after-fixes"
+        ? { testing: { order: "after-fixes" as const } }
+        : {}),
       // A reviewer's lens is the text the launcher copied in; the record keeps
       // it, so editing the preset it came from never changes this review.
       reviewers: reviewers.map(({ lens, ...selection }) => ({
@@ -1495,21 +1584,24 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   /**
    * Refuses a bespoke step control on a graph-engine review (item 301): its
    * steps are graph activations, controlled from the graph run view. Once
-   * the run settles, the manual Address Findings (`allowSettled`) works as on any review.
+   * the run settles, the manual Address Findings (`allowSettled`) works as on any
+   * review, and so do the controls of the Address Findings and Test steps of a
+   * review that tests after its fixes, which the service runs itself.
    */
   private async assertBespokeControl(
     workflowId: string,
     action: string,
-    allowSettled = false,
+    allowSettled: boolean | ((workflow: MultiReviewWorkflow) => boolean) = false,
   ): Promise<void> {
     const record = await this.storage.getMultiReviewWorkflow(workflowId);
     if (!record || !isMultiReviewWorkflow(record.snapshot)) return;
     const workflow = record.snapshot;
     if (workflow.engine !== "graph") return;
-    if (allowSettled && workflow.graphRun?.settled) return;
+    const allowed = typeof allowSettled === "function" ? allowSettled(workflow) : allowSettled;
+    if (allowed && workflow.graphRun?.settled) return;
     const run = workflow.graphRun?.runId ?? "unknown";
     throw new MultiReviewGraphEngineError(
-      allowSettled
+      allowSettled === true
         ? `This Multi Review runs on the graph runtime and its run ${run} has not ended; ${action} waits until it has`
         : `This Multi Review runs on the graph runtime, so ${action} is done from the view of its graph run ${run}`,
     );
@@ -1531,17 +1623,29 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           void this.advanceNow(workflow.id);
           return workflow;
         }
+        // Tests that do not pass give the same conversation new work. Queueing it
+        // clears the outcome, so a transport retry finds nothing left to start.
+        const repairsTests =
+          workflow.testing?.outcome === "blocked" &&
+          (workflow.phase === "interactive" ||
+            (workflow.phase === "ready" && consolidatedReportIsClean(workflow)));
         // The durable handoff already ran. A transport retry must not send a
         // second Address Findings turn or report a successful handoff as a validation error.
-        if (workflow.phase === "interactive") return workflow;
-        if (workflow.phase !== "ready" || !workflow.consolidatedReport) {
+        if (workflow.phase === "interactive" && !repairsTests) return workflow;
+        if (!repairsTests && (workflow.phase !== "ready" || !workflow.consolidatedReport)) {
           throw new Error("The consolidated review is not ready to address");
         }
         // Persist the user's intent before any provider I/O. The backend
         // supervisor adopts the idle consolidation session and dispatches the
         // prompt from `advance`; a renderer can disappear immediately after this
         // save without delaying or losing the work.
-        queueDefaultAddressFindings(workflow, await this.addressFindingsPreExistingFailures());
+        const preExisting = await this.addressFindingsPreExistingFailures();
+        if (repairsTests) queueTestRepair(workflow, preExisting);
+        else if (workflow.testing && workflow.addressFindingsLaunch) {
+          // It ran before and was skipped: the same request id would be a duplicate.
+          workflow.addressFindingsLaunch = { kind: "default" };
+          queueRestartedAddressFindings(workflow, preExisting);
+        } else queueDefaultAddressFindings(workflow, preExisting);
         const saved = await this.save(workflow, token);
         this.addressFindingsDispatchRetryAt.delete(workflow.id);
         this.foregroundAddressFindingsDispatches.add(workflow.id);
@@ -1614,6 +1718,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           addressFindingsPreExistingFailurePolicy(config.global),
         );
         supersedePendingAutoPr(workflow);
+        noteAddressFindingsQueued(workflow);
         workflow.addressPromptPending = true;
         workflow.addressPromptAttempts = 0;
         delete workflow.presentationError;
@@ -1626,6 +1731,43 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         return saved;
       } finally {
         await this.release(workflow, token);
+      }
+    });
+  }
+
+  /**
+   * Starts the Test step without fixing anything: the findings are accepted as
+   * they are, or an ended step runs again. `all` repeats passed tests too;
+   * otherwise only tests without a result that still holds run.
+   */
+  async runTests(workflowId: string, all: boolean): Promise<MultiReviewWorkflow> {
+    await this.assertBespokeControl(workflowId, "running its tests", true);
+    return this.withLock(workflowId, async () => {
+      const controlled = await this.loadControlled(workflowId);
+      if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
+      const { workflow, token } = controlled;
+      let handedToSupervisor = false;
+      try {
+        if (!workflow.testing) {
+          throw new Error(
+            "This Multi Review ran full validation before its reviewers, so it has no Test step",
+          );
+        }
+        if (isMultiReviewTestStep(workflow) && workflow.phase === "preparing") {
+          handedToSupervisor = true;
+          void this.advanceNow(workflowId);
+          return workflow;
+        }
+        if (!canRunMultiReviewTests(workflow)) {
+          throw new Error("The tests can run once the review and its Address Findings have ended");
+        }
+        startTestStepForUser(workflow, all);
+        const saved = await this.save(workflow, token);
+        handedToSupervisor = true;
+        void this.advanceNow(workflowId);
+        return saved;
+      } finally {
+        if (!handedToSupervisor) await this.release(workflow, token);
       }
     });
   }
@@ -1678,6 +1820,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         supersedePendingAutoPr(workflow);
         this.autoPrRetryAt.delete(workflow.id);
         this.addressFindingsOutcomePolls.delete(workflow.id);
+        // Its turn starts over, so what the Test step decided about it is gone.
+        noteAddressFindingsQueued(workflow);
         workflow.addressFindingsSession = recovered.addressFindingsSession;
         workflow.addressFindingsSession.status = "running";
         workflow.addressFindingsSession.startedAt = nowIso();
@@ -1703,7 +1847,13 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   }
 
   async retry(workflowId: string): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "retrying");
+    await this.assertBespokeControl(
+      workflowId,
+      "retrying",
+      (workflow) =>
+        workflow.testing !== undefined &&
+        (workflow.phase !== "failed" || multiReviewFailedAfterReport(workflow)),
+    );
     return this.withLock(workflowId, async () => {
       // An explicit restart starts a new admission generation.
       this.evidencePermits.invalidate(workflowId);
@@ -1711,6 +1861,27 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
       const { workflow, token } = controlled;
       if (workflow.phase !== "failed") return workflow;
+      if (isMultiReviewTestStep(workflow)) {
+        // Only the Test step failed: the review and its fixes stand.
+        retryTestStep(workflow);
+        workflow.phase = "preparing";
+        delete workflow.error;
+        const saved = await this.save(workflow, token);
+        void this.advanceNow(workflowId);
+        return saved;
+      }
+      if (multiReviewFailedAfterReport(workflow)) {
+        // Only Address Findings failed: the report stands, so that turn runs again.
+        this.pollGate.clearPrefix(`${workflow.id}\0fix\0`);
+        this.addressFindingsDispatchRetryAt.delete(workflow.id);
+        const preExisting = await this.addressFindingsPreExistingFailures();
+        if (workflow.testing?.repairRequested) queueTestRepair(workflow, preExisting);
+        else queueRestartedAddressFindings(workflow, preExisting);
+        const saved = await this.save(workflow, token);
+        await this.release(workflow, token);
+        void this.advanceNow(workflowId);
+        return saved;
+      }
       await this.cancelDisputedCheckRerun(workflow);
       this.pollGate.clearPrefix(`${workflow.id}\0`);
       // A stale immutable package is unusable and requires a full preparation
@@ -1767,6 +1938,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           );
         }
         workflow.phase = "preparing";
+        resetTestStep(workflow, "prepare");
         delete workflow.reviewPackage;
         delete workflow.validationRun;
         delete workflow.validationStopRequested;
@@ -1802,6 +1974,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         }
         delete workflow.validationStopRequested;
         workflow.phase = "preparing";
+        resetTestStep(workflow, "prepare");
         delete workflow.stepRuntimes;
         clearReviewSession(workflow);
         delete workflow.activeRequest;
@@ -1985,7 +2158,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
    * everything after them reads what they produce; validation has its own stop.
    */
   async skipStep(workflowId: string, step: MultiReviewSkippableStep): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "skipping a step");
+    await this.assertBespokeControl(
+      workflowId,
+      "skipping a step",
+      (workflow) => step === "address-findings" && workflow.testing !== undefined,
+    );
     return this.withLock(workflowId, async () => {
       const controlled = await this.loadControlled(workflowId);
       if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
@@ -2007,7 +2184,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         const running =
           workflow.phase === "addressing-findings" ||
           workflow.phase === "interactive" ||
-          (workflow.phase === "paused" && workflow.pausedStep === "address-findings");
+          (workflow.phase === "paused" && workflow.pausedStep === "address-findings") ||
+          // One that could not start leaves its report to accept or to test.
+          (!isMultiReviewTestStep(workflow) && multiReviewFailedAfterReport(workflow));
         if (!running) throw new Error("Address Findings is not running");
         const errors = await this.stopStepForPause(workflow, token, "address-findings");
         if (errors.length > 0) {
@@ -2022,6 +2201,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         delete workflow.addressPromptAttempts;
         clearPendingAddressFindingsIdentity(workflow);
         delete workflow.addressFindingsResult;
+        noteAddressFindingsSkipped(workflow);
         delete workflow.error;
         return await this.save(workflow, token);
       } finally {
@@ -2208,7 +2388,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
 
   /** Stop the environment-owned validation process and continue with its partial evidence. */
   async stopValidation(workflowId: string): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "stopping validation");
+    await this.assertBespokeControl(workflowId, "stopping validation", isMultiReviewTestStep);
     return this.withLock(workflowId, async () => {
       const controlled = await this.loadControlled(workflowId);
       if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
@@ -2299,6 +2479,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
 
         supersedePendingAutoPr(workflow);
         this.autoPrRetryAt.delete(workflow.id);
+        if (workflow.testing) await this.testStep.stop(workflow);
 
         await this.cancelDisputedCheckRerun(workflow);
         await this.supersedeRestartedResults(workflow, [reviewer]);
@@ -2348,6 +2529,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         delete workflow.consolidatedReport;
         delete workflow.consolidationOverlap;
         delete workflow.addressFindingsResult;
+        resetTestStep(workflow, "later");
         delete workflow.stepRuntimes?.consolidate;
         delete workflow.stepRuntimes?.["address-findings"];
         delete workflow.addressPromptPending;
@@ -2377,7 +2559,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     kind: MultiReviewStepKind,
     model?: MultiReviewModelSelection,
   ): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "restarting a step");
+    await this.assertBespokeControl(
+      workflowId,
+      "restarting a step",
+      (workflow) => kind === "address-findings" && workflow.testing !== undefined,
+    );
     return this.withLock(workflowId, () => this.restartStepLocked(workflowId, kind, model));
   }
 
@@ -2460,6 +2646,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       // authorized an undelivered PR launch.
       supersedePendingAutoPr(workflow);
       this.autoPrRetryAt.delete(workflow.id);
+      if (workflow.testing) {
+        await this.testStep.stop(workflow);
+        resetTestStep(workflow, kind === "consolidate" ? "later" : kind);
+        delete workflow.validationStopRequested;
+      }
       await this.cancelDisputedCheckRerun(workflow);
       await this.supersedeRestartedResults(workflow, kind === "prepare" ? workflow.reviewers : []);
       const activeReviewSession = reviewSession(workflow);
@@ -2585,7 +2776,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
 
   /** Stop one active backend-owned step without discarding its provider conversation. */
   async pauseStep(workflowId: string, kind: MultiReviewStepKind): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "pausing a step");
+    await this.assertBespokeControl(workflowId, "pausing a step", isMultiReviewTestStep);
     return this.withLock(workflowId, async () => {
       const controlled = await this.loadControlled(workflowId);
       if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
@@ -2620,7 +2811,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
 
   /** Resume a paused step by dispatching a fresh request in its retained session. */
   async resumeStep(workflowId: string, kind: MultiReviewStepKind): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "resuming a step");
+    await this.assertBespokeControl(workflowId, "resuming a step", isMultiReviewTestStep);
     return this.withLock(workflowId, async () => {
       const controlled = await this.loadControlled(workflowId);
       if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
@@ -3318,6 +3509,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           save: (workflow, token) => this.save(workflow, token),
           release: (workflow, token) => this.release(workflow, token),
           projected: this.graphProjected,
+          continueAfterReport: (workflow, token) => this.continueAfterReport(workflow, token),
         },
         { ...existing.snapshot, backendRevision: existing.revision },
       );
@@ -3569,7 +3761,18 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       // A clean report authorizes the PR only while the review still rests on
       // it; an Address Findings run, restart or cancellation since has moved the review on.
       const cleanReviewReady =
-        cleanReview && workflow.phase === "ready" && consolidatedReportIsClean(workflow);
+        cleanReview &&
+        workflow.phase === "ready" &&
+        (consolidatedReportIsClean(workflow) || workflow.testing?.accepted === true);
+      const tested = workflow.testing ? await this.testedAtHead(workflow) : "yes";
+      if (tested === "no") {
+        await this.assertFence(workflow.id, token);
+        // A commit since the tests passed: they say nothing about it yet.
+        beginTestStep(workflow);
+        this.autoPrRetryAt.delete(workflow.id);
+        await this.save(workflow, token);
+        return;
+      }
       const structuredAddressFindingsCompleted =
         !cleanReview &&
         workflow.phase === "completed" &&
@@ -3620,15 +3823,23 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           }
           return undefined;
         };
+        const admit = async (): Promise<AutoPrLaunchOutcome | undefined> => {
+          const refused = interactiveAddressFindingsSettled ? await authorize() : undefined;
+          if (refused || !workflow.testing) return refused;
+          const atHead = await this.testedAtHead(workflow);
+          await this.assertFence(workflow.id, token);
+          // The branch moved while the launch was prepared: the next pass tests it.
+          return atHead === "yes" ? undefined : { kind: "pending" };
+        };
         const deliver = () =>
-          launchMultiReviewAutoPr(
-            this.invoke,
-            this.storage,
-            workflow,
-            launch.requestId,
-            interactiveAddressFindingsSettled ? authorize : undefined,
-          );
-        if (cleanReviewReady && (await this.cleanReviewValidationNeedsAttention(workflow))) {
+          launchMultiReviewAutoPr(this.invoke, this.storage, workflow, launch.requestId, admit);
+        if (tested === "unknown") {
+          outcome = {
+            kind: "retry",
+            message:
+              "The worktree could not be read, so the tests could not be tied to the current commit.",
+          };
+        } else if (cleanReviewReady && (await this.cleanReviewValidationNeedsAttention(workflow))) {
           outcome = {
             kind: "skipped",
             message:
@@ -3698,6 +3909,17 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     } finally {
       await this.release(workflow, token);
     }
+  }
+
+  /** Whether the passed Test step is about the commit a pull request would hold. */
+  private async testedAtHead(workflow: MultiReviewWorkflow): Promise<"yes" | "no" | "unknown"> {
+    if (workflow.testing?.outcome !== "passed") return "no";
+    const worktree = await probeReviewWorktree(
+      (command, args) => this.invoke(command, args),
+      workflow.environmentId,
+    );
+    if (worktree.status === "unknown") return "unknown";
+    return worktree.head === workflow.testing.tests?.headRef ? "yes" : "no";
   }
 
   /**
@@ -3877,7 +4099,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       // show that the handoff finished on its own and an automatic PR may follow.
       let addressFindingsOutcome:
         Exclude<InteractiveAddressFindingsTurnOutcome, "pending"> | "manual" | undefined;
-      if (observation.status === "idle" && workflow.autoPr === true) {
+      if (observation.status === "idle" && workflow.autoPr === true && !workflow.testing) {
         const read = await this.interactiveAddressFindingsOutcome(workflow, session);
         await this.assertFence(workflow.id, token);
         if (read === "pending") {
@@ -3886,6 +4108,21 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           return;
         }
         addressFindingsOutcome = read;
+      }
+      // A review that tests after its fixes starts its Test step from this turn,
+      // whatever launched it, so it always needs to know how the turn ended.
+      let testedTurn:
+        | { outcome: Exclude<InteractiveAddressFindingsTurnOutcome, "pending">; text?: string }
+        | undefined;
+      if (observation.status === "idle" && workflow.testing) {
+        const read = await this.testedAddressFindingsTurn(workflow, provider, session);
+        await this.assertFence(workflow.id, token);
+        if (read === "pending") {
+          await this.save(workflow, token);
+          await this.unclaim(workflow, token);
+          return;
+        }
+        testedTurn = read;
       }
       this.addressFindingsOutcomePolls.delete(workflow.id);
 
@@ -3896,7 +4133,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       if (observation.status === "idle") {
         session.status = "idle";
         delete session.error;
-        if (addressFindingsOutcome === "completed") {
+        if (testedTurn) {
+          settleAddressFindingsTurn(workflow, testedTurn.outcome, testedTurn.text);
+        } else if (addressFindingsOutcome === "completed") {
           queueAutoPr(workflow);
         } else if (addressFindingsOutcome !== undefined) {
           skipAutoPr(
@@ -3916,7 +4155,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
               : "The interactive Address Findings session failed";
       }
       await this.save(workflow, token);
-      await this.release(workflow, token);
+      if (!isSupervisedPhase(workflow.phase)) await this.release(workflow, token);
+      else void this.advanceNow(workflow.id);
     } catch (error) {
       if (error instanceof ControllerFenceError) throw error;
       log.warn("fix-session.read-failed", { error: formatLogError(error) });
@@ -3952,6 +4192,50 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     if (polls >= MAX_ADDRESS_FINDINGS_OUTCOME_POLLS) return "unknown";
     this.addressFindingsOutcomePolls.set(workflow.id, polls);
     return "pending";
+  }
+
+  /**
+   * How an Address Findings turn ended and what it said last, for a review that
+   * tests after its fixes. Bounded like {@link interactiveAddressFindingsOutcome}:
+   * a turn that cannot be read counts as unknown, and the tests still run.
+   */
+  private async testedAddressFindingsTurn(
+    workflow: MultiReviewWorkflow,
+    provider: BuildPipelineProvider,
+    session: MultiReviewAddressFindingsSession,
+  ): Promise<
+    | "pending"
+    | { outcome: Exclude<InteractiveAddressFindingsTurnOutcome, "pending">; text?: string }
+  > {
+    const polls = (this.addressFindingsOutcomePolls.get(workflow.id) ?? 0) + 1;
+    const exhausted = polls >= MAX_ADDRESS_FINDINGS_OUTCOME_POLLS;
+    this.addressFindingsOutcomePolls.set(workflow.id, polls);
+    let outcome: InteractiveAddressFindingsTurnOutcome = "unknown";
+    if (this.options.interactiveAddressFindingsTurnOutcome) {
+      try {
+        outcome = await this.options.interactiveAddressFindingsTurnOutcome(workflow, session);
+      } catch (error) {
+        log.warn("fix-outcome.read-failed", { error: formatLogError(error) });
+        outcome = "pending";
+      }
+      if ((outcome === "pending" || outcome === "unknown") && !exhausted) return "pending";
+    }
+    const settled = outcome === "pending" ? "unknown" : outcome;
+    let text: string | undefined;
+    try {
+      text = lastAssistantText(
+        await provider.messages(session.providerSessionId, {
+          limit: Math.min(
+            LAST_ASSISTANT_TEXT_READ_LIMIT,
+            provider.messageReadLimit ?? LAST_ASSISTANT_TEXT_READ_LIMIT,
+          ),
+        }),
+      );
+    } catch (error) {
+      log.warn("fix-session.read-failed", { error: formatLogError(error) });
+      if (!exhausted) return "pending";
+    }
+    return { outcome: settled, ...(text === undefined ? {} : { text }) };
   }
 
   private async advanceCancellation(workflow: MultiReviewWorkflow, token: string): Promise<void> {
@@ -4035,6 +4319,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       ),
     ];
     workflow.phase = "cancelled";
+    delete workflow.testing?.active;
     if (timedOut && waiting.length > 0) {
       workflow.error =
         `Cancellation timed out while provider sessions were still active: ${waiting.join("; ")}`.slice(
@@ -4129,6 +4414,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         if (cancelled.status === "planned" || cancelled.status === "running") {
           workflow.validationRun = cancelled;
           errors.push(`validation: provider still reports ${cancelled.status}`);
+        } else if (isMultiReviewTestStep(workflow)) {
+          // Resume records what finished and runs only the rest.
+          workflow.validationRun = cancelled;
         } else {
           delete workflow.validationRun;
         }
@@ -4355,6 +4643,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
                 reviewPackage: workflow.reviewPackage!,
                 reviewInstruction: workflow.reviewInstruction,
                 testCoverage: workflow.reviewTestCoverage,
+                testsRunLater: multiReviewTestsRunAfterFixes(workflow),
                 reviewerNumber: index + 1,
                 reviewerCount: count,
                 lens: reviewer.lens,
@@ -4696,6 +4985,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     workflow: MultiReviewWorkflow,
     token: string,
   ): Promise<void> {
+    if (workflow.phase === "preparing" && isMultiReviewTestStep(workflow)) {
+      await this.testStep.advance(workflow);
+      if (!isSupervisedPhase(workflow.phase)) await this.release(workflow, token);
+      return;
+    }
     if (workflow.phase === "preparing" && workflow.validationRun) {
       await this.advanceValidation(workflow, token);
       return;
@@ -4871,10 +5165,13 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         kind,
         requestId,
         state: "prepared",
-        resultTransport: this.workflowToolEnabled(selection.agent, this.stepResultKind(kind))
+        resultTransport: this.workflowToolEnabled(
+          selection.agent,
+          this.stepResultKind(workflow, kind),
+        )
           ? "tool-v1"
           : "structured-output-v1",
-        ...(this.workflowToolEnabled(selection.agent, this.stepResultKind(kind))
+        ...(this.workflowToolEnabled(selection.agent, this.stepResultKind(workflow, kind))
           ? { resultSubmission: "preparing" as const }
           : {}),
         createdAt: nowIso(),
@@ -4901,7 +5198,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       let prompt = request.schemaRepairPrompt ?? request.continuationPrompt;
       if (!prompt) {
         if (request.kind === "prepare") {
-          prompt = reviewValidationDiscoveryPrompt(workflow.targetBranch);
+          prompt = workflow.testing
+            ? multiReviewPreparationPrompt(workflow.targetBranch)
+            : reviewValidationDiscoveryPrompt(workflow.targetBranch);
         } else if (request.kind === "consolidate") {
           const reviewSnapshot = workflow.reviewPackage
             ? undefined
@@ -4917,6 +5216,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             reviewPackage: workflow.reviewPackage,
             reports: consolidationReports(workflow.reviewers),
             testCoverage: workflow.reviewTestCoverage,
+            testsRunLater: multiReviewTestsRunAfterFixes(workflow),
             validationPlan: workflow.validationRun?.plan,
             // Only the result tool's slot fills the scope lists in; a
             // provider-enforced schema still takes the full report.
@@ -4959,11 +5259,13 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       await this.assertFence(workflow.id, token);
       const schema =
         request.kind === "prepare"
-          ? REVIEW_VALIDATION_PLAN_SCHEMA
+          ? workflow.testing
+            ? IMPLEMENTATION_HANDOVER_JSON_SCHEMA
+            : REVIEW_VALIDATION_PLAN_SCHEMA
           : request.kind === "consolidate"
             ? (STRUCTURED_REVIEW_REPORT_JSON_SCHEMA as JsonSchema)
             : MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA;
-      const resultKind: WorkflowResultKind = multiReviewStepResultKind(request.kind);
+      const resultKind = this.stepResultKind(workflow, request.kind);
       const stage = `Multi Review ${modelLabel} step`;
       let agentMcp: AgentToolConnection | undefined;
       if (request.resultTransport === "tool-v1") {
@@ -5238,7 +5540,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           workLabel: stepWorkLabel(request.kind),
           resultLabel,
           ...(toolResult
-            ? { toolName: workflowResultToolName(this.stepResultKind(request.kind)) }
+            ? { toolName: workflowResultToolName(this.stepResultKind(workflow, request.kind)) }
             : {}),
         }),
       });
@@ -5254,7 +5556,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           workLabel: stepWorkLabel(request.kind),
           resultLabel,
           ...(toolResult
-            ? { toolName: workflowResultToolName(this.stepResultKind(request.kind)) }
+            ? { toolName: workflowResultToolName(this.stepResultKind(workflow, request.kind)) }
             : {}),
         }),
         spend: "restartContinuationSent",
@@ -5313,7 +5615,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           await this.prepareStepFollowUp(workflow, token, request, session, {
             prompt: workflowResultReminderPrompt({
               resultLabel,
-              toolName: workflowResultToolName(this.stepResultKind(request.kind)),
+              toolName: workflowResultToolName(this.stepResultKind(workflow, request.kind)),
               submission: request.resultSubmission,
               finalText,
               workLabel: stepWorkLabel(request.kind),
@@ -5327,7 +5629,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           missingWorkflowResultMessage({
             subject: `The ${modelLabel} model`,
             resultLabel,
-            toolName: workflowResultToolName(this.stepResultKind(request.kind)),
+            toolName: workflowResultToolName(this.stepResultKind(workflow, request.kind)),
             submission: request.resultSubmission,
             finalText,
             refusals: workflowResultRefusals(this.options.workflowResults, request.requestId),
@@ -5359,6 +5661,10 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         result.error.code !== "malformed_output"
       )
         throw new Error(result.error.message);
+      if (workflow.testing) {
+        await this.finishPreparationHandover(workflow, token, request, session, result);
+        return;
+      }
       if (
         result.ok &&
         result.value &&
@@ -5405,33 +5711,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         );
         return;
       }
-      const packageId = this.reviewPackageId(workflow);
-      const generated = await this.invoke<unknown>("generate_review_package", {
-        environmentId: workflow.environmentId,
-        packageId,
-        round: 1,
-        targetBranch: workflow.targetBranch,
-        preparation,
-      });
-      await this.assertFence(workflow.id, token);
-      workflow.reviewPackage = parseReviewPackageReference(generated, {
-        id: packageId,
-        round: 1,
-        targetBranch: workflow.targetBranch,
-      });
-      workflow.reviewPackagePaths = (
-        await this.captureReviewWorktreeSnapshot(workflow.environmentId)
-      ).paths;
-      workflow.phase = "reviewing";
-      session.status = "idle";
-      session.completedAt = nowIso();
-      settleStepRuntime(workflow, "prepare");
-      delete workflow.activeRequest;
-      delete workflow.reviewSnapshotStale;
-      delete workflow.reviewWorktreeChanged;
-      this.stageWorkflowResultConsumption(workflow, request);
-      await this.save(workflow, token);
-      await this.consumePendingResults(workflow, token);
+      await this.openReviewWithoutValidation(workflow, token, request, session, preparation);
       return;
     }
     if (request.kind === "consolidate") {
@@ -5495,20 +5775,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       }
       workflow.consolidatedReport = provenance.report;
       workflow.consolidationOverlap = consolidationOverlap(parsed.data, workflow.reviewers);
-      const validationNeedsAttention = await this.cleanReviewValidationNeedsAttention(workflow);
-      await this.assertFence(workflow.id, token);
-      if (workflow.restartAddressFindingsAfterConsolidation) {
-        delete workflow.restartAddressFindingsAfterConsolidation;
-        queueRestartedAddressFindings(workflow, await this.addressFindingsPreExistingFailures());
-      } else if (multiReviewAutoAddressFindingsDue(workflow, validationNeedsAttention)) {
-        // Save the report and fix intent atomically, so a restart cannot lose
-        // the handoff or send it twice. The supervisor owns delivery.
-        queueDefaultAddressFindings(workflow, await this.addressFindingsPreExistingFailures());
-      } else {
-        workflow.phase = "ready";
-        // Nothing to fix, so auto-PR moves straight on to the PR.
-        queueCleanReviewAutoPr(workflow, validationNeedsAttention);
-      }
+      await this.continueAfterReport(workflow, token);
       session.status = "idle";
       session.completedAt = nowIso();
       settleStepRuntime(workflow, "consolidate");
@@ -5516,7 +5783,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       this.stageWorkflowResultConsumption(workflow, request);
       await this.save(workflow, token);
       await this.consumePendingResults(workflow, token);
-      await this.release(workflow, token);
+      if (!isSupervisedPhase(workflow.phase)) await this.release(workflow, token);
       return;
     }
     let fixed: ReturnType<typeof parseMultiReviewAddressFindingsResult>;
@@ -5567,6 +5834,103 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     await this.release(workflow, token);
   }
 
+  /** What follows an accepted consolidated report, on either engine; the caller saves it. */
+  private async continueAfterReport(workflow: MultiReviewWorkflow, token: string): Promise<void> {
+    const validationNeedsAttention = await this.cleanReviewValidationNeedsAttention(workflow);
+    await this.assertFence(workflow.id, token);
+    const nothingToFix =
+      workflow.testing !== undefined &&
+      consolidatedReportIsClean(workflow) &&
+      workflow.addressFindingsLaunch?.kind !== "custom";
+    if (nothingToFix) {
+      // The first list is the last one: test it now.
+      delete workflow.restartAddressFindingsAfterConsolidation;
+      delete workflow.addressFindingsLaunch;
+      beginTestStep(workflow);
+    } else if (workflow.restartAddressFindingsAfterConsolidation) {
+      delete workflow.restartAddressFindingsAfterConsolidation;
+      queueRestartedAddressFindings(workflow, await this.addressFindingsPreExistingFailures());
+    } else if (multiReviewAutoAddressFindingsDue(workflow, validationNeedsAttention)) {
+      // Save the report and fix intent atomically, so a restart cannot lose
+      // the handoff or send it twice. The supervisor owns delivery.
+      queueDefaultAddressFindings(workflow, await this.addressFindingsPreExistingFailures());
+    } else {
+      workflow.phase = "ready";
+      // Nothing to fix, so auto-PR moves straight on to the PR.
+      queueCleanReviewAutoPr(workflow, validationNeedsAttention);
+    }
+  }
+
+  /**
+   * Seals the change without any validation result and opens the review: a
+   * legacy preparation result, or a review that tests after its fixes.
+   */
+  private async openReviewWithoutValidation(
+    workflow: MultiReviewWorkflow,
+    token: string,
+    request: NonNullable<MultiReviewWorkflow["activeRequest"]>,
+    session: MultiReviewAddressFindingsSession,
+    preparation: ReturnType<typeof parseReviewPreparationResult>,
+  ): Promise<void> {
+    const packageId = this.reviewPackageId(workflow);
+    const generated = await this.invoke<unknown>("generate_review_package", {
+      environmentId: workflow.environmentId,
+      packageId,
+      round: 1,
+      targetBranch: workflow.targetBranch,
+      preparation,
+    });
+    await this.assertFence(workflow.id, token);
+    workflow.reviewPackage = parseReviewPackageReference(generated, {
+      id: packageId,
+      round: 1,
+      targetBranch: workflow.targetBranch,
+    });
+    workflow.reviewPackagePaths = (
+      await this.captureReviewWorktreeSnapshot(workflow.environmentId)
+    ).paths;
+    workflow.phase = "reviewing";
+    session.status = "idle";
+    session.completedAt = nowIso();
+    settleStepRuntime(workflow, "prepare");
+    delete workflow.activeRequest;
+    delete workflow.reviewSnapshotStale;
+    delete workflow.reviewWorktreeChanged;
+    this.stageWorkflowResultConsumption(workflow, request);
+    await this.save(workflow, token);
+    await this.consumePendingResults(workflow, token);
+  }
+
+  /** Preparation of a review that tests after its fixes: the first test list, and nothing run. */
+  private async finishPreparationHandover(
+    workflow: MultiReviewWorkflow,
+    token: string,
+    request: NonNullable<MultiReviewWorkflow["activeRequest"]>,
+    session: MultiReviewAddressFindingsSession,
+    result: { ok: true; value: unknown } | { ok: false; error: { message: string } },
+  ): Promise<void> {
+    let handover: ReturnType<typeof parseImplementationHandover>;
+    try {
+      if (!result.ok) throw new Error(result.error.message);
+      handover = parseImplementationHandover(result.value);
+    } catch (error) {
+      await this.prepareAddressFindingsSessionSchemaRepair(
+        workflow,
+        token,
+        request,
+        session,
+        new FixResultValidationError(errorMessage(error)),
+      );
+      return;
+    }
+    workflow.testing!.tests = handOverTests(workflow.testing!.tests, "prepare", handover.testList);
+    await this.openReviewWithoutValidation(workflow, token, request, session, {
+      validation: [],
+      uncommittedFiles: [],
+      limitations: [MULTI_REVIEW_TESTS_NOT_RUN_LIMITATION, ...handover.result.limitations],
+    });
+  }
+
   private async prepareAddressFindingsSessionSchemaRepair(
     workflow: MultiReviewWorkflow,
     token: string,
@@ -5588,7 +5952,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     await this.workflowRollout.refresh();
     request.resultTransport = this.workflowToolEnabled(
       session.agent,
-      this.stepResultKind(request.kind),
+      this.stepResultKind(workflow, request.kind),
     )
       ? "tool-v1"
       : "structured-output-v1";
@@ -6014,6 +6378,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   ): Promise<boolean> {
     if (
       !workflow.reviewPackage ||
+      // Nothing was validated before the review; its own Test step decides.
+      workflow.testing ||
       !consolidatedReportIsClean(workflow) ||
       (!workflow.autoPr && !workflow.autoAddressFindings)
     )
@@ -6243,8 +6609,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   }
 
   /** Result kind produced by one multi-review step. */
-  private stepResultKind(kind: MultiReviewStepKind): WorkflowResultKind {
-    return multiReviewStepResultKind(kind);
+  private stepResultKind(
+    workflow: MultiReviewWorkflow,
+    kind: MultiReviewStepKind,
+  ): WorkflowResultKind {
+    return multiReviewStepResultKind(kind, multiReviewTestsRunAfterFixes(workflow));
   }
 
   private async bridgeConnection(

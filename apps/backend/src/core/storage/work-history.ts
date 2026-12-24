@@ -112,7 +112,7 @@ export class WorkHistoryRepository {
   }
 
   async noteReviewSaved(record: PersistedMultiReviewWorkflow): Promise<void> {
-    if (reviewHasEnded(phaseOf(record.snapshot))) {
+    if (reviewHasEnded(record.snapshot)) {
       await this.attempt("multi-review", record.id, () =>
         this.recordReview(record, record.updatedAt),
       );
@@ -189,7 +189,7 @@ export class WorkHistoryRepository {
     const environment = await this.repos.projects.getEnvironment(record.environmentId);
     const ended =
       endedAt ??
-      (reviewHasEnded(phase)
+      (reviewHasEnded(workflow)
         ? undefined
         : phase === "paused"
           ? record.updatedAt
@@ -302,7 +302,7 @@ export class WorkHistoryRepository {
         if (phase !== undefined && !buildHasEnded(phase)) continue;
       } else if (environment) {
         const live = await this.repos.reviews.getMultiReviewWorkflow(stored.id);
-        if (live && !reviewHasEnded(phaseOf(live.snapshot))) continue;
+        if (live && !reviewHasEnded(live.snapshot)) continue;
       }
       const record = withLivePullRequest(stored, environment);
       const size = Buffer.byteLength(JSON.stringify(record));
@@ -353,7 +353,7 @@ export class WorkHistoryRepository {
         continue;
       }
       const record = await this.repos.reviews.getMultiReviewWorkflow(head.id);
-      if (!record || !reviewHasEnded(phaseOf(record.snapshot))) continue;
+      if (!record || !reviewHasEnded(record.snapshot)) continue;
       // Its last save may be much later than its end, so that time is not used.
       await this.attempt("multi-review", record.id, () => this.recordReview(record));
     }
@@ -380,7 +380,7 @@ export class WorkHistoryRepository {
       if (record) await consider("build", record, () => this.summaryOfBuild(record));
     }
     for (const record of await this.repos.reviews.listAllMultiReviewWorkflows()) {
-      if (!reviewHasEnded(phaseOf(record.snapshot))) continue;
+      if (!reviewHasEnded(record.snapshot)) continue;
       if (known.has(rowKey("multi-review", record.id))) continue;
       await consider("multi-review", record, () => this.summaryOfReview(record));
     }
@@ -422,8 +422,8 @@ function isPast(record: WorkRecord, cutoff: string): boolean {
  * `next`, with what an earlier write knew and this one no longer can, once the
  * environment is going.
  *
- * A Multi Review records no end of its own, so `next` ends at the save that
- * wrote it. When nothing has started since the end already recorded, that save
+ * Only a Multi Review's Test step records an end of its own; any other `next`
+ * ends at the save that wrote it. When nothing has started since the end already recorded, that save
  * only edited or abandoned a review that was over, and the recorded end stands.
  */
 function merged(previous: WorkRecord, next: WorkRecord, review?: ReviewAttempt): WorkRecord {

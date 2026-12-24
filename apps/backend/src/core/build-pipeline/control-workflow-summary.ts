@@ -2,6 +2,12 @@ import { multiReviewAddressFindingsIdentity } from "../review/index.js";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { pipelineWorkers } from "@orkestrator/protocol/pipeline-worker-mail";
 import { isChangeTestState } from "@orkestrator/protocol/change-tests";
+import {
+  isMultiReviewTestStep,
+  joinMultiReviewTesting,
+  multiReviewTestStepText,
+  type MultiReviewTesting,
+} from "@orkestrator/protocol/multi-review";
 import { summarizeTestResults } from "../test-selection/index.js";
 import { buildPipelineCriteriaReport } from "./criteria-report.js";
 
@@ -41,14 +47,15 @@ function buildPipelineCriteria(
 }
 
 /**
- * What the Test step recorded, for a build that tests after its fixes. The
- * detail read names what failed or gave no result and what was not covered.
+ * What the Test step recorded, for a build or a Multi Review that tests after
+ * its fixes. The detail read names what failed or gave no result and what was
+ * not covered.
  */
-function buildPipelineTests(
+function changeTestResults(
   workflow: Record<string, unknown>,
   detail: boolean,
 ): Record<string, unknown> {
-  const state = workflow.changeTests;
+  const state = workflow.changeTests ?? reviewTesting(workflow)?.tests;
   if (!isChangeTestState(state) || state.items.length === 0) return {};
   const results = summarizeTestResults(state);
   const tests = {
@@ -70,6 +77,13 @@ function buildPipelineTests(
       notCovered: results.notCovered,
     },
   };
+}
+
+/** The Test step of a Multi Review that tests after its fixes. */
+function reviewTesting(workflow: Record<string, unknown>): MultiReviewTesting | undefined {
+  return isRecord(workflow.testing)
+    ? (workflow.testing as unknown as MultiReviewTesting)
+    : undefined;
 }
 
 /** Bounded control response; never include provider configuration or controller fences. */
@@ -99,7 +113,7 @@ export function workflowSummary(
       ? { verificationResult: workflow.verificationResult }
       : {}),
     ...buildPipelineCriteria(workflow, options.criteriaDetail === true),
-    ...buildPipelineTests(workflow, options.criteriaDetail === true),
+    ...changeTestResults(workflow, options.criteriaDetail === true),
     ...("autoAddressFindings" in workflow || "autoPr" in workflow
       ? { automation: multiReviewAutomation(workflow) }
       : {}),
@@ -148,6 +162,7 @@ function automationNext(workflow: Record<string, unknown>): string {
     ? workflow.addressFindingsSession
     : undefined;
   const phase = workflow.phase;
+  const testing = reviewTesting(workflow);
   const customAddressFindings =
     isRecord(workflow.addressFindingsLaunch) && workflow.addressFindingsLaunch.kind === "custom";
   const cleanReviewPr = recordedLaunch?.basis === "clean-review";
@@ -155,7 +170,8 @@ function automationNext(workflow: Record<string, unknown>): string {
     cleanReviewPr &&
     (phase !== "ready" ||
       !isRecord(workflow.consolidatedReport) ||
-      hasFindings(workflow.consolidatedReport))
+      // With a Test step, findings the user accepted count as a clean report.
+      (!testing && hasFindings(workflow.consolidatedReport)))
       ? undefined
       : recordedLaunch;
   const earlierPr =
@@ -169,8 +185,12 @@ function automationNext(workflow: Record<string, unknown>): string {
     : recordedLaunch?.state === "launched"
       ? "; the earlier PR does not confirm inclusion of this Address Findings run's changes, so review and update it manually"
       : autoPr
-        ? "; a PR session starts once that Address Findings run completes"
+        ? `; a PR session starts once that Address Findings run completes${testing ? " and its tests pass" : ""}`
         : "";
+  if (testing) {
+    const step = testStepNext(workflow, testing, autoPr);
+    if (step) return step;
+  }
   // A new handoff or running Address Findings takes precedence over a retained PR launch.
   if (phase === "interactive" && workflow.addressPromptPending === true)
     return `The Address Findings handoff is being delivered${thenPr}.`;
@@ -181,7 +201,7 @@ function automationNext(workflow: Record<string, unknown>): string {
   if (phase === "interactive" && customAddressFindings)
     return `The custom Address Findings ${session?.status === "failed" ? "failed" : session?.status === "idle" ? "turn ended" : "is starting"}${manualPr}.`;
   // On the graph engine (item 301) a system step opens the pull request.
-  const graph = workflow.engine === "graph";
+  const graph = workflow.engine === "graph" && !testing;
   if (launch?.state === "pending")
     return graph
       ? `${cleanReviewPr ? "Consolidation found nothing to fix" : "Address Findings completed"}; the graph run is writing the description and opening the pull request.`
@@ -223,6 +243,47 @@ function automationNext(workflow: Record<string, unknown>): string {
       : `Stops at ready; address_multi_review starts Address Findings${thenPr}.`;
 }
 
+/**
+ * What happens next in a review that tests after its fixes, where that differs
+ * from the other order; undefined while the shared sentences hold.
+ */
+function testStepNext(
+  workflow: Record<string, unknown>,
+  testing: MultiReviewTesting,
+  autoPr: boolean,
+): string | undefined {
+  const { phase } = workflow;
+  const session = isRecord(workflow.addressFindingsSession)
+    ? workflow.addressFindingsSession
+    : undefined;
+  if (phase === "failed" || phase === "cancelled" || phase === "cancelling") return undefined;
+  const text = multiReviewTestStepText({ testing })?.slice(0, MAX_AUTOMATION_MESSAGE_CHARS);
+  if (isMultiReviewTestStep({ testing })) {
+    return `${text}${autoPr && !testing.autoPrProblem ? " A PR session starts once they pass." : ""}`;
+  }
+  const atRest =
+    phase === "ready" ||
+    (phase === "interactive" &&
+      workflow.addressPromptPending !== true &&
+      session?.status !== "running");
+  if (!atRest) {
+    if (phase === "interactive") return undefined;
+    const fixes = workflow.autoAddressFindings
+      ? "Address Findings starts automatically if consolidation reports findings"
+      : "The review stops at ready if consolidation reports findings, for address_multi_review";
+    return `${fixes}. The tests the change needs run after that, or straight after a clean report${autoPr ? "; a PR session starts once they pass" : ""}.`;
+  }
+  if (testing.outcome === "blocked") {
+    return `${text} No PR session starts. address_multi_review or the review tab's Run tests continues it.`;
+  }
+  const launch = isRecord(workflow.autoPrLaunch) ? workflow.autoPrLaunch : undefined;
+  if (testing.outcome === "passed" && !launch) return `${text} Nothing else runs automatically.`;
+  if (!testing.outcome && phase === "ready" && !hasFindings(workflow.consolidatedReport)) {
+    return "Consolidation found nothing to fix; the tests the change needs are starting.";
+  }
+  return undefined;
+}
+
 /** Auto-address findings starts only for a report with issues or coverage gaps. */
 function hasFindings(report: unknown): boolean {
   if (!isRecord(report)) return false;
@@ -239,7 +300,7 @@ export function normalizedWorkflow(value: unknown): Record<string, unknown> | nu
   const transported = isRecord(value) && isRecord(value.record) ? value.record : value;
   if (!isRecord(transported)) return null;
   if (!isRecord(transported.snapshot)) return transported;
-  const snapshot = transported.snapshot;
+  const snapshot = joinMultiReviewTesting(transported) as Record<string, unknown>;
   return {
     ...snapshot,
     id: snapshot.id ?? transported.id,

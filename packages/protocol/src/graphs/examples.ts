@@ -797,6 +797,8 @@ function designBakeOff(): GraphTemplateV1 {
       taintAcknowledgement("34b99290835bb877ad19ec337cd8896241f821d91a899e13d205918741c2d284"),
       // review/package
       taintAcknowledgement("2fa1268a39bdc72b65e90c24903afeebe7bf13ffbf07fe76ec1c2cc9e192e6b8"),
+      // review/test
+      taintAcknowledgement("e63e362cd4c1c1022ac1c4b5a5168095b1eb51cb9c933bec2e85843b26d6bf93"),
       // review/address-findings
       taintAcknowledgement("2ad48dbe8dbda1eeaabb0404191d2e28fe12b37944c5f40cf3d48a7ec6acc999"),
       // review/pr (skipped here, as autoPr is off, but the compiler cannot know that)

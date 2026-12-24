@@ -14,7 +14,12 @@ import {
   type PipelineSession,
 } from "@orkestrator/protocol/build-pipeline";
 import { countChangeTests, type ChangeTestState } from "@orkestrator/protocol/change-tests";
-import type { MultiReviewPhase, MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
+import {
+  multiReviewTestRound,
+  multiReviewTestStepEnded,
+  type MultiReviewPhase,
+  type MultiReviewWorkflow,
+} from "@orkestrator/protocol/multi-review";
 import { pipelineSessionStep } from "@orkestrator/protocol/pipeline-worker-mail";
 import {
   UNKNOWN,
@@ -157,17 +162,11 @@ function testRun(
   };
 }
 
-/**
- * Where both workflows keep their tests. A Multi Review keeps only the current
- * run today; when it gains a Test step of its own, fields with these names are
- * picked up without a change here, and until then they read as absent.
- */
+/** A workflow's test runs, wherever its record keeps them. */
 interface TestSource {
   validationRun?: unknown;
   validationHistory?: unknown;
   skippedValidationRunId?: unknown;
-  changeTests?: unknown;
-  testOrder?: unknown;
 }
 
 function testRuns(source: TestSource, currentRound: number): WorkTestRun[] {
@@ -549,12 +548,21 @@ const REVIEW_PHASE_STEPS: Partial<Record<MultiReviewPhase, string>> = {
   "addressing-findings": "address-findings",
 };
 
-function reviewOutcome(phase: MultiReviewPhase): WorkOutcome {
+/**
+ * How a Multi Review ended. One with a Test step rests on `ready` or
+ * `interactive` before that step too, so there the step's own outcome decides:
+ * without one the review never got to its end.
+ */
+function reviewOutcome(workflow: MultiReviewWorkflow): WorkOutcome {
+  const { phase, testing } = workflow;
   switch (phase) {
     case "ready":
     case "interactive":
     case "completed":
-      return "completed";
+      if (testing && multiReviewTestStepEnded(workflow)) {
+        return testing.outcome === "passed" ? "completed" : "failed";
+      }
+      return testing && phase !== "completed" ? "stopped" : "completed";
     case "failed":
       return "failed";
     case "cancelled":
@@ -565,9 +573,59 @@ function reviewOutcome(phase: MultiReviewPhase): WorkOutcome {
   }
 }
 
-/** Whether a Multi Review in this phase has ended, or has its report and waits for the user. */
-export function reviewHasEnded(phase: unknown): boolean {
-  return ["ready", "interactive", "completed", "failed", "cancelled"].includes(phase as string);
+/**
+ * Whether a stored Multi Review has ended. One that tests before its reviewers
+ * ends when its report is ready. One with a Test step ends with that step: on
+ * its report, or after an Address Findings turn that tested nothing, it still
+ * has its tests ahead of it.
+ */
+export function reviewHasEnded(snapshot: unknown): boolean {
+  if (!isRecord(snapshot)) return false;
+  const { phase, testing } = snapshot as Partial<MultiReviewWorkflow>;
+  if (phase === "ready" || phase === "interactive") {
+    return !isRecord(testing) || multiReviewTestStepEnded({ testing });
+  }
+  return phase === "completed" || phase === "failed" || phase === "cancelled";
+}
+
+/** What held a review whose Test step did not pass, told without the problem's text. */
+function testFailureKind(
+  testing: NonNullable<MultiReviewWorkflow["testing"]>,
+  runs: readonly WorkTestRun[],
+  selected: WorkRecord["tests"]["selected"],
+): string {
+  if (testing.tests?.listProblem) return "test-list";
+  if (runs.at(-1)?.result === "cancelled") return "tests-stopped";
+  return selected && selected.failed > 0 ? "tests-failed" : "tests-unfinished";
+}
+
+/**
+ * A Test step that has no run of its own: nothing to run, a list it could not
+ * use, or an end before its first run started. A step with a run is that run.
+ */
+function stepWithoutRun(
+  workflow: MultiReviewWorkflow,
+  runs: readonly WorkTestRun[],
+): WorkStep | undefined {
+  const testing = workflow.testing;
+  const startedAt = time(testing?.startedAt);
+  if (!testing || startedAt === UNKNOWN) return undefined;
+  if (runs.some((run) => run.startedAt !== UNKNOWN && run.startedAt >= startedAt)) return undefined;
+  // Address Findings started since, so what is recorded now is not this step's end.
+  const fixedAt = time(workflow.stepRuntimes?.["address-findings"]?.startedAt);
+  const left = fixedAt !== UNKNOWN && fixedAt > startedAt;
+  return step({
+    step: "tests",
+    round: runs.at(-1)?.round ?? 1,
+    startedAt,
+    endedAt: left ? UNKNOWN : time(testing.completedAt),
+    result:
+      testing.outcome === "passed"
+        ? "passed"
+        : left || testing.outcome === "blocked"
+          ? "incomplete"
+          : "unfinished",
+  });
 }
 
 function reviewersStep(workflow: MultiReviewWorkflow): WorkStep | undefined {
@@ -596,11 +654,12 @@ function reviewersStep(workflow: MultiReviewWorkflow): WorkStep | undefined {
 
 /** When anything in this Multi Review last started; a retry starts something again. */
 export function reviewLastStartedAt(workflow: MultiReviewWorkflow): string | undefined {
-  const { stepRuntimes, validationRun } = workflow;
+  const { stepRuntimes, testing, validationRun } = workflow;
   return [
     ...(isRecord(stepRuntimes) ? Object.values(stepRuntimes) : []),
     ...list(workflow.reviewers),
     validationRun,
+    testing,
   ]
     .map((entry) => time(isRecord(entry) ? entry.startedAt : undefined))
     .filter((at) => at !== UNKNOWN)
@@ -622,11 +681,18 @@ export function summarizeReview(
   workflow: MultiReviewWorkflow,
   context: WorkContext,
 ): WorkRecord {
-  const outcome = reviewOutcome(workflow.phase);
+  const outcome = reviewOutcome(workflow);
+  const { testing, validationRun } = workflow;
   const startedAt = time(workflow.createdAt);
-  // Not on a Multi Review yet; see TestSource.
-  const source = workflow as TestSource;
-  const runs = inOrder(byId(testRuns(source, 1)));
+  const runs = inOrder(
+    byId(
+      testRuns(
+        { validationRun, validationHistory: testing?.history },
+        isRecord(validationRun) ? roundOf(multiReviewTestRound(workflow, validationRun.id)) : 1,
+      ),
+    ),
+  );
+  const untested = stepWithoutRun(workflow, runs);
   const review = reviewersStep(workflow);
   const ordered = inOrder([
     ...Object.entries(isRecord(workflow.stepRuntimes) ? workflow.stepRuntimes : {}).flatMap(
@@ -645,6 +711,7 @@ export function summarizeReview(
     ),
     ...(review ? [review] : []),
     ...runs.map(runStep),
+    ...(untested ? [untested] : []),
   ]);
   const steps = closeLastStep(ordered, outcome);
   const last = steps.at(-1);
@@ -654,7 +721,10 @@ export function summarizeReview(
   }
   const running = workflow.phase === "paused" ? workflow.pausedFromPhase : workflow.phase;
   // A review whose steps recorded no time still says where it stopped.
+  const testEnded = multiReviewTestStepEnded(workflow);
   const reached =
+    // Its phase is preparation's while the Test step is current.
+    (testing?.active || testEnded ? "tests" : undefined) ??
     (outcome === "stopped" && running ? REVIEW_PHASE_STEPS[running] : undefined) ??
     lastStep(steps) ??
     UNKNOWN;
@@ -667,8 +737,17 @@ export function summarizeReview(
           .filter((at) => at !== UNKNOWN)
           .sort()
           .at(-1);
-  const endedAt = time(context.endedAt ?? (outcome === "stopped" ? undefined : lastEnd));
-  const selected = selectedTests(source.changeTests);
+  // The Test step records its own end; a later save, such as a pull request's, is not it.
+  const ownEnd =
+    testEnded && workflow.phase !== "failed" && workflow.phase !== "cancelled"
+      ? testing?.completedAt
+      : undefined;
+  const endedAt = time(ownEnd ?? context.endedAt ?? (outcome === "stopped" ? undefined : lastEnd));
+  const selected = selectedTests(testing?.tests);
+  const failureKind =
+    outcome === "failed" && testing && testEnded
+      ? testFailureKind(testing, runs, selected)
+      : undefined;
   return bounded({
     version: WORK_HISTORY_VERSION,
     kind: "multi-review",
@@ -682,11 +761,9 @@ export function summarizeReview(
     elapsedMs: elapsed(startedAt, endedAt),
     outcome,
     reachedStep: reached,
-    rounds: 1,
-    testOrder:
-      source.testOrder === "after-fixes" || source.testOrder === "before-review"
-        ? source.testOrder
-        : UNKNOWN,
+    ...(failureKind ? { failureKind } : {}),
+    rounds: Math.max(1, ...runs.map((run) => (run.round === UNKNOWN ? 1 : run.round))),
+    testOrder: testing ? testing.order : "before-review",
     change: changeSize(context, workflow.reviewPackage),
     waitedMs: sum(runs.map((run) => run.waitedMs)),
     steps,

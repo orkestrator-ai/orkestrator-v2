@@ -10,12 +10,15 @@
  *
  * | Graph node | Record |
  * | --- | --- |
- * | `plan` | `preparationSession`, `stepRuntimes.prepare`, phase `preparing` |
+ * | `plan` | `preparationSession`, `stepRuntimes.prepare`, phase `preparing`; the first test list (`testing.tests`) of a review that tests after its fixes |
  * | `package` | `reviewPackage` (the sealed `review-package@2` descriptor) |
  * | `review` (panel branch N) | `reviewers[N-1]`: status, session, report, provisional findings |
  * | `consolidate` | `reviewSession`, `stepRuntimes.consolidate`, `consolidatedReport`, `consolidationOverlap` |
  * | `address-findings` | `addressFindingsSession`, `stepRuntimes["address-findings"]`, `addressFindingsResult` |
  * | `describe-pr`, `pr` | `autoPrLaunch` |
+ *
+ * The run of a review that tests after its fixes ends with `consolidate`; its
+ * record leaves the projection there and the service runs the rest.
  *
  * The consolidated report cites graph item ids (`review/panel.2/issue-3`,
  * `review/panel.2/coverage-gap-1`). They are translated to Multi Review's own
@@ -68,6 +71,8 @@ import {
 import { graphReviewCoverageGapIds } from "../graph/agent-builtins.js";
 import { graphAgentSessionKey } from "../graph/agent-state.js";
 import { multiReviewAddressFindingsIdentity } from "./address-findings-identity.js";
+import { takeFirstTestList } from "./test-step.js";
+import { readHandedOverTestList } from "./test-step-prompts.js";
 import { parseMultiReviewAddressFindingsResult } from "@orkestrator/protocol/review-results";
 import {
   attributeReportFindings,
@@ -136,6 +141,21 @@ export async function projectMultiReviewGraphRun(
   setRuntime(next, "consolidate", consolidate);
   setRuntime(next, "address-findings", addressFindings);
 
+  // The first test list, from the preparation that committed the change.
+  if (
+    next.testing &&
+    !next.testing.tests &&
+    !next.testing.missingList &&
+    plan?.state === "complete" &&
+    plan.outputs.tests
+  ) {
+    const text = artifactValue(await read(plan.outputs.tests));
+    takeFirstTestList(
+      next.testing,
+      readHandedOverTestList((text as { markdown?: string } | undefined)?.markdown, "Preparation"),
+    );
+  }
+
   // The sealed package every reviewer shared.
   if (!next.reviewPackage && packageStep?.state === "complete" && packageStep.outputs.package) {
     const reference = await readPackage(read, packageStep.outputs.package);
@@ -161,7 +181,7 @@ export async function projectMultiReviewGraphRun(
     if (result) next.addressFindingsResult = result;
   }
 
-  projectAutoPr(next, run, latest, terminal);
+  if (!next.testing) projectAutoPr(next, run, latest, terminal);
   projectPhase(next, run, latest);
   projectActiveRequest(next, latest, terminal);
   next.graphRun = {
@@ -710,6 +730,10 @@ function phaseOf(
 ): MultiReviewPhase {
   if (run.status === "cancelled") return "cancelled";
   if (run.status === "cancelling") return "cancelling";
+  if (workflow.testing && workflow.consolidatedReport && !isGraphRunTerminal(run.status)) {
+    // The service decides what follows once the run has ended.
+    return "consolidating";
+  }
   const addressFindings = latest.get(slot(N.addressFindings));
   if (workflow.addressFindingsResult)
     return workflow.addressFindingsResult.complete ? "completed" : "failed";

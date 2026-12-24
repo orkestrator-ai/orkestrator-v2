@@ -188,6 +188,25 @@ describe("findActiveMultiReviewWorkflow", () => {
     ]);
   });
 
+  test("puts a Test step read beside the snapshot back on the workflow", async () => {
+    const { review } = workflowVocabularyFixtures();
+    const testing = { order: "after-fixes", outcome: "passed" } as const;
+    getMultiReviewWorkflowMock.mockResolvedValue({
+      id: review.id,
+      environmentId: review.environmentId,
+      version: 1,
+      revision: 8,
+      updatedAt: TIMESTAMP,
+      snapshot: review,
+      testing,
+    });
+    expect(await hydrateMultiReviewWorkflow(review.id)).toEqual({
+      ...review,
+      testing,
+      backendRevision: 8,
+    });
+  });
+
   test("refuses an authoritative snapshot in the former vocabulary", async () => {
     // Stored records are migrated once by the backend (to-do 4740); the
     // renderer keeps no reader for the former names.

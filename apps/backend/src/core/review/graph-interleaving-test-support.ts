@@ -14,6 +14,7 @@
  * the backend. Test-only; deterministic apart from the agent tools server's
  * loopback HTTP.
  */
+import { validatesBeforeReview } from "../build-pipeline/test-order-test-support.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { GraphRun } from "@orkestrator/protocol/graphs/run";
@@ -168,7 +169,7 @@ export async function multiReviewInterleavingWorld(
 ): Promise<MultiReviewInterleavingWorld> {
   const realAgentNodes = new Set(options.realAgentNodes ?? [REAL_AGENT_NODE]);
   const fixture = await createGraphTemplateFixture();
-  const storage = fixture.storage;
+  const storage = validatesBeforeReview(fixture.storage, [fixture.projectId]);
   const projectId = fixture.projectId;
   const dataDir = path.join(fixture.root, "data");
   const worktree = path.join(fixture.root, "worktree");

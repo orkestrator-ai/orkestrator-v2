@@ -4,6 +4,7 @@ import {
   isVerificationVerdict,
   parseAutoPipelineResult,
 } from "@orkestrator/protocol/build-pipeline";
+import { parseImplementationHandover } from "@orkestrator/protocol/implementation-handover";
 import { workflowResultInstruction } from "@orkestrator/protocol/workflow-results";
 import {
   FAKE_DRAFT,
@@ -76,6 +77,17 @@ describe("Auto-pipeline fake model script", () => {
       name: "submit_validation_plan",
       input: { resultKey: KEY, result: { headRef: sha } },
     });
+  });
+
+  test("a step that hands over a test list lists one command", () => {
+    const turn = scriptedTurn({
+      messages: [user(workflowResultInstruction("implementation-handover", KEY))],
+      tools: tools("submit_implementation_handover"),
+    });
+    if (turn.step.kind !== "tool") throw new Error("The step did not hand over");
+    const { result, testList } = parseImplementationHandover(turn.step.input.result);
+    expect(result.complete).toBe(true);
+    expect(testList.tests).toMatchObject([{ kind: "command", target: "git rev-parse HEAD" }]);
   });
 
   test("Verify passes every criterion the prompt lists", () => {

@@ -207,9 +207,10 @@ describe("fake-model outcome", () => {
     reviewers: 3,
     phase: "ready",
     consolidated: true,
+    tests: "passed",
     statuses: ["completed", "completed", "completed"],
     submissions: {
-      submit_validation_plan: 1,
+      submit_implementation_handover: 1,
       submit_review_report: 3,
       submit_consolidated_review: 1,
     },
@@ -218,7 +219,7 @@ describe("fake-model outcome", () => {
   test("names the tools the Multi Review steps submit with", () => {
     const tools: Record<string, string> = { ...SCALE_FAKE_SUBMISSION_TOOLS };
     expect(tools).toEqual({
-      preparation: workflowResultToolName(MULTI_REVIEW_STEP_TURNS.prepare.result),
+      preparation: workflowResultToolName("implementation-handover"),
       reviewer: workflowResultToolName("review-report"),
       consolidation: workflowResultToolName(MULTI_REVIEW_STEP_TURNS.consolidate.result),
     });
@@ -233,12 +234,14 @@ describe("fake-model outcome", () => {
       ...qualified,
       phase: "failed",
       consolidated: false,
+      tests: undefined,
       statuses: ["failed", "failed", "failed"],
-      submissions: { submit_validation_plan: 1 },
+      submissions: { submit_implementation_handover: 1 },
     });
     expect(problems).toEqual([
       "phase is failed, not ready",
       "no consolidated report",
+      "tests are not run",
       "0 of 3 reviewers completed",
       "submit_review_report submitted 0 times, expected 3",
       "submit_consolidated_review submitted 0 times, expected 1",

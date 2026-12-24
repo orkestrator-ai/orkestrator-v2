@@ -1,6 +1,7 @@
 import { multiReviewAddressFindingsIdentity } from "./address-findings-identity.js";
 import { describe, expect, test } from "bun:test";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
+import { newChangeTestState } from "@orkestrator/protocol/change-tests";
 import { createPRPrompt } from "@orkestrator/protocol/pr-prompt";
 import {
   launchMultiReviewAutoPr,
@@ -186,6 +187,21 @@ describe("a launch reply with no acknowledgement", () => {
     });
     expect(prompt).toBe(createPRPrompt("main", { kind: "address-findings", reviewPackagePath }));
     expect(prompt).not.toContain("relevant by default");
+  });
+
+  test("a tested review names the commit it may publish, and publishes nothing without one", () => {
+    const testedCommit = "a".repeat(40);
+    const tests = { ...newChangeTestState(), headRef: testedCommit };
+    expect(
+      multiReviewAutoPrStagingPolicy(
+        workflow({ testing: { order: "after-fixes", outcome: "passed", tests } }),
+      ),
+    ).toEqual({ kind: "tested-commits", testedCommit });
+    expect(() =>
+      multiReviewAutoPrStagingPolicy(
+        workflow({ testing: { order: "after-fixes", outcome: "passed" } }),
+      ),
+    ).toThrow("no commit to publish");
   });
 
   test("a workflow without a package still gets an automatic policy", () => {

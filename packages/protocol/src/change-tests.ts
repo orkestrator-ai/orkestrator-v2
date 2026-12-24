@@ -3,10 +3,10 @@
  * Orkestrator checked and extended, and what each entry's run recorded.
  *
  * Workflow-independent on purpose. The build pipeline's Test step
- * (`apps/backend/src/core/build-pipeline/test-step.ts`) keeps a
- * {@link ChangeTestState} on its record; another workflow can keep its own.
- * The logic that builds and settles a state lives in
- * `apps/backend/src/core/test-selection/`.
+ * (`apps/backend/src/core/build-pipeline/test-step.ts`) and Multi Review's
+ * (`apps/backend/src/core/review/test-step.ts`) each keep a
+ * {@link ChangeTestState} on their own record. The logic that builds, runs and
+ * settles a state lives in `apps/backend/src/core/test-selection/`.
  *
  * Browser-safe. See `docs/architecture/test-step.md`.
  */
@@ -39,7 +39,7 @@ export interface SubmittedTest {
 }
 
 /**
- * The list a Build or Fix turn hands over. Orkestrator treats it as a claim:
+ * The list a Build, Fix or review preparation turn hands over. Orkestrator treats it as a claim:
  * it adds what is missing and says what it could not check.
  */
 export interface SubmittedTestList {
@@ -194,11 +194,30 @@ export function parseSubmittedTestList(value: unknown): SubmittedTestList {
 }
 
 /** Who put an entry on the list. Orkestrator's own entries cannot be removed by an agent. */
-export const CHANGE_TEST_SOURCES = ["build", "fix", "orkestrator", "project-rule"] as const;
+export const CHANGE_TEST_SOURCES = [
+  "build",
+  "prepare",
+  "fix",
+  "orkestrator",
+  "project-rule",
+] as const;
 export type ChangeTestSource = (typeof CHANGE_TEST_SOURCES)[number];
+
+/**
+ * The steps that hand a list over: a build's Build and Fix, and a Multi
+ * Review's Prepare and Address Findings. An entry one of them added is an
+ * agent's claim.
+ */
+export const CHANGE_TEST_HANDOVER_STEPS = ["build", "prepare", "fix"] as const;
+export type ChangeTestHandoverStep = (typeof CHANGE_TEST_HANDOVER_STEPS)[number];
+
+export function isChangeTestHandoverStep(value: unknown): value is ChangeTestHandoverStep {
+  return (CHANGE_TEST_HANDOVER_STEPS as readonly unknown[]).includes(value);
+}
 
 export const CHANGE_TEST_SOURCE_LABELS: Record<ChangeTestSource, string> = {
   build: "Build",
+  prepare: "Prepare",
   fix: "Fix",
   orkestrator: "Orkestrator",
   "project-rule": "Project rule",
@@ -251,7 +270,7 @@ export interface ChangeTestItem {
 
 /** A list handed over by one step and not checked yet. */
 export interface ChangeTestHandover {
-  by: "build" | "fix";
+  by: ChangeTestHandoverStep;
   list: SubmittedTestList;
 }
 
@@ -391,9 +410,7 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
         entries.length <= 2 &&
         entries.every(
           (entry) =>
-            record(entry) &&
-            (entry.by === "build" || entry.by === "fix") &&
-            isSubmittedTestList(entry.list),
+            record(entry) && isChangeTestHandoverStep(entry.by) && isSubmittedTestList(entry.list),
         ),
     ) &&
     optional(

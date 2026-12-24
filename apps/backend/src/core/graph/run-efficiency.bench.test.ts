@@ -363,7 +363,9 @@ async function runMultiReviewBenchmark(
   await world.storage.addEnvironment(
     graphEnvironmentFixture({ id: "review-env", order: 2, worktreePath: worktree }),
   );
-  const plan = compiledPlan(multiReviewGraphEngineTemplate({ targetBranch: "main" }));
+  const plan = compiledPlan(
+    multiReviewGraphEngineTemplate({ targetBranch: "main", testOrder: "before-review" }),
+  );
   await retain(world, retainedRuns, plan);
   const fakes = world.fakes;
   fakes.skipKinds.add("gate");

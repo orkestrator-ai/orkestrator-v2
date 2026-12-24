@@ -268,13 +268,23 @@ function reviewStanding(
       snapshot.autoAddressFindings === true &&
       status?.state === "ready" &&
       status.tone === "attention";
-    ended = status && !goesOn ? { result: "report-ready", key: `report:${tail}` } : null;
+    // A Test step that ended is the outcome; the report no longer waits.
+    const result =
+      status?.state === "tests-failed"
+        ? "failed"
+        : status?.state === "tests-passed"
+          ? "completed"
+          : "report-ready";
+    ended = status && !goesOn ? { result, key: `report:${tail}` } : null;
     between = !status;
   } else if (phase === "interactive" && snapshot.addressPromptPending !== true) {
     ended =
       (status &&
         status.state !== "stalled" && {
-          result: status.state === "fix-failed" ? "failed" : "completed",
+          result:
+            status.state === "fix-failed" || status.state === "tests-failed"
+              ? "failed"
+              : "completed",
           key: `fix:${tail}`,
         }) ||
       null;
@@ -287,7 +297,7 @@ function reviewStanding(
     environmentId,
     ended,
     endedAfter: latestTime(
-      [snapshot.reviewSession, snapshot.addressFindingsSession].map(
+      [snapshot.reviewSession, snapshot.addressFindingsSession, snapshot.testing].map(
         (session) => (session as { completedAt?: unknown } | undefined)?.completedAt,
       ),
     ),

@@ -1,4 +1,5 @@
 import type { AgentRegistrySnapshot } from "@orkestrator/protocol/agent-registry";
+import { joinMultiReviewTesting } from "@orkestrator/protocol/multi-review";
 import type { NodeSummariesResult } from "@orkestrator/protocol/node-summaries";
 import { RESOURCE_CHANGED_EVENT, type ResourceChange } from "@orkestrator/protocol/resource-events";
 
@@ -232,7 +233,7 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
     if (value === "unavailable") return "unavailable";
     if (!isRecord(value) || !("snapshot" in value)) return null;
     return {
-      snapshot: value.snapshot,
+      snapshot: joinMultiReviewTesting(value),
       ...(typeof value.revision === "number" ? { revision: value.revision } : {}),
       ...(typeof value.updatedAt === "string" ? { updatedAt: value.updatedAt } : {}),
       ...(typeof value.environmentId === "string" ? { environmentId: value.environmentId } : {}),

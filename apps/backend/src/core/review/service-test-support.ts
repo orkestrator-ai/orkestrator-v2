@@ -45,6 +45,8 @@ import type {
   AddressFindingsPackageVerifier,
   AddressFindingsValidationCheck,
 } from "./address-findings-validation.js";
+import type { PipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
+import { validatesBeforeReview } from "../build-pipeline/test-order-test-support.js";
 import { StorageService } from "../storage/service.js";
 import { MultiReviewService, type MultiReviewServiceOptions } from "./service.js";
 import { WorkflowResultService } from "../workflows/result-service.js";
@@ -844,6 +846,8 @@ export async function withService(
   }) => Promise<void>,
   options: {
     packageFlow?: boolean;
+    /** Defaults to the order that validates before the reviewers. */
+    testOrder?: PipelineTestOrder;
     autoAddressFindings?: boolean;
     autoPr?: boolean;
     createProvider?: NonNullable<MultiReviewServiceOptions["provider"]>;
@@ -857,6 +861,7 @@ export async function withService(
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), `ork-multi-review-${environmentId}-`));
   const storage = new StorageService(dataDir);
+  if (options.testOrder !== "after-fixes") validatesBeforeReview(storage);
   await storage.init();
   await storage.addEnvironment({
     id: environmentId,

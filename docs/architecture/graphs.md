@@ -574,7 +574,12 @@ Node ids and roles keep the Rework and Address Findings names, and both nodes
 are labelled Fix. The engine checks the test list Build and Fix hand over; a
 graph has no such check, so its `prepare` agent plans the run, and Verify
 judges failed tests that the engine sends straight back to Fix. `package` is
-`run-validation-and-seal` without a plan port. Verify reads the Address
+`run-validation-and-seal` without a plan port. The Multi Review template has the
+same shape without rounds: `plan` → `package` → `review` → `consolidate` →
+`has-findings` → `address-findings` → `ready-to-test` → `test` → `tested` →
+`describe-pr` → `pr`. The order that validates before the reviewers is a second
+template (`builtins/multi-review-validate-first.ts`) that the graph runtime runs
+for projects that chose it; the designer does not list it. Verify reads the Address
 Findings result on its `addressFindings` input, and Multi Review's `address-findings` step (role `addresser`, run when
 the `autoAddressFindings` parameter is true) feeds the
 `address-findings-complete` gate. Saved user templates, graph runs and their
@@ -1652,8 +1657,9 @@ labelled "Mock run".
 ## Multi Review on the graph runtime (item 301)
 
 Behind the `multiReviewEngine` setting (and `ORKESTRATOR_MULTI_REVIEW_ENGINE`),
-`MultiReviewService` runs a review as a graph run of the built-in Multi Review
-template and projects the run onto its Multi Review record, which stays the
+`MultiReviewService` runs a review as a graph run of a Multi Review template,
+up to the consolidated report in the default order
+([test-step.md](test-step.md#multi-review)), and projects the run onto its Multi Review record, which stays the
 read model of the review tab, the CLI and the coordinator.
 [`review-preparation.md`](review-preparation.md#the-engine-setting-item-301)
 describes the setting, the bindings and the projection; this section records

@@ -174,6 +174,17 @@ export function createMultiReviewsApi(client: BackendClient) {
     return domain().stop_multi_review_validation({ workflowId });
   }
 
+  /**
+   * Start the Test step of a review that tests after its fixes, without fixing
+   * anything. `all` repeats passed tests too.
+   */
+  async function runMultiReviewTests(
+    workflowId: string,
+    all = false,
+  ): Promise<BackendMultiReviewWorkflow> {
+    return domain().run_multi_review_tests({ workflowId, all });
+  }
+
   /** A `model` is "Restart in…": the reviewer runs on it from now on. */
   async function restartMultiReviewReviewer(
     workflowId: string,
@@ -446,6 +457,7 @@ export function createMultiReviewsApi(client: BackendClient) {
     cancelMultiReview,
     stopMultiReviewReviewer,
     stopMultiReviewValidation,
+    runMultiReviewTests,
     restartMultiReviewReviewer,
     skipMultiReviewStep,
     previewMultiReviewCodeRewind,
@@ -483,6 +495,7 @@ export const {
   cancelMultiReview,
   stopMultiReviewReviewer,
   stopMultiReviewValidation,
+  runMultiReviewTests,
   restartMultiReviewReviewer,
   skipMultiReviewStep,
   previewMultiReviewCodeRewind,

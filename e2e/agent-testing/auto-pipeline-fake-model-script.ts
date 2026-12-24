@@ -86,10 +86,35 @@ const FIX_RESULT = {
   limitations: ["A scripted fake model changed nothing."],
 };
 
+/**
+ * What a step hands over in the default order: no change of its own, and a
+ * test list of one read-only command, so the Test step has a run that passes.
+ */
+const HANDOVER_RESULT = {
+  ...FIX_RESULT,
+  summary: "Nothing needed committing.",
+  limitations: [],
+  testList: {
+    tests: [
+      {
+        kind: "command",
+        target: "git rev-parse HEAD",
+        reason: "A scripted fake model listed one read-only command.",
+      },
+    ],
+    checks: [],
+    testFilesCommand: null,
+    fullSuiteCommand: null,
+    notCovered: [],
+    noTestsReason: null,
+  },
+};
+
 /** Every result the fake submits, by submission tool. Verify's is built per request. */
 export const FAKE_RESULTS: Readonly<Record<string, unknown>> = {
   ...FAKE_WORKFLOW_RESULTS,
   submit_address_findings_result: FIX_RESULT,
+  submit_implementation_handover: HANDOVER_RESULT,
 };
 
 export const VERIFY_TOOL = "submit_verification_result";

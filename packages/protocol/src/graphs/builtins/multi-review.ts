@@ -1,5 +1,8 @@
 /**
- * Multi Review described as a template (plan P1.8, D5, report §2.2, §9.1).
+ * Multi Review described as a template (plan P1.8, D5, report §2.2, §9.1), in
+ * its default order: prepare, review, Address Findings, test, pull request.
+ * The older order, which validates before the reviewers, is
+ * `multi-review-validate-first.ts`.
  *
  * The template describes what `review/service.ts` runs after Phase 0;
  * the flow keeps running there (`engine: "multi-review"`). Duplicating it gives
@@ -12,23 +15,34 @@
 import { MULTI_REVIEW_MAX_REVIEWERS } from "../../multi-review.js";
 import type { GraphTemplateV1 } from "../template-model.js";
 import {
-  edge,
-  GRAPH_BUILT_IN_TEMPLATE_REVISION,
-  paramIsTrue,
-  port,
-  reviewReportHasFindings,
-  target,
-} from "./support.js";
+  MULTI_REVIEW_PANEL_NODES,
+  MULTI_REVIEW_PARAMETERS,
+  MULTI_REVIEW_ROLES,
+  MULTI_REVIEW_TARGET_INPUT,
+} from "./multi-review-parts.js";
+import { edge, paramIsTrue, port, reviewReportHasFindings, target } from "./support.js";
+
+export { multiReviewValidateFirstTemplate } from "./multi-review-validate-first.js";
+
+/**
+ * The nodes that make up the review itself, up to the consolidated report. A
+ * Multi Review on the graph runtime runs these on the graph; the service runs
+ * the rest (`apps/backend/src/core/review/graph-engine.ts`).
+ */
+export const MULTI_REVIEW_REVIEW_NODES = ["plan", "package", "review", "consolidate"] as const;
 
 /** The engine stage each node describes (`review/steps.ts` in the backend). */
 export const MULTI_REVIEW_TEMPLATE_STAGES = Object.freeze({
   plan: "prepare",
-  package: "validation",
+  package: "seal",
   review: "reviewer",
   consolidate: "consolidate",
   "has-findings": "after-consolidation",
   "address-findings": "address-findings",
   "address-findings-complete": "after-fix",
+  "ready-to-test": "after-fix",
+  test: "test",
+  tested: "after-test",
   "describe-pr": "pr",
   pr: "pr",
 } as const);
@@ -38,68 +52,22 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
     format: "orkestrator.graph",
     formatVersion: 1,
     id: "multi-review",
-    revision: GRAPH_BUILT_IN_TEMPLATE_REVISION,
+    revision: 2,
     name: "Multi Review",
     description:
-      "Prepare and seal one review package, review it with a panel of read-only reviewers, consolidate their reports citing every source finding, then optionally address the findings and open a pull request. Runs on the Multi Review engine.",
+      "Prepare and seal one review package, review it with a panel of read-only reviewers, consolidate their reports citing every source finding, then optionally address the findings, run the tests the change needs once, and open a pull request. Runs on the Multi Review engine.",
     engine: "multi-review",
-    parameters: [
-      {
-        key: "autoAddressFindings",
-        label: "Address Findings automatically",
-        description:
-          "Open Address Findings once consolidation reports issues or test coverage gaps. Saved default: off.",
-        type: "boolean",
-        default: false,
-      },
-      {
-        key: "autoPr",
-        label: "Open a pull request automatically",
-        description:
-          "Open the pull request after an Address Findings run that completes, or straight after a consolidated report with nothing to fix. Saved default: off.",
-        type: "boolean",
-        default: false,
-      },
-    ],
-    roles: [
-      {
-        key: "preparer",
-        label: "Package preparation",
-        multiplicity: "one",
-        defaultsFrom: ["reviewPreparation", "review"],
-      },
-      {
-        key: "reviewer",
-        label: "Reviewer",
-        description:
-          "One position per reviewer, 1 to 32. Each position may carry a focus (lens) chosen with its model at launch; the prompt renders it after the reviewer's panel position.",
-        multiplicity: "panel",
-        maxPanel: MULTI_REVIEW_MAX_REVIEWERS,
-        defaultsFrom: ["review", "review2", "additionalReviewers"],
-      },
-      {
-        key: "consolidator",
-        label: "Consolidation",
-        description: "The preparation model unless the launch picks another.",
-        multiplicity: "one",
-        defaultsFrom: ["reviewPreparation", "review"],
-      },
-      {
-        key: "addresser",
-        label: "Address Findings",
-        multiplicity: "one",
-        defaultsFrom: ["addressFindings", "review"],
-      },
-      { key: "describer", label: "Pull request", multiplicity: "one", defaultsFrom: ["pr"] },
-    ],
-    inputs: [
-      {
-        name: "target",
-        type: "workspace@1",
-        label: "Branch to review",
-        description: "The environment's branch, reviewed against its target branch.",
-      },
-    ],
+    parameters: MULTI_REVIEW_PARAMETERS.map((parameter) => ({
+      ...parameter,
+      ...(parameter.key === "autoPr"
+        ? {
+            description:
+              "Open the pull request once the tests the change needs have passed, after an Address Findings run that completes or a consolidated report with nothing to fix. Saved default: off.",
+          }
+        : {}),
+    })),
+    roles: structuredClone(MULTI_REVIEW_ROLES),
+    inputs: structuredClone(MULTI_REVIEW_TARGET_INPUT),
     outputs: [
       {
         name: "report",
@@ -120,18 +88,20 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
       {
         name: "clean",
         type: "workspace@1",
-        label: "Reviewed branch (clean)",
-        description: "The reviewed branch, when the consolidated report has no findings.",
+        label: "Tested branch (clean)",
+        description:
+          "The reviewed branch, when the consolidated report has no findings and the tests passed.",
         required: false,
-        from: port("has-findings", "code", "clean"),
+        from: port("tested", "code", "clean"),
       },
       {
         name: "fixed",
         type: "workspace@1",
-        label: "Fixed branch",
-        description: "Address Findings's commit, when an Address Findings run ran and completed.",
+        label: "Tested branch (fixed)",
+        description:
+          "The branch after Address Findings, when that run completed and the tests passed.",
         required: false,
-        from: port("address-findings-complete", "code", "complete"),
+        from: port("tested", "code", "fixed"),
       },
     ],
     workspace: { kind: "environment" },
@@ -139,9 +109,9 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
       {
         id: "plan",
         kind: "agent",
-        label: "Prepare review package",
+        label: "Prepare for review",
         description:
-          "Commits relevant safe changes, then submits the validation plan for the committed HEAD. A writable build-mode turn.",
+          "Commits relevant safe changes, then lists the tests the change needs. Nothing runs yet. A writable build-mode turn.",
         role: "preparer",
         capabilities: { profile: "builder" },
         workspaceAccess: "write",
@@ -155,53 +125,14 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
       {
         id: "package",
         kind: "system",
-        label: "Validate and seal",
+        label: "Open review",
         description:
-          "The environment runs the plan's commands once, then seals one immutable, hash-verified review package every reviewer shares.",
+          "Seals the committed change into one immutable, hash-verified review package every reviewer shares, without running anything: the reviewers are told that no test has run yet.",
         action: "run-validation-and-seal",
-        inputs: [
-          { name: "plan", type: "validation-plan@2" },
-          { name: "code", type: "workspace@1" },
-        ],
+        inputs: [{ name: "code", type: "workspace@1" }],
         outputs: [{ name: "package", type: "review-package@2" }],
       },
-      {
-        id: "review",
-        kind: "agent",
-        label: "Review",
-        description:
-          "Each reviewer reads the sealed package in a read-only plan-mode turn and submits a structured report. A failed reviewer is carried to consolidation as a summary, not a blocker.",
-        role: "reviewer",
-        replicate: { over: "panel", role: "reviewer" },
-        capabilities: { profile: "reviewer" },
-        workspaceAccess: "read",
-        prompt: { builtIn: "discovery-review" },
-        inputs: [{ name: "package", type: "review-package@2", render: "file" }],
-        outputs: [{ name: "report", type: "review-report@1" }],
-      },
-      {
-        id: "consolidate",
-        kind: "agent",
-        label: "Consolidate",
-        description:
-          "Starts once every reviewer has settled and at least one report is usable. A read-only report turn that may make targeted reads; every consolidated finding cites the source finding IDs it merges, and the backend rejects IDs that do not exist.",
-        role: "consolidator",
-        capabilities: { profile: "reviewer" },
-        workspaceAccess: "read",
-        prompt: { builtIn: "consolidation" },
-        inputs: [
-          {
-            name: "reports",
-            type: "list<review-report@1>",
-            render: "json-frame",
-            collect: { wait: "all-settled", minSuccessful: 1, includeFailures: true },
-          },
-          { name: "package", type: "review-package@2", render: "file" },
-        ],
-        // `cite`, not `accountForAll`: today's contract checks that cited IDs
-        // exist and lets the consolidator leave a source finding out.
-        outputs: [{ name: "report", type: "review-report@1", provenance: "cite" }],
-      },
+      ...structuredClone(MULTI_REVIEW_PANEL_NODES),
       {
         id: "has-findings",
         kind: "gate",
@@ -220,7 +151,7 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
         kind: "agent",
         label: "Address Findings",
         description:
-          "Today an ordinary interactive Address Findings tab that the user can talk to; it ends when its handoff turn finishes on its own. Here it submits an Address Findings result.",
+          "Today an ordinary interactive Address Findings tab that the user can talk to; it ends when its handoff turn finishes on its own, without running tests between fixes, and hands over the finished test list. Without automatic Address Findings nothing is tested until the user starts it or the Test step. Here it submits an Address Findings result.",
         role: "addresser",
         when: paramIsTrue("autoAddressFindings"),
         capabilities: { profile: "builder" },
@@ -241,7 +172,7 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
         id: "address-findings-complete",
         kind: "gate",
         label: "Address Findings complete?",
-        description: "Only proof that Address Findings completed queues the pull request.",
+        description: "Only an Address Findings run that completed goes on to the tests.",
         inputs: [
           { name: "result", type: "address-findings-result@2" },
           { name: "code", type: "workspace@1" },
@@ -251,6 +182,61 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
             to: "complete",
             when: { path: "result.complete", op: "eq", value: true },
             label: "Complete",
+          },
+        ],
+      },
+      {
+        id: "ready-to-test",
+        kind: "gate",
+        label: "Ready to test",
+        description: "Joins the two ways out of the review, with or without fixes.",
+        inputs: [{ name: "code", type: "workspace@1" }],
+        branches: [
+          { to: "code", when: { path: "code.headRef", op: "exists" }, label: "Ready to test" },
+        ],
+      },
+      {
+        id: "test",
+        kind: "system",
+        label: "Test",
+        description:
+          "The environment runs the listed tests once, on the finished commit. In the engine Address Findings finishes the list for the whole change and Orkestrator adds the tests that use the changed code and the project's own rules; a failure goes back to Address Findings when that is automatic, and only the tests the repair affects run again.",
+        action: "run-validation",
+        inputs: [
+          { name: "plan", type: "validation-plan@2" },
+          { name: "code", type: "workspace@1" },
+        ],
+        outputs: [
+          { name: "results", type: "validation-results@1" },
+          { name: "code", type: "workspace@1" },
+        ],
+      },
+      {
+        id: "tested",
+        kind: "gate",
+        label: "Tests passed?",
+        description:
+          "Only a change whose listed tests all passed goes on to the pull request. A failed, missing or unfinished result stops here.",
+        inputs: [
+          { name: "results", type: "validation-results@1" },
+          { name: "report", type: "review-report@1" },
+          { name: "code", type: "workspace@1" },
+        ],
+        branches: [
+          {
+            to: "fixed",
+            when: {
+              all: [
+                { path: "results.state", op: "eq", value: "passed" },
+                reviewReportHasFindings("report"),
+              ],
+            },
+            label: "Passed after fixes",
+          },
+          {
+            to: "clean",
+            when: { path: "results.state", op: "eq", value: "passed" },
+            label: "Passed, nothing to fix",
           },
         ],
       },
@@ -285,7 +271,6 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
     ],
     edges: [
       edge("target-plan", { input: "target" }, target("plan", "code")),
-      edge("plan-package-plan", port("plan", "plan"), target("package", "plan")),
       edge("plan-package-code", port("plan", "code"), target("package", "code")),
       edge("package-review", port("package", "package"), target("review", "package")),
       edge("package-consolidate", port("package", "package"), target("consolidate", "package")),
@@ -317,17 +302,27 @@ export function multiReviewBuiltInTemplate(): GraphTemplateV1 {
         port("address-findings", "code"),
         target("address-findings-complete", "code"),
       ),
-      // Two producers into each `code` port below, on exclusive outlets of
-      // has-findings: a clean report ships the reviewed branch, a complete Address Findings
-      // ships its own commit.
-      edge("clean-describe", port("has-findings", "code", "clean"), target("describe-pr", "code")),
+      // Two producers into ready-to-test.code, on exclusive outlets of
+      // has-findings: a clean report tests the reviewed branch, a complete
+      // Address Findings its own commit.
+      edge("clean-test", port("has-findings", "code", "clean"), target("ready-to-test", "code")),
       edge(
-        "fixed-describe",
+        "fixed-test",
         port("address-findings-complete", "code", "complete"),
-        target("describe-pr", "code"),
+        target("ready-to-test", "code"),
       ),
-      edge("clean-pr", port("has-findings", "code", "clean"), target("pr", "code")),
-      edge("fixed-pr", port("address-findings-complete", "code", "complete"), target("pr", "code")),
+      // The plan names the prepared commit; run-validation runs it on a later one.
+      edge("plan-test-plan", port("plan", "plan"), target("test", "plan")),
+      edge("ready-test-code", port("ready-to-test", "code", "code"), target("test", "code")),
+      edge("test-tested-results", port("test", "results"), target("tested", "results")),
+      edge("test-tested-code", port("test", "code"), target("tested", "code")),
+      edge("consolidate-tested", port("consolidate", "report"), target("tested", "report")),
+      // Two producers into each `code` port below, on exclusive outlets of
+      // `tested`.
+      edge("clean-describe", port("tested", "code", "clean"), target("describe-pr", "code")),
+      edge("fixed-describe", port("tested", "code", "fixed"), target("describe-pr", "code")),
+      edge("clean-pr", port("tested", "code", "clean"), target("pr", "code")),
+      edge("fixed-pr", port("tested", "code", "fixed"), target("pr", "code")),
       edge("describe-pr-pr", port("describe-pr", "description"), target("pr", "description")),
     ],
     // plan 1 + reviewers 32 + consolidate 1 + address-findings 1 + describe-pr 1.

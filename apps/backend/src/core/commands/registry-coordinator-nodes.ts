@@ -58,6 +58,8 @@ import {
   isMultiReviewModelSelection,
   isMultiReviewTerminalPhase,
   isMultiReviewWorkflow,
+  type MultiReviewWorkflow,
+  joinMultiReviewTesting,
   MULTI_REVIEW_CUSTOM_ADDRESS_FINDINGS_INSTRUCTION_MAX_LENGTH,
   type MultiReviewActionResult,
 } from "@orkestrator/protocol/multi-review";
@@ -1332,19 +1334,29 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
               input,
               reservedId: receipt.association.resourceId,
               reviewTestCoverage: await projectReviewTestCoverage(context, caller.projectId),
+              pipelineTestOrder: resolvePipelineTestOrder(
+                await context.storage.getRepositoryConfig(caller.projectId),
+              ),
             },
             `review:${caller.coordinatorId}:${input.requestId}`,
           );
-          if (!record(result) || !isMultiReviewWorkflow(result.workflow)) {
+          const workflow: unknown = joinMultiReviewTesting({
+            snapshot: result?.workflow,
+            testing: (result as { testing?: unknown } | null)?.testing,
+          });
+          if (!isMultiReviewWorkflow(workflow)) {
             throw new Error("Multi Review on that node returned no workflow");
           }
+          const launched = { ...result, workflow };
           if (receipt.association.pending) {
             await context.storage.coordinators.completeCoordinatorWorkflowAssociation(
               receipt.association.id,
-              result.workflow.id,
+              workflow.id,
             );
           }
-          return existing && !existing.pending ? { ...result, replayed: true as const } : result;
+          return existing && !existing.pending
+            ? { ...launched, replayed: true as const }
+            : launched;
         },
       ),
     );
@@ -1482,7 +1494,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
     return {
       ...(outcome as unknown as Omit<MultiReviewActionResult, "workflow">),
       workflow: {
-        ...latest.snapshot,
+        ...(joinMultiReviewTesting(latest) as MultiReviewWorkflow),
         ...(typeof latest.revision === "number" ? { backendRevision: latest.revision } : {}),
       },
     } satisfies MultiReviewActionResult;

@@ -89,6 +89,14 @@ export const MultiReviewWorkflowRecordSchema = openRecord({
    * that named `knownControlFingerprint` (network-bytes 2001).
    */
   controlFingerprint: Schema.optional(Schema.String),
+  /**
+   * The Test step of a review that tests after its fixes, moved out of
+   * `snapshot` (`splitMultiReviewTesting`,
+   * `@orkestrator/protocol/multi-review`): an older client refuses a snapshot
+   * field it does not know, and lets one here through. Absent on a review that
+   * validates before its reviewers.
+   */
+  testing: Schema.optional(Schema.Unknown),
 });
 export type MultiReviewWorkflowRecord = Mutable<typeof MultiReviewWorkflowRecordSchema.Type>;
 

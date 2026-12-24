@@ -611,6 +611,30 @@ export interface GraphAgentPromptInput {
   addressFindingsPreExisting?: AddressFindingsPreExistingFailurePolicy;
 }
 
+/**
+ * Whether the review package this node reads was sealed without a validation
+ * plan (`run-validation-and-seal` with no plan port), so no test has run yet.
+ */
+function reviewsUntestedPackage(run: Readonly<GraphRun>, node: GraphPlanAgentNode): boolean {
+  const ports = new Set(
+    node.inputs.filter(({ type }) => type.startsWith("review-package@")).map(({ name }) => name),
+  );
+  const producers = run.plan.edges.flatMap(({ from, to }) =>
+    to.node === node.id && ports.has(to.port) && !("input" in from)
+      ? run.plan.nodes.filter(({ id }) => id === from.node)
+      : [],
+  );
+  return (
+    producers.length > 0 &&
+    producers.every(
+      (producer) =>
+        producer.kind === "system" &&
+        producer.action === "run-validation-and-seal" &&
+        !producer.inputs.some(({ type }) => type.startsWith("validation-plan@")),
+    )
+  );
+}
+
 /** The activation's whole prompt, or {@link GraphAgentPromptError}. */
 export function renderGraphAgentPrompt(input: GraphAgentPromptInput): string {
   const { node } = input;
@@ -641,6 +665,7 @@ export function renderGraphAgentPrompt(input: GraphAgentPromptInput): string {
         ({ type }) => type === "address-findings-result@2",
       ),
       validationPlan: input.validationPlan,
+      ...(reviewsUntestedPackage(input.run, node) ? { testsRunLater: true } : {}),
       ...(input.addressFindingsPreExisting
         ? { addressFindingsPreExisting: input.addressFindingsPreExisting }
         : {}),

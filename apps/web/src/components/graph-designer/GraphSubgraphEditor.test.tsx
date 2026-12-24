@@ -57,7 +57,7 @@ describe("GraphSubgraphEditor (item 402)", () => {
     fireEvent.click(pin);
     const ref = reviewOf(harness.current()).template;
     expect(ref.digest).toMatch(/^[0-9a-f]{64}$/);
-    expect(ref.revision).toBe(1);
-    await waitFor(() => screen.getByText(/Pinned to revision 1/));
+    expect(ref.revision).toBe(2);
+    await waitFor(() => screen.getByText(/Pinned to revision 2/));
   });
 });

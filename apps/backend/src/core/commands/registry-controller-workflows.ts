@@ -22,6 +22,7 @@ import {
   isLaunchMultiReviewActionInput,
   isMultiReviewModelSelection,
   isMultiReviewTerminalPhase,
+  splitMultiReviewTesting,
   isMultiReviewWorkflow,
   isStartMultiReviewInput,
   MULTI_REVIEW_CUSTOM_ADDRESS_FINDINGS_INSTRUCTION_MAX_LENGTH,
@@ -354,6 +355,7 @@ export function registerControllerWorkflowCommands(
             start,
             reservedId,
             isReviewTestCoverageMode(args.reviewTestCoverage) ? args.reviewTestCoverage : undefined,
+            isPipelineTestOrder(args.pipelineTestOrder) ? args.pipelineTestOrder : undefined,
           );
           saved = started.saved;
           reused = started.reused;
@@ -385,7 +387,13 @@ export function registerControllerWorkflowCommands(
       }
     });
   };
-  register(launchControllerMultiReviewCommand, launchMultiReviewButton);
+  register(launchControllerMultiReviewCommand, async (args, context) => {
+    // A command node that predates the Test step refuses a workflow holding a
+    // field it does not know, and would report a review that started as failed.
+    const result = await launchMultiReviewButton(args, context);
+    const { snapshot, testing } = splitMultiReviewTesting(result.workflow);
+    return { ...result, workflow: snapshot, ...(testing === undefined ? {} : { testing }) };
+  });
   /**
    * The same button for a renderer on this node: `{ input, reservedId }`, with
    * `reservedId` minted once per click. Omitted rows, target branch and review

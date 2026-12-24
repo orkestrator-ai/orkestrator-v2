@@ -251,6 +251,12 @@ describe("NodeCoordinatorRemote", () => {
         get_multi_review_workflow: { snapshot: { id: "w" }, revision: 2, environmentId: "e1" },
       }).access.workflow("bk_leaf", "multi-review", "w"),
     ).toEqual({ snapshot: { id: "w" }, revision: 2, environmentId: "e1" });
+    const testing = { order: "after-fixes" };
+    expect(
+      await remote({
+        get_multi_review_workflow: { snapshot: { id: "w" }, testing },
+      }).access.workflow("bk_leaf", "multi-review", "w"),
+    ).toEqual({ snapshot: { id: "w", testing } });
   });
 });
 

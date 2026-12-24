@@ -4334,6 +4334,38 @@ describe("multi review commands", () => {
     });
   });
 
+  test("reads a review's Test step beside its snapshot, and lists it without the tests", async () => {
+    await withCommands(async (invoke, storage) => {
+      const testing = {
+        order: "after-fixes",
+        outcome: "blocked",
+        problem: "One failed.",
+        tests: { items: [] },
+      };
+      await storage.saveMultiReviewWorkflow("tested", "e1", 1, {
+        id: "tested",
+        phase: "ready",
+        testing,
+      });
+      const read = (await invoke("get_multi_review_workflow", { workflowId: "tested" })) as {
+        snapshot: Record<string, unknown>;
+        testing?: unknown;
+      };
+      expect(read.snapshot).not.toHaveProperty("testing");
+      expect(read.testing).toEqual(testing);
+      const [row] = (await invoke("list_multi_review_workflows", {
+        environmentId: "e1",
+        omitDetail: true,
+      })) as Array<{ snapshot: Record<string, unknown>; testing?: unknown }>;
+      expect(row!.snapshot).not.toHaveProperty("testing");
+      expect(row!.testing).toEqual({
+        order: "after-fixes",
+        outcome: "blocked",
+        problem: "One failed.",
+      });
+    });
+  });
+
   test("delegates lifecycle intents and strips the backend controller fence", async () => {
     const workflow = (operation: string) => ({
       operation,
@@ -4361,6 +4393,10 @@ describe("multi review commands", () => {
     }));
     const stopValidation = mock(async (id: string) => ({
       ...workflow("stopValidation"),
+      id,
+    }));
+    const runTests = mock(async (id: string, _all: boolean) => ({
+      ...workflow("runTests"),
       id,
     }));
     const restartReviewer = mock(async (id: string, _reviewerId: string) => ({
@@ -4391,6 +4427,7 @@ describe("multi review commands", () => {
       recoverAddressFindingsSession,
       cancel,
       stopValidation,
+      runTests,
       stopReviewer,
       restartReviewer,
       restartStep,
@@ -4424,6 +4461,7 @@ describe("multi review commands", () => {
           ],
           ["cancel_multi_review", { workflowId: "multi-1" }],
           ["stop_multi_review_validation", { workflowId: "multi-1" }],
+          ["run_multi_review_tests", { workflowId: "multi-1", all: true }],
           ["stop_multi_review_reviewer", { workflowId: "multi-1", reviewerId: "reviewer-1" }],
           ["restart_multi_review_reviewer", { workflowId: "multi-1", reviewerId: "reviewer-1" }],
           [
@@ -4466,6 +4504,7 @@ describe("multi review commands", () => {
         });
         expect(cancel).toHaveBeenCalledWith("multi-1");
         expect(stopValidation).toHaveBeenCalledWith("multi-1");
+        expect(runTests).toHaveBeenCalledWith("multi-1", true);
         expect(stopReviewer).toHaveBeenCalledWith("multi-1", "reviewer-1");
         expect(restartReviewer).toHaveBeenCalledWith("multi-1", "reviewer-1", undefined);
         expect(restartReviewer).toHaveBeenCalledWith("multi-1", "reviewer-2", {

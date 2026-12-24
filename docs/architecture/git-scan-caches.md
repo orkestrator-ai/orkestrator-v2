@@ -624,9 +624,10 @@ These reads already had timeouts; on a timeout each now retries once with
 - the coordinator's environment details (`nodes/node-files.ts`: status and the
   two diffs against `HEAD`, 20 s each);
 - the project checkout's discard confirmation fingerprint
-  (`project-git-service.ts` `inspectCheckout`: `write-tree`, working-tree
-  `diff-index`, unstaged `diff` and untracked `ls-files`, 10 s each). Retrying
-  the index tree snapshot is idempotent; it leaves checkout contents intact;
+  (`project-git-service.ts` `inspectCheckout`: the staged `diff --cached`, the
+  unstaged `diff --full-index` and untracked `ls-files`, 10 s each). The two
+  diffs bind the confirmation to content, so if either cannot be read the
+  confirmation is refused;
 - the cleanliness checks before a code rewind, through the environment's Git
   port (`workspace-code-rewind.ts` `readWorktreeStatus`, also used by
   `build-pipeline/service-lifecycle.ts`), a graph agent's branch worktree
@@ -635,6 +636,20 @@ These reads already had timeouts; on a timeout each now retries once with
 - the scratch-repository resume check (`commands/projects.ts`, 10 s);
 - the delegated container's cleanliness check (`commands/environment.ts`,
   `reconcileContainerDelegationBase`, 30 s).
+
+Both the read and its retry run with `--no-optional-locks` and
+`diff.autoRefreshIndex=false` (`LOCK_FREE_GIT_READ_ARGS`, added by
+`retryGitWithoutFsmonitorOnTimeout`). A plain `git status` or `git diff` may
+rewrite the index, and one killed at its timeout while holding `index.lock`
+leaves the file behind. On 2026-12-22 a project checkout's status read hung in
+the kernel and died with the host; its lock then refused every fast-forward for
+a day.
+
+Without that refresh, a file that was only touched stays in `diff --raw`
+records, and a touched binary stays in `--numstat` and `--stat`. The patch
+itself omits both. A caller that shows or compares those lists drops such
+entries (`withoutStatOnlyModifications` and `withoutStatOnlyBinaries` in
+`git/diff-summary.ts`) or reads the patch instead.
 
 Index operations and reads that scan the working tree can consult the daemon,
 including `status`, working-tree `diff`/`diff-index` and untracked `ls-files`.

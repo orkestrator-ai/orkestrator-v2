@@ -69,6 +69,19 @@ const GIT_STATES: Record<string, ProjectGitStatus> = {
     behind: 128,
     branches: [{ name: longBranch, ref: `refs/heads/${longBranch}`, kind: "local" }],
   },
+  behind: { ...upToDate, behind: 59 },
+  "no-comparison": { ...upToDate, ahead: null, behind: null },
+  "update-failed": {
+    ...upToDate,
+    behind: 59,
+    lastError: {
+      operation: "sync",
+      message:
+        "A Git lock file left since 2026-12-22 12:47 UTC is blocking this checkout: /fixture/.git/index.lock. The Git process that made it was probably stopped before it finished. If no Git command is running there, delete the file and try again.",
+      occurredAt: new Date(0).toISOString(),
+      retryable: true,
+    },
+  },
 };
 
 export function CoordinatorExplanationsFixture() {

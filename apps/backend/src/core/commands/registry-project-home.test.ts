@@ -1,3 +1,5 @@
+import { GIT_FSMONITOR_DISABLED_ARGS, LOCK_FREE_GIT_READ_ARGS } from "../git/fsmonitor.js";
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, mkdir, realpath, rm, writeFile, readFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -433,9 +435,8 @@ test("completion discovers only a same-repository PR targeting the home base", a
 });
 
 for (const read of [
-  ["write-tree"],
-  ["diff-index", "--raw", "-z", "HEAD"],
-  ["diff", "--raw", "-z"],
+  ["diff", "--cached", "--raw", "--no-abbrev", "-z"],
+  ["diff", "--full-index", "--no-ext-diff", "--no-textconv"],
   ["ls-files", "-z", "-o", "--exclude-standard"],
 ]) {
   test(`dirty checkout confirmation recovers a timed-out ${read.join(" ")}`, async () => {
@@ -447,8 +448,8 @@ for (const read of [
     const calls: string[][] = [];
     const command = spyOn(shell, "runCommand").mockImplementation(
       async (executable, args = [], options) => {
-        const disabled = args[0] === "-c" && args[1] === "core.fsmonitor=false";
-        const inner = disabled ? args.slice(2) : args;
+        const disabled = args.includes("core.fsmonitor=false");
+        const inner = withoutGitReadFlags(args);
         if (executable === "git" && JSON.stringify(inner) === JSON.stringify(read)) {
           expect(options).toEqual({ cwd: checkout, timeoutMs: 10_000 });
           calls.push(args);
@@ -461,7 +462,8 @@ for (const read of [
     try {
       confirmation = await service.prepareSwitchBranch(projectId, "refs/heads/other");
       expect(confirmation).toMatchObject({ trackedChanges: 1, untrackedFiles: 1 });
-      expect(calls).toEqual([read, ["-c", "core.fsmonitor=false", ...read]]);
+      const guarded = [...LOCK_FREE_GIT_READ_ARGS, ...read];
+      expect(calls).toEqual([guarded, [...GIT_FSMONITOR_DISABLED_ARGS, ...guarded]]);
       expect(await readFile(path.join(checkout, "README.md"), "utf8")).toBe("changed\n");
     } finally {
       command.mockRestore();

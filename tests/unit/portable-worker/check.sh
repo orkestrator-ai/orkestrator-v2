@@ -9,7 +9,9 @@
 # or bash, that everything here and in ork-worker runs under instead of /bin/sh.
 # A third argument `owned` is for a caller that made this the leader of a process
 # group: once standard input ends, as it does when that caller dies, everything
-# is stopped. The part `hang` only hangs, for the test of that.
+# is stopped. The parts `hang`, `hang-background` and `hang-stubborn` only hang,
+# for the tests of that: in a command that outlives the first signal, in one like
+# it that is waited for in the background, and in one that ignores the signal.
 set -eu
 fixture=$(mktemp -d)
 checks=$PWD/tests/unit/portable-worker
@@ -33,10 +35,18 @@ finish() {
   # Nor a step that fails: bash fails even wait when it cannot write to stderr.
   set +e
   PATH=$host_path
-  # A watcher that is already stopping everything ends by itself without this.
+  # From here on nothing new is started that the watcher has to stop.
   rm -f "$fixture/running"
-  [ -z "$watcher" ] || kill "$watcher" 2>/dev/null
   rm -rf "${fixture:?}/bin"
+  if [ -n "$watcher" ]; then
+    # The runs go first, so that the limit also holds for what they still do.
+    jobs -p >"$fixture/jobs"
+    while read -r job; do
+      [ "$job" = "$watcher" ] || wait "$job" 2>/dev/null
+    done <"$fixture/jobs"
+    # A watcher that is stopping what is left ignores this, and ends after it.
+    kill "$watcher" 2>/dev/null
+  fi
   wait
   stop_helpers || status=1
   rm -rf "$fixture" || status=1
@@ -46,19 +56,47 @@ host_path=$PATH
 watcher=
 trap finish EXIT
 trap 'trap "" HUP INT TERM PIPE; echo "FAILED: stopped by a signal, such as at the time limit" || :; exit 1' HUP INT TERM PIPE
+# Stop everything in this group but its leader, which then cleans up in finish.
+# A shell acts on a signal only after the command that it waits for, and that
+# may be what hangs, so signal the whole group. A command that is only being
+# started misses the signal, often on macOS, so repeat it until none is left.
+stop_group() {
+  # shellcheck disable=SC2016 # The inner shell expands it.
+  self=$(exec sh -c 'echo "$PPID"')
+  tries=0
+  while [ "$tries" -lt 150 ]; do
+    tries=$((tries + 1))
+    kill -s TERM -- "-$$"
+    /bin/sleep 0.1
+    # What still runs of the group, without this watcher and this ps.
+    processes=$(exec ps -A -o pgid= -o stat= -o pid= -o ppid=) || continue
+    left=$(printf '%s\n' "$processes" | awk -v group="$$" -v self="$self" '
+      $1 != group || $2 ~ /^Z/ || $3 == self || $4 == self { next }
+      { print ($3 == group ? "leader" : $3) }')
+    rest=$(printf '%s\n' "$left" | grep -v leader)
+    case $left in
+      *leader*)
+        if [ -z "$rest" ] && [ ! -e "$fixture/running" ]; then return; fi
+        # Most end at the first signal. Give them about five seconds.
+        [ "$tries" -gt 50 ] || continue ;;
+      '') break ;;
+    esac
+    # These ignore the signal, or have no leader left to wait for them.
+    for process in $rest; do kill -s KILL "$process"; done
+  done
+  # The leader was killed, or cannot be brought to clean up. Do that here.
+  stop_helpers
+  rm -rf "$fixture"
+  kill -s KILL -- "-$$"
+}
 if [ "${3:-}" = owned ]; then
-  # The whole group, because a shell acts on a signal only after the command
-  # that it waits for, and that may be what hangs. A command that is only being
-  # started misses the signal, often on macOS, so repeat it until finish runs.
   : >"$fixture/running"
   exec 3<&0 </dev/null
   (
-    read -r _ <&3 || :
-    trap '' TERM
-    while [ -e "$fixture/running" ]; do
-      kill -s TERM -- "-$$" || :
-      /bin/sleep 0.1
-    done
+    set +e
+    read -r _ <&3
+    trap '' HUP INT TERM PIPE
+    stop_group
   ) >/dev/null 2>&1 &
   watcher=$!
   exec 3<&-
@@ -265,16 +303,23 @@ if [ "$part" != setup ]; then
   # shellcheck source=tests/unit/portable-worker/update-helpers.sh
   . "$checks/update-helpers.sh"
 fi
-if [ "$part" = hang ]; then
+case $part in hang*)
   # The first record names no group, so stopping that one fails.
   with_helper 2.43.0-beta
   echo 0 >p.0
   # What hangs outlives the first signal, on every host, as a command does that
   # is only being started then.
   hangs="hangs as $$ with helper $(cat "p.$(helper_id)") in $fixture"
-  sh -c 'trap "trap - TERM" TERM; echo "$1"; /bin/sleep 600; /bin/sleep 600' sh "$hangs"
-  exit 1
-fi
+  # shellcheck disable=SC2016 # The inner shell expands it.
+  outlives='trap "trap - TERM" TERM; echo "$1"; /bin/sleep 600; /bin/sleep 600'
+  case $part in
+    hang) sh -c "$outlives" sh "$hangs" ;;
+    # The shell that waits acts on the first signal at once.
+    hang-background) sh -c "$outlives" sh "$hangs" & wait "$!" ;;
+    hang-stubborn) sh -c 'trap "" TERM; echo "$1"; /bin/sleep 600' sh "$hangs" ;;
+  esac
+  exit 1 ;;
+esac
 if [ "$part" = updates ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/update-checks.sh
   . "$checks/update-checks.sh"

@@ -13,7 +13,7 @@ import {
   isPipelineValidationSummary,
   MAX_PIPELINE_VALIDATION_HISTORY,
   type PipelineValidationSummary,
-} from "./build-pipeline.js";
+} from "./build-pipeline-validation-summary.js";
 import {
   changeTestSizeText,
   countChangeTests,

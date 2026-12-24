@@ -88,6 +88,43 @@ describe("agentSystemInstructions", () => {
       expect(parseChartSpec(JSON.stringify(spec)).ok).toBe(true);
   });
 
+  // The text once gave scatter the time axis and null gaps of line and area,
+  // both of which the validator rejects.
+  test("offers a time axis and null gaps exactly where the validator takes them", () => {
+    const clauses = AGENT_CHART_SPEC_SHAPES.split("; ");
+    for (const kind of ["line", "area", "scatter"]) {
+      const clause = clauses.find((text) => text.split(": ")[0]!.split(", ").includes(kind));
+      if (!clause) throw new Error(`No shape for ${kind}`);
+      const accepts = (xKind: string, y: number | null) =>
+        parseChartSpec(
+          JSON.stringify({
+            schemaVersion: 1,
+            kind,
+            title: "T",
+            description: "D",
+            xAxis: { kind: xKind, label: "X" },
+            yAxis: { label: "Y" },
+            series: [
+              {
+                id: "s",
+                label: "S",
+                points: [
+                  { x: 1, y: 2 },
+                  { x: 2, y },
+                ],
+              },
+            ],
+          }),
+        ).ok;
+      expect({
+        kind,
+        utcTime: clause.includes("'utc-time'"),
+        gaps: clause.includes("y|null"),
+      }).toEqual({ kind, utcTime: accepts("utc-time", 3), gaps: accepts("number", null) });
+      expect(accepts("number", 3)).toBe(true);
+    }
+  });
+
   test("keeps image guidance to outputs that are images", () => {
     expect(AGENT_IMAGE_PREVIEW_INSTRUCTION).not.toContain("chart");
   });

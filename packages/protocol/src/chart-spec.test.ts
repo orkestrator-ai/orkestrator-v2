@@ -31,10 +31,57 @@ describe("ChartSpecV1 validation", () => {
   });
 
   test("rejects unknown schema versions and kinds", () => {
-    expect(errorsOf({ ...REPRESENTATIVE_BAR_CHART, schemaVersion: 2 })[0]?.code).toBe(
-      "unsupported_version",
-    );
+    expect(errorsOf({ ...REPRESENTATIVE_BAR_CHART, schemaVersion: 2 })).toEqual([
+      {
+        path: "schemaVersion",
+        code: "unsupported_version",
+        message: "Only schemaVersion 1 is supported",
+      },
+    ]);
     expect(errorsOf({ ...REPRESENTATIVE_BAR_CHART, kind: "pie3d" })[0]?.path).toBe("kind");
+  });
+
+  test("says a missing schema version is missing", () => {
+    const { schemaVersion: _, ...unversioned } = REPRESENTATIVE_BAR_CHART;
+    expect(errorsOf(unversioned)).toEqual([
+      {
+        path: "schemaVersion",
+        code: "unsupported_version",
+        message: "Missing; set schemaVersion to 1",
+      },
+    ]);
+  });
+
+  test("names a Chart.js config instead of blaming its schema version", () => {
+    const errors = errorsOf({
+      type: "doughnut",
+      data: {
+        labels: ["Completed", "In progress", "Backlog"],
+        datasets: [{ data: [161, 11, 74] }],
+      },
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ path: "$", code: "chartjs_config" });
+    expect(errors[0]!.message).toContain("Chart.js");
+    expect(errors[0]!.message).toContain("schemaVersion 1");
+  });
+
+  test("does not mistake other JSON with a type for a Chart.js config", () => {
+    for (const text of [
+      '{"type":"bar","values":[1]}',
+      '{"type":"bar","data":[1]}',
+      '{"type":"bar","data":{"values":[1]}}',
+      '{"data":{"datasets":[]}}',
+    ]) {
+      const result = parseChartSpec(text);
+      expect(result.ok ? [] : result.errors).toEqual([
+        {
+          path: "schemaVersion",
+          code: "unsupported_version",
+          message: "Missing; set schemaVersion to 1",
+        },
+      ]);
+    }
   });
 
   test("requires exactly one point per category with explicit null for gaps", () => {

@@ -11,6 +11,7 @@ import { COORDINATOR_ACTION_GUIDANCE } from "./coordinator-actions.js";
  * Lines that change turn to turn stay at the end of the block, so a provider's
  * prompt cache keeps the stable part in front of them.
  */
+import { AGENT_CHART_SPEC_SHAPES } from "./agent-system-instructions.js";
 import { COORDINATOR_AGENTS_MD_RULE } from "./agents-md-orkestrator.js";
 import type { GitHubRepositoryRef } from "./github-repository.js";
 import {
@@ -228,8 +229,15 @@ const ROLE_LINE = `Role: read-only coordinator. You get the project's work done:
 const SCOPE_LINE = `Scope: keep your own work to quick reads, searches and lookups. Anything more serious (a multi-file investigation, running builds or tests, reproducing a bug, writing or reviewing code in depth) belongs in a worker environment you launch, even when it only reads.\n`;
 const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you called it and the call was refused.\n`;
 
-/** A coordinator gets no general visual block, so this names what it can show and how. */
-const VISUALS_LINE = `Visuals: show flows and structure as a \`mermaid\` fence, and a comparison or trend as a \`chart\` fence holding one JSON chart spec (the chart payload of create_artifact lists its fields). Make a custom or interactive visual with create_artifact, then publish_artifact: they write only to this conversation, never the checkout.\n`;
+/**
+ * A coordinator gets no general visual block, so this names what it can show and how.
+ * It spells the chart fields out: when it only pointed at `create_artifact`'s
+ * description, which Codex loads on demand, a coordinator wrote a Chart.js config.
+ */
+const VISUALS_LINE =
+  "Visuals: flows and structure as a `mermaid` fence, a comparison or trend as a `chart` fence of one JSON object, never a Chart.js config: " +
+  `schemaVersion:1,kind:'bar'|'line'|'area'|'scatter'|'donut',title,description; ${AGENT_CHART_SPEC_SHAPES}. ` +
+  "Custom or interactive ones: create_artifact, then publish_artifact; they write only here, never the checkout.\n";
 
 /** Opens the rules when they travel in the provider's system channel. */
 export const COORDINATOR_RULES_HEADING =

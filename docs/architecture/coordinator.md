@@ -2854,7 +2854,9 @@ required.
 ### Visuals
 
 A coordinator shows a visual in its own conversation. Mermaid and chart fences
-need no tool. For anything durable, custom or interactive it has five of the
+need no tool, and its rules spell out the chart fields: a provider may load tool
+descriptions only on demand, so a pointer to one is not enough. For anything
+durable, custom or interactive it has five of the
 transcript artifact tools: `create_artifact`, `update_artifact`,
 `preview_artifact`, `publish_artifact` and `get_artifact_operation`
 (`control-mcp/coordinator-artifacts.ts`; the
@@ -3067,7 +3069,7 @@ by the pure `buildCoordinatorContext`
 (`coordinator/context-reads.ts` and the existing helpers) and passes the answers
 in, so a test can check the block's content and size without a service. A test
 holds a main coordinator's whole block, before the research, node and checkout
-lines, under 9,800 characters: where it is sent inline it is paid on every
+lines, under 10,200 characters: where it is sent inline it is paid on every
 turn, so raising that limit is a decision about cost.
 
 Most of the block is fixed rules: role, scope, tools and delegation

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { AGENT_CHART_SPEC_SHAPES } from "./agent-system-instructions.js";
 import { COORDINATOR_AGENTS_MD_RULE } from "./agents-md-orkestrator.js";
 import {
   COORDINATOR_WORKER_OFFER,
@@ -293,9 +294,29 @@ describe("buildCoordinatorContext", () => {
     // paid for that, so the limit did not move.
     // The Task and Interactive rule adds about 200 (2026-12-23): launches without a
     // kind went into plan mode and waited on a plan nobody was told about.
-    expect(buildCoordinatorContext(longest).length).toBeLessThan(9_800);
+    // The chart fields add about 420 (2026-12-24), here and for a side agent:
+    // pointed at create_artifact's description for them, a Codex coordinator did
+    // not look and wrote a Chart.js config, which failed to draw.
+    expect(buildCoordinatorContext(longest).length).toBeLessThan(10_200);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
-    expect(buildCoordinatorContext(side).length).toBeLessThan(2_000);
+    expect(buildCoordinatorContext(side).length).toBeLessThan(2_250);
+  });
+});
+
+describe("the visuals rule", () => {
+  test("gives every conversation the chart fields, without a tool description to look up", () => {
+    for (const delegation of [
+      main,
+      { kind: "side", title: "Side 1", messagingEnabled: true } as const,
+      { kind: "unavailable", messagingEnabled: false } as const,
+    ] satisfies CoordinatorContextDelegation[]) {
+      const inline = buildCoordinatorContext(input({ delegation }));
+      for (const text of [inline, buildCoordinatorRules(delegation)]) {
+        expect(text).toContain("schemaVersion:1,kind:'bar'|'line'|'area'|'scatter'|'donut'");
+        expect(text).toContain(AGENT_CHART_SPEC_SHAPES);
+        expect(text).toContain("never a Chart.js config");
+      }
+    }
   });
 });
 

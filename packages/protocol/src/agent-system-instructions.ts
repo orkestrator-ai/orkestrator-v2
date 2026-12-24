@@ -77,7 +77,8 @@ export const AGENT_SHARED_DOCKER_INSTRUCTION = [
 export const AGENT_CHART_SPEC_SHAPES =
   "bar: xAxis:{kind:'category',label},yAxis:{label,unit?},categories:[{id,label}],series:[{id,label,group?,points:[{categoryId,value|null,low?,high?}]}] (a point per category),orientation?:'horizontal',layout?:'small-multiples',sort?:'descending'; " +
   "donut: valueLabel,unit?,slices:[{id,label,value}]; " +
-  "others: xAxis:{kind:'number'|'utc-time',label,unit?},yAxis,series:[{id,label,points:[{x,y|null}]}]";
+  "scatter: xAxis:{kind:'number',label,unit?},yAxis,series:[{id,label,points:[{x,y}]}]; " +
+  "line, area: same, or xAxis 'utc-time', y|null";
 
 /** A small valid `chart` fence body; a test parses it with the real validator. */
 export const AGENT_CHART_FENCE_EXAMPLE =
@@ -96,7 +97,7 @@ export const AGENT_CHART_DESIGN_INSTRUCTION =
  */
 export const AGENT_VISUAL_OUTPUT_INSTRUCTION = [
   "Orkestrator displays rich visuals directly in the conversation; choose one when it helps answer the question.",
-  `Flows, architecture, sequences and relationships: a \`mermaid\` code fence. Standard bar, line, area, scatter and donut charts: a \`chart\` code fence holding one ChartSpecV1 JSON object with schemaVersion 1, kind, title and description; ${AGENT_CHART_SPEC_SHAPES}. For example: ${AGENT_CHART_FENCE_EXAMPLE}.`,
+  `Flows, architecture, sequences and relationships: a \`mermaid\` code fence. Standard bar, line, area, scatter and donut charts: a \`chart\` code fence holding one JSON object with schemaVersion 1, kind, title and description; ${AGENT_CHART_SPEC_SHAPES}. For example: ${AGENT_CHART_FENCE_EXAMPLE}.`,
   AGENT_CHART_DESIGN_INSTRUCTION,
   "When this session has the Orkestrator artifact tools, use them for a durable visual, a custom report or layout, or one that needs JavaScript; create_artifact describes each kind.",
   "Use ordinary images only for photographs, screenshots and requested image files.",

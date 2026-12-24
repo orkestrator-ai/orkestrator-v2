@@ -24,7 +24,9 @@ export const PR_CHECK_CLAIMS_RULE =
  *   uncommitted is added.
  * - `tested-commits`: Multi Review's auto-PR after its Test step. The PR is
  *   exactly the commits the change's tests passed on, so nothing uncommitted is
- *   added, whether or not Address Findings ran.
+ *   added, whether or not Address Findings ran. `testedCommit` is the only
+ *   commit it may push: the branch can move after the launch was admitted, and
+ *   a rebase makes commits no test ran on.
  * - `address-findings`: Multi Review's auto-PR after Address Findings. An
  *   uncommitted change is added only with evidence that it belongs to that
  *   work, and never one review preparation recorded as excluded.
@@ -36,7 +38,7 @@ export const PR_CHECK_CLAIMS_RULE =
 export type PRStagingPolicy =
   | { kind: "manual" }
   | { kind: "reviewed-commits"; reviewPackagePath?: string }
-  | { kind: "tested-commits"; reviewPackagePath?: string }
+  | { kind: "tested-commits"; testedCommit: string; reviewPackagePath?: string }
   | { kind: "address-findings"; reviewPackagePath?: string };
 
 /**
@@ -64,10 +66,20 @@ function preflightInventoryStep(targetBranch: string, policy: PRStagingPolicy): 
     case "reviewed-commits":
       return `1. Run \`git status --porcelain\` to see the working tree. This PR follows a clean Multi Review, so it contains exactly the reviewed commits. No uncommitted change is relevant, including \`.orkdes\` design files and \`orkestrator-ai.json\`: each was either left out of review or changed after it. Leave them all untouched.${excludedPathsRule(policy.reviewPackagePath)}`;
     case "tested-commits":
-      return `1. Run \`git status --porcelain\` to see the working tree. This PR follows a Multi Review whose tests passed on the current commit, so it contains exactly the committed change. No uncommitted change is relevant, including \`.orkdes\` design files and \`orkestrator-ai.json\`: none of it was tested. Leave them all untouched and name them in your report.${excludedPathsRule(policy.reviewPackagePath)}`;
+      return `1. Run \`git status --porcelain\` to see the working tree. This PR follows a Multi Review whose tests passed on commit \`${policy.testedCommit}\`, so it contains exactly that commit and its history. Run \`git rev-parse HEAD\`: if it prints another commit, the branch moved after its tests, so push nothing, open no pull request, and report that the tests have to run again in the Multi Review first. No uncommitted change is relevant, including \`.orkdes\` design files and \`orkestrator-ai.json\`: none of it was tested. Leave them all untouched and name them in your report.${excludedPathsRule(policy.reviewPackagePath)}`;
     case "address-findings":
       return `1. Run \`git status --porcelain\` to find uncommitted changes. This PR follows Multi Review and Address Findings, which commits its own fixes. An uncommitted change is relevant only with evidence that it belongs to that Address Findings work, for example a diff that fixes one of the review's findings. \`.orkdes\` design files and \`orkestrator-ai.json\` get no default relevance here. When unsure, leave the change uncommitted and name it in your report.${excludedPathsRule(policy.reviewPackagePath)}`;
   }
+}
+
+/** How the branch reaches the remote; the tested commit goes there as it is, or not at all. */
+function pushSteps(targetBranch: string, policy: PRStagingPolicy): string {
+  if (policy.kind !== "tested-commits") {
+    return `2. Push with: \`git push -u origin <branch-name>\`. Never push to \`${targetBranch}\` itself
+3. If the push fails due to upstream changes, handle appropriately (pull --rebase if needed, then push again)`;
+  }
+  return `2. Push the tested commit and nothing newer: \`git push origin ${policy.testedCommit}:refs/heads/<branch-name>\`. Then run \`git branch --set-upstream-to=origin/<branch-name>\`. Never push to \`${targetBranch}\` itself
+3. If the push is rejected, stop. Do not pull, rebase, merge, amend or force-push: each would publish commits the tests did not run on. Open no pull request, and report that the branch has to be brought up to date and its tests run again in the Multi Review first`;
 }
 
 function stagingDecisionStep(policy: PRStagingPolicy): string {
@@ -135,8 +147,7 @@ Create a well-formatted commit with all staged changes on the branch prepared un
 
 Push the current branch to the remote:
 1. Run \`git branch --show-current\` to get the current branch name
-2. Push with: \`git push -u origin <branch-name>\`. Never push to \`${targetBranch}\` itself
-3. If the push fails due to upstream changes, handle appropriately (pull --rebase if needed, then push again)
+${pushSteps(targetBranch, policy)}
 
 ## Step 4: Create Pull Request
 

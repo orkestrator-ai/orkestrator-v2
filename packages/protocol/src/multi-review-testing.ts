@@ -70,6 +70,23 @@ export function isMultiReviewTestStep(workflow: Pick<TestedReview, "testing">): 
 }
 
 /**
+ * Whether the review failed in a step that follows its report, Address Findings
+ * or Test. The service runs those on both engines, so the report stands and
+ * that step alone can be retried; an earlier failure on the graph engine
+ * belongs to its graph run.
+ */
+export function multiReviewFailedAfterReport(
+  workflow: TestedReview & { consolidatedReport?: unknown; addressFindingsLaunch?: unknown },
+): boolean {
+  return (
+    workflow.phase === "failed" &&
+    workflow.testing !== undefined &&
+    (isMultiReviewTestStep(workflow) ||
+      (workflow.consolidatedReport !== undefined && workflow.addressFindingsLaunch !== undefined))
+  );
+}
+
+/**
  * Whether the user can start the Test step now: the review is over and nothing
  * is running. It runs without fixing anything, and repeats only the tests that
  * still need a result or whose result a later commit could change.

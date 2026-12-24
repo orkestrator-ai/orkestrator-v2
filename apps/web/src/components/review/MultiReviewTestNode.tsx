@@ -175,7 +175,10 @@ export function multiReviewTestView({
           <p className="text-xs break-words text-muted-foreground">{testing.autoPrProblem}</p>
         ) : null}
         {testing.tests && (results || testing.tests.listProblem) ? (
-          <PipelineTestStep state={testing.tests} />
+          // A blocked step's own line already says what is wrong with the list.
+          <PipelineTestStep
+            state={testing.problem ? { ...testing.tests, listProblem: undefined } : testing.tests}
+          />
         ) : null}
         {run ? (
           <ReviewValidationStatus

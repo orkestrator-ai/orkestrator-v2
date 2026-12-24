@@ -122,22 +122,26 @@ export function multiReviewFixPrompt(
         failedTestRules(targetBranch, preExisting),
       ]
     : [];
+  const listProblem = state?.listProblem;
   const sections = [...results, currentListSection(state), handover(results.length > 0)];
+  // The findings come with a list that could not run: both need this turn.
+  const withListProblem = listProblem
+    ? [`**The test list could not run**: ${listProblem} Correct it in the list you hand over.`]
+    : [];
   const instruction = workflow.customAddressFindingsInstruction;
   if (instruction !== undefined) {
     return multiReviewCustomAddressFindingsPrompt(
       workflow.consolidatedReport!,
       instruction,
-      [work, ...sections].filter(Boolean).join("\n\n"),
+      [work, ...withListProblem, ...sections].filter(Boolean).join("\n\n"),
       MULTI_REVIEW_TESTS_LATER_RESPONSE_INSTRUCTION,
     );
   }
   if (testing?.repairRequested || consolidatedReportIsClean(workflow)) {
-    const problem = state?.listProblem;
-    return `${problem ? MULTI_REVIEW_LIST_USER_INSTRUCTION : MULTI_REVIEW_REPAIR_USER_INSTRUCTION}\n\n${wrapSystemInstructions(
+    return `${listProblem ? MULTI_REVIEW_LIST_USER_INSTRUCTION : MULTI_REVIEW_REPAIR_USER_INSTRUCTION}\n\n${wrapSystemInstructions(
       MULTI_REVIEW_TESTS_LATER_RESPONSE_INSTRUCTION,
-      problem
-        ? `Finish the test list for the change on this branch. ${problem} Read the change with \`git diff origin/${targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. A reason alone does not pass a change to code: when the project has no tests, list a \`command\` that exercises the change, such as its build. A suite the project's rules leave out for this change does not count.`
+      listProblem
+        ? `Finish the test list for the change on this branch. ${listProblem} Read the change with \`git diff origin/${targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. A reason alone does not pass a change to code: when the project has no tests, list a \`command\` that exercises the change, such as its build. A suite the project's rules leave out for this change does not count.`
         : `The tests the change on this branch needs did not all pass. Repair what the change broke. Read the change with \`git diff origin/${targetBranch}...HEAD\`.`,
       ...sections,
       `${REFERENCE_UPDATE_RULE} ${NO_TESTS_BETWEEN_FIXES}`,
@@ -145,7 +149,7 @@ export function multiReviewFixPrompt(
   }
   return addressFindingsPrompt(
     structuredReviewFindings(workflow.consolidatedReport!),
-    sections.filter(Boolean).join("\n\n"),
+    [...withListProblem, ...sections].filter(Boolean).join("\n\n"),
     work,
     MULTI_REVIEW_TESTS_LATER_IMPLEMENTATION_INSTRUCTION,
   );

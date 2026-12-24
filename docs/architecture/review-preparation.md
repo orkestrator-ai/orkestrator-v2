@@ -909,8 +909,9 @@ record follows within a pass. Once the run ends the record is marked
 `graphRun.settled` and is an ordinary settled review from then on.
 
 What differs on the graph engine in the order that validates before review (in
-the default order only the refused controls apply, and only until the run
-settles):
+the default order only the refused controls apply; once the run settles, those
+of Address Findings and the Test step work, and those of the steps the run owned
+stay refused):
 
 - The automatic Address Findings is an unattended graph agent node that submits a fix
   result (it may `ask_human`), not the interactive Address Findings tab: the review shows

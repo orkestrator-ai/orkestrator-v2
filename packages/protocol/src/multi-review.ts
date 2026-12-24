@@ -49,6 +49,7 @@ export {
   canRunMultiReviewTests,
   isMultiReviewTestStep,
   joinMultiReviewTesting,
+  multiReviewFailedAfterReport,
   multiReviewTestStepText,
   multiReviewTestsRunAfterFixes,
   omitMultiReviewTestDetail,

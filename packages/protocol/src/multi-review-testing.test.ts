@@ -3,6 +3,7 @@ import { newChangeTestState } from "./change-tests.js";
 import {
   canRunMultiReviewTests,
   joinMultiReviewTesting,
+  multiReviewFailedAfterReport,
   multiReviewTestStepText,
   omitMultiReviewTestDetail,
   splitMultiReviewTesting,
@@ -77,6 +78,20 @@ describe("a Multi Review's Test step", () => {
       canRunMultiReviewTests({ ...ready, addressFindingsSession: { status: "running" } }),
     ).toBe(false);
     expect(canRunMultiReviewTests({ ...ready, autoPrLaunch: { state: "pending" } })).toBe(false);
+  });
+
+  test("a failure after the report belongs to Address Findings or the Test step", () => {
+    const failed = { phase: "failed", testing: testing() };
+    const addressed = { consolidatedReport: {}, addressFindingsLaunch: { kind: "default" } };
+    expect(multiReviewFailedAfterReport({ ...failed, ...addressed })).toBe(true);
+    expect(multiReviewFailedAfterReport({ ...failed, testing: testing({ active: true }) })).toBe(
+      true,
+    );
+    // Preparation, the reviewers or consolidation failed.
+    expect(multiReviewFailedAfterReport(failed)).toBe(false);
+    expect(multiReviewFailedAfterReport({ ...failed, consolidatedReport: {} })).toBe(false);
+    expect(multiReviewFailedAfterReport({ ...failed, ...addressed, phase: "ready" })).toBe(false);
+    expect(multiReviewFailedAfterReport({ ...addressed, phase: "failed" })).toBe(false);
   });
 
   test("says in one line where the tests stand", () => {

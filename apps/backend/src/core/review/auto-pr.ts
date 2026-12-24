@@ -291,19 +291,23 @@ export type AutoPrLaunchOutcome =
  * PR click, nobody asked for the tree's local edits: a clean review publishes
  * only the reviewed commits, and after Address Findings an uncommitted change
  * needs evidence that it belongs to that work. A review that tested its result
- * publishes only the tested commits. All name the review package, whose
+ * publishes only the commit its tests passed on. All name the review package, whose
  * `uncommittedFiles` record what preparation left out of review.
  */
 export function multiReviewAutoPrStagingPolicy(
   workflow: Pick<MultiReviewWorkflow, "autoPrLaunch" | "reviewPackage" | "testing">,
 ): PRStagingPolicy {
   const reviewPackagePath = workflow.reviewPackage?.filePath;
-  const kind = workflow.testing
-    ? "tested-commits"
-    : workflow.autoPrLaunch?.basis === "clean-review"
-      ? "reviewed-commits"
-      : "address-findings";
-  return reviewPackagePath ? { kind, reviewPackagePath } : { kind };
+  const exclusions = reviewPackagePath ? { reviewPackagePath } : {};
+  if (workflow.testing) {
+    const testedCommit = workflow.testing.tests?.headRef;
+    // A passed step always names its commit; without one nothing may be published.
+    if (!testedCommit) throw new Error("The Test step recorded no commit to publish");
+    return { kind: "tested-commits", testedCommit, ...exclusions };
+  }
+  const kind =
+    workflow.autoPrLaunch?.basis === "clean-review" ? "reviewed-commits" : "address-findings";
+  return { kind, ...exclusions };
 }
 
 /**

@@ -77,6 +77,7 @@ function mount(workflow: MultiReviewWorkflow) {
     restartStep: answer(),
     pauseStep: answer(),
     resumeStep: answer(),
+    skipStep: answer(),
   };
   appCommandStore(multiReviewStore).getState().replaceWorkflow(workflow);
   renderInAppCommandScope(
@@ -215,6 +216,87 @@ describe("the review tab", () => {
     const commands = mount(review({ outcome: "passed", tests: changeTests() }, addressed));
     fireEvent.click((await screen.findAllByRole("button", { name: "Run all tests again" }))[0]!);
     await waitFor(() => expect(commands.runTests).toHaveBeenCalledWith("multi-tested", true));
+  });
+
+  const ended: Partial<MultiReviewWorkflow> = {
+    engine: "graph",
+    graphRun: { runId: "run", projectedRevision: 1, settled: true },
+  };
+
+  test.each([
+    ["bespoke", {}],
+    ["graph", ended],
+  ] as const)("a failed Test step can be retried (%s engine)", async (_engine, fields) => {
+    const commands = mount(
+      review(
+        { active: true, tests: changeTests() },
+        { ...addressed, ...fields, phase: "failed", error: "The test runner was killed" },
+      ),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry failed stage" }));
+    await waitFor(() => expect(commands.retry).toHaveBeenCalledWith("multi-tested"));
+  });
+
+  test.each([
+    ["bespoke", {}],
+    ["graph", ended],
+  ] as const)(
+    "an Address Findings that could not start can be retried, restarted or skipped (%s engine)",
+    async (_engine, fields) => {
+      const failed = review(
+        {},
+        {
+          ...fields,
+          phase: "failed",
+          error: "The agent could not start",
+          addressFindingsLaunch: { kind: "default" },
+        },
+      );
+      expect(addressFindingsStep(failed)).toEqual({ label: "Failed", state: "failed" });
+      const commands = mount(failed);
+      fireEvent.click(await screen.findByRole("button", { name: "Retry failed stage" }));
+      await waitFor(() => expect(commands.retry).toHaveBeenCalledWith("multi-tested"));
+      fireEvent.click(screen.getByRole("tab", { name: /^Address Findings/ }));
+      fireEvent.click(inspector().getByRole("button", { name: "Skip" }));
+      await waitFor(() =>
+        expect(commands.skipStep).toHaveBeenCalledWith("multi-tested", "address-findings"),
+      );
+      fireEvent.click(inspector().getByRole("button", { name: "Restart" }));
+      await waitFor(() =>
+        expect(commands.restartStep).toHaveBeenCalledWith("multi-tested", "address-findings"),
+      );
+    },
+  );
+
+  test("a graph-engine review offers no control of the steps its run owned", async () => {
+    mount(
+      review(
+        {},
+        {
+          ...ended,
+          phase: "failed",
+          error: "Node consolidate failed",
+          consolidatedReport: undefined,
+          stepRuntimes: { prepare: { startedAt: timestamp, completedAt: timestamp } },
+        },
+      ),
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: /Review package/ }));
+    expectDomAbsent(inspector().queryByRole("button", { name: "Restart" }));
+    expectDomAbsent(screen.queryByRole("button", { name: "Retry failed stage" }));
+  });
+
+  test("a list that could not run is explained once", async () => {
+    const problem = "The test list is empty, but the change edits code.";
+    mount(
+      review({
+        outcome: "blocked",
+        problem,
+        tests: { ...changeTests(), listProblem: problem },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: /Test/ }));
+    expect(inspector().getAllByText(problem, { exact: false })).toHaveLength(1);
   });
 
   test("a graph-engine review controls its own Test step once its run ended", async () => {

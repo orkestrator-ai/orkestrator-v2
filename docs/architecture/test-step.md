@@ -308,7 +308,19 @@ those changes and the result says so.
 - **No pull request opens** while the step is blocked, and the reason is on the
   review. A pull request for a clean review waits for the tests as well.
 - **A pass counts for its commit.** If the branch has moved when the pull
-  request would open, none opens and the review says why.
+  request would open, the tests run again for the new commit, repeating only
+  what it could affect, and the pull request opens once they pass. The branch
+  is read again right before the PR session starts, and the session may push
+  only the tested commit: if the branch moved after that, or the push is
+  rejected, it stops and says the tests have to run again (`pr-prompt.ts`,
+  `tested-commits`).
+- **A list that cannot run** stays on the record with its problem, so the next
+  Address Findings turn is asked to correct it, whoever starts that turn. **Run
+  tests** clears it and checks the list afresh.
+- **Skip** on an Address Findings turn that answers the tests ends blocked, with
+  the reason. It never leaves the review without one.
+- **A step that failed** (Address Findings could not start, or the runner
+  itself failed) keeps the report. **Retry** repeats that step only.
 - **Stop** in the Test step keeps finished results and ends blocked. **Pause**
   and **Resume** use the preparation step's controls.
 - **Run tests again** repeats what has no passing result, and after a pass
@@ -316,7 +328,9 @@ those changes and the result says so.
 
 **Both engines.** On the graph runtime the run covers preparation to the
 consolidated report. The service then continues with the code above, so the
-order, the results and the controls are the same.
+order and the results are the same. So are the controls of Address Findings and
+Test once the run has ended: retry, restart and skip, and stop, pause and resume
+of the tests. The steps before them stay with the graph run.
 
 **Where it is shown.** The review tab draws Test between Address Findings and
 the pull request (`MultiReviewTestNode.tsx`) with the build pipeline's list.

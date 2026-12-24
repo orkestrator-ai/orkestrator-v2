@@ -4,6 +4,7 @@ import type { StructuredOutputResult } from "@orkestrator/protocol/structured-ou
 import type { SubmittedTestList } from "@orkestrator/protocol/change-tests";
 import type { FakeRepository } from "../build-pipeline/test-step-test-support.js";
 import type { StorageService } from "../storage/service.js";
+import { dispatchMultiReviewAddressFindingsPrompt } from "./address-findings-dispatch.js";
 import type { InteractiveAddressFindingsTurnOutcome } from "./auto-pr.js";
 import {
   graphReviewIssue,
@@ -43,8 +44,11 @@ export interface TestedReview {
   fixes: string[];
   /** Every phase the review went through, without repeats. */
   phases: string[];
-  /** How the next Address Findings turns end; `completed` unless set. */
-  turn: { outcome: Exclude<InteractiveAddressFindingsTurnOutcome, "pending"> };
+  /** How the next Address Findings turns end; `completed` unless set. `refused` ones never start. */
+  turn: {
+    outcome: Exclude<InteractiveAddressFindingsTurnOutcome, "pending">;
+    refused?: boolean;
+  };
   read(): Promise<MultiReviewWorkflow>;
   pass(): Promise<MultiReviewWorkflow>;
   until(predicate: (workflow: MultiReviewWorkflow) => boolean): Promise<MultiReviewWorkflow>;
@@ -57,6 +61,8 @@ export interface TestedReviewOptions {
   autoAddressFindings?: boolean;
   autoPr?: boolean;
   findings?: boolean;
+  /** Delivers Address Findings turns through the production dispatcher to these agents. */
+  nativeAgents?: Parameters<typeof dispatchMultiReviewAddressFindingsPrompt>[0];
   serviceOptions?: Partial<MultiReviewServiceOptions>;
 }
 
@@ -115,8 +121,12 @@ export async function withTestedReview(
   const serviceOptions: Partial<MultiReviewServiceOptions> = {
     provider: async () => provider,
     dispatchAddressFindingsPrompt: async (workflow, ...rest) => {
+      if (turn.refused) throw new Error("The agent could not start");
       turns += 1;
       fixes.push(multiReviewFixPrompt(workflow, "excuse"));
+      if (options.nativeAgents) {
+        return dispatchMultiReviewAddressFindingsPrompt(options.nativeAgents, workflow);
+      }
       return autoPrAddressFindingsDispatch(workflow, ...rest);
     },
     interactiveAddressFindingsTurnOutcome: async () => turn.outcome,

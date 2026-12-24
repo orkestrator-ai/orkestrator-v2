@@ -7,9 +7,10 @@ import {
 /**
  * Where a review that tests after its fixes stands, for `?tests=`: `waiting`
  * and `running` are the steps before a result; `passed`, `blocked` and `clean`
- * have one, the last after a report with nothing to fix.
+ * have one, the last after a report with nothing to fix. `failed` is a graph
+ * engine review whose Test step failed after its graph run ended.
  */
-export type TestedReviewState = "waiting" | "running" | "passed" | "blocked" | "clean";
+export type TestedReviewState = "waiting" | "running" | "passed" | "blocked" | "clean" | "failed";
 
 const BLOCKED =
   "1 listed entry failed or gave no result: test `tests/unit/invoice.test.ts` (1 failed).";
@@ -54,6 +55,16 @@ export function testedMultiReview(
         startedAt,
         tests: { ...tests, status: "running" },
       },
+    };
+  }
+  if (state === "failed") {
+    return {
+      ...base,
+      engine: "graph",
+      graphRun: { runId: "fixture-run", projectedRevision: 1, settled: true },
+      phase: "failed",
+      error: "The test runner stopped before any listed test finished",
+      testing: { order: "after-fixes", active: true, startedAt, tests },
     };
   }
   const finished = { ...base, validationRun: validationRun({ startedAt, completedAt }) };

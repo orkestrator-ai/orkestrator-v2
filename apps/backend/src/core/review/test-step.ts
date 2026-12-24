@@ -89,6 +89,18 @@ function withoutVerdict(testing: MultiReviewTesting): void {
   delete testing.completedAt;
 }
 
+/** Why the step is blocked, for the review and for the pull request that does not open. */
+function recordProblem(workflow: MultiReviewWorkflow, problem: string): void {
+  const text = problem.slice(0, PROBLEM_LENGTH);
+  workflow.testing!.problem = text;
+  skipAutoPr(workflow, `${NO_PULL_REQUEST} ${text}`);
+}
+
+/** Entries that hold the pull request: no result, or a failure the change could have caused. */
+function openItems(state: ChangeTestState | undefined): ChangeTestItem[] {
+  return state ? [...unsettledChangeTests(state), ...blockingChangeTestFailures(state)] : [];
+}
+
 /** Keeps the list preparation handed over, or why Orkestrator's own list is used instead. */
 export function takeFirstTestList(
   testing: MultiReviewTesting,
@@ -161,12 +173,41 @@ export function noteAddressFindingsQueued(workflow: MultiReviewWorkflow): void {
 }
 
 /**
+ * The user skipped an Address Findings turn. One that answered the Test step,
+ * or ran on a report with nothing to fix, replaced the step's verdict when it
+ * was queued, and nothing else would say why the review stops here.
+ */
+export function noteAddressFindingsSkipped(workflow: MultiReviewWorkflow): void {
+  const testing = workflow.testing;
+  if (!testing) return;
+  const answersTests = testing.repairRequested === true || consolidatedReportIsClean(workflow);
+  delete testing.repairRequested;
+  if (!answersTests) return;
+  const { tests } = testing;
+  const open = openItems(tests);
+  testing.outcome = "blocked";
+  testing.completedAt = new Date().toISOString();
+  recordProblem(
+    workflow,
+    tests?.listProblem
+      ? `${tests.listProblem} Address Findings was skipped before it corrected the list.`
+      : open.length > 0
+        ? `Address Findings was skipped before these tests passed: ${nameItems(open, 5)}.`
+        : "Address Findings was skipped, and the tests have not run since.",
+  );
+}
+
+/**
  * Clears what an upstream restart invalidates. The caller has stopped the run
  * ({@link MultiReviewTestStep.stop}). A restarted preparation starts a new
  * list; any other step keeps the one it has, whose results the next check
- * judges against the code as it then is.
+ * judges against the code as it then is. A restarted Address Findings still
+ * has to be told what is wrong with that list.
  */
-export function resetTestStep(workflow: MultiReviewWorkflow, from: "prepare" | "later"): void {
+export function resetTestStep(
+  workflow: MultiReviewWorkflow,
+  from: "prepare" | "later" | "address-findings",
+): void {
   const testing = workflow.testing;
   if (!testing) return;
   if (from === "prepare") {
@@ -181,7 +222,7 @@ export function resetTestStep(workflow: MultiReviewWorkflow, from: "prepare" | "
   if (testing.tests) {
     testing.tests.attempts = 0;
     testing.tests.status = "listed";
-    delete testing.tests.listProblem;
+    if (from !== "address-findings") delete testing.tests.listProblem;
     delete testing.tests.repair;
   }
 }
@@ -242,8 +283,9 @@ export class MultiReviewTestStep {
       await this.returnToFix(workflow);
       return;
     }
-    // The next start asks again instead of failing on this answer.
-    delete testing.tests!.listProblem;
+    // Address Findings is told what is wrong with the list whoever starts it.
+    // Running the tests again without it asks afresh (`retryTestStep`).
+    testing.tests!.listProblem = advanced.problem;
     await this.block(
       workflow,
       advanced.repeated
@@ -281,9 +323,10 @@ export class MultiReviewTestStep {
   private async finish(workflow: MultiReviewWorkflow): Promise<void> {
     const testing = workflow.testing!;
     const state = testing.tests!;
-    state.status = "finished";
+    // The list ran, so an earlier problem with it is settled.
+    delete state.listProblem;
     const asked = new Set(state.repair?.targets ?? []);
-    const open = [...unsettledChangeTests(state), ...blockingChangeTestFailures(state)];
+    const open = openItems(state);
     const broken =
       (await this.host.preExistingFailures()) === "repair"
         ? state.items.filter((item) => item.alreadyBroken && !asked.has(item.target))
@@ -334,9 +377,7 @@ export class MultiReviewTestStep {
 
   private async block(workflow: MultiReviewWorkflow, problem: string): Promise<void> {
     this.leave(workflow, "blocked");
-    const text = problem.slice(0, PROBLEM_LENGTH);
-    workflow.testing!.problem = text;
-    skipAutoPr(workflow, `${NO_PULL_REQUEST} ${text}`);
+    recordProblem(workflow, problem);
     await this.host.save(workflow);
   }
 
@@ -352,6 +393,8 @@ export class MultiReviewTestStep {
     delete testing.problem;
     workflow.phase = testing.accepted || !workflow.addressFindingsLaunch ? "ready" : "interactive";
     const state = testing.tests;
+    // Also for a stopped run and an unusable list: nothing is running any more.
+    if (state) state.status = "finished";
     log.info("test-step.finished", {
       workflowId: workflow.id,
       outcome,

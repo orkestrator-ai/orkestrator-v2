@@ -19,6 +19,7 @@ import {
 import {
   canRunMultiReviewTests,
   isMultiReviewTestStep,
+  multiReviewFailedAfterReport,
   multiReviewStepSessionAccess,
   multiReviewTestStepText,
   type MultiReviewPhase,
@@ -509,14 +510,27 @@ function graphRunLive(workflow: MultiReviewWorkflow | undefined): boolean {
   return workflow?.engine === "graph" && workflow.graphRun?.settled !== true;
 }
 
+/**
+ * Whether the review itself, not a graph run, runs Address Findings, so its
+ * step controls work: always on the bespoke engine, and on the graph engine
+ * for a review that tests after its fixes once its run ended.
+ */
+function ownsAddressFindings(workflow: MultiReviewWorkflow): boolean {
+  return workflow.engine !== "graph" || (workflow.testing !== undefined && !graphRunLive(workflow));
+}
+
 function withoutBespokeStepControls(
   commands: MultiReviewCommands,
   workflow: MultiReviewWorkflow,
 ): MultiReviewCommands {
-  // The Test step is the review's own, whatever ran the steps before it.
+  // Address Findings and the Test step are the review's own, whatever ran the
+  // steps before them.
   const testStep: Partial<MultiReviewCommands> = workflow.testing
     ? {
         runTests: commands.runTests,
+        ...(ownsAddressFindings(workflow)
+          ? { restartStep: commands.restartStep, skipStep: commands.skipStep }
+          : {}),
         ...(isMultiReviewTestStep(workflow)
           ? {
               stopValidation: commands.stopValidation,
@@ -557,7 +571,7 @@ function MultiReviewOverviewTab({
   const workflow = useMultiReviewStore((state) => state.workflows.get(data.workflowId));
   const replaceWorkflow = useMultiReviewStore((state) => state.replaceWorkflow);
   // A graph-engine review refuses bespoke step controls even once its run has
-  // ended (only Address Findings and the Test step are ordinary then), so none are offered.
+  // ended (only Address Findings and the Test step are ordinary then), so no others are offered.
   const commands =
     workflow?.engine === "graph"
       ? withoutBespokeStepControls(providedCommands, workflow)
@@ -1190,7 +1204,9 @@ function MultiReviewOverviewTab({
       status.state === "running",
       runtimeClock.getNow(),
     );
-    const canRestart = status.state !== "not-started" && Boolean(commands.restartStep);
+    const bespoke = workflow.engine !== "graph";
+    const ownsStep = kind === "address-findings" ? ownsAddressFindings(workflow) : bespoke;
+    const canRestart = ownsStep && status.state !== "not-started" && Boolean(commands.restartStep);
     const restarting = restartingStep === kind;
     const restart = () => void restartStep(kind);
     const restartIn = () => {
@@ -1199,14 +1215,14 @@ function MultiReviewOverviewTab({
     };
     const pause = () => void runStepLifecycle(kind, "pause", commands.pauseStep);
     const resume = () => void runStepLifecycle(kind, "resume", commands.resumeStep);
-    const bespoke = workflow.engine !== "graph";
     const canSkip =
       kind === "address-findings" &&
-      bespoke &&
+      ownsStep &&
       Boolean(commands.skipStep) &&
       (workflow.phase === "addressing-findings" ||
         workflow.phase === "interactive" ||
-        (workflow.phase === "paused" && workflow.pausedStep === "address-findings"));
+        (workflow.phase === "paused" && workflow.pausedStep === "address-findings") ||
+        (!atTestStep && multiReviewFailedAfterReport(workflow)));
     const skip = () => void skipStep("address-findings");
     const canRewind =
       (kind === "prepare" || kind === "address-findings") &&
@@ -2282,16 +2298,18 @@ function MultiReviewOverviewTab({
         </FloatingNoticeLayer>
 
         <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/60 bg-background/90 px-4 py-3 sm:px-5">
-          {workflow.phase === "failed" && workflow.engine !== "graph" && (
-            <Button
-              variant="outline"
-              disabled={pending}
-              onClick={() => void run(() => commands.retry(workflow.id))}
-            >
-              <RefreshCw className="mr-2 size-4" />
-              Retry failed stage
-            </Button>
-          )}
+          {workflow.phase === "failed" &&
+            (workflow.engine !== "graph" ||
+              (ownsAddressFindings(workflow) && multiReviewFailedAfterReport(workflow))) && (
+              <Button
+                variant="outline"
+                disabled={pending}
+                onClick={() => void run(() => commands.retry(workflow.id))}
+              >
+                <RefreshCw className="mr-2 size-4" />
+                Retry failed stage
+              </Button>
+            )}
           {canCancel && (
             <Button
               variant="outline"

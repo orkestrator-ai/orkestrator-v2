@@ -3,7 +3,9 @@ import {
   MULTI_REVIEW_MAX_TEST_REPAIRS,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import { commit, FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
+import { multiReviewStatus } from "../coordinator/index.js";
 import {
   ENGINES,
   settled,
@@ -231,6 +233,8 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
       const stopped = await r.settle();
       expect(stopped.testing).toMatchObject({ outcome: "blocked" });
       expect(stopped.testing!.problem).toContain("stopped");
+      // Nothing runs any more, so a coordinator must not wait for it.
+      expect(workflowSummary({ ...stopped }).tests).toMatchObject({ state: "unfinished" });
       expect(r.prs).toEqual([]);
 
       repo.holdRuns = false;
@@ -251,6 +255,27 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
       expect(runs(repo, "src/app.test.ts")).toBe(2);
       expect(done.testing!.tests!.headRef).toBe(commit("d"));
       expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test("a commit made while the pull request is being launched is tested first", async () => {
+    const repo = repository();
+    const answer = repo.intercept;
+    const serviceOptions = { addressFindingsDispatchRetryMs: 0 };
+    await review(repo, { autoPr: true, serviceOptions }, async (r) => {
+      await r.until((value) => value.testing?.outcome === "passed");
+      repo.affected = [{ from: commit("1"), file: "src/app.test.ts", via: "src/app.ts" }];
+      // The launch reads the tested commit first; the branch moves right after.
+      repo.intercept = (command, args) => {
+        const value = answer(command, args);
+        if (command === "get_environment_uncommitted_paths") repo.head = commit("d");
+        return value;
+      };
+      const done = await r.settle();
+      expect(runs(repo, "src/app.test.ts")).toBe(2);
+      expect(done.testing).toMatchObject({ outcome: "passed", tests: { headRef: commit("d") } });
+      expect(r.prs).toHaveLength(1);
+      expect(String(r.prs[0]!.prompt)).toContain(`git push origin ${commit("d")}:refs/heads/`);
     });
   });
 
@@ -299,6 +324,199 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
       expect(r.prs).toEqual([]);
     });
   });
+
+  test("a list that cannot run is what Address Findings is asked to correct", async () => {
+    const repo = repository([], ["src/app.test.ts"]);
+    await review(repo, { autoPr: true }, async (r) => {
+      const held = await r.settle();
+      expect(held.testing).toMatchObject({ outcome: "blocked" });
+      expect(held.testing!.problem).toContain("The test list is empty");
+      expect(repo.ran).toEqual([]);
+
+      await r.service.address(r.id);
+      const done = await r.settle();
+      expect(r.fixes).toHaveLength(1);
+      expect(r.fixes[0]).toContain("The test list is empty");
+      expect(r.fixes[0]).not.toContain("did not all pass");
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(done.testing!.tests!.listProblem).toBeUndefined();
+      expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test("a list that still cannot run after a correction keeps its problem for the next one", async () => {
+    const repo = repository([]);
+    await review(repo, AUTO, async (r) => {
+      const held = await r.settle();
+      // Asked once on its own; the second time the user decides.
+      expect(r.fixes).toHaveLength(1);
+      expect(r.fixes[0]).toContain("The test list is empty");
+      expect(held.testing!.problem).toContain("did not provide it");
+      repo.handovers = [{ list: testList(["src/app.test.ts"]), commit: commit("c") }];
+      await r.service.address(r.id);
+      const done = await r.settle();
+      expect(r.fixes[1]).toContain("The test list is empty");
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+    });
+  });
+
+  test("findings addressed after a list could not run come with the list's problem", async () => {
+    const repo = repository([], ["src/app.test.ts"]);
+    await review(repo, { findings: true }, async (r) => {
+      await r.settle();
+      await r.service.runTests(r.id, false);
+      expect((await r.settle()).testing).toMatchObject({ outcome: "blocked", accepted: true });
+      await r.service.address(r.id);
+      const done = await r.settle();
+      expect(r.fixes[0]).toContain("Broken");
+      expect(r.fixes[0]).toContain("The test list is empty");
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+    });
+  });
+
+  test("a repair continues the custom Address Findings' own agent and session", async () => {
+    const repo = repository();
+    repo.outcomes.set("src/app.test.ts", "failed");
+    repo.handovers.push({ list: testList(["src/app.test.ts"]), commit: commit("c") });
+    const sent: Array<{ agent: string; model?: string; session: string; prompt: string }> = [];
+    // As in the native-agent store, a session belongs to its agent and logical key.
+    const session = (agent: string, key: string) => `${agent}:${key}`;
+    const nativeAgents = {
+      adoptSession: async () => undefined as never,
+      ensureSession: async (input: { agent: string; logicalSessionKey: string }) =>
+        ({ providerSessionId: session(input.agent, input.logicalSessionKey) }) as never,
+      dispatchIntent: async (input: {
+        agent: string;
+        model?: string;
+        logicalSessionKey: string;
+        prompt: string;
+        requestId?: string;
+      }) => {
+        sent.push({
+          agent: input.agent,
+          ...(input.model ? { model: input.model } : {}),
+          session: session(input.agent, input.logicalSessionKey),
+          prompt: input.prompt,
+        });
+        return { outcome: "accepted" as const, requestId: input.requestId! };
+      },
+    } as unknown as NonNullable<TestedReviewOptions["nativeAgents"]>;
+    await review(repo, { findings: true, nativeAgents }, async (r) => {
+      const ready = await r.settle();
+      expect(ready.addressFindingsModel.agent).toBe("claude");
+      await r.service.customAddressFindings({
+        workflowId: r.id,
+        instruction: "Only fix the first finding.",
+        addressFindingsModel: { agent: "codex", model: "gpt-5.6" },
+      });
+      expect((await r.settle()).testing).toMatchObject({ outcome: "blocked" });
+      repo.outcomes.clear();
+      await r.service.address(r.id);
+      const done = await r.settle();
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toMatchObject({
+        agent: "codex",
+        model: "gpt-5.6",
+        session: sent[0]!.session,
+      });
+      expect(sent[1]!.prompt).toContain("did not all pass");
+      expect(done.addressFindingsSession).toMatchObject({ agent: "codex" });
+    });
+  });
+
+  test.each(["retry", "restart", "skip"] as const)(
+    "%s goes on from an Address Findings that could not start",
+    async (action) => {
+      const repo = repository();
+      const serviceOptions = { maxAddressFindingsDispatchAttempts: 1 };
+      await review(repo, { ...AUTO, findings: true, serviceOptions }, async (r) => {
+        r.turn.refused = true;
+        const failed = await r.settle();
+        expect(failed.phase).toBe("failed");
+        expect(failed.error).toContain("could not start");
+        expect(repo.ran).toEqual([]);
+        r.turn.refused = false;
+
+        if (action === "skip") {
+          const ready = await r.service.skipStep(r.id, "address-findings");
+          expect(ready).toMatchObject({ phase: "ready" });
+          expect(ready.error).toBeUndefined();
+          await r.service.runTests(r.id, false);
+        } else if (action === "retry") await r.service.retry(r.id);
+        else await r.service.restartStep(r.id, "address-findings");
+        const done = await r.settle();
+        // The report was kept, and only this step ran again.
+        expect(done.consolidatedReport).toEqual(failed.consolidatedReport);
+        expect(r.fixes).toHaveLength(action === "skip" ? 0 : 1);
+        if (action !== "skip") expect(r.fixes[0]).toContain("Broken");
+        expect(done.testing).toMatchObject({ outcome: "passed" });
+        expect(r.prs).toHaveLength(1);
+      });
+    },
+  );
+
+  test("retrying a repair that could not start asks for that repair again", async () => {
+    const repo = repository();
+    repo.outcomes.set("src/app.test.ts", "failed");
+    const serviceOptions = { maxAddressFindingsDispatchAttempts: 1 };
+    await review(repo, { ...AUTO, serviceOptions }, async (r) => {
+      r.turn.refused = true;
+      expect((await r.settle()).phase).toBe("failed");
+      r.turn.refused = false;
+      repo.outcomes.clear();
+      await r.service.retry(r.id);
+      const done = await r.settle();
+      expect(r.fixes).toHaveLength(1);
+      expect(r.fixes[0]).toContain("did not all pass");
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test("retrying a Test step whose runner failed runs only the tests again", async () => {
+    const repo = repository();
+    repo.runnerCrashes = 3;
+    await review(repo, { autoPr: true }, async (r) => {
+      const failed = await r.settle();
+      expect(failed.phase).toBe("failed");
+      expect(failed.testing).toMatchObject({ active: true });
+      await r.service.retry(r.id);
+      const done = await r.settle();
+      expect(r.fixes).toEqual([]);
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test.each([false, true])(
+    "skipping a repair says the tests still do not pass (findings: %p)",
+    async (findings) => {
+      const repo = repository();
+      repo.outcomes.set("src/app.test.ts", "failed");
+      await review(repo, { ...AUTO, findings }, async (r) => {
+        await r.until((value) => value.testing?.repairRequested === true);
+        const skipped = await r.service.skipStep(r.id, "address-findings");
+        expect(skipped.phase).toBe("ready");
+        expect(skipped.testing).toMatchObject({ outcome: "blocked" });
+        expect(skipped.testing!.problem).toContain("Address Findings was skipped");
+        expect(skipped.testing!.problem).toContain("src/app.test.ts");
+        expect(skipped.autoPrLaunch).toMatchObject({ state: "skipped" });
+        expect(skipped.autoPrLaunch!.message).toContain("Address Findings was skipped");
+        const status = multiReviewStatus(skipped as unknown as Record<string, unknown>, r.id)!;
+        expect(status).toMatchObject({ state: "tests-failed" });
+        const { automation } = workflowSummary({ ...skipped }) as { automation: { next: string } };
+        expect(automation.next).toContain("No PR session starts");
+        for (let count = 0; count < 5; count += 1) await r.pass();
+        expect(r.prs).toEqual([]);
+
+        // The review goes on from there.
+        repo.outcomes.clear();
+        await r.service.runTests(r.id, false);
+        expect((await r.settle()).testing).toMatchObject({ outcome: "passed" });
+      });
+    },
+  );
 
   test("a review already running keeps its order when the setting changes", async () => {
     const repo = repository();

@@ -12,6 +12,7 @@ import type {
 } from "@orkestrator/protocol/multi-review";
 import {
   isMultiReviewTestStep,
+  multiReviewFailedAfterReport,
   MULTI_REVIEW_ADDRESS_FINDINGS_TAB_TITLE,
   MULTI_REVIEW_REVIEW_TAB_TITLE,
   multiReviewSharedSessionStep,
@@ -243,6 +244,7 @@ export function addressFindingsStep(workflow: MultiReviewWorkflow): MultiReviewS
     workflow.activeRequest?.kind === "address-findings" ||
     workflow.addressFindingsResult !== undefined ||
     workflow.addressPromptPending === true ||
+    multiReviewFailedAfterReport(workflow) ||
     // A graph-engine Address Findings that started (item 301), whose run then ended.
     (workflow.engine === "graph" && workflow.stepRuntimes?.["address-findings"] !== undefined) ||
     (workflow.engine === "graph" && workflow.addressFindingsSession?.status === "failed");

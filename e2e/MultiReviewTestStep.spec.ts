@@ -87,6 +87,19 @@ test("blocked tests say why no pull request opens and offer both ways on", async
   await shot(page, "blocked", testInfo.project.name);
 });
 
+test("a graph-engine review whose tests failed to run offers Retry", async ({ page }, testInfo) => {
+  await page.goto("/multi-review-flow?phase=interactive&reviewers=3&tests=failed");
+  await expect(node(page, "Test")).toHaveAttribute("data-flow-state", "failed");
+  await expect(page.getByRole("button", { name: "Retry failed stage" })).toBeVisible();
+  await node(page, "Review package").click();
+  await expect(inspector(page).getByRole("button", { name: "Restart" })).toHaveCount(0);
+  await node(page, "Address Findings").click();
+  await expect(inspector(page).getByRole("button", { name: "Restart", exact: true })).toBeVisible();
+  await expectNodesApart(page);
+  await expectFooterInView(page);
+  await shot(page, "failed", testInfo.project.name);
+});
+
 test("findings that wait for the user offer the fixes and the tests", async ({
   page,
 }, testInfo) => {

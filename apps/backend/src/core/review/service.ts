@@ -72,6 +72,7 @@ import {
   canRunMultiReviewTests,
   isMultiReviewTerminalPhase,
   isMultiReviewTestStep,
+  multiReviewFailedAfterReport,
   isMultiReviewWorkflow,
   isStartMultiReviewInput,
   multiReviewTestsRunAfterFixes,
@@ -302,6 +303,7 @@ import {
   beginTestStep,
   MultiReviewTestStep,
   noteAddressFindingsQueued,
+  noteAddressFindingsSkipped,
   resetTestStep,
   retryTestStep,
   settleAddressFindingsTurn,
@@ -1583,7 +1585,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
    * Refuses a bespoke step control on a graph-engine review (item 301): its
    * steps are graph activations, controlled from the graph run view. Once
    * the run settles, the manual Address Findings (`allowSettled`) works as on any
-   * review, and so do the controls of a Test step, which the service runs itself.
+   * review, and so do the controls of the Address Findings and Test steps of a
+   * review that tests after its fixes, which the service runs itself.
    */
   private async assertBespokeControl(
     workflowId: string,
@@ -1844,7 +1847,13 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   }
 
   async retry(workflowId: string): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "retrying", isMultiReviewTestStep);
+    await this.assertBespokeControl(
+      workflowId,
+      "retrying",
+      (workflow) =>
+        workflow.testing !== undefined &&
+        (workflow.phase !== "failed" || multiReviewFailedAfterReport(workflow)),
+    );
     return this.withLock(workflowId, async () => {
       // An explicit restart starts a new admission generation.
       this.evidencePermits.invalidate(workflowId);
@@ -1858,6 +1867,18 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         workflow.phase = "preparing";
         delete workflow.error;
         const saved = await this.save(workflow, token);
+        void this.advanceNow(workflowId);
+        return saved;
+      }
+      if (multiReviewFailedAfterReport(workflow)) {
+        // Only Address Findings failed: the report stands, so that turn runs again.
+        this.pollGate.clearPrefix(`${workflow.id}\0fix\0`);
+        this.addressFindingsDispatchRetryAt.delete(workflow.id);
+        const preExisting = await this.addressFindingsPreExistingFailures();
+        if (workflow.testing?.repairRequested) queueTestRepair(workflow, preExisting);
+        else queueRestartedAddressFindings(workflow, preExisting);
+        const saved = await this.save(workflow, token);
+        await this.release(workflow, token);
         void this.advanceNow(workflowId);
         return saved;
       }
@@ -2137,7 +2158,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
    * everything after them reads what they produce; validation has its own stop.
    */
   async skipStep(workflowId: string, step: MultiReviewSkippableStep): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "skipping a step");
+    await this.assertBespokeControl(
+      workflowId,
+      "skipping a step",
+      (workflow) => step === "address-findings" && workflow.testing !== undefined,
+    );
     return this.withLock(workflowId, async () => {
       const controlled = await this.loadControlled(workflowId);
       if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
@@ -2159,7 +2184,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         const running =
           workflow.phase === "addressing-findings" ||
           workflow.phase === "interactive" ||
-          (workflow.phase === "paused" && workflow.pausedStep === "address-findings");
+          (workflow.phase === "paused" && workflow.pausedStep === "address-findings") ||
+          // One that could not start leaves its report to accept or to test.
+          (!isMultiReviewTestStep(workflow) && multiReviewFailedAfterReport(workflow));
         if (!running) throw new Error("Address Findings is not running");
         const errors = await this.stopStepForPause(workflow, token, "address-findings");
         if (errors.length > 0) {
@@ -2174,7 +2201,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         delete workflow.addressPromptAttempts;
         clearPendingAddressFindingsIdentity(workflow);
         delete workflow.addressFindingsResult;
-        delete workflow.testing?.repairRequested;
+        noteAddressFindingsSkipped(workflow);
         delete workflow.error;
         return await this.save(workflow, token);
       } finally {
@@ -2532,7 +2559,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     kind: MultiReviewStepKind,
     model?: MultiReviewModelSelection,
   ): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "restarting a step");
+    await this.assertBespokeControl(
+      workflowId,
+      "restarting a step",
+      (workflow) => kind === "address-findings" && workflow.testing !== undefined,
+    );
     return this.withLock(workflowId, () => this.restartStepLocked(workflowId, kind, model));
   }
 
@@ -2617,7 +2648,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       this.autoPrRetryAt.delete(workflow.id);
       if (workflow.testing) {
         await this.testStep.stop(workflow);
-        resetTestStep(workflow, kind === "prepare" ? "prepare" : "later");
+        resetTestStep(workflow, kind === "consolidate" ? "later" : kind);
         delete workflow.validationStopRequested;
       }
       await this.cancelDisputedCheckRerun(workflow);
@@ -3792,14 +3823,16 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           }
           return undefined;
         };
+        const admit = async (): Promise<AutoPrLaunchOutcome | undefined> => {
+          const refused = interactiveAddressFindingsSettled ? await authorize() : undefined;
+          if (refused || !workflow.testing) return refused;
+          const atHead = await this.testedAtHead(workflow);
+          await this.assertFence(workflow.id, token);
+          // The branch moved while the launch was prepared: the next pass tests it.
+          return atHead === "yes" ? undefined : { kind: "pending" };
+        };
         const deliver = () =>
-          launchMultiReviewAutoPr(
-            this.invoke,
-            this.storage,
-            workflow,
-            launch.requestId,
-            interactiveAddressFindingsSettled ? authorize : undefined,
-          );
+          launchMultiReviewAutoPr(this.invoke, this.storage, workflow, launch.requestId, admit);
         if (tested === "unknown") {
           outcome = {
             kind: "retry",

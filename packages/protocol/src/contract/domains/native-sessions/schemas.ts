@@ -530,6 +530,11 @@ export const PendingSteerSchema = openRecord({
    * sends the text again; nothing else will ever answer for it.
    */
   accepted: Schema.optional(Schema.Literal(true)),
+  /**
+   * When the send ended without an answer (`state` became `unknown`), which
+   * can be long after `createdAt`. A Retry keeps the first one.
+   */
+  unconfirmedAt: optionalString,
   createdAt: Schema.String,
 });
 export type PersistedNativeAgentPendingSteer = Mutable<typeof PendingSteerSchema.Type>;

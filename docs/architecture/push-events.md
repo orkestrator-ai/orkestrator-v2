@@ -206,7 +206,7 @@ provider's mode decides the observer's timer
 
 | Mode | When | Observer |
 | --- | --- | --- |
-| `revisions` | the stream is live and its `connected` frame advertised `"revisions": 1` | reads a running or idle session on the stream's hints for it, with a 30 s backstop (`NATIVE_SESSION_BRIDGE_BACKSTOP_MS`); no timer reads in between |
+| `revisions` | the stream is live and its `connected` frame advertised `"revisions": 1` | reads a running or idle session on the stream's hints for it, with a 30 s backstop (`NATIVE_SESSION_BRIDGE_BACKSTOP_MS`); no timer reads in between, except while an unconfirmed dispatch is `reconciling`, which ends by time alone |
 | `hints` | live, no revisions (an older Claude or Codex bridge) | only an idle session marked `quietObservation` uses the hints and the backstop; a running one keeps 500 ms |
 | `none` | stream down, silent past 75 s, a bridge that answers 404 for the route, OpenCode | the cadence below |
 

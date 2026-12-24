@@ -108,6 +108,16 @@ describe("native session read policy", () => {
     ).toEqual(NATIVE_QUIET_BACKOFF_TRIAL_MS);
   });
 
+  test("a settling dispatch holds off the idle back-off", () => {
+    expect(
+      nativeSessionReadDemand("cursor", "idle", {
+        active: true,
+        observationEvents: true,
+        dispatchReconciling: true,
+      }).quietBackoffMs,
+    ).toBeNull();
+  });
+
   test("a qualified provider backs off only while idle", () => {
     const qualifiedProviders = new Set(["pi"] as const);
     const options = { active: true, qualifiedProviders, observationEvents: true };

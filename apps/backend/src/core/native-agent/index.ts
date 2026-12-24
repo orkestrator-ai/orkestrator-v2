@@ -58,6 +58,7 @@ export {
   queuedQuestionAttempt,
   queuedQuestionSelections,
 } from "./async-question-responses.js";
+export { recoverableDispatchOf } from "./recoverable-dispatch.js";
 export { nativeRegistryPending } from "./registry-pending.js";
 export {
   decodeHistoryCursor,

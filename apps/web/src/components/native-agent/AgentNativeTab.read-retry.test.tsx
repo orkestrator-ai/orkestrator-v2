@@ -392,8 +392,10 @@ describe("AgentNativeTab read Retry", () => {
     expect(screen.getByRole("button", { name: "Discard" }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
     fallbackStateRead = parkedSteer("steer-2", "reconciling");
-    await pollUntil(clock, () => expect(screen.getByText(/Confirming delivery/)).toBeTruthy());
-    expect(screen.queryByText(/Could not confirm the retry/) === null).toBe(true);
+    await pollUntil(clock, () =>
+      expect(screen.queryByText(/Could not confirm the retry/) === null).toBe(true),
+    );
+    expect(screen.queryByRole("button", { name: "Retry steer" }) === null).toBe(true);
     fireEvent.keyDown(composer, { key: "Enter" });
     expect(dispatched).toEqual([]);
     expect(currentDraft().text).toBe("Next request");

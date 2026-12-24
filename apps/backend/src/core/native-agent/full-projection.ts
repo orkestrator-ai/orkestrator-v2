@@ -29,6 +29,7 @@ import { sessionIncompleteTurnNotice } from "../models.js";
 import type { NativeAgentCatalogCache } from "./catalog-cache.js";
 import { lastAssistantModelRef } from "./composer-selection.js";
 import { limitNativeAgentCapabilities } from "./capability-limits.js";
+import { recoverableDispatchOf } from "./recoverable-dispatch.js";
 import { projectedRetiredDispatch } from "./retired-dispatch.js";
 import { digestWithMessages } from "./projection-encoding.js";
 import type { NativeSessionInvalidationCause } from "@orkestrator/protocol/native-agent-observation";
@@ -758,6 +759,7 @@ export class NativeAgentFullProjection {
       }
       if (!resolved.transient) this.host.watchWaitingSteers(resolved.session);
       const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
+      const recoverableDispatch = recoverableDispatchOf(resolved.session, this.host.now());
       const retiredDispatch = projectedRetiredDispatch(
         input.agent,
         resolved.session,
@@ -872,24 +874,7 @@ export class NativeAgentFullProjection {
             }
           : {}),
         ...(notices.length > 0 ? { notices } : {}),
-        ...(resolved.session.pendingDispatch || resolved.session.pendingSteer
-          ? {
-              recoverableDispatch: {
-                requestId:
-                  resolved.session.pendingDispatch?.requestId ??
-                  resolved.session.pendingSteer!.requestId,
-                createdAt:
-                  resolved.session.pendingDispatch?.createdAt ??
-                  resolved.session.pendingSteer!.createdAt,
-                kind: resolved.session.pendingDispatch ? ("prompt" as const) : ("steer" as const),
-                status: this.context.parts.recoverableDispatchStatus(
-                  resolved.session.pendingDispatch?.createdAt ??
-                    resolved.session.pendingSteer!.createdAt,
-                  resolved.session.pendingDispatch ? "prompt" : "steer",
-                ),
-              },
-            }
-          : {}),
+        ...(recoverableDispatch ? { recoverableDispatch } : {}),
         ...(retiredDispatch ? { retiredDispatch } : {}),
         ...waitingSteersProjectionField(resolved.session),
         ...(snapshot.backgroundTasks ? { backgroundTasks: snapshot.backgroundTasks } : {}),

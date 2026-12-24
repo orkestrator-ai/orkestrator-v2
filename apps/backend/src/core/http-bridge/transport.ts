@@ -51,7 +51,7 @@ import { bridgeAuthorityHeaders } from "../bridge-authority-keys.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
 import { servesSharedBridgeSurface } from "./bridge-agents.js";
 
-const DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS = 30_000;
 const ACP_SESSION_START_TIMEOUT_MS = 75_000;
 // Pi's explicit catalogue refresh has two independently bounded phases: the
 // SDK runtime refresh and the session-composer rebuild. Keep the caller alive

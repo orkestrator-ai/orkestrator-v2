@@ -287,6 +287,45 @@ describe("NativeSessionPushTopic", () => {
     topic.dispose();
   });
 
+  test.each(["running", "idle"])(
+    "a settling dispatch keeps a %s session on a timer, because time alone ends it",
+    async (phase) => {
+      const clock = new ManualClock();
+      const published: string[][] = [];
+      let status: "reconciling" | "action-required" = "reconciling";
+      const model = { transcript: 1, state: 1, phase };
+      const topic = new NativeSessionPushTopic({
+        timers: clock,
+        now: () => clock.now(),
+        sessionExists: async () => true,
+        canWakeFromBridge: () => "revisions",
+        publish: (_key, _stamp, parts) => published.push([...parts]),
+        readLiveUpdate: async (input) => {
+          const update = liveUpdate(model, input);
+          if (update.state.status === "snapshot") {
+            Object.assign(update.state.value, {
+              identity: { providerSessionId: "provider-1" },
+              turn: { phase, quietObservation: true },
+              recoverableDispatch: { requestId: "steer-1", createdAt: "", status },
+            });
+          }
+          return update;
+        },
+      });
+      topic.retain(PUSH_KEY);
+      await clock.advanceAsync(0);
+      await flushMicrotasks();
+      published.length = 0;
+
+      status = "action-required";
+      model.state = 2;
+      await clock.advanceAsync(NATIVE_SESSION_OBSERVE_IDLE_MS);
+      await flushMicrotasks();
+      expect(published).toEqual([["state"]]);
+      topic.dispose();
+    },
+  );
+
   test("a hint reads only the parts it names; anything else reads both (efficiency 2002 T-4)", async () => {
     const clock = new ManualClock();
     const model = { transcript: 1, state: 1, phase: "running" };

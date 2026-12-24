@@ -73,6 +73,8 @@ export function nativeSessionReadDemand(
     observationEvents?: boolean;
     /** The session's `turn.quietObservation`: content changes are announced too. */
     quietObservation?: boolean;
+    /** An unconfirmed dispatch is settling; it becomes a choice by time alone. */
+    dispatchReconciling?: boolean;
     /**
      * The view's push subscription is healthy: the node announces every
      * change, so the view reads on those and polls only as a safety net.
@@ -100,7 +102,10 @@ export function nativeSessionReadDemand(
     intervalMs: responsive ? ACTIVE_PROJECTION_REFRESH_MS : IDLE_PROJECTION_REFRESH_MS,
     priority: "critical",
     // Running/blocked/recovering views keep their latency budget regardless.
-    quietBackoffMs: !responsive && qualified ? NATIVE_QUIET_BACKOFF_TRIAL_MS : null,
+    quietBackoffMs:
+      !responsive && qualified && options.dispatchReconciling !== true
+        ? NATIVE_QUIET_BACKOFF_TRIAL_MS
+        : null,
     // Data saving slows only the responsive backstop; idle views keep theirs.
     dataSaving: responsive ? { intervalMs: DATA_SAVING_ACTIVE_PROJECTION_REFRESH_MS } : null,
   };

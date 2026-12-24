@@ -136,6 +136,8 @@ interface Observer {
   stateStatus: PartStatus;
   phase: string | undefined;
   quietObservation: boolean;
+  /** An unconfirmed dispatch is settling (`recoverable-dispatch.ts`). */
+  dispatchReconciling: boolean;
   bridgeBackoff: boolean;
   providerSessionId?: string;
   quietIndex: number;
@@ -299,6 +301,7 @@ export class NativeSessionPushTopic implements PushTopicProvider {
       stateStatus: "unknown",
       phase: undefined,
       quietObservation: false,
+      dispatchReconciling: false,
       bridgeBackoff: false,
       quietIndex: 0,
       timer: null,
@@ -667,11 +670,13 @@ export class NativeSessionPushTopic implements PushTopicProvider {
         observer.phase = phase;
         observer.providerSessionId = state.value.identity?.providerSessionId;
         observer.quietObservation = state.value.turn?.quietObservation === true;
+        observer.dispatchReconciling = state.value.recoverableDispatch?.status === "reconciling";
       }
     } else if (state.status !== "pending") {
       if (stateStatus !== observer.stateStatus) parts.add("state");
       observer.stateToken = undefined;
       observer.quietObservation = false;
+      observer.dispatchReconciling = false;
       observer.providerSessionId = undefined;
     }
     if (stateStatus !== "pending") observer.stateStatus = stateStatus;
@@ -691,7 +696,10 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     const bridge = this.bridgeWake(observer);
     // A bridge that announces every state and transcript change: read on its
     // hints, running or idle, with the backstop (push-events.md, design D7).
-    if (bridge === "revisions" && observer.providerSessionId !== undefined) {
+    // An unconfirmed dispatch turns into a choice by time alone, which no hint
+    // announces, so such a session keeps the timed cadences until it settles.
+    const settling = observer.dispatchReconciling;
+    if (bridge === "revisions" && !settling && observer.providerSessionId !== undefined) {
       return NATIVE_SESSION_BRIDGE_BACKSTOP_MS;
     }
     if (observer.phase !== undefined && RESPONSIVE_PHASES.has(observer.phase)) {
@@ -705,11 +713,12 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     if (
       observer.phase === "idle" &&
       observer.quietObservation &&
+      !settling &&
       observer.providerSessionId !== undefined &&
       bridge === "hints"
     )
       return NATIVE_SESSION_BRIDGE_BACKSTOP_MS;
-    if (!qualified || changed) return NATIVE_SESSION_OBSERVE_IDLE_MS;
+    if (!qualified || changed || settling) return NATIVE_SESSION_OBSERVE_IDLE_MS;
     const ladder = NATIVE_SESSION_OBSERVE_QUIET_LADDER_MS;
     const delay = ladder[Math.min(observer.quietIndex, ladder.length - 1)]!;
     observer.quietIndex += 1;

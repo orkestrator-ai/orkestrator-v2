@@ -3855,6 +3855,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       active: enabled && isActive,
       observationEvents: nativeObservationEventsSupported(scope),
       quietObservation: runtimeProjection?.turn.quietObservation === true,
+      dispatchReconciling: runtimeProjection?.recoverableDispatch?.status === "reconciling",
       pushHealthy,
     }),
     read: async (context) => {

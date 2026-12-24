@@ -22,6 +22,7 @@ import type { NativeAgentCatalogCache } from "./catalog-cache.js";
 import { lastAssistantModelRef } from "./composer-selection.js";
 import { nativeAgentPlatformPolicy } from "./platform-policy.js";
 import { limitNativeAgentCapabilities } from "./capability-limits.js";
+import { recoverableDispatchOf } from "./recoverable-dispatch.js";
 import { projectedRetiredDispatch } from "./retired-dispatch.js";
 import { ProgressiveReadPhaseTimer, monotonicMs } from "./progressive-metrics.js";
 import { nativeTerminalMessages } from "./terminal-messages.js";
@@ -334,6 +335,7 @@ export class NativeAgentProgressiveSessionState {
     }
     if (!input.seedSession) this.host.watchWaitingSteers(resolved.session);
     const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
+    const recoverableDispatch = recoverableDispatchOf(parked, this.host.now());
     const retiredDispatch = projectedRetiredDispatch(
       input.agent,
       resolved.session,
@@ -453,19 +455,7 @@ export class NativeAgentProgressiveSessionState {
         ? {}
         : { runtimeHealthAuthoritative: stateSnapshot.runtimeHealthAuthoritative }),
       notices,
-      ...(parked.pendingDispatch || parked.pendingSteer
-        ? {
-            recoverableDispatch: {
-              requestId: parked.pendingDispatch?.requestId ?? parked.pendingSteer!.requestId,
-              createdAt: parked.pendingDispatch?.createdAt ?? parked.pendingSteer!.createdAt,
-              kind: parked.pendingDispatch ? ("prompt" as const) : ("steer" as const),
-              status: this.context.parts.recoverableDispatchStatus(
-                parked.pendingDispatch?.createdAt ?? parked.pendingSteer!.createdAt,
-                parked.pendingDispatch ? "prompt" : "steer",
-              ),
-            },
-          }
-        : {}),
+      ...(recoverableDispatch ? { recoverableDispatch } : {}),
       ...(retiredDispatch ? { retiredDispatch } : {}),
       ...waitingSteersProjectionField(parked),
       ...(stateSnapshot.backgroundTasks ? { backgroundTasks: stateSnapshot.backgroundTasks } : {}),

@@ -4,7 +4,7 @@
  *
  * Setup is shared with the sibling suites through `AgentNativeTab.test-support`.
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
@@ -90,8 +90,24 @@ import {
   AgentNativeTab,
   SharedNativeAgentController,
 } from "./AgentNativeTab.test-support";
+import { holdTimeouts } from "./held-timeouts.test-support";
 
 await installAgentNativeTabFixture();
+
+/** How long a dispatch must stay unconfirmed before the tab mentions it. */
+const RECONCILING_ROW_DELAY_MS = 2_000;
+let delay: ReturnType<typeof holdTimeouts> | undefined;
+afterEach(() => {
+  delay?.restore();
+  delay = undefined;
+});
+
+async function showReconcilingRow(text: RegExp) {
+  await waitFor(() => expect(delay!.pending()).toBeGreaterThan(0));
+  expect(screen.queryByText(text) === null).toBe(true);
+  act(() => delay!.elapse());
+  expect(screen.getByText(text)).toBeTruthy();
+}
 
 /**
  * Hold the next history page until the returned release is called, then
@@ -193,10 +209,11 @@ describe("AgentNativeTab", () => {
       recoverableDispatch: { requestId, createdAt: "2026-09-09T19:12:51.000Z", status },
     }));
 
+    delay = holdTimeouts(RECONCILING_ROW_DELAY_MS);
     releaseDispatch();
 
     // Settling unknown is not yet a choice while the record is reconciling.
-    expect(await screen.findByText(/Confirming delivery with Cursor Agent/i)).toBeTruthy();
+    await showReconcilingRow(/Confirming delivery with Cursor Agent/i);
     expect(screen.queryByRole("button", { name: "Retry send" }) === null).toBe(true);
 
     // Once the backend's own projection poll says the window elapsed, the
@@ -249,13 +266,15 @@ describe("AgentNativeTab", () => {
     // The projection poll is scheduled by the read coordinator; a fake clock
     // drives one tick of the active (500 ms) cadence instead of waiting for it.
     const { clock } = fakeReadCoordinator();
+    delay = holdTimeouts(RECONCILING_ROW_DELAY_MS);
     renderInAppCommandScope(<AgentNativeTab tabId={tabId} data={identity("codex")} isActive />);
 
     // The record exists and locks the composer the moment it is persisted, but
     // the backend may still confirm it against the provider, so no decision is
     // required yet. The amber card must not appear; a neutral status explains
-    // the lock. This is what stops the banner-flash the user complained about.
-    expect(await screen.findByText(/Confirming delivery with Codex/i)).toBeTruthy();
+    // the lock once it has lasted. This is what stops the banner-flash the
+    // user complained about.
+    await showReconcilingRow(/Confirming delivery with Codex/i);
     expect(screen.queryByRole("button", { name: "Retry send" }) === null).toBe(true);
     expect(screen.queryByText(/could not confirm delivery/i) === null).toBe(true);
 

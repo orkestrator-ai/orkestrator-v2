@@ -163,6 +163,51 @@ describe("durable queue-to-steer handoff", () => {
     });
   });
 
+  test("a steer still being sent is reported as settling, not as a decision", async () => {
+    await fixture(async ({ service, perform }) => {
+      const sent = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<NativeAgentSessionActionOutcome>();
+      perform.mockImplementationOnce(async () => {
+        sent.resolve();
+        return answer.promise;
+      });
+      const parked = async () => {
+        const update = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+        if (update.status !== "snapshot") throw new Error(`Unexpected ${update.status}`);
+        return update.value.recoverableDispatch;
+      };
+      const steer = service.steerQueuedPrompt({ ...identity, messageId: item.id });
+      await sent.promise;
+      try {
+        expect(await parked()).toMatchObject({ kind: "steer", status: "reconciling" });
+      } finally {
+        // A failed check must not leave the send open: cleanup waits for it.
+        answer.resolve({ outcome: "applied" });
+      }
+      await steer;
+      expect(await parked()).toBeUndefined();
+    });
+  });
+
+  test("an unanswered steer keeps when its send ended, also through a Retry", async () => {
+    await fixture(async ({ service, storage, setResponse }) => {
+      setResponse(new Error("Response lost"));
+      const before = Date.now();
+      await service.steerQueuedPrompt({ ...identity, messageId: item.id });
+      const unconfirmedAt = (await storage.getNativeAgentSession(key))?.pendingSteer?.unconfirmedAt;
+      expect(Date.parse(unconfirmedAt!)).toBeGreaterThanOrEqual(before);
+      expect((await service.getProjection(identity))?.recoverableDispatch).toMatchObject({
+        kind: "steer",
+        status: "reconciling",
+      });
+      await service.retryRecoverableDispatch({ ...identity, requestId: item.requestId });
+      expect((await storage.getNativeAgentSession(key))?.pendingSteer).toMatchObject({
+        state: "unknown",
+        unconfirmedAt,
+      });
+    });
+  });
+
   test("a lost applied response cannot dispatch the item twice", async () => {
     await fixture(async ({ service, storage, perform }) => {
       await service.steerQueuedPrompt({ ...identity, messageId: item.id }); // caller loses this response
@@ -246,7 +291,7 @@ describe("durable queue-to-steer handoff", () => {
   });
 
   test.each([false, true])(
-    "Codex startup leaves an unconfirmed steer actionable without polling or replay (stale=%s)",
+    "Codex startup leaves an unconfirmed steer recoverable without polling or replay (stale=%s)",
     async (stale) => {
       const target = { ...identity, agent: "codex" as const };
       const sessionKey = nativeAgentSessionStorageKey(
@@ -287,7 +332,7 @@ describe("durable queue-to-steer handoff", () => {
           expect((await service.getProjection(target))?.recoverableDispatch).toMatchObject({
             requestId: item.requestId,
             kind: "steer",
-            status: "action-required",
+            status: stale ? "action-required" : "reconciling",
           });
           await service.drainPromptQueueForSession(target);
           expect(steerStatus).toHaveBeenCalledTimes(stale ? 0 : 1);

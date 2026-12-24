@@ -1,6 +1,8 @@
+import { GIT_FSMONITOR_DISABLED_ARGS, LOCK_FREE_GIT_READ_ARGS } from "../git/fsmonitor.js";
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, symlink, mkdir, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, symlink, mkdir, readdir, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -224,8 +226,8 @@ describe("environmentDetails fsmonitor fallback", () => {
             expect(executable).toBe("git");
             expect(options).toEqual({ timeoutMs: 20_000 });
             calls.push(argv);
-            const disabled = argv[0] === "-c";
-            const inner = disabled ? argv.slice(2) : argv;
+            const disabled = argv.includes("core.fsmonitor=false");
+            const inner = withoutGitReadFlags(argv);
             expect(inner.slice(0, 2)).toEqual(["-C", a.checkout]);
             const read = reads.findIndex(
               (read) => JSON.stringify(read) === JSON.stringify(inner.slice(2)),
@@ -248,8 +250,8 @@ describe("environmentDetails fsmonitor fallback", () => {
             truncated: oversized,
           });
           expect(calls).toHaveLength(4);
-          expect(calls.filter((call) => call[0] === "-c")).toEqual([
-            ["-c", "core.fsmonitor=false", "-C", a.checkout, ...args],
+          expect(calls.filter((call) => call.includes("core.fsmonitor=false"))).toEqual([
+            [...GIT_FSMONITOR_DISABLED_ARGS, ...LOCK_FREE_GIT_READ_ARGS, "-C", a.checkout, ...args],
           ]);
         } finally {
           command.mockRestore();
@@ -264,7 +266,7 @@ describe("environmentDetails fsmonitor fallback", () => {
       const command = spyOn(shell, "runCommand").mockImplementation(
         async (_executable, argv = []) => {
           calls.push(argv);
-          const inner = argv[0] === "-c" ? argv.slice(2) : argv;
+          const inner = withoutGitReadFlags(argv);
           if (JSON.stringify(inner.slice(2)) === JSON.stringify(args)) throw exhausted;
           return { stdout: "", stderr: "" };
         },
@@ -274,8 +276,8 @@ describe("environmentDetails fsmonitor fallback", () => {
           a.files.environmentDetails({ environmentId: "e1", include: ["diff"] }),
         ).rejects.toBe(exhausted);
         expect(calls).toHaveLength(4);
-        expect(calls.filter((call) => call[0] === "-c")).toEqual([
-          ["-c", "core.fsmonitor=false", "-C", a.checkout, ...args],
+        expect(calls.filter((call) => call.includes("core.fsmonitor=false"))).toEqual([
+          [...GIT_FSMONITOR_DISABLED_ARGS, ...LOCK_FREE_GIT_READ_ARGS, "-C", a.checkout, ...args],
         ]);
       } finally {
         command.mockRestore();
@@ -285,6 +287,33 @@ describe("environmentDetails fsmonitor fallback", () => {
 });
 
 describe("CO-06 interrogating an environment's diff, files and tests", () => {
+  test("a file that was only touched is not part of the diff", async () => {
+    const files = {
+      "text.txt": "same\n",
+      "touched.bin": Buffer.from([0, 1, 2, 3]),
+      "changed.bin": Buffer.from([0, 1, 2, 3]),
+    };
+    const a = await node("touched", files);
+    const git = (args: string[]) => shell.runCommand("git", args, { cwd: a.checkout });
+    await git(["init", "-q", "-b", "main"]);
+    await git(["add", "."]);
+    await git(["-c", "user.email=qa@example.com", "-c", "user.name=QA", "commit", "-qm", "init"]);
+    for (const file of Object.keys(files))
+      await utimes(path.join(a.checkout, file), 1_700_000_000, 1_700_000_000);
+    const read = async () =>
+      (await a.files.environmentDetails({ environmentId: "e1", include: ["diff"] })).diff;
+    expect(await read()).toEqual({ status: "", stat: "", patch: "", truncated: false });
+
+    // A real change of the same size is listed the same way, and stays.
+    await Bun.write(path.join(a.checkout, "changed.bin"), Buffer.from([0, 9, 9, 9]));
+    const diff = (await read()) as { status: string; stat: string; patch: string };
+    expect(diff.status).toBe(" M changed.bin\n");
+    expect(diff.stat).toContain("changed.bin | Bin 4 -> 4 bytes");
+    expect(diff.stat).toContain(" 1 file changed");
+    expect(`${diff.stat}${diff.patch}`).not.toContain("touched.bin");
+    expect(diff.patch).not.toContain("text.txt");
+  });
+
   test("reads git status and diff, a text file and pipeline state, without writing", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "ork-node-details-"));
     dirs.push(root);

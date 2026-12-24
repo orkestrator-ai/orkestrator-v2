@@ -129,6 +129,10 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/events.ts",
   "../../../packages/protocol/src/web-annotations.ts",
   "../../../packages/protocol/src/mcp-management.ts",
+  // The usage limit rules (and the account switch rules they read) load with
+  // the native tab, or with the first resume command.
+  "../../../packages/protocol/src/usage-limit-resume.ts",
+  "../../../packages/protocol/src/agent-account-auto-switch.ts",
   // Only the backend writes a mail carrier; the renderer reads one back.
   "../../../packages/protocol/src/agent-mail-carrier.ts",
   // The log vocabulary: renderer code logs through `lib/logger.ts`, which
@@ -265,6 +269,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * Loading the host update banner (three modules, about 11 KB), which renders
  * nothing and reads the update when it mounts, just after first paint left 887
  * modules and 7,644,518 bytes, under the unchanged budget.
+ * Main at ab6d099b4 was over both; the branch it was repaired on measured 890
+ * modules and 7,654,906 bytes. Loading the usage limit rules (44 KB with the
+ * account switch rules they read) on the first resume command left 888 modules
+ * and about 7,611,000 bytes, under the unchanged budget.
+ * The nightly test fixes branch merged with main at 7b3a69fa8 (both repairs)
+ * measures 885 modules and 7,600,838 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

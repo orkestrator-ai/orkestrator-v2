@@ -16,6 +16,7 @@ import {
   HARDENED_GIT_CONFIG,
   removeLegacyWorktreeFsmonitor,
   resetLegacyFsmonitorMigrationsForTests,
+  LOCK_FREE_GIT_READ_ARGS,
   retryGitWithoutFsmonitorOnTimeout,
   runGitWithFsmonitorFallback,
   stopGitFsmonitorDaemon,
@@ -502,7 +503,8 @@ describe("git fsmonitor", () => {
     });
 
     expect(result).toBe("ok");
-    expect(calls).toEqual([["status"], [...GIT_FSMONITOR_DISABLED_ARGS, "status"]]);
+    const read = [...LOCK_FREE_GIT_READ_ARGS, "status"];
+    expect(calls).toEqual([read, [...GIT_FSMONITOR_DISABLED_ARGS, ...read]]);
   });
 
   test("does not retry a read that failed for another reason", async () => {
@@ -533,7 +535,7 @@ describe("git fsmonitor", () => {
         controller.signal,
       ),
     ).rejects.toBe(reason);
-    expect(calls).toEqual([["status"]]);
+    expect(calls).toEqual([[...LOCK_FREE_GIT_READ_ARGS, "status"]]);
   });
 });
 
@@ -558,10 +560,8 @@ describe("working-tree status reads retry without fsmonitor after a timeout", ()
       return " M file.txt\n";
     }, "env-1");
     expect(status).toBe(" M file.txt\n");
-    expect(calls).toEqual([
-      ["status", "--porcelain", "--untracked-files=all"],
-      [...GIT_FSMONITOR_DISABLED_ARGS, "status", "--porcelain", "--untracked-files=all"],
-    ]);
+    const read = [...LOCK_FREE_GIT_READ_ARGS, "status", "--porcelain", "--untracked-files=all"];
+    expect(calls).toEqual([read, [...GIT_FSMONITOR_DISABLED_ARGS, ...read]]);
   });
 
   test("the project home's change list", async () => {
@@ -605,6 +605,7 @@ describe("working-tree status reads retry without fsmonitor after a timeout", ()
       "-C",
       "/scratch",
       ...GIT_FSMONITOR_DISABLED_ARGS,
+      ...LOCK_FREE_GIT_READ_ARGS,
       "status",
       "--porcelain",
     ]);
@@ -625,7 +626,16 @@ describe("working-tree status reads retry without fsmonitor after a timeout", ()
       ),
     ).rejects.toThrow("worker checkout has changes");
     expect(calls.filter((args) => args.includes("status"))).toEqual([
-      ["exec", "container-1", "git", "-C", "/workspace", "status", "--porcelain"],
+      [
+        "exec",
+        "container-1",
+        "git",
+        "-C",
+        "/workspace",
+        ...LOCK_FREE_GIT_READ_ARGS,
+        "status",
+        "--porcelain",
+      ],
       [
         "exec",
         "container-1",
@@ -633,11 +643,38 @@ describe("working-tree status reads retry without fsmonitor after a timeout", ()
         "-C",
         "/workspace",
         ...GIT_FSMONITOR_DISABLED_ARGS,
+        ...LOCK_FREE_GIT_READ_ARGS,
         "status",
         "--porcelain",
       ],
     ]);
   });
+});
+
+test("status and diff reads leave a stat-stale index alone, so a killed one leaves no lock", async () => {
+  const { worktree } = await createRepositoryWithWorktree();
+  const git = (args: string[]) => runCommand("git", args, { cwd: worktree });
+  await fs.writeFile(path.join(worktree, "tracked.txt"), "same\n");
+  await git(["add", "tracked.txt"]);
+  const index = path.resolve(
+    worktree,
+    (await git(["rev-parse", "--git-path", "index"])).stdout.trim(),
+  );
+  // Same bytes, another mtime: what makes a plain read rewrite the index.
+  const touch = (seconds: number) =>
+    fs.utimes(path.join(worktree, "tracked.txt"), seconds, seconds);
+  for (const [read, seconds] of [
+    [["status", "--porcelain=v2"], 1_700_000_000],
+    [["diff", "--raw"], 1_700_000_100],
+  ] as const) {
+    await touch(seconds);
+    const before = await fs.readFile(index);
+    await runGitWithFsmonitorFallback([...read], { cwd: worktree });
+    expect((await fs.readFile(index)).equals(before)).toBe(true);
+    // The control: the same read without the flags does rewrite it.
+    await git([...read]);
+    expect((await fs.readFile(index)).equals(before)).toBe(false);
+  }
 });
 
 test("does not retry an output-close failure as a hung fsmonitor", async () => {

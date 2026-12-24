@@ -4,6 +4,7 @@
  * parser, the janitor's rules and memory, environment deletion, the
  * worktree guard, and the scheduler's per-worktree locks.
  */
+import { GIT_FSMONITOR_DISABLED_ARGS, LOCK_FREE_GIT_READ_ARGS } from "../git/fsmonitor.js";
 import { describe, expect, test } from "bun:test";
 import { compile, type CompiledGraphPlan } from "@orkestrator/protocol/graphs/compile";
 import { graphCompetingImplementationsTemplate } from "@orkestrator/protocol/testing/graph-isolation-template";
@@ -408,14 +409,16 @@ describe("the worktree guard", () => {
         async (repo, id, args) => {
           if (!args.includes("status")) return repo.git(id, args);
           statusCalls.push(args);
-          if (args[2] === "status") throw new CommandFailedError("timeout", { timedOut: true });
+          if (!args.includes("core.fsmonitor=false"))
+            throw new CommandFailedError("timeout", { timedOut: true });
           if (outcome === "failed")
             throw new CommandFailedError("retry failed", { timedOut: true });
           return outcome === "dirty" ? "?? notes.txt\n" : "";
         },
       );
-      const initial = ["-C", worktree.path, "status", "--porcelain", "--untracked-files=all"];
-      const fallback = ["-C", worktree.path, "-c", "core.fsmonitor=false", ...initial.slice(2)];
+      const status = [...LOCK_FREE_GIT_READ_ARGS, "status", "--porcelain", "--untracked-files=all"];
+      const initial = ["-C", worktree.path, ...status];
+      const fallback = ["-C", worktree.path, ...GIT_FSMONITOR_DISABLED_ARGS, ...status];
       // Both submit-time refusal and consumption-time certification read the worktree.
       expect(statusCalls).toEqual([initial, fallback, initial, fallback]);
       expect(repo.worktrees.has(worktree.path)).toBe(true);

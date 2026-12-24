@@ -1548,10 +1548,10 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
     const alert = await screen.findByRole("alert");
     await waitFor(() => expect(ensuredGit.lastError?.message).toBe("sync failed"));
     expect(alert.textContent).toContain("sync failed");
-    expect(screen.queryByText("Repository error") === null).toBe(true);
+    expect(screen.queryByText("Update failed") === null).toBe(true);
     fireEvent.click(within(alert).getByRole("button", { name: "Dismiss error" }));
     await waitFor(() => expect(screen.queryByRole("alert") === null).toBe(true));
-    expect(await screen.findByText("Repository error")).toBeTruthy();
+    expect(await screen.findByText("Update failed")).toBeTruthy();
   });
 
   test("identical repository and coordinator errors appear once", async () => {

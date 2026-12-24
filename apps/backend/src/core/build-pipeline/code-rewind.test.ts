@@ -1,3 +1,4 @@
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { describe, expect, test } from "bun:test";
 import {
   MAX_CODE_REWIND_COMMIT_SUBJECT_LENGTH,
@@ -106,20 +107,24 @@ describe("code rewind rules", () => {
     const atBackup: EnvironmentGit = async (_id, args) => {
       calls.push(args);
       if (args[0] === "rev-parse" && args[1] === "HEAD") return `${HEAD}\n`;
-      if (args[0] === "status") return "";
+      if (withoutGitReadFlags(args)[0] === "status") return "";
       throw paused();
     };
     const reset = { from: HEAD, to: TARGET, backupRef: "refs/orkestrator/x/y" };
     await expect(resetWorktreeToCommit(atBackup, "env-1", reset)).rejects.toBeInstanceOf(
       EnvironmentUnavailableError,
     );
-    expect(calls.map((call) => call[0])).toEqual(["rev-parse", "status", "rev-parse"]);
+    expect(calls.map((call) => withoutGitReadFlags(call)[0])).toEqual([
+      "rev-parse",
+      "status",
+      "rev-parse",
+    ]);
 
     // An applied reset whose backup ref is missing says so, not Git's text.
     let unavailable = false;
     const applied: EnvironmentGit = async (_id, args) => {
       if (args[0] === "rev-parse" && args[1] === "HEAD") return `${TARGET}\n`;
-      if (args[0] === "status") return "";
+      if (withoutGitReadFlags(args)[0] === "status") return "";
       if (unavailable) throw paused();
       throw new Error("fatal: ambiguous argument 'refs/orkestrator/x/y': unknown revision");
     };

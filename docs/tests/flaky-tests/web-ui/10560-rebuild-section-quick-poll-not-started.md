@@ -61,3 +61,13 @@ poll. It was the only failure in the contention-tolerant workspace group of
 where other worktrees held up to 19 of 12 worker slots. The run hit its 30-minute
 deadline before the runner reached its isolated rerun. The unchanged owning file
 then passed alone three times (8 pass each) with `mise run test:files`.
+
+## Recurrence, 2026-12-24 (`chart-display-issue`)
+
+The same assertion on line 278 failed the same way (an empty list, after
+57.19 ms) on branch `chart-display-issue-a595cdefba6a-r1` at `ee159146f`, base
+`ab6d099b4`, in the contention-tolerant workspace group of the review
+preparation's `mise run test` on macOS (Apple M5 Pro, 18 CPUs).
+`flaky:recurrence` verdict: open. The branch changes chart validation and
+coordinator prompt text, not the section, its test or the coordinated poll. The
+runner's one-file rerun passed (`PASSED ALONE`, 973 ms).

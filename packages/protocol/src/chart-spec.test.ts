@@ -31,9 +31,13 @@ describe("ChartSpecV1 validation", () => {
   });
 
   test("rejects unknown schema versions and kinds", () => {
-    expect(errorsOf({ ...REPRESENTATIVE_BAR_CHART, schemaVersion: 2 })[0]?.code).toBe(
-      "unsupported_version",
-    );
+    expect(errorsOf({ ...REPRESENTATIVE_BAR_CHART, schemaVersion: 2 })).toEqual([
+      {
+        path: "schemaVersion",
+        code: "unsupported_version",
+        message: "Only schemaVersion 1 is supported",
+      },
+    ]);
     expect(errorsOf({ ...REPRESENTATIVE_BAR_CHART, kind: "pie3d" })[0]?.path).toBe("kind");
   });
 
@@ -60,6 +64,24 @@ describe("ChartSpecV1 validation", () => {
     expect(errors[0]).toMatchObject({ path: "$", code: "chartjs_config" });
     expect(errors[0]!.message).toContain("Chart.js");
     expect(errors[0]!.message).toContain("schemaVersion 1");
+  });
+
+  test("does not mistake other JSON with a type for a Chart.js config", () => {
+    for (const text of [
+      '{"type":"bar","values":[1]}',
+      '{"type":"bar","data":[1]}',
+      '{"type":"bar","data":{"values":[1]}}',
+      '{"data":{"datasets":[]}}',
+    ]) {
+      const result = parseChartSpec(text);
+      expect(result.ok ? [] : result.errors).toEqual([
+        {
+          path: "schemaVersion",
+          code: "unsupported_version",
+          message: "Missing; set schemaVersion to 1",
+        },
+      ]);
+    }
   });
 
   test("requires exactly one point per category with explicit null for gaps", () => {

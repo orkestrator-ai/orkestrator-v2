@@ -235,9 +235,9 @@ const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after you
  * description, which Codex loads on demand, a coordinator wrote a Chart.js config.
  */
 const VISUALS_LINE =
-  "Visuals: show flows and structure as a `mermaid` fence, a comparison or trend as a `chart` fence holding one JSON object, never a Chart.js config: " +
+  "Visuals: flows and structure as a `mermaid` fence, a comparison or trend as a `chart` fence of one JSON object, never a Chart.js config: " +
   `schemaVersion:1,kind:'bar'|'line'|'area'|'scatter'|'donut',title,description; ${AGENT_CHART_SPEC_SHAPES}. ` +
-  "Make custom or interactive visuals with create_artifact, then publish_artifact: they write only here, never the checkout.\n";
+  "Custom or interactive ones: create_artifact, then publish_artifact; they write only here, never the checkout.\n";
 
 /** Opens the rules when they travel in the provider's system channel. */
 export const COORDINATOR_RULES_HEADING =

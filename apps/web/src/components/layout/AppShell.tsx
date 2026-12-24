@@ -13,6 +13,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useMachineViewStore } from "@/stores/machineViewStore";
+import { useSidebarViewSync } from "@/lib/sidebar-view-sync";
 import { sidebarPanelConstraints, sidebarPanelMode } from "@/lib/sidebar-width";
 import { useSidebarPanelMotion } from "./useSidebarPanelMotion";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
@@ -169,6 +170,8 @@ export function AppShell({ children }: AppShellProps) {
   );
   const activeTab = useWorkspaceActiveTab();
 
+  // The sort menu's choices, kept on the command node for every client.
+  useSidebarViewSync();
   // App shortcuts work wherever focus is in this document (`app-shortcuts.ts`).
   useEffect(() => retainAppShortcutRouter(), []);
   // The features a first ⌘K, ⌘, or New environment opens, fetched while idle.

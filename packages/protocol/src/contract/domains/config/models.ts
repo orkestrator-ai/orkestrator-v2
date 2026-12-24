@@ -414,6 +414,22 @@ export const NoticeDismissalSnapshotSchema = Schema.Struct({
   ),
 });
 
+/**
+ * `SidebarViewSettingsSnapshot`: the stored sort menu choices and their
+ * revision. Values stay plain strings: `parseSidebarViewSettingsSnapshot`
+ * ignores one a newer node added.
+ */
+export const SidebarViewSettingsSnapshotSchema = Schema.Struct({
+  revision: Schema.Finite,
+  settings: Schema.Struct({
+    environmentSortMode: optionalString,
+    projectSortOrder: optionalString,
+    activitySortOrder: optionalString,
+    environmentOrdering: optionalString,
+    grouping: optionalString,
+  }),
+});
+
 // --- Permission rules (`permission-rules.ts`) ---------------------------------
 
 const PermissionRuleKindSchema = Schema.Literals(PERMISSION_RULE_KINDS);

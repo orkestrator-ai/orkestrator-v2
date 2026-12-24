@@ -61,7 +61,8 @@ command nodes span all connected nodes.
 | Machine name, colour token, profile revision | That backend (`backend-profile` store) | Cache and display; edit with compare-and-swap |
 | Saved machines, routes, SSH settings, encrypted tokens | Desktop native catalogue (the hosted browser keeps none) | The renderer sees safe summaries only |
 | SSH processes, host-key trust, prompts | Desktop main process (`apps/desktop/electron/ssh/`) | React never spawns SSH or builds argv |
-| Machine filter, sidebar view, environment ordering, collapsed sections, recently used | Client presentation (`machineViewStore`) | Persisted locally, by machine identity |
+| Machine filter, collapsed sections, recently used | Client presentation (`machineViewStore`) | Persisted locally, by machine identity |
+| The sort menu's choices: sorting, project order, activity order, environment ordering, sidebar view | Command node (`sidebar-view-settings` store) | Mirrored in `uiChromeStore` and `machineViewStore` ([Sort menu choices](#sort-menu-choices)) |
 | Environment-local tabs and layouts | Owning backend (unchanged) | Rendered in the window's tree, on that machine's node scope |
 
 ## Components
@@ -1081,9 +1082,9 @@ button):
 - **Sorting** keeps **By project** (the list above) and **By activity**, one
   list across the selected machines, with an **Order** radio group.
 - **Project order** ("Order projects" in the sort menu, shown with By project;
-  `uiChromeStore.projectSortOrder`, per window): **Manual** (the default) is
-  the dragged order above. **Most recent** puts the project or repository
-  interacted with most recently first (`apps/web/src/lib/project-recency.ts`):
+  `uiChromeStore.projectSortOrder`): **Manual** is the dragged order above.
+  **Most recent** (the default) puts the project or repository interacted with
+  most recently first (`apps/web/src/lib/project-recency.ts`):
   the newest user interaction in its environments, project homes included,
   the newest creation of one of its environments, or user prompt to its
   coordinators, across every machine it is shown on.
@@ -1374,9 +1375,36 @@ button):
   **Backend: name** for everything else, which always targets the window's
   bound machine.
 
+### Sort menu choices
+
+The command node keeps the sort menu's five choices (`environmentSortMode`,
+`projectSortOrder`, `activitySortOrder`, `environmentOrdering`, `grouping`;
+`@orkestrator/protocol/sidebar-view-settings`), so a phone that reconnects, or
+any other client, shows the list as the user left it.
+
+- **Storage.** `get_sidebar_view_settings` and `update_sidebar_view_settings`
+  (`config` domain) read and patch one row. Only fields the user chose are
+  stored; the rest take `SIDEBAR_VIEW_DEFAULTS`. Each change announces
+  `sidebar-view-settings`.
+- **Client.** `lib/sidebar-view-sync.ts`, mounted by `AppShell`, mirrors them
+  into the two window stores. It reads at start, after a reconnect that lost
+  events, on the hint and on the periodic safety check. The stores' localStorage copy is only
+  what a start shows until the node answers. A choice applies at once and stays
+  pending until it is saved: a failed save is retried after 1, 5, 15 and 60
+  seconds, then at the next read. Anything that sets these fields is saved, the
+  search revealing another machine's project included.
+- **Earlier choices.** A browser offers what it had stored before once
+  (`onlyUnset`, marker `sidebar-view-imported`), which never replaces a stored
+  choice. A stored **Manual** project order is not offered: earlier builds
+  wrote it as the default, so it is no sign of a choice.
+- **Device limits.** The phone layout shows the full list whatever
+  `grouping` says, so **Compact** chosen on a desktop does not change it.
+- **Older command nodes** answer `unknown-command`. The choices then stay in
+  the browser, as before.
+
 ### Compact sidebar
 
-Compact (`grouping: "compact"`, persisted like the other modes) makes the
+Compact (`grouping: "compact"`, kept with the [other choices](#sort-menu-choices)) makes the
 sidebar one large icon wide (56px), listing only top-level repositories.
 
 - **The list** is `compactRepositories`: the repository list's tree, one icon per

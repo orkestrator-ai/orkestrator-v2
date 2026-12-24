@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ActivitySortOrder } from "@orkestrator/protocol/environment-activity-order";
+import { SIDEBAR_VIEW_DEFAULTS } from "@orkestrator/protocol/sidebar-view-settings";
 import { windowStorageKey } from "@/lib/desktop-storage-key";
 import { createUIWindowStateStorage } from "@/lib/ui-state-storage";
 
@@ -12,9 +13,10 @@ const ZOOM_DEFAULT = 100;
 
 export type EnvironmentSortMode = "project" | "activity";
 /**
- * How "By project" orders the projects: `manual` keeps the order the user
- * dragged them into; `recent` puts the project most recently interacted with
- * (a prompt to its coordinator, or work in one of its environments) first.
+ * How "By project" orders the projects: `recent` (the default) puts the
+ * project most recently interacted with (a prompt to its coordinator, or work
+ * in one of its environments) first; `manual` keeps the order the user dragged
+ * them into.
  */
 export type ProjectSortOrder = "manual" | "recent";
 
@@ -37,6 +39,10 @@ export type { ActivitySortOrder } from "@orkestrator/protocol/environment-activi
  * selection's projection, collapsed projects, recents) is in the scoped
  * `uiStore`; the node-qualified selection itself is the window scope's
  * (`windowSelectionStore`).
+ *
+ * The three sort fields are the user's choice on every client: the command node
+ * owns them and `lib/sidebar-view-sync.ts` keeps them the same here. Their
+ * persisted copy is what a start shows until the node answers.
  */
 export interface UIChromeState {
   /** Whether the left projects/environments panel is visible. */
@@ -151,9 +157,9 @@ export const createUIChromeStore = () =>
       (set) => ({
         sidebarOpen: true,
         sidebarWidth: 280,
-        environmentSortMode: "project",
-        activitySortOrder: "priority",
-        projectSortOrder: "manual",
+        environmentSortMode: SIDEBAR_VIEW_DEFAULTS.environmentSortMode,
+        activitySortOrder: SIDEBAR_VIEW_DEFAULTS.activitySortOrder,
+        projectSortOrder: SIDEBAR_VIEW_DEFAULTS.projectSortOrder,
         zoomLevel: ZOOM_DEFAULT,
         multiReviewGraphHeight: null,
         pipelineGraphHeight: null,

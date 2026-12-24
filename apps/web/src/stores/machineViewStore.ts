@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { SIDEBAR_VIEW_DEFAULTS } from "@orkestrator/protocol/sidebar-view-settings";
 import type { SidebarGrouping } from "@/lib/federation/aggregate";
 import type { EnvironmentOrdering } from "@/lib/federation/environment-list";
 
@@ -19,7 +20,9 @@ function toggled(list: readonly string[], key: string, collapsed?: boolean): str
 /**
  * This client's cross-machine presentation: the machine filter, the sidebar
  * view and environment ordering, and what is collapsed in the multi-machine
- * sidebar. The preference stays local. Coordinator prompts carry a copy of
+ * sidebar. It stays local, except the sidebar view and environment ordering:
+ * the command node owns those two for every client, and
+ * `lib/sidebar-view-sync.ts` keeps them the same here. Coordinator prompts carry a copy of
  * the filter so Orkestrator can resolve the projects visible to the sender.
  * Entries name machines by identity, never by route or forwarded port.
  * Changing the filter never stops an agent.
@@ -157,8 +160,8 @@ export const useMachineViewStore = create<MachineViewState>()(
     (set) => ({
       machineFilter: [],
       machineTileLayout: "scroll",
-      grouping: "repository",
-      environmentOrdering: "machine",
+      grouping: SIDEBAR_VIEW_DEFAULTS.grouping,
+      environmentOrdering: SIDEBAR_VIEW_DEFAULTS.environmentOrdering,
       compactMachineLabels: false,
       collapsedMachines: [],
       collapsedProjectKeys: [],

@@ -13,6 +13,11 @@ import {
   normalizeNoticeDismissalSessions,
   parseNoticeDismissalSnapshot,
 } from "./notice-dismissals.js";
+import {
+  normalizeSidebarViewSettings,
+  parseSidebarViewSettingsSnapshot,
+  SIDEBAR_VIEW_DEFAULTS,
+} from "./sidebar-view-settings.js";
 
 const layout: CoordinatorPaneLayout = {
   root: { kind: "leaf", id: "pane", conversationIds: ["a"], activeConversationId: "a" },
@@ -59,6 +64,30 @@ describe("notice dismissals", () => {
     ]);
     expect(parseNoticeDismissalSnapshot({ revision: 2, sessions })?.revision).toBe(2);
     expect(parseNoticeDismissalSnapshot({ revision: -1, sessions })).toBeNull();
+  });
+});
+
+describe("sidebar view settings", () => {
+  test("projects are ordered most recent first unless the user chose otherwise", () => {
+    expect(SIDEBAR_VIEW_DEFAULTS.projectSortOrder).toBe("recent");
+  });
+
+  test("normalization keeps only known fields with known values", () => {
+    expect(
+      normalizeSidebarViewSettings({
+        environmentSortMode: "activity",
+        projectSortOrder: "alphabetical",
+        activitySortOrder: "oldest",
+        grouping: 3,
+        zoomLevel: 120,
+      }),
+    ).toEqual({ environmentSortMode: "activity", activitySortOrder: "oldest" });
+    expect(normalizeSidebarViewSettings(["manual"])).toEqual({});
+    expect(
+      parseSidebarViewSettingsSnapshot({ revision: 1, settings: { grouping: "compact" } }),
+    ).toEqual({ revision: 1, settings: { grouping: "compact" } });
+    expect(parseSidebarViewSettingsSnapshot({ revision: -1, settings: {} })).toBeNull();
+    expect(parseSidebarViewSettingsSnapshot(undefined)).toBeNull();
   });
 });
 

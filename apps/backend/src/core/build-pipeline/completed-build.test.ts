@@ -1,3 +1,4 @@
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { expect, spyOn, test } from "bun:test";
 import {
   isBuildPipeline,
@@ -546,7 +547,7 @@ test("code rewind uses the adopted commit and restarts with a new Build", async 
     {
       environmentGit: async (_environmentId, args) => {
         calls.push([...args]);
-        if (args[0] === "status") return "";
+        if (withoutGitReadFlags(args)[0] === "status") return "";
         if (args[0] === "log") return `${tip}\u001fLater work`;
         if (args[0] === "rev-list") return args[2]?.startsWith("HEAD..") ? "0" : "1";
         if (args[0] === "rev-parse") {

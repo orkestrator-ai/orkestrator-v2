@@ -25,6 +25,19 @@ export const HARDENED_GIT_CONFIG = [
   "core.hooksPath=/dev/null",
 ] as const;
 
+/**
+ * Keeps a Git read from taking `index.lock`. `status` and `diff` otherwise
+ * rewrite a stat-stale index as a courtesy, and one killed at its timeout
+ * while it holds the lock leaves the file behind, which then refuses every
+ * later merge, pull and commit in that checkout until someone deletes it.
+ * `diff` ignores `--no-optional-locks`, so it needs its own setting.
+ */
+export const LOCK_FREE_GIT_READ_ARGS = [
+  "--no-optional-locks",
+  "-c",
+  "diff.autoRefreshIndex=false",
+] as const;
+
 /** A healthy daemon answers a stop request in milliseconds. */
 const DAEMON_STOP_TIMEOUT_MS = 5_000;
 
@@ -140,6 +153,9 @@ export function resetLegacyFsmonitorMigrationsForTests(): void {
  * no amount of waiting fixes that; skipping the daemon costs only a full scan.
  * Other failures are returned as they are.
  *
+ * Both runs take no optional locks ({@link LOCK_FREE_GIT_READ_ARGS}), because
+ * a read that can be killed must not be holding `index.lock` when it is.
+ *
  * Use it for reads that scan the working tree (`status`, `diff` against it):
  * only those consult the daemon. Pass the caller's `signal`, because
  * `runCommand` reports a cancelled call as timed out too; that one stays
@@ -150,14 +166,15 @@ export async function retryGitWithoutFsmonitorOnTimeout<T>(
   run: (args: string[]) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
+  const read = [...LOCK_FREE_GIT_READ_ARGS, ...args];
   try {
-    return await run(args);
+    return await run(read);
   } catch (error) {
     if (!(error instanceof CommandFailedError) || !error.timedOut || error.outputCloseTimedOut) {
       throw error;
     }
     if (signal?.aborted) throw signal.reason;
-    return run([...GIT_FSMONITOR_DISABLED_ARGS, ...args]);
+    return run([...GIT_FSMONITOR_DISABLED_ARGS, ...read]);
   }
 }
 

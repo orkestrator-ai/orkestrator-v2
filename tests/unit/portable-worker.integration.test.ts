@@ -38,6 +38,7 @@ const interrupting = [
   "interruptions-before",
   "interruptions-after",
   "helper",
+  "helper-recovery",
   "helper-releases",
   "helper-interruptions-before-restart",
   "helper-interruptions-before-host",
@@ -52,44 +53,70 @@ for (const shell of [["dash"], ["bash", "--posix"]]) {
     limit + cleanup,
   );
 
-  // The part "hang" has one helper that cannot be stopped before a real one,
-  // and then waits for a command that does not return.
-  test.skipIf(missing)(
-    `a check that hangs under ${shell[0]} stops its helpers at the limit and fails`,
-    async () => {
-      const stop = new AbortController();
-      const child = startCheck("hang", shell, stop.signal);
-      const stderr = new Response(child.stderr).text();
-      const { helper, fixture, rest } = await hanging(child.stdout);
-      // What AbortSignal.timeout does in every other check, without its wait.
-      const stopped = performance.now();
-      stop.abort();
-      const output = (await rest) + (await stderr);
-      expect(await child.exited, output).toBe(1);
-      expect(performance.now() - stopped).toBeLessThan(cleanup);
-      expect(output).toContain("FAILED: stopped by a signal");
-      expect(output).toContain("FAILED: '0' names no process group");
-      expect(await living(helper)).toEqual([]);
-      expect(existsSync(fixture)).toBe(false);
-    },
+  // These parts have one helper that cannot be stopped before a real one, and
+  // then wait for a command that does not return.
+  const hangs = ["hang", "hang-background", "hang-stubborn"];
+  test.skipIf(missing).each(hangs)(
+    `a check that hangs under ${shell[0]} stops its helpers at the limit and fails: %s`,
+    (part) =>
+      withCheck(part, shell, async (child, stop) => {
+        const stderr = new Response(child.stderr).text();
+        const { check, helper, fixture, rest } = await hanging(child.stdout);
+        expect(check).toBe(String(child.pid));
+        // What AbortSignal.timeout does in every other check, without its wait.
+        const stopped = performance.now();
+        stop();
+        const output = (await rest) + (await stderr);
+        expect(await child.exited, output).toBe(1);
+        expect(performance.now() - stopped).toBeLessThan(cleanup);
+        expect(output).toContain("FAILED: stopped by a signal");
+        expect(output).toContain("FAILED: '0' names no process group");
+        expect(await living(helper)).toEqual([]);
+        expect(await living(check)).toEqual([]);
+        expect(existsSync(fixture)).toBe(false);
+      }),
     limit + cleanup,
   );
 
-  test.skipIf(missing)(
-    `a check under ${shell[0]} stops with its helpers when the test process is killed`,
-    async () => {
+  // Its shell cannot clean up then. What it waits for ignores the signal, so
+  // that the shell is still there when it is killed after the limit.
+  test.skipIf(missing).each(["before", "after"])(
+    `a check under ${shell[0]} leaves nothing running when it is killed itself %s the limit`,
+    (when) =>
+      withCheck("hang-stubborn", shell, async (child, stop) => {
+        const { check, helper, fixture } = await hanging(child.stdout);
+        expect(check).toBe(String(child.pid));
+        if (when === "after") {
+          stop();
+          // Until the signal is being repeated.
+          await Bun.sleep(500);
+        }
+        expect(await living(check)).not.toEqual([]);
+        child.kill("SIGKILL");
+        await child.exited;
+        expect(child.signalCode).toBe("SIGKILL");
+        await gone(check);
+        expect(await living(helper)).toEqual([]);
+        expect(existsSync(fixture)).toBe(false);
+      }),
+    limit + cleanup,
+  );
+
+  test.skipIf(missing).each(hangs)(
+    `a check under ${shell[0]} stops with its helpers when the test process is killed: %s`,
+    async (part) => {
       const owner = Bun.spawn(
-        [process.execPath, "tests/unit/portable-worker/run-check.ts", "hang", ...shell],
+        [process.execPath, "tests/unit/portable-worker/run-check.ts", part, ...shell],
         { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "ignore" },
       );
       try {
-        const { helper, fixture } = await hanging(owner.stdout);
+        const { check, helper, fixture } = await hanging(owner.stdout);
         expect(await living(helper)).not.toEqual([]);
+        expect(await living(check)).not.toEqual([]);
         owner.kill("SIGKILL");
         await owner.exited;
-        // The fixture goes last, once every helper has been stopped.
-        const end = performance.now() + cleanup;
-        while (existsSync(fixture) && performance.now() < end) await Bun.sleep(50);
+        // check.sh goes last, once it has stopped every helper and removed the fixture.
+        await gone(check);
         expect(existsSync(fixture)).toBe(false);
         expect(await living(helper)).toEqual([]);
       } finally {
@@ -100,7 +127,30 @@ for (const shell of [["dash"], ["bash", "--posix"]]) {
   );
 }
 
-/** Waits until the part "hang" hangs, and reads what it says that it started. */
+/** Runs `use` on a check that is stopped by `stop`, by its limit, and also when `use` fails. */
+async function withCheck(
+  part: string,
+  shell: readonly string[],
+  use: (child: ReturnType<typeof startCheck>, stop: () => void) => Promise<void>,
+) {
+  const stop = new AbortController();
+  const child = startCheck(part, shell, AbortSignal.any([stop.signal, AbortSignal.timeout(limit)]));
+  try {
+    await use(child, () => stop.abort());
+  } finally {
+    stop.abort();
+    await child.exited;
+  }
+}
+
+/** Waits until nothing in a check's process group is left, for as long as its clean-up may take. */
+async function gone(check: string) {
+  const end = performance.now() + cleanup;
+  while ((await living(check)).length > 0 && performance.now() < end) await Bun.sleep(50);
+  expect(await living(check)).toEqual([]);
+}
+
+/** Waits until one of the parts "hang" hangs, and reads what it says that it started. */
 async function hanging(stdout: ReadableStream<Uint8Array>) {
   const reader = stdout.getReader();
   const decoder = new TextDecoder();
@@ -115,8 +165,9 @@ async function hanging(stdout: ReadableStream<Uint8Array>) {
   for (;;) {
     const { done, value } = await reader.read();
     text += decoder.decode(value, { stream: true });
-    const [, helper, fixture] = /^hangs with helper (\d+) in (.+)\n/m.exec(text) ?? [];
-    if (helper && fixture) return { helper, fixture, rest: rest(text) };
+    const [, check, helper, fixture] =
+      /^hangs as (\d+) with helper (\d+) in (.+)\n/m.exec(text) ?? [];
+    if (check && helper && fixture) return { check, helper, fixture, rest: rest(text) };
     if (done) throw new Error(`check.sh ended before it hung: ${text}`);
   }
 }
@@ -153,6 +204,7 @@ test.skipIf(!shellcheck && !process.env.CI)(
       "tests/unit/portable-worker/failure-checks.sh",
       "tests/unit/portable-worker/interruption-checks.sh",
       "tests/unit/portable-worker/helper-checks.sh",
+      "tests/unit/portable-worker/helper-recovery-checks.sh",
       "tests/unit/portable-worker/helper-release-checks.sh",
       "tests/unit/portable-worker/helper-interruption-checks.sh",
       "tests/unit/portable-worker/docker",

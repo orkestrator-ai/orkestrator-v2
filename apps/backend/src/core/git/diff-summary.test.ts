@@ -16,6 +16,7 @@ import {
   parseGitDiffSummary,
   parseGitFileChanges,
   parseGitNumstat,
+  withoutStatOnlyBinaries,
   withoutStatOnlyModifications,
 } from "./diff-summary.js";
 
@@ -269,4 +270,22 @@ describe("one combined diff pass", () => {
       expect(() => parseGitDiffSummary(malformed)).toThrow("Malformed");
     }
   });
+});
+
+test("drops touched binaries from --stat text, and only those", () => {
+  const stat = [
+    " .../assets/touched.png | Bin 40 -> 40 bytes",
+    " .../assets/edited.png  | Bin 40 -> 40 bytes",
+    ' "caf\\303\\251.png"      | Bin 40 -> 40 bytes',
+    " a.png => b.png         | Bin 40 -> 40 bytes",
+    " grown.png              | Bin 40 -> 41 bytes",
+    " notes.txt              |   2 +-",
+    " 6 files changed, 1 insertion(+), 1 deletion(-)",
+    "",
+  ];
+  const status = ' M web/public/assets/edited.png\n M "caf\\303\\251.png"\n M grown.png\n';
+  expect(withoutStatOnlyBinaries(stat.join("\n"), status)).toBe(
+    [...stat.slice(1, 6), " 5 files changed, 1 insertion(+), 1 deletion(-)", ""].join("\n"),
+  );
+  expect(withoutStatOnlyBinaries("", status)).toBe("");
 });

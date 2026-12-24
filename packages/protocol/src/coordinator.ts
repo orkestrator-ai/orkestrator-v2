@@ -1170,6 +1170,8 @@ export interface ProjectGitError {
   stderr?: string;
   occurredAt: string;
   retryable: boolean;
+  /** The checkout's Git lock that refused the command; its description is kept current. */
+  lockPath?: string;
 }
 
 export interface ProjectGitBranch {
@@ -1210,6 +1212,12 @@ export interface ProjectGitStatus {
   repositoryOperationBlockedReason: string | null;
   branches: ProjectGitBranch[];
   lastError: ProjectGitError | null;
+  /**
+   * The failed update a checkout has not recovered from. It outlives a fetch
+   * or switch error that takes its place in `lastError`. Absent from statuses
+   * written by backends that predate it.
+   */
+  failedUpdate?: ProjectGitError | null;
 }
 
 /** One-time authorization to discard the checkout state shown at prepare time. */

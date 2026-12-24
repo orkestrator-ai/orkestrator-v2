@@ -167,3 +167,32 @@ export function withoutStatOnlyModifications(summary: {
     (change) => change.status !== "M" || summary.numstat.has(change.path),
   );
 }
+
+/**
+ * Drops binary files that were only touched from `git diff HEAD --stat` text
+ * taken without refreshing the index. Git omits other unchanged files itself,
+ * but lists such a binary as `Bin N -> N bytes`, exactly like a real change of
+ * the same size, so `status` (`git status --porcelain=v1`, which compares
+ * contents) decides. A line it cannot place with certainty stays.
+ */
+export function withoutStatOnlyBinaries(stat: string, status: string): string {
+  let dropped = 0;
+  const lines = stat.split("\n").filter((line) => {
+    const name = /^ (.+?) +\| +Bin (\d+) -> \2 bytes$/.exec(line)?.[1];
+    if (!name || name.includes(" => ")) return true;
+    // `--stat` shortens a long path to `...` and its end.
+    if (status.includes(name.replace(/^"|"$/g, "").replace(/^\.\.\./, ""))) return true;
+    dropped += 1;
+    return false;
+  });
+  if (dropped === 0) return stat;
+  const summary = lines.findIndex((line) => /^ \d+ files? changed/.test(line));
+  if (summary === -1) return lines.join("\n");
+  const files = Number.parseInt(lines[summary]!, 10) - dropped;
+  if (files <= 0) return "";
+  lines[summary] = lines[summary]!.replace(
+    /^ \d+ files? changed/,
+    ` ${files} file${files === 1 ? "" : "s"} changed`,
+  );
+  return lines.join("\n");
+}

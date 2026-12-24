@@ -3,9 +3,11 @@ import {
   checkCoordinatorUpstreamMergeCommand,
   dismissNoticesCommand,
   getCoordinatorPaneLayoutCommand,
+  getSidebarViewSettingsCommand,
   listNoticeDismissalsCommand,
   reconcileNoticeDismissalsCommand,
   saveCoordinatorPaneLayoutCommand,
+  updateSidebarViewSettingsCommand,
 } from "@orkestrator/protocol/contract/domains/config";
 import {
   getCoordinatorActionMarksCommand,
@@ -19,6 +21,7 @@ import {
   NOTICE_DISMISSAL_LIMITS,
   normalizeNoticeDismissalSessions,
 } from "@orkestrator/protocol/notice-dismissals";
+import { normalizeSidebarViewSettings } from "@orkestrator/protocol/sidebar-view-settings";
 import type { CommandContext } from "./context.js";
 import { asNonBlankString } from "./helpers.js";
 import { checkUpstreamBeforeMessage } from "../coordinator/index.js";
@@ -41,6 +44,9 @@ import type { CommandRegistrar } from "./registry-types.js";
  * - `list_notice_dismissals`, `dismiss_notices {sessions}`,
  *   `reconcile_notice_dismissals {sessionIdentity, activeOccurrenceIds}` →
  *   the dismissal snapshot.
+ * - `get_sidebar_view_settings` and `update_sidebar_view_settings {settings,
+ *   onlyUnset?}` → the sidebar's sort menu choices with their revision. An
+ *   update names only the choices it changes.
  * - `get_coordinator_action_marks {projectId, conversationId}` and
  *   `set_coordinator_action_mark {projectId, conversationId, cardId, done}`
  *   (`coordinator` domain) → the conversation's manual action marks. The
@@ -130,6 +136,19 @@ export function registerClientStateCommands(register: CommandRegistrar): void {
       );
     },
   );
+
+  register(getSidebarViewSettingsCommand, (_args, context) =>
+    context.storage.clientState.getSidebarViewSettings(),
+  );
+  register(updateSidebarViewSettingsCommand, ({ settings, onlyUnset }, context) => {
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+      throw new Error("settings must be an object");
+    }
+    return context.storage.clientState.updateSidebarViewSettings(
+      normalizeSidebarViewSettings(settings),
+      onlyUnset,
+    );
+  });
 
   register(listNoticeDismissalsCommand, (_args, context) =>
     context.storage.clientState.listNoticeDismissals(),

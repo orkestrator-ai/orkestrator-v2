@@ -30,6 +30,7 @@ import { FederationProvider } from "./FederationProvider";
 import { useMachineViews } from "./useMachineViews";
 import { NO_BOUND_ROWS } from "./federation-ui-test-fixture";
 import { RepositoryEnvironmentList } from "./RepositoryEnvironmentList";
+import { shownSidebarView, useShownSidebarView } from "@/lib/federation/shown-sidebar-view";
 import { repositoryCollapseKey, useRevealMachineProject } from "./useRevealMachineProject";
 import { appCommandStore } from "@/test/app-command-store";
 
@@ -59,8 +60,7 @@ function isRevealed(row: Element | undefined): boolean {
 function Harness() {
   const reveal = useRevealMachineProject();
   const machines = useMachineViews();
-  const grouping = useMachineViewStore((state) => state.grouping);
-  const sort = useUIChromeStore((state) => state.environmentSortMode);
+  const { grouping, sortMode: sort } = useShownSidebarView();
   useEffect(() => {
     captured.reveal = reveal;
     captured.machines = machines;
@@ -172,9 +172,11 @@ describe("useRevealMachineProject", () => {
     useUIChromeStore.setState({ environmentSortMode: "activity" });
     useMachineViewStore.setState({ grouping: "compact" });
     await revealIn();
-    expect(useUIChromeStore.getState().environmentSortMode).toBe("project");
-    expect(useMachineViewStore.getState().grouping).toBe("repository");
     await waitFor(() => expect(isRevealed(projectRow())).toBe(true));
+    expect(shownSidebarView()).toEqual({ grouping: "repository", sortMode: "project" });
+    // The user's choice, which every client shares, is untouched.
+    expect(useUIChromeStore.getState().environmentSortMode).toBe("activity");
+    expect(useMachineViewStore.getState().grouping).toBe("compact");
     expect(mockToastInfo).not.toHaveBeenCalled();
   });
 

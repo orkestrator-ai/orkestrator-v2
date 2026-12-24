@@ -42,8 +42,9 @@ export function useExpandMachineProject(): (machine: MachineView, projectId: str
  * highlight until it reconnects). Nothing is opened, and nothing is written
  * to the machine or to this window's workspace stores.
  *
- * Sorted by activity, or in compact, the sidebar returns to the repository
- * list, where the heading is.
+ * Sorted by activity, or in compact, the sidebar shows the repository list,
+ * where the heading is, for as long as the project stays highlighted. The
+ * user's own choice, which every client shares, is left as it is.
  */
 export function revealMachineProject(
   machines: readonly MachineView[],
@@ -55,10 +56,11 @@ export function revealMachineProject(
   expandMachineProject(machines, machine, projectId);
   const views = useMachineViewStore.getState();
   views.recordRecent([project.key]);
-  views.revealProject(project.key);
-  const chrome = useUIChromeStore.getState();
-  if (chrome.environmentSortMode === "activity") chrome.setEnvironmentSortMode("project");
-  if (views.grouping === "compact") views.setGrouping("repository");
+  const byActivity = useUIChromeStore.getState().environmentSortMode === "activity";
+  views.revealProject(project.key, {
+    ...(byActivity ? { sortMode: "project" } : {}),
+    ...(views.grouping === "compact" ? { grouping: "repository" } : {}),
+  });
 }
 
 export function useRevealMachineProject(): (machine: MachineView, projectId: string) => void {

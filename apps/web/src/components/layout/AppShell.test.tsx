@@ -327,6 +327,20 @@ describe("AppShell", () => {
     },
   );
 
+  test.each([false, true])(
+    "reads the sort menu's choices from the command node (mobile: %s)",
+    async (mobile) => {
+      isMobile = mobile;
+      const reads = () =>
+        (nativeInvoke as unknown as ReturnType<typeof mock>).mock.calls.filter(
+          ([command]) => command === "get_sidebar_view_settings",
+        ).length;
+      const before = reads();
+      renderInAppCommandScope(<AppShell>Workspace</AppShell>);
+      await waitFor(() => expect(reads()).toBe(before + 1));
+    },
+  );
+
   test("an open files sheet waits for a remote scope across layout changes", () => {
     filesPanelOpen = true;
     isMobile = false;

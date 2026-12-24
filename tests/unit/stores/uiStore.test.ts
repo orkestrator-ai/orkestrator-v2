@@ -65,7 +65,7 @@ describe("uiStore", () => {
     expect(window.sidebarWidth).toBe(280);
     expect(window.environmentSortMode).toBe("project");
     expect(window.activitySortOrder).toBe("priority");
-    expect(window.projectSortOrder).toBe("manual");
+    expect(window.projectSortOrder).toBe("recent");
     expect(window.zoomLevel).toBe(100);
     expect(window.sidebarOpen).toBe(true);
   });
@@ -278,28 +278,28 @@ describe("uiStore", () => {
   });
 
   test("persists the project order and rehydrates it in a new store", () => {
-    chrome.getState().setProjectSortOrder("recent");
+    chrome.getState().setProjectSortOrder("manual");
     const persisted = localStorage.getItem(WINDOW_KEY)!;
     expect(
       (JSON.parse(persisted) as { state?: Record<string, unknown> }).state?.projectSortOrder,
-    ).toBe("recent");
+    ).toBe("manual");
 
     localStorage.clear();
     localStorage.setItem(WINDOW_KEY, persisted);
-    expect(createUIChromeStore().getState().projectSortOrder).toBe("recent");
+    expect(createUIChromeStore().getState().projectSortOrder).toBe("manual");
   });
 
-  test("rehydrates older settings, or an unknown project order, as manual", () => {
+  test("rehydrates older settings, or an unknown project order, as most recent", () => {
     localStorage.setItem(
       WINDOW_KEY,
       JSON.stringify({ state: { environmentSortMode: "project" }, version: 0 }),
     );
-    expect(createUIChromeStore().getState().projectSortOrder).toBe("manual");
+    expect(createUIChromeStore().getState().projectSortOrder).toBe("recent");
     localStorage.setItem(
       WINDOW_KEY,
       JSON.stringify({ state: { projectSortOrder: "alphabetical" }, version: 0 }),
     );
-    expect(createUIChromeStore().getState().projectSortOrder).toBe("manual");
+    expect(createUIChromeStore().getState().projectSortOrder).toBe("recent");
   });
 
   test("no longer persists unread activity, which the environment record owns", () => {

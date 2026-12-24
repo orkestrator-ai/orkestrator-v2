@@ -26,19 +26,19 @@ export interface SidebarGroupingAvailability {
   compact: boolean;
 }
 
+/** What an action asks for; a part it leaves out is not a choice and stays as it is. */
+export type SidebarViewRequest = Partial<SidebarView>;
+
 /**
- * The view the rotate shortcut moves to: the full list and compact in turn,
- * keeping the sort, or null when compact is unavailable.
+ * What the rotate shortcut asks for: the full list and compact in turn,
+ * leaving the sort alone, or null when compact is unavailable.
  */
 export function nextSidebarView(
-  state: SidebarView,
+  shown: StoredSidebarGrouping,
   availability: SidebarGroupingAvailability,
-): SidebarView | null {
+): SidebarViewRequest | null {
   if (!availability.compact) return null;
-  return {
-    grouping: state.grouping === "compact" ? "repository" : "compact",
-    sortMode: state.sortMode,
-  };
+  return { grouping: shown === "compact" ? "repository" : "compact" };
 }
 
 export type SidebarGroupingChoice = StoredSidebarGrouping | "activity";
@@ -66,11 +66,11 @@ export function sidebarGroupingOptions(input: {
   return options;
 }
 
-/** The view a menu choice asks for, or null for a value the menu does not offer. */
-export function sidebarViewForChoice(value: string, state: SidebarView): SidebarView | null {
+/** What a menu choice asks for, or null for a value the menu does not offer. */
+export function sidebarViewForChoice(value: string): SidebarViewRequest | null {
   switch (value) {
     case "compact":
-      return { grouping: "compact", sortMode: state.sortMode };
+      return { grouping: "compact" };
     case "activity":
       return { grouping: "repository", sortMode: "activity" };
     case "repository":

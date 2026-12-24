@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { requestAppShortcut } from "@/lib/app-shortcuts";
+import { onSidebarViewChoice, type SidebarViewChoice } from "@/lib/sidebar-view-choices";
 import { agentMailStore, type AgentMailState } from "@/stores/agentMailStore";
 import { configStore, type ConfigState } from "@/stores/configStore";
 import { coordinatorActivityStore } from "@/stores/coordinatorActivityStore";
@@ -513,6 +514,25 @@ describe("leaving with the mouse", () => {
     fireEvent.pointerDown(await screen.findByRole("button", { name: /^Sort environments/ }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Compact" }));
     await findCompactIcons(2);
+  });
+
+  test("Full list asks for its sort even when it is already chosen, Compact asks for none", async () => {
+    installTwoMachines();
+    const choices: SidebarViewChoice[] = [];
+    const stop = onSidebarViewChoice((choice) => choices.push(choice));
+    try {
+      renderSidebar();
+      await findCompactIcons(2);
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Sidebar view: Compact" }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: "Full list" }));
+      expect(choices).toEqual([{ grouping: "repository" }, { environmentSortMode: "project" }]);
+      choices.length = 0;
+      fireEvent.pointerDown(await screen.findByRole("button", { name: /^Sort environments/ }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: "Compact" }));
+      expect(choices).toEqual([{ grouping: "compact" }]);
+    } finally {
+      stop();
+    }
   });
 
   test("a window naming no machines has it too", async () => {

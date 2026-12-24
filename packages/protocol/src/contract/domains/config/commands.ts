@@ -2,7 +2,7 @@
  * `config` commands (plan item 7005): the machine's settings (global and per
  * repository) and credentials, the desktop connection catalogue, the shared
  * client state (coordinator pane layouts, upstream merge checks, notice
- * dismissals) and Orkestrator's own permission rules.
+ * dismissals, sidebar view settings) and Orkestrator's own permission rules.
  *
  * Arguments follow `projects/commands.ts`: `asString` keys are
  * `Schema.String`, an `asRequiredBoolean` key is `Schema.Boolean`, and every
@@ -37,6 +37,7 @@ import {
   PermissionRulesSnapshotSchema,
   RepositoryConfigSchema,
   ResetGlobalSettingsResultSchema,
+  SidebarViewSettingsSnapshotSchema,
 } from "./models.js";
 
 const optionalUnknown = Schema.optionalKey(Schema.Unknown);
@@ -339,6 +340,36 @@ export const reconcileNoticeDismissalsCommand = defineCommand({
   critical: [],
 });
 
+/** The sidebar's sort menu choices; absent fields were never chosen. */
+export const getSidebarViewSettingsCommand = defineCommand({
+  domain: configDomain,
+  name: "get_sidebar_view_settings",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({}),
+  result: SidebarViewSettingsSnapshotSchema,
+  critical: [],
+});
+
+/**
+ * Saves the choices `settings` names and keeps the others. `onlyUnset` keeps
+ * stored ones too: the one-time import of a browser's own copy.
+ */
+export const updateSidebarViewSettingsCommand = defineCommand({
+  domain: configDomain,
+  name: "update_sidebar_view_settings",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    settings: optionalUnknown,
+    onlyUnset: Schema.optionalKey(Schema.Boolean),
+  }),
+  result: SidebarViewSettingsSnapshotSchema,
+  critical: [],
+});
+
 // --- Permission rules ---------------------------------------------------------
 
 export const listPermissionRulesCommand = defineCommand({
@@ -440,6 +471,8 @@ export const CONFIG_COMMANDS = [
   listNoticeDismissalsCommand,
   dismissNoticesCommand,
   reconcileNoticeDismissalsCommand,
+  getSidebarViewSettingsCommand,
+  updateSidebarViewSettingsCommand,
   listPermissionRulesCommand,
   deletePermissionRuleCommand,
   deleteProjectPermissionRulesCommand,

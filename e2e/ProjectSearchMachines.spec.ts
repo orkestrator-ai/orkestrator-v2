@@ -170,7 +170,12 @@ for (const mode of ["activity", "repository"] as const) {
       .getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on mbp3" })
       .click();
     await expect(sidebar.locator('[data-revealed="true"]')).toHaveCount(0);
-    await expect(headingButton).not.toHaveAttribute("aria-current");
+    // The list the user chose comes back with it.
+    await expect(page.getByRole("combobox", { name: "Sidebar view", exact: true })).toHaveValue(
+      mode,
+    );
+    if (mode === "activity") await expect(headingButton).toHaveCount(0);
+    else await expect(headingButton).not.toHaveAttribute("aria-current");
   });
 }
 

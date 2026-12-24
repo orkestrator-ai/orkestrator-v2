@@ -130,6 +130,65 @@ describe("client state storage", () => {
   });
 });
 
+describe("sidebar view settings", () => {
+  test("choices merge per field, are announced and survive a reopen", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      const changes: ResourceChange[] = [];
+      storage.addResourceChangeListener((change) => changes.push(change));
+      const state = storage.clientState;
+      expect(state.getSidebarViewSettings()).toEqual({ revision: 0, settings: {} });
+
+      state.updateSidebarViewSettings({ projectSortOrder: "manual" });
+      const merged = state.updateSidebarViewSettings({ grouping: "compact" });
+      expect(merged).toEqual({
+        revision: 2,
+        settings: { projectSortOrder: "manual", grouping: "compact" },
+      });
+      // The same choice again, or no choice this build knows, changes nothing.
+      expect(state.updateSidebarViewSettings({ grouping: "compact" })).toEqual(merged);
+      expect(state.updateSidebarViewSettings({ grouping: "tiles" as never })).toEqual(merged);
+      expect(
+        changes.filter((change) => change.resource === "sidebar-view-settings").map(({ id }) => id),
+      ).toEqual(["sidebar-view-settings", "sidebar-view-settings"]);
+
+      const reopened = new StorageService(dataDir);
+      await reopened.init();
+      expect(reopened.clientState.getSidebarViewSettings()).toEqual(merged);
+    });
+  });
+
+  test("a browser's import fills only what was never chosen", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const state = storage.clientState;
+      // An explicit default is a choice too.
+      state.updateSidebarViewSettings({ environmentSortMode: "project" });
+      expect(
+        state.updateSidebarViewSettings(
+          { environmentSortMode: "activity", environmentOrdering: "manual" },
+          true,
+        ).settings,
+      ).toEqual({ environmentSortMode: "project", environmentOrdering: "manual" });
+    });
+  });
+
+  test("the commands validate their input and answer the snapshot", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const commands = createCommandRegistry();
+      const context = { storage } as unknown as CommandContext;
+      const invoke = async (name: string, args: Record<string, unknown>) =>
+        commands.get(name)!(args, context);
+      await expect(invoke("update_sidebar_view_settings", { settings: "manual" })).rejects.toThrow(
+        "settings must be an object",
+      );
+      const saved = await invoke("update_sidebar_view_settings", {
+        settings: { projectSortOrder: "manual", activitySortOrder: "sideways" },
+      });
+      expect(saved).toEqual({ revision: 1, settings: { projectSortOrder: "manual" } });
+      expect(await invoke("get_sidebar_view_settings", {})).toEqual(saved);
+    });
+  });
+});
+
 describe("coordinator action marks", () => {
   test("marks are per conversation, idempotent, announced and never leak", async () => {
     await withTemporaryStorage(async (storage) => {

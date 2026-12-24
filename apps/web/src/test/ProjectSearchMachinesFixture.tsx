@@ -11,6 +11,7 @@ import { useMachineViews } from "@/components/federation/useMachineViews";
 import { FederatedActivityList } from "@/components/federation/FederatedSidebarSections";
 import { RepositoryEnvironmentList } from "@/components/federation/RepositoryEnvironmentList";
 import { onAppShortcut } from "@/lib/app-shortcuts";
+import { useShownSidebarView } from "@/lib/federation/shown-sidebar-view";
 import { isMachineShown } from "@/lib/federation/sidebar-layout";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
@@ -162,7 +163,7 @@ function SearchContent() {
   const reveal = useRevealMachineProject();
   const machines = useMachineViews();
   const ordering = useMachineViewStore((state) => state.environmentOrdering);
-  const sort = useUIChromeStore((state) => state.environmentSortMode);
+  const { sortMode: sort } = useShownSidebarView();
   const [selected, setSelected] = useState<string | null>(null);
   const [shortcutsOpened, setShortcutsOpened] = useState(0);
   useEffect(

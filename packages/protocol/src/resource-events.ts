@@ -103,6 +103,12 @@ export const RESOURCE_KINDS = [
    */
   "notice-dismissal",
   /**
+   * The sidebar's sort menu choices changed. The id is
+   * `sidebar-view-settings`; clients re-read `get_sidebar_view_settings`. A
+   * hint only.
+   */
+  "sidebar-view-settings",
+  /**
    * A coordinator conversation's manual action marks changed ("Mark done" in
    * the Actions panel). The id is the conversation id, with its `projectId`;
    * clients re-read `get_coordinator_action_marks`. A hint only.

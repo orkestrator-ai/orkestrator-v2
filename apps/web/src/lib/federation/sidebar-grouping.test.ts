@@ -10,25 +10,13 @@ import {
 describe("the rotation", () => {
   test("moves between the full list and compact, keeping the sort", () => {
     const available = { compact: true };
-    expect(nextSidebarView({ grouping: "repository", sortMode: "project" }, available)).toEqual({
-      grouping: "compact",
-      sortMode: "project",
-    });
-    expect(nextSidebarView({ grouping: "compact", sortMode: "project" }, available)).toEqual({
-      grouping: "repository",
-      sortMode: "project",
-    });
-    // Leaving compact returns to the activity list when that was the sort.
-    expect(nextSidebarView({ grouping: "compact", sortMode: "activity" }, available)).toEqual({
-      grouping: "repository",
-      sortMode: "activity",
-    });
+    // No sort in the request: leaving compact returns to the list it replaced.
+    expect(nextSidebarView("repository", available)).toEqual({ grouping: "compact" });
+    expect(nextSidebarView("compact", available)).toEqual({ grouping: "repository" });
   });
 
   test("has nowhere to go in the phone layout, which has no compact", () => {
-    expect(
-      nextSidebarView({ grouping: "repository", sortMode: "project" }, { compact: false }),
-    ).toBeNull();
+    expect(nextSidebarView("repository", { compact: false })).toBeNull();
   });
 });
 
@@ -56,22 +44,19 @@ describe("the menu", () => {
     expect(labels).not.toContain("By repository");
   });
 
-  test("maps each choice to a view, and refuses the retired groupings", () => {
-    const state = { grouping: "compact" as const, sortMode: "activity" as const };
-    expect(sidebarViewForChoice("repository", state)).toEqual({
+  test("maps each choice to what it asks for, and refuses the retired groupings", () => {
+    expect(sidebarViewForChoice("repository")).toEqual({
       grouping: "repository",
       sortMode: "project",
     });
-    expect(sidebarViewForChoice("activity", state)).toEqual({
+    expect(sidebarViewForChoice("activity")).toEqual({
       grouping: "repository",
       sortMode: "activity",
     });
-    expect(sidebarViewForChoice("compact", { ...state, sortMode: "project" })).toEqual({
-      grouping: "compact",
-      sortMode: "project",
-    });
+    // Compact has no list to sort, so choosing it is no choice of a sort.
+    expect(sidebarViewForChoice("compact")).toEqual({ grouping: "compact" });
     for (const retired of ["machine", "project", "nonsense"]) {
-      expect(sidebarViewForChoice(retired, state)).toBeNull();
+      expect(sidebarViewForChoice(retired)).toBeNull();
     }
   });
 

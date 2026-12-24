@@ -11,12 +11,11 @@ import { defineScopedService } from "@/lib/node-scope/scoped-service";
 import { windowScopeOf } from "@/lib/node-scope/window-scope";
 import { coordinatorDefersToCommandNode, windowGroupingFor } from "./window-grouping";
 import { openMachineWorkspace } from "./open-workspace";
+import { shownSidebarView } from "./shown-sidebar-view";
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { environmentDeletionFailure, repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { environmentStore } from "@/stores/environmentStore";
 import { portalStore } from "@/lib/portal/portal-store";
-import { useMachineViewStore } from "@/stores/machineViewStore";
-import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores/uiStore";
 
@@ -26,11 +25,8 @@ function currentWindowGrouping() {
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
       : false;
-  return windowGroupingFor(
-    useUIChromeStore.getState().environmentSortMode,
-    useMachineViewStore.getState().grouping,
-    phoneLayout,
-  );
+  const { sortMode, grouping } = shownSidebarView();
+  return windowGroupingFor(sortMode, grouping, phoneLayout);
 }
 
 export interface CommandNodeCoordinator {

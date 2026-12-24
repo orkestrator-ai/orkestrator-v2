@@ -1,9 +1,8 @@
 import { asWebModel, nativeSessions } from "@/lib/node-scope/domains/native-sessions";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import {
-  parseUsageLimitStopView,
-  type UsageLimitResumeAction,
-  type UsageLimitStopView,
+import type {
+  UsageLimitResumeAction,
+  UsageLimitStopView,
 } from "@orkestrator/protocol/usage-limit-resume";
 import type { PersistedAgentHandoff } from "@/types";
 import { commandBackendClient, type BackendClient } from "./client";
@@ -74,6 +73,10 @@ export function createAgentHandoffsApi(client: BackendClient) {
     requestId: string;
     action: UsageLimitResumeAction;
   }): Promise<UsageLimitStopView | null> {
+    // Loaded here because this client is on the startup path and only the native
+    // tab, which loads the module itself, calls it. First, so that a failed load
+    // changes nothing.
+    const { parseUsageLimitStopView } = await import("@orkestrator/protocol/usage-limit-resume");
     const { stop } = await native().set_native_agent_usage_limit_resume(input);
     return parseUsageLimitStopView(stop) ?? null;
   }

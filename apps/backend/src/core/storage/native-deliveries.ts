@@ -1376,7 +1376,13 @@ export class NativeAgentDeliveries {
       if (outcome.outcome === "unknown") {
         const updated: PersistedNativeAgentSession = {
           ...session,
-          pendingSteer: { ...pendingSteer, state: "unknown" },
+          pendingSteer: {
+            ...pendingSteer,
+            state: "unknown",
+            // Only the original send starts the wait for a late confirmation.
+            // After a Retry the user is already deciding.
+            ...(requirePending || pendingSteer.unconfirmedAt ? {} : { unconfirmedAt: nowIso() }),
+          },
           updatedAt: nowIso(),
         };
         await this.repos.nativeAgentSessions.saveNativeAgentSession(key, updated);

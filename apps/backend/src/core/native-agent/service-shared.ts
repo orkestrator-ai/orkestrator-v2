@@ -846,19 +846,6 @@ export function isTransientDispatchRefusal(error: unknown): boolean {
   );
 }
 
-/**
- * How long a parked dispatch gets to confirm itself before it becomes a choice.
- *
- * The common case is a lost acknowledgement, not a lost prompt: the provider
- * accepted the turn and its own dispatch journal can prove it on the next
- * projection read. Exposing the recovery card the instant the record exists
- * flashed a banner that then vanished on its own. Inside this window the
- * projection reports `reconciling` and the composer stays locked without an
- * action card; once it elapses the record is a genuine final failure and the
- * retry/discard choice is surfaced.
- */
-export const PARKED_DISPATCH_RECONCILE_GRACE_MS = 15_000;
-
 /** How long "no bridge is running" is trusted before it is re-probed. */
 export const ABSENT_BRIDGE_RECHECK_MS = 15_000;
 /**

@@ -22,6 +22,7 @@ import type { NativeAgentCatalogCache } from "./catalog-cache.js";
 import { lastAssistantModelRef } from "./composer-selection.js";
 import { nativeAgentPlatformPolicy } from "./platform-policy.js";
 import { limitNativeAgentCapabilities } from "./capability-limits.js";
+import { recoverableDispatchOf } from "./recoverable-dispatch.js";
 import { projectedRetiredDispatch } from "./retired-dispatch.js";
 import { ProgressiveReadPhaseTimer, monotonicMs } from "./progressive-metrics.js";
 import { nativeTerminalMessages } from "./terminal-messages.js";
@@ -142,6 +143,11 @@ export class NativeAgentProgressiveSessionState {
     timer: ProgressiveReadPhaseTimer,
     awaitModelCatalog: boolean,
   ): Promise<NativeAgentSessionStateView | null> {
+    const sendingSteers = () =>
+      this.host.sendingSteerIds?.(
+        nativeAgentSessionStorageKey(input.environmentId, input.agent, input.logicalSessionKey),
+      ) ?? [];
+    let sendingSteerIds = sendingSteers();
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
     const advertisedCapabilities = nativeCapabilities(input.agent);
@@ -208,13 +214,16 @@ export class NativeAgentProgressiveSessionState {
     // snapshot. A steer that began since has persisted its record under the
     // lease before delivering, so read it again rather than publish a state
     // that hides the request now blocking the composer.
-    const parked =
+    let parked: Awaited<ReturnType<typeof this.latestParkedRecord>> = resolved.session;
+    if (
       !input.seedSession &&
       !resolved.session.pendingDispatch &&
       !resolved.session.pendingSteer &&
       steerInFlight()
-        ? await this.latestParkedRecord(resolved.key, resolved.session)
-        : resolved.session;
+    ) {
+      sendingSteerIds = sendingSteers();
+      parked = await this.latestParkedRecord(resolved.key, resolved.session);
+    }
     const commandRevision = (snapshot as ProviderSessionStateSnapshot).commandCatalogueRevision;
     if (!input.seedSession && commandRevision !== undefined) {
       this.catalogs.observeCommandRevision(
@@ -334,6 +343,7 @@ export class NativeAgentProgressiveSessionState {
     }
     if (!input.seedSession) this.host.watchWaitingSteers(resolved.session);
     const asyncQuestionResponses = projectedAsyncQuestionResponses(resolved.session, queue);
+    const recoverableDispatch = recoverableDispatchOf(parked, this.host.now(), sendingSteerIds);
     const retiredDispatch = projectedRetiredDispatch(
       input.agent,
       resolved.session,
@@ -453,19 +463,7 @@ export class NativeAgentProgressiveSessionState {
         ? {}
         : { runtimeHealthAuthoritative: stateSnapshot.runtimeHealthAuthoritative }),
       notices,
-      ...(parked.pendingDispatch || parked.pendingSteer
-        ? {
-            recoverableDispatch: {
-              requestId: parked.pendingDispatch?.requestId ?? parked.pendingSteer!.requestId,
-              createdAt: parked.pendingDispatch?.createdAt ?? parked.pendingSteer!.createdAt,
-              kind: parked.pendingDispatch ? ("prompt" as const) : ("steer" as const),
-              status: this.context.parts.recoverableDispatchStatus(
-                parked.pendingDispatch?.createdAt ?? parked.pendingSteer!.createdAt,
-                parked.pendingDispatch ? "prompt" : "steer",
-              ),
-            },
-          }
-        : {}),
+      ...(recoverableDispatch ? { recoverableDispatch } : {}),
       ...(retiredDispatch ? { retiredDispatch } : {}),
       ...waitingSteersProjectionField(parked),
       ...(stateSnapshot.backgroundTasks ? { backgroundTasks: stateSnapshot.backgroundTasks } : {}),

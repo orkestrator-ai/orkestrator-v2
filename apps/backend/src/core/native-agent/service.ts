@@ -399,6 +399,11 @@ export class NativeAgentService {
   ): NativeAgentSessionProjection | null {
     return this.projections.cachedProjectionSnapshot(environmentId, agent, logicalSessionKey);
   }
+
+  /** The steers this backend is sending for one stored session, by request ID. */
+  sendingSteerIds(sessionKey: string): readonly string[] {
+    return this.promptQueues.sendingSteerIds(sessionKey);
+  }
   /** Projection-only model and command catalogues. */
   private readonly catalogs: NativeAgentCatalogCache;
   /** Renderer views of provider sessions and every cache behind them. */
@@ -785,6 +790,7 @@ export class NativeAgentService {
     this.projections = new NativeAgentTranscriptProjection({
       hasPendingSessionMutation: (key) => this.promptQueues.hasPendingSessionMutation(key),
       hasPendingSteerMutation: (key) => this.promptQueues.hasPendingSteerMutation(key),
+      sendingSteerIds: (key) => this.promptQueues.sendingSteerIds(key),
       storage,
       options,
       ...(this.permissionRules ? { permissionRules: this.permissionRules } : {}),

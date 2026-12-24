@@ -201,7 +201,7 @@ describe("native agent steer rejection", () => {
           state: "unknown",
         });
         await expect(service.getProjection(identity)).resolves.toMatchObject({
-          recoverableDispatch: { requestId, kind: "steer", status: "action-required" },
+          recoverableDispatch: { requestId, kind: "steer", status: "reconciling" },
         });
 
         lose = false;

@@ -16,6 +16,7 @@ import type {
   PersistedNativeAgentSession,
   Project,
 } from "../models.js";
+import { recoverableDispatchOf } from "../native-agent/index.js";
 import { environmentSettingsRevision, projectRevision } from "./revisions.js";
 
 /**
@@ -141,14 +142,9 @@ export function publicSessionSummary(
   session: PersistedNativeAgentSession | null,
   activity: PublicSessionActivity,
   pendingInteractionCount: number | null,
+  sendingSteerIds: readonly string[],
 ): PublicSessionSummary {
-  const pending = session?.pendingSteer
-    ? { requestId: session.pendingSteer.requestId, kind: "steer" as const }
-    : session?.pendingDispatch
-      ? { requestId: session.pendingDispatch.requestId, kind: "prompt" as const }
-      : null;
-  const createdAt = session?.pendingDispatch?.createdAt;
-  const parkedAgeMs = createdAt ? Date.now() - Date.parse(createdAt) : Number.POSITIVE_INFINITY;
+  const pending = session ? recoverableDispatchOf(session, Date.now(), sendingSteerIds) : undefined;
   const goal = session ? sessionGoal(session) : undefined;
   return {
     id: encodePublicSessionId(environmentId, tab.tabId),
@@ -160,11 +156,7 @@ export function publicSessionSummary(
     activity,
     latestRequestId: session?.dispatchedRequestIds?.at(-1) ?? null,
     recoverableDispatch: pending
-      ? {
-          ...pending,
-          status:
-            pending.kind === "prompt" && parkedAgeMs < 15_000 ? "reconciling" : "action-required",
-        }
+      ? { requestId: pending.requestId, kind: pending.kind, status: pending.status }
       : null,
     pendingInteractionCount,
     ...(goal ? { goal: goalStatusSummary(goal) } : {}),

@@ -592,28 +592,6 @@ describe("NativeAgentService", () => {
     );
   });
 
-  test("treats corrupt, future-dated, and steer parked records as action-required", async () => {
-    const now = Date.parse("2026-09-11T10:00:00.000Z");
-    await withService(
-      { prefix: "orkestrator-recoverable-status-", now: () => now },
-      async ({ service }) => {
-        const status = projectionInternals(service).recoverableDispatchStatus;
-
-        // Inside the grace window a prompt is still reconciling.
-        expect(status(new Date(now - 5_000).toISOString(), "prompt")).toBe("reconciling");
-        // Once the window elapses it becomes a decision.
-        expect(status(new Date(now - 15_000).toISOString(), "prompt")).toBe("action-required");
-        // A timestamp ahead of the service clock must not pin the record in
-        // reconciling for the length of the skew.
-        expect(status(new Date(now + 60_000).toISOString(), "prompt")).toBe("action-required");
-        // Corrupt timestamps fall back to a choice the user can act on.
-        expect(status("not-a-date", "prompt")).toBe("action-required");
-        // A steer never waits out the prompt reconcile grace.
-        expect(status(new Date(now - 1_000).toISOString(), "steer")).toBe("action-required");
-      },
-    );
-  });
-
   test("projects runtime advisories from the real HTTP bridge state path", async () => {
     const { provider } = httpProvider((url) => {
       if (url.endsWith("/session/create")) return Response.json({ sessionId: "cursor-session" });

@@ -27,12 +27,14 @@ stop_helpers() {
 # the runs still in the background fail, and can start no other helper.
 finish() {
   status=$?
-  trap - EXIT
   # Nothing cuts this short, neither a second signal nor a lost reader.
   trap '' HUP INT TERM PIPE
+  trap - EXIT
   # Nor a step that fails: bash fails even wait when it cannot write to stderr.
   set +e
   PATH=$host_path
+  # A watcher that is already stopping everything ends by itself without this.
+  rm -f "$fixture/running"
   [ -z "$watcher" ] || kill "$watcher" 2>/dev/null
   rm -rf "${fixture:?}/bin"
   wait
@@ -43,12 +45,21 @@ finish() {
 host_path=$PATH
 watcher=
 trap finish EXIT
-trap 'trap "" PIPE; echo "FAILED: stopped by a signal, such as at the time limit" || :; exit 1' HUP INT TERM PIPE
+trap 'trap "" HUP INT TERM PIPE; echo "FAILED: stopped by a signal, such as at the time limit" || :; exit 1' HUP INT TERM PIPE
 if [ "${3:-}" = owned ]; then
   # The whole group, because a shell acts on a signal only after the command
-  # that it waits for, and that may be what hangs.
+  # that it waits for, and that may be what hangs. A command that is only being
+  # started misses the signal, often on macOS, so repeat it until finish runs.
+  : >"$fixture/running"
   exec 3<&0 </dev/null
-  (read -r _ <&3 || :; kill -s TERM -- "-$$") >/dev/null 2>&1 &
+  (
+    read -r _ <&3 || :
+    trap '' TERM
+    while [ -e "$fixture/running" ]; do
+      kill -s TERM -- "-$$" || :
+      /bin/sleep 0.1
+    done
+  ) >/dev/null 2>&1 &
   watcher=$!
   exec 3<&-
 fi
@@ -258,8 +269,10 @@ if [ "$part" = hang ]; then
   # The first record names no group, so stopping that one fails.
   with_helper 2.43.0-beta
   echo 0 >p.0
-  echo "hangs with helper $(cat "p.$(helper_id)") in $fixture"
-  /bin/sleep 600
+  # What hangs outlives the first signal, on every host, as a command does that
+  # is only being started then.
+  hangs="hangs as $$ with helper $(cat "p.$(helper_id)") in $fixture"
+  sh -c 'trap "trap - TERM" TERM; echo "$1"; /bin/sleep 600; /bin/sleep 600' sh "$hangs"
   exit 1
 fi
 if [ "$part" = updates ] || [ "$part" = all ]; then

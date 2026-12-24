@@ -60,7 +60,8 @@ for (const shell of [["dash"], ["bash", "--posix"]]) {
       const stop = new AbortController();
       const child = startCheck("hang", shell, stop.signal);
       const stderr = new Response(child.stderr).text();
-      const { helper, fixture, rest } = await hanging(child.stdout);
+      const { check, helper, fixture, rest } = await hanging(child.stdout);
+      expect(check).toBe(String(child.pid));
       // What AbortSignal.timeout does in every other check, without its wait.
       const stopped = performance.now();
       stop.abort();
@@ -70,6 +71,7 @@ for (const shell of [["dash"], ["bash", "--posix"]]) {
       expect(output).toContain("FAILED: stopped by a signal");
       expect(output).toContain("FAILED: '0' names no process group");
       expect(await living(helper)).toEqual([]);
+      expect(await living(check)).toEqual([]);
       expect(existsSync(fixture)).toBe(false);
     },
     limit + cleanup,
@@ -83,13 +85,15 @@ for (const shell of [["dash"], ["bash", "--posix"]]) {
         { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "ignore" },
       );
       try {
-        const { helper, fixture } = await hanging(owner.stdout);
+        const { check, helper, fixture } = await hanging(owner.stdout);
         expect(await living(helper)).not.toEqual([]);
+        expect(await living(check)).not.toEqual([]);
         owner.kill("SIGKILL");
         await owner.exited;
-        // The fixture goes last, once every helper has been stopped.
+        // check.sh goes last, once it has stopped every helper and removed the fixture.
         const end = performance.now() + cleanup;
-        while (existsSync(fixture) && performance.now() < end) await Bun.sleep(50);
+        while ((await living(check)).length > 0 && performance.now() < end) await Bun.sleep(50);
+        expect(await living(check)).toEqual([]);
         expect(existsSync(fixture)).toBe(false);
         expect(await living(helper)).toEqual([]);
       } finally {
@@ -115,8 +119,9 @@ async function hanging(stdout: ReadableStream<Uint8Array>) {
   for (;;) {
     const { done, value } = await reader.read();
     text += decoder.decode(value, { stream: true });
-    const [, helper, fixture] = /^hangs with helper (\d+) in (.+)\n/m.exec(text) ?? [];
-    if (helper && fixture) return { helper, fixture, rest: rest(text) };
+    const [, check, helper, fixture] =
+      /^hangs as (\d+) with helper (\d+) in (.+)\n/m.exec(text) ?? [];
+    if (check && helper && fixture) return { check, helper, fixture, rest: rest(text) };
     if (done) throw new Error(`check.sh ended before it hung: ${text}`);
   }
 }

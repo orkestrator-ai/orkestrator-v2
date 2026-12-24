@@ -74,4 +74,9 @@
   pointer still on its cell. With the old loop the test failed as recorded;
   with the new loop it passed under the same step (macOS, `-g "remote terminal
   link"`, one run each).
+- **Regression step (2026-12-24):** the test now does this itself on every run.
+  Once the link shows the pointer, it sends the terminal screen a `mouseleave`
+  and hovers again. With the old same-point loop that second hover failed (one
+  run); with the new loop the test passed 3 of 3 (macOS, `-g "remote terminal
+  link" --repeat-each 3`).
 - **Stress:** none run; the evidence is the controlled reproduction above.

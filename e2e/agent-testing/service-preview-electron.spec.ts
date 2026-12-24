@@ -3147,13 +3147,20 @@ test("a remote terminal link opens the native localhost forward in a separate br
         )
         .catch(() => undefined);
       await expect(second.getByRole("dialog")).toHaveCount(0, { timeout: 30_000 });
-      await expect(async () => {
-        const bounds = await terminalScreen.boundingBox();
-        if (!bounds) throw new Error("Missing remote terminal screen");
-        await second.mouse.move(bounds.x + 15, bounds.y + bounds.height * 0.8);
-        await second.mouse.move(bounds.x + 15, bounds.y + 10);
-        await expect(terminalScreen).toHaveClass(/xterm-cursor-pointer/, { timeout: 1_000 });
-      }).toPass({ timeout: 15_000 });
+      const hoverLink = () =>
+        expect(async () => {
+          const bounds = await terminalScreen.boundingBox();
+          if (!bounds) throw new Error("Missing remote terminal screen");
+          await second.mouse.move(bounds.x + 15, bounds.y + bounds.height * 0.8);
+          await second.mouse.move(bounds.x + 15, bounds.y + 10);
+          await expect(terminalScreen).toHaveClass(/xterm-cursor-pointer/, { timeout: 1_000 });
+        }).toPass({ timeout: 15_000 });
+      await hoverLink();
+      // Lose that hover with the pointer still on its cell, as an overlay over
+      // the terminal would, so every run proves the retry can bring one back.
+      await terminalScreen.dispatchEvent("mouseleave");
+      await expect(terminalScreen).not.toHaveClass(/xterm-cursor-pointer/);
+      await hoverLink();
       await terminalScreen.click({ position: { x: 15, y: 10 }, modifiers: ["Control"] });
       const openedUrls = () =>
         s().app.evaluate(() => (globalThis as any).__previewExternalUrls as string[]);

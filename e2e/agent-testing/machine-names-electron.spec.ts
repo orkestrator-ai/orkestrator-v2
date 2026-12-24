@@ -8,7 +8,7 @@ import { _electron as electron } from "playwright";
 import type { OrkestratorElectronApi } from "../../apps/desktop/electron/preload-api";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { initializeProfile } from "../../apps/desktop/scripts/dev/profile-io";
-import { stopProcessGroup } from "../process-cleanup";
+import { stopProcessGroup, waitForExit, waitForStopped, withCleanup } from "../process-cleanup";
 import { closeElectronWithin } from "./design-electron-cleanup";
 import { recordElectronDiagnostics } from "./electron-diagnostics";
 import { expect, test } from "./electron-fixtures";
@@ -33,7 +33,15 @@ const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const packageRoot = path.join(repositoryRoot, "apps", "desktop");
 const electronExecutable = path.join(packageRoot, "node_modules", ".bin", "electron");
 const runId = process.env.ORKESTRATOR_AGENT_TEST_RUN_ID ?? "electron-smoke";
-const evidenceDir = path.join(repositoryRoot, "output", "agent-testing", runId, "machine-names");
+/** Inside the Electron suite's own output, the directory CI uploads (`electron-qualification.yml`). */
+const evidenceDir = path.join(
+  repositoryRoot,
+  "output",
+  "agent-testing",
+  runId,
+  "electron",
+  "machine-names",
+);
 
 const OLD_NICKNAME = "Old desk nickname";
 const OLD_UNREPORTED_NICKNAME = "Old rack nickname";
@@ -101,12 +109,12 @@ async function renameInSettings(page: Page, from: string, to: string): Promise<v
   await expect(page.getByText("Saved on the machine", { exact: true })).toHaveCount(0);
 }
 
+/** Rejects when the backend outlives SIGKILL, so its data directory is never removed silently. */
 async function stopLeaf(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) return;
-  const exited = new Promise((resolve) => child.once("exit", resolve));
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   child.kill("SIGTERM");
-  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
-  if (child.exitCode === null) child.kill("SIGKILL");
+  if (!(await waitForExit([child.pid], 5_000))) child.kill("SIGKILL");
+  await waitForStopped([child.pid], 5_000);
 }
 
 /** Sizes the native window's content, as a user resizing it would. */
@@ -181,73 +189,80 @@ test("an upgraded app shows and renames each machine by its own name, in every w
   await mkdir(evidenceDir, { recursive: true });
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "orkestrator-machine-names-"));
   const profileId = "electron-machine-names";
-  const { vite, url: rendererUrl } = await startVite(profileId, {
-    env: { ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot) },
-  });
-  // The backend binds its own gateway port (`gatewayPort` 0).
-  const profile = resolveRuntimeProfile({
-    repositoryRoot,
-    requestedId: profileId,
-    flavor: "agent-test",
-    rendererPort: Number(new URL(rendererUrl).port),
-    roots: {
-      developmentRoot: path.join(temporaryRoot, "dev"),
-      productionDataDir: path.join(temporaryRoot, "production"),
-      homeDir: temporaryRoot,
-    },
-  });
-  const profilePath = await initializeProfile(profile);
-  const title = (name: string) => `${profile.electronTitle} — ${name}`;
+  let vite: ChildProcess | null = null;
   let app: ElectronApplication | null = null;
   let leafChild: ChildProcess | null = null;
 
-  const isRenderer = (page: Page) => page.url().startsWith(rendererUrl);
-  const launch = async () => {
-    const launched = await electron.launch({
-      // A watchdog on launch, not a startup budget: a loaded host can take longer than 30 s.
-      timeout: 60_000,
-      executablePath: electronExecutable,
-      args: [...ELECTRON_TEST_SWITCHES, path.join(packageRoot, "dist", "electron", "main.js")],
-      cwd: repositoryRoot,
-      env: electronSpecEnvironment(process.env, {
-        ELECTRON_DEV: "1",
-        VITE_DEV_SERVER_URL: rendererUrl,
-        ORKESTRATOR_RUNTIME_PROFILE_FILE: profilePath,
-        // Off the desktop on macOS; titles, menus and page sizes are unaffected.
-        ...(process.platform === "darwin" ? { ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS: "1" } : {}),
-      }),
+  // Each handle is recorded as soon as it exists, so a failed setup step stops
+  // what the earlier ones started, and a failed cleanup fails the test.
+  await withCleanup(async () => {
+    const { vite: startedVite, url: rendererUrl } = await startVite(profileId, {
+      env: { ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot) },
     });
-    app = launched;
-    recordElectronDiagnostics(launched);
-    const startup = watchElectronStartup(launched);
-    dismissStartupDialogs(launched);
-    await expect.poll(() => launched.windows().some(isRenderer), { timeout: 60_000 }).toBe(true);
-    const page = launched.windows().find(isRenderer)!;
-    page.setDefaultTimeout(30_000);
-    await startup.waitForTitle(page, profile.electronTitle, { timeoutMs: 90_000 });
-    startup.dispose();
-    return { launched, page };
-  };
-  /** Opens a window on a saved machine and returns its page. */
-  const openWindow = async (launched: ElectronApplication, from: Page, connectionId: string) => {
-    const known = new Set(launched.windows());
-    await from.evaluate(
-      (id) => (globalThis as Globals).orkestrator.connections.openWindow(id),
-      connectionId,
-    );
-    const opened = () => launched.windows().find((page) => !known.has(page) && isRenderer(page));
-    await expect.poll(() => Boolean(opened()), { timeout: 60_000 }).toBe(true);
-    const page = opened()!;
-    page.setDefaultTimeout(30_000);
-    await expect(page.getByRole("button", { name: "Global settings", exact: true })).toBeVisible({
-      timeout: 60_000,
+    vite = startedVite;
+    // The backend binds its own gateway port (`gatewayPort` 0).
+    const profile = resolveRuntimeProfile({
+      repositoryRoot,
+      requestedId: profileId,
+      flavor: "agent-test",
+      rendererPort: Number(new URL(rendererUrl).port),
+      roots: {
+        developmentRoot: path.join(temporaryRoot, "dev"),
+        productionDataDir: path.join(temporaryRoot, "production"),
+        homeDir: temporaryRoot,
+      },
     });
-    return page;
-  };
+    const profilePath = await initializeProfile(profile);
+    const title = (name: string) => `${profile.electronTitle} — ${name}`;
 
-  try {
-    const leaf = await startLeaf(temporaryRoot, { name: "Studio" });
-    leafChild = leaf.child;
+    const isRenderer = (page: Page) => page.url().startsWith(rendererUrl);
+    const launch = async () => {
+      const launched = await electron.launch({
+        // A watchdog on launch, not a startup budget: a loaded host can take longer than 30 s.
+        timeout: 60_000,
+        executablePath: electronExecutable,
+        args: [...ELECTRON_TEST_SWITCHES, path.join(packageRoot, "dist", "electron", "main.js")],
+        cwd: repositoryRoot,
+        env: electronSpecEnvironment(process.env, {
+          ELECTRON_DEV: "1",
+          VITE_DEV_SERVER_URL: rendererUrl,
+          ORKESTRATOR_RUNTIME_PROFILE_FILE: profilePath,
+          // Off the desktop on macOS; titles, menus and page sizes are unaffected.
+          ...(process.platform === "darwin" ? { ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS: "1" } : {}),
+        }),
+      });
+      app = launched;
+      recordElectronDiagnostics(launched);
+      const startup = watchElectronStartup(launched);
+      dismissStartupDialogs(launched);
+      await expect.poll(() => launched.windows().some(isRenderer), { timeout: 60_000 }).toBe(true);
+      const page = launched.windows().find(isRenderer)!;
+      page.setDefaultTimeout(30_000);
+      await startup.waitForTitle(page, profile.electronTitle, { timeoutMs: 90_000 });
+      startup.dispose();
+      return { launched, page };
+    };
+    /** Opens a window on a saved machine and returns its page. */
+    const openWindow = async (launched: ElectronApplication, from: Page, connectionId: string) => {
+      const known = new Set(launched.windows());
+      await from.evaluate(
+        (id) => (globalThis as Globals).orkestrator.connections.openWindow(id),
+        connectionId,
+      );
+      const opened = () => launched.windows().find((page) => !known.has(page) && isRenderer(page));
+      await expect.poll(() => Boolean(opened()), { timeout: 60_000 }).toBe(true);
+      const page = opened()!;
+      page.setDefaultTimeout(30_000);
+      await expect(page.getByRole("button", { name: "Global settings", exact: true })).toBeVisible({
+        timeout: 60_000,
+      });
+      return page;
+    };
+
+    const leaf = await startLeaf(temporaryRoot, {
+      name: "Studio",
+      onSpawn: (child) => (leafChild = child),
+    });
 
     // Save the machine through the app, so its token is encrypted as a user's is.
     const before = await launch();
@@ -361,10 +376,14 @@ test("an upgraded app shows and renames each machine by its own name, in every w
     await resizeWindow(launched, localWindow, NARROW);
     await expectPopupLayout(localWindow, popup, 1);
     await localWindow.screenshot({ path: path.join(evidenceDir, "popup-narrow.png") });
-  } finally {
-    await closeElectronWithin(app).catch(() => undefined);
-    await stopProcessGroup(vite).catch(() => undefined);
-    if (leafChild) await stopLeaf(leafChild);
-    await rm(temporaryRoot, { recursive: true, force: true });
-  }
+  }, [
+    async () => void (await closeElectronWithin(app)),
+    async () => {
+      if (vite) await stopProcessGroup(vite);
+    },
+    async () => {
+      if (leafChild) await stopLeaf(leafChild);
+    },
+    () => rm(temporaryRoot, { recursive: true, force: true }),
+  ]);
 });

@@ -2149,7 +2149,8 @@ spec starts both). It sets
 `ORKESTRATOR_NATIVE_MENU_INPUT=1` (the runner's
 Xvfb display is an isolated desktop) and uploads
 `output/agent-testing/electron-qualification/electron` (the Playwright JSON
-report, traces and failure screenshots) for 14 days. The opt-in cases stay
+report, traces, failure screenshots and the machine settings screenshots in
+`machine-names/`) for 14 days. The opt-in cases stay
 skipped there: container environments, the transport CPU measurement and the
 macOS-only window cases. There is no macOS leg; macOS, live providers and
 Docker Desktop stay manual (to-do

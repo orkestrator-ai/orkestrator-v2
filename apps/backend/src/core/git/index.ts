@@ -66,6 +66,7 @@ export {
   type GitHubCliConfigSource,
   type GitHubCredentialSource,
 } from "./github-credentials.js";
+export { describeGitLockFailure } from "./lock-failure.js";
 export {
   type GitHubTransferContext,
   gitHubGitCredentials,

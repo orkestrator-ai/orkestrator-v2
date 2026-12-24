@@ -1,3 +1,5 @@
+import { GIT_FSMONITOR_DISABLED_ARGS, LOCK_FREE_GIT_READ_ARGS } from "../git/fsmonitor.js";
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, symlink, mkdir, readdir } from "node:fs/promises";
@@ -224,8 +226,8 @@ describe("environmentDetails fsmonitor fallback", () => {
             expect(executable).toBe("git");
             expect(options).toEqual({ timeoutMs: 20_000 });
             calls.push(argv);
-            const disabled = argv[0] === "-c";
-            const inner = disabled ? argv.slice(2) : argv;
+            const disabled = argv.includes("core.fsmonitor=false");
+            const inner = withoutGitReadFlags(argv);
             expect(inner.slice(0, 2)).toEqual(["-C", a.checkout]);
             const read = reads.findIndex(
               (read) => JSON.stringify(read) === JSON.stringify(inner.slice(2)),
@@ -248,8 +250,8 @@ describe("environmentDetails fsmonitor fallback", () => {
             truncated: oversized,
           });
           expect(calls).toHaveLength(4);
-          expect(calls.filter((call) => call[0] === "-c")).toEqual([
-            ["-c", "core.fsmonitor=false", "-C", a.checkout, ...args],
+          expect(calls.filter((call) => call.includes("core.fsmonitor=false"))).toEqual([
+            [...GIT_FSMONITOR_DISABLED_ARGS, ...LOCK_FREE_GIT_READ_ARGS, "-C", a.checkout, ...args],
           ]);
         } finally {
           command.mockRestore();
@@ -264,7 +266,7 @@ describe("environmentDetails fsmonitor fallback", () => {
       const command = spyOn(shell, "runCommand").mockImplementation(
         async (_executable, argv = []) => {
           calls.push(argv);
-          const inner = argv[0] === "-c" ? argv.slice(2) : argv;
+          const inner = withoutGitReadFlags(argv);
           if (JSON.stringify(inner.slice(2)) === JSON.stringify(args)) throw exhausted;
           return { stdout: "", stderr: "" };
         },
@@ -274,8 +276,8 @@ describe("environmentDetails fsmonitor fallback", () => {
           a.files.environmentDetails({ environmentId: "e1", include: ["diff"] }),
         ).rejects.toBe(exhausted);
         expect(calls).toHaveLength(4);
-        expect(calls.filter((call) => call[0] === "-c")).toEqual([
-          ["-c", "core.fsmonitor=false", "-C", a.checkout, ...args],
+        expect(calls.filter((call) => call.includes("core.fsmonitor=false"))).toEqual([
+          [...GIT_FSMONITOR_DISABLED_ARGS, ...LOCK_FREE_GIT_READ_ARGS, "-C", a.checkout, ...args],
         ]);
       } finally {
         command.mockRestore();

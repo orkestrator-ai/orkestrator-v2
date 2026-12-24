@@ -13,6 +13,7 @@ import { canFastForwardUpstream } from "@orkestrator/protocol/coordinator-upstre
 import { CommandFailedError, runCommand } from "./shell.js";
 import {
   backgroundBranchFetchRefspec,
+  describeGitLockFailure,
   isMissingRemoteRefFailure,
   NO_TAGS,
   NO_WRITE_FETCH_HEAD,
@@ -98,6 +99,35 @@ function gitError(operation: ProjectGitError["operation"], error: unknown): Proj
     occurredAt: new Date().toISOString(),
     retryable: true,
   };
+}
+
+/** {@link gitError} for a command that changes the checkout, which a lock file can refuse. */
+async function checkoutGitError(
+  operation: "sync" | "switch",
+  error: unknown,
+): Promise<ProjectGitError> {
+  const failure = gitError(operation, error);
+  const lock = await describeGitLockFailure(error);
+  if (!lock) return failure;
+  // Both fields: clients prefer `stderr`, and the thrown error carries `message`.
+  const message = cleanErrorText(lock);
+  return { ...failure, message, stderr: message };
+}
+
+/**
+ * The previous error, unless it is a failed update the checkout has since
+ * outlived: it caught up some other way, or is on another branch now.
+ */
+function retainedError(
+  previous: ProjectGitStatus | undefined,
+  branch: string | null,
+  behind: number | null,
+): ProjectGitError | null {
+  const error = previous?.lastError ?? null;
+  if (!previous || error?.operation !== "sync") return error;
+  // Never known to be behind (an unreachable remote): not evidence either way.
+  const caughtUp = (previous.behind ?? 0) > 0 && (behind ?? 0) === 0;
+  return caughtUp || previous.branch !== branch ? null : error;
 }
 
 type Operation = ProjectGitStatus["operationState"];
@@ -627,7 +657,7 @@ export class ProjectGitService {
       operationState: this.fetching.has(projectId) ? "fetching" : "idle",
       repositoryOperationBlockedReason: blockedReason,
       branches,
-      lastError: previous?.lastError ?? null,
+      lastError: retainedError(previous, branch, upstreamName ? behind : null),
     };
   }
 
@@ -895,7 +925,13 @@ export class ProjectGitService {
         });
         refreshed.remoteState = fetchError ? "stale" : "fresh";
         if (!fetchError) refreshed.fetchedAt = new Date().toISOString();
-        refreshed.lastError = fetchError;
+        // A fetch says nothing about a failed update: until the checkout catches
+        // up, clearing it would leave "N commits behind" with no reason.
+        refreshed.lastError =
+          fetchError ??
+          (refreshed.lastError?.operation === "sync" && (refreshed.behind ?? 0) > 0
+            ? refreshed.lastError
+            : null);
         return this.persist(projectId, refreshed);
       });
     })().finally(() => {
@@ -1131,7 +1167,7 @@ export class ProjectGitService {
           return this.persist(projectId, refreshed, state === "syncing" ? "upstream" : "switch");
         } catch (error) {
           const refreshed = await this.readStatus(projectId, root, before).catch(() => before);
-          const lastError = gitError(state === "syncing" ? "sync" : "switch", error);
+          const lastError = await checkoutGitError(state === "syncing" ? "sync" : "switch", error);
           refreshed.operationState = "idle";
           refreshed.lastError = lastError;
           await this.persist(projectId, refreshed);
@@ -1232,7 +1268,7 @@ export class ProjectGitService {
     } catch (error) {
       const refreshed = await this.readStatus(projectId, root, before).catch(() => before);
       refreshed.operationState = this.fetching.has(projectId) ? "fetching" : "idle";
-      refreshed.lastError = gitError("sync", error);
+      refreshed.lastError = await checkoutGitError("sync", error);
       await this.persist(projectId, refreshed);
       throw new Error(refreshed.lastError.message);
     }

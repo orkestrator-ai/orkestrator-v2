@@ -636,6 +636,14 @@ These reads already had timeouts; on a timeout each now retries once with
 - the delegated container's cleanliness check (`commands/environment.ts`,
   `reconcileContainerDelegationBase`, 30 s).
 
+Both the read and its retry run with `--no-optional-locks` and
+`diff.autoRefreshIndex=false` (`LOCK_FREE_GIT_READ_ARGS`, added by
+`retryGitWithoutFsmonitorOnTimeout`). A plain `git status` or `git diff` may
+rewrite the index, and one killed at its timeout while holding `index.lock`
+leaves the file behind. On 2026-12-22 a project checkout's status read hung in
+the kernel and died with the host; its lock then refused every fast-forward for
+a day.
+
 Index operations and reads that scan the working tree can consult the daemon,
 including `status`, working-tree `diff`/`diff-index` and untracked `ls-files`.
 `rev-parse`, `show`, `log`, commit-to-commit diffs and index-only

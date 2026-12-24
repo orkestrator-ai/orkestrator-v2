@@ -1,3 +1,4 @@
+import { withoutGitReadFlags } from "../git/git-read-test-support.js";
 import {
   afterAll,
   afterEach,
@@ -1953,7 +1954,7 @@ describe("project coordinator", () => {
     const calls: string[][] = [];
     const execute = mock(async (_command: string, args: string[]) => {
       calls.push(args);
-      const gitCommand = args[5];
+      const gitCommand = withoutGitReadFlags(args.slice(5))[0];
       if (gitCommand === "cat-file") return { stdout: "", stderr: "" };
       if (gitCommand === "rev-parse") return { stdout: `${"a".repeat(40)}\n`, stderr: "" };
       if (gitCommand === "branch") return { stdout: "main\n", stderr: "" };
@@ -2000,7 +2001,7 @@ describe("project coordinator", () => {
         { branch: "delegated", delegationBaseCommit: commit },
         "container-1",
         async (_command, args) => {
-          const gitCommand = args[5];
+          const gitCommand = withoutGitReadFlags(args.slice(5))[0];
           if (gitCommand === "rev-parse") return { stdout: `${"a".repeat(40)}\n`, stderr: "" };
           if (gitCommand === "branch") return { stdout: "main\n", stderr: "" };
           if (gitCommand === "status") return { stdout: "modified\n", stderr: "" };

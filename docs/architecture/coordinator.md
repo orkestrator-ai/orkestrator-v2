@@ -2474,8 +2474,13 @@ The toolbar shows the canonical path, branch, upstream freshness, ahead/behind
 state, local changes, and any retained Git error. On a phone it is a single
 line that never wraps: **?**, Refresh, the branch, its status, Sync when it
 applies, and Pause. The branch and status shorten to fit, and the **?** menu
-shows both in full. **Refresh** fetches remote
-state. **Sync** performs only a fast-forward pull. Branch switching and sync are
+shows both in full. The status is green only when the checkout has nothing to
+bring in. A failed update (**Update failed**) stays shown, with its reason,
+until the checkout catches up or changes branch: a later successful fetch does
+not clear it, though a failed one replaces it. When a Git `.lock` file is what
+refused the update, the reason names the file and, once it is ten minutes old,
+since when; Orkestrator never deletes it, because a live Git process may own it
+(`git/lock-failure.ts`). **Refresh** fetches remote state. **Sync** performs only a fast-forward pull. Branch switching and sync are
 disabled for conflicted repositories, an ongoing merge or rebase, an occupied
 worktree branch, or an active coordinator turn. A dirty checkout blocks sync,
 but the branch picker remains available and asks the user to confirm discarding

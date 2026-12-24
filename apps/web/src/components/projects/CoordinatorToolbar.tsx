@@ -1,6 +1,15 @@
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { useState } from "react";
-import { CheckCircle2, GitBranch, Pause, RefreshCw, RotateCcw } from "lucide-react";
+import {
+  ArrowDown,
+  CheckCircle2,
+  GitBranch,
+  Pause,
+  RefreshCw,
+  RotateCcw,
+  TriangleAlert,
+  type LucideIcon,
+} from "lucide-react";
 import type {
   CoordinatorSnapshot,
   ProjectGitStatus,
@@ -52,6 +61,16 @@ function gitSummary(status: ProjectGitStatus | null): string {
   if ((status.behind ?? 0) > 0) return `${status.behind} commits behind`;
   if ((status.ahead ?? 0) > 0) return `${status.ahead} commits ahead`;
   return "Up to date";
+}
+
+/** Green only with nothing to bring in: a successful fetch can still find the checkout behind. */
+function gitSummaryMark(
+  status: ProjectGitStatus | null,
+): { icon: LucideIcon; tone: string } | null {
+  if (status?.lastError) return { icon: TriangleAlert, tone: "text-amber-300" };
+  if (status?.remoteState !== "fresh") return null;
+  if ((status.behind ?? 0) > 0) return { icon: ArrowDown, tone: "" };
+  return { icon: CheckCircle2, tone: "text-success" };
 }
 
 interface CoordinatorToolbarProps {
@@ -123,6 +142,7 @@ export function CoordinatorToolbar({
     : null;
   const home = snapshot.workspace.projectId === ORKESTRATOR_WORKSPACE_ID;
   const gitError = coordinatorGitErrorText(git);
+  const summaryMark = gitSummaryMark(git);
   // A phone gives the toolbar one line: the badge's content moves into the "?"
   // menu, and Refresh sits beside it. Orkestrator's home has no "?" and little
   // else in the row, so it keeps the badge.
@@ -237,11 +257,11 @@ export function CoordinatorToolbar({
                 className={cn(
                   "text-xs text-muted-foreground",
                   compact && "flex min-w-8 items-center",
-                  git?.remoteState === "fresh" && !git.lastError && "text-success",
+                  summaryMark?.tone,
                 )}
               >
-                {git?.remoteState === "fresh" && !git.lastError ? (
-                  <CheckCircle2 className="mr-1 inline size-3.5 shrink-0" />
+                {summaryMark ? (
+                  <summaryMark.icon className="mr-1 inline size-3.5 shrink-0" />
                 ) : null}
                 <span className={cn(compact && "truncate")}>{gitSummary(git)}</span>
               </span>
@@ -306,7 +326,10 @@ export function CoordinatorToolbar({
         ) : null}
         {blocked && switchBlocked ? <p className="mt-1 text-xs text-amber-300">{blocked}</p> : null}
         {gitError && gitError !== announcedError ? (
-          <CoordinatorErrorDetails label="Repository error" message={gitError} />
+          <CoordinatorErrorDetails
+            label={git?.lastError?.operation === "sync" ? "Update failed" : "Repository error"}
+            message={gitError}
+          />
         ) : null}
         {!snapshot.controlMcp.enabled || !snapshot.controlMcp.running ? (
           <p className="mt-1 text-xs text-amber-300">

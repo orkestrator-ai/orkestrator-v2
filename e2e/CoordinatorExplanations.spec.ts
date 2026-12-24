@@ -137,6 +137,32 @@ test("a phone keeps the whole toolbar on one line, with the badge's content behi
   }
 });
 
+test("the checkout status is green only when current, and a failed update says why", async ({
+  page,
+}, testInfo) => {
+  const summary = page.locator("[data-coordinator-git-summary]");
+  for (const git of ["up-to-date", "behind", "update-failed"]) {
+    await page.goto(`/coordinator-explanations?git=${git}`);
+    await expect(summary).toContainText(git === "up-to-date" ? "Up to date" : "59 commits behind");
+    await expect(summary.locator("svg")).toBeVisible();
+    await expect(summary).toHaveClass(
+      git === "up-to-date" ? /text-success/ : /^(?!.*text-success)/,
+    );
+    const failure = page.getByText("Update failed", { exact: true });
+    await expect(failure).toHaveCount(git === "update-failed" ? 1 : 0);
+    if (git === "update-failed") {
+      await failure.click();
+      await expect(page.getByText(/delete the file and sync again/)).toBeInViewport();
+    }
+    await page.screenshot({
+      path: path.resolve(
+        `output/visual-previews/coordinator-checkout-${git}-${testInfo.project.name}.png`,
+      ),
+      clip: { x: 0, y: 0, width: page.viewportSize()!.width, height: 200 },
+    });
+  }
+});
+
 test("coordinator placeholder stays above controls and recovers after clearing", async ({
   page,
 }, testInfo) => {

@@ -216,6 +216,35 @@ describe("fast-forwarding to the upstream already fetched", () => {
     ).toBeNull();
   });
 
+  test("a failed update stays explained through later fetches until the checkout catches up", async () => {
+    const service = new ProjectGitService(storage);
+    const lock = path.join(checkout, ".git", "index.lock");
+    await fs.writeFile(lock, "");
+    const left = Date.parse("2026-12-22T12:47:35Z") / 1000;
+    await fs.utimes(lock, left, left);
+    await fs.writeFile(release, "success");
+
+    const failure = await service.sync(projectId).then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    expect(failure).toContain("left since 2026-12-22 12:47 UTC");
+    expect(failure).toContain("index.lock");
+    // The success this used to hide behind: the fetch works, the update does not.
+    for (const intent of ["background", "manual"] as const) {
+      expect(await service.fetch(projectId, true, intent)).toMatchObject({
+        remoteState: "fresh",
+        behind: 2,
+        lastError: { operation: "sync", message: failure, stderr: failure },
+      });
+    }
+
+    // Caught up outside Orkestrator: a plain status read drops the old failure.
+    await fs.unlink(lock);
+    await git(["merge", "-q", "--ff-only", "origin/main"]);
+    expect(await service.status(projectId)).toMatchObject({ behind: 0, lastError: null });
+  });
+
   test("leaves an uncommitted, diverged or busy checkout alone", async () => {
     const service = new ProjectGitService(storage);
     const head = await git(["rev-parse", "HEAD"]);

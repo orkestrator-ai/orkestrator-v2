@@ -90,6 +90,10 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/agent-handoff.ts",
   // The goal loop's rules; startup reads only `native-agent-goal-platforms.ts`.
   "../../../packages/protocol/src/native-agent-goal.ts",
+  // The stop view's parser and, behind it, the account auto-switch rules: the
+  // resume card brings them with the agent tab, and its command loads them.
+  "../../../packages/protocol/src/usage-limit-resume.ts",
+  "../../../packages/protocol/src/agent-account-auto-switch.ts",
   // Scheduled-job time rules; a prompt dispatch loads them for the zone (`hostTimeZone`).
   "../../../packages/protocol/src/schedule-time.ts",
   "lib/chat/native-message-adapters.ts",
@@ -260,6 +264,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * The failing-checks branch merged with main at 5351339ce (all of these
  * repairs) measures 875 modules and 7,545,414 bytes, under the unchanged
  * budget.
+ * Main at ab6d099b4 measured 890 modules and 7,654,906 bytes, over both.
+ * Loading the usage-limit stop parser (`usage-limit-resume.ts` and the
+ * auto-switch rules it imports, 44 KB) with the one command that reads a stop
+ * left 888 modules and 7,610,839 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

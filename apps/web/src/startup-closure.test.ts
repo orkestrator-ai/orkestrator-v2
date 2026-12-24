@@ -265,6 +265,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * The failing-checks branch merged with main at 5351339ce (all of these
  * repairs) measures 875 modules and 7,545,414 bytes, under the unchanged
  * budget.
+ * Main at ef4a1752a measured 890 modules and 7,654,906 bytes, over both.
+ * Loading the host update banner just after first paint (it renders nothing
+ * and reads the update job when it mounts) left 887 modules and 7,644,705
+ * bytes with the steer recovery branch it was repaired on, under the
+ * unchanged budget.
  * Main at ab6d099b4 measured 890 modules and 7,654,906 bytes, over both.
  * Loading the host update banner (three modules, about 11 KB), which renders
  * nothing and reads the update when it mounts, just after first paint left 887
@@ -275,6 +280,8 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * and about 7,611,000 bytes, under the unchanged budget.
  * The nightly test fixes branch merged with main at 7b3a69fa8 (both repairs)
  * measures 885 modules and 7,600,838 bytes, under the unchanged budget.
+ * The steer recovery branch merged with main at e38669f24 (both repairs)
+ * measures 885 modules and 7,601,025 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

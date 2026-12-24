@@ -39,6 +39,8 @@ export interface ResolvedSession {
   logicalSessionKey: string;
   storageKey: string;
   record: PersistedNativeAgentSession | null;
+  /** The steers being sent when `record` was read. */
+  sendingSteerIds: readonly string[];
 }
 
 /**
@@ -142,6 +144,7 @@ export async function resolveSession(
     tab.agent,
     logicalSessionKey,
   );
+  const sendingSteerIds = sendingSteers(context, storageKey);
   const record = await storage.getNativeAgentSession(storageKey);
   return {
     sessionId: target.sessionId,
@@ -151,7 +154,16 @@ export async function resolveSession(
     logicalSessionKey,
     storageKey,
     record: record && record.environmentId === target.environmentId ? record : null,
+    sendingSteerIds,
   };
+}
+
+/** Read before the record they describe (`recoverableDispatchOf`). */
+function sendingSteers(
+  context: Pick<PublicActionContext, "command">,
+  storageKey: string,
+): readonly string[] {
+  return context.command.nativeAgents?.sendingSteerIds?.(storageKey) ?? [];
 }
 
 /**
@@ -222,6 +234,7 @@ export async function loadSessionSummary(
       session.agent,
       session.logicalSessionKey,
     ),
+    session.sendingSteerIds,
   );
 }
 
@@ -236,9 +249,9 @@ export async function listSessionSummaries(
   const summaries: PublicSessionSummary[] = [];
   for (const tab of tabs) {
     const logicalSessionKey = nativeTabLogicalSessionKey(environmentId, tab.tabId);
-    const record = await storage.getNativeAgentSession(
-      nativeAgentSessionStorageKey(environmentId, tab.agent, logicalSessionKey),
-    );
+    const storageKey = nativeAgentSessionStorageKey(environmentId, tab.agent, logicalSessionKey);
+    const sendingSteerIds = sendingSteers(context, storageKey);
+    const record = await storage.getNativeAgentSession(storageKey);
     summaries.push(
       publicSessionSummary(
         environmentId,
@@ -250,6 +263,7 @@ export async function listSessionSummaries(
           "indicator",
         ),
         cachedInteractionCount(context, environmentId, tab.agent, logicalSessionKey),
+        sendingSteerIds,
       ),
     );
   }

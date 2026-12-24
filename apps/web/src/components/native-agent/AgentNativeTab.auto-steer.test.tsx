@@ -32,6 +32,7 @@ import {
   resetSonnerMocks,
 } from "../../../../../tests/mocks/sonner";
 import { appCommandStore } from "@/test/app-command-store";
+import { holdTimeouts } from "./held-timeouts.test-support";
 
 const realHandoffSnapshot = { ...realAgentHandoff };
 const emptyMessages: NativeMessage[] = [];
@@ -511,6 +512,97 @@ test("a prepared initial prompt waits for idle without auto-steering", async () 
   expect(steerNativeAgentQueuedPromptMock).not.toHaveBeenCalled();
   expect(enqueuePromptQueueMessageMock).not.toHaveBeenCalled();
   expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+});
+
+test("an auto-steer still being sent shows no warning, and says so only once it lasts", async () => {
+  setAutoSteer(true);
+  const delay = holdTimeouts(2_000);
+  const answer = Promise.withResolvers<NativeAgentSessionActionOutcome>();
+  steerNativeAgentQueuedPromptMock.mockImplementationOnce(() => answer.promise);
+  try {
+    const tabId = "tab-steer-in-flight";
+    await sendWhileRunning(tabId, "also update the docs");
+    await waitFor(() => expect(steerNativeAgentQueuedPromptMock).toHaveBeenCalledTimes(1));
+    const sessionKey = createSessionKey("env-1", tabId);
+    const publish = (extras: typeof projectionExtras) => {
+      projectionExtras = extras;
+      const store = appCommandStore(nativeAgentProjectionStore).getState();
+      const { recoverableDispatch: _settled, ...current } = store.projections.get(sessionKey)!;
+      act(() =>
+        store.setProjection(sessionKey, {
+          ...current,
+          ...extras,
+          revision: current.revision + 1,
+        } as typeof current),
+      );
+    };
+    // The record is saved before the provider answers, so a poll reads it.
+    publish({
+      recoverableDispatch: {
+        requestId: "steer-1",
+        kind: "steer",
+        createdAt: "2026-11-03T12:00:00Z",
+        status: "reconciling",
+      },
+    });
+    const warning = () => screen.queryByRole("button", { name: "Retry steer" });
+    const progress = () => screen.queryByText(/Confirming delivery with/);
+    expect(warning() === null && progress() === null).toBe(true);
+    act(() => delay.elapse());
+    expect(progress() === null).toBe(false);
+    expect(warning() === null).toBe(true);
+
+    publish({});
+    await act(async () => answer.resolve({ outcome: "applied" }));
+    await waitFor(() => expect(progress() === null).toBe(true));
+    expect(warning() === null).toBe(true);
+  } finally {
+    delay.restore();
+  }
+});
+
+test("a second unconfirmed steer waits its own delay before the tab mentions it", async () => {
+  setAutoSteer(true);
+  const delay = holdTimeouts(2_000);
+  try {
+    const tabId = "tab-steer-back-to-back";
+    await sendWhileRunning(tabId, "also update the docs");
+    await waitFor(() => expect(steerNativeAgentQueuedPromptMock).toHaveBeenCalledTimes(1));
+    const sessionKey = createSessionKey("env-1", tabId);
+    const park = (requestId: string) => {
+      projectionExtras = {
+        recoverableDispatch: {
+          requestId,
+          kind: "steer",
+          createdAt: "2026-11-03T12:00:00Z",
+          status: "reconciling",
+        },
+      };
+      const store = appCommandStore(nativeAgentProjectionStore).getState();
+      const current = store.projections.get(sessionKey)!;
+      act(() =>
+        store.setProjection(sessionKey, {
+          ...current,
+          ...projectionExtras,
+          revision: current.revision + 1,
+        } as typeof current),
+      );
+    };
+    const progress = () => screen.queryByText(/Confirming delivery with/);
+    park("steer-1");
+    await waitFor(() => expect(delay.pending()).toBeGreaterThan(0));
+    act(() => delay.elapse());
+    expect(progress() === null).toBe(false);
+
+    // The first settled and the next parked inside the row's minimum time.
+    park("steer-2");
+    expect(progress() === null).toBe(true);
+    expect(delay.pending()).toBeGreaterThan(0);
+    act(() => delay.elapse());
+    expect(progress() === null).toBe(false);
+  } finally {
+    delay.restore();
+  }
 });
 
 test("an unknown auto-steer rehydrates backend recovery without restoring or resending the draft", async () => {

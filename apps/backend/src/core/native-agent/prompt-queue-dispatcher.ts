@@ -149,6 +149,8 @@ export class NativeAgentPromptQueueDispatcher {
   private readonly pendingSessionMutations = new Map<string, number>();
   /** The subset of {@link pendingSessionMutations} that deliver a steer; same keys, same bound. */
   private readonly pendingSteerMutations = new Map<string, number>();
+  /** Steers being sent for the first time, per session; each is one admitted mutation above. */
+  private readonly sendingSteers = new Map<string, string[]>();
 
   /** Make waiting user work visible before it can acquire the publication fence. */
   withSessionMutationFence<T>(
@@ -290,6 +292,42 @@ export class NativeAgentPromptQueueDispatcher {
   /** Whether a steer for this session is waiting for, or holding, its lease. */
   hasPendingSteerMutation(sessionKey: string): boolean {
     return this.pendingSteerMutations.has(sessionKey);
+  }
+
+  /**
+   * Send a steer for the first time, visible to {@link sendingSteerIds} until
+   * its outcome is stored. A Retry is not marked: the user is already deciding.
+   */
+  withSteerSend<T>(
+    input: NativeAgentProjectionInput,
+    requestId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const key = nativeAgentSessionStorageKey(
+      input.environmentId,
+      input.agent,
+      input.logicalSessionKey,
+    );
+    return this.withSessionMutationIntent(
+      input,
+      async () => {
+        this.sendingSteers.set(key, [...(this.sendingSteers.get(key) ?? []), requestId]);
+        try {
+          return await this.withSessionWorkFence(input, operation);
+        } finally {
+          const remaining = [...(this.sendingSteers.get(key) ?? [])];
+          remaining.splice(remaining.indexOf(requestId), 1);
+          if (remaining.length > 0) this.sendingSteers.set(key, remaining);
+          else this.sendingSteers.delete(key);
+        }
+      },
+      { steer: true },
+    );
+  }
+
+  /** The steers this process is sending, or about to send, for the first time. */
+  sendingSteerIds(sessionKey: string): readonly string[] {
+    return this.sendingSteers.get(sessionKey) ?? [];
   }
 
   /** One observed pass over every queue; the timer-driven sweep. */

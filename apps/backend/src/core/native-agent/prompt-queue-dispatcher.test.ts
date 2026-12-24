@@ -167,6 +167,25 @@ describe("NativeAgentPromptQueueDispatcher session work fences", () => {
     expect(dispatcher.hasPendingSessionMutation(sessionKey)).toBe(false);
   });
 
+  test("a steer reads as being sent from its wait behind the fence until its send ends", async () => {
+    const { dispatcher } = harness();
+    const holder = deferred();
+    const held = dispatcher.withSessionWorkFence(identity, () => holder.promise);
+    const first = dispatcher.withSteerSend(identity, "steer-1", async () => "sent");
+    const second = dispatcher.withSteerSend(identity, "steer-2", async () => {
+      expect(dispatcher.sendingSteerIds(sessionKey)).toEqual(["steer-2"]);
+      throw new Error("lost");
+    });
+    expect(dispatcher.sendingSteerIds(sessionKey)).toEqual(["steer-1", "steer-2"]);
+    expect(dispatcher.hasPendingSteerMutation(sessionKey)).toBe(true);
+    holder.resolve();
+    await held;
+    await expect(first).resolves.toBe("sent");
+    await expect(second).rejects.toThrow("lost");
+    expect(dispatcher.sendingSteerIds(sessionKey)).toEqual([]);
+    expect(dispatcher.hasPendingSteerMutation(sessionKey)).toBe(false);
+  });
+
   test("mutation admission refuses a new session past 1,024 waiting keys", async () => {
     const { dispatcher } = harness();
     const release = deferred();

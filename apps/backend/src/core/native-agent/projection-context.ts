@@ -218,6 +218,8 @@ export interface NativeAgentTranscriptProjectionHost {
   hasPendingSessionMutation(sessionKey: string): boolean;
   /** Whether a steer delivery is waiting for, or holding, the session lease. */
   hasPendingSteerMutation?(sessionKey: string): boolean;
+  /** The steers being sent for the first time (`recoverable-dispatch.ts`). */
+  sendingSteerIds?(sessionKey: string): readonly string[];
   /** Last provider-owned activity; read without touching the provider. */
   observedActivity(
     sessionKey: string,

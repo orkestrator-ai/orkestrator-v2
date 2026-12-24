@@ -350,8 +350,6 @@ export class NativeAgentTranscriptProjection {
       ...this.parts.forTesting(),
       quietObservationFlag: (session: PersistedNativeAgentSession) =>
         this.parts.quietObservationFlag(session),
-      recoverableDispatchStatus: (createdAt: string, kind?: "prompt" | "steer") =>
-        this.parts.recoverableDispatchStatus(createdAt, kind),
       projectionEpochs: this.projectionEpochs,
       stateTokenHashCount: () => this.sessionState.stateTokenHashCount(),
       invalidateProjection: (key: string) => this.invalidateProjection(key),

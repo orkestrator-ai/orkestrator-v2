@@ -1,7 +1,6 @@
 import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { bugReportInitialApprovalMode, validBugReportApprovalMode } from "../bug-report-runtime.js";
-import * as shared from "./service-shared.js";
 import type {
   NativeAgentComposerState,
   NativeAgentControlUpdate,
@@ -342,36 +341,6 @@ export class NativeAgentProjectionParts {
   suborkProjectionField(session: PersistedNativeAgentSession) {
     const suborks = this.host.options.suborks?.views(session.key);
     return suborks ? { suborks } : {};
-  }
-
-  /**
-   * Whether a parked dispatch is still reconciling or has become a final
-   * failure.
-   *
-   * Only a prompt gets the grace window: it is the kind whose acknowledgement
-   * the provider's own journal can positively confirm on a later projection
-   * read. A steer is reported as a choice immediately, because its best-effort
-   * settle needs a provider that answers the steer dispatch journal, and a
-   * provider that never does would otherwise leave the user locked behind a
-   * spinner for the whole window.
-   *
-   * An unparseable or future-dated timestamp is treated as final: a decision
-   * the user can make beats a record that can never leave the reconciling
-   * state. A timestamp ahead of the service clock (a backward clock adjustment
-   * between write and read) would otherwise keep the elapsed time negative for
-   * as long as the skew lasts.
-   */
-  recoverableDispatchStatus(
-    createdAt: string,
-    kind: "prompt" | "steer" = "prompt",
-  ): "reconciling" | "action-required" {
-    if (kind === "steer") return "action-required";
-    const created = Date.parse(createdAt);
-    const now = this.host.now();
-    if (!Number.isFinite(created) || created > now) return "action-required";
-    return now - created >= shared.PARKED_DISPATCH_RECONCILE_GRACE_MS
-      ? "action-required"
-      : "reconciling";
   }
 
   private cacheToolDetails(

@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { AgentInteractionRequest } from "@orkestrator/protocol/agent-interactions";
 import type { PublicReceipt } from "@orkestrator/protocol/public-api";
+import type { PublicSessionSummary } from "@orkestrator/protocol/public-api-resources";
 import {
   decodePublicSessionId,
   encodePublicSessionId,
   nativeTabLogicalSessionKey,
 } from "@orkestrator/protocol/public-api-resources";
 import { AmbiguousPromptDispatchError } from "../agent-provider-contract.js";
+import type { PersistedNativeAgentSession } from "../models.js";
+import { storageInternals } from "../storage/test-support.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { providerCapabilities } from "./providers.js";
 import { cleanupSessionHarnesses, setActivity, setup } from "./test-provider.js";
@@ -38,6 +41,95 @@ async function startSession(harness: PublicApiHarness, requestId: string, prompt
     throw new Error(`session.start failed: ${response.error.code} ${response.error.message}`);
   return response;
 }
+
+describe("session.get for an unconfirmed dispatch", () => {
+  async function parkedSession() {
+    const { harness, service } = await setup();
+    const { sessionId, tabId } = (await startSession(harness, "park-target")).result;
+    const key = nativeAgentSessionStorageKey(
+      "env-1",
+      "claude",
+      nativeTabLogicalSessionKey("env-1", tabId),
+    );
+    const startedAt = Date.now();
+    const at = (ms: number) => new Date(startedAt + ms).toISOString();
+    const steer = {
+      requestId: "steer-1",
+      text: "Keep it small",
+      inputDigest: "0".repeat(64),
+      expectedRunId: "run-1",
+      state: "unknown" as const,
+      // A long send: far past every window by its creation time alone.
+      createdAt: at(-120_000),
+      unconfirmedAt: at(0),
+    };
+    return {
+      service,
+      steer,
+      at,
+      park: async (change: Partial<PersistedNativeAgentSession>) => {
+        const session = (await harness.storage.getNativeAgentSession(key))!;
+        await storageInternals(harness.storage).repos.nativeAgentSessions.saveNativeAgentSession(
+          key,
+          { ...session, ...change },
+        );
+      },
+      /** What the summary says once `elapsedMs` has passed since the park. */
+      read: async (elapsedMs: number) => {
+        const clock = spyOn(Date, "now").mockReturnValue(startedAt + elapsedMs);
+        try {
+          const response = await harness.call<PublicSessionSummary>("session.get", { sessionId });
+          if (!response.ok) throw new Error(response.error.message);
+          return response.result.recoverableDispatch;
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    };
+  }
+
+  test("a steer counts from when its send ended, and only public fields are returned", async () => {
+    const { steer, park, read } = await parkedSession();
+    await park({ pendingSteer: steer });
+    expect(await read(14_999)).toEqual({
+      requestId: "steer-1",
+      kind: "steer",
+      status: "reconciling",
+    });
+    expect(await read(15_000)).toEqual({
+      requestId: "steer-1",
+      kind: "steer",
+      status: "action-required",
+    });
+  });
+
+  test("a steer still being sent is settling whatever its age; an abandoned one is not", async () => {
+    const { service, steer, park, read } = await parkedSession();
+    const { unconfirmedAt: _unanswered, ...sending } = steer;
+    await park({ pendingSteer: { ...sending, state: "prepared" } });
+    expect(await read(0)).toMatchObject({ kind: "steer", status: "action-required" });
+    const live = spyOn(service, "sendingSteerIds").mockReturnValue(["steer-1"]);
+    try {
+      expect(await read(0)).toMatchObject({ kind: "steer", status: "reconciling" });
+    } finally {
+      live.mockRestore();
+    }
+  });
+
+  test("an unconfirmed prompt is reported before a steer", async () => {
+    const { steer, at, park, read } = await parkedSession();
+    await park({
+      pendingSteer: steer,
+      pendingDispatch: { requestId: "prompt-1", prompt: "later", createdAt: at(-5_000) },
+    });
+    expect(await read(0)).toEqual({
+      requestId: "prompt-1",
+      kind: "prompt",
+      status: "reconciling",
+    });
+    expect(await read(10_000)).toMatchObject({ kind: "prompt", status: "action-required" });
+  });
+});
 
 describe("session.start and request-specific completion", () => {
   test("recovery validates canonical intent and scope before returning any receipt", async () => {

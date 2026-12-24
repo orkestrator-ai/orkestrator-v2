@@ -2019,6 +2019,16 @@ export function SharedNativeAgentController({
     recoverableDispatch && recoverableDispatch.status === "reconciling"
       ? recoverableDispatch
       : undefined;
+  // Most settle within a moment, so the row waits rather than flashing by. Each
+  // dispatch waits its own delay; the last id is kept once it settles, because
+  // clearing it would also end the row's minimum visible time.
+  const [lastReconcilingId, setLastReconcilingId] = useState<string | null>(null);
+  const reconcilingId = reconcilingDispatch?.requestId ?? lastReconcilingId;
+  if (reconcilingId !== lastReconcilingId) setLastReconcilingId(reconcilingId);
+  const showReconcilingDispatch = useDelayedFlag(
+    reconcilingDispatch !== undefined && !isDispatching && !isSubmitting,
+    { delayMs: 2_000, minVisibleMs: 500, attemptKey: reconcilingId },
+  );
   // Auto-steer needs what a queued prompt's Steer button needs.
   const steerAvailable =
     isRunning && !recoverableDispatch && projection?.capabilities?.actions?.steer === true;
@@ -5226,7 +5236,7 @@ export function SharedNativeAgentController({
           </Button>
         </div>
       </div>
-    ) : reconcilingDispatch && !isDispatching && !isSubmitting ? (
+    ) : showReconcilingDispatch ? (
       <div
         key="recoverable-dispatch-reconciling"
         role="status"

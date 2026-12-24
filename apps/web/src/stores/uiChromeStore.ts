@@ -1,8 +1,11 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ActivitySortOrder } from "@orkestrator/protocol/environment-activity-order";
+import { SIDEBAR_VIEW_DEFAULTS } from "@orkestrator/protocol/sidebar-view-settings";
 import { windowStorageKey } from "@/lib/desktop-storage-key";
+import { noteSidebarViewChoice } from "@/lib/sidebar-view-choices";
 import { createUIWindowStateStorage } from "@/lib/ui-state-storage";
+import { useMachineViewStore } from "./machineViewStore";
 
 /** Zoom level constraints */
 const ZOOM_MIN = 50;
@@ -12,9 +15,10 @@ const ZOOM_DEFAULT = 100;
 
 export type EnvironmentSortMode = "project" | "activity";
 /**
- * How "By project" orders the projects: `manual` keeps the order the user
- * dragged them into; `recent` puts the project most recently interacted with
- * (a prompt to its coordinator, or work in one of its environments) first.
+ * How "By project" orders the projects: `recent` (the default) puts the
+ * project most recently interacted with (a prompt to its coordinator, or work
+ * in one of its environments) first; `manual` keeps the order the user dragged
+ * them into.
  */
 export type ProjectSortOrder = "manual" | "recent";
 
@@ -37,12 +41,17 @@ export type { ActivitySortOrder } from "@orkestrator/protocol/environment-activi
  * selection's projection, collapsed projects, recents) is in the scoped
  * `uiStore`; the node-qualified selection itself is the window scope's
  * (`windowSelectionStore`).
+ *
+ * The three sort fields are the user's choice on every client: the command node
+ * owns them and `lib/sidebar-view-sync.ts` keeps them the same here. Their
+ * setters are for the user's choices, which are saved for every client. Their
+ * persisted copy is what a start shows until the node answers.
  */
 export interface UIChromeState {
   /** Whether the left projects/environments panel is visible. */
   sidebarOpen: boolean;
   sidebarWidth: number;
-  /** How environments are arranged in the sidebar. */
+  /** The chosen arrangement of environments; `shownSidebarView` is what is on screen. */
   environmentSortMode: EnvironmentSortMode;
   /** Order of the "By activity" list. */
   activitySortOrder: ActivitySortOrder;
@@ -151,9 +160,9 @@ export const createUIChromeStore = () =>
       (set) => ({
         sidebarOpen: true,
         sidebarWidth: 280,
-        environmentSortMode: "project",
-        activitySortOrder: "priority",
-        projectSortOrder: "manual",
+        environmentSortMode: SIDEBAR_VIEW_DEFAULTS.environmentSortMode,
+        activitySortOrder: SIDEBAR_VIEW_DEFAULTS.activitySortOrder,
+        projectSortOrder: SIDEBAR_VIEW_DEFAULTS.projectSortOrder,
         zoomLevel: ZOOM_DEFAULT,
         multiReviewGraphHeight: null,
         pipelineGraphHeight: null,
@@ -164,9 +173,19 @@ export const createUIChromeStore = () =>
         toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
         setSidebarOpen: (open) => set({ sidebarOpen: open }),
         setSidebarWidth: (width) => set({ sidebarWidth: width }),
-        setEnvironmentSortMode: (mode) => set({ environmentSortMode: mode }),
-        setActivitySortOrder: (order) => set({ activitySortOrder: order }),
-        setProjectSortOrder: (order) => set({ projectSortOrder: order }),
+        setEnvironmentSortMode: (mode) => {
+          set({ environmentSortMode: mode });
+          useMachineViewStore.getState().endRevealedView("sortMode");
+          noteSidebarViewChoice({ environmentSortMode: mode });
+        },
+        setActivitySortOrder: (order) => {
+          set({ activitySortOrder: order });
+          noteSidebarViewChoice({ activitySortOrder: order });
+        },
+        setProjectSortOrder: (order) => {
+          set({ projectSortOrder: order });
+          noteSidebarViewChoice({ projectSortOrder: order });
+        },
         setZoomLevel: (level) => set({ zoomLevel: Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, level)) }),
         zoomIn: () =>
           set((state) => ({ zoomLevel: Math.min(ZOOM_MAX, state.zoomLevel + ZOOM_STEP) })),

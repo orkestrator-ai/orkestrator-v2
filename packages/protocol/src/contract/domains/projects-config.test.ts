@@ -66,6 +66,8 @@ const ADDED_IN_VERSION_2 = new Set([
   "get_settings_save",
   "get_project_removal",
   "get_project_setup_requirements",
+  "get_sidebar_view_settings",
+  "update_sidebar_view_settings",
   // Agent credentials (docs/architecture/agent-credentials.md).
   "get_credential_snapshot",
   "get_credential_overview",
@@ -122,7 +124,7 @@ describe("projects and config definitions", () => {
     expect(configDomain).toMatchObject({ name: "config", version: 2, min: 1 });
     expect(PROJECTS_COMMANDS).toHaveLength(35);
     expect(PROJECTS_COMMANDS.map(({ name }) => name)).toContain("get_list_cache_key");
-    expect(CONFIG_COMMANDS).toHaveLength(36);
+    expect(CONFIG_COMMANDS).toHaveLength(38);
     for (const [domain, commands] of [
       [projectsDomain, PROJECTS_COMMANDS],
       [configDomain, CONFIG_COMMANDS],

@@ -18,11 +18,29 @@ import {
   type NoticeDismissalSession,
   type NoticeDismissalSnapshot,
 } from "@orkestrator/protocol/notice-dismissals";
+import {
+  normalizeSidebarViewSettings,
+  SIDEBAR_VIEW_FIELDS,
+  type SidebarViewSettings,
+  type SidebarViewSettingsSnapshot,
+} from "@orkestrator/protocol/sidebar-view-settings";
 import type { StorageContext } from "./context.js";
 import { isRecord, nowIso } from "./shared.js";
 
 /** The single key of the notice dismissal announcement. */
 export const NOTICE_DISMISSALS_RESOURCE_ID = "notice-dismissals";
+
+/** The single key of the sidebar view settings announcement. */
+export const SIDEBAR_VIEW_SETTINGS_RESOURCE_ID = "sidebar-view-settings";
+
+function readSidebarViewSettings(value: unknown): SidebarViewSettingsSnapshot {
+  if (!isRecord(value)) return { revision: 0, settings: {} };
+  const revision = Number.isSafeInteger(value.revision) ? (value.revision as number) : 0;
+  return {
+    revision: Math.max(0, revision),
+    settings: normalizeSidebarViewSettings(value.settings),
+  };
+}
 
 interface StoredNoticeDismissals {
   revision: number;
@@ -95,6 +113,10 @@ function sameIds(left: readonly string[], right: readonly string[]): boolean {
  *   it; project removal still deletes a row. Not announced.
  * - `notice-dismissals`: one document, notices dismissed per session identity,
  *   bounded in both dimensions; announces `notice-dismissal`.
+ * - `sidebar-view-settings`: one row, the choices the user made in the
+ *   sidebar's sort menu, for every project and machine the node lists. A choice
+ *   never made is absent and takes the protocol's default; announces
+ *   `sidebar-view-settings`.
  * - `coordinator-action-marks`: one row per coordinator conversation, owned by
  *   its project: the action cards the user marked done by hand, at most
  *   `COORDINATOR_ACTION_MARK_LIMITS.marksPerConversation` (a further mark is
@@ -126,6 +148,10 @@ export class ClientStateRepository {
 
   private dismissalsFile(): string {
     return this.context.file("notice-dismissals.json");
+  }
+
+  private sidebarViewFile(): string {
+    return this.context.file("sidebar-view-settings.json");
   }
 
   private actionMarksFile(): string {
@@ -356,6 +382,40 @@ export class ClientStateRepository {
     });
   }
 
+  getSidebarViewSettings(): SidebarViewSettingsSnapshot {
+    return readSidebarViewSettings(this.context.loadStoreRow(this.sidebarViewFile(), "settings"));
+  }
+
+  /**
+   * Saves the fields `patch` names and keeps the others. With `onlyUnset`
+   * (the one-time import of a browser's copy) stored fields win. A patch that
+   * changes nothing writes nothing and keeps the revision.
+   */
+  updateSidebarViewSettings(
+    patch: Partial<SidebarViewSettings>,
+    onlyUnset = false,
+  ): SidebarViewSettingsSnapshot {
+    const incoming = normalizeSidebarViewSettings(patch);
+    const { snapshot, changed } = this.context.updateStoreRow<{
+      snapshot: SidebarViewSettingsSnapshot;
+      changed: boolean;
+    }>(this.sidebarViewFile(), "settings", (current) => {
+      const stored = readSidebarViewSettings(current);
+      const settings = onlyUnset
+        ? { ...incoming, ...stored.settings }
+        : { ...stored.settings, ...incoming };
+      if (SIDEBAR_VIEW_FIELDS.every((field) => settings[field] === stored.settings[field])) {
+        return { result: { snapshot: stored, changed: false } };
+      }
+      const next: SidebarViewSettingsSnapshot = { revision: stored.revision + 1, settings };
+      return { result: { snapshot: next, changed: true }, value: next };
+    });
+    if (changed) {
+      this.context.changes.announce("sidebar-view-settings", SIDEBAR_VIEW_SETTINGS_RESOURCE_ID);
+    }
+    return snapshot;
+  }
+
   private mutateNoticeDismissals(
     mutate: (stored: StoredNoticeDismissals) => boolean,
   ): NoticeDismissalSnapshot {
@@ -390,6 +450,8 @@ export type ClientStateStorage = Pick<
   | "listNoticeDismissals"
   | "dismissNotices"
   | "reconcileNoticeDismissals"
+  | "getSidebarViewSettings"
+  | "updateSidebarViewSettings"
   | "getCoordinatorActionMarks"
   | "setCoordinatorActionMark"
 >;

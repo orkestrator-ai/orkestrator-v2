@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1212,
-    "defined": 1212,
+    "commands": 1214,
+    "defined": 1214,
     "untyped": 0,
     "events": 49
   },
@@ -5235,6 +5235,15 @@
       "critical": [],
       "argsDigest": "sha256:22f0feeb7f45dd4b6a2a1e005ab892c149247fc3b3a25398986d9f0e9eec8052",
       "resultDigest": "sha256:2d6457791cb55182e254cc6156dcfeca9d0d8be7488b3ac72c036f0a820ba98f"
+    },
+    "get_sidebar_view_settings": {
+      "domain": "config",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
+      "resultDigest": "sha256:a7f304423c54a016ef007fe08bde91afcfee6b18ce002b898760d5b5a86974db"
     },
     "get_system_usage": {
       "domain": "system",
@@ -10647,6 +10656,15 @@
       "critical": [],
       "argsDigest": "sha256:61147c69218bfd15c96f53275daffb734deca744ef0cdd341241c5d72c02b427",
       "resultDigest": "sha256:93d6807a1ae00dd2a2e02144325b1d44336e33ea9d6d7ad1c17c74b7f3484512"
+    },
+    "update_sidebar_view_settings": {
+      "domain": "config",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:41e3b6b07ce8b7fdbcfee42475847c71f9eb9563bb2f8e5d0c1a22c611d06fbf",
+      "resultDigest": "sha256:a7f304423c54a016ef007fe08bde91afcfee6b18ce002b898760d5b5a86974db"
     },
     "update_worktree_locations": {
       "domain": "system",

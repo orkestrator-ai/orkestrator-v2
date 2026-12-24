@@ -425,8 +425,10 @@ describe("HierarchicalSidebar", () => {
       expandedSessionsEnvironments: [],
     });
     // The sort and zoom are the window's chrome (3006), shared by every node.
+    // Manual project order: the only one whose projects and folders can be dragged.
     useUIChromeStore.setState({
       environmentSortMode: "project",
+      projectSortOrder: "manual",
       activitySortOrder: "priority",
       zoomLevel: 100,
     });

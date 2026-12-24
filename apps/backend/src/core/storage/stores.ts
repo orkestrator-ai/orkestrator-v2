@@ -190,11 +190,13 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   // One row per `ask_agents` call (`docs/architecture/suborks.md`).
   "native-agent-suborks": { kind: "record", owner: ownerField("environmentId") },
   // Shared client presentation state (client-state.ts): one row per
-  // project, and the notice dismissals document as one row.
+  // project, and the notice dismissals and the sidebar's sort menu choices
+  // as one row each.
   "coordinator-pane-layouts": { kind: "record", owner: ownerField("projectId") },
   "coordinator-upstream-declines": { kind: "record", owner: ownerField("projectId") },
   "coordinator-upstream-auto-merge": { kind: "record", owner: ownerField("projectId") },
   "notice-dismissals": { kind: "record" },
+  "sidebar-view-settings": { kind: "record" },
   // Coordinator action cards marked done by hand: one row per conversation,
   // owned by its project.
   "coordinator-action-marks": { kind: "record", owner: ownerField("projectId") },

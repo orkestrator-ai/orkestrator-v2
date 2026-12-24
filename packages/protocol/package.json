@@ -212,6 +212,7 @@
     "./coordinator-upstream-merge": "./src/coordinator-upstream-merge.ts",
     "./client-state": "./src/client-state.ts",
     "./notice-dismissals": "./src/notice-dismissals.ts",
+    "./sidebar-view-settings": "./src/sidebar-view-settings.ts",
     "./command-nodes": "./src/command-nodes.ts",
     "./node-events": "./src/node-events.ts",
     "./node-summaries": "./src/node-summaries.ts",

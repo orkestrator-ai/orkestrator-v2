@@ -59,6 +59,15 @@ export interface MachineEntry {
   maintenance: boolean;
 }
 
+/**
+ * Whether to say "now" for when it was last connected. This device's own
+ * machine keeps no such time, so a window on another machine would otherwise
+ * call it connected and never connected at once.
+ */
+export function machineConnectedNow(machine: MachineEntry): boolean {
+  return machine.connected && (machine.role === "self" || machine.lastConnectedAt === undefined);
+}
+
 export const NODE_STATE_TEXT: Record<NodeConnectionState, string> = {
   connecting: "Connecting…",
   connected: "Connected",

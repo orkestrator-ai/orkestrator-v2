@@ -2,13 +2,18 @@ import type { ElectronApplication, Page } from "playwright";
 
 /**
  * Startup dialogs that can open over the workspace in an isolated Electron
- * profile, by their dismiss buttons (the same pair the browser specs close).
+ * profile, by their dismiss buttons.
  * The Electron specs launch with an empty platform selection, so the profile
  * provisions no managed `gh`, and agent-test host tool checks never fall back
  * to PATH (`apps/backend/src/core/host-tools.ts`): "GitHub CLI not found"
- * opens on every start.
+ * opens on every start. A window on a `dev:test` profile that has Claude Code
+ * but no login gets "Claude Code is not logged in" on every load.
  */
-export const STARTUP_DIALOG_BUTTONS = ["Continue without Docker", "Continue without GitHub CLI"];
+export const STARTUP_DIALOG_BUTTONS = [
+  "Continue without Docker",
+  "Continue without GitHub CLI",
+  "Continue without Claude",
+];
 
 /**
  * The backend's boot-time container reachability check opens this modal a few

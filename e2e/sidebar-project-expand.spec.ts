@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { REACHABILITY_DIALOG } from "./agent-testing/electron-startup-dialogs";
+import {
+  REACHABILITY_DIALOG,
+  STARTUP_DIALOG_BUTTONS,
+} from "./agent-testing/electron-startup-dialogs";
 import { expandProjectUntilVisible } from "./agent-testing/sidebar-project";
 
 /**
@@ -118,12 +121,15 @@ test("a startup dialog with no locator handler is closed by the helper", async (
 });
 
 test("a spec's own startup dialog label is closed when it is passed", async ({ page }) => {
+  // Outside the shared list, or the helper would close it without the option.
+  const label = "Continue without Codex";
+  expect(STARTUP_DIALOG_BUTTONS).not.toContain(label);
   const sidebar = await showSidebar(page);
-  await openStartupModal(page, "Continue without Claude");
+  await openStartupModal(page, label);
   await expandProjectUntilVisible(sidebar.expand, sidebar.entry, {
     timeout: 20_000,
     attemptTimeout: 1_000,
-    extraStartupDialogButtons: ["Continue without Claude"],
+    extraStartupDialogButtons: [label],
   });
   await expect(sidebar.collapse).toBeVisible();
 });

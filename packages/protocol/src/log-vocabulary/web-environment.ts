@@ -72,6 +72,8 @@ export const WEB_ENVIRONMENT_LOG_AREAS = defineLogAreas({
       "folder.rename-failed": "A project folder could not be renamed.",
       "folder.ungroup-failed": "A project folder could not be removed.",
       "folder.sort-failed": "A project folder could not be sorted.",
+      "view-settings.sync-failed":
+        "The sort menu's choices could not be read from or saved to the command node.",
     },
   },
   "web.command-palette": {

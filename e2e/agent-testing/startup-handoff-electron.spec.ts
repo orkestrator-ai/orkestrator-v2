@@ -1,30 +1,24 @@
-import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer, type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { _electron as electron } from "playwright";
 import { backendUpgradeLine } from "@orkestrator/protocol/backend-startup";
-import {
-  listenEphemeral,
-  retryOnAddressInUse,
-  type EphemeralListener,
-} from "@orkestrator/protocol/testing/ports";
+import { listenEphemeral, type EphemeralListener } from "@orkestrator/protocol/testing/ports";
 import { initializeProfile } from "../../apps/desktop/scripts/dev/profile-io";
 import {
   AGENT_TEST_HIDDEN_WINDOWS_ENV,
   resolveRuntimeProfile,
 } from "../../apps/desktop/electron/runtime-profile";
-import { ownProcessGroup, stopProcessGroup, withCleanup } from "../process-cleanup";
+import { stopProcessGroup, withCleanup } from "../process-cleanup";
 import { closeElectronWithin } from "./design-electron-cleanup";
-import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagnostics";
+import { recordElectronDiagnostics } from "./electron-diagnostics";
 import { expect, test } from "./electron-fixtures";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
+import { startVite } from "./electron-vite";
 
 const repository = path.resolve(import.meta.dirname, "../..");
 const desktop = path.join(repository, "apps/desktop");
@@ -92,106 +86,6 @@ process.exit(12);
   );
 }
 
-/**
- * Starts the web package's Vite dev server for the startup document. Vite must
- * be given its port (`VITE_DEV_PORT`, with `strictPort`), so the gap between
- * choosing the port and Vite binding it cannot be closed: the port is chosen
- * afresh on every attempt and a port another process takes in that gap costs
- * a retry. The instance header identifies the Vite server for this attempt.
- */
-async function startVite(
-  profileId: string,
-  collision?: { port: number; requestPending: Promise<void> },
-): Promise<{ vite: ChildProcess; url: string }> {
-  return retryOnAddressInUse(async (attempt) => {
-    const firstCollision = attempt === 1 ? collision : undefined;
-    // Released before Vite binds it; a loss is retried with a fresh port.
-    let port = firstCollision?.port;
-    if (port === undefined) {
-      const probe = createNetServer();
-      port = await new Promise<number>((resolve, reject) => {
-        probe.once("error", reject);
-        probe.listen(0, "127.0.0.1", () => resolve((probe.address() as AddressInfo).port));
-      });
-      await new Promise<void>((resolve) => probe.close(() => resolve()));
-    }
-    const instance = randomUUID();
-    const url = `http://127.0.0.1:${port}`;
-    // In the regression case, let the blocker receive the probe before Vite
-    // attempts to bind. The pipe gates the real command without a sleep.
-    const viteOptions: SpawnOptions = {
-      cwd: web,
-      detached: true,
-      stdio: [firstCollision ? "pipe" : "ignore", "pipe", "pipe"],
-      env: electronSpecEnvironment(process.env, {
-        VITE_DEV_HOST: "127.0.0.1",
-        VITE_DEV_PORT: String(port),
-        VITE_ORKESTRATOR_PROFILE: profileId,
-        ORKESTRATOR_RENDERER_INSTANCE: instance,
-      }),
-    };
-    const vite = firstCollision
-      ? spawn("sh", ["-c", "read -r start && exec bun run dev"], viteOptions)
-      : spawn("bun", ["run", "dev"], viteOptions);
-    ownProcessGroup(vite);
-    if (firstCollision && vite.stdin) {
-      const stdin = vite.stdin;
-      // Teardown can close the pipe before the blocker sees the request.
-      stdin.on("error", () => abortReadiness());
-      void firstCollision.requestPending.then(() => stdin.end("\n"));
-    }
-    recordProcessOutput("vite", vite);
-    let output = "";
-    const keep = (chunk: Buffer) => {
-      output = (output + chunk.toString("utf8")).slice(-8_192);
-    };
-    vite.stdout?.on("data", keep);
-    vite.stderr?.on("data", keep);
-    const closed = new Promise<void>((resolve) => vite.once("close", resolve));
-    const readiness = new AbortController();
-    const abortReadiness = () => readiness.abort();
-    let spawnError: Error | undefined;
-    vite.once("error", (error) => {
-      spawnError = error;
-      abortReadiness();
-    });
-    vite.once("exit", abortReadiness);
-    const timer = setTimeout(abortReadiness, 60_000);
-    const { signal } = readiness;
-    try {
-      while (!signal.aborted) {
-        const response = await fetch(url, { signal }).catch(() => undefined);
-        void response?.body?.cancel().catch(() => undefined);
-        if (
-          !signal.aborted &&
-          response?.ok &&
-          response.headers.get("x-orkestrator-renderer-instance") === instance
-        ) {
-          return { vite, url };
-        }
-        await delay(100, undefined, { signal }).catch(() => undefined);
-      }
-    } finally {
-      clearTimeout(timer);
-      vite.off("exit", abortReadiness);
-    }
-    await stopProcessGroup(vite);
-    // The child can exit before the last stderr chunk reaches the parent.
-    await closed;
-    if (spawnError) throw spawnError;
-    // Vite reports a taken port as "Port N is already in use"; name it the way
-    // `retryOnAddressInUse` recognises.
-    const inUse = /Port \d+ is already in use/i.test(output);
-    throw Object.assign(
-      new Error(
-        `Vite was not ready on port ${port}${inUse ? " (EADDRINUSE)" : ""}; ` +
-          `output ends: ${output.slice(-400)}`,
-      ),
-      inUse ? { code: "EADDRINUSE" } : {},
-    );
-  });
-}
-
 async function withStartupFixture(
   root: string,
   renderer: Server,
@@ -234,8 +128,7 @@ test("Vite retries on a fresh port when the first listener sends no headers", as
   let vite: ChildProcess | undefined;
   await withCleanup(async () => {
     const started = await startVite("electron-startup-handoff", {
-      port: occupied.port,
-      requestPending: pending.promise,
+      collision: { port: occupied.port, requestPending: pending.promise },
     });
     vite = started.vite;
     expect(new URL(started.url).port).not.toBe(String(occupied.port));

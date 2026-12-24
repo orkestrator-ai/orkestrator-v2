@@ -507,10 +507,12 @@ describe("CI workflow contracts", () => {
     expect(install).toBeLessThan(suite);
     // What specs in the suite need beyond Electron: a sandbox that can start,
     // Playwright's own Chromium, and the built backend and renderer. Without
-    // them every run from the first (2026-11-15) failed the same specs.
+    // them every run from the first (2026-11-15) failed the same specs. Without
+    // the bridges no agent is available and a startup dialog covers the window.
     for (const need of [
       "kernel.apparmor_restrict_unprivileged_userns=0",
       "bunx playwright install --with-deps chromium",
+      "mise run build:bridges",
       "bun run --cwd apps/backend build",
       "bun x turbo run build --filter=@orkestrator/web",
     ]) {

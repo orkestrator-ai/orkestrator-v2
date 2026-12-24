@@ -151,7 +151,9 @@ export async function checkBackendRoute(
         `This backend (${parsed.appVersion}) does not support this client's API version. Update one of them.`,
       );
     }
-    return { kind: "hello", hello: parsed, latencyMs: performance.now() - started };
+    // Shown to people as it is, so whole milliseconds.
+    const latencyMs = Math.max(1, Math.round(performance.now() - started));
+    return { kind: "hello", hello: parsed, latencyMs };
   } catch (error) {
     options.signal?.throwIfAborted();
     if (controller.signal.aborted) {

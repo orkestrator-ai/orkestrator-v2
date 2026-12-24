@@ -32,6 +32,7 @@ import { onAppShortcut } from "@/lib/app-shortcuts";
 import { formatCompactRelativeTime } from "@/lib/format-relative-time";
 import { ALL_MACHINES, type MachineView } from "@/lib/federation/aggregate";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
+import { shownSidebarView } from "@/lib/federation/shown-sidebar-view";
 import { projectLandingBoardTab, windowGroupingFor } from "@/lib/federation/window-grouping";
 import {
   machineAvailability,
@@ -673,9 +674,10 @@ export function ProjectSearchBar({
         // and opened there as its sidebar row opens it.
         onSelectMachineProject?.(other, hit.project.id);
         // Read after the reveal, which can switch the sidebar's grouping.
+        const shown = shownSidebarView();
         const grouping = windowGroupingFor(
-          useUIChromeStore.getState().environmentSortMode,
-          useMachineViewStore.getState().grouping,
+          shown.sortMode,
+          shown.grouping,
           window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches,
         );
         const repository = other.projects.find(

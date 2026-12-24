@@ -67,7 +67,7 @@ import { ClientOptions } from "./ClientOptions";
 import { FleetUpdatePolicySection } from "./FleetUpdatePolicySection";
 import { MachineSettingsDialog } from "./MachineSettingsDialog";
 import { MachineUpdatesDialog } from "./MachineUpdatesDialog";
-import { maintenanceIssues, type MachineEntry } from "./machine-list";
+import { machineConnectedNow, maintenanceIssues, type MachineEntry } from "./machine-list";
 import { MachineStatusDot, errorText, formatMachineTime } from "./machine-ui";
 import { useMachines, type ConnectionsApi } from "./useMachines";
 import { useMaintenanceSummaries, type MaintenanceSummary } from "./useMaintenanceSummaries";
@@ -805,7 +805,7 @@ function MachineRow({
               {entry.via} · {entry.statusText}
             </p>
             <p className="mt-0.5 text-[11px] text-zinc-600">
-              {entry.role === "self" && entry.connected
+              {machineConnectedNow(entry)
                 ? "Connected now"
                 : lastConnected
                   ? `Last connected ${lastConnected}`

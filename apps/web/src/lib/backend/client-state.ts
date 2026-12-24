@@ -15,6 +15,11 @@ import {
   type NoticeDismissalSession,
   type NoticeDismissalSnapshot,
 } from "@orkestrator/protocol/notice-dismissals";
+import {
+  parseSidebarViewSettingsSnapshot,
+  type SidebarViewSettings,
+  type SidebarViewSettingsSnapshot,
+} from "@orkestrator/protocol/sidebar-view-settings";
 import { commandBackendClient, type BackendClient } from "./client";
 
 /**
@@ -70,6 +75,18 @@ export function createClientStateApi(client: BackendClient) {
       await state().reconcile_notice_dismissals({ sessionIdentity, activeOccurrenceIds }),
     );
 
+  const getSidebarViewSettings = async (): Promise<SidebarViewSettingsSnapshot | null> =>
+    parseSidebarViewSettingsSnapshot(await state().get_sidebar_view_settings({}));
+
+  /** `onlyUnset` keeps every stored choice: the one-time import of a browser's own. */
+  const updateSidebarViewSettings = async (
+    settings: Partial<SidebarViewSettings>,
+    onlyUnset = false,
+  ): Promise<SidebarViewSettingsSnapshot | null> =>
+    parseSidebarViewSettingsSnapshot(
+      await state().update_sidebar_view_settings({ settings, ...(onlyUnset ? { onlyUnset } : {}) }),
+    );
+
   return {
     getCoordinatorPaneLayout,
     saveCoordinatorPaneLayout,
@@ -77,6 +94,8 @@ export function createClientStateApi(client: BackendClient) {
     listNoticeDismissals,
     dismissNotices,
     reconcileNoticeDismissals,
+    getSidebarViewSettings,
+    updateSidebarViewSettings,
   };
 }
 
@@ -90,4 +109,6 @@ export const {
   listNoticeDismissals,
   dismissNotices,
   reconcileNoticeDismissals,
+  getSidebarViewSettings,
+  updateSidebarViewSettings,
 } = createClientStateApi(commandBackendClient);

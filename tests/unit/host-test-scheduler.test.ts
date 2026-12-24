@@ -23,6 +23,7 @@ import {
   readHostPressure,
 } from "../../scripts/test-admission";
 import { createTestTimingsDirectory, runAllTests } from "../../scripts/test-all";
+import { TEST_WAIT_STATE_ENV } from "../../scripts/test-wait-state";
 
 const cleanups: Array<() => void> = [];
 function fixture(
@@ -153,7 +154,7 @@ test("a different worktree cannot share a cohort's resource exemption", () => {
   scheduler.release(outside);
 });
 
-test("a group deadline that passes while queued releases the ticket and starts no child", async () => {
+test("a queue deadline that passes while queued releases the ticket and starts no child", async () => {
   const { scheduler, directory } = fixture({ workers: 2, memoryMiB: 4096 });
   const blocker = scheduler.enqueue({ owner: "b".repeat(64), workers: 2, memoryMiB: 1 });
   // The wall clock jumps past the deadline once the group is queued, so the
@@ -174,7 +175,7 @@ test("a group deadline that passes while queued releases the ticket and starts n
         args: [],
         workers: 1,
         timeoutMs: 300_000,
-        deadline: 5_000,
+        queueDeadline: 5_000,
       },
       async () => {
         started = true;
@@ -184,8 +185,9 @@ test("a group deadline that passes while queued releases the ticket and starts n
     wall = 6_000;
     const result = await pending;
     expect(started).toBe(false);
-    expect(result).toMatchObject({ status: 75, infrastructureError: true });
-    expect(result.output).toContain("deadline passed while waiting for host capacity");
+    // All of it was waiting, so a caller charges none of it to running time.
+    expect(result).toMatchObject({ status: 75, infrastructureError: true, queuedMs: 5_000 });
+    expect(result.output).toContain("No time left to wait for host capacity");
     // The queued ticket was released: with the blocker gone, a request for
     // the whole host runs at once instead of queuing behind it.
     scheduler.release(blocker);
@@ -199,8 +201,49 @@ test("a group deadline that passes while queued releases the ticket and starts n
   }
 });
 
-test("an admitted group's watchdog is trimmed to what is left of its deadline", async () => {
-  const { directory } = fixture({ workers: 2, memoryMiB: 4096 });
+test("capacity freed after the queue deadline starts no child", async () => {
+  const { scheduler, directory } = fixture({ workers: 2, memoryMiB: 4096 });
+  const blocker = scheduler.enqueue({ owner: "b".repeat(64), workers: 2, memoryMiB: 1 });
+  let wall = 1_000;
+  const admission = createTestAdmission(
+    directory,
+    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory },
+    () => {},
+    { now: () => wall },
+  );
+  let started = false;
+  try {
+    const pending = admission.run(
+      { name: "rerun a.test.ts", command: "unused", args: [], workers: 2, queueDeadline: 5_000 },
+      async () => {
+        started = true;
+        return { status: 0 };
+      },
+    );
+    // Both happen between two polls, so the next one is granted, but too late.
+    wall = 6_000;
+    scheduler.release(blocker);
+    expect(await pending).toMatchObject({
+      status: 75,
+      infrastructureError: true,
+      queuedMs: 5_000,
+      output: expect.stringContaining("No time left to wait for host capacity"),
+    });
+    expect(started).toBe(false);
+    // The refused grant holds nothing: the whole host is free again.
+    const whole = scheduler.enqueue({ owner: "c".repeat(64), workers: 2, memoryMiB: 1 });
+    expect(scheduler.poll(whole).state).toBe("running");
+    scheduler.release(whole);
+  } finally {
+    scheduler.release(blocker);
+    admission.cancel();
+    admission.close();
+  }
+});
+
+test("waiting for the host leaves an admitted group its whole running limit", async () => {
+  const { scheduler, directory } = fixture({ workers: 2, memoryMiB: 4096 });
+  const blocker = scheduler.enqueue({ owner: "b".repeat(64), workers: 2, memoryMiB: 1 });
   let wall = 1_000;
   const admission = createTestAdmission(
     directory,
@@ -209,23 +252,59 @@ test("an admitted group's watchdog is trimmed to what is left of its deadline", 
     { now: () => wall },
   );
   const received: (number | undefined)[] = [];
-  const execute = async (group: { timeoutMs?: number }) => {
-    received.push(group.timeoutMs);
-    return { status: 0 };
-  };
   try {
-    wall = 4_000;
-    await admission.run(
-      { name: "rerun a", command: "unused", args: [], timeoutMs: 300_000, deadline: 5_000 },
-      execute,
+    const pending = admission.run(
+      {
+        name: "rerun a",
+        command: "unused",
+        args: [],
+        workers: 2,
+        timeoutMs: 300_000,
+        queueDeadline: 1_000_000,
+      },
+      async (group) => {
+        received.push(group.timeoutMs);
+        return { status: 0 };
+      },
     );
-    await admission.run(
-      { name: "rerun b", command: "unused", args: [], timeoutMs: 500, deadline: 5_000 },
-      execute,
-    );
-    await admission.run({ name: "plain", command: "unused", args: [], timeoutMs: 700 }, execute);
-    expect(received).toEqual([1_000, 500, 700]);
+    // Another build held the host for most of what used to be the budget.
+    wall = 900_000;
+    scheduler.release(blocker);
+    expect(await pending).toMatchObject({ status: 0, queuedMs: 899_000 });
+    expect(received).toEqual([300_000]);
   } finally {
+    scheduler.release(blocker);
+    admission.close();
+  }
+});
+
+test("a wrapped run reports its wait to the wrapper, and only its wait", async () => {
+  const { scheduler, directory } = fixture({ workers: 2, memoryMiB: 4096 });
+  const blocker = scheduler.enqueue({ owner: "b".repeat(64), workers: 2, memoryMiB: 1 });
+  const file = path.join(directory, "wrapper.wait");
+  let clock = 100;
+  const admission = createTestAdmission(
+    directory,
+    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory, [TEST_WAIT_STATE_ENV]: file },
+    () => {},
+    { clock: () => clock },
+  );
+  const waited = () => (JSON.parse(readFileSync(file, "utf8")) as { waitedMs: number }).waitedMs;
+  try {
+    const pending = admission.run(
+      { name: "web", command: "unused", args: [], workers: 2 },
+      async () => {
+        clock = 1_700; // 400 ms of running
+        return { status: 0 };
+      },
+    );
+    expect(waited()).toBe(0);
+    clock = 1_300; // 1,200 ms queued behind the other build
+    scheduler.release(blocker);
+    await pending;
+    expect(waited()).toBe(1_200);
+  } finally {
+    scheduler.release(blocker);
     admission.close();
   }
 });

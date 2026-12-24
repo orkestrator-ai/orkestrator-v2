@@ -113,6 +113,31 @@ describe("delete_environment", () => {
     });
   });
 
+  test("leaves what the build took and how it ended in the work history", async () => {
+    await withEnvironmentBuild(async ({ storage, taskId, remove, life, pipeline }) => {
+      await storage.addProject({
+        id: "p1",
+        name: "P1",
+        gitUrl: "https://example.invalid/p1.git",
+        localPath: null,
+        addedAt: new Date(0).toISOString(),
+        order: 0,
+      });
+      await life.started(pipeline);
+      await remove();
+      expect(await storage.getEnvironment("e1")).toBeNull();
+      expect((await storage.workHistory.listRecentWork("p1")).work).toMatchObject([
+        {
+          id: pipeline.id,
+          environmentId: "e1",
+          environmentName: "Environment",
+          outcome: "stopped",
+          ticket: { id: taskId },
+        },
+      ]);
+    });
+  });
+
   test("queues a merged Linear build's label and deletes even while Linear fails", async () => {
     const addLabel = mock(async () => {
       throw new Error("Linear is down");

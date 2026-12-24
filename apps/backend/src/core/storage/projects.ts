@@ -728,14 +728,20 @@ export class ProjectsRepository {
         async () => (await this.repos.previewServices.getPreviewBackendIdentity()).instanceId,
       );
       await this.enqueueProjectMutation(async () => {
-        this.context.updateStoreRow(this.files.projectsFile(), projectId, (current) => {
-          if (current === undefined) throw new Error(`Project not found: ${projectId}`);
-          if (
-            options.expect &&
-            !(isRecord(current) && options.expect(current as unknown as Project))
-          )
-            throw new ProjectChangedDuringRemovalError(projectId);
-          return { result: undefined, delete: true };
+        this.context.database.transaction(() => {
+          this.context.updateStoreRow(this.files.projectsFile(), projectId, (current) => {
+            if (current === undefined) throw new Error(`Project not found: ${projectId}`);
+            if (
+              options.expect &&
+              !(isRecord(current) && options.expect(current as unknown as Project))
+            )
+              throw new ProjectChangedDuringRemovalError(projectId);
+            return { result: undefined, delete: true };
+          });
+          // What its finished builds and Multi Reviews left behind goes in the
+          // same commit: work that ends during the removal may still record
+          // itself until the project is gone, and refuses to after.
+          this.repos.workHistory.deleteWorkHistoryForProject(projectId);
         });
       });
     } catch (error) {

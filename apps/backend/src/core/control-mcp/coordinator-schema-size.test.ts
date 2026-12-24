@@ -67,8 +67,11 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-12-23: 113,518 bytes with `on` and the `tell` action on create_schedule
 // and update_schedule (docs/architecture/automations.md); the schedule tools'
 // other texts were trimmed to pay for them.
-const MAX_TOOLS = 104;
-const MAX_SCHEMA_BYTES = 113_758;
+// 2026-12-23: 105 tools and 114,468 bytes with list_recent_work
+// (docs/architecture/work-history.md): finished builds and reviews whose
+// environment is gone, which no existing read can reach.
+const MAX_TOOLS = 105;
+const MAX_SCHEMA_BYTES = 114_500;
 
 const harness = useControlMcpServerHarness();
 

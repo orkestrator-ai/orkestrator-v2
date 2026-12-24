@@ -47,6 +47,7 @@ agents may not.
 | The renderer's Content Security Policy, the preload sandbox, renderer permissions | [renderer-security.md](docs/architecture/renderer-security.md) |
 | Logging, `createLogger`, log areas and events, the Electron relay, live logging settings | [logging.md](docs/architecture/logging.md) |
 | The `/goal` loop (`native-agent/goal*`, `report_goal`) | [goals.md](docs/architecture/goals.md) |
+| The record a finished build or Multi Review leaves (`core/work-history/`, `storage/work-history.ts`, `list_recent_work`) | [work-history.md](docs/architecture/work-history.md) |
 | Suborks (`native-agent/subork*`, `agent-tools-subork*`, `coordinator-suborks.ts`, `subork-actions.ts`, `ask_agents`) | [suborks.md](docs/architecture/suborks.md) |
 | Rendered UI or browser-visible behavior: the required real-browser test cycle | [agent-testing.md](docs/development/agent-testing.md#frontend-change-checklist), with its [safety boundaries](docs/development/agent-testing.md#safety-boundaries) |
 | Choosing, writing or debugging tests, `mock.module()`, flaky tests | [testing-guide.md](docs/development/testing-guide.md) |

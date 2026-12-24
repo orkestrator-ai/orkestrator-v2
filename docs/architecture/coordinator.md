@@ -2771,6 +2771,11 @@ JSON result includes `delivery: "async"`, a wake sentence, and
 exported `COORDINATOR_ASYNC_CONTRACT` used in the coordinator context prompt
 and the mailbox poll guard.
 
+`list_recent_work` lists the project's finished builds and Multi Reviews of the
+last 90 days with their step times, waiting time, test results and outcome, also
+when the environment is deleted ([work-history.md](work-history.md)). It has
+`nodeId`, and side agents have it too.
+
 `list_workflows` carries each worker association's `delegation`: its `state`,
 `bucket` (`needs-you`, `running` or `finished`), `workerTabId`, `requestedAt`,
 `completedAt`, `waitingSince` and `stopRequestedAt`. With `openOnly` it lists only

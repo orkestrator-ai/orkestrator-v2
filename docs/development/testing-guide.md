@@ -707,7 +707,8 @@ does not hide failures in groups that were already running.
 
 After a failed run it reruns each failing test file alone, once, from the
 directory and with the preloads of the suite that ran it (one worker, at most
-ten files, ten minutes in all, five per file), and prints a verdict per file:
+ten files, ten minutes of running in all, five per file, and ten more minutes of
+waiting for the machine), and prints a verdict per file:
 `PASSED ALONE` (likely a load flake: record it in the flaky-test register, never
 skip it) or `FAILED ALONE` (a real failure). The files come from Bun's
 `<file>:` header before each `(fail)` line, per Turbo task; a group that failed
@@ -2009,7 +2010,8 @@ The limits are:
 | Command output printed to the terminal | First 32 KiB and last 256 KiB, with a marker where the middle was left out |
 | Failure reports printed after the tail | Every `(fail)` line with up to 40 preceding lines of its own task, at most 25 per group |
 | No-output watchdog | 5 minutes |
-| Absolute group deadline | 30 minutes, or 60 minutes for the iOS group |
+| Absolute group deadline | 30 minutes of running, or 60 minutes for the iOS group. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
+| Waiting for the machine | 2 hours for a group in all; a single queue wait gives up after 30 minutes |
 | Permissions | Directory `0700`, files `0600` |
 | Retention | Completed run directories expire after 7 days |
 
@@ -2128,6 +2130,18 @@ exact command, working directory, PID, or owned port before stopping it. Never
 kill by a broad executable name because other worktrees and agent profiles may
 be using the same runtime.
 
+### Waiting is not running
+
+A group's deadline starts when the host scheduler admits it. A command wrapped
+in `test:logged` can itself be a run that queues, such as `mise run test`. The
+runner gives each command a private file (`ORKESTRATOR_TEST_WAIT_STATE`,
+`scripts/test-wait-state.ts`), where the nested run writes how long it has
+waited with a heartbeat. The wrapper takes that off before it enforces the
+deadline, so a run that queued behind another build still has its whole 30
+minutes. A run that hangs or dies stops reporting a wait and is stopped as
+before. Waiting has its own limit, `ORKESTRATOR_TEST_GROUP_WAIT_LIMIT_MS`. The
+result line says how much of the time was waiting.
+
 ## Production Orkestrator shares this host
 
 Orkestrator is developed with Orkestrator. On a development machine, the
@@ -2228,6 +2242,7 @@ Configuration (use the same settings in all participating launchers):
 | `ORKESTRATOR_TEST_HOST_WORKERS` | Set the host ceiling in slots. Default: one slot per logical core (at most 256). A positive integer is accepted up to four slots per logical core (at most 256), so values above the core count deliberately oversubscribe; anything else (zero, negative, non-numeric) selects the default |
 | `ORKESTRATOR_TEST_HOST_MEMORY_MIB` | Lower the estimated host memory budget (default and ceiling: 65% of physical memory, at least 512 MiB) |
 | `ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` | Wait deadline, from 1 second to 2 hours |
+| `ORKESTRATOR_TEST_GROUP_WAIT_LIMIT_MS` | The most a wrapped command may wait in all (default 2 hours), apart from its running deadline |
 | `ORKESTRATOR_TEST_SCHEDULER_DIR` | Private same-user SQLite directory; normally leave unset |
 | `ORKESTRATOR_COOPERATIVE_STARTUP_MS` | First-publish allowance before a cooperative runner is treated as stalled |
 | `ORKESTRATOR_COOPERATIVE_STALE_MS` | Silence after its last channel read before a cooperative runner is treated as stalled |

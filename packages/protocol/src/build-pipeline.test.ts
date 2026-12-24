@@ -2077,6 +2077,21 @@ describe("build pipeline protocol", () => {
       }),
     ).toBe(false);
 
+    // Waiting time is optional: older summaries have none.
+    for (const [queuedMs, valid] of [
+      [61_000, true],
+      [-1, false],
+      ["61000", false],
+    ] as const) {
+      const [command] = summary("run-0").commands;
+      expect(
+        isBuildPipeline({
+          ...snapshot(),
+          validationHistory: [{ ...summary("run-0"), commands: [{ ...command, queuedMs }] }],
+        }),
+      ).toBe(valid);
+    }
+
     const reviewSession = {
       phase: "review" as const,
       iteration: 0,

@@ -13,6 +13,7 @@ export type { SetupApprovalsStorage } from "./setup-approvals.js";
 export type { CapabilitiesStorage } from "./capabilities.js";
 export type { EnvironmentIsolationStorage } from "./environment-isolation.js";
 export type { MachineLoadHistoryStorage } from "./machine-load-history.js";
+export type { WorkHistoryStorage } from "./work-history.js";
 export type {
   HomeStatusRound,
   HomeStatusRoundsStorage,
@@ -73,6 +74,7 @@ import type { ClientStateStorage } from "./client-state.js";
 import type { SetupApprovalsStorage } from "./setup-approvals.js";
 import type { CapabilitiesStorage } from "./capabilities.js";
 import type { EnvironmentIsolationStorage } from "./environment-isolation.js";
+import type { WorkHistoryStorage } from "./work-history.js";
 import type { MachineLoadHistoryStorage } from "./machine-load-history.js";
 import type { HomeStatusRoundsStorage } from "./home-status-rounds.js";
 import type { WatchedPullRequestsStorage } from "./watched-pull-requests.js";
@@ -228,6 +230,8 @@ export class StorageService {
   readonly watchedPullRequests: WatchedPullRequestsStorage;
   /** This machine's load history (`machine-load.ts`, #2287). */
   readonly machineLoadHistory: MachineLoadHistoryStorage;
+  /** What finished builds and Multi Reviews left behind (`work-history.ts`). */
+  readonly workHistory: WorkHistoryStorage;
   /** Status questions Orkestrator asked and their replies (command node). */
   readonly homeStatusRounds: HomeStatusRoundsStorage;
   /** Agent Capabilities: setups, packages, operations, receipts (`capabilities/`). */
@@ -267,6 +271,7 @@ export class StorageService {
     this.environmentIsolation = this.repos.environmentIsolation;
     this.watchedPullRequests = this.repos.watchedPullRequests;
     this.machineLoadHistory = this.repos.machineLoadHistory;
+    this.workHistory = this.repos.workHistory;
     this.homeStatusRounds = this.repos.homeStatusRounds;
     this.capabilities = this.repos.capabilities;
     this.promptQueueEdits = this.repos.promptQueueEdits;

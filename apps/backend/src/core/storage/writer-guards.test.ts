@@ -383,6 +383,7 @@ describe("StorageService store writers", () => {
       "suborks",
       "ticketSync",
       "watchedPullRequests",
+      "workHistory",
     ]);
     expect(areas.get("kanban")).toContain("KanbanRepository.saveLinearAuth");
     // Sync across machines is its own collaborator sharing the board's lease.

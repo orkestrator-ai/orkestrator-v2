@@ -26,7 +26,7 @@ import {
   main,
   MAX_RERUN_FILES,
   RERUN_FILE_TIMEOUT_MS,
-  RERUN_TIME_BUDGET_MS,
+  RERUN_WAIT_BUDGET_MS,
   packageRerunTargets,
   rerunFlags,
   MAX_AGGREGATE_TEST_WORKERS,
@@ -202,7 +202,7 @@ interface Invocation {
   args: string[];
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
-  deadline?: number;
+  queueDeadline?: number;
 }
 
 function createDependencies(
@@ -252,7 +252,7 @@ function createDependencies(
           args: group.args,
           env,
           timeoutMs: group.timeoutMs,
-          deadline: group.deadline,
+          queueDeadline: group.queueDeadline,
         });
         if (options.gate && options.gate.name === group.name) {
           await options.gate.release;
@@ -1966,8 +1966,8 @@ describe("rerunning failing test files alone", () => {
     expect(output).toContain("The run still fails");
   });
 
-  test("every rerun carries the budget's absolute deadline, and one that never ran keeps the run failing", async () => {
-    const queued = "Group deadline passed while waiting for host capacity; tests did not run";
+  test("a rerun's wait for the host spends the waiting budget, not the running one", async () => {
+    const queued = "No time left to wait for host capacity; tests did not run";
     const { dependencies, invocations, logs } = createDependencies({
       statusByName: { [ROOT]: 1, "rerun tests/unit/queued.test.ts": 75 },
       failingFilesByName: {
@@ -1986,13 +1986,11 @@ describe("rerunning failing test files alone", () => {
     const after = Date.now();
     const reruns = invocations.filter((entry) => entry.name.startsWith("rerun "));
     expect(reruns).toHaveLength(2);
-    // One deadline for the whole budget, not a fresh one per file, so a
-    // queue wait for one file is charged against every later one.
-    expect(new Set(reruns.map((entry) => entry.deadline)).size).toBe(1);
-    const deadline = reruns[0]!.deadline!;
-    expect(deadline).toBeGreaterThanOrEqual(before + RERUN_TIME_BUDGET_MS);
-    expect(deadline).toBeLessThanOrEqual(after + RERUN_TIME_BUDGET_MS);
-    for (const entry of reruns) expect(entry.timeoutMs).toBeLessThanOrEqual(RERUN_FILE_TIMEOUT_MS);
+    for (const entry of reruns) {
+      expect(entry.queueDeadline!).toBeGreaterThanOrEqual(before + RERUN_WAIT_BUDGET_MS - 1_000);
+      expect(entry.queueDeadline!).toBeLessThanOrEqual(after + RERUN_WAIT_BUDGET_MS);
+      expect(entry.timeoutMs).toBe(RERUN_FILE_TIMEOUT_MS);
+    }
     const output = logs.join("\n");
     expect(output).toContain("INCOMPLETE    tests/unit/queued.test.ts");
     expect(output).toContain("The run still fails");

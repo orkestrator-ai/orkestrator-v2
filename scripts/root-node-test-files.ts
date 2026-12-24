@@ -251,6 +251,7 @@ export const ROOT_NODE_TEST_FILES: readonly string[] = [
   "tests/unit/test-tiers.test.ts",
   "tests/unit/test-under-contention-processes.test.ts",
   "tests/unit/test-under-contention.test.ts",
+  "tests/unit/test-wait-state.test.ts",
   "tests/unit/tmux-interactive-orphan-live-script.test.ts",
   "tests/unit/tmux-mail-benchmark.test.ts",
   "tests/unit/todo-index.test.ts",

@@ -864,6 +864,7 @@ export class BuildPipelinesRepository {
         ? saved.record.snapshot.coordinatorLaunchId
         : undefined,
     );
+    await this.repos.workHistory.noteBuildSaved(saved.record);
     return saved.record;
   }
 
@@ -874,6 +875,7 @@ export class BuildPipelinesRepository {
     const commit = await this.enqueueBuildPipelineMutation(async () => {
       const loaded = await this.loadBuildPipelineState();
       const record = loaded.records[pipelineId];
+      if (record) await this.repos.workHistory.noteBuildsDeleted([record]);
       // Its completion comment records have nothing left to guard (to-do
       // #2295); deleted before the row, so a retry after a failure finds them.
       await this.repos.kanban.deleteCompletionCommentsForPipelines([pipelineId]);
@@ -935,6 +937,7 @@ export class BuildPipelinesRepository {
         const removedPipelines = Object.values(loaded.records).filter(
           (pipeline) => pipeline.environmentId === environmentId || pipeline.id === linkedId,
         );
+        await this.repos.workHistory.noteBuildsDeleted(removedPipelines);
         const removedIds = removedPipelines.map((pipeline) => pipeline.id);
         const removedIdSet = new Set(removedIds);
         const transcriptOnly = linkedId && !removedIdSet.has(linkedId) ? [linkedId] : [];

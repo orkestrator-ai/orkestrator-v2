@@ -1,10 +1,10 @@
 #!/bin/sh
 # Run from the repository root. No real client, daemon, network or shell rc.
 # With `setup`, `updates`, `failures`, `interruptions`, `helper`,
-# `helper-releases` or `helper-interruptions`, run only that part. The kills
-# take the longest and come in slices: `interruptions-before` and `-after`, and
-# `helper-interruptions-before-restart`, `-before-host`, `-after-restart` and
-# `-after-host`.
+# `helper-recovery`, `helper-releases` or `helper-interruptions`, run only that
+# part. The kills take the longest and come in slices: `interruptions-before` and
+# `-after`, and `helper-interruptions-before-restart`, `-before-host`,
+# `-after-restart` and `-after-host`.
 # The default is all of them. A second argument names the shell, such as dash
 # or bash, that everything here and in ork-worker runs under instead of /bin/sh.
 # A third argument `owned` is for a caller that made this the leader of a process
@@ -337,6 +337,10 @@ if [ "$part" = helper ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/helper-checks.sh
   . "$checks/helper-checks.sh"
 fi
+if [ "$part" = helper-recovery ] || [ "$part" = all ]; then
+  # shellcheck source=tests/unit/portable-worker/helper-recovery-checks.sh
+  . "$checks/helper-recovery-checks.sh"
+fi
 if [ "$part" = helper-releases ] || [ "$part" = all ]; then
   # shellcheck source=tests/unit/portable-worker/helper-release-checks.sh
   . "$checks/helper-release-checks.sh"
@@ -346,7 +350,7 @@ case $part in
     # shellcheck source=tests/unit/portable-worker/helper-interruption-checks.sh
     . "$checks/helper-interruption-checks.sh" ;;
 esac
-case $part in updates|failures|interruptions*|helper|helper-releases|helper-interruptions*) exit 0 ;; esac
+case $part in updates|failures|interruptions*|helper|helper-recovery|helper-releases|helper-interruptions*) exit 0 ;; esac
 
 fresh
 mv "$bin/docker" "$bin/disabled"

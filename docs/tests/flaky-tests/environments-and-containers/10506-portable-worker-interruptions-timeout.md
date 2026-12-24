@@ -59,6 +59,12 @@ Alone, that case took 59.0 s and 57.9 s on the branch and 58.0 s with the base's
 suites of ours beside it. The complete owner then passed alone: 23 pass, 1 skip
 (no ShellCheck), 516.9 s.
 
+The complete owner run alone later that day, on commit `9265ed46b`, stopped the
+same case at the limit again (60,251 ms, after 11 passing checks), so on this
+host it no longer needed other suites. The part is now two: its last five checks
+run as `helper-recovery`. Side by side they took 46.5 s and 18.2 s under bash.
+The other parts and their limit are unchanged, so this entry stays open.
+
 ## Hypothesis
 
 Load, not a hang. The part runs ten scenarios at once, each killing and

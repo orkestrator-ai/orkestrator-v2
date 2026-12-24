@@ -1391,8 +1391,16 @@ any other client, shows the list as the user left it.
   events, on the hint and on the periodic safety check. The stores' localStorage copy is only
   what a start shows until the node answers. A choice applies at once and stays
   pending until it is saved: a failed save is retried after 1, 5, 15 and 60
-  seconds, then at the next read. Anything that sets these fields is saved, the
-  search revealing another machine's project included.
+  seconds, then at the next read. Unsaved choices are also kept in localStorage
+  (`sidebar-view-pending`), so a reload while disconnected saves them later.
+- **What counts as a choice.** The stores' setters report each choice
+  (`lib/sidebar-view-choices.ts`) with every field the action asked for, one
+  that already had that value included: **Full list** saves both the view and
+  the project sort. `setState` is not a choice and is not saved.
+- **Revealing a project** from the search shows the full list for as long as
+  the project stays highlighted, without changing the choice
+  (`revealedProject.view`). Code that needs what is on screen reads
+  `lib/federation/shown-sidebar-view.ts`, not the stores' fields.
 - **Earlier choices.** A browser offers what it had stored before once
   (`onlyUnset`, marker `sidebar-view-imported`), which never replaces a stored
   choice. A stored **Manual** project order is not offered: earlier builds
@@ -1644,8 +1652,9 @@ history (open tabs, loaded messages, past sessions) around these results ([comma
   opens on Coordinator, and a leaf checkout paired with the command node
   opens on Home in the repository view. The sidebar expands the repository,
   highlights and scrolls to the heading, and records the project as recent
-  (`useRevealMachineProject`). Sorted by activity, the sidebar returns to the
-  repository list first. A disconnected machine's project has no heading to
+  (`useRevealMachineProject`). Sorted by activity, the sidebar shows the
+  repository list until something else is selected
+  ([Sort menu choices](#sort-menu-choices)). A disconnected machine's project has no heading to
   highlight. Environment results open on their machines
   (`openMachineWorkspace`).
 - **Offline, stale and loading machines** keep their last-known rows, greyed

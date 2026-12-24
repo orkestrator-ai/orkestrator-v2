@@ -26,17 +26,37 @@ function hasNodeFields(record: Persisted): boolean {
 }
 
 /**
+ * localStorage whose writes never throw. A store's `setState` writes its
+ * persisted copy before it returns, so a full or refused storage would
+ * otherwise stop the caller half way, with the store already changed.
+ */
+export function createBestEffortStorage(): StateStorage {
+  return {
+    getItem: (key) => localStorage.getItem(key),
+    setItem: (key, value) => {
+      try {
+        localStorage.setItem(key, value);
+      } catch {
+        // Full or refused: the state still applies, until this window closes.
+      }
+    },
+    removeItem: (key) => localStorage.removeItem(key),
+  };
+}
+
+/**
  * The window's chrome (`uiChromeStore`) under `windowStorageKey("ui-storage")`.
  *
  * An earlier release kept the command node's project fields in this record
  * too, before they had a key of their own; a write keeps them until the
  * command node's store has moved them (`createUIStateStorage`), so they are
- * never lost to a chrome write that happens first.
+ * never lost to a chrome write that happens first. Writes are best effort.
  */
 export function createUIWindowStateStorage(): StateStorage {
   const windowKey = windowStorageKey("ui-storage");
+  const storage = createBestEffortStorage();
   return {
-    getItem: () => localStorage.getItem(windowKey),
+    getItem: () => storage.getItem(windowKey),
     setItem: (_key, value) => {
       const parsed = JSON.parse(value) as { state: Record<string, unknown>; version?: number };
       const existing = read(windowKey);
@@ -46,9 +66,9 @@ export function createUIWindowStateStorage(): StateStorage {
           if (existing?.state?.[field] !== undefined) state[field] = existing.state[field];
         }
       }
-      localStorage.setItem(windowKey, JSON.stringify({ ...parsed, state }));
+      storage.setItem(windowKey, JSON.stringify({ ...parsed, state }));
     },
-    removeItem: () => localStorage.removeItem(windowKey),
+    removeItem: () => storage.removeItem(windowKey),
   };
 }
 

@@ -12,7 +12,7 @@ import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { useMachineViewStore } from "@/stores/machineViewStore";
+import { shownSidebarView, useShownSidebarView } from "@/lib/federation/shown-sidebar-view";
 import { useSidebarViewSync } from "@/lib/sidebar-view-sync";
 import { sidebarPanelConstraints, sidebarPanelMode } from "@/lib/sidebar-width";
 import { useSidebarPanelMotion } from "./useSidebarPanelMotion";
@@ -130,7 +130,7 @@ export function AppShell({ children }: AppShellProps) {
   const filesPanelRef = useFilesPanelPullRequestWidth(filesPanelOpen);
   const sidebarOpen = useUIChromeStore((state) => state.sidebarOpen);
   // The phone layout's drawer stays a full list; the choice is kept for desktop widths.
-  const compactSidebar = useMachineViewStore((state) => state.grouping === "compact") && !isMobile;
+  const compactSidebar = useShownSidebarView().grouping === "compact" && !isMobile;
   const sidebarMode = sidebarPanelMode({ sidebarOpen, compact: compactSidebar });
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [sidebarPanelElement, setSidebarPanelElement] = useState<HTMLDivElement | null>(null);
@@ -189,7 +189,7 @@ export function AppShell({ children }: AppShellProps) {
       if (chrome.sidebarOpen) return false;
       if (id !== "search-projects" && id !== "rotate-sidebar-grouping") return false;
       // Compact has no search to wait for, and it must not open on leaving compact.
-      if (id === "search-projects" && useMachineViewStore.getState().grouping === "compact") {
+      if (id === "search-projects" && shownSidebarView().grouping === "compact") {
         return false;
       }
       chrome.toggleSidebar();

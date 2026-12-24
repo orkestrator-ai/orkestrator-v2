@@ -4,12 +4,16 @@ import {
   SIDEBAR_VIEW_DEFAULTS,
   type SidebarViewSettings,
 } from "@orkestrator/protocol/sidebar-view-settings";
+import { revealMachineProject } from "@/components/federation/useRevealMachineProject";
+import type { MachineView } from "@/lib/federation/aggregate";
+import { shownSidebarView } from "@/lib/federation/shown-sidebar-view";
 import { invoke as nativeInvoke } from "@/lib/native/backend";
 import { dispatchResourceChange, requestResourceResync } from "@/lib/resource-sync";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import {
   SIDEBAR_VIEW_IMPORTED_KEY,
+  SIDEBAR_VIEW_PENDING_KEY,
   SIDEBAR_VIEW_RETRY_DELAYS_MS,
   startSidebarViewSync,
 } from "./sidebar-view-sync";
@@ -38,7 +42,39 @@ function shown(): SidebarViewSettings {
 function show(settings: Partial<SidebarViewSettings>) {
   const { environmentOrdering, grouping, ...chrome } = { ...SIDEBAR_VIEW_DEFAULTS, ...settings };
   useUIChromeStore.setState(chrome);
-  useMachineViewStore.setState({ environmentOrdering, grouping });
+  useMachineViewStore.setState({ environmentOrdering, grouping, revealedProject: null });
+}
+
+/** Another browser, or this one after a reload: only `storage` is kept. */
+async function restartWith(storage: Record<string, string>, settings = {}) {
+  stop?.();
+  localStorage.clear();
+  show(settings);
+  for (const [key, value] of Object.entries(storage)) localStorage.setItem(key, value);
+  start();
+  await settle();
+}
+
+/** Every write is refused, as when the browser's storage is full. */
+async function withFullStorage(run: () => Promise<void>) {
+  // The global is replaced, not spied on: see CoordinatorActionsPanel.test.tsx.
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage")!;
+  const real = localStorage;
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => real.getItem(key),
+      removeItem: (key: string) => real.removeItem(key),
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    },
+  });
+  try {
+    await run();
+  } finally {
+    Object.defineProperty(globalThis, "localStorage", descriptor);
+  }
 }
 
 /** A command node, shared by every client the test starts. */
@@ -218,6 +254,149 @@ describe("the sort menu's choices on the command node", () => {
     expect(shown().projectSortOrder).toBe("manual");
   });
 
+  test("a choice that was not saved survives a reload", async () => {
+    const { node, updates, control } = fakeNode({ projectSortOrder: "recent" });
+    start();
+    await settle();
+    control.fail = new Error("offline");
+    useUIChromeStore.getState().setProjectSortOrder("manual");
+    await settle();
+    const kept = { ...localStorage } as Record<string, string>;
+    expect(kept[SIDEBAR_VIEW_PENDING_KEY]).toBe('{"projectSortOrder":"manual"}');
+
+    control.fail = null;
+    await restartWith(kept, { projectSortOrder: "manual" });
+    expect(node.settings.projectSortOrder).toBe("manual");
+    expect(shown().projectSortOrder).toBe("manual");
+    expect(localStorage.getItem(SIDEBAR_VIEW_PENDING_KEY)).toBeNull();
+
+    // Saved once: a later start does not undo another client's newer choice.
+    node.settings = { projectSortOrder: "recent" };
+    start();
+    await settle();
+    expect(shown().projectSortOrder).toBe("recent");
+    expect(updates).toHaveLength(1);
+  });
+
+  test("a save that lands after the sync stopped is not repeated", async () => {
+    const { node, control } = fakeNode();
+    start();
+    await settle();
+    let release = () => {};
+    control.hold = new Promise((resolve) => (release = resolve));
+    useUIChromeStore.getState().setProjectSortOrder("manual");
+    await settle();
+    stop?.();
+    expect(localStorage.getItem(SIDEBAR_VIEW_PENDING_KEY)).not.toBeNull();
+    control.hold = null;
+    release();
+    await settle();
+    expect(node.settings.projectSortOrder).toBe("manual");
+    expect(localStorage.getItem(SIDEBAR_VIEW_PENDING_KEY)).toBeNull();
+  });
+
+  test("a chosen default is saved, so another browser's import cannot replace it", async () => {
+    const { node } = fakeNode({ grouping: "compact" });
+    start();
+    await settle();
+    // Full list, whose project sort is what the sidebar already had.
+    useMachineViewStore.getState().setGrouping("repository");
+    useUIChromeStore.getState().setEnvironmentSortMode("project");
+    await settle();
+    expect(node.settings).toEqual({ grouping: "repository", environmentSortMode: "project" });
+
+    await restartWith({}, { environmentSortMode: "activity" });
+    expect(node.settings.environmentSortMode).toBe("project");
+    expect(shown()).toEqual(SIDEBAR_VIEW_DEFAULTS);
+  });
+
+  test("a choice made while the import runs is saved over it", async () => {
+    const { node, updates, control } = fakeNode();
+    show({ environmentSortMode: "activity", grouping: "compact" });
+    let release = () => {};
+    control.hold = new Promise((resolve) => (release = resolve));
+    start();
+    useMachineViewStore.getState().setGrouping("repository");
+    await settle();
+    control.hold = null;
+    release();
+    await settle();
+    expect(updates).toEqual([
+      { settings: { environmentSortMode: "activity", grouping: "compact" }, onlyUnset: true },
+      { settings: { grouping: "repository" } },
+    ]);
+    expect(node.settings).toEqual({ environmentSortMode: "activity", grouping: "repository" });
+    expect(shown()).toMatchObject({ environmentSortMode: "activity", grouping: "repository" });
+  });
+
+  test("an import that fails is retried as an import", async () => {
+    const { node, updates, control } = fakeNode({ environmentSortMode: "project" });
+    show({ environmentSortMode: "activity", environmentOrdering: "manual" });
+    control.fail = new Error("offline");
+    start();
+    await settle();
+    expect(localStorage.getItem(SIDEBAR_VIEW_IMPORTED_KEY)).toBeNull();
+    control.fail = null;
+    await wait(SIDEBAR_VIEW_RETRY_DELAYS_MS[0]! + 50);
+    await settle();
+    expect(updates).toEqual([
+      {
+        settings: { environmentSortMode: "activity", environmentOrdering: "manual" },
+        onlyUnset: true,
+      },
+    ]);
+    expect(node.settings).toEqual({
+      environmentSortMode: "project",
+      environmentOrdering: "manual",
+    });
+    expect(localStorage.getItem(SIDEBAR_VIEW_IMPORTED_KEY)).toBe("1");
+  });
+
+  test("full browser storage stops neither the node's choices nor new ones", async () => {
+    const { node, updates } = fakeNode({
+      projectSortOrder: "manual",
+      grouping: "compact",
+      environmentOrdering: "manual",
+    });
+    const { sidebarWidth } = useUIChromeStore.getState();
+    await withFullStorage(async () => {
+      start();
+      await settle();
+      expect(shown()).toEqual({ ...SIDEBAR_VIEW_DEFAULTS, ...node.settings });
+      useUIChromeStore.getState().setSidebarWidth(sidebarWidth + 10);
+      await settle();
+      expect(updates).toEqual([]);
+      useMachineViewStore.getState().setGrouping("repository");
+      await settle();
+      expect(updates).toEqual([{ settings: { grouping: "repository" } }]);
+    });
+    useUIChromeStore.getState().setSidebarWidth(sidebarWidth);
+  });
+
+  test("revealing a machine's project shows the full list and saves nothing", async () => {
+    const chosen = { environmentSortMode: "activity", grouping: "compact" } as const;
+    const { node, updates } = fakeNode({ ...chosen });
+    start();
+    await settle();
+    const machine = {
+      connectionId: "bk_mbp3",
+      projects: [{ key: "bk_mbp3/tg", ref: { projectId: "tg" } }],
+    } as unknown as MachineView;
+    revealMachineProject([machine], machine, "tg");
+    await settle();
+    expect(shownSidebarView()).toEqual({ grouping: "repository", sortMode: "project" });
+    expect(updates).toEqual([]);
+    expect(node.settings).toEqual(chosen);
+
+    // A choice made meanwhile is the user's, for the part it names.
+    useUIChromeStore.getState().setEnvironmentSortMode("activity");
+    expect(shownSidebarView()).toEqual({ grouping: "repository", sortMode: "activity" });
+
+    // Selecting something else brings the chosen view back.
+    useMachineViewStore.getState().revealProject(null);
+    expect(shownSidebarView()).toEqual({ grouping: "compact", sortMode: "activity" });
+  });
+
   test("a node without the commands leaves this browser's choices alone", async () => {
     const { control } = fakeNode();
     control.fail = new UnknownCommandError({
@@ -231,6 +410,8 @@ describe("the sort menu's choices on the command node", () => {
     await settle();
     expect(shown()).toMatchObject({ environmentSortMode: "activity", projectSortOrder: "manual" });
     expect(localStorage.getItem(SIDEBAR_VIEW_IMPORTED_KEY)).toBeNull();
+    // Once updated, the node may hold another client's newer choice.
+    expect(localStorage.getItem(SIDEBAR_VIEW_PENDING_KEY)).toBeNull();
     const calls = invokeMock.mock.calls.length;
     await wait(SIDEBAR_VIEW_RETRY_DELAYS_MS[0]! + 50);
     expect(invokeMock.mock.calls.length).toBe(calls);

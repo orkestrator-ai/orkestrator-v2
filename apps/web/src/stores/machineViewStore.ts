@@ -1,8 +1,11 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import { SIDEBAR_VIEW_DEFAULTS } from "@orkestrator/protocol/sidebar-view-settings";
 import type { SidebarGrouping } from "@/lib/federation/aggregate";
 import type { EnvironmentOrdering } from "@/lib/federation/environment-list";
+import type { SidebarView } from "@/lib/federation/sidebar-grouping";
+import { noteSidebarViewChoice } from "@/lib/sidebar-view-choices";
+import { createBestEffortStorage } from "@/lib/ui-state-storage";
 
 const MAX_COLLAPSED_ENTRIES = 2048;
 /** Recently used projects and environments, newest first, across machines. */
@@ -21,8 +24,9 @@ function toggled(list: readonly string[], key: string, collapsed?: boolean): str
  * This client's cross-machine presentation: the machine filter, the sidebar
  * view and environment ordering, and what is collapsed in the multi-machine
  * sidebar. It stays local, except the sidebar view and environment ordering:
- * the command node owns those two for every client, and
- * `lib/sidebar-view-sync.ts` keeps them the same here. Coordinator prompts carry a copy of
+ * the command node owns those two for every client,
+ * `lib/sidebar-view-sync.ts` keeps them the same here, and their setters are
+ * for the user's choices, which it saves. Coordinator prompts carry a copy of
  * the filter so Orkestrator can resolve the projects visible to the sender.
  * Entries name machines by identity, never by route or forwarded port.
  * Changing the filter never stops an agent.
@@ -46,7 +50,7 @@ interface MachineViewState {
    */
   machineFilter: string[];
   machineTileLayout: "scroll" | "wrap";
-  /** The full repository list, or compact. */
+  /** The chosen view, the full repository list or compact; `shownSidebarView` is what is on screen. */
   grouping: Exclude<SidebarGrouping, "activity">;
   /** How each repository's environments are ordered across machines. */
   environmentOrdering: EnvironmentOrdering;
@@ -74,9 +78,11 @@ interface MachineViewState {
   /**
    * The other machine's project the search last revealed, highlighted in the
    * sidebar until something else is selected. `revision` re-scrolls to it
-   * when the same project is chosen again. Not persisted.
+   * when the same project is chosen again. `view` holds the parts of the
+   * user's view the full list replaces until the highlight ends or the user
+   * chooses that part themselves. Not persisted.
    */
-  revealedProject: { key: string; revision: number } | null;
+  revealedProject: { key: string; revision: number; view?: Partial<SidebarView> } | null;
   /**
    * The repository whose heading opened what the window shows, in the
    * repository list. The heading is highlighted instead of the member
@@ -96,7 +102,9 @@ interface MachineViewState {
   setMachineCollapseState: (machineId: string, state: MachineCollapseState) => void;
   /** Moves keys to the front of `recentKeys`, the first one newest. */
   recordRecent: (keys: readonly string[]) => void;
-  revealProject: (key: string | null) => void;
+  revealProject: (key: string | null, view?: Partial<SidebarView>) => void;
+  /** The user chose this part of the view, so the reveal no longer replaces it. */
+  endRevealedView: (part: keyof SidebarView) => void;
   noteRepositoryOpened: (opened: OpenedRepository | null) => void;
 }
 
@@ -157,7 +165,7 @@ export function sanitizePersisted(persisted: unknown): Partial<MachineViewState>
 
 export const useMachineViewStore = create<MachineViewState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       machineFilter: [],
       machineTileLayout: "scroll",
       grouping: SIDEBAR_VIEW_DEFAULTS.grouping,
@@ -174,8 +182,15 @@ export const useMachineViewStore = create<MachineViewState>()(
       openedRepository: null,
       setMachineFilter: (filter) => set({ machineFilter: machineFilterValue(filter) }),
       setMachineTileLayout: (machineTileLayout) => set({ machineTileLayout }),
-      setEnvironmentOrdering: (environmentOrdering) => set({ environmentOrdering }),
-      setGrouping: (grouping) => set({ grouping }),
+      setEnvironmentOrdering: (environmentOrdering) => {
+        set({ environmentOrdering });
+        noteSidebarViewChoice({ environmentOrdering });
+      },
+      setGrouping: (grouping) => {
+        set({ grouping });
+        get().endRevealedView("grouping");
+        noteSidebarViewChoice({ grouping });
+      },
       setCompactMachineLabels: (compactMachineLabels) => set({ compactMachineLabels }),
       setMachineCollapsed: (machineId, collapsed) =>
         set((state) => ({
@@ -223,7 +238,7 @@ export const useMachineViewStore = create<MachineViewState>()(
           const recentKeys = withRecentKeys(state.recentKeys, keys);
           return recentKeys === state.recentKeys ? state : { recentKeys };
         }),
-      revealProject: (key) =>
+      revealProject: (key, view) =>
         set((state) =>
           key === null && state.revealedProject === null
             ? state
@@ -231,9 +246,16 @@ export const useMachineViewStore = create<MachineViewState>()(
                 revealedProject:
                   key === null
                     ? null
-                    : { key, revision: (state.revealedProject?.revision ?? 0) + 1 },
+                    : { key, revision: (state.revealedProject?.revision ?? 0) + 1, view },
               },
         ),
+      endRevealedView: (part) =>
+        set((state) => {
+          const revealed = state.revealedProject;
+          if (!revealed?.view?.[part]) return state;
+          const { [part]: _ended, ...view } = revealed.view;
+          return { revealedProject: { ...revealed, view } };
+        }),
       noteRepositoryOpened: (openedRepository) =>
         set((state) =>
           openedRepository === null && state.openedRepository === null
@@ -244,6 +266,7 @@ export const useMachineViewStore = create<MachineViewState>()(
     {
       name: "machine-view-storage",
       version: 1,
+      storage: createJSONStorage(createBestEffortStorage),
       // Every stored shape, this one included, is read through the same
       // sanitizer, so a value an older or newer build wrote never breaks it.
       migrate: (persisted) => sanitizePersisted(persisted) as unknown as MachineViewState,

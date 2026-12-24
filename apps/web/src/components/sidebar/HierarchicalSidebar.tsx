@@ -107,8 +107,9 @@ import {
   nextSidebarView,
   sidebarGroupingOptions,
   sidebarViewForChoice,
-  type SidebarView,
+  type SidebarViewRequest,
 } from "@/lib/federation/sidebar-grouping";
+import { shownSidebarView, useShownSidebarView } from "@/lib/federation/shown-sidebar-view";
 import { onAppShortcut } from "@/lib/app-shortcuts";
 import { COMPACT_SIDEBAR_WIDTH_PX } from "@/lib/sidebar-width";
 import {
@@ -348,7 +349,7 @@ export function HierarchicalSidebar() {
   const collapsedProjects = useUIStore((state) => state.collapsedProjects);
   const collapsedProjectFolders = useUIStore((state) => state.collapsedProjectFolders);
   const selectedEnvironmentIds = useUIStore((state) => state.selectedEnvironmentIds);
-  const environmentSortMode = useUIChromeStore((state) => state.environmentSortMode);
+  const { grouping: shownGrouping, sortMode: environmentSortMode } = useShownSidebarView();
   const activitySortOrder = useUIChromeStore((state) => state.activitySortOrder);
   const projectSortOrder = useUIChromeStore((state) => state.projectSortOrder);
   const selectProject = useUIStore((state) => state.selectProject);
@@ -403,13 +404,12 @@ export function HierarchicalSidebar() {
   const manualOrderAvailability = useManualOrderAvailability();
   const manualOrderNoteId = useId();
   const machineFilter = useMachineViewStore((state) => state.machineFilter);
-  const machineGrouping = useMachineViewStore((state) => state.grouping);
   const setMachineGrouping = useMachineViewStore((state) => state.setGrouping);
   const environmentOrdering = useMachineViewStore((state) => state.environmentOrdering);
   const setEnvironmentOrdering = useMachineViewStore((state) => state.setEnvironmentOrdering);
   // The phone layout's overlay stays the full list; the choice is kept for
   // desktop widths.
-  const compactActive = machineGrouping === "compact" && !isMobile;
+  const compactActive = shownGrouping === "compact" && !isMobile;
   const machineViews = useMachineViews({ projectsOnly: compactActive });
   const handleRevealMachineProject = useCallback(
     (machine: MachineView, projectId: string) =>
@@ -597,9 +597,9 @@ export function HierarchicalSidebar() {
   const isMultiSelectMode = selectedEnvironmentIds.length >= 1;
 
   const applySidebarView = useCallback(
-    (view: SidebarView) => {
-      setMachineGrouping(view.grouping);
-      setEnvironmentSortMode(view.sortMode);
+    (view: SidebarViewRequest) => {
+      if (view.grouping) setMachineGrouping(view.grouping);
+      if (view.sortMode) setEnvironmentSortMode(view.sortMode);
     },
     [setEnvironmentSortMode, setMachineGrouping],
   );
@@ -609,13 +609,7 @@ export function HierarchicalSidebar() {
       onAppShortcut("rotate-sidebar-grouping", () => {
         const chrome = useUIChromeStore.getState();
         if (!isMobile && !chrome.sidebarOpen) chrome.toggleSidebar();
-        const next = nextSidebarView(
-          {
-            grouping: useMachineViewStore.getState().grouping,
-            sortMode: useUIChromeStore.getState().environmentSortMode,
-          },
-          { compact: !isMobile },
-        );
+        const next = nextSidebarView(shownSidebarView().grouping, { compact: !isMobile });
         if (next) applySidebarView(next);
       }),
     [applySidebarView, isMobile],
@@ -1270,8 +1264,8 @@ export function HierarchicalSidebar() {
     supported: null,
     unsupported: "Update the backend to order environments by hand.",
   }[manualOrderAvailability];
-  const groupingValue = groupingOptions.some((option) => option.value === machineGrouping)
-    ? machineGrouping
+  const groupingValue = groupingOptions.some((option) => option.value === shownGrouping)
+    ? shownGrouping
     : "";
   const sortMenu = (
     <DropdownMenu>
@@ -1399,10 +1393,7 @@ export function HierarchicalSidebar() {
         <DropdownMenuRadioGroup
           value={groupingValue}
           onValueChange={(value) => {
-            const view = sidebarViewForChoice(value, {
-              grouping: machineGrouping,
-              sortMode: environmentSortMode,
-            });
+            const view = sidebarViewForChoice(value);
             if (view) applySidebarView(view);
           }}
         >

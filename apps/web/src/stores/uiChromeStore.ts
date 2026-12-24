@@ -3,7 +3,9 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import type { ActivitySortOrder } from "@orkestrator/protocol/environment-activity-order";
 import { SIDEBAR_VIEW_DEFAULTS } from "@orkestrator/protocol/sidebar-view-settings";
 import { windowStorageKey } from "@/lib/desktop-storage-key";
+import { noteSidebarViewChoice } from "@/lib/sidebar-view-choices";
 import { createUIWindowStateStorage } from "@/lib/ui-state-storage";
+import { useMachineViewStore } from "./machineViewStore";
 
 /** Zoom level constraints */
 const ZOOM_MIN = 50;
@@ -42,13 +44,14 @@ export type { ActivitySortOrder } from "@orkestrator/protocol/environment-activi
  *
  * The three sort fields are the user's choice on every client: the command node
  * owns them and `lib/sidebar-view-sync.ts` keeps them the same here. Their
+ * setters are for the user's choices, which are saved for every client. Their
  * persisted copy is what a start shows until the node answers.
  */
 export interface UIChromeState {
   /** Whether the left projects/environments panel is visible. */
   sidebarOpen: boolean;
   sidebarWidth: number;
-  /** How environments are arranged in the sidebar. */
+  /** The chosen arrangement of environments; `shownSidebarView` is what is on screen. */
   environmentSortMode: EnvironmentSortMode;
   /** Order of the "By activity" list. */
   activitySortOrder: ActivitySortOrder;
@@ -170,9 +173,19 @@ export const createUIChromeStore = () =>
         toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
         setSidebarOpen: (open) => set({ sidebarOpen: open }),
         setSidebarWidth: (width) => set({ sidebarWidth: width }),
-        setEnvironmentSortMode: (mode) => set({ environmentSortMode: mode }),
-        setActivitySortOrder: (order) => set({ activitySortOrder: order }),
-        setProjectSortOrder: (order) => set({ projectSortOrder: order }),
+        setEnvironmentSortMode: (mode) => {
+          set({ environmentSortMode: mode });
+          useMachineViewStore.getState().endRevealedView("sortMode");
+          noteSidebarViewChoice({ environmentSortMode: mode });
+        },
+        setActivitySortOrder: (order) => {
+          set({ activitySortOrder: order });
+          noteSidebarViewChoice({ activitySortOrder: order });
+        },
+        setProjectSortOrder: (order) => {
+          set({ projectSortOrder: order });
+          noteSidebarViewChoice({ projectSortOrder: order });
+        },
         setZoomLevel: (level) => set({ zoomLevel: Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, level)) }),
         zoomIn: () =>
           set((state) => ({ zoomLevel: Math.min(ZOOM_MAX, state.zoomLevel + ZOOM_STEP) })),

@@ -11,6 +11,7 @@ import {
 import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { repositoryCollapseKey } from "@/components/federation/useRevealMachineProject";
+import { shownSidebarView } from "@/lib/federation/shown-sidebar-view";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { environmentStore, projectStore, uiStore } from "@/stores";
@@ -143,7 +144,11 @@ for (const { mode, offline } of [
     expect(view.collapsedFolderKeys).toEqual([unrelatedFolder]);
     expect(view.revealedProject?.key).toBe(key);
     expect(view.recentKeys[0]).toBe(key);
-    expect(useUIChromeStore.getState().environmentSortMode).toBe("project");
+    // The list is shown for the reveal; the user's choice stays.
+    expect(shownSidebarView()).toEqual({ grouping: "repository", sortMode: "project" });
+    expect(useUIChromeStore.getState().environmentSortMode).toBe(
+      mode === "activity" ? "activity" : "project",
+    );
     expect(appCommandStore(uiStore).getState().selectedProjectId).toBeNull();
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBeNull();
     expect(appCommandStore(projectStore).getState().projects).toEqual([]);

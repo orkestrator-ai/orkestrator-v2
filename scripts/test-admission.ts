@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import type { CommandResult, TestGroup } from "./test-all";
+import { TEST_WAIT_STATE_ENV, writeTestWaitState } from "./test-wait-state";
 
 /**
  * Host resource held by every contention-sensitive group of a complete
@@ -147,7 +148,7 @@ export function createTestAdmission(
     clock?: () => number;
     /** Use the complete-run mutex and its opt-in pressure gate. */
     exclusiveSuite?: boolean;
-    /** Wall clock for queue waits and group deadlines; `Date.now` by default. */
+    /** Wall clock for queue waits and their deadlines; `Date.now` by default. */
     now?: () => number;
     /** Host pressure reader for the opt-in pressure gate; the real `/proc` by default. */
     readPressure?: () => HostPressure | undefined;
@@ -288,6 +289,7 @@ export function createTestAdmission(
   };
   const jobs = new Map<string, AdmissionJob>();
   const channel = env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE;
+  const waitState = env[TEST_WAIT_STATE_ENV];
   const runNowPath = channel && channel + VALIDATION_RUN_NOW_SUFFIX;
   let runNowEpoch = 1;
   let runNowAcceptedEpoch: number | undefined;
@@ -323,6 +325,13 @@ export function createTestAdmission(
     const queueReason = done
       ? undefined
       : Array.from(jobs.values()).find((job) => job.queueReason)?.queueReason;
+    // A wrapper's limit leaves this wait out; it never cancels the run.
+    if (waitState)
+      writeTestWaitState(waitState, {
+        waiting: state === "queued" && jobs.size > 0,
+        waitedMs: Math.floor(queuedMs),
+        heartbeat: now,
+      });
     if (!channel) return;
     const temp = channel + "." + process.pid + "." + ++sequence;
     writeFileSync(
@@ -361,6 +370,7 @@ export function createTestAdmission(
       execute: (group: TestGroup) => Promise<CommandResult>,
     ): Promise<CommandResult> {
       let id: string | undefined;
+      let queuedAt: number | undefined;
       try {
         if (cancelled) throw new Error("Validation was cancelled before admission");
         const planned = Math.min(capacity.workers, group.workers ?? 1);
@@ -413,8 +423,8 @@ export function createTestAdmission(
           `QUEUED ${group.name}: ${tolerant ? "contention-tolerant, starts without free CPU slots" : "waiting for host capacity"}`,
         );
         publish();
-        const queuedAt = now();
-        const { deadline } = group;
+        queuedAt = now();
+        const { queueDeadline } = group;
         let lastReason: string | undefined;
         let granted: number;
         let queuedMs: number;
@@ -426,7 +436,7 @@ export function createTestAdmission(
             status.state === "queued" &&
             runNowPath &&
             !Array.from(jobs.values()).some((job) => job.state === "running") &&
-            (deadline === undefined || now() < deadline) &&
+            (queueDeadline === undefined || now() < queueDeadline) &&
             now() - queuedAt < queueTimeout &&
             // A click in the worker's local queue also covers the first
             // host admission. Later groups require a fresh click.
@@ -438,6 +448,10 @@ export function createTestAdmission(
             status = scheduler.poll(id);
           }
           job.queueReason = status.queueReason;
+          // Before the grant: capacity freed between two polls does not start a
+          // group whose time to wait has passed. The ticket is released below.
+          if (!cancelled && queueDeadline !== undefined && now() >= queueDeadline)
+            throw new Error("No time left to wait for host capacity; tests did not run");
           if (status.state === "running") {
             // Ordinary admission also ends this queue wait. A Run request for
             // this epoch cannot spill over into another group.
@@ -455,10 +469,6 @@ export function createTestAdmission(
             log(`QUEUED ${group.name}: ${lastReason}`);
           }
           if (cancelled) throw new Error("Validation was cancelled while queued");
-          if (deadline !== undefined && now() >= deadline)
-            throw new Error(
-              "Group deadline passed while waiting for host capacity; tests did not run",
-            );
           if (now() - queuedAt >= queueTimeout)
             throw new Error("Host capacity wait expired; tests did not run");
           // Opt-in gate: only a wait on another complete run's suite lock can
@@ -490,17 +500,6 @@ export function createTestAdmission(
           await new Promise((resolve) => setTimeout(resolve, queuePollMs));
         }
         if (cancelled) throw new Error("Validation was cancelled before execution");
-        // The deadline covers the queue wait, so the child gets only what is
-        // left of it, never a fresh full allowance.
-        let timeoutMs = group.timeoutMs;
-        if (deadline !== undefined) {
-          const remaining = deadline - now();
-          if (remaining <= 0)
-            throw new Error(
-              "Group deadline passed while waiting for host capacity; tests did not run",
-            );
-          timeoutMs = Math.min(timeoutMs ?? remaining, remaining);
-        }
         if (env.ORKESTRATOR_VALIDATION_HEAD_REF) {
           const options = {
             cwd: root,
@@ -531,7 +530,6 @@ export function createTestAdmission(
         const ticket = id;
         const executed = await execute({
           ...group,
-          timeoutMs,
           measureCpu: true,
           onSpawn: (pid) => scheduler.registerChild(ticket, pid),
         });
@@ -566,6 +564,10 @@ export function createTestAdmission(
           status: 75,
           infrastructureError: true,
           output: error instanceof Error ? error.message : String(error),
+          // Still queued: all of this time was waiting.
+          ...(id && jobs.get(id)?.state === "queued" && queuedAt !== undefined
+            ? { queuedMs: Math.max(0, Math.floor(now() - queuedAt)) }
+            : {}),
         };
       } finally {
         // Releasing or publishing must never replace the group's real result: a

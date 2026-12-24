@@ -48,6 +48,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
@@ -88,6 +89,7 @@ import { buildRootGroups, CONTENTION_SENSITIVE_SUFFIX } from "./root-test-groups
 import { junitReportFlags } from "./test-report-dir";
 import { TEST_TEMP_SWEPT_ENV } from "../tests/temp-sweep";
 import { sweepTestTempDirs } from "../tests/test-temp-sweeps";
+import { checkGroupLimit, readTestWaitMs, TEST_WAIT_STATE_ENV } from "./test-wait-state";
 
 const root = path.resolve(import.meta.dir, "..");
 
@@ -111,7 +113,11 @@ export interface CommandResult {
   logPath?: string;
   outputBytes?: number;
   outputLimitExceeded?: boolean;
-  timeoutReason?: "no-progress" | "absolute";
+  /**
+   * Which watchdog stopped the group: silence, its running limit
+   * (`absolute`), or its limit on waiting for the machine.
+   */
+  timeoutReason?: "no-progress" | "absolute" | "waiting";
   /**
    * CPU the group's process tree used and the wall time that figure covers,
    * sampled while it ran (see {@link startGroupCpuSampler}). Present only when
@@ -124,7 +130,8 @@ export interface CommandResult {
   /** Slots the group held while it ran, set together with {@link observedCores}. */
   reservedSlots?: number;
   /**
-   * How long the group waited for the host scheduler to grant its ticket.
+   * How long the group waited for the host scheduler to grant its ticket, or,
+   * for a wrapped run that queues by itself, how long that run waited.
    * A group's `elapsedMs` includes this wait, so `elapsedMs - queuedMs` is the
    * time spent after admission, including repository verification.
    */
@@ -153,12 +160,11 @@ export interface TestGroup {
    */
   rerunFailingFiles?: false;
   /**
-   * Wall-clock time (`Date.now()` milliseconds) by which the group must have
-   * finished, queue wait included. Admission gives up queuing at this time
-   * without starting the child, and once admitted shortens `timeoutMs` to
-   * what is left, so a budget set before queuing still holds after it.
+   * Wall-clock time (`Date.now()` milliseconds) at which admission gives up
+   * queuing, without starting the child. It bounds the wait only: once
+   * admitted, the group has its whole `timeoutMs`.
    */
-  deadline?: number;
+  queueDeadline?: number;
   /**
    * Name of a group in the same run that must finish before this one starts.
    * The two then share one lane of the worker plan: the root group's DOM and
@@ -225,6 +231,7 @@ export const TEST_LOG_DIRECTORY_ENV = "ORKESTRATOR_TEST_LOG_DIR";
 export const TEST_MAX_OUTPUT_BYTES_ENV = "ORKESTRATOR_TEST_MAX_OUTPUT_BYTES";
 export const TEST_NO_PROGRESS_TIMEOUT_MS_ENV = "ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS";
 export const TEST_GROUP_TIMEOUT_MS_ENV = "ORKESTRATOR_TEST_GROUP_TIMEOUT_MS";
+export const TEST_GROUP_WAIT_LIMIT_MS_ENV = "ORKESTRATOR_TEST_GROUP_WAIT_LIMIT_MS";
 export const TEST_ALLOW_CONCURRENT_ENV = "ORKESTRATOR_TEST_ALLOW_CONCURRENT";
 export const TEST_AFFECTED_ENV = "ORKESTRATOR_TEST_AFFECTED";
 export const TEST_TIMINGS_DIRECTORY_ENV = "ORKESTRATOR_TEST_TIMINGS_DIR";
@@ -431,6 +438,13 @@ export function boundConsoleLines(text: string): string {
  */
 export const DEFAULT_TEST_NO_PROGRESS_TIMEOUT_MS = 5 * 60 * 1_000;
 export const DEFAULT_TEST_GROUP_TIMEOUT_MS = 30 * 60 * 1_000;
+/**
+ * How long a group may wait for the machine in all. The running limit above
+ * leaves that wait out (`test-wait-state.ts`), so it needs a bound of its own.
+ * Two hours is the most one queue wait can be configured to
+ * (`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS`); a nested run normally gives up first.
+ */
+export const DEFAULT_TEST_GROUP_WAIT_LIMIT_MS = 2 * 60 * 60 * 1_000;
 /**
  * The aggregate prints only one line per finished group, so the gap after the
  * fast groups finish is as long as the slowest group runs. Wrapped in
@@ -662,9 +676,20 @@ export function defaultRunGroup(group: TestGroup, env: NodeJS.ProcessEnv): Promi
       TEST_GROUP_TIMEOUT_MS_ENV,
       group.timeoutMs ?? DEFAULT_TEST_GROUP_TIMEOUT_MS,
     );
+    const groupWaitLimitMs = configuredPositiveInteger(
+      env,
+      TEST_GROUP_WAIT_LIMIT_MS_ENV,
+      DEFAULT_TEST_GROUP_WAIT_LIMIT_MS,
+    );
+    const waitStatePath = `${logPath}.wait`;
+    rmSync(waitStatePath, { force: true });
+    const spawnedAt = performance.now();
+    const elapsed = () => performance.now() - spawnedAt;
     const child = spawn(group.command, group.args, {
       cwd: group.cwd ? path.join(root, group.cwd) : root,
-      env,
+      // Always this group's own file, never one inherited from a wrapper: its
+      // children must not report their waits to someone else's limit.
+      env: { ...env, [TEST_WAIT_STATE_ENV]: waitStatePath },
       // Captured rather than inherited so concurrent groups do not interleave.
       stdio: ["ignore", "pipe", "pipe"],
       // A dedicated process group lets a watchdog terminate Bun/Turbo and all
@@ -761,15 +786,39 @@ export function defaultRunGroup(group: TestGroup, env: NodeJS.ProcessEnv): Promi
     child.stdout?.on("data", consume);
     child.stderr?.on("data", consume);
     armNoProgressTimer();
-    absoluteTimer = setTimeout(
-      () =>
-        terminate(
-          `Exceeded the ${groupTimeoutMs}ms group deadline; terminating the process tree.`,
-          "absolute",
-        ),
-      groupTimeoutMs,
-    );
-    absoluteTimer.unref();
+    // Counts running time only. A wrapped run reports how long it has waited
+    // for the machine; when the limit seems reached, that wait is taken off
+    // and the timer is set again for what is really left.
+    const armAbsoluteTimer = (delayMs: number) => {
+      absoluteTimer = setTimeout(() => {
+        const elapsedMs = elapsed();
+        const waitedMs = readTestWaitMs(waitStatePath, elapsedMs);
+        const limit = checkGroupLimit({
+          elapsedMs,
+          waitedMs,
+          runningLimitMs: groupTimeoutMs,
+          waitingLimitMs: groupWaitLimitMs,
+        });
+        if (limit.state === "within") {
+          armAbsoluteTimer(limit.checkAgainMs);
+          return;
+        }
+        const waited = waitedMs > 0 ? ` (not counting ${Math.round(waitedMs)}ms of waiting)` : "";
+        if (limit.state === "running-exceeded") {
+          terminate(
+            `Exceeded the ${groupTimeoutMs}ms group deadline${waited}; terminating the process tree.`,
+            "absolute",
+          );
+        } else {
+          terminate(
+            `Waited more than ${groupWaitLimitMs}ms for the machine; terminating the process tree.`,
+            "waiting",
+          );
+        }
+      }, delayMs);
+      absoluteTimer.unref();
+    };
+    armAbsoluteTimer(Math.min(groupTimeoutMs, groupWaitLimitMs));
 
     const maybeResolve = () => {
       if (resolved || !childFinished || !logFinished) return;
@@ -782,6 +831,8 @@ export function defaultRunGroup(group: TestGroup, env: NodeJS.ProcessEnv): Promi
         .map((error) => error.message);
       failures.finish();
       const cpu = cpuSampler?.stop();
+      const waitedMs = Math.round(readTestWaitMs(waitStatePath, elapsed()));
+      rmSync(waitStatePath, { force: true });
       resolve({
         status: outputLimitExceeded || timeoutReason || errors.length > 0 ? 1 : childStatus,
         output: boundConsoleLines(
@@ -797,6 +848,7 @@ export function defaultRunGroup(group: TestGroup, env: NodeJS.ProcessEnv): Promi
         timeoutReason,
         infrastructureError: errors.length > 0 || childStatus === null,
         ...(cpu ? { cpu } : {}),
+        ...(waitedMs > 0 ? { queuedMs: waitedMs } : {}),
       });
     };
     const finishChild = (status: number | null) => {
@@ -1593,8 +1645,10 @@ function formatDuration(ms: number): string {
 export const TEST_RERUN_FAILED_ENV = "ORKESTRATOR_TEST_RERUN_FAILED";
 /** At most this many failing files are rerun; a broken change fails many more. */
 export const MAX_RERUN_FILES = 10;
-/** All reruns together stop starting new files after this long. */
+/** All reruns together stop starting new files after running this long. */
 export const RERUN_TIME_BUDGET_MS = 10 * 60 * 1_000;
+/** All reruns together wait at most this long for host capacity. */
+export const RERUN_WAIT_BUDGET_MS = 10 * 60 * 1_000;
 /** One rerun file's own deadline. */
 export const RERUN_FILE_TIMEOUT_MS = 5 * 60 * 1_000;
 
@@ -1651,8 +1705,9 @@ export function packageRerunTargets(
 /**
  * After a failed run, reruns each failing test file alone, once, and says
  * which passed alone (a load flake to record) and which failed alone (a real
- * failure). Bounded by {@link MAX_RERUN_FILES} and {@link RERUN_TIME_BUDGET_MS},
- * which also bounds any wait for host capacity (see {@link TestGroup.deadline}).
+ * failure). Bounded by {@link MAX_RERUN_FILES}, {@link RERUN_TIME_BUDGET_MS} of
+ * running and, separately, {@link RERUN_WAIT_BUDGET_MS} of waiting for host
+ * capacity (see {@link TestGroup.queueDeadline}).
  * It only classifies: the run's exit status stays the failure.
  */
 async function rerunFailingFiles(
@@ -1702,26 +1757,29 @@ async function rerunFailingFiles(
   log(
     `\n--- Rerunning each failing test file alone, once (${chosen.length} of ${targets.length}${targets.length > chosen.length ? `; at most ${MAX_RERUN_FILES}` : ""}) ---`,
   );
-  // One absolute deadline covers every rerun, including any wait for host
-  // capacity: admission stops queuing at it and trims the child's watchdog to
-  // what is left once admitted, so the budget is never exceeded by a queue.
-  const budgetDeadline = Date.now() + RERUN_TIME_BUDGET_MS;
+  // Two budgets, so a busy host cannot use up the time the files have to run.
+  let runningLeft = RERUN_TIME_BUDGET_MS;
+  let waitingLeft = RERUN_WAIT_BUDGET_MS;
   const completed: CompletedGroup[] = [];
   for (const { file, group } of chosen) {
-    const remaining = budgetDeadline - Date.now();
-    if (remaining <= 0) {
+    if (runningLeft <= 0 || waitingLeft <= 0) {
       log(
-        `NOT RERUN     ${file}: the ${formatDuration(RERUN_TIME_BUDGET_MS)} rerun budget is spent`,
+        runningLeft <= 0
+          ? `NOT RERUN     ${file}: the ${formatDuration(RERUN_TIME_BUDGET_MS)} rerun budget is spent`
+          : `NOT RERUN     ${file}: earlier reruns waited ${formatDuration(RERUN_WAIT_BUDGET_MS)} for host capacity`,
       );
       continue;
     }
     const fileStartedAt = Date.now();
     const result = await run({
       ...group,
-      timeoutMs: Math.min(RERUN_FILE_TIMEOUT_MS, remaining),
-      deadline: budgetDeadline,
+      timeoutMs: Math.min(RERUN_FILE_TIMEOUT_MS, runningLeft),
+      queueDeadline: fileStartedAt + waitingLeft,
     });
     const elapsedMs = Date.now() - fileStartedAt;
+    const waitedMs = Math.min(elapsedMs, result.queuedMs ?? 0);
+    waitingLeft -= waitedMs;
+    runningLeft -= elapsedMs - waitedMs;
     completed.push({ group, result, elapsedMs });
     const incomplete =
       result.infrastructureError || result.timeoutReason || result.outputLimitExceeded;

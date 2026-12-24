@@ -288,7 +288,7 @@ a transcript.
 - **Earlier validation.** The record's `validationRun` is only the current
   pass's. When a failed Verify starts the next round, or a review retry
   prepares a new package, the old run's summary moves to `validationHistory`
-  (newest 20: per command its status, exit code and duration, no output).
+  (newest 20: per command its status, exit code, duration and waiting time, no output).
   Each summary sits on the Prepare node of the session that planned it (the
   newest session started before the run), or on a Prepare node of its own
   after a Build that wrote the plan; inside an expanded "Previous attempt"

@@ -329,6 +329,7 @@ export class ReviewsRepository {
         },
       );
       this.context.changes.announce("multi-review", workflowId);
+      await this.repos.workHistory.noteReviewSaved(saved);
       return saved;
     });
   }
@@ -488,13 +489,17 @@ export class ReviewsRepository {
 
   async deleteMultiReviewWorkflow(workflowId: string): Promise<void> {
     await this.enqueueMultiReviewMutation(async () => {
-      const deleted = this.context.updateStoreRow(
+      // The record can be 32 MB, so its history comes from this one read of it.
+      const deleted = this.context.updateStoreRow<unknown>(
         this.files.multiReviewsFile(),
         workflowId,
-        (current) => (current === undefined ? { result: false } : { result: true, delete: true }),
+        (current) =>
+          current === undefined ? { result: undefined } : { result: current, delete: true },
       );
-      if (deleted)
+      if (deleted !== undefined) {
         this.context.changes.announce("multi-review", workflowId, undefined, undefined, true);
+        await this.repos.workHistory.noteReviewsDeleted([deleted]);
+      }
       // A previous attempt may have committed the delete before its scrub failed.
       await this.context.scrubSensitiveJsonBackups(
         this.files.multiReviewsFile(),
@@ -515,6 +520,7 @@ export class ReviewsRepository {
         .filter(([, workflow]) => isRecord(workflow) && workflow.environmentId === environmentId)
         .map(([id]) => id);
       if (removed.length === 0) return;
+      await this.repos.workHistory.noteReviewsDeleted(removed.map((id) => stored[id]));
       for (const id of removed) {
         this.context.updateStoreRow(this.files.multiReviewsFile(), id, () => ({
           result: undefined,

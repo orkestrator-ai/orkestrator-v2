@@ -22,6 +22,7 @@
 import { TICKET_PRIORITIES } from "../../../ticket-priority.js";
 import { PIPELINE_TEST_ORDERS } from "../../../pipeline-test-order.js";
 import { REVIEW_TEST_COVERAGE_MODES } from "../../../review-test-coverage.js";
+import { ListRecentWorkResultSchema, WORK_KINDS } from "../../../work-history.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { OperationStatusSchema } from "../../operation-status.js";
@@ -762,7 +763,28 @@ export const getWorkflowResultToolsRolloutCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * Finished builds and Multi Reviews of the last ninety days, deleted
+ * environments included (docs/architecture/work-history.md).
+ */
+export const listRecentWorkCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "list_recent_work",
+  since: 3,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    kind: Schema.optionalKey(Schema.Literals(WORK_KINDS)),
+    limit: Schema.optionalKey(Schema.Int),
+    before: Schema.optionalKey(Schema.String),
+  }),
+  result: ListRecentWorkResultSchema,
+  critical: [],
+});
+
 export const PIPELINES_COMMANDS = [
+  listRecentWorkCommand,
   autoPipelineSourcesCommand,
   draftAutoPipelineCommand,
   cancelAutoPipelineDraftCommand,

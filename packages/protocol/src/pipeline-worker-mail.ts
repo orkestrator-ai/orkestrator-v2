@@ -96,7 +96,10 @@ function cancelledPipeline(pipeline: Pick<BuildPipeline, "phase" | "error">): bo
   return pipeline.phase === "failed" && (pipeline.error ?? "").startsWith(BUILD_CANCELLED_ERROR);
 }
 
-function stepOf(session: Pick<PipelineSession, "phase" | "label" | "sessionKey">): {
+/** Which step a session worked in; consolidation is a review session of its own. */
+export function pipelineSessionStep(
+  session: Pick<PipelineSession, "phase" | "label" | "sessionKey">,
+): {
   step: PipelineWorkerStep;
   slot?: number;
 } {
@@ -164,7 +167,7 @@ export function pipelineWorkers(
   for (const session of pipeline.sessions) {
     if (!session?.sessionKey || seen.has(session.sessionKey)) continue;
     seen.add(session.sessionKey);
-    const { step, slot } = stepOf(session);
+    const { step, slot } = pipelineSessionStep(session);
     const reviewer = reviewers.get(session.sessionKey);
     let status: PipelineWorkerStatus;
     if (isSupersededPipelineSession(session) || session.skipped) status = "cancelled";

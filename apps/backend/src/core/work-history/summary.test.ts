@@ -1,0 +1,584 @@
+import { describe, expect, test } from "bun:test";
+import { isWorkRecord, WORK_HISTORY_LIMITS } from "@orkestrator/protocol/work-history";
+import { summarizeValidationRun } from "../build-pipeline/validation-history.js";
+import { MAX_WORK_RECORD_BYTES, summarizeBuild, summarizeReview } from "./summary.js";
+import { build, minute, PRIVATE, review, session, testRun } from "./test-support.js";
+
+const NOW = new Date(minute(500));
+const RECORD = { id: "pipeline-1", projectId: "project-1", environmentId: "environment-1" };
+const ENVIRONMENT = { name: "timings", prUrl: null, prState: null };
+
+function summary(...[pipeline, context]: [ReturnType<typeof build>, object?]) {
+  const record = summarizeBuild(RECORD, pipeline, {
+    now: NOW,
+    endedAt: minute(60),
+    environment: ENVIRONMENT,
+    ...context,
+  });
+  // Whatever goes in, what is stored fits the schema and holds no content.
+  expect(isWorkRecord(record)).toBe(true);
+  expect(JSON.stringify(record)).not.toContain(PRIVATE);
+  return record;
+}
+
+const times = (steps: readonly { step: string; startedAt: string; endedAt: string }[]) =>
+  steps.map(({ step, startedAt, endedAt }) => [step, startedAt, endedAt]);
+
+describe("a build", () => {
+  test("that validates before every review keeps each round's steps, waits and tests", () => {
+    const record = summary(
+      build({
+        iteration: 1,
+        sessions: [
+          session("build", 5, 15),
+          session("review", 21, 25, { label: "Review 1", reviewPassId: "pass" }),
+          session("review", 21, 27, {
+            label: "Review 2",
+            reviewPassId: "pass",
+            reviewerOutcome: "failed",
+          }),
+          session("review", 27, 29, { label: "Consolidation", reviewPassId: "pass" }),
+          session("address-findings", 29, 33),
+          session("verify", 33, 35, { verificationResult: "fail" }),
+          session("rework", 35, 40, { iteration: 1 }),
+          session("verify", 50, 55, { iteration: 1, verificationResult: "pass" }),
+          session("pr", 55, 58, { iteration: 1 }),
+        ],
+        validationHistory: [
+          {
+            runId: "run-1",
+            iteration: 0,
+            status: "completed",
+            headRef: "a".repeat(40),
+            startedAt: minute(15),
+            completedAt: minute(21),
+            error: PRIVATE,
+            commands: [
+              {
+                id: "test",
+                command: "mise run test",
+                status: "failed",
+                exitCode: 1,
+                durationMs: 120_000,
+                queuedMs: 180_000,
+              },
+            ],
+          },
+        ],
+        validationRun: testRun("run-2", 40, 50, [
+          {
+            command: "mise run test",
+            durationMs: 300_000,
+            queuedMs: 240_000,
+            testsRun: 40,
+            testSummary: { passed: 39, failed: 0, skipped: 1, source: "junit" },
+          },
+          { command: "mise run lint", durationMs: 20_000, queuedMs: 0 },
+        ]),
+        shippedPullRequestUrl: "https://github.com/acme/app/pull/7",
+      }),
+      {
+        ticketNumber: "1165",
+        environment: {
+          name: "timings",
+          prUrl: "https://github.com/acme/app/pull/7",
+          prState: "merged",
+        },
+        change: { filesChanged: 9, additions: 120, deletions: 4, truncated: false },
+      },
+    );
+
+    expect(record).toMatchObject({
+      kind: "build",
+      ticket: { id: "ticket-1", number: "1165", title: "Keep the timings" },
+      outcome: "completed",
+      reachedStep: "pr",
+      rounds: 2,
+      testOrder: "before-review",
+      startedAt: minute(0),
+      endedAt: minute(60),
+      elapsedMs: 3_600_000,
+      waitedMs: 420_000,
+      change: { files: 9, additions: 120, deletions: 4 },
+      pullRequest: { url: "https://github.com/acme/app/pull/7", state: "merged" },
+    });
+    expect(times(record.steps)).toEqual([
+      ["setup", minute(0), minute(5)],
+      ["build", minute(5), minute(15)],
+      ["tests", minute(15), minute(21)],
+      ["review", minute(21), minute(27)],
+      ["consolidation", minute(27), minute(29)],
+      ["address-findings", minute(29), minute(33)],
+      ["verify", minute(33), minute(35)],
+      ["rework", minute(35), minute(40)],
+      ["tests", minute(40), minute(50)],
+      ["verify", minute(50), minute(55)],
+      ["pr", minute(55), minute(58)],
+    ]);
+    expect(record.steps[3]).toMatchObject({ reviewers: 2, result: "completed", round: 1 });
+    expect(record.steps[6]).toMatchObject({ result: "failed" });
+    // Waiting is kept apart from running, and nobody measured an agent step's.
+    expect(record.steps[8]).toMatchObject({ round: 2, waitedMs: 240_000, runId: "run-2" });
+    expect(record.steps[1]!.waitedMs).toBe("unknown");
+    expect(record.tests.runs).toMatchObject([
+      { id: "run-1", round: 1, result: "failed", waitedMs: 180_000, ranMs: 120_000 },
+      { id: "run-2", round: 2, result: "passed", waitedMs: 240_000, ranMs: 320_000 },
+    ]);
+    // A summary from an earlier round kept no counts.
+    expect(record.tests.runs[0]!.commands[0]!.tests).toBe("unknown");
+    expect(record.tests.runs[1]!.commands[0]).toEqual({
+      command: "mise run test",
+      result: "passed",
+      exitCode: 0,
+      waitedMs: 240_000,
+      ranMs: 300_000,
+      tests: { ran: 40, passed: 39, failed: 0, skipped: 1 },
+    });
+  });
+
+  test("that tests after the fixes keeps its Test step and what was chosen", () => {
+    const record = summary(
+      build({
+        testOrder: "after-fixes",
+        sessions: [
+          session("build", 5, 15),
+          session("review", 15, 20),
+          session("address-findings", 20, 25),
+          session("verify", 32, 35, { verificationResult: "pass" }),
+        ],
+        validationRun: testRun("change-tests-1", 25, 32, [
+          { command: "bun test ./a.test.ts", durationMs: 90_000, queuedMs: 30_000 },
+        ]),
+        changeTests: {
+          version: 1,
+          status: "finished",
+          items: [
+            {
+              id: "a",
+              kind: "file",
+              target: `src/${PRIVATE}.test.ts`,
+              reason: PRIVATE,
+              addedBy: "agent",
+              status: "passed",
+            },
+            {
+              id: "b",
+              kind: "check",
+              target: "mise run lint",
+              reason: PRIVATE,
+              addedBy: "project-rule",
+              status: "passed",
+            },
+          ],
+          suiteFiles: 5_208,
+          notes: [PRIVATE],
+          notCovered: [],
+          runs: [],
+          attempts: 1,
+        } as never,
+      }),
+    );
+    expect(record.testOrder).toBe("after-fixes");
+    expect(record.steps.map((entry) => entry.step)).toEqual([
+      "setup",
+      "build",
+      "review",
+      "address-findings",
+      "tests",
+      "verify",
+    ]);
+    expect(record.tests.selected).toMatchObject({
+      files: 1,
+      checks: 1,
+      passed: 2,
+      failed: 0,
+      suiteFiles: 5_208,
+    });
+    expect(record.pullRequest).toBe("none");
+  });
+
+  test("that failed says which step it reached, and nothing of the error", () => {
+    const record = summary(
+      build({
+        phase: "failed",
+        error: PRIVATE,
+        failureContext: { phase: "verifying", kind: "stage-transition", prompt: PRIVATE },
+        sessions: [session("build", 5, 15)],
+      }),
+    );
+    expect(record).toMatchObject({
+      outcome: "failed",
+      reachedStep: "verify",
+      failureKind: "stage-transition",
+    });
+  });
+
+  test("that was cancelled in a step ends that step as cancelled", () => {
+    const record = summary(
+      build({
+        phase: "failed",
+        cancelledAt: minute(30),
+        sessions: [session("build", 5, 15), session("review", 15, undefined)],
+      }),
+    );
+    expect(record).toMatchObject({ outcome: "cancelled", reachedStep: "review" });
+    expect(record.steps.at(-1)).toMatchObject({
+      result: "cancelled",
+      endedAt: "unknown",
+      elapsedMs: "unknown",
+    });
+  });
+
+  test("that never got past setup says so", () => {
+    expect(summary(build({ phase: "failed" })).steps).toMatchObject([
+      { step: "setup", result: "failed", startedAt: minute(0), endedAt: minute(60) },
+    ]);
+  });
+
+  test("deleted before it finished is stopped, on the step it was running", () => {
+    expect(summary(build({ phase: "preparing-package", testOrder: "after-fixes" }))).toMatchObject({
+      outcome: "stopped",
+      reachedStep: "tests",
+    });
+    expect(summary(build({ phase: "paused", pausedFromPhase: "building" })).reachedStep).toBe(
+      "build",
+    );
+  });
+
+  test("keeps the run a restart replaced, and marks the steps it made history", () => {
+    const record = summary(
+      build({
+        sessions: [
+          session("build", 5, 15),
+          session("review", 21, 25, { supersededBy: "rewind-1" }),
+          session("review", 40, 45),
+        ],
+        rewinds: [
+          {
+            id: "rewind-1",
+            at: minute(30),
+            fromPhase: "reviewing",
+            fromIteration: 0,
+            iteration: 0,
+            step: { kind: "session", phase: "review" },
+            supersededSessions: 1,
+            validationRun: testRun("run-1", 15, 21, [{ command: "test", status: "failed" }]),
+          },
+        ],
+        longChecks: [
+          {
+            id: "long-check-1",
+            name: PRIVATE,
+            phase: "build",
+            iteration: 0,
+            sessionKey: "build-5",
+            status: "passed",
+            startedAt: minute(6),
+            settledAt: minute(14),
+            run: testRun("long-check-1", 6, 14, [
+              { command: "bun run parity", durationMs: 400_000, queuedMs: 5_000 },
+            ]),
+          },
+        ],
+      }),
+    );
+    expect(record.tests.runs.map(({ id, source, result }) => [id, source, result])).toEqual([
+      ["long-check-1", "long-check", "passed"],
+      ["run-1", "tests", "failed"],
+    ]);
+    expect(record.steps.filter((entry) => entry.step === "review").map((s) => s.result)).toEqual([
+      "superseded",
+      "completed",
+    ]);
+  });
+
+  test("says unknown for what an older record never held, and invents no time", () => {
+    const record = summary(
+      build({
+        createdAt: undefined as never,
+        sessions: [session("build", 5, undefined, { startedAt: "not a date" })],
+        validationRun: testRun("run-1", 15, 21, [{ command: "test", durationMs: 1_000 }]),
+      }),
+      { endedAt: undefined, environment: null },
+    );
+    expect(record).toMatchObject({
+      startedAt: "unknown",
+      endedAt: "unknown",
+      elapsedMs: "unknown",
+      waitedMs: "unknown",
+      environmentName: "unknown",
+      pullRequest: "unknown",
+      change: { files: "unknown", additions: "unknown", deletions: "unknown" },
+      ticket: { number: "unknown" },
+    });
+    expect(record.tests.runs[0]!.commands[0]).toMatchObject({ waitedMs: "unknown", ranMs: 1_000 });
+  });
+
+  test("a cut-short change count gives only the package's file count", () => {
+    const record = summary(build({ reviewPackage: { changedFileCount: 12 } as never }), {
+      change: { filesChanged: 3, additions: 5, deletions: 0, truncated: true },
+    });
+    expect(record.change).toEqual({ files: 12, additions: "unknown", deletions: "unknown" });
+  });
+
+  test("names Linear and GitHub tickets by their own number", () => {
+    const source = { type: "linear", issueId: "i", issueIdentifier: "ENG-7" } as const;
+    expect(summary(build({ source })).ticket).toMatchObject({ number: "ENG-7" });
+  });
+
+  test("cancelled beside a long check ends in its own step, not in the check", () => {
+    const record = summary(
+      build({
+        phase: "failed",
+        cancelledAt: minute(30),
+        sessions: [session("build", 5, undefined)],
+        longChecks: [
+          {
+            id: "long-check-1",
+            name: PRIVATE,
+            phase: "build",
+            iteration: 0,
+            sessionKey: "build-5",
+            status: "incomplete",
+            startedAt: minute(10),
+            settledAt: minute(30),
+            run: testRun("long-check-1", 10, 30, [{ command: "bun run parity" }], {
+              status: "cancelled",
+            }),
+          },
+        ],
+      }),
+    );
+    expect(record).toMatchObject({ outcome: "cancelled", reachedStep: "build" });
+    expect(record.steps.map(({ step, result }) => [step, result])).toEqual([
+      ["setup", "completed"],
+      ["build", "cancelled"],
+      ["long-check", "cancelled"],
+    ]);
+    expect(record.tests.runs).toMatchObject([{ id: "long-check-1", source: "long-check" }]);
+  });
+
+  test("shows the command that ran, also once a later round archived the run", () => {
+    const run = testRun("run-1", 15, 21, [
+      { command: "mise run test", executedCommand: "bun test ./a.test.ts" },
+    ]);
+    const live = summary(build({ validationRun: run }));
+    const archived = summary(
+      build({ validationHistory: [summarizeValidationRun(run, 0, false)!], iteration: 1 }),
+    );
+    expect(live.tests.runs[0]!.commands[0]!.command).toBe("bun test ./a.test.ts");
+    expect(archived.tests.runs[0]!.commands[0]!.command).toBe("bun test ./a.test.ts");
+  });
+
+  test("stays within its size, dropping the oldest runs", () => {
+    const record = summary(
+      build({
+        sessions: Array.from({ length: 300 }, (_, index) => session("rework", index, index + 1)),
+        rewinds: Array.from({ length: 50 }, (_, index) => ({
+          fromIteration: 0,
+          validationRun: testRun(
+            `run-${index}`,
+            index,
+            index + 1,
+            Array.from({ length: 60 }, () => ({
+              command: `bun test ${"./a.test.ts ".repeat(90)}`,
+            })),
+          ),
+        })) as never,
+      }),
+    );
+    expect(Buffer.byteLength(JSON.stringify(record))).toBeLessThanOrEqual(MAX_WORK_RECORD_BYTES);
+    expect(record.steps).toHaveLength(WORK_HISTORY_LIMITS.steps);
+    expect(record.tests.runs.at(-1)).toMatchObject({ id: "run-49", omittedCommands: 20 });
+    expect(record.omitted!.runs).toBe(50 - record.tests.runs.length);
+  });
+
+  test("stays within its size in bytes when one run and the steps are too much", () => {
+    // Three bytes a character, so a count of characters would let it through.
+    const record = summary(
+      build({
+        sessions: Array.from({ length: 200 }, (_, index) => session("rework", index, index + 1)),
+        validationRun: testRun(
+          "run-1",
+          300,
+          301,
+          Array.from({ length: 40 }, () => ({
+            command: `bun test ./${"測".repeat(130)}/a.ts ./${"測".repeat(130)}/b.ts`,
+          })),
+        ),
+      }),
+    );
+    expect(Buffer.byteLength(JSON.stringify(record))).toBeLessThanOrEqual(MAX_WORK_RECORD_BYTES);
+    const [run] = record.tests.runs;
+    expect(run!.commands[0]!.command).toContain("測");
+    expect(run!.omittedCommands).toBe(40 - run!.commands.length);
+    expect(run!.omittedCommands).toBeGreaterThan(0);
+
+    // Steps alone can be too much: each names its run.
+    const steps = summary(
+      build({
+        rewinds: Array.from({ length: 200 }, (_, index) => ({
+          fromIteration: 0,
+          validationRun: testRun(`${index}-${"測".repeat(230)}`, index, index + 1, []),
+        })) as never,
+      }),
+    );
+    expect(Buffer.byteLength(JSON.stringify(steps))).toBeLessThanOrEqual(MAX_WORK_RECORD_BYTES);
+    // 200 runs and the setup step went in; the newest steps are the ones kept.
+    expect(steps.omitted!.steps).toBe(201 - steps.steps.length);
+    expect(steps.steps.at(-1)!.runId).toStartWith("199-");
+  });
+});
+
+describe("commands", () => {
+  const stored = (command: string) =>
+    summary(build({ validationRun: testRun("run-1", 1, 2, [{ command }]) })).tests.runs[0]!
+      .commands[0]!.command;
+
+  test("keep what ran, without inline code or values that could be secrets", () => {
+    expect(stored("mise run test:files -- a.test.ts b.test.ts")).toBe(
+      "mise run test:files -- a.test.ts b.test.ts",
+    );
+    expect(stored(`API=${PRIVATE} CI=1 bun test ./a.test.ts`)).toBe(
+      "API=… CI=… bun test ./a.test.ts",
+    );
+    expect(stored(`API="${PRIVATE} two" bun test`)).toBe("API=… bun test");
+    expect(stored(`bun -e "console.log('${PRIVATE}')"`)).toBe("bun -e …");
+    expect(stored(`python3 -c '${PRIVATE}' && ls`)).toBe("python3 -c …");
+    expect(stored(`bun --eval=${PRIVATE}`)).toBe("bun --eval=…");
+    expect(stored(`set -e\n${PRIVATE}`)).toBe("set …");
+    expect(stored(`bun test ${"./a.test.ts ".repeat(90)}`)).toHaveLength(
+      WORK_HISTORY_LIMITS.command,
+    );
+  });
+
+  test("keep how a tool was called, through task runners and wrappers", () => {
+    for (const command of [
+      "cd apps/web && bun run --cwd apps/web typecheck",
+      "mise run test:logged -- --name web -- mise run test:files -- --parallel=4 ./a.test.ts",
+      "timeout 600 npx vitest run src/a.test.ts --reporter=junit",
+      "python3 -m pytest tests/unit",
+      "go test ./... -run TestFoo",
+      "cargo test my_test -- --nocapture",
+      "make -j8 test",
+    ]) {
+      expect(stored(command)).toBe(command);
+    }
+  });
+
+  test.each([
+    // Shells: the program is the argument.
+    [`bash -c 'echo ${PRIVATE} | tool login --password-stdin'`, "bash …"],
+    [`sh -lc "${PRIVATE}"`, "sh …"],
+    [`/bin/zsh -c ${PRIVATE}`, "/bin/zsh …"],
+    [`fish -c '${PRIVATE}'`, "fish …"],
+    [`pwsh -Command ${PRIVATE}`, "pwsh …"],
+    [`powershell.exe -EncodedCommand ${PRIVATE}`, "powershell.exe …"],
+    [`cmd /c ${PRIVATE}`, "cmd …"],
+    [`bash scripts/run.sh ${PRIVATE}`, "bash scripts/run.sh …"],
+    [`mise exec -- bash -c '${PRIVATE}'`, "mise exec -- bash …"],
+    [`CI=1 npx sh -c ${PRIVATE}`, "CI=… npx sh …"],
+    // Input: a pipe, a here-document, a here-string, a substitution.
+    [`echo ${PRIVATE} | tool login --password-stdin`, "echo … | tool …"],
+    [`printf ${PRIVATE} | bun run deploy`, "printf … | bun run deploy"],
+    [`bash <<'EOF'\n${PRIVATE}\nEOF`, "bash …"],
+    [`bun run login <<< ${PRIVATE}`, "bun run login …"],
+    [`bun test $(echo ${PRIVATE})`, "bun test …"],
+    [`bun test ${PRIVATE}\\ ${PRIVATE}`, "bun test …"],
+    [`bun test "${PRIVATE}`, "bun test …"],
+    // Arguments nobody can vouch for.
+    [`deploy --token ${PRIVATE} --dry-run`, "deploy …"],
+    [`curl -H "Authorization: ${PRIVATE}" https://example.invalid`, "curl …"],
+    [`docker login -u me -p ${PRIVATE}`, "docker …"],
+    [`bun run deploy ${PRIVATE}`, "bun run deploy …"],
+    [`bun run deploy --otp ${PRIVATE}`, "bun run deploy --otp …"],
+    [`bun run deploy --auth-token=${PRIVATE}`, "bun run deploy --auth-token=…"],
+    [`node -p${PRIVATE}`, "node …"],
+  ])("%s is kept as %s", (command, expected) => {
+    expect(stored(command)).toBe(expected);
+  });
+});
+
+describe("a Multi Review", () => {
+  const RECORD_REVIEW = { id: "review-1", environmentId: "environment-1" };
+  const reviewed = (overrides = {}, context = {}) => {
+    const record = summarizeReview(RECORD_REVIEW, review(overrides), {
+      now: NOW,
+      environment: ENVIRONMENT,
+      ...context,
+    });
+    expect(isWorkRecord(record)).toBe(true);
+    expect(JSON.stringify(record)).not.toContain(PRIVATE);
+    return record;
+  };
+
+  test("keeps the same details as a build", () => {
+    const record = reviewed();
+    expect(record).toMatchObject({
+      kind: "multi-review",
+      outcome: "completed",
+      reachedStep: "consolidation",
+      endedAt: minute(24),
+      rounds: 1,
+      testOrder: "unknown",
+      ticket: "unknown",
+      waitedMs: 60_000,
+    });
+    expect(times(record.steps)).toEqual([
+      ["preparation", minute(0), minute(3)],
+      ["tests", minute(3), minute(11)],
+      ["review", minute(12), minute(20)],
+      ["consolidation", minute(20), minute(24)],
+    ]);
+    expect(record.steps[2]).toMatchObject({ reviewers: 2, result: "completed" });
+    expect(record.tests.runs[0]!.commands[0]).toMatchObject({
+      ranMs: 240_000,
+      waitedMs: 60_000,
+      tests: { ran: 12, passed: "unknown", failed: "unknown", skipped: "unknown" },
+    });
+  });
+
+  test("picks up a Test step's fields once a review has them", () => {
+    const record = reviewed({
+      testOrder: "after-fixes",
+      stepRuntimes: { test: { startedAt: minute(30), completedAt: minute(35) } },
+      validationHistory: [
+        { runId: "earlier", iteration: 0, status: "completed", startedAt: minute(1), commands: [] },
+      ],
+    });
+    expect(record.testOrder).toBe("after-fixes");
+    expect(record.steps.map((entry) => entry.step)).toContain("test");
+    expect(record.tests.runs.map((run) => run.id)).toEqual(["earlier", "run-1"]);
+  });
+
+  test("that failed, was cancelled or was deleted says where it stopped", () => {
+    const failed = reviewed({ phase: "failed", error: PRIVATE });
+    expect(failed).toMatchObject({ outcome: "failed", reachedStep: "consolidation" });
+    // Its record says when that turn stopped, not that it worked.
+    expect(failed.steps.at(-1)!.result).toBe("unknown");
+    expect(
+      reviewed({ phase: "cancelled", stepRuntimes: {}, validationRun: undefined }),
+    ).toMatchObject({ outcome: "cancelled", reachedStep: "review" });
+    expect(reviewed({ phase: "addressing-findings" }, { endedAt: minute(40) })).toMatchObject({
+      outcome: "stopped",
+      reachedStep: "address-findings",
+      endedAt: minute(40),
+    });
+  });
+
+  test("whose last step nobody saw end has an unknown end, not an earlier step's", () => {
+    const [running] = review().reviewers;
+    expect(
+      reviewed({
+        phase: "cancelled",
+        stepRuntimes: { prepare: { startedAt: minute(0), completedAt: minute(3) } },
+        reviewers: [{ ...running!, status: "cancelled", completedAt: undefined }],
+      }),
+    ).toMatchObject({
+      outcome: "cancelled",
+      reachedStep: "review",
+      endedAt: "unknown",
+      elapsedMs: "unknown",
+    });
+  });
+});

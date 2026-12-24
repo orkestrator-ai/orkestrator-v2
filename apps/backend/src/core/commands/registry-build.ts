@@ -26,6 +26,7 @@ import {
   getBuildPipelineWorkerTranscriptCommand,
   launchBuildPipelineCommand,
   listBuildPipelinesCommand,
+  listRecentWorkCommand,
   pauseBuildPipelineCommand,
   previewBuildPipelineCodeRewindCommand,
   removeQueuedBuildPipelineMessageCommand,
@@ -470,6 +471,9 @@ export function registerBuildPipelineCommands(
           input,
         ))) as unknown as PipelineWorkerTranscript;
     },
+  );
+  register(listRecentWorkCommand, ({ projectId, ...query }, { storage }) =>
+    storage.workHistory.listRecentWork(asNonBlankString(projectId, "projectId"), query),
   );
   register(listBuildPipelinesCommand, async (args, { storage }) =>
     conditionalManifestSnapshot(args, storage, "build-pipeline", async () => {

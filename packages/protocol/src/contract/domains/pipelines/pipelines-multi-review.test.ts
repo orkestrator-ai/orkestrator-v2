@@ -55,7 +55,7 @@ const INTERNAL = new Set([
 ]);
 
 const DOMAINS = [
-  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 48, version: 3 },
+  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 49, version: 3 },
   { domain: multiReviewDomain, commands: MULTI_REVIEW_COMMANDS, count: 33, version: 1 },
 ] as const;
 
@@ -80,6 +80,7 @@ describe("pipelines and multi-review definitions", () => {
             "fence_ticket_build",
             "collect_ticket_launch_requests",
             "answer_ticket_launch_request",
+            "list_recent_work",
           ].includes(def.name)
             ? 3
             : 1,

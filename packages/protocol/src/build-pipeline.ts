@@ -429,9 +429,14 @@ export interface PipelineValidationCommandSummary {
   id: string;
   /** Bounded to {@link MAX_PIPELINE_VALIDATION_SUMMARY_TEXT_LENGTH}. */
   command: string;
+  /** What ran instead of {@link command}, when that differed; bounded like it. */
+  executedCommand?: string;
   status: ReviewValidationRun["results"][number]["status"];
   exitCode: number | null;
+  /** Running time; {@link queuedMs} is not in it. */
   durationMs: number;
+  /** Time it waited for the machine; absent when the run recorded none. */
+  queuedMs?: number;
 }
 
 /** The newest replaced validation runs a record keeps; older summaries are dropped. */
@@ -2670,9 +2675,11 @@ function isPipelineValidationCommandSummary(
     isNonBlankString(value.id) &&
     value.id.length <= 64 &&
     isBoundedSummaryText(value.command) &&
+    (value.executedCommand === undefined || isBoundedSummaryText(value.executedCommand)) &&
     VALIDATION_RESULT_STATUSES.has(value.status as string) &&
     (value.exitCode === null || Number.isSafeInteger(value.exitCode)) &&
-    isNonNegativeInteger(value.durationMs)
+    isNonNegativeInteger(value.durationMs) &&
+    (value.queuedMs === undefined || isNonNegativeInteger(value.queuedMs))
   );
 }
 

@@ -841,6 +841,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "list_nodes",
   "list_projects",
   "list_provider_accounts",
+  "list_recent_work",
   "list_schedules",
   "list_tabs",
   "list_ticket_labels",

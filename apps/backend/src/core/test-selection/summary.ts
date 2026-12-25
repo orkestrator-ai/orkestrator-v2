@@ -5,10 +5,12 @@ import {
   countChangeTests,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
+  requiresChangeTests,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { UNKNOWN_COUNT } from "./settle.js";
 
 /** Entries of one kind a prompt spells out before it counts the rest. */
 const SHOWN = 40;
@@ -36,16 +38,33 @@ export function unsettledReason(state: ChangeTestState | undefined): string | un
   return `${open.length} listed ${open.length === 1 ? "entry" : "entries"} did not run or did not finish: ${nameItems(open)}.`;
 }
 
-/** Failures tied to the change by its own code; Verify cannot pass over them. */
-export function relatedFailureReason(state: ChangeTestState): string | undefined {
-  const failed = blockingChangeTestFailures(state).filter((item) => item.verdict === "related");
+/**
+ * Failures Verify cannot pass over: every one that is not already on the target
+ * branch, or, in a build from before checks were required, those tied to the
+ * change by its own code.
+ */
+export function blockingFailureReason(state: ChangeTestState): string | undefined {
+  const blocking = blockingChangeTestFailures(state);
+  if (requiresChangeTests(state)) {
+    return blocking.length > 0
+      ? `${blocking.length} listed ${blocking.length === 1 ? "entry" : "entries"} failed, and nothing shows that the change is not the cause: ${nameItems(blocking)}.`
+      : undefined;
+  }
+  const failed = blocking.filter((item) => item.verdict === "related");
   return failed.length > 0
     ? `${failed.length} listed ${failed.length === 1 ? "entry fails" : "entries fail"} in code this change touches: ${nameItems(failed)}.`
     : undefined;
 }
 
+/** One accepted entry: what is missing, who let it pass, when, for which commit and why. */
+export function acceptedText(item: ChangeTestItem): string {
+  const { reason, acceptedAt, headRef } = item.accepted!;
+  const state = item.status === "failed" ? "did not pass" : "gave no result";
+  return `${item.target} ${state}${item.detail ? ` (${item.detail})` : ""}. Accepted by the user on ${acceptedAt} at ${headRef.slice(0, 9)}: ${reason}`;
+}
+
 export interface TestResultSummary {
-  outcome: "passed" | "failed" | "unfinished" | "no-tests";
+  outcome: "passed" | "passed-with-exceptions" | "failed" | "unfinished" | "no-tests";
   size: string;
   counts: ReturnType<typeof countChangeTests>;
   commit?: string;
@@ -57,11 +76,25 @@ export interface TestResultSummary {
   didNotFinish: string[];
   /** Files whose every test skipped itself: nothing ran, so they block like the rest. */
   skippedThemselves: string[];
+  /** Entries without a pass that the user accepted by name; none of them passed. */
+  acceptedByUser?: string[];
+  /** Why the change goes on without any test. */
+  noTestsReason?: string;
   ranMoreThanOnce: string[];
   passed: string[];
   omitted?: number;
   whyThisSize: string[];
   notCovered: string[];
+}
+
+/** What on the machine kept entries from giving a result, or undefined. */
+export function machineProblemReason(state: ChangeTestState): string | undefined {
+  const stopped = unsettledChangeTests(state).filter((item) => item.machineProblem);
+  if (stopped.length === 0) return undefined;
+  const problems = [...new Set(stopped.map((item) => item.machineProblem!))];
+  const names = stopped.slice(0, 10).map((item) => `\`${item.target}\``);
+  const rest = stopped.length - names.length;
+  return `${problems.slice(0, 3).join(" ")} It kept ${names.join(", ")}${rest > 0 ? ` and ${rest} more` : ""} from running, also on a second try.`;
 }
 
 /** The bounded record Fix, Verify and PR read. */
@@ -86,9 +119,11 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
         ? "unfinished"
         : failed.length > 0
           ? "failed"
-          : tests.length === 0
-            ? "no-tests"
-            : "passed",
+          : counts.accepted > 0
+            ? "passed-with-exceptions"
+            : tests.length === 0
+              ? "no-tests"
+              : "passed",
     size: changeTestSizeText(state),
     counts,
     ...(state.headRef ? { commit: state.headRef } : {}),
@@ -113,10 +148,18 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
       state.items.filter((item) => (item.attempts ?? 0) > 1 && item.rerunReason),
       (item) => `${where(item)}: ${item.rerunReason}`,
     ),
-    passed: list(passed, (item) => `${where(item)}${seconds(item.durationMs)}`),
+    passed: list(
+      passed,
+      (item) =>
+        `${where(item)}${seconds(item.durationMs)}${item.detail === UNKNOWN_COUNT ? " (how many tests ran is unknown)" : ""}`,
+    ),
     whyThisSize: state.notes,
     notCovered: state.notCovered,
   };
+  const accepted = state.items.filter((item) => item.accepted);
+  // Every one is named, however many there are.
+  if (accepted.length > 0) summary.acceptedByUser = accepted.map(acceptedText);
+  if (state.noTestsReason) summary.noTestsReason = state.noTestsReason;
   if (omitted > 0) summary.omitted = omitted;
   return summary;
 }

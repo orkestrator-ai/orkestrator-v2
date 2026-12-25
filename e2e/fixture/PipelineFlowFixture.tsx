@@ -18,7 +18,7 @@ import { useConfigStore } from "../../apps/web/src/stores/configStore";
 import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore";
 import { useKanbanStore } from "../../apps/web/src/stores/kanbanStore";
 import { TEST_STRUCTURED_REVIEW_REPORT } from "../../apps/web/src/components/build-pipeline/structured-review-test-fixture";
-import { skippedTestPipeline, testsLastPipeline } from "./tests-last-pipeline";
+import { blockedTestPipeline, skippedTestPipeline, testsLastPipeline } from "./tests-last-pipeline";
 import { keyInformation } from "../../apps/web/src/components/build-pipeline/key-information-test-fixture";
 import { validationRun } from "../../apps/web/src/components/build-pipeline/pipeline-test-fixture";
 import { usePrMonitorStore } from "../../apps/web/src/stores/prMonitorStore";
@@ -53,7 +53,8 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  *   "Restart reviewer" with the rewind the real one records.
  * - `tests-last`: a finished build that ran its listed tests after a clean
  *   review; `tests-last-running` is in its Test step after a repair, and
- *   `tests-last-skipped` is paused on a test file that skipped itself.
+ *   `tests-last-skipped` is paused on a test file that skipped itself, and
+ *   `tests-last-blocked` on a failed check the user can accept.
  * - `error-notice`: a failed pipeline with multi-line diagnostics.
  *   `&unbrokenError` starts with a single long error token instead.
  *
@@ -514,6 +515,7 @@ function scenario(): BuildPipeline {
     return base(testsLastPipeline(name === "tests-last-running", stage, at));
   }
   if (name === "tests-last-skipped") return base(skippedTestPipeline(stage, at));
+  if (name === "tests-last-blocked") return base(blockedTestPipeline(stage, at));
   if (name === "reviewer-rerun") return reviewerRerun();
   if (name === "validation-history") return validationHistory();
   if (name === "nested-rewinds") return nestedRewinds();
@@ -824,6 +826,24 @@ function installBackend(pipeline: BuildPipeline) {
           } as T;
         case "restart_build_pipeline_step":
           return next({});
+        case "accept_build_pipeline_test":
+          return next({
+            changeTests: {
+              ...current.changeTests!,
+              items: current.changeTests!.items.map((item) =>
+                item.id === args?.itemId
+                  ? {
+                      ...item,
+                      accepted: {
+                        reason: String(args?.reason),
+                        acceptedAt: at(1800),
+                        headRef: current.changeTests!.headRef!,
+                      },
+                    }
+                  : item,
+              ),
+            },
+          });
         case "send_build_pipeline_message":
           return next({
             pendingUserMessages: [

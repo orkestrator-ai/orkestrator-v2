@@ -9,17 +9,22 @@
  * A later list (after a repair) extends the earlier one. Results that still
  * hold at the new commit stay; only the rest is marked to run again, each with
  * the reason.
+ *
+ * Under the rules for required checks (`requiresChangeTests`) it also adds
+ * every check the ticket names, and a requested entry runs for every change.
  */
 import {
   CHANGE_TEST_LIMITS,
   isChangeTestHandoverStep,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
+  requiresChangeTests,
   type ChangeTestItem,
   type ChangeTestSource,
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
+import { MISSING_TOOL_LIMITATION } from "./missing-tool.js";
 import {
   CHANGE_TEST_RULES_FILE,
   matchesAny,
@@ -29,6 +34,7 @@ import {
 } from "./config.js";
 import type { ChangeTestScan } from "./scanner.js";
 import { leftOutSuiteNote } from "./settle.js";
+import { isCheckCommand, type TicketChecks } from "./ticket-checks.js";
 
 /** A changed file with more direct tests than this is named as the reason for the list's size. */
 export const WIDELY_USED_TESTS = 25;
@@ -49,6 +55,9 @@ export const EMPTY_TEST_LIST_PROBLEM =
   "The test list is empty, but this change edits code. Name a test file or a command that checks it.";
 export const NO_TEST_FILES_COMMAND_PROBLEM =
   "The test list names test files, but not how this project runs them. Set testFilesCommand, with {files} where the paths go.";
+
+/** Why an entry the ticket names is on the list. */
+const TICKET_REASON = "The ticket asks for it.";
 
 export interface CheckedTestList {
   state: ChangeTestState;
@@ -86,6 +95,7 @@ function carryResults(
   items: ChangeTestItem[],
   scan: ChangeTestScan,
   config: ChangeTestConfig,
+  strict: boolean,
 ): ChangeTestItem[] {
   return items.map((item) => {
     if (item.status === "pending" || !item.headRef) return { ...item, status: "pending" };
@@ -97,6 +107,9 @@ function carryResults(
         alreadyBroken: _broken,
         runId: _run,
         commandId: _command,
+        accepted: _accepted,
+        machineProblem: _machine,
+        machineRetried: _retried,
         ...rest
       } = item;
       return {
@@ -105,6 +118,8 @@ function carryResults(
         rerunReason: clip(rerunReason, CHANGE_TEST_LIMITS.reason),
       };
     };
+    // An acceptance is for the commit it was given at.
+    if (item.accepted && item.headRef === scan.head) return item;
     if (item.status === "unfinished") return again(`It did not finish at ${short(item.headRef)}.`);
     if (item.status === "failed" && !isPreExistingChangeTestFailure(item)) {
       return item.headRef === scan.head
@@ -142,14 +157,14 @@ function carryResults(
       return match ? again(`A later commit changed ${match}, which this suite covers.`) : item;
     }
     const relevant =
-      item.kind === "check"
+      item.kind === "check" || strict
         ? since.changedFiles
         : since.changedFiles.filter((file) => !isDocumentationFile(file, config));
     return relevant.length > 0
       ? again(
           item.kind === "check"
             ? "It checks the whole project, and a later commit changed files."
-            : "A later commit changed code, and a command's result cannot be traced to files.",
+            : `A later commit changed ${strict ? "files" : "code"}, and a command's result cannot be traced to files.`,
         )
       : item;
   });
@@ -205,13 +220,21 @@ export function earlierResults(
 /**
  * Whether an entry an agent named can come off the list because the newer
  * list leaves it out: it never was a test (no such file, no such command).
- * Everything else on the list stays on it.
+ * Everything else on the list stays on it. A command stays too once checks are
+ * required: a missing tool looks the same as a command that never existed.
  */
-function isUnusableEntry(item: ChangeTestItem, missing: ReadonlySet<string>): boolean {
+function isUnusableEntry(
+  item: ChangeTestItem,
+  missing: ReadonlySet<string>,
+  strict: boolean,
+): boolean {
   if (!isChangeTestHandoverStep(item.addedBy)) return false;
   return item.kind === "file"
     ? missing.has(item.target)
-    : item.status === "failed" && /^Exit code 12[67]\b/.test(item.detail ?? "");
+    : !strict &&
+        item.status === "failed" &&
+        (/^Exit code 12[67]\b/.test(item.detail ?? "") ||
+          MISSING_TOOL_LIMITATION.test(item.detail ?? ""));
 }
 
 export function checkTestList(input: {
@@ -226,8 +249,12 @@ export function checkTestList(input: {
    * the project's rules found something to run. Says why there is none.
    */
   withoutList?: string;
+  /** What the ticket asks to run; counts only under the rules for required checks. */
+  ticket?: TicketChecks;
 }): CheckedTestList {
   const { scan } = input;
+  const strict = requiresChangeTests(input.state);
+  const ticket = strict ? input.ticket : undefined;
   const handovers = input.state.handovers ?? [];
   const newest = handovers.at(-1);
   const submittedBy = newest?.by ?? "fix";
@@ -271,17 +298,32 @@ export function checkTestList(input: {
       ? (runner.reason ?? "the project's rules say they cannot run here")
       : undefined;
   };
+  const editsRules = editedRules.length > 0;
+  const dropNote = (file: string, why: string): void => {
+    if (strict) notes.push(clip(`${file} ${why}, so it does not run.`, limits.note));
+  };
   const kept = input.state.items.filter((item) => {
-    if (item.kind === "file" && deleted.has(item.target)) return false;
+    if (item.kind === "file" && deleted.has(item.target)) {
+      dropNote(item.target, "was deleted by the change");
+      return false;
+    }
     // The way out for a file that skips itself on this machine: the project's
-    // rules now say so. A file that ever ran here stays.
-    const why = isSkippedTestFile(item) ? unrunnableReason(item.target) : undefined;
+    // rules now say so. A file that ever ran here stays, and so does a required
+    // one when it is this change that edits the rules: only the user can let
+    // that one pass.
+    const why =
+      isSkippedTestFile(item) && !(strict && editsRules)
+        ? unrunnableReason(item.target)
+        : undefined;
     if (why) {
       cannotRun(item.target, why);
       return false;
     }
     if (relisted.has(`${item.kind}\0${item.target}`)) return true;
-    if (newest && isUnusableEntry(item, missing)) return false;
+    if (newest && isUnusableEntry(item, missing, strict)) {
+      dropNote(item.target, "does not exist and the newer list leaves it out");
+      return false;
+    }
     if (item.kind === "file" && missing.has(item.target) && item.addedBy === "orkestrator") {
       notes.push(
         clip(`${item.target} is no longer in the repository, so it does not run.`, limits.note),
@@ -290,8 +332,12 @@ export function checkTestList(input: {
     }
     return true;
   });
-  const earlier = carryResults(kept, scan, config);
-  const items = documentationOnly ? earlier.filter((item) => item.kind === "check") : earlier;
+  const earlier = carryResults(kept, scan, config, strict);
+  const requested = (item: ChangeTestItem): boolean =>
+    item.ticket === true || isChangeTestHandoverStep(item.addedBy);
+  const items = documentationOnly
+    ? earlier.filter((item) => item.kind === "check" || (strict && requested(item)))
+    : earlier;
   const known = new Map(items.map((item) => [`${item.kind}\0${item.target}`, item]));
   let nextId = input.state.items.reduce(
     (highest, item) => Math.max(highest, Number(item.id.slice(1)) || 0),
@@ -322,6 +368,10 @@ export function checkTestList(input: {
 
   const untraced = changed.filter((file) => !TRACEABLE_CODE.test(file) && OTHER_CODE.test(file));
   const described = new Map(scan.files.map((file) => [file.file, file]));
+  // A format, lint or type check shows nothing about behaviour, wherever it is listed.
+  const isCheck = (command: string): boolean =>
+    config.checks.includes(command) || isCheckCommand(command);
+  let namedChecks = 0;
   let needsFilesCommand = false;
   const leftOut: string[] = [];
   const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
@@ -342,13 +392,36 @@ export function checkTestList(input: {
     add("file", file, addedBy, reason);
   };
 
-  if (!documentationOnly) {
+  // The ticket's own checks come first, whatever else decides the list.
+  for (const command of ticket?.commands ?? []) {
+    const kind = isCheck(command) ? "check" : "command";
+    const agents = handovers
+      .flatMap(({ by, list }) =>
+        list.tests.map((test) => ({ by, target: test.target, reason: test.reason })),
+      )
+      .find((test) => test.target === command);
+    const item = add(kind, command, agents?.by ?? "orkestrator", agents?.reason ?? "");
+    if (!item.ticket) {
+      item.ticket = true;
+      item.reason = clip(`${TICKET_REASON} ${item.reason}`.trim(), limits.reason);
+    }
+  }
+  if (!documentationOnly || strict) {
     const directories = new Map(scan.directories.map((entry) => [entry.path, entry.files]));
     for (const { by, list } of handovers) {
       for (const test of list.tests) {
         if (test.kind === "command") {
+          if (strict && isCheck(test.target)) {
+            namedChecks += 1;
+            add("check", test.target, by, test.reason);
+            continue;
+          }
           const rule = config.onDemand.find((entry) => entry.command === test.target);
-          if (rule && !changed.some((file) => matchesAny(file, rule.when))) {
+          if (
+            rule &&
+            !changed.some((file) => matchesAny(file, rule.when)) &&
+            !known.has(`command\0${test.target}`)
+          ) {
             // The worker would skip it, so it cannot stand for a test.
             leftOut.push(test.target);
             continue;
@@ -361,6 +434,13 @@ export function checkTestList(input: {
         }
       }
     }
+    if (namedChecks > 0) {
+      notes.push(
+        "A listed command that only formats, lints or type checks does not count as a test. It runs with the project's checks.",
+      );
+    }
+  }
+  if (!documentationOnly) {
     const perFile = new Map<string, number>();
     for (const use of scan.direct) {
       perFile.set(use.via, (perFile.get(use.via) ?? 0) + 1);
@@ -440,24 +520,36 @@ export function checkTestList(input: {
       );
     }
   } else {
-    notes.push("Only documentation changed, so no code test runs.");
+    notes.push(
+      items.some((item) => item.kind !== "check")
+        ? "Only documentation changed, so Orkestrator added no code tests of its own. The tests the ticket or a step asked for run."
+        : "Only documentation changed, so no code test runs.",
+    );
   }
 
   // Format, lint and type checks run once per code state.
+  // Where the project names none, those every step handed over are requested
+  // checks; the earlier ones are on the list already.
+  const handedChecks = strict
+    ? [...new Set([...handovers.flatMap(({ list }) => list.checks), ...submission.checks])]
+    : submission.checks;
   const checks = documentationOnly
     ? (config.documentation?.checks ??
-      (config.checks.length > 0 ? config.checks : submission.checks).filter((check) =>
-        DOCUMENTATION_CHECK.test(check),
-      ))
+      (config.checks.length > 0
+        ? config.checks.filter((check) => DOCUMENTATION_CHECK.test(check))
+        : handedChecks.filter((check) => strict || DOCUMENTATION_CHECK.test(check))))
     : config.checks.length > 0
       ? config.checks
-      : submission.checks;
+      : handedChecks;
   const wanted = new Set(checks);
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
-    if (item.kind === "check" && !wanted.has(item.target)) items.splice(index, 1);
+    if (item.kind !== "check" || wanted.has(item.target)) continue;
+    if (!strict || !requested(item)) items.splice(index, 1);
   }
   for (const check of checks) {
+    // Listed as a test already, so it does not run twice.
+    if (strict && known.has(`command\0${check}`)) continue;
     add(
       "check",
       check,
@@ -479,7 +571,12 @@ export function checkTestList(input: {
     item.detail = "There is no such file in the repository.";
   }
 
-  if (!documentationOnly) {
+  notCovered.unshift(
+    ...(ticket?.notRunnable ?? []).map(
+      ({ text, why }) => `The ticket asks for “${clip(text, 200)}”: not run, because ${why}.`,
+    ),
+  );
+  if (!documentationOnly || strict) {
     for (const [why, files] of unrunnable) {
       const unique = [...new Set(files)];
       notCovered.push(`${names(unique)}: not run, because ${why}.`);
@@ -489,6 +586,8 @@ export function checkTestList(input: {
         `\`${command}\`: not run, because the project runs it only when other files change.`,
       );
     }
+  }
+  if (!documentationOnly) {
     for (const item of items) {
       const note = leftOutSuiteNote(item);
       if (note) notCovered.push(note);
@@ -523,7 +622,7 @@ export function checkTestList(input: {
   const tests = items.filter(
     (item) => item.kind !== "check" && leftOutSuiteNote(item) === undefined,
   );
-  const named = tests.some((item) => isChangeTestHandoverStep(item.addedBy));
+  const named = tests.some(requested);
   const editsCode = changed.some(
     (file) =>
       TRACEABLE_CODE.test(file) || OTHER_CODE.test(file) || scan.globalChanges.includes(file),
@@ -551,8 +650,27 @@ export function checkTestList(input: {
       `No step named a test for this change, so only the tests Orkestrator found run. The reason given: ${why}`,
     );
   }
+  let noTestsReason: string | undefined;
+  if (strict && !documentationOnly && tests.length === 0) {
+    // A project without a single test cannot be asked to name one.
+    const bare =
+      scan.testFileCount === 0 && scan.browserTestCount === 0 && !submission.fullSuiteCommand;
+    if (problem === EMPTY_TEST_LIST_PROBLEM && why && reason && bare && unruledSuites(config)) {
+      problem = undefined;
+    }
+    if (!problem && reason) {
+      noTestsReason = clip(reason, limits.note);
+      notCovered.unshift(`No test runs for this change. The reason given: ${reason}`);
+    }
+  }
 
-  const { handovers: _checked, submission: _earlier, listProblem, ...rest } = input.state;
+  const {
+    handovers: _checked,
+    submission: _earlier,
+    noTestsReason: _reason,
+    listProblem,
+    ...rest
+  } = input.state;
   const state: ChangeTestState = {
     ...rest,
     status: "listed",
@@ -564,11 +682,16 @@ export function checkTestList(input: {
       .slice(0, limits.notes)
       .map((entry) => clip(entry, limits.note)),
     submission,
+    ...(noTestsReason ? { noTestsReason } : {}),
     // Kept until a step names a test, so the correction is asked for once.
     ...(!named && listProblem !== undefined ? { listProblem } : {}),
   };
   return { state, config, documentationOnly, ...(problem ? { problem } : {}) };
 }
+
+/** Whether the project's rules know no suite at all. */
+const unruledSuites = (config: ChangeTestConfig): boolean =>
+  config.suites.length === 0 && config.onDemand.length === 0 && !config.fullSuite;
 
 /** A list past the record's bound becomes the full suite, and says so. */
 function collapseLongList(

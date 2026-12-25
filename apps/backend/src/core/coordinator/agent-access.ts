@@ -347,6 +347,10 @@ export const USER_ONLY: ReadonlyArray<{
     commands: ["delete_environment"],
   },
   {
+    label: "accept a check that did not pass",
+    commands: ["accept_build_pipeline_test", "accept_multi_review_test"],
+  },
+  {
     label: "remove a project",
     brief: "remove projects",
     commands: ["remove_project", "start_project_removal"],

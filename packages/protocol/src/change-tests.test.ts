@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import {
+  blockingChangeTestFailures,
+  canAcceptChangeTest,
   changeTestSizeText,
   countChangeTests,
   handOverTests,
   isChangeTestState,
   newChangeTestState,
   parseSubmittedTestList,
+  requiresChangeTests,
   unsettledChangeTests,
+  type ChangeTestItem,
+  type ChangeTestState,
   type SubmittedTestList,
 } from "./change-tests.js";
 import { parseImplementationHandover } from "./implementation-handover.js";
@@ -104,6 +109,60 @@ describe("a change's test state", () => {
     const state = { ...newChangeTestState(), items: [item("a", "file"), item("b", "command")] };
     expect(unsettledChangeTests(state).map(({ id }) => id)).toEqual(["a"]);
     expect(countChangeTests(state)).toMatchObject({ skipped: 1, unsettled: 1 });
+  });
+
+  describe("with required checks", () => {
+    const COMMIT = "a".repeat(40);
+    const failed: ChangeTestItem = {
+      id: "t1",
+      kind: "command",
+      target: "npm run e2e",
+      addedBy: "orkestrator",
+      reason: "The ticket asks for it.",
+      status: "failed",
+      verdict: "undetermined",
+      headRef: COMMIT,
+      ticket: true,
+    };
+    const state = (item: Partial<ChangeTestItem> = {}): ChangeTestState => ({
+      ...newChangeTestState("required"),
+      status: "finished",
+      headRef: COMMIT,
+      items: [{ ...failed, ...item }],
+    });
+    const accepted = { reason: "Known.", acceptedAt: new Date(0).toISOString(), headRef: COMMIT };
+
+    test("a record holds the ticket's mark, a machine problem and an acceptance", () => {
+      expect(isChangeTestState(state({ machineProblem: "No tool.", machineRetried: true }))).toBe(
+        true,
+      );
+      expect(isChangeTestState(state({ accepted }))).toBe(true);
+      expect(isChangeTestState(state({ accepted: { ...accepted, reason: "" } }))).toBe(false);
+      expect(isChangeTestState(state({ accepted: { ...accepted, headRef: "main" } }))).toBe(false);
+      expect(isChangeTestState({ ...state(), rules: "lenient" })).toBe(false);
+      expect(isChangeTestState({ ...state(), noTestsReason: "Only a rename." })).toBe(true);
+      expect(requiresChangeTests(state())).toBe(true);
+      expect(requiresChangeTests(newChangeTestState())).toBe(false);
+    });
+
+    test("an accepted entry stops blocking, and still did not pass", () => {
+      expect(blockingChangeTestFailures(state())).toHaveLength(1);
+      const after = state({ accepted });
+      expect(blockingChangeTestFailures(after)).toEqual([]);
+      expect(countChangeTests(after)).toMatchObject({ passed: 0, accepted: 1 });
+    });
+
+    test("only an entry that blocks a finished list can be accepted", () => {
+      const can = (value: ChangeTestState) => canAcceptChangeTest(value, value.items[0]!);
+      expect(can(state())).toBe(true);
+      expect(can(state({ status: "unfinished" }))).toBe(true);
+      expect(can(state({ status: "pending" }))).toBe(false);
+      expect(can(state({ status: "passed" }))).toBe(false);
+      expect(can(state({ verdict: "unrelated" }))).toBe(false);
+      expect(can({ ...state(), status: "running" })).toBe(false);
+      const { rules: _rules, ...before } = state();
+      expect(can(before)).toBe(false);
+    });
   });
 
   test("states its size against the whole suite", () => {

@@ -18,12 +18,15 @@ import {
   blockingChangeTestFailures,
   handOverTests,
   newChangeTestState,
+  openChangeTests,
+  requiresChangeTests,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 import { createLogger } from "@orkestrator/protocol/logger";
 import {
+  canRunMultiReviewTests,
   MULTI_REVIEW_MAX_TEST_REPAIRS,
   multiReviewTestRound,
   type MultiReviewTesting,
@@ -37,7 +40,13 @@ import {
 } from "../commands/review.js";
 import type { EnvironmentMutationFence } from "../environments/index.js";
 import type { StorageService } from "../storage/index.js";
-import { nameItems, requeueForRetry } from "../test-selection/index.js";
+import {
+  acceptChangeTest,
+  machineProblemReason,
+  nameItems,
+  requeueForRetry,
+  settleAcceptedState,
+} from "../test-selection/index.js";
 import {
   advanceChangeTests,
   forgetChangeTestRun,
@@ -120,7 +129,23 @@ function recordProblem(workflow: MultiReviewWorkflow, problem: string): void {
 
 /** Entries that hold the pull request: no result, or a failure the change could have caused. */
 function openItems(state: ChangeTestState | undefined): ChangeTestItem[] {
-  return state ? [...unsettledChangeTests(state), ...blockingChangeTestFailures(state)] : [];
+  return state ? openChangeTests(state) : [];
+}
+
+const openText = (open: readonly ChangeTestItem[]): string =>
+  `${open.length} listed ${open.length === 1 ? "entry" : "entries"} failed or gave no result: ${nameItems(open, 5)}.`;
+
+/** What a new review that tests after its fixes starts with: the rules its list is judged by. */
+export function newMultiReviewTesting(): MultiReviewTesting {
+  return { order: "after-fixes", tests: newChangeTestState("required") };
+}
+
+/** Whether preparation has not handed over a list yet, nor failed to. */
+export function awaitsFirstTestList(testing: MultiReviewTesting): boolean {
+  const { tests, missingList } = testing;
+  return (
+    !missingList && (!tests || (!tests.headRef && !tests.submission && !tests.handovers?.length))
+  );
 }
 
 /** Keeps the list preparation handed over, or why Orkestrator's own list is used instead. */
@@ -169,6 +194,27 @@ export function startTestStepForUser(workflow: MultiReviewWorkflow, all: boolean
   }
   retryTestStep(workflow, all);
   delete testing.repairs;
+  beginTestStep(workflow);
+}
+
+/**
+ * The user lets the change go on without one check's pass. Once nothing else
+ * blocks it the step runs again and passes on the results it has; otherwise it
+ * stays blocked by the rest.
+ */
+export function acceptTestForUser(
+  workflow: MultiReviewWorkflow,
+  input: { itemId: string; reason: string },
+): void {
+  const testing = workflow.testing;
+  if (testing?.outcome !== "blocked" || !canRunMultiReviewTests(workflow)) {
+    throw new Error("A check can be accepted only once the Test step has ended without a pass");
+  }
+  if (acceptChangeTest(testing.tests, input) > 0) {
+    recordProblem(workflow, openText(openItems(testing.tests)));
+    return;
+  }
+  settleAcceptedState(testing.tests!);
   beginTestStep(workflow);
 }
 
@@ -233,7 +279,10 @@ export function resetTestStep(
   const testing = workflow.testing;
   if (!testing) return;
   if (from === "prepare") {
-    workflow.testing = { order: testing.order };
+    workflow.testing = {
+      order: testing.order,
+      ...(testing.tests?.rules ? { tests: newChangeTestState(testing.tests.rules) } : {}),
+    };
     return;
   }
   // Consolidation reads the plan of a run that preceded the review.
@@ -347,6 +396,13 @@ export class MultiReviewTestStep {
     const state = testing.tests!;
     // The list ran, so an earlier problem with it is settled.
     delete state.listProblem;
+    const machine = requiresChangeTests(state) ? machineProblemReason(state) : undefined;
+    if (machine) {
+      // Nothing in the code repairs this, so Address Findings is not asked.
+      delete state.repair;
+      await this.block(workflow, `A problem on this machine, not a failing test. ${machine}`);
+      return;
+    }
     const asked = new Set(state.repair?.targets ?? []);
     const open = openItems(state);
     const broken =
@@ -373,10 +429,7 @@ export class MultiReviewTestStep {
         : "";
     // The next start is not held to this turn's commit.
     delete state.repair;
-    await this.block(
-      workflow,
-      `${open.length} listed ${open.length === 1 ? "entry" : "entries"} failed or gave no result: ${nameItems(open, 5)}.${why}`,
-    );
+    await this.block(workflow, `${openText(open)}${why}`);
   }
 
   /** Whether a failure goes back to Address Findings without the user. */

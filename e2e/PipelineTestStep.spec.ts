@@ -55,6 +55,38 @@ test("a test file that skipped itself is shown as open, apart from a suite not n
   await shot(page, "skipped", testInfo.project.name);
 });
 
+test("the user accepts a check that blocks the build, with a reason", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-blocked&view=build");
+  await node(page, "Test").click();
+  const list = page.getByTestId("pipeline-test-list");
+  await expect(list).toContainText("The ticket asks for it.");
+  const open = list.getByRole("button", { name: /^Accept without a pass/ });
+  await expect(open).toHaveCount(1);
+  await open.scrollIntoViewIfNeeded();
+  await shot(page, "blocked", testInfo.project.name);
+  await open.click();
+  const reason = list.getByRole("textbox", { name: /Why may the change go on/ });
+  await expect(reason).toBeFocused();
+  await expect(list.getByRole("button", { name: "Accept", exact: true })).toBeDisabled();
+  await reason.fill("The payment sandbox is down today.");
+  await list.getByRole("button", { name: "Accept", exact: true }).scrollIntoViewIfNeeded();
+  await shot(page, "accepting", testInfo.project.name);
+  const width = await list.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(width).toBeLessThanOrEqual(0);
+  await list.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(list).toContainText("The payment sandbox is down today.");
+  await expect(list).toContainText("1 accepted without a pass");
+  await expect(open).toHaveCount(0);
+  await list.getByText("You accepted it on", { exact: false }).scrollIntoViewIfNeeded();
+  await shot(page, "accepted", testInfo.project.name);
+  const sent = await page.evaluate(() =>
+    window.__pipelineCommands!.filter(({ command }) => command === "accept_build_pipeline_test"),
+  );
+  expect(sent).toHaveLength(1);
+});
+
 test("project settings explain both orders and start on the new one", async ({
   page,
 }, testInfo) => {

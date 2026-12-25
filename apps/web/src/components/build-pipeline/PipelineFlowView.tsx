@@ -85,8 +85,8 @@ import { PipelineNotesView } from "./PipelineNotesView";
 import { PipelinePullRequestView, usePipelinePullRequest } from "./PipelinePullRequestView";
 import { PipelineSessionTranscript, pipelineAcceptsMessages } from "./PipelineSessionTranscript";
 import { PipelineTicketView } from "./PipelineTicketView";
-import { PipelineTestStep } from "./PipelineTestStep";
-import { laterStepTitle } from "./pipeline-test-step";
+import { PipelineTestStep, type AcceptTest } from "./PipelineTestStep";
+import { atTestStep, laterStepTitle } from "./pipeline-test-step";
 import { PipelineAddressFindingsReport } from "./PipelineAddressFindingsReport";
 import { usePipelineCodeRewind } from "./PipelineCodeRewindDialog";
 import { usePipelineRestartIn } from "./PipelineRestartInDialog";
@@ -780,6 +780,7 @@ export function PipelineFlowView({
                     pullRequest={pullRequest}
                     shipped={shipped}
                     validationStop={validationStop}
+                    onAcceptTest={controls.acceptTest}
                     onShowAttemptStep={showAttemptStep}
                   />
                 </div>
@@ -966,6 +967,7 @@ function InspectorBody({
   pullRequest,
   shipped,
   validationStop,
+  onAcceptTest,
   onShowAttemptStep,
 }: {
   node: PipelineFlowNode;
@@ -974,8 +976,13 @@ function InspectorBody({
   pullRequest: ReturnType<typeof usePipelinePullRequest>;
   shipped: boolean;
   validationStop: { onStop?: () => void; stopping?: boolean };
+  onAcceptTest: AcceptTest;
   onShowAttemptStep: (attemptId: string, sessionKey: string) => void;
 }) {
+  // Only a build stopped at the Test step can go on without a check.
+  const stoppedAtTest =
+    (pipeline.phase === "paused" || pipeline.phase === "failed") && atTestStep(pipeline);
+  const onAccept = stoppedAtTest ? onAcceptTest : undefined;
   if (node.kind === "ticket") return <PipelineTicketView pipeline={pipeline} />;
   if (node.kind === "notes") return <PipelineNotesView pipeline={pipeline} />;
   if (node.kind === "attempt") {
@@ -1013,7 +1020,9 @@ function InspectorBody({
     return (
       <>
         <p className="mb-3 text-sm text-muted-foreground">{testStepNote(node)}</p>
-        {node.changeTests ? <PipelineTestStep state={node.changeTests} /> : null}
+        {node.changeTests ? (
+          <PipelineTestStep state={node.changeTests} onAccept={onAccept} />
+        ) : null}
       </>
     );
   }
@@ -1030,7 +1039,7 @@ function InspectorBody({
     );
     return node.changeTests ? (
       <>
-        <PipelineTestStep state={node.changeTests} />
+        <PipelineTestStep state={node.changeTests} onAccept={onAccept} />
         {status}
       </>
     ) : (

@@ -1,0 +1,47 @@
+/**
+ * Tells a command that failed because this machine lacks a tool from one the
+ * change broke. `missingToolLimitation` is embedded in the detached worker via
+ * toString(), so it must stay self-contained.
+ */
+
+/** How the worker words it, for readers that tell a machine problem from a failure. */
+export const MISSING_TOOL_LIMITATION =
+  /^(?:The tool `[^`]+`|A tool this command needs) is missing on this machine\./;
+
+/** What the worker records when output says no test ran and gives no count. */
+export const NO_TESTS_LIMITATION = "Its output says that no tests ran";
+
+/**
+ * The limitation for a command that ended because a program is not installed,
+ * or null. `output` is the end of what it printed. A missing file of the
+ * repository itself (`./scripts/test.sh`) is not a missing tool.
+ */
+export function missingToolLimitation(
+  exitCode: number | null,
+  command: string,
+  output: string,
+): string | null {
+  if (exitCode === null || exitCode === 0) return null;
+  const say = (name: string) => "The tool `" + name + "` is missing on this machine.";
+  const text = output.replace(/\u001b\[[0-9;]*m/g, "");
+  // Python itself runs and exits 1; only its message names the test tool.
+  const module =
+    /^\S*python[\d.]*(?:\.exe)?: No module named '?(pytest|nose2?|tox|nox|coverage|behave|ruff|black|mypy|flake8|pylint|isort|pyright|poetry)'?\s*$/m.exec(
+      text,
+    );
+  if (module) return say(module[1]!);
+  // make reports its recipe's 127 with a status of its own.
+  if (exitCode !== 127 && !/^g?make(?:\[\d+\])?: \*\*\* .*\bError 127\s*$/m.test(text)) return null;
+  const names = [
+    /^(?:\S*\/)?(?:ba|da|z|k|a)?sh: (?:(?:line )?\d+: )?([^\s:]+): (?:command )?not found\s*$/gm,
+    /^\S+: line \d+: ([^\s:]+): command not found\s*$/gm,
+    /^(?:\S*\/)?(?:ba|da|z|k|a)?sh:(?:\d+:)? command not found: (\S+)\s*$/gm,
+    /^(?:\S*\/)?env: ['‘"]?([^\s'’":]+)['’"]?: No such file or directory\s*$/gm,
+    /^g?make(?:\[\d+\])?: ([^\s:]+): No such file or directory\s*$/gm,
+  ].flatMap((pattern) => Array.from(text.matchAll(pattern), (match) => match[1]!));
+  const name = names.at(-1);
+  if (name) return name.includes("/") && !name.startsWith("/") ? null : say(name);
+  const first = command.trim().split(/\s+/)[0] ?? "";
+  if (first.includes("/") && !first.startsWith("/")) return null;
+  return "A tool this command needs is missing on this machine.";
+}

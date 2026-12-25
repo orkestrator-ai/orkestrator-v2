@@ -278,6 +278,15 @@ export function createBuildPipelinesApi(client: BackendClient) {
     return domain().skip_build_pipeline_step({ pipelineId, stageId });
   }
 
+  /** The user lets a stopped build go on without this check's pass, for the reason they give. */
+  async function acceptBuildPipelineTest(
+    pipelineId: string,
+    itemId: string,
+    reason: string,
+  ): Promise<BackendBuildPipeline> {
+    return domain().accept_build_pipeline_test({ pipelineId, itemId, reason });
+  }
+
   async function retryBuildPipelineInteractionFailure(
     pipelineId: string,
   ): Promise<BackendBuildPipeline> {
@@ -611,6 +620,7 @@ export function createBuildPipelinesApi(client: BackendClient) {
     previewBuildPipelineCodeRewind,
     rewindBuildPipelineCode,
     skipBuildPipelineStep,
+    acceptBuildPipelineTest,
     retryBuildPipelineInteractionFailure,
     retryBuildPipelineCompletionComment,
     getBuildPipeline,
@@ -655,6 +665,7 @@ export const {
   previewBuildPipelineCodeRewind,
   rewindBuildPipelineCode,
   skipBuildPipelineStep,
+  acceptBuildPipelineTest,
   retryBuildPipelineInteractionFailure,
   retryBuildPipelineCompletionComment,
   getBuildPipeline,

@@ -65,6 +65,35 @@ export function testsLastPipeline(
   };
 }
 
+/** The same build paused on a check its ticket names, which failed for an unclear cause. */
+export function blockedTestPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const list = changeTests({ rules: "required", status: "finished" });
+  list.items.push({
+    id: "t4",
+    kind: "command",
+    target: "npm run e2e -- checkout",
+    addedBy: "orkestrator",
+    reason: "The ticket asks for it.",
+    ticket: true,
+    status: "failed",
+    verdict: "undetermined",
+    detail: "Failed: checkout pays with a saved card",
+    headRef: list.headRef!,
+    durationMs: 41_000,
+    attempts: 2,
+  });
+  return {
+    ...skippedTestPipeline(stage, at),
+    testRules: "required",
+    error:
+      "Fix committed nothing and these checks still block the build: `npm run e2e -- checkout`.",
+    changeTests: list,
+  };
+}
+
 /** The same build paused, because a listed file skipped every test in it. */
 export function skippedTestPipeline(
   stage: Stage,

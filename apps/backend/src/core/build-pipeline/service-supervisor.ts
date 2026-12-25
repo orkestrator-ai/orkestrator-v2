@@ -37,6 +37,7 @@ import {
   pipelineReviewIssueCounts,
   pipelineReviewTestCoverage,
 } from "@orkestrator/protocol/build-pipeline";
+import { openChangeTests } from "@orkestrator/protocol/change-tests";
 import {
   isReviewValidationRun,
   newReviewValidationRun,
@@ -1188,6 +1189,25 @@ export class BuildPipelineSupervisor {
     );
   }
 
+  /**
+   * Nothing is delivered on results that are open or belong to another commit,
+   * whichever way the build got here: a skipped Verify, a restarted PR step or
+   * a merge that resolved a conflict. Sends such a build through the Test step
+   * again and returns whether it did.
+   */
+  async returnToTests(pipeline: BuildPipeline): Promise<boolean> {
+    if (!testsRunAfterFixes(pipeline) || pipeline.testRules !== "required") return false;
+    const state = pipeline.changeTests;
+    if (state && openChangeTests(state).length === 0) {
+      const { head } = await this.validationBaseline(pipeline, "verify");
+      if (head === state.headRef) return false;
+    }
+    delete pipeline.verificationResult;
+    delete pipeline.verificationFeedback;
+    await this.testStep.begin(pipeline);
+    return true;
+  }
+
   /** The worktree HEAD before a stage starts, or undefined when it cannot be read. */
   private async headAtStageStart(pipeline: BuildPipeline): Promise<string | undefined> {
     const snapshot = await this.probeWorktreeOnce(pipeline);
@@ -1829,6 +1849,7 @@ export class BuildPipelineSupervisor {
       return;
     }
     const dispatch = await (async () => {
+      if (sessionPhase === "pr" && !override && (await this.returnToTests(pipeline))) return;
       if (
         (sessionPhase === "pr" && pipeline.delivery?.policy !== "push-no-pr") ||
         sessionPhase === "resolve-conflicts"

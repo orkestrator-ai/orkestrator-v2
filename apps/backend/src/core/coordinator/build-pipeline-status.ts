@@ -20,7 +20,12 @@ import {
   pipelineBuildStop,
   pipelineBuildStopSummary,
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
-import { changeTestSizeText, isChangeTestState } from "@orkestrator/protocol/change-tests";
+import {
+  changeTestSizeText,
+  countChangeTests,
+  isChangeTestState,
+  type ChangeTestState,
+} from "@orkestrator/protocol/change-tests";
 import { isDeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import {
   buildPipelineCriteriaReport,
@@ -118,7 +123,11 @@ export function buildPipelineStatus(
     if (buildStop) delivery.push(boundedLine(pipelineBuildStopSummary(buildStop)));
     // What the Test step ran, for a build that tests after its fixes.
     const tests = isChangeTestState(snapshot.changeTests)
-      ? [boundedLine(`Tests: ran ${changeTestSizeText(snapshot.changeTests)}.`)]
+      ? [
+          boundedLine(
+            `Tests: ran ${changeTestSizeText(snapshot.changeTests)}.${acceptedChecksText(snapshot.changeTests)}`,
+          ),
+        ]
       : [];
     const used = task.length + verification.length + tests.length + delivery.length;
     const criteria = criteriaNoticeLines(buildPipelineCriteriaReport(snapshot), MAX_DETAILS - used);
@@ -283,4 +292,13 @@ export function buildPipelineStatus(
     };
   }
   return null;
+}
+
+/** What a coordinator has to repeat to the user: a check that did not pass is not a pass. */
+function acceptedChecksText(state: ChangeTestState): string {
+  const { accepted } = countChangeTests(state);
+  if (accepted > 0) {
+    return ` ${accepted} did not pass and ${accepted === 1 ? "was" : "were"} accepted by the user.`;
+  }
+  return state.noTestsReason ? " No test ran for this change; the build records why." : "";
 }

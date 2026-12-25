@@ -266,7 +266,34 @@ export interface ChangeTestItem {
   coveredBy?: string;
   /** Every failure in it also happens without the change, on the target branch. */
   alreadyBroken?: true;
+  /**
+   * The ticket names it. An entry no agent handed over is `addedBy`
+   * `orkestrator`, the closest source older readers know.
+   */
+  ticket?: true;
+  /** What on this machine, and not in the code, kept it from giving a result. */
+  machineProblem?: string;
+  /** It already ran a second time because of a machine problem. */
+  machineRetried?: true;
+  /** The user let the change go on without a pass. Only a person's command writes it. */
+  accepted?: ChangeTestAcceptance;
 }
+
+/** Why the user let a change go on although this entry failed or gave no result. */
+export interface ChangeTestAcceptance {
+  reason: string;
+  acceptedAt: string;
+  /** The commit whose missing or failed result was accepted. */
+  headRef: string;
+}
+
+/**
+ * How strictly a list is judged. `required`: requested tests run for every
+ * change, and only the user can let a missing or failed entry pass
+ * (`docs/architecture/test-step.md`, "Required checks"). A state without it was
+ * started before these rules and finishes without them.
+ */
+export type ChangeTestRules = "required";
 
 /** A list handed over by one step and not checked yet. */
 export interface ChangeTestHandover {
@@ -287,6 +314,7 @@ export interface ChangeTestRun {
 
 export interface ChangeTestState {
   version: 1;
+  rules?: ChangeTestRules;
   /** `finished` once every entry has a result, or no further run can give one. */
   status: "listed" | "running" | "finished";
   /** The commit the list was checked against. */
@@ -309,6 +337,8 @@ export interface ChangeTestState {
   repair?: { headRef: string; targets: string[] };
   /** What is wrong with the handed-over list, once a step was asked to correct it. */
   listProblem?: string;
+  /** Why the change goes on without any test, in the words of the step that said so. */
+  noTestsReason?: string;
 }
 
 /** Keeps a newly handed-over list until it is checked; a step's newer list replaces its older one. */
@@ -324,9 +354,10 @@ export function handOverTests(
   };
 }
 
-export function newChangeTestState(): ChangeTestState {
+export function newChangeTestState(rules?: ChangeTestRules): ChangeTestState {
   return {
     version: 1,
+    ...(rules ? { rules } : {}),
     status: "listed",
     items: [],
     notes: [],
@@ -334,6 +365,15 @@ export function newChangeTestState(): ChangeTestState {
     runs: [],
     attempts: 0,
   };
+}
+
+function isChangeTestAcceptance(value: unknown): value is ChangeTestAcceptance {
+  return (
+    record(value) &&
+    filled(value.reason, CHANGE_TEST_LIMITS.note) &&
+    date(value.acceptedAt) &&
+    sha(value.headRef)
+  );
 }
 
 function isChangeTestItem(value: unknown): value is ChangeTestItem {
@@ -357,7 +397,11 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
     ) &&
     optional(value.detail, (entry) => text(entry, limits.note)) &&
     optional(value.coveredBy, (entry) => filled(entry, 64)) &&
-    optional(value.alreadyBroken, (entry) => entry === true)
+    optional(value.alreadyBroken, (entry) => entry === true) &&
+    optional(value.ticket, (entry) => entry === true) &&
+    optional(value.machineProblem, (entry) => filled(entry, limits.note)) &&
+    optional(value.machineRetried, (entry) => entry === true) &&
+    optional(value.accepted, isChangeTestAcceptance)
   );
 }
 
@@ -379,6 +423,7 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
   return (
     record(value) &&
     value.version === 1 &&
+    optional(value.rules, (entry) => entry === "required") &&
     (value.status === "listed" || value.status === "running" || value.status === "finished") &&
     optional(value.headRef, sha) &&
     Array.isArray(value.items) &&
@@ -422,7 +467,8 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
         entry.targets.length <= limits.items + 100 &&
         entry.targets.every((target) => filled(target, limits.command)),
     ) &&
-    optional(value.listProblem, (entry) => text(entry, limits.note))
+    optional(value.listProblem, (entry) => text(entry, limits.note)) &&
+    optional(value.noTestsReason, (entry) => filled(entry, limits.note))
   );
 }
 
@@ -431,10 +477,17 @@ export function isSkippedTestFile(item: ChangeTestItem): boolean {
   return item.kind === "file" && item.status === "skipped";
 }
 
+/** Whether the list is judged by the rules for required checks. */
+export function requiresChangeTests(state: Pick<ChangeTestState, "rules"> | undefined): boolean {
+  return state?.rules === "required";
+}
+
 /** Entries that keep a build from passing because they gave no result. */
 export function unsettledChangeTests(state: ChangeTestState): ChangeTestItem[] {
   return state.items.filter(
-    (item) => item.status === "pending" || item.status === "unfinished" || isSkippedTestFile(item),
+    (item) =>
+      !item.accepted &&
+      (item.status === "pending" || item.status === "unfinished" || isSkippedTestFile(item)),
   );
 }
 
@@ -446,7 +499,26 @@ export function isPreExistingChangeTestFailure(item: ChangeTestItem): boolean {
 /** Failures the change has to answer for, or that the evidence cannot place. */
 export function blockingChangeTestFailures(state: ChangeTestState): ChangeTestItem[] {
   return state.items.filter(
-    (item) => item.status === "failed" && !isPreExistingChangeTestFailure(item),
+    (item) => !item.accepted && item.status === "failed" && !isPreExistingChangeTestFailure(item),
+  );
+}
+
+/** Everything that keeps the change from passing: no result, or a failure it has to answer for. */
+export function openChangeTests(state: ChangeTestState): ChangeTestItem[] {
+  return [...unsettledChangeTests(state), ...blockingChangeTestFailures(state)];
+}
+
+/**
+ * Whether the user can let the change go on without this entry's pass: it ran,
+ * or should have, and it blocks. An entry still waiting for a run has nothing
+ * to accept.
+ */
+export function canAcceptChangeTest(state: ChangeTestState, item: ChangeTestItem): boolean {
+  return (
+    requiresChangeTests(state) &&
+    state.status === "finished" &&
+    item.status !== "pending" &&
+    openChangeTests(state).includes(item)
   );
 }
 
@@ -461,6 +533,8 @@ export interface ChangeTestCounts {
   skipped: number;
   /** Entries without a result, files that skipped themselves included. */
   unsettled: number;
+  /** Entries without a pass that the user accepted by name. */
+  accepted: number;
   addedByOrkestrator: number;
 }
 
@@ -475,6 +549,7 @@ export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
     preExisting: count(isPreExistingChangeTestFailure),
     skipped: count((item) => item.status === "skipped" && !isSkippedTestFile(item)),
     unsettled: unsettledChangeTests(state).length,
+    accepted: count((item) => item.accepted !== undefined),
     addedByOrkestrator: count(
       (item) => item.addedBy === "orkestrator" || item.addedBy === "project-rule",
     ),

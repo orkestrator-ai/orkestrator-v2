@@ -10,6 +10,7 @@
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import {
   parseSubmittedTestList,
+  requiresChangeTests,
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
@@ -119,7 +120,7 @@ export function multiReviewFixPrompt(
   const results = hasResults(state)
     ? [
         testResultsSection(state, testing?.resultPackage?.filePath),
-        failedTestRules(targetBranch, preExisting),
+        failedTestRules(targetBranch, preExisting, requiresChangeTests(state)),
       ]
     : [];
   const listProblem = state?.listProblem;

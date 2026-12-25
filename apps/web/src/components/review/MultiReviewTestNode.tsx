@@ -7,7 +7,7 @@ import {
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import { changeTestSizeText } from "@orkestrator/protocol/change-tests";
-import { PipelineTestStep } from "@/components/build-pipeline/PipelineTestStep";
+import { PipelineTestStep, type AcceptTest } from "@/components/build-pipeline/PipelineTestStep";
 import { latestActivityAt } from "@/components/flow-graph/flow-graph-model";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
@@ -54,6 +54,7 @@ export function multiReviewTestView({
   pending,
   stopping,
   onRun,
+  onAccept,
   onStop,
   onPause,
   onResume,
@@ -62,6 +63,7 @@ export function multiReviewTestView({
   pending: boolean;
   stopping: boolean;
   onRun?: (all: boolean) => void;
+  onAccept?: AcceptTest;
   onStop?: () => void;
   onPause?: () => void;
   onResume?: () => void;
@@ -178,6 +180,11 @@ export function multiReviewTestView({
           // A blocked step's own line already says what is wrong with the list.
           <PipelineTestStep
             state={testing.problem ? { ...testing.tests, listProblem: undefined } : testing.tests}
+            onAccept={
+              testing.outcome === "blocked" && canRunMultiReviewTests(workflow)
+                ? onAccept
+                : undefined
+            }
           />
         ) : null}
         {run ? (

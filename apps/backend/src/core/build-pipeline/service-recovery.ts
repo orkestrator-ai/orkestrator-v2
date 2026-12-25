@@ -31,7 +31,7 @@ import {
   type VerificationVerdict,
   testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
-import { relatedFailureReason, unsettledReason } from "../test-selection/index.js";
+import { blockingFailureReason, unsettledReason } from "../test-selection/index.js";
 import type { ReviewContractValidationError } from "@orkestrator/protocol/structured-review";
 import { workflowResultToolName } from "@orkestrator/protocol/workflow-results";
 import { boundPipelineAddressFindingsResult } from "@orkestrator/protocol/build-pipeline-address-findings-report";
@@ -108,6 +108,7 @@ export type BuildPipelineStageDispatch = Pick<
   | "assertValidationWorktreeUnchanged"
   | "remindMissingStageResult"
   | "probeWorktreeOnce"
+  | "returnToTests"
 >;
 
 /**
@@ -290,7 +291,7 @@ export class BuildPipelineRecovery {
     const testsReason =
       agentPassed && testsRunAfterFixes(pipeline)
         ? (unsettledReason(pipeline.changeTests) ??
-          (pipeline.changeTests && relatedFailureReason(pipeline.changeTests)))
+          (pipeline.changeTests && blockingFailureReason(pipeline.changeTests)))
         : undefined;
     const passed = !blockedByLongChecks && agentPassed && !testsReason;
     // A verdict the long checks overturned must say why it failed: the
@@ -409,8 +410,15 @@ export class BuildPipelineRecovery {
    * pipeline holds, and a later edit only earns a too-late note.
    */
   async deliverVerifiedWork(pipeline: BuildPipeline): Promise<void> {
+    if (await this.stageSupervisor.returnToTests(pipeline)) return;
     const policy = await this.currentDeliveryPolicy(pipeline);
-    pipeline.delivery = { policy, decidedAt: new Date().toISOString() };
+    const targetBranch = pipeline.delivery?.targetBranch;
+    pipeline.delivery = {
+      policy,
+      decidedAt: new Date().toISOString(),
+      // Set when a resolved conflict went through the Test step again.
+      ...(targetBranch ? { targetBranch } : {}),
+    };
     await this.ctx.save(pipeline, pipeline.backendRevision);
     if (policy !== "commit-only") {
       await this.stageSupervisor.startStage(pipeline, "pr", "creating-pr");

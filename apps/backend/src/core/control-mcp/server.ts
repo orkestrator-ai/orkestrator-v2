@@ -166,6 +166,10 @@ export const COORDINATOR_DENIED_COMMANDS: ReadonlySet<string> = new Set([
   // Agent credentials: only a person grants access to a secret or
   // stores one (docs/architecture/agent-credentials.md).
   ...CREDENTIAL_HUMAN_ONLY_COMMANDS,
+  // Only the user lets a build or review go on without a required check's pass
+  // (docs/architecture/test-step.md, "Accepting a check").
+  "accept_build_pipeline_test",
+  "accept_multi_review_test",
   // Remote shells: only the user sets the policy or answers a request,
   // and only the command node's own service speaks to a target.
   "manage_remote_access",

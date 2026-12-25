@@ -1,9 +1,10 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ChangeTestItem } from "@orkestrator/protocol/change-tests";
-import { PipelineTestStep } from "./PipelineTestStep";
+import { PipelineTestStep, type AcceptTest } from "./PipelineTestStep";
 import { changeTests, session, testsLastBuild } from "./pipeline-test-fixture";
 import {
+  acceptTestMock,
   cleanupBuildChatScope,
   graphNode,
   inspector,
@@ -80,7 +81,94 @@ describe("PipelineTestStep", () => {
   });
 });
 
+describe("accepting a check", () => {
+  const failing = () => {
+    const state = changeTests({ status: "finished", rules: "required" });
+    state.items[0] = { ...state.items[0]!, status: "failed", verdict: "undetermined" };
+    return state;
+  };
+  const target = "Accept without a pass: tests/unit/totals.test.ts";
+
+  test("only an entry that blocks can be accepted, and only with a reason", async () => {
+    const onAccept = mock<AcceptTest>(async () => null);
+    render(<PipelineTestStep state={failing()} onAccept={onAccept} />);
+    const buttons = screen.getAllByRole("button", { name: /^Accept without a pass/ });
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([target]);
+    fireEvent.click(buttons[0]!);
+    const accept = () => screen.getByRole<HTMLButtonElement>("button", { name: "Accept" });
+    expect(accept().disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: /Why may the change go on/ }), {
+      target: { value: "  The site is down.  " },
+    });
+    fireEvent.click(accept());
+    await waitFor(() => expect(onAccept).toHaveBeenCalledTimes(1));
+    expect(onAccept).toHaveBeenCalledWith(failing().items[0]!.id, "The site is down.");
+    await waitFor(() => expect(screen.queryByRole("textbox") === null).toBe(true));
+  });
+
+  test("a refusal keeps the reason and is shown", async () => {
+    render(<PipelineTestStep state={failing()} onAccept={async () => "The build moved on"} />);
+    fireEvent.click(screen.getByRole("button", { name: target }));
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(field, { target: { value: "Known." } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("The build moved on"),
+    );
+    expect(field.value).toBe("Known.");
+  });
+
+  test("offers nothing while the build runs, or for a record from before the rules", () => {
+    const offered = () => screen.queryAllByRole("button", { name: /^Accept without a pass/ });
+    render(<PipelineTestStep state={failing()} />);
+    expect(offered()).toHaveLength(0);
+    cleanup();
+    const { rules: _rules, ...before } = failing();
+    render(<PipelineTestStep state={before} onAccept={async () => null} />);
+    expect(offered()).toHaveLength(0);
+  });
+
+  test("shows who accepted it, why and for which commit", () => {
+    const state = failing();
+    state.items[0]!.accepted = {
+      reason: "The site is down.",
+      acceptedAt: "2026-12-25T10:00:00.000Z",
+      headRef: "abcdef0123456789abcdef0123456789abcdef01",
+    };
+    render(<PipelineTestStep state={state} onAccept={async () => null} />);
+    expect(text()).toContain("1 accepted without a pass");
+    expect(text()).toContain("You accepted it on");
+    expect(text()).toContain("abcdef012: The site is down.");
+    expect(screen.queryAllByRole("button", { name: /^Accept without a pass/ })).toHaveLength(0);
+  });
+});
+
 describe("the Test step in the pipeline tab", () => {
+  test("a build stopped at Test sends the acceptance to the backend", async () => {
+    const state = changeTests({ status: "finished", rules: "required" });
+    state.items[0] = { ...state.items[0]!, status: "failed", verdict: "undetermined" };
+    const stopped = testsLastBuild({
+      phase: "paused",
+      pausedFromPhase: "preparing-package",
+      sessions: [session("build", "b", 1), session("review", "r", 60)],
+      currentSessionIndex: 1,
+      changeTests: state,
+    });
+    acceptTestMock.mockImplementation(async () => stopped);
+    renderPipelineTab(stopped);
+    selectNode("Test");
+    fireEvent.click(
+      screen.getByRole("button", { name: `Accept without a pass: ${state.items[0].target}` }),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: /Why may the change go on/ }), {
+      target: { value: "Known here." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(acceptTestMock).toHaveBeenCalledWith(stopped.id, state.items[0]!.id, "Known here."),
+    );
+  });
+
   test("names the phase, opens the list, and takes no message", () => {
     renderPipelineTab(
       testsLastBuild({

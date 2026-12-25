@@ -142,6 +142,8 @@ interface MultiReviewCommands {
   stopValidation?: (workflowId: string) => Promise<MultiReviewWorkflow>;
   /** Starts the Test step of a review that tests after its fixes. */
   runTests?: (workflowId: string, all: boolean) => Promise<MultiReviewWorkflow>;
+  /** Lets a review whose Test step is blocked go on without one check's pass. */
+  acceptTest?: (workflowId: string, itemId: string, reason: string) => Promise<MultiReviewWorkflow>;
   stopReviewer: (workflowId: string, reviewerId: string) => Promise<MultiReviewWorkflow>;
   restartReviewer?: (
     workflowId: string,
@@ -178,6 +180,7 @@ function nodeMultiReviewCommands(node: ScopeBackend): MultiReviewCommands {
     cancel: (...args) => node.cancelMultiReview(...args),
     stopValidation: (...args) => node.stopMultiReviewValidation(...args),
     runTests: (...args) => node.runMultiReviewTests(...args),
+    acceptTest: (...args) => node.acceptMultiReviewTest(...args),
     stopReviewer: (...args) => node.stopMultiReviewReviewer(...args),
     restartReviewer: (...args) => node.restartMultiReviewReviewer(...args),
     skipStep: (...args) => node.skipMultiReviewStep(...args),
@@ -528,6 +531,7 @@ function withoutBespokeStepControls(
   const testStep: Partial<MultiReviewCommands> = workflow.testing
     ? {
         runTests: commands.runTests,
+        acceptTest: commands.acceptTest,
         ...(ownsAddressFindings(workflow)
           ? { restartStep: commands.restartStep, skipStep: commands.skipStep }
           : {}),
@@ -827,6 +831,20 @@ function MultiReviewOverviewTab({
       replaceWorkflow(await command());
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  /** Resolves to an error message, or null once the backend recorded the acceptance. */
+  const acceptTest = async (itemId: string, reason: string): Promise<string | null> => {
+    if (pending || !workflow || !commands.acceptTest) return "Another action is still running";
+    setPending(true);
+    try {
+      replaceWorkflow(await commands.acceptTest(workflow.id, itemId, reason));
+      return null;
+    } catch (failure) {
+      return failure instanceof Error ? failure.message : String(failure);
     } finally {
       setPending(false);
     }
@@ -1594,6 +1612,7 @@ function MultiReviewOverviewTab({
     onRun: commands.runTests
       ? (all) => void run(() => commands.runTests!(workflow.id, all))
       : undefined,
+    onAccept: commands.acceptTest ? acceptTest : undefined,
     onStop: commands.stopValidation ? () => void stopValidation() : undefined,
     onPause: commands.pauseStep
       ? () => void runStepLifecycle("prepare", "pause", commands.pauseStep)

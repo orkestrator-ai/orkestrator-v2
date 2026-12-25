@@ -300,8 +300,10 @@ import {
 } from "./auto-pr.js";
 import type { ReviewPackageVerification } from "../commands/index.js";
 import {
+  acceptTestForUser,
   beginTestStep,
   MultiReviewTestStep,
+  newMultiReviewTesting,
   noteAddressFindingsQueued,
   noteAddressFindingsSkipped,
   resetTestStep,
@@ -1520,7 +1522,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         : {}),
       // Taken once too: a changed setting never moves a running review.
       ...((requestedTestOrder ?? resolvePipelineTestOrder(repository)) === "after-fixes"
-        ? { testing: { order: "after-fixes" as const } }
+        ? { testing: newMultiReviewTesting() }
         : {}),
       // A reviewer's lens is the text the launcher copied in; the record keeps
       // it, so editing the preset it came from never changes this review.
@@ -1765,6 +1767,32 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         const saved = await this.save(workflow, token);
         handedToSupervisor = true;
         void this.advanceNow(workflowId);
+        return saved;
+      } finally {
+        if (!handedToSupervisor) await this.release(workflow, token);
+      }
+    });
+  }
+
+  /** The user lets the review go on without one check's pass; only their own command calls this. */
+  async acceptTest(
+    workflowId: string,
+    itemId: string,
+    reason: string,
+  ): Promise<MultiReviewWorkflow> {
+    await this.assertBespokeControl(workflowId, "accepting a check", true);
+    return this.withLock(workflowId, async () => {
+      const controlled = await this.loadControlled(workflowId);
+      if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
+      const { workflow, token } = controlled;
+      let handedToSupervisor = false;
+      try {
+        acceptTestForUser(workflow, { itemId, reason });
+        const saved = await this.save(workflow, token);
+        if (isMultiReviewTestStep(workflow)) {
+          handedToSupervisor = true;
+          void this.advanceNow(workflowId);
+        }
         return saved;
       } finally {
         if (!handedToSupervisor) await this.release(workflow, token);

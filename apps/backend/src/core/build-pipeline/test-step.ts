@@ -32,6 +32,7 @@ import {
   blockingChangeTestFailures,
   handOverTests,
   newChangeTestState,
+  requiresChangeTests,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
@@ -53,7 +54,12 @@ import {
   writeEnvironmentReviewArtifact,
 } from "../commands/review.js";
 import { parseReviewPackageReference } from "../review/index.js";
-import { nameItems, requeueForRetry } from "../test-selection/index.js";
+import {
+  machineProblemReason,
+  nameItems,
+  requeueForRetry,
+  ticketNamedChecks,
+} from "../test-selection/index.js";
 import {
   advanceChangeTests,
   forgetChangeTestRun,
@@ -78,6 +84,10 @@ export const TESTS_NOT_RUN_LIMITATION =
 
 export const FIX_CHANGED_NOTHING_MESSAGE =
   "Paused: tests this change needs still fail or give no result, and the last Fix step committed nothing.";
+
+/** What a stopped build offers beside another try. */
+const ACCEPT_BY_NAME =
+  "You can also accept a named check in the Test step, with a reason, to go on without it";
 
 /** The stage operations the step hands back to the supervisor. */
 export interface BuildPipelineTestStepHost {
@@ -223,7 +233,7 @@ export class BuildPipelineTestStep {
   /** Moves the build to the Test step; the next pass checks the list and starts the run. */
   async begin(pipeline: BuildPipeline): Promise<void> {
     await this.stopRun(pipeline);
-    const state = pipeline.changeTests ?? newChangeTestState();
+    const state = pipeline.changeTests ?? newChangeTestState(pipeline.testRules);
     state.attempts = 0;
     state.status = "listed";
     pipeline.changeTests = state;
@@ -270,7 +280,7 @@ export class BuildPipelineTestStep {
     }
     const building = pipeline.phase === "building";
     pipeline.changeTests = handOverTests(
-      pipeline.changeTests,
+      pipeline.changeTests ?? newChangeTestState(pipeline.testRules),
       building ? "build" : "fix",
       handover.testList,
     );
@@ -367,6 +377,7 @@ export class BuildPipelineTestStep {
       archiveRun: (run) => archiveValidationRun(pipeline, run),
       environmentId: pipeline.environmentId,
       round: pipeline.iteration + 1,
+      ticketChecks: ticketNamedChecks(pipeline.taskSnapshot),
       get tests() {
         return pipeline.changeTests;
       },
@@ -400,16 +411,29 @@ export class BuildPipelineTestStep {
   private async finish(pipeline: BuildPipeline): Promise<void> {
     const state = pipeline.changeTests!;
     state.status = "finished";
+    const strict = requiresChangeTests(state);
+    const machine = strict ? machineProblemReason(state) : undefined;
+    if (machine) {
+      // Nothing in the code repairs this, so Fix is not asked.
+      delete state.repair;
+      await this.pause(
+        pipeline,
+        `Paused: a problem on this machine, not a failing test. ${machine} Put it right and resume to run them again. ${ACCEPT_BY_NAME}.`,
+      );
+      return;
+    }
     const config = await this.ctx.storage.loadConfig();
     const repairsBroken = addressFindingsPreExistingFailurePolicy(config.global) === "repair";
     const asked = new Set(state.repair?.targets ?? []);
     const open = unsettledChangeTests(state);
     const failed = blockingChangeTestFailures(state);
-    // Fix has to resolve these however often they come back.
-    const required = [...open, ...failed.filter((item) => item.verdict === "related")];
+    // Fix has to resolve these however often they come back. A failure whose
+    // cause is unclear is one of them, unless the build predates that rule.
+    const blocks = (item: ChangeTestItem): boolean => strict || item.verdict === "related";
+    const required = [...open, ...failed.filter(blocks)];
     // Fix gets one look at these; what it leaves, Verify judges.
     const once = [
-      ...failed.filter((item) => item.verdict !== "related"),
+      ...failed.filter((item) => !blocks(item)),
       ...(repairsBroken ? state.items.filter((item) => item.alreadyBroken) : []),
     ].filter((item) => !asked.has(item.target));
     if (required.length === 0 && once.length === 0) {
@@ -424,11 +448,10 @@ export class BuildPipelineTestStep {
       }
       // Another round on the same commit ends the same way. Resume asks again.
       delete state.repair;
-      pipeline.pausedFromPhase = "preparing-package";
-      pipeline.phase = "paused";
-      pipeline.pauseCause = "supervisor";
-      pipeline.error = `${FIX_CHANGED_NOTHING_MESSAGE} ${nameItems(required, 5)}. Resume to send them to Fix again, restart an earlier step, or cancel the build.`;
-      await this.ctx.save(pipeline, pipeline.backendRevision);
+      await this.pause(
+        pipeline,
+        `${FIX_CHANGED_NOTHING_MESSAGE} ${nameItems(required, 5)}. Resume to send them to Fix again, restart an earlier step, or cancel the build.${strict ? ` ${ACCEPT_BY_NAME}.` : ""}`,
+      );
       return;
     }
     if (pipeline.iteration >= pipeline.maxIterations) {
@@ -438,10 +461,19 @@ export class BuildPipelineTestStep {
       }
       await this.ctx.save(pipeline, pipeline.backendRevision);
       throw new Error(
-        `Tests still fail or give no result after ${pipeline.maxIterations} fix rounds: ${nameItems(required)}.`,
+        `Tests still fail or give no result after ${pipeline.maxIterations} fix rounds: ${nameItems(required)}.${strict ? ` ${ACCEPT_BY_NAME}.` : ""}`,
       );
     }
     await this.returnToFix(pipeline, state, [...required, ...once]);
+  }
+
+  /** Stops at the Test step for the user. */
+  private async pause(pipeline: BuildPipeline, reason: string): Promise<void> {
+    pipeline.pausedFromPhase = "preparing-package";
+    pipeline.phase = "paused";
+    pipeline.pauseCause = "supervisor";
+    pipeline.error = reason;
+    await this.ctx.save(pipeline, pipeline.backendRevision);
   }
 
   private async returnToFix(

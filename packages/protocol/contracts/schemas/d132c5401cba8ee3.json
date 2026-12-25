@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:d132c5401cba8ee35d43aacb78decfe69faa8da87342d5b73e78c93744c98f23",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "itemId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "workflowId": {
+          "type": "string"
+        }
+      },
+      "required": ["itemId", "reason", "workflowId"],
+      "type": "object"
+    }
+  }
+}

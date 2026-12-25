@@ -152,10 +152,12 @@ export function multiReviewTestStepText(workflow: Pick<TestedReview, "testing">)
   const size = tests?.items.length ? changeTestSizeText(tests) : undefined;
   if (testing.active) return size ? `Testing ${size}.` : "Choosing the tests this change needs.";
   if (testing.outcome === "passed") {
-    const preExisting = tests ? countChangeTests(tests).preExisting : 0;
-    return `Tests passed: ${size ?? "this change needs no test"}.${
+    const { preExisting, accepted } = tests
+      ? countChangeTests(tests)
+      : { preExisting: 0, accepted: 0 };
+    return `${accepted ? "Tests ended" : "Tests passed"}: ${size ?? "this change needs no test"}.${
       preExisting ? ` ${preExisting} failed without this change too.` : ""
-    }`;
+    }${accepted ? ` ${accepted} did not pass and ${accepted === 1 ? "was" : "were"} accepted by you.` : ""}`;
   }
   if (testing.outcome === "blocked") {
     return `Tests are not passing. ${testing.problem ?? ""}`.trim();

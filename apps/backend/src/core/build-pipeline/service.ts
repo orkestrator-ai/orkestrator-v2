@@ -110,6 +110,7 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
         this.stageSupervisor.assertValidationWorktreeUnchanged(...args),
       remindMissingStageResult: (...args) => this.stageSupervisor.remindMissingStageResult(...args),
       probeWorktreeOnce: (...args) => this.stageSupervisor.probeWorktreeOnce(...args),
+      returnToTests: (...args) => this.stageSupervisor.returnToTests(...args),
     });
     this.interactions = new BuildPipelineInteractions(this.context, this.agents, this.recovery);
     this.stageSupervisor = new BuildPipelineSupervisor(
@@ -307,6 +308,10 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     return this.reactivate(pipelineId, () =>
       this.lifecycle.restartForCoordinator(pipelineId, stageId, selection, requestId),
     );
+  }
+
+  acceptTest(pipelineId: string, itemId: string, reason: string): Promise<BuildPipeline> {
+    return this.reactivate(pipelineId, () => this.lifecycle.acceptTest(pipelineId, itemId, reason));
   }
 
   retryStage(pipelineId: string): Promise<BuildPipeline> {

@@ -56,7 +56,7 @@ function changeTestResults(
   detail: boolean,
 ): Record<string, unknown> {
   const state = workflow.changeTests ?? reviewTesting(workflow)?.tests;
-  if (!isChangeTestState(state) || state.items.length === 0) return {};
+  if (!isChangeTestState(state) || (state.items.length === 0 && !state.noTestsReason)) return {};
   const results = summarizeTestResults(state);
   const tests = {
     // A list that is not finished says nothing about its result yet.
@@ -72,6 +72,8 @@ function changeTestResults(
       alreadyBroken: results.alreadyBroken,
       notCausedByChange: results.notCausedByChange,
       ...(state.status === "finished" ? { didNotFinish: results.didNotFinish } : {}),
+      ...(results.acceptedByUser ? { acceptedByUser: results.acceptedByUser } : {}),
+      ...(results.noTestsReason ? { noTestsReason: results.noTestsReason } : {}),
       ranMoreThanOnce: results.ranMoreThanOnce,
       whyThisSize: results.whyThisSize,
       notCovered: results.notCovered,

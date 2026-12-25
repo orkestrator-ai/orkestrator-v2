@@ -176,7 +176,7 @@ describe("a build that tests after its fixes", () => {
       async (build) => {
         const ended = await build.until(failed);
         expect(ended.error).toContain("src/slow.test.ts");
-        expect(ended.error).toContain("Stopped at its time limit.");
+        expect(ended.error).toContain("Validation command timed out");
         expect(stages(ended)).not.toContain("verify");
         // The one that finished is kept through every attempt.
         expect(runs(repo, "src/app.test.ts")).toBe(1);
@@ -254,7 +254,7 @@ describe("a build that tests after its fixes", () => {
     });
   });
 
-  test("a project without any test does not pass on a reason, only on a command that ran", async () => {
+  test("a project without a traceable test still has to run the suite it names", async () => {
     const repo = repository([]);
     repo.suiteFiles = 0;
     repo.changed = ["app/main.py"];
@@ -272,7 +272,7 @@ describe("a build that tests after its fixes", () => {
     });
   });
 
-  test("a file that skips all its tests blocks the build until the project says it cannot run", async () => {
+  test("a file that skips all its tests blocks the build, also when the change edits the rules", async () => {
     const repo = repository(["src/app.test.ts", "src/live.test.ts"]);
     repo.outcomes.set("src/live.test.ts", "skips-itself");
     repo.handovers.push({ list: testList(["src/app.test.ts"]), commit: commit("b") });
@@ -280,15 +280,15 @@ describe("a build that tests after its fixes", () => {
       const fixing = await build.until((value) => value.phase === "reworking");
       expect(item(fixing, "src/live.test.ts")!.status).toBe("skipped");
       expect(prompt(build, "rework")).toContain("src/live.test.ts");
-      expect(prompt(build, "rework")).toContain('`"command": null`');
+      expect(prompt(build, "rework")).toContain("Do not change the project's test rules");
       repo.rules = JSON.stringify({
         runners: [{ files: ["src/live.test.ts"], command: null, reason: "it needs an account" }],
       });
-      const done = await build.until(complete);
-      expect(item(done, "src/live.test.ts")).toBeUndefined();
-      expect(done.changeTests!.notCovered.join()).toContain(
-        "src/live.test.ts: not run, because it needs an account.",
-      );
+      repo.changed.push(".orkestrator-change-tests.json");
+      const stopped = await build.until(paused);
+      expect(item(stopped, "src/live.test.ts")!.status).toBe("skipped");
+      expect(stopped.error).toContain("src/live.test.ts");
+      expect(stages(stopped)).not.toContain("verify");
     });
   });
 
@@ -337,7 +337,10 @@ describe("a build that tests after its fixes", () => {
     repo.handovers = [{ list: testList([], { checks: ["bun run lint", "bun run format:check"] }) }];
     await withNewOrderBuild(repo, async (build) => {
       const done = await build.until(complete);
-      expect(repo.ran.map(({ command }) => command)).toEqual(["bun run format:check"]);
+      expect(repo.ran.map(({ command }) => command)).toEqual([
+        "bun run lint",
+        "bun run format:check",
+      ]);
       expect(done.changeTests!.notes).toContain(
         "Only documentation changed, so no code test runs.",
       );
@@ -494,17 +497,16 @@ describe("the Test step's controls", () => {
     });
   });
 
-  test("Retry runs the tests again when the runner itself had failed", async () => {
+  test("a runner that keeps failing pauses the build, and Resume runs the tests again", async () => {
     const repo = repository();
-    repo.runnerCrashes = 3;
+    repo.runnerCrashes = 2;
     await withNewOrderBuild(repo, async (build) => {
-      const ended = await build.until(failed);
-      expect(ended.error).toContain("The test runner was killed");
-      expect(runs(repo, "src/app.test.ts")).toBe(3);
-      await build.service.retryStage(build.id);
+      const stopped = await build.until(paused);
+      expect(stopped.error).toContain("The test runner was killed");
+      expect(runs(repo, "src/app.test.ts")).toBe(2);
+      await build.service.resume(build.id);
       const done = await build.until(complete);
-      expect(runs(repo, "src/app.test.ts")).toBe(4);
-      expect(item(done, "src/app.test.ts")!.rerunReason).toBe("The Test step was retried.");
+      expect(runs(repo, "src/app.test.ts")).toBe(3);
       expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
     });
   });

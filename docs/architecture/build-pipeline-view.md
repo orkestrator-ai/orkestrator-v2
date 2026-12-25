@@ -414,6 +414,10 @@ Verify, PR. `pipeline-test-step.ts` holds its wording and
   and what was not covered. The run's commands and output follow.
 - Build and Fix show the report they handed over. Test offers "Restart tests"
   and no skip, and takes no message.
+- While the build is stopped at Test, each entry that blocks it offers **Accept
+  without a pass**, which asks for a reason
+  ([Accepting a check](test-step.md#accepting-a-check)). An accepted entry shows
+  the reason, the time and the commit.
 
 ### Node faces
 

@@ -13,8 +13,48 @@ import {
   multiReviewStatus,
   renderCoordinatorStatusNotice,
 } from "./status-wakes.js";
+import { newChangeTestState, type ChangeTestItem } from "@orkestrator/protocol/change-tests";
 import { resumeRefusal } from "../control-mcp/coordinator-tools.js";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
+
+describe("the tests of a completed build", () => {
+  const COMMIT = "a".repeat(40);
+  const details = (item: Partial<ChangeTestItem> | null, noTestsReason?: string) =>
+    buildPipelineStatus(
+      {
+        phase: "complete",
+        changeTests: {
+          ...newChangeTestState("required"),
+          status: "finished",
+          headRef: COMMIT,
+          ...(noTestsReason ? { noTestsReason } : {}),
+          items: item
+            ? [
+                {
+                  id: "t1",
+                  kind: "command",
+                  target: "npm run e2e",
+                  addedBy: "build",
+                  reason: "",
+                  status: "passed",
+                  ...item,
+                },
+              ]
+            : [],
+        },
+      },
+      "p",
+    )!.details.join("\n");
+
+  test("names what the user accepted, and that no test ran, only when so", () => {
+    const accepted = { reason: "Known.", acceptedAt: new Date(0).toISOString(), headRef: COMMIT };
+    expect(details({ status: "failed", accepted })).toContain(
+      "1 did not pass and was accepted by the user.",
+    );
+    expect(details(null, "Only a rename.")).toContain("No test ran for this change");
+    expect(details({})).not.toMatch(/accepted|No test ran/);
+  });
+});
 
 const CANCELLED_AT = "2026-11-10T01:00:00.000Z";
 const RESTART_TOOLS = /restart_build_pipeline_step|resume_build_pipeline|start_build_pipeline/;

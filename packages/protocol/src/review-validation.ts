@@ -32,6 +32,8 @@ export interface ReviewValidationPlan {
     timeoutMs: number;
     /** {@link ReviewValidationScope}; absent means `general`. */
     scope?: ReviewValidationScope;
+    /** Runs even where the project's on-demand rule would leave it out: the ticket asks for it. */
+    always?: true;
   }>;
   limitations: string[];
 }
@@ -256,7 +258,8 @@ export function isReviewValidationPlan(value: unknown): value is ReviewValidatio
       (cmd.timeoutMs as number) < 1000 ||
       (cmd.timeoutMs as number) > 7_200_000 ||
       (cmd.scope !== undefined &&
-        !REVIEW_VALIDATION_SCOPES.includes(cmd.scope as ReviewValidationScope))
+        !REVIEW_VALIDATION_SCOPES.includes(cmd.scope as ReviewValidationScope)) ||
+      (cmd.always !== undefined && cmd.always !== true)
     )
       return false;
     ids.add(cmd.id);

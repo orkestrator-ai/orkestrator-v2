@@ -117,7 +117,8 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
 
 - Every change to code runs `format:check`, `lint`, `typecheck` and `guards`
   once. A documentation-only change runs `format:check`, `guards` and
-  `tests/unit/docs/instruction-links.test.ts`.
+  `tests/unit/docs/instruction-links.test.ts`, and every test its ticket or an
+  agent asks for.
 - Dependencies, lockfiles, `mise.toml`, Turbo, the root `tsconfig.json`, the
   test runner and test setup add `mise run test`.
 - A change to the command contract adds `contract:check` and `contract:ci`.
@@ -130,7 +131,10 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
 - Tests that run only when an environment variable turns them on (live
   provider, Docker and benchmark files) are never run by file either, and are
   reported as not covered. A listed file that skips every test blocks the
-  build, so add a new file of this kind to that `runners` entry.
+  build, so add a new file of this kind to that `runners` entry in the commit
+  that adds the file. Once such a file has blocked, editing the rules in the
+  same change does not release it; only the user can
+  ([Accepting a check](../architecture/test-step.md#accepting-a-check)).
 
 A Build or Fix step lists the tests that own its change, and the browser specs
 of a screen it changed, because those cannot be traced from the code.

@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useId, useState, type FormEvent } from "react";
 import {
+  canAcceptChangeTest,
+  CHANGE_TEST_LIMITS,
   CHANGE_TEST_SOURCE_LABELS,
   changeTestSizeText,
   countChangeTests,
@@ -10,6 +12,7 @@ import {
 } from "@orkestrator/protocol/change-tests";
 import { formatTestDuration } from "@/components/review/validation-test-tree";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 /** Entries shown before the reader asks for the rest; a list can hold 1,500. */
@@ -22,7 +25,11 @@ interface EntryStatus {
   order: number;
 }
 
+/** Records that the user accepts one entry; resolves to an error message, or null. */
+export type AcceptTest = (itemId: string, reason: string) => Promise<string | null>;
+
 function entryStatus(item: ChangeTestItem): EntryStatus {
+  if (item.accepted) return { text: "accepted", tone: "text-amber-500", order: 2 };
   if (isPreExistingChangeTestFailure(item)) {
     return { text: "already broken", tone: "text-amber-500", order: 2 };
   }
@@ -50,20 +57,98 @@ function resultFacts(state: ChangeTestState): string {
     counts.preExisting ? `${counts.preExisting} already broken` : "",
     counts.skipped ? `${counts.skipped} not needed` : "",
     counts.unsettled ? `${counts.unsettled} without a result` : "",
+    counts.accepted ? `${counts.accepted} accepted without a pass` : "",
     counts.addedByOrkestrator ? `${counts.addedByOrkestrator} added by Orkestrator` : "",
   ]
     .filter(Boolean)
     .join(" · ");
 }
 
+/** Asks for the reason before it accepts an entry without a pass. */
+function AcceptEntry({ item, onAccept }: { item: ChangeTestItem; onAccept: AcceptTest }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const field = useId();
+  if (!open) {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="mt-1.5 h-7 px-2 text-xs"
+        aria-label={`Accept without a pass: ${item.target}`}
+        onClick={() => setOpen(true)}
+      >
+        Accept without a pass
+      </Button>
+    );
+  }
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!reason.trim() || pending) return;
+    setPending(true);
+    setError(null);
+    const failure = await onAccept(item.id, reason.trim());
+    setPending(false);
+    if (failure) setError(failure);
+    else setOpen(false);
+  };
+  return (
+    <form className="mt-1.5 flex flex-col gap-1.5" onSubmit={(event) => void submit(event)}>
+      <label htmlFor={field} className="text-muted-foreground">
+        Why may the change go on without it? The pull request shows this reason.
+      </label>
+      <Textarea
+        id={field}
+        autoFocus
+        rows={2}
+        maxLength={CHANGE_TEST_LIMITS.note}
+        className="text-xs"
+        value={reason}
+        disabled={pending}
+        onChange={(event) => setReason(event.target.value)}
+      />
+      {error ? (
+        <p role="alert" className="break-words text-failure">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex gap-1.5">
+        <Button
+          type="submit"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          disabled={pending || !reason.trim()}
+        >
+          Accept
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          disabled={pending}
+          onClick={() => setOpen(false)}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function TestEntry({
   item,
   status,
   coveredBy,
+  onAccept,
 }: {
   item: ChangeTestItem;
   status: EntryStatus;
   coveredBy: string | undefined;
+  onAccept: AcceptTest | undefined;
 }) {
   const ran = item.attempts && item.attempts > 1 ? `Ran ${item.attempts} times` : "";
   return (
@@ -95,6 +180,13 @@ function TestEntry({
             {item.detail}
           </p>
         ) : null}
+        {item.accepted ? (
+          <p className="break-words text-foreground">
+            You accepted it on {new Date(item.accepted.acceptedAt).toLocaleString()} at{" "}
+            <code>{item.accepted.headRef.slice(0, 9)}</code>: {item.accepted.reason}
+          </p>
+        ) : null}
+        {onAccept ? <AcceptEntry item={item} onAccept={onAccept} /> : null}
       </div>
       <span className="text-muted-foreground tabular-nums">
         {item.durationMs ? formatTestDuration(item.durationMs) : ""}
@@ -124,7 +216,14 @@ function Notes({ title, entries }: { title: string; entries: readonly string[] }
  * and why, what each entry did, and what nothing on it covers. A projection of
  * the backend's record; nothing here decides what runs.
  */
-export function PipelineTestStep({ state }: { state: ChangeTestState }) {
+export function PipelineTestStep({
+  state,
+  onAccept,
+}: {
+  state: ChangeTestState;
+  /** Set while the workflow is stopped here, so the user can accept an entry that blocks it. */
+  onAccept?: AcceptTest;
+}) {
   const [showAll, setShowAll] = useState(false);
   const targets = new Map(state.items.map((item) => [item.id, item.target]));
   const entries = state.items
@@ -155,6 +254,7 @@ export function PipelineTestStep({ state }: { state: ChangeTestState }) {
                 item={item}
                 status={status}
                 coveredBy={item.coveredBy ? targets.get(item.coveredBy) : undefined}
+                onAccept={canAcceptChangeTest(state, item) ? onAccept : undefined}
               />
             ))}
           </ul>

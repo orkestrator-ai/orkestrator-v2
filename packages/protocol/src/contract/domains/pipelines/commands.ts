@@ -588,6 +588,25 @@ export const skipBuildPipelineStepCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * The user lets a stopped build go on without one named check's pass. Refused
+ * to every coordinator credential (`COORDINATOR_DENIED_COMMANDS`).
+ */
+export const acceptBuildPipelineTestCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "accept_build_pipeline_test",
+  since: 3,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    pipelineId: Schema.String,
+    itemId: Schema.String,
+    reason: Schema.String,
+  }),
+  result: BuildPipelineSchema,
+  critical: [],
+});
+
 export const restartBuildPipelineCurrentStepCommand = pipelineControl(
   "restart_build_pipeline_current_step",
 );
@@ -820,6 +839,7 @@ export const PIPELINES_COMMANDS = [
   previewBuildPipelineCodeRewindCommand,
   rewindBuildPipelineCodeCommand,
   skipBuildPipelineStepCommand,
+  acceptBuildPipelineTestCommand,
   restartBuildPipelineCurrentStepCommand,
   retryBuildPipelineInteractionFailureCommand,
   retryBuildPipelineCompletionCommentCommand,

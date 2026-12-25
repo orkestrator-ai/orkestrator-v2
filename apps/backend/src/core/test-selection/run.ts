@@ -10,7 +10,11 @@
  * the results (another fix, verification, a pull request) is its own.
  */
 import { randomUUID } from "node:crypto";
-import { newChangeTestState, type ChangeTestState } from "@orkestrator/protocol/change-tests";
+import {
+  newChangeTestState,
+  requiresChangeTests,
+  type ChangeTestState,
+} from "@orkestrator/protocol/change-tests";
 import { formatLogError, type Logger } from "@orkestrator/protocol/logger";
 import {
   isReviewValidationRun,
@@ -25,6 +29,7 @@ import { checkTestList, earlierResults, listedTestFiles } from "./checker.js";
 import { parseChangeTestConfig } from "./config.js";
 import { planTestRun, runnableItems } from "./planner.js";
 import type { ChangeTestScan } from "./scanner.js";
+import type { TicketChecks } from "./ticket-checks.js";
 import {
   markRunStarted,
   MAX_TEST_RUN_ATTEMPTS,
@@ -56,6 +61,8 @@ export interface ChangeTestSubject {
    * Orkestrator or the project's rules found something to run. Says why.
    */
   readonly withoutList?: string;
+  /** What the change's ticket asks to run, for a workflow that has a ticket. */
+  readonly ticketChecks?: TicketChecks;
 }
 
 export interface ChangeTestRunIo {
@@ -109,6 +116,9 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     if (item.status !== "pending") item.rerunReason = "The Test step was started again.";
     item.status = "pending";
     delete item.coveredBy;
+    delete item.accepted;
+    delete item.machineProblem;
+    delete item.machineRetried;
   }
   state.attempts = 0;
   state.status = "listed";
@@ -168,7 +178,12 @@ async function startRun(
   let state = current;
   let config = parseChangeTestConfig(scan.config);
   if (!continues) {
-    const checked = checkTestList({ state: current, scan, withoutList: subject.withoutList });
+    const checked = checkTestList({
+      state: current,
+      scan,
+      withoutList: subject.withoutList,
+      ticket: subject.ticketChecks,
+    });
     subject.tests = checked.state;
     if (checked.problem) {
       const repeated = current.listProblem !== undefined;
@@ -243,7 +258,13 @@ async function advanceRun(
   const produced = run.results.some(
     (result) => result.status === "passed" || result.status === "failed",
   );
-  if (run.status === "failed" && !produced && state.attempts >= MAX_TEST_RUN_ATTEMPTS) {
+  // Under the rules for required checks its entries say what stopped them.
+  if (
+    run.status === "failed" &&
+    !produced &&
+    state.attempts >= MAX_TEST_RUN_ATTEMPTS &&
+    !requiresChangeTests(state)
+  ) {
     await subject.save();
     throw new Error(run.error ?? "The test runner stopped before any listed test finished");
   }

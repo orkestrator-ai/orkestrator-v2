@@ -768,6 +768,7 @@ describe("backend setup wrappers", () => {
     await backendWrappers.retryBuildPipelineStage("pipeline-1");
     await backendWrappers.restartBuildPipelineStep("pipeline-1", "review-session");
     await backendWrappers.skipBuildPipelineStep("pipeline-1", "verify-session");
+    await backendWrappers.acceptBuildPipelineTest("pipeline-1", "t1", "The site is down.");
     await backendWrappers.previewBuildPipelineCodeRewind("pipeline-1", "build-session");
     await backendWrappers.rewindBuildPipelineCode("pipeline-1", "build-session", "c".repeat(40));
     await backendWrappers.retryBuildPipelineReviewer("pipeline-1", "reviewer-2");
@@ -803,6 +804,10 @@ describe("backend setup wrappers", () => {
       ["retry_build_pipeline_stage", { pipelineId: "pipeline-1" }],
       ["restart_build_pipeline_step", { pipelineId: "pipeline-1", stageId: "review-session" }],
       ["skip_build_pipeline_step", { pipelineId: "pipeline-1", stageId: "verify-session" }],
+      [
+        "accept_build_pipeline_test",
+        { pipelineId: "pipeline-1", itemId: "t1", reason: "The site is down." },
+      ],
       [
         "preview_build_pipeline_code_rewind",
         { pipelineId: "pipeline-1", stageId: "build-session" },
@@ -1598,6 +1603,15 @@ describe("backend native agent and review workflow wrappers", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("run_multi_review_tests", {
       workflowId: "multi-1",
       all: true,
+    });
+
+    await expect(
+      backendWrappers.acceptMultiReviewTest("multi-1", "t1", "The site is down."),
+    ).resolves.toBe(workflow);
+    expect(invokeMock).toHaveBeenLastCalledWith("accept_multi_review_test", {
+      workflowId: "multi-1",
+      itemId: "t1",
+      reason: "The site is down.",
     });
 
     // Stopping is reviewer-scoped: the workflow keeps running without it.

@@ -44,6 +44,7 @@ import {
   sendBuildPipelineMessageCommand,
   setEnvironmentUnreadCommand,
   skipBuildPipelineStepCommand,
+  acceptBuildPipelineTestCommand,
   startBuildPipelineCommand,
   startFeaturePlanBuildCommand,
   steerBuildPipelineCommand,
@@ -294,6 +295,14 @@ export function registerBuildPipelineCommands(
     return context.buildPipelines.skipStep(
       asNonBlankString(pipelineId, "pipelineId"),
       asNonBlankString(stageId, "stageId"),
+    );
+  });
+  register(acceptBuildPipelineTestCommand, ({ pipelineId, itemId, reason }, context) => {
+    if (!context.buildPipelines) throw new Error("Build pipeline supervisor is unavailable");
+    return context.buildPipelines.acceptTest(
+      asNonBlankString(pipelineId, "pipelineId"),
+      asNonBlankString(itemId, "itemId"),
+      asNonBlankString(reason, "reason"),
     );
   });
   register(restartBuildPipelineCurrentStepCommand, ({ pipelineId }, context) => {

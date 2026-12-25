@@ -5,6 +5,9 @@ Status: Living — the default order of build pipelines and Multi Review since D
 A build pipeline runs **Build, Review, Fix, Test, Verify, PR**. Build and Fix
 hand over a list of the tests the change needs. Orkestrator checks the list,
 adds what is missing and runs it once, after the fixes. No agent runs a suite.
+The checks a ticket names are read by Orkestrator itself and always run, and
+nothing [required](#required-checks) can be missing or failing when the pull
+request opens, unless the user [accepts it by name](#accepting-a-check).
 
 Multi Review runs **Review, Fix, Test, PR** with the same list, checking and
 runner. What differs there is under [Multi Review](#multi-review).
@@ -47,7 +50,7 @@ for a build's order.
 | Review | Opens on a package that holds the change and no test result. Its first limitation says tests have not run yet |
 | Fix | Makes every fix without running tests between them, then finishes the list for the whole change. Skipped after a clean review, and Build's list is used |
 | Test | No agent. Orkestrator checks the list, runs it, and records each result |
-| Verify | Reads the results and runs nothing. It cannot pass while a listed test has no result or a failure the change caused remains |
+| Verify | Reads the results and runs nothing. It cannot pass while a required check has no result or a failure remains that the target branch does not have |
 | PR | Runs nothing. Its prompt holds the recorded results to report |
 
 Tests that fail go back to Fix, then to Test. So does a rejection by Verify.
@@ -74,7 +77,7 @@ and a `testList`.
 | `testFilesCommand` | How the project runs named files, with `{files}` |
 | `fullSuiteCommand` | How it runs everything. Recorded, not run |
 | `notCovered` | Changed behaviour no test covers |
-| `noTestsReason` | Why an empty list is right. Enough only for a change that edits no code |
+| `noTestsReason` | Why an empty list is right. Recorded with the results and shown in the pull request. Enough only for a change that edits no code, or in a project without any test |
 
 A list is a claim. An empty list for a change to code opens one Fix session
 that only completes it. A second empty answer passes on only when all of this
@@ -85,10 +88,44 @@ holds, and the result then says no step named a test:
 - every changed file in a language Orkestrator cannot trace matches a project
   suite rule.
 
-Otherwise the step fails. A project without tests is no exception: its agent
-names a `command` that exercises the change, such as the build. An `onDemand`
-suite whose paths the change does not touch would not run, so naming one does
-not count.
+Otherwise the step fails. In a project without tests the agent names a
+`command` that exercises the change, such as the build. Where there is not even
+one (no test file, no suite rule, no full suite command), the second empty
+answer passes on its reason alone.
+
+A command that only formats, lints or type checks does not count as a test. It
+moves to the checks, wherever it was listed (`isCheckCommand`). An `onDemand`
+suite whose paths the change does not touch would not run, so an agent naming
+one does not count either. When the ticket names it, it runs.
+
+## Required checks
+
+Everything on the checked list is required:
+
+- every check the ticket names;
+- every test and check an agent handed over;
+- every suite a project rule adds;
+- every test Orkestrator found using the change.
+
+A build carries `testRules: "required"` from its start and a Multi Review the
+same mark in its list (`rules`, read with `requiresChangeTests`). A workflow
+without it started before these rules and finishes as it began: a failure the
+evidence cannot place goes to Verify, documentation changes run checks only,
+and a command counts by its exit status alone.
+
+**The ticket's own checks** (`ticket-checks.ts`) come from its Checks section,
+under any of the headings that section has, in the ticket as the build started
+with it. A line in backticks, in a code block or that starts with a known
+program is a command. Each becomes an entry marked `ticket`, whether or not an
+agent handed it over. A line that is not a command, holds a placeholder or
+asks a person to look is listed under `notCovered` as not run, with the reason.
+
+**A problem on this machine** is told apart from a failing product: a missing
+tool (`missing-tool.ts`), a runner that was killed, a run that
+was cut off. The entry is tried once more. If the problem remains, a build
+pauses and a Multi Review blocks, naming the tool or the problem, and no Fix is
+asked for. A time limit, a command that printed nothing and a wrong path stay
+with Fix.
 
 ## Checking the list
 
@@ -106,8 +143,8 @@ plan and a record to save.
 2. **Check** (`checker.ts`). Keeps every entry an agent named and adds each
    direct test and each suite a project rule asks for. Later lists extend the
    earlier one, so an agent cannot take an added entry off. An agent's entry
-   leaves only when a newer list omits it and it was never a test: the file or
-   the command does not exist.
+   leaves only when a newer list omits it and the file does not exist. A command
+   stays, because a missing tool looks the same as a command that never existed.
 3. **Plan** (`planner.ts`). Groups files into commands of about 12 for the
    validation worker, at most 30 commands a run. The rest waits for another run.
 4. **Settle** (`settle.ts`). Writes results onto the entries. The exit status
@@ -129,8 +166,13 @@ plan and a record to save.
   touch, is recorded as not needed. It blocks nothing and is listed under
   `notCovered`.
 - **A file whose every test skipped itself** tested nothing, so it blocks like
-  a test without a result. Fix makes it run, or adds it to a `runners` rule
-  with `command: null` and a reason, which reports it as not covered.
+  a test without a result. Fix makes it run. A `runners` rule with
+  `command: null` and a reason reports such a file as not covered, but not when
+  the change itself edits the rules: only the user can let that one pass.
+- **A command known to have run no tests** does not pass, also when it exits 0.
+  It reads "Ran no tests." Where the output gives no count, the command may
+  pass and the entry says that the number of tests is unknown. A check needs no
+  tests.
 
 ### How long the list gets
 
@@ -143,8 +185,9 @@ Each list records why it has its size (`notes`) and what it does not cover
 - **Shared settings, dependencies and test setup** follow the project's suite
   rules. A project without suite rules gets the full suite its agent named, or
   a note that none is known.
-- **Documentation-only changes** run the project's documentation checks, and no
-  code test.
+- **Documentation-only changes** run the project's documentation checks and
+  every test the ticket or an agent asked for. Orkestrator adds no code test of
+  its own.
 - **What cannot be traced** is stated: browser tests, other languages, tests
   the project's rules say cannot run here, a scan that ran out of time, and
   changed files no test uses directly. The list never claims full coverage.
@@ -183,7 +226,7 @@ that cannot be read is reported in the notes.
 | `fullSuite` | The whole suite's `command`, the test files a run of it `covers`, and those it leaves out (`except`) |
 
 Suites with an `onDemand.when` rule in `.orkestrator-test-scheduler.json`
-apply too. The rules are a separate file because a validation worker ignores a
+apply too. A suite the ticket names runs whatever they say. The rules are a separate file because a validation worker ignores a
 scheduler file over 16 KiB. The branch's own copy is used, and the list says
 when the change edits it. This repository's rules are described in the
 [testing guide](../development/testing-guide.md#change-test-rules).
@@ -206,6 +249,9 @@ goes on through a backend restart.
   [triage](review-preparation.md#failure-triage), without the target branch's
   GitHub runs. A test that also fails on the merge base is already broken: Fix
   is asked to repair it once when that setting is on, and it never blocks.
+- **Results count for the commit that ships.** A command the ticket or an agent
+  named runs again after any later commit, one that only edits documentation
+  included.
 
 ### What happens after a run
 
@@ -213,16 +259,37 @@ goes on through a backend restart.
 | --- | --- |
 | Everything has a result and nothing blocks | Verify |
 | A failure the change caused, or a listed test without a result (one that skipped itself included) | Fix, then Test |
-| A failure the evidence cannot place | Fix once, then Verify judges it |
-| Fix committed nothing and the same required tests remain | Pause, naming them |
-| The round limit is reached with required tests open | The build fails, naming them |
+| A failure the evidence cannot place | The same. It blocks until it passes or the user accepts it |
+| A problem on this machine, after one more try | Pause, naming it. **Resume** tries again |
+| Fix committed nothing and the same required checks remain | Pause, naming them |
+| The round limit is reached with required checks open | The build fails, naming them |
 
 Verify's pass is refused by the backend, whatever the agent says, while a
-listed test has no result or a `related` failure remains.
+required check has no result or a failure remains that the target branch does
+not have. The same is checked once more right before delivery
+(`returnToTests`): a build whose results are open or belong to another commit
+goes back to Test, whichever way it got there, a skipped Verify included.
 
 Verify judges results for the commit it reads. When the branch moved after the
 tests ran, for example before a restarted Verify, the build goes back to Test,
 which runs what the new commits affect and returns.
+
+### Accepting a check
+
+The user can let a stopped build or review go on without one check's pass: the
+entry has **Accept without a pass** and asks for the reason. This is the only
+way past a required check.
+
+- Each check is accepted by itself. The rest still blocks, and once nothing
+  does the build goes on to Verify and the review to its pull request.
+- The entry keeps its status and records `accepted`: the reason, the time and
+  the commit. The Test step shows it, and the pull request's prompt has to list
+  it with the reason.
+- It holds for that commit. After a later one the check runs again.
+- The commands are `accept_build_pipeline_test` and `accept_multi_review_test`.
+  Every coordinator credential is refused both (`COORDINATOR_DENIED_COMMANDS`),
+  agents have no tool for them, and a handed-over list that carries an
+  acceptance loses it.
 
 ## Controls
 
@@ -234,8 +301,9 @@ which runs what the new commits affect and returns.
 - **Retry** after a failure runs every entry that blocks again before Fix is
   asked about it, those without a result included, and asks for a missing list
   again.
-- **Skip** is refused, because a build may not pass while a listed test did not
-  run. Skipping a Fix step goes on to Test.
+- **Skip** is refused, because a build may not pass while a required check did
+  not run. [Accept a check](#accepting-a-check) instead. Skipping a Fix step
+  goes on to Test.
 - **Messages** are refused during the step, which has no agent to read them.
 - **Rerunning one reviewer** works until Test has run. After that the sealed
   package holds test results and not what the reviewers read.
@@ -245,8 +313,9 @@ which runs what the new commits affect and returns.
 In a build, the pipeline view draws Test between Fix and Verify and names both repair
 stages Fix ([build pipeline view](build-pipeline-view.md#a-build-that-tests-after-its-fixes)).
 The step's panel lists every entry with who added it, why, its result, its time
-and any repeat, then what was not covered. Coordinators get the counts in build
-status, completion messages and workflow summaries.
+and any repeat, then what was not covered. Coordinators get the counts and the
+checks the user accepted in build status, completion messages and workflow
+summaries.
 
 The [built-in graph templates](graphs.md) have the same orders with two
 differences: an agent plans the tests, and no list is checked.
@@ -304,9 +373,11 @@ those changes and the result says so.
 | Something blocks, automatic fixes on | Address Findings in the same session, then what failed and what the repair affects |
 | Something blocks, automatic fixes off | Blocked, naming the entries. The user can address them or run the tests again |
 | A repair committed nothing, or three repairs were used | Blocked |
+| A problem on this machine, after one more try | Blocked, naming it, without Address Findings |
 
-- **There is no Verify**, so a failure the evidence cannot place blocks. Only
-  one that the merge base has too does not.
+- **The rules for [required checks](#required-checks) are the same**, and so is
+  [accepting one](#accepting-a-check). A review has no ticket, so none adds
+  checks. There is no Verify: the backend's own judgement is the last one.
 - **No pull request opens** while the step is blocked, and the reason is on the
   review. A pull request for a clean review waits for the tests as well.
 - **A pass counts for its commit.** If the branch has moved when the pull
@@ -321,8 +392,8 @@ those changes and the result says so.
   tests** clears it and checks the list afresh.
 - **Skip** on an Address Findings turn that answers the tests ends blocked, with
   the reason. It never leaves the review without one.
-- **A step that failed** (Address Findings could not start, or the runner
-  itself failed) keeps the report. **Retry** repeats that step only.
+- **A step that failed** (Address Findings could not start, or the tests could
+  not be started) keeps the report. **Retry** repeats that step only.
 - **Stop** in the Test step keeps finished results and ends blocked. **Pause**
   and **Resume** use the preparation step's controls.
 - **Run tests again** repeats what has no passing result, and after a pass
@@ -360,6 +431,19 @@ the counts and any reason no pull request opened
 - Replace the list at each hand-over: shorter, but a Fix step could drop a test
   that had been failing.
 - Union (chosen): nothing is lost, and unaffected results are not run again.
+
+**Required checks block; only the user lets one pass.** Decided by the user on
+2026-12-25.
+- Verify judges what is unclear: fewer stops, but an agent can wave through a
+  test that never passed.
+- Everything required blocks (chosen): a build can stop on a failure the change
+  did not cause. The target branch's own failures still do not block, a problem
+  on the machine is retried and named, and one click with a reason goes on.
+
+**A command without a test count may pass.** Decided by the user on 2026-12-25.
+- Refuse it: catches every empty run, but Orkestrator cannot count the tests of
+  most runners, so most projects would stop.
+- Accept it and say so (chosen): the entry reads that the number is unknown.
 
 **Rules in their own file.**
 - Extend the scheduler file: one file, but it is close to the worker's 16 KiB

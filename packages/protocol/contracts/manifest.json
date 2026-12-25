@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1214,
-    "defined": 1214,
+    "commands": 1216,
+    "defined": 1216,
     "untyped": 0,
     "events": 49
   },
@@ -144,6 +144,15 @@
       "argsDigest": "sha256:e64a47314eb18ea4bfcb9dd2867a4643a21b4d165e552c97e639faf1f0fd9a27",
       "resultDigest": "sha256:6bde15139496a6921f7e2747992bbbe48bd0e7566f9d046370609533116f0196"
     },
+    "accept_build_pipeline_test": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:fd01f95329f8b0d8efd7aaa80f3ff2523191cd3e4f0c4cb87b065a6f1b5954a6",
+      "resultDigest": "sha256:a07846e6c0c637d3c664ad1f1918dddc92004bc963da66f77bd3e7260bf058d8"
+    },
     "accept_command_handover": {
       "domain": "nodes",
       "since": 1,
@@ -152,6 +161,15 @@
       "critical": ["handoverId"],
       "argsDigest": "sha256:8bb0b8cfa25fe73242b6a1421172c9d5bc6d8e10b6f9f05223dfbfa090a9978a",
       "resultDigest": "sha256:42a93e518f3eda692a9a487c7e017b6763bf1a8ad3a4199bd00d4ecea77dd33c"
+    },
+    "accept_multi_review_test": {
+      "domain": "multi-review",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:d132c5401cba8ee35d43aacb78decfe69faa8da87342d5b73e78c93744c98f23",
+      "resultDigest": "sha256:0555c595774d7825555cf7363a3f4214b227e6d0ae2cce9308e35aa18ec6112b"
     },
     "ack_agent_mail": {
       "domain": "agent-mail",

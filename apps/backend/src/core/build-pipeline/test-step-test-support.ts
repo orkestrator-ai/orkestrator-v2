@@ -56,7 +56,17 @@ export const reviewWithFinding: StructuredReviewReport = {
   verdict: { ready: "with-fixes", reasoning: "One bug." },
 };
 
-type Outcome = "passed" | "failed" | "failed-on-target" | "hangs" | "skips-itself";
+type Outcome =
+  | "passed"
+  | "failed"
+  | "failed-on-target"
+  | "unclear"
+  | "no-tests"
+  | "missing-tool"
+  | "hangs"
+  | "skips-itself";
+/** Outcomes whose command exits with a failure. */
+const FAILS: readonly Outcome[] = ["failed", "failed-on-target", "unclear", "missing-tool"];
 
 /**
  * A repository, its test runner and its agents, without any of them: what the
@@ -135,15 +145,23 @@ export class FakeRepository {
       const files = this.outcome(result.command);
       const own = this.outcomes.get(result.command) ?? "passed";
       const hangs = own === "hangs" || files.some((entry) => entry.outcome === "hangs");
-      const failed =
-        own.startsWith("failed") || files.some((entry) => entry.outcome.startsWith("failed"));
+      const all = [own, ...files.map((entry) => entry.outcome)];
+      const failed = all.some((outcome) => FAILS.includes(outcome));
+      const missingTool = all.includes("missing-tool");
       return {
         ...result,
         status: stopped ? "skipped" : hangs ? "incomplete" : failed ? "failed" : "passed",
-        exitCode: stopped || hangs ? null : failed ? 1 : 0,
+        exitCode: stopped || hangs ? null : missingTool ? 127 : failed ? 1 : 0,
+        ...(own === "no-tests" ? { testsRun: 0 } : {}),
         durationMs: 1_200,
         stdoutPath: `out/${result.id}.txt`,
-        limitation: hangs && !stopped ? "Stopped at its time limit." : null,
+        limitation: stopped
+          ? null
+          : hangs
+            ? "Validation command timed out"
+            : missingTool
+              ? "The tool `pytest` is missing on this machine."
+              : null,
       };
     });
     return {
@@ -156,7 +174,9 @@ export class FakeRepository {
 
   report(run: ReviewValidationRun, resultId: string): ReviewValidationTestReport {
     const result = run.results.find((entry) => entry.id === resultId)!;
-    const files = this.outcome(result.command);
+    const files = this.outcome(result.command).filter(
+      (entry) => entry.outcome !== "unclear" && entry.outcome !== "missing-tool",
+    );
     return {
       resultId,
       status: result.status,

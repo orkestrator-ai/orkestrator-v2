@@ -73,6 +73,7 @@ function mount(workflow: MultiReviewWorkflow) {
     cancel: answer(),
     stopValidation: answer(),
     runTests: answer(),
+    acceptTest: mock(async (_id: string, _itemId: string, _reason: string) => workflow),
     stopReviewer: answer(),
     restartStep: answer(),
     pauseStep: answer(),
@@ -210,6 +211,26 @@ describe("the review tab", () => {
     await waitFor(() => expect(commands.runTests).toHaveBeenCalledWith("multi-tested", false));
     fireEvent.click(screen.getByRole("button", { name: "Address failed tests" }));
     await waitFor(() => expect(commands.address).toHaveBeenCalledWith("multi-tested"));
+  });
+
+  test.each([
+    ["bespoke", {}],
+    ["graph", { engine: "graph", graphRun: { runId: "run", projectedRevision: 1, settled: true } }],
+  ] as const)("a blocked check can be accepted with a reason (%s engine)", async (_, fields) => {
+    const tests = changeTests({ rules: "required" });
+    tests.items[0] = { ...tests.items[0]!, status: "failed", verdict: "related" };
+    const commands = mount(
+      review({ outcome: "blocked", problem: "1 failed.", tests }, { ...addressed, ...fields }),
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: /Test/ }));
+    fireEvent.click(inspector().getByRole("button", { name: /^Accept without a pass/ }));
+    fireEvent.change(inspector().getByRole("textbox", { name: /Why may the change go on/ }), {
+      target: { value: "Known here." },
+    });
+    fireEvent.click(inspector().getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(commands.acceptTest).toHaveBeenCalledWith("multi-tested", "t1", "Known here."),
+    );
   });
 
   test("passed tests can all run again", async () => {

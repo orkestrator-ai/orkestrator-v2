@@ -760,6 +760,32 @@ describe("repository-declared on-demand suites", () => {
     expect(existsSync(path.join(root, ".orkestrator", "changed-ran"))).toBe(false);
   }, 20000);
 
+  test("a suite that was asked for runs whatever the project's rule says", async () => {
+    const { root, run: validation } = await onDemandFixture([
+      command("full", "printf full", { always: true }),
+      command("docker", "printf docker", { always: true }),
+    ]);
+    const final = await run(root, validation, "origin/main");
+    expect(final.results.map((result) => result.status)).toEqual(["passed", "passed"]);
+    expect(final.results[0]!.executedCommand ?? "printf full").toBe("printf full");
+    expect(await output(root, final.results[1]!)).toBe("docker");
+  }, 20000);
+
+  test("names a missing tool, and says when a command that exits 0 ran no tests", async () => {
+    const { root, run: validation } = await onDemandFixture([
+      command("missing", "orkestrator-no-such-tool --version"),
+      command("empty", "true test:files && echo 'FAIL: no test file to run, so no tests ran.'"),
+      command("tested", "echo ok"),
+    ]);
+    const final = await run(root, validation, "origin/main");
+    const [missing, empty, tested] = final.results;
+    expect(missing).toMatchObject({ status: "failed", exitCode: 127 });
+    expect(missing!.limitation).toContain("`orkestrator-no-such-tool` is missing");
+    expect(empty).toMatchObject({ status: "passed", exitCode: 0 });
+    expect(empty!.limitation).toContain("no tests ran");
+    expect(tested!.limitation).toBeNull();
+  }, 20000);
+
   test("a scheduled substitute cannot certify the requested rerun", async () => {
     const { root, run: validation } = await onDemandFixture();
     const request = disputedCheckRerunRequest({

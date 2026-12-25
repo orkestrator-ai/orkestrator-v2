@@ -150,6 +150,22 @@ export function usePipelineControls(pipeline: BuildPipeline | undefined, onFollo
       }
     });
 
+  /** Resolves to an error message, or null once the backend recorded the acceptance. */
+  const acceptTest = async (itemId: string, reason: string): Promise<string | null> => {
+    const result = await run(async (pipelineId) => {
+      try {
+        replacePipeline(await nodeBackend.acceptBuildPipelineTest(pipelineId, itemId, reason));
+        toast.success("Check accepted");
+        return null;
+      } catch (error) {
+        const failure = describe(error);
+        toast.error("Failed to accept the check", { description: failure });
+        return failure;
+      }
+    });
+    return result === undefined ? "Another pipeline control is still running" : result;
+  };
+
   const retryReviewer = async (reviewerId: string): Promise<string | null> => {
     const result = await run(async (pipelineId) => {
       try {
@@ -201,6 +217,7 @@ export function usePipelineControls(pipeline: BuildPipeline | undefined, onFollo
     restartStageIn,
     rewindCode,
     skipStage: (stageId: string) => void skipStage(stageId),
+    acceptTest,
     retryReviewer,
     restartReviewer: (reviewerId: string) => void restartReviewer(reviewerId),
     stopReviewer: (reviewerId: string) => void stopReviewer(reviewerId),

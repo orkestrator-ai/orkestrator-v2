@@ -6,6 +6,7 @@ import {
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import { commit, FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
 import { multiReviewStatus } from "../coordinator/index.js";
+import { resetTestStep } from "./test-step.js";
 import {
   ENGINES,
   settled,
@@ -20,6 +21,22 @@ const item = (value: MultiReviewWorkflow, target: string) =>
 const runs = (repo: FakeRepository, target: string) =>
   repo.ran.filter(({ command }) => command.split(" ").includes(target) || command === target)
     .length;
+/** Changes the stored review, as a record an older version wrote would differ. */
+async function mutateReview(
+  { storage, id }: TestedReview,
+  mutation: (workflow: MultiReviewWorkflow) => void,
+): Promise<void> {
+  const record = (await storage.getMultiReviewWorkflow(id))!;
+  const snapshot = record.snapshot as MultiReviewWorkflow;
+  mutation(snapshot);
+  await storage.saveMultiReviewWorkflow(
+    id,
+    snapshot.environmentId,
+    record.version,
+    snapshot,
+    record.revision,
+  );
+}
 const testing = (value: MultiReviewWorkflow) =>
   value.testing?.active === true && value.validationRun?.status === "running";
 
@@ -577,18 +594,110 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
     });
   });
 
-  test("retrying a Test step whose runner failed runs only the tests again", async () => {
+  test("a runner that fails twice blocks as a machine problem, and running the tests ends it", async () => {
     const repo = repository();
-    repo.runnerCrashes = 3;
-    await review(repo, { autoPr: true }, async (r) => {
-      const failed = await r.settle();
-      expect(failed.phase).toBe("failed");
-      expect(failed.testing).toMatchObject({ active: true });
-      await r.service.retry(r.id);
+    repo.runnerCrashes = 2;
+    await review(repo, AUTO, async (r) => {
+      const blocked = await r.settle();
+      expect(blocked.phase).toBe("ready");
+      expect(blocked.testing).toMatchObject({ outcome: "blocked" });
+      expect(blocked.testing!.problem).toContain("A problem on this machine, not a failing test.");
+      expect(blocked.testing!.problem).toContain("The test runner was killed");
+      expect(r.prs).toEqual([]);
+      await r.service.runTests(r.id, false);
       const done = await r.settle();
       expect(r.fixes).toEqual([]);
       expect(done.testing).toMatchObject({ outcome: "passed" });
       expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test("a missing tool is tried twice and blocks by name, without Address Findings", async () => {
+    const repo = repository([]);
+    const tests = [{ kind: "command" as const, target: "pytest tests", reason: "Covers it." }];
+    repo.handovers = [{ list: testList([], { tests }) }];
+    repo.outcomes.set("pytest tests", "missing-tool");
+    await review(repo, AUTO, async (r) => {
+      const blocked = await r.settle();
+      expect(blocked.testing!.problem).toContain("The tool `pytest` is missing on this machine.");
+      expect(runs(repo, "pytest tests")).toBe(2);
+      expect(r.fixes).toEqual([]);
+      expect(r.prs).toEqual([]);
+    });
+  });
+
+  test("a command that ran no tests blocks the pull request", async () => {
+    const repo = repository([]);
+    const tests = [{ kind: "command" as const, target: "npm test", reason: "Covers it." }];
+    repo.handovers = [{ list: testList([], { tests }) }];
+    repo.outcomes.set("npm test", "no-tests");
+    await review(repo, { autoPr: true }, async (r) => {
+      const blocked = await r.settle();
+      expect(blocked.testing).toMatchObject({ outcome: "blocked" });
+      expect(item(blocked, "npm test")!.detail).toStartWith("Ran no tests.");
+      expect(r.prs).toEqual([]);
+    });
+  });
+
+  test("the user accepts what blocks the pull request, one check at a time", async () => {
+    const repo = repository(["src/app.test.ts", "src/other.test.ts"]);
+    repo.outcomes.set("src/app.test.ts", "failed");
+    repo.outcomes.set("src/other.test.ts", "failed");
+    await review(repo, { autoPr: true }, async (r) => {
+      const blocked = await r.settle();
+      const first = item(blocked, "src/app.test.ts")!.id;
+      const second = item(blocked, "src/other.test.ts")!.id;
+      await expect(r.service.acceptTest(r.id, first, " ")).rejects.toThrow("Say why");
+      const still = await r.service.acceptTest(r.id, first, "Known here.");
+      expect(still.testing).toMatchObject({ outcome: "blocked" });
+      expect(still.testing!.problem).not.toContain("src/app.test.ts");
+      expect(still.testing!.problem).toContain("src/other.test.ts");
+      expect(r.prs).toEqual([]);
+      const ran = repo.ran.length;
+      await r.service.acceptTest(r.id, second, "Known too.");
+      const done = await r.settle();
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(item(done, "src/app.test.ts")).toMatchObject({
+        status: "failed",
+        accepted: { reason: "Known here.", headRef: commit("1") },
+      });
+      // What the user accepted is not run once more.
+      expect(repo.ran).toHaveLength(ran);
+      expect(r.prs).toHaveLength(1);
+      expect(String(r.prs[0]!.prompt)).toContain("Known here.");
+      await expect(r.service.acceptTest(r.id, first, "Again.")).rejects.toThrow(
+        "only once the Test step has ended without a pass",
+      );
+    });
+  });
+
+  test("a review from before the rules finishes under its own", async () => {
+    const repo = repository();
+    repo.runnerCrashes = 3;
+    await review(repo, { autoPr: true, findings: true }, async (r) => {
+      expect((await r.settle()).testing!.tests!.rules).toBe("required");
+      await mutateReview(r, (value) => {
+        delete value.testing!.tests!.rules;
+      });
+      await r.service.runTests(r.id, false);
+      const failed = await r.settle();
+      expect(failed.phase).toBe("failed");
+      expect(failed.testing!.tests!.rules).toBeUndefined();
+      await r.service.retry(r.id);
+      expect((await r.settle()).testing).toMatchObject({ outcome: "passed" });
+    });
+  });
+
+  test("restarting preparation keeps the rules the review started with", async () => {
+    const repo = repository();
+    await review(repo, { findings: true }, async (r) => {
+      const ready = await r.settle();
+      resetTestStep(ready, "prepare");
+      expect(ready.testing).toMatchObject({ order: "after-fixes", tests: { rules: "required" } });
+      expect(ready.testing!.tests!.items).toEqual([]);
+      delete ready.testing!.tests!.rules;
+      resetTestStep(ready, "prepare");
+      expect(ready.testing).toEqual({ order: "after-fixes" });
     });
   });
 

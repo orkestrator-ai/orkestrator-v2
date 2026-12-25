@@ -10,7 +10,7 @@ import {
 import { isWorkspaceGitBaseline, type WorkspaceGitBaseline } from "./workspace-guard.js";
 import { isReviewValidationRun, type ReviewValidationRun } from "./review-validation.js";
 import { isPipelineLongCheckList, type PipelineLongCheck } from "./build-pipeline-long-checks.js";
-import { isChangeTestState, type ChangeTestState } from "./change-tests.js";
+import { isChangeTestState, type ChangeTestRules, type ChangeTestState } from "./change-tests.js";
 import {
   isPipelineSessionActivity,
   type PipelineSessionActivity,
@@ -1691,6 +1691,12 @@ export interface BuildPipeline {
    * `docs/architecture/test-step.md`.
    */
   testOrder?: "after-fixes";
+  /**
+   * How strictly this build judges its tests, fixed when it starts: with it,
+   * only the user can let a missing or failed check pass. Absent on a build
+   * started before the rule, which finishes without it.
+   */
+  testRules?: ChangeTestRules;
   /** The change's tests: the handed-over and checked list, and its results. */
   changeTests?: ChangeTestState;
   phase: BuildPhase;
@@ -2790,6 +2796,7 @@ export function isBuildPipeline(value: unknown): value is BuildPipeline {
     (value.launchReviewTestCoverage !== undefined &&
       !isReviewTestCoverageMode(value.launchReviewTestCoverage)) ||
     (value.testOrder !== undefined && value.testOrder !== "after-fixes") ||
+    (value.testRules !== undefined && value.testRules !== "required") ||
     (value.changeTests !== undefined && !isChangeTestState(value.changeTests)) ||
     (value.source !== undefined && !isPipelineSource(value.source)) ||
     !isOptionalNonBlankString(value.featurePlanId) ||

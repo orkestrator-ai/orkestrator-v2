@@ -18,6 +18,7 @@ import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
 } from "./validation-test-counts.js";
+import { missingToolLimitation, NO_TESTS_LIMITATION } from "../test-selection/index.js";
 import {
   REVIEW_VALIDATION_REPORT_SNAPSHOT,
   REVIEW_VALIDATION_TEST_COLLECTOR,
@@ -62,6 +63,8 @@ const parseSchedulingPolicy = (${TEST_SCHEDULING_POLICY_SOURCE});
 // none fails (validation-test-counts.ts).
 const createTestCountScanner = (${createValidationTestCountScanner.toString()});
 const changedScopeTestCountFailure = (${changedScopeTestCountFailure.toString()});
+const missingToolLimitation = (${missingToolLimitation.toString()});
+const NO_TESTS_LIMITATION = ${JSON.stringify(NO_TESTS_LIMITATION)};
 const collectorSource = ${JSON.stringify(REVIEW_VALIDATION_TEST_COLLECTOR)};
 const snapshotSource = ${JSON.stringify(REVIEW_VALIDATION_REPORT_SNAPSHOT)};
 const collectors = new Set();
@@ -345,6 +348,8 @@ async function execute(cmd, index, readyAt) {
   const started = performance.now();
   let testCounts;
   try { testCounts = createTestCountScanner(cmd.command, cwd); } catch {}
+  // The end of the output, where a shell says which program it could not find.
+  let outputTail = Buffer.alloc(0);
   // Each command gets its own folder for JUnit reports (ORKESTRATOR_TEST_REPORT_DIR).
   const reportDir = path.join(directory, "validation-" + ordinal + ".reports");
   try { fs.mkdirSync(reportDir, { mode: 0o700 }); } catch {}
@@ -472,6 +477,7 @@ async function execute(cmd, index, readyAt) {
       if (failure) return;
       // Counting is evidence only; it must never stop the command.
       try { testCounts?.push(i, chunk); } catch { testCounts = undefined; }
+      outputTail = Buffer.concat([outputTail, chunk.subarray(-8192)]).subarray(-8192);
       if (chunk.length > 0) {
         silencePending = false;
         if (lastOutputAt !== undefined) lastOutputAt = performance.now();
@@ -513,7 +519,10 @@ async function execute(cmd, index, readyAt) {
       result.status = unavailable ? "incomplete" : code === 0 && !ranNoTests ? "passed" : "failed";
       delete result.queueReason;
       // A replaced on-demand suite keeps saying what ran in its place.
-      result.limitation = [unavailable, ranNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
+      const missingTool = unavailable ? null : missingToolLimitation(code, cmd.command, outputTail.toString("utf8"));
+      // Other commands may have no tests to run, so only the record says so.
+      const saidNoTests = !unavailable && !ranNoTests && counted?.testsRun === undefined && counted?.sawNoTests ? NO_TESTS_LIMITATION : null;
+      result.limitation = [unavailable, missingTool, ranNoTests, saidNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
       result.durationMs = cooperative && projection ? projection.executionMs : Math.round(wallMs);
       const cpuMs = childCpuMs(cpuPath);
       if (cpuMs !== undefined) result.cpuMs = cpuMs;
@@ -625,7 +634,7 @@ async function main() {
     // paths are unavailable; a sealed comparison must be readable.
     const onDemandSkipped = new Map();
     const onDemandReplacements = new Map();
-    const onDemandRules = run.plan.commands.map(cmd => cmd.cwd === "." ? policy.profiles[cmd.command]?.onDemand : undefined);
+    const onDemandRules = run.plan.commands.map(cmd => cmd.cwd === "." && !cmd.always ? policy.profiles[cmd.command]?.onDemand : undefined);
     if (!input.longCheck && onDemandRules.some(Boolean) && typeof input.targetRef === "string") {
       const diff = spawnSync("git", ["diff", "--name-only", "-z", input.targetRef + "...HEAD"], { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 20000 });
       const changed = diff.status === 0 ? diff.stdout.split("\0").filter(Boolean) : null;

@@ -9,6 +9,7 @@
  * scan of an environment (`scan-service.ts`). See
  * `docs/architecture/test-step.md`.
  */
+export { acceptChangeTest, settleAcceptedState } from "./acceptance.js";
 export {
   checkTestList,
   earlierResults,
@@ -17,6 +18,11 @@ export {
   type CheckedTestList,
 } from "./checker.js";
 export { parseChangeTestConfig, type ChangeTestConfig } from "./config.js";
+export {
+  MISSING_TOOL_LIMITATION,
+  missingToolLimitation,
+  NO_TESTS_LIMITATION,
+} from "./missing-tool.js";
 export { planTestRun, runnableItems, type PlannedTestRun } from "./planner.js";
 export type { ChangeTestScan, ChangeTestScanInput } from "./scanner.js";
 export {
@@ -26,9 +32,12 @@ export {
   requeueUnfinished,
   settleTestRun,
 } from "./settle.js";
+export { isCheckCommand, ticketNamedChecks, type TicketChecks } from "./ticket-checks.js";
 export {
+  acceptedText,
+  machineProblemReason,
   nameItems,
-  relatedFailureReason,
+  blockingFailureReason,
   summarizeTestResults,
   unsettledReason,
 } from "./summary.js";

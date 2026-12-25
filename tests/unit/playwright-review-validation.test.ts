@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   REVIEW_VALIDATION_DEADLINE_MARGIN_MS,
   REVIEW_VALIDATION_REPORTER,
+  reviewValidationOutputDir,
   reviewValidationRunOptions,
 } from "../playwright-review-validation";
 
@@ -76,5 +77,39 @@ describe("reviewValidationRunOptions", () => {
         NOW,
       ).reporter,
     ).toEqual(REVIEW_VALIDATION_REPORTER);
+  });
+});
+
+describe("reviewValidationOutputDir", () => {
+  const directory = path.resolve("/repo/output/playwright/test-results");
+  const reports = (name: string) => ({
+    ...review(),
+    ORKESTRATOR_TEST_REPORT_DIR: path.resolve("/repo/.orkestrator/review-artifacts/run-1", name),
+  });
+
+  test("commands of one validation run never share, or nest in, a folder Playwright clears", () => {
+    const first = reviewValidationOutputDir(directory, reports("validation-05.reports"));
+    const second = reviewValidationOutputDir(directory, reports("validation-20.reports"));
+    expect(first).toBe(
+      path.resolve("/repo/output/playwright/review-validation/run-1/validation-05"),
+    );
+    expect(second).toBe(
+      path.resolve("/repo/output/playwright/review-validation/run-1/validation-20"),
+    );
+    // A worker process loads the config again and must find the same folder.
+    expect(reviewValidationOutputDir(directory, reports("validation-05.reports"))).toBe(first);
+  });
+
+  test("any other run keeps the config's folder", () => {
+    const { ORKESTRATOR_TEST_REPORT_DIR } = reports("validation-05.reports");
+    expect(reviewValidationOutputDir(directory, {})).toBe(directory);
+    expect(reviewValidationOutputDir(directory, { ORKESTRATOR_TEST_REPORT_DIR })).toBe(directory);
+    expect(reviewValidationOutputDir(directory, review())).toBe(directory);
+    expect(
+      reviewValidationOutputDir(directory, {
+        ...review(),
+        ORKESTRATOR_TEST_REPORT_DIR: "reports",
+      }),
+    ).toBe(directory);
   });
 });

@@ -63,3 +63,29 @@ export function reviewValidationRunOptions(
     ),
   };
 }
+
+/**
+ * Where a browser config keeps its traces and error contexts. Playwright
+ * clears this folder when a run starts, and review validation can run two
+ * commands of one suite side by side: the second deleted the open traces of
+ * the first, whose tests then failed on `browserContext.close: ENOENT` (flake
+ * 10430). So there each command gets a folder of its own beside
+ * `defaultDirectory`, named after its report folder
+ * (`<run id>/validation-<nn>.reports`), which the workers inherit and so
+ * resolve to the same place. A person's run keeps `defaultDirectory`.
+ */
+export function reviewValidationOutputDir(
+  defaultDirectory: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const reports = env.ORKESTRATOR_TEST_REPORT_DIR?.trim();
+  if (env.ORKESTRATOR_REVIEW_VALIDATION !== "1" || !reports || !path.isAbsolute(reports)) {
+    return defaultDirectory;
+  }
+  return path.join(
+    path.dirname(defaultDirectory),
+    "review-validation",
+    path.basename(path.dirname(reports)),
+    path.basename(reports, ".reports"),
+  );
+}

@@ -11,9 +11,10 @@
  *    report folders of the common runners, keeping only files written after
  *    the command started.
  * 2. The test lines the runner printed, when there is no report: Bun, Vitest,
- *    Jest, Playwright's list reporter, pytest, `go test` (plain and `-json`),
- *    `cargo test` and cargo-nextest. A runner that prints only failures gives
- *    a list of failures.
+ *    Jest, Playwright's list reporter and `go test` (plain and `-json`) here;
+ *    `cargo test`, cargo-nextest, pytest and unittest in
+ *    `validation-test-programs.ts`. Tests a runner counted without naming them
+ *    are added as rows that stand for a number of tests.
  *
  * These functions are embedded in the detached worker via toString(), like
  * `validation-test-counts.ts`, so each must stay self-contained: no imports,
@@ -26,15 +27,23 @@ import type {
 } from "@orkestrator/protocol/review-workflow";
 
 import { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
+import { createTestProgramScanner } from "./validation-test-programs.js";
 
 export interface ValidationTestCaseScanner {
   /** Feeds one chunk of stream `stream` (0 stdout, 1 stderr). */
   push(stream: number, chunk: Uint8Array): void;
   finish(): ReviewValidationTestCase[];
   readonly partial: boolean;
+  /** After `finish`: a runner said that it ran no test. */
+  readonly ranNone: boolean;
+  /** After `finish`: some tests ran that the output neither named nor counted. */
+  readonly lowerBound: boolean;
 }
 
-export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
+/** `createPrograms` is passed by the detached collector, where imports do not exist. */
+export function createValidationTestCaseScanner(
+  createPrograms: typeof createTestProgramScanner = createTestProgramScanner,
+): ValidationTestCaseScanner {
   const MAX_CASES = 50_000;
   const MAX_LINE = 8_192;
   const MAX_LOG_LINES = 40;
@@ -49,6 +58,16 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
   const states = new Map<string, any>();
   let incomplete = false;
   let lateFailures = 0;
+  const programs = createPrograms();
+  let ranNone = false;
+  let lowerBound = false;
+  /** Whether Go was asked to name every test, and whether a package named none. */
+  let goVerbose = false;
+  let goSilent = false;
+  /** The state of the line being read. */
+  let current: any;
+  /** Tests a runner's own totals hold that it did not name. */
+  const unlisted: Case[] = [];
 
   const ms = (value: string | undefined, unit: string | undefined): number | undefined => {
     if (value === undefined) return undefined;
@@ -72,6 +91,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
     const name = path[path.length - 1]!;
     const groups = path.slice(0, -1);
     const key = [runner, file ?? "", ...groups, name, extra.count ? "#" + status : ""].join("\0");
+    current?.listed.add(key);
     const prior = cases.get(key);
     if (!prior && cases.size >= MAX_CASES) {
       incomplete = true;
@@ -103,13 +123,61 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
         jestFile: null,
         jestStack: [] as string[],
         jestDetails: false,
-        cargoGroup: null,
         goPending: [] as Case[],
+        /** Cases named since this runner last printed totals. */
+        listed: new Set<string>(),
+        bunTotals: null as Record<string, number> | null,
+        playwrightTotals: null as Record<string, number> | null,
         diagnostic: null as { test: Case; lines: string[] } | null,
       };
       states.set(key, state);
     }
     return state;
+  };
+
+  // A file total stands only for the tests of that status not listed one by one.
+  const withoutListed = (all: Case[]): Case[] => {
+    const named = new Map<string, number>();
+    const keyOf = (c: Case) => `${c.runner}\0${c.file ?? ""}\0${c.status}`;
+    for (const c of all)
+      if (c.count === undefined) named.set(keyOf(c), (named.get(keyOf(c)) ?? 0) + 1);
+    return all.flatMap((c) => {
+      if (c.count === undefined) return [c];
+      const count = c.count - (named.get(keyOf(c)) ?? 0);
+      return count > 0 ? [{ ...c, count, name: `${count} ${count === 1 ? "test" : "tests"}` }] : [];
+    });
+  };
+  // The totals a runner ends with are what it ran, whatever it named before.
+  const settle = (runner: string, totals: Record<"passed" | "failed" | "skipped", number>) => {
+    const named = { passed: 0, failed: 0, skipped: 0 };
+    const all = Array.from(current.listed as Set<string>, (key) => cases.get(key)).filter(
+      (c): c is Case => c?.runner === runner,
+    );
+    for (const c of withoutListed(all)) named[c.status] += c.count ?? 1;
+    current.listed.clear();
+    if (totals.passed + totals.failed + totals.skipped === 0) ranNone = true;
+    for (const status of ["passed", "failed", "skipped"] as const) {
+      const count = totals[status] - named[status];
+      if (count > 0 && unlisted.length < 10_000)
+        unlisted.push({
+          file: null,
+          groups: [],
+          name: `${count} ${count === 1 ? "test" : "tests"}`,
+          status,
+          count,
+          runner,
+        });
+    }
+  };
+  const settlePlaywright = () => {
+    const totals = current.playwrightTotals;
+    current.playwrightTotals = null;
+    if (!totals || Object.keys(totals).length === 0) return;
+    settle("playwright", {
+      passed: (totals.passed ?? 0) + (totals.flaky ?? 0),
+      failed: (totals.failed ?? 0) + (totals.interrupted ?? 0),
+      skipped: (totals.skipped ?? 0) + (totals["did not run"] ?? 0),
+    });
   };
 
   const line = (raw: string, stream: number) => {
@@ -125,6 +193,8 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       task && !/^([/\\]|[A-Za-z]:)/.test(file) ? task + "/" + file : file;
     const state = stateFor(stream + "\0" + prefix);
     if (!state) return;
+    current = state;
+    if (programs.line(stream, prefix, body)) return;
     const playwrightDetail =
       /^\s*\d+\)\s+(?:\[([^\]]+)\]\s+›\s+)?(\S+?):\d+:\d+\s+›\s+(.+?)(?:\s+─+)?$/.exec(body);
     const jestDetail = state.jestFile ? /^\s*● (.+)$/.exec(body) : null;
@@ -169,6 +239,63 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       return;
     }
 
+    // The totals a runner ends with.
+    const bunTotal = /^\s*(\d+) (pass|fail|skip|todo)$/.exec(body);
+    if (bunTotal) {
+      state.bunTotals = { ...state.bunTotals, [bunTotal[2]!]: Number(bunTotal[1]) };
+      return;
+    }
+    const bunRan = /^Ran (\d+) tests? across \d+ files?\./.exec(body);
+    if (bunRan) {
+      const totals = state.bunTotals ?? {};
+      state.bunTotals = null;
+      state.bunFile = null;
+      state.bunLog = [];
+      const skipped = (totals.skip ?? 0) + (totals.todo ?? 0);
+      const failed = totals.fail ?? 0;
+      const passed = totals.pass ?? 0;
+      // Without its count lines there is nothing to divide the total by.
+      if (passed + failed + skipped === 0 && Number(bunRan[1]) > 0) lowerBound = true;
+      else settle("bun", { passed, failed, skipped });
+      return;
+    }
+    const totalsLine =
+      /^Tests:\s+(\d.*), \d+ total$/.exec(body) ?? /^\s*Tests\s{2}(\d.*) \(\d+\)$/.exec(body);
+    if (totalsLine) {
+      const totals: Record<string, number> = {};
+      for (const match of totalsLine[1]!.matchAll(/(\d+) (\w+)/g))
+        totals[match[2]!] = Number(match[1]);
+      settle(body.startsWith("Tests:") ? "jest" : "vitest", {
+        passed: totals.passed ?? 0,
+        failed: totals.failed ?? 0,
+        skipped: (totals.skipped ?? 0) + (totals.todo ?? 0) + (totals.pending ?? 0),
+      });
+      return;
+    }
+    if (/^Running \d+ tests? using \d+ workers?\b/.test(body)) {
+      settlePlaywright();
+      state.playwrightTotals = {};
+      return;
+    }
+    if (state.playwrightTotals) {
+      const total =
+        /^\s{2}(\d+) (failed|interrupted|flaky|skipped|did not run|passed)(?: \([\d.]+\w+\))?$/.exec(
+          body,
+        );
+      if (total) {
+        state.playwrightTotals[total[2]!] = Number(total[1]);
+        return;
+      }
+    }
+    if (
+      /^(?:error: )?(?:No tests found\b|No test files found\b|The following filters did not match any test files|Test filter .* had no matches$)|^Error: No tests found\b|^\?\s+\S+\s+\[no test files\]$/.test(
+        body,
+      )
+    ) {
+      ranNone = true;
+      return;
+    }
+
     // go test -json
     if (body.startsWith("{") && body.includes('"Action"')) {
       try {
@@ -178,6 +305,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
           typeof event.Test === "string" &&
           ["pass", "fail", "skip"].includes(event.Action)
         ) {
+          goVerbose = true;
           add(
             "go",
             typeof event.Package === "string" ? event.Package : null,
@@ -297,22 +425,6 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       }
     }
 
-    // cargo-nextest
-    const nextest =
-      /^\s*(PASS|FAIL|SKIP|TIMEOUT|SIGSEGV|SIGABRT)\s+\[\s*(\d+(?:\.\d+)?)s\]\s+(\S+)\s+(\S+)$/.exec(
-        body,
-      );
-    if (nextest) {
-      add(
-        "cargo",
-        nextest[3]!,
-        parts(nextest[4]!, /::/),
-        nextest[1] === "PASS" ? "passed" : nextest[1] === "SKIP" ? "skipped" : "failed",
-        { durationMs: ms(nextest[2], "s") },
-      );
-      return;
-    }
-
     // Jest: `PASS file` / `FAIL file`, then verbose lines nested by indent,
     // then `● describe › test` failure details.
     const jestFile = /^(PASS|FAIL)\s+(?:.*\s)?(\S+\.[cm]?[jt]sx?)(?:\s+\([\d.]+\s*m?s\))?$/.exec(
@@ -368,37 +480,15 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       }
     }
 
-    // pytest -v, its xdist form, and the short summary.
-    const pytest =
-      /^(?:\[gw\d+\] \[\s*\d+%\] (PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS) (\S+\.py)::(\S.*)|(\S+\.py)::(\S.*?)\s+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)(?:\s+\(.*\))?(?:\s+\[\s*\d+%\])?)$/.exec(
-        body,
-      );
-    if (pytest) {
-      const verdict = pytest[1] ?? pytest[6]!;
-      add(
-        "pytest",
-        pytest[2] ?? pytest[4]!,
-        parts((pytest[3] ?? pytest[5]!).replace(/\s+\(.*\)$/, ""), /::/),
-        verdict === "PASSED" || verdict === "XPASS"
-          ? "passed"
-          : verdict === "SKIPPED" || verdict === "XFAIL"
-            ? "skipped"
-            : "failed",
-      );
-      return;
-    }
-    const pytestSummary = /^(FAILED|ERROR) (\S+\.py)::(\S+)(?: - (.*))?$/.exec(body);
-    if (pytestSummary) {
-      add("pytest", pytestSummary[2]!, parts(pytestSummary[3]!, /::/), "failed", {
-        message: pytestSummary[4],
-      });
-      return;
-    }
-
     // go test: `--- PASS: TestX/sub (0.01s)`; the package follows in `ok pkg`.
     const goTest = /^\s*--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)$/.exec(body);
     const goPending: Case[] = state.goPending;
+    if (/^=== RUN\s/.test(body)) {
+      goVerbose = true;
+      return;
+    }
     if (goTest) {
+      if (goTest[1] === "PASS") goVerbose = true;
       if (goPending.length < MAX_CASES)
         goPending.push({
           file: null,
@@ -416,29 +506,16 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       return;
     }
     const goPackage = /^(?:ok|FAIL)\s+(\S+)\s+(?:[\d.]+s|\(cached\)|\[)/.exec(body);
+    if (goPackage) {
+      if (/\[no tests to run\]/.test(body)) ranNone = true;
+      else goSilent = true;
+    }
     if (goPackage && goPending.length > 0) {
       for (const pending of goPending.splice(0))
         add("go", goPackage[1]!, parts(pending.name, /\//), pending.status, {
           durationMs: pending.durationMs,
           full: pending.name,
         });
-      return;
-    }
-
-    // cargo test
-    const cargoRunning = /^\s*Running (?:unittests )?(\S+\.rs)\b/.exec(body);
-    if (cargoRunning) {
-      state.cargoGroup = cargoRunning[1]!;
-      return;
-    }
-    const cargo = /^test (.+?) \.\.\. (ok|FAILED|ignored)\b/.exec(body);
-    if (cargo) {
-      add(
-        "cargo",
-        /^(.+?\.rs) - /.exec(cargo[1]!)?.[1] ?? state.cargoGroup,
-        parts(cargo[1]!.replace(/^.+?\.rs - /, ""), /::/),
-        cargo[2] === "ok" ? "passed" : cargo[2] === "ignored" ? "skipped" : "failed",
-      );
       return;
     }
 
@@ -463,6 +540,12 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
     get partial() {
       return incomplete;
     },
+    get ranNone() {
+      return ranNone;
+    },
+    get lowerBound() {
+      return lowerBound;
+    },
     push(stream, chunk) {
       const lines = (partial[stream] + decoders[stream]!.decode(chunk, { stream: true })).split(
         "\n",
@@ -477,6 +560,8 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       });
       partial[0] = partial[1] = "";
       for (const [key, state] of states) {
+        current = state;
+        settlePlaywright();
         const task = key.split("\0")[1]?.split(":")[0] || null;
         for (const pending of state.goPending.splice(0))
           add("go", task, parts(pending.name, /\//), pending.status, {
@@ -499,32 +584,27 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       }
       const isGoParent = (c: Case) =>
         c.runner === "go" && c.full !== undefined && goParents.has(`${c.file ?? ""}\0${c.full}`);
-      // A file total stands only for the tests of that status not listed
-      // one by one.
-      const listed = new Map<string, number>();
-      for (const c of all)
-        if (c.count === undefined) {
-          const key = `${c.runner}\0${c.file ?? ""}\0${c.status}`;
-          listed.set(key, (listed.get(key) ?? 0) + 1);
-        }
-      const result: ReviewValidationTestCase[] = [];
-      for (const c of all) {
-        if (
-          isGoParent(c) &&
-          (c.status !== "failed" || goParentsWithFailures.has(`${c.file ?? ""}\0${c.full}`))
-        )
-          continue;
-        if (c.count !== undefined) {
-          const remaining =
-            c.count - (listed.get(`${c.runner}\0${c.file ?? ""}\0${c.status}`) ?? 0);
-          if (remaining <= 0) continue;
-          c.count = remaining;
-          c.name = `${remaining} ${remaining === 1 ? "test" : "tests"}`;
-        }
-        delete c.full;
-        result.push(c);
-      }
-      return result;
+      const named = all.filter(
+        (c) =>
+          !(
+            isGoParent(c) &&
+            (c.status !== "failed" || goParentsWithFailures.has(`${c.file ?? ""}\0${c.full}`))
+          ),
+      );
+      // Without `-v`, Go prints only the packages and the tests that failed. A
+      // package without tests beside one that passed is therefore no zero.
+      if (goSilent && !goVerbose) lowerBound = true;
+      const ended = programs.finish();
+      ranNone ||= ended.ranNone;
+      lowerBound ||= ended.lowerBound;
+      const byProgram = new Map<string, ReviewValidationTestCase>();
+      for (const { scope, test } of ended.cases)
+        byProgram.set([scope, test.file ?? "", ...test.groups, test.name].join("\0"), test);
+      return [
+        ...withoutListed(named).map(({ full: _full, ...test }) => test),
+        ...unlisted,
+        ...byProgram.values(),
+      ];
     },
   };
 }
@@ -740,6 +820,8 @@ export interface CollectValidationTestsOptions {
     | (() => {
         tests: ReviewValidationTestCase[];
         partial: boolean;
+        ranNone?: boolean;
+        lowerBound?: boolean;
       });
   parseJUnit: typeof parseJUnitXml;
   maxArtifactBytes?: number;
@@ -760,10 +842,13 @@ export function collectValidationTests(
   const path = req("node:path");
   const MAX_TESTS = 20_000;
   const MAX_MESSAGES = 1_000;
+  // REVIEW_VALIDATION_TEST_SUMMARY_FILES_MAX and its size; the record keeps these.
+  const MAX_FILES = 200;
+  const MAX_FILES_BYTES = 8 * 1024;
   const MAX_FILE_BYTES = 32 * 1024 * 1024;
   const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
   // Reserve space for the summary, omitted count and enclosing JSON.
-  const maxTestsBytes = (options.maxArtifactBytes ?? 16 * 1024 * 1024) - 1024;
+  const maxTestsBytes = (options.maxArtifactBytes ?? 16 * 1024 * 1024) - 1024 - MAX_FILES_BYTES;
   const root = fs.realpathSync(options.root);
   const cwd = path.resolve(root, path.relative(options.root, options.cwd));
   const reportDir = path.resolve(root, path.relative(options.root, options.reportDir));
@@ -785,9 +870,22 @@ export function collectValidationTests(
   let otherBytes = 0;
   let messages = 0;
   let order = 0;
+  const FILE = /^(?!.*\.rs$)(?:.*\/.*\.\w+|\S+\.(?:py|rb|php|exs|[cm]?[jt]sx?)|\S+_test\.go)$/;
+  const files = new Map<string, { passed: number; failed: number; skipped: number }>();
+  let filesOmitted = false;
   const record = (test: ReviewValidationTestCase) => {
     const count = Number.isSafeInteger(test.count) && test.count! > 0 ? test.count! : 1;
     summary[test.status] = Math.min(Number.MAX_SAFE_INTEGER, summary[test.status] + count);
+    // Rust names sources by crate, and a class is not a file: neither says
+    // which file of the repository ran.
+    const source = test.file?.replace(/\\/g, "/");
+    if (source && source.length <= 1_024 && FILE.test(source)) {
+      const counts = files.get(source) ?? { passed: 0, failed: 0, skipped: 0 };
+      counts[test.status] += count;
+      files.set(source, counts);
+    } else {
+      filesOmitted = true;
+    }
     order++;
     const isFailure = test.status === "failed";
     const target = isFailure ? failed : other;
@@ -874,17 +972,48 @@ export function collectValidationTests(
       record(test);
     });
   }
+  let ranNone = false;
   if (order === 0) {
     summary.source = "output";
-    const output =
+    const output: ReturnType<
+      Exclude<CollectValidationTestsOptions["consoleCases"], ReviewValidationTestCase[]>
+    > =
       typeof options.consoleCases === "function"
         ? options.consoleCases()
         : { tests: options.consoleCases, partial: false };
     partial ||= output.partial;
     for (const test of output.tests) record(test);
+    // No count and "no tests" are different answers: only a runner that said
+    // it ran none leaves a summary of zeros.
+    if (output.lowerBound && order > 0) summary.lowerBound = true;
+    ranNone = output.ranNone === true && !output.lowerBound;
   }
   if (partial) summary.partial = true;
-  if (order === 0 && !partial) return null;
+  if (order === 0 && !partial && !ranNone) return null;
+
+  if (files.size > 0) {
+    let bytes = 0;
+    summary.files = [];
+    const ordered = Array.from(files).sort(
+      (a, b) => Number(b[1].failed > 0) - Number(a[1].failed > 0),
+    );
+    for (const [file, counts] of ordered) {
+      const row: NonNullable<typeof summary.files>[number] = [
+        file,
+        counts.passed,
+        counts.failed,
+        counts.skipped,
+      ];
+      const size = Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (summary.files.length >= MAX_FILES || bytes + size > MAX_FILES_BYTES) {
+        filesOmitted = true;
+        break;
+      }
+      bytes += size;
+      summary.files.push(row);
+    }
+    if (filesOmitted) summary.filesOmitted = true;
+  }
 
   const kept = failed;
   let used = failedBytes;

@@ -2,10 +2,12 @@ import { prMergeability } from "@/lib/pr-target-mismatch";
 import { useRef, useState } from "react";
 import { GitMerge, GitPullRequest, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
 
 import { KeyInformationDocument } from "@/components/build-pipeline/PipelineKeyInformationTab";
-import { PipelineNeedsALook } from "@/components/build-pipeline/PipelineNeedsALook";
+import {
+  hasRecordedTests,
+  PipelineNotesLead,
+} from "@/components/build-pipeline/PipelineRecordedTests";
 import { AutoMergeToggleButton } from "@/components/layout/AutoMergeToggleButton";
 import { MergePrDialog } from "@/components/layout/MergePrDialog";
 import { armAutoMergeCleanup } from "@/components/layout/auto-merge-cleanup";
@@ -43,7 +45,7 @@ const TONE: Record<TicketPrTone, string> = {
 
 /**
  * The ticket view's Notes tab: its build's Notes (the key information, led by
- * what needs a look), laid out as the full-tab Notes page lays them out but in
+ * the test results and what needs a look), laid out as the full-tab Notes page lays them out but in
  * one column, under a bar that stays put while they scroll. The bar says
  * where the pull request stands and offers Merge, which opens the action
  * bar's Merge PR options (merge now, enabled only when GitHub reports it
@@ -52,7 +54,14 @@ const TONE: Record<TicketPrTone, string> = {
  * ready, launching Resolve when conflicts need it). Nothing merges without a
  * click.
  */
-export function TicketNotesTab({ pipeline }: { pipeline: BuildPipeline }) {
+export function TicketNotesTab({
+  pipeline,
+  onShowTests,
+}: {
+  pipeline: BuildPipeline;
+  /** Opens the build at its Test step. */
+  onShowTests?: () => void;
+}) {
   const scrollRef = useRef<HTMLDivElement>(null);
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="ticket-notes-tab">
@@ -68,7 +77,8 @@ export function TicketNotesTab({ pipeline }: { pipeline: BuildPipeline }) {
           keyInformation={pipeline.keyInformation}
           scrollRef={scrollRef}
           singleColumn
-          lead={<PipelineNeedsALook followUps={pipelineFollowUps(pipeline)} />}
+          lead={<PipelineNotesLead pipeline={pipeline} onShowTests={onShowTests} />}
+          testsRecorded={hasRecordedTests(pipeline)}
         />
       </div>
     </div>

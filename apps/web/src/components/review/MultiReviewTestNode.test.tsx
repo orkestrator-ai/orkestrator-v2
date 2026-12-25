@@ -9,7 +9,7 @@ import type { MultiReviewTesting, MultiReviewWorkflow } from "@orkestrator/proto
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
 import { multiReviewStore } from "@/stores/multiReviewStore";
-import { changeTests } from "@/components/build-pipeline/pipeline-test-fixture";
+import { changeTests, testedRun } from "@/components/build-pipeline/pipeline-test-fixture";
 import {
   TEST_CLEAN_STRUCTURED_REVIEW_REPORT,
   TEST_STRUCTURED_REVIEW_REPORT,
@@ -171,13 +171,39 @@ describe("step states", () => {
 
 describe("the review tab", () => {
   test("shows which tests ran, why, and what was not covered", async () => {
-    mount(review({ outcome: "passed", tests: changeTests() }, addressed));
+    mount(
+      review(
+        { outcome: "passed", tests: changeTests() },
+        { ...addressed, validationRun: testedRun() },
+      ),
+    );
     fireEvent.click(await screen.findByRole("tab", { name: /Test/ }));
+    expect(inspector().getByTestId("test-results-summary").textContent).toStartWith(
+      "27 tests passed, 0 failed, 1 skipped.",
+    );
     const list = inspector().getByTestId("pipeline-test-list").textContent ?? "";
-    expect(list).toContain("2 of 5,208 test files and 1 check");
+    expect(list).toContain("Chosen: 2 of 5,208 test files and 1 check.");
     expect(list).toContain("Orkestrator: Uses src/totals.ts");
     expect(inspector().getByRole("region", { name: "Not covered" }).textContent).toContain(
       "Browser tests cannot be traced",
+    );
+  });
+
+  test("a review whose change needs no test does not look passed", async () => {
+    mount(
+      review(
+        {
+          outcome: "passed",
+          tests: changeTests({ items: [], runs: [], notes: ["Only documentation changed."] }),
+        },
+        addressed,
+      ),
+    );
+    const node = await screen.findByRole("tab", { name: /Test, No tests ran/ });
+    expect(node.hasAttribute("data-flow-neutral")).toBe(true);
+    fireEvent.click(node);
+    expect(inspector().getByTestId("multi-review-test-step").textContent).toContain(
+      "No tests ran. Only documentation changed.",
     );
   });
 

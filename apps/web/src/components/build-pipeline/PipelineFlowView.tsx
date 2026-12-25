@@ -29,6 +29,7 @@ import {
   testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import { DELIVERY_POLICY_LABELS } from "@orkestrator/protocol/ticket-sections";
+import { countText, recordedTestRuns, testRunCount } from "@orkestrator/protocol/test-results";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { pipelineRestartSlot } from "@orkestrator/protocol/build-pipeline-restart-selection";
 import { useBuildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
@@ -61,6 +62,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { FlowNodeModel } from "@/components/flow-graph/FlowGraph";
 import { FlowInspectorHeader, FlowInspectorPanel } from "@/components/flow-graph/FlowInspector";
+import { useShowInspector } from "@/components/flow-graph/use-show-inspector";
 import { defaultFlowSelection } from "@/components/flow-graph/flow-graph-model";
 import { reviewerStatusNote } from "@/components/review/multi-review-steps";
 import { ReviewValidationStatus } from "@/components/review/ReviewValidationStatus";
@@ -77,16 +79,17 @@ import {
   pipelineReviewWorktreeChanged,
   pipelineSkipAction,
   pipelineStoppableReviewerId,
+  testStepNodeId,
   type PipelineFlowModel,
   type PipelineFlowNode,
 } from "./pipeline-flow";
-import { PipelineFlowGraph, pipelineNodeView } from "./PipelineFlowGraph";
+import { PipelineFlowGraph, pipelineNodeView, ranNoTests } from "./PipelineFlowGraph";
 import { PipelineNotesView } from "./PipelineNotesView";
 import { PipelinePullRequestView, usePipelinePullRequest } from "./PipelinePullRequestView";
 import { PipelineSessionTranscript, pipelineAcceptsMessages } from "./PipelineSessionTranscript";
 import { PipelineTicketView } from "./PipelineTicketView";
 import { PipelineTestStep } from "./PipelineTestStep";
-import { laterStepTitle } from "./pipeline-test-step";
+import { laterStepTitle, stoppedAtTestStep } from "./pipeline-test-step";
 import { PipelineAddressFindingsReport } from "./PipelineAddressFindingsReport";
 import { usePipelineCodeRewind } from "./PipelineCodeRewindDialog";
 import { usePipelineRestartIn } from "./PipelineRestartInDialog";
@@ -248,8 +251,12 @@ export function PipelineFlowView({
     pipeline.phase === "reviewing" && !model.nodes.some((node) => node.state === "running")
       ? model.nodes.find((node) => node.reviewer?.status === "pending" && node.earlierAttempts)
       : undefined;
+  // The newest Test step: where a build that stopped on its tests opens, and
+  // where Notes leads.
+  const testNodeId = testStepNodeId(model);
   const followed =
     pendingRetry?.id ??
+    (stoppedAtTestStep(pipeline) ? testNodeId : undefined) ??
     defaultFlowSelection(
       model.nodes
         .filter((node) => !node.session?.superseded && !node.superseded)
@@ -265,12 +272,21 @@ export function PipelineFlowView({
     model.nodes.find((node) => node.id === pinnedId) ??
     model.nodes.find((node) => node.id === followed) ??
     model.nodes[0];
-  // This view survives graph collapse. A tab reopen still starts a new arrival.
-  const followsNotes = selected?.kind === "notes" && selected.id !== pinnedId;
+  // The step the view arrives at on its own: Notes once the build is over, or
+  // the Test step it stopped on. This view survives graph collapse. A tab reopen still starts a new arrival.
+  const arrivesAtTests =
+    stoppedAtTestStep(pipeline) && selected !== undefined && selected.id === testNodeId;
+  const arrives = (selected?.kind === "notes" || arrivesAtTests) && selected?.id !== pinnedId;
   const [landedViewKey, setLandedViewKey] = useState<string | null>(null);
-  if (landedViewKey !== null && (!followsNotes || landedViewKey !== viewKey)) {
+  if (landedViewKey !== null && (!arrives || landedViewKey !== viewKey)) {
     setLandedViewKey(null);
   }
+  const showInspector = useShowInspector(panelId);
+  /** Selects a step; the Test step's results come into view with it on a phone. */
+  const select = (id: string) => {
+    onPin(id);
+    if (model.nodes.find((node) => node.id === id)?.testStep) showInspector();
+  };
   const { graphContainerRef, rememberScroll } = useFlowExpansionScroll(collapsed, collapsedKey);
   const selectedSessionId = selected?.session?.sdkSessionId ?? null;
   // The shell's info pane reads which stage session is on screen.
@@ -722,14 +738,17 @@ export function PipelineFlowView({
                   model={model}
                   views={views}
                   selectedId={selected.id}
-                  onSelect={(id) => onPin(id)}
+                  onSelect={select}
                   panelId={panelId}
                   viewKey={viewKey}
                   layout={layout}
                   fullscreenContainer={tabRoot}
                   isActive={isActive}
-                  landOnSelection={followsNotes && landedViewKey !== viewKey}
-                  onSelectionLanded={() => setLandedViewKey(viewKey)}
+                  landOnSelection={arrives && landedViewKey !== viewKey}
+                  onSelectionLanded={() => {
+                    setLandedViewKey(viewKey);
+                    if (arrivesAtTests) showInspector();
+                  }}
                 />
               )}
             </div>
@@ -781,6 +800,7 @@ export function PipelineFlowView({
                     shipped={shipped}
                     validationStop={validationStop}
                     onShowAttemptStep={showAttemptStep}
+                    onShowTests={testNodeId ? () => select(testNodeId) : undefined}
                   />
                 </div>
               ) : selected.hasValidation && (selected.validationRun ?? pipeline.validationRun) ? (
@@ -967,6 +987,7 @@ function InspectorBody({
   shipped,
   validationStop,
   onShowAttemptStep,
+  onShowTests,
 }: {
   node: PipelineFlowNode;
   pipeline: BuildPipeline;
@@ -975,9 +996,16 @@ function InspectorBody({
   shipped: boolean;
   validationStop: { onStop?: () => void; stopping?: boolean };
   onShowAttemptStep: (attemptId: string, sessionKey: string) => void;
+  /** Opens the Test step, when the build has one. */
+  onShowTests?: () => void;
 }) {
+  const runs = useMemo(
+    () => recordedTestRuns(pipeline.validationHistory, pipeline.validationRun),
+    [pipeline.validationHistory, pipeline.validationRun],
+  );
   if (node.kind === "ticket") return <PipelineTicketView pipeline={pipeline} />;
-  if (node.kind === "notes") return <PipelineNotesView pipeline={pipeline} />;
+  if (node.kind === "notes")
+    return <PipelineNotesView pipeline={pipeline} onShowTests={onShowTests} />;
   if (node.kind === "attempt") {
     return <PreviousAttempt node={node} pipeline={pipeline} onShowStep={onShowAttemptStep} />;
   }
@@ -1010,31 +1038,49 @@ function InspectorBody({
     );
   }
   if (node.testStep && (node.placeholder || !node.hasValidation)) {
+    const none = ranNoTests(node, pipeline);
     return (
       <>
-        <p className="mb-3 text-sm text-muted-foreground">{testStepNote(node)}</p>
-        {node.changeTests ? <PipelineTestStep state={node.changeTests} /> : null}
+        {none && node.changeTests ? null : (
+          <p className="mb-3 text-sm text-muted-foreground">
+            {none ? "No tests ran in this step." : testStepNote(node)}
+          </p>
+        )}
+        {node.changeTests ? <PipelineTestStep state={node.changeTests} runs={runs} /> : null}
       </>
     );
   }
-  if (node.hasValidation && (node.validationRun ?? pipeline.validationRun)) {
+  const run = node.validationRun ?? pipeline.validationRun;
+  if (node.hasValidation && run) {
     const status = (
       <ReviewValidationStatus
         environmentId={environmentId}
-        run={node.validationRun ?? pipeline.validationRun!}
+        run={run}
         reviewPackage={pipeline.reviewPackage}
         stopCommand={node.superseded ? null : undefined}
         runNowCommand={node.superseded ? null : undefined}
         {...validationStop}
       />
     );
-    return node.changeTests ? (
+    if (node.changeTests) {
+      return (
+        <>
+          <PipelineTestStep state={node.changeTests} runs={runs} />
+          {status}
+        </>
+      );
+    }
+    // An earlier run: the list holds only what came after it.
+    const counted = node.testStep ? countText(testRunCount(run, pipeline.changeTests)) : "";
+    return (
       <>
-        <PipelineTestStep state={node.changeTests} />
+        {counted ? (
+          <h3 data-testid="pipeline-earlier-test-run" className="mb-3 text-sm font-semibold">
+            {counted}
+          </h3>
+        ) : null}
         {status}
       </>
-    ) : (
-      status
     );
   }
   if (node.kind === "setup") {

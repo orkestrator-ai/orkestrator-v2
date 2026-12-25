@@ -10,6 +10,9 @@ take, and why" can be answered after the environments are deleted.
 - Store: `apps/backend/src/core/storage/work-history.ts`, `storage.workHistory`
 - Read: the `list_recent_work` command, and the coordinator tool of that name
 
+What its tests printed and gave is kept beside it, in a store of its own: see
+[Kept test output](#kept-test-output).
+
 ## What a record holds
 
 | Field | Meaning |
@@ -35,7 +38,8 @@ Rules for the format:
   exceed the run's `elapsedMs`. Only test steps measure waiting; it is `unknown`
   for agent steps.
 - **No content.** No prompts, code, file contents, test output, error text or
-  secrets. A command keeps what is known to be harmless, not whatever does not
+  secrets. The end of a test command's output is kept only in the store
+  [below](#kept-test-output), never in this record. A command keeps what is known to be harmless, not whatever does not
   look like a secret: a listed build or test tool keeps its script name, flags,
   and arguments that name a file, a package or a number; any other program,
   shells included, keeps only its name (`bash` also a `.sh` file it runs).
@@ -89,6 +93,53 @@ Coordinators and their side agents have it as a tool for their own project, with
 `nodeId` for a connected machine: each machine keeps the history of the work it
 ran.
 
+## Kept test output
+
+Deleting an environment takes the build or Multi Review with it, and the output
+files with the workspace. The `kept-test-results` store
+(`storage/kept-test-results.ts`, `packages/protocol/src/kept-test-results.ts`)
+keeps what a person still asks for afterwards: the
+[results in words](test-step.md#what-the-results-say), and for each command of
+each run its counts, duration, exit code and the end of its output.
+
+- **One row per piece of work**, written by the work history repository wherever
+  it notes a save or a deletion. It expires with the work's record, 90 days after
+  the work ended, is swept by the same job and goes with its project. Deleting
+  finished work later does not move its end. At most 1,000 rows are kept.
+- **Output is read when a command has ended**, not when the environment goes,
+  because a stopped container cannot be read (`work-history/kept-test-output.ts`).
+  Deleting an environment stops its tests and first notes its stored work, so a
+  build that ended before this store existed gets its row while the files are
+  still there. It then waits up to 15 seconds for output that is missing, and
+  asks once more for output an earlier read failed to get. What the wait or a full
+  queue (500 commands) leaves without a result is marked as unreadable. A later
+  good read replaces that mark, and a failed read never replaces good output.
+- **Little is kept**: the last 4 KiB of each stream and 128 KiB for a piece of
+  work, the oldest runs losing theirs first, in at most 20 runs of 40 commands.
+- **Secrets are removed first** (`work-history/safe-output.ts`): secrets by shape,
+  whole cookie headers, assignments to names that say they hold a secret
+  (`DB_PASS`, `SECRET_KEY_BASE`), long random runs and private keys become
+  `[redacted]`. This covers the last 64 KiB before anything is cut, so a value is
+  not kept because its name was cut off. Like all redaction by shape it is best
+  effort.
+- **Only known lines are kept** (`work-history/known-output.ts`): what test
+  runners, compilers and formatters are known to print for a result or an error.
+  Any other line may be code or a prompt, so it shows as `…`, and so do the source
+  lines, diffs and listings around a failure. A tool this does not know keeps
+  little more than its counts; to keep more, add the shape of its lines there. The
+  command line goes through `safe-command.ts`, which works the same way.
+- **Failures never fail the work.** They log `kept-test-output.read-failed` or
+  `kept-test-output.write-failed`, without any of the output.
+
+`list_kept_test_results` answers a ticket's rows, newest first and ten at a time,
+and only for work whose own record is gone: while it exists, the Test step shows
+more. While there are earlier rows the answer has `nextBefore`, which the next
+call passes as `before`. The ticket view reads the first page when a ticket opens
+and then has a **Test results** tab (`TicketTestResultsTab.tsx`, loaded on
+demand), whose **Load earlier results** button reads the next. Each machine keeps
+the results of what it ran, so a ticket built on another machine has them there.
+A backend without the command has no tab.
+
 ## A Multi Review with a Test step
 
 A Multi Review in the default order ends with its
@@ -108,8 +159,9 @@ A Multi Review in the default order ends with its
 - **Its test runs.** The live record's `validationRun` is only the newest run.
   `testing.history` keeps a summary of up to 20, written when the step ends and
   when a run is dropped, so runs before a repair or a stop are recorded with
-  their waiting and results. An earlier run has no test counts, as in a build. A
-  run after another Address Findings turn is the next round.
+  their waiting, results and test counts, as in a build. One dropped by an older
+  version has `unknown` counts. A run after another Address Findings turn is the
+  next round.
 - **A step that ran nothing** (no test was needed, the list could not be used, or
   it ended before its first run) is a `tests` step without a `runId`.
 

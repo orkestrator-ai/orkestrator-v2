@@ -830,11 +830,26 @@ export function reviewerStatusWord(
   }
 }
 
+/** An id the backend numbered; an agent's own ids ("web-typecheck") name the command. */
+const NUMBERED_COMMAND = /^(?:[a-z]+-)?\d+$/i;
+
+/** A command by a name a reader knows: never "test-01". */
+export function validationCommandName(result: { id: string; command: string }): string {
+  return NUMBERED_COMMAND.test(result.id)
+    ? result.command.replace(/^\s*(?:mise|bun|npm|pnpm|yarn) run (?:--?\S+ )*/, "").trim() ||
+        result.command
+    : result.id;
+}
+
 export function validationChips(
   run: MultiReviewWorkflow["validationRun"],
 ): MultiReviewFlowNodeModel["validation"] {
   if (!run?.results.length) return undefined;
-  return run.results.map((result) => ({ id: result.id, label: result.id, status: result.status }));
+  return run.results.map((result) => ({
+    id: result.id,
+    label: validationCommandName(result),
+    status: result.status,
+  }));
 }
 
 /**

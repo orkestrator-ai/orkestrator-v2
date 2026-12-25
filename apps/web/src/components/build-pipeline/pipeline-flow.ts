@@ -591,6 +591,11 @@ interface ReviewPass {
   closed: boolean;
 }
 
+/** The newest Test step the build has reached, or undefined. */
+export function testStepNodeId(model: Pick<PipelineFlowModel, "nodes">): string | undefined {
+  return model.nodes.findLast((node) => node.testStep && !node.superseded && !node.placeholder)?.id;
+}
+
 /**
  * Projects a pipeline record onto the flow graph.
  *

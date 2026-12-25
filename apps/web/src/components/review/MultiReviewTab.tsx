@@ -77,6 +77,7 @@ import {
   StepTranscriptTail,
 } from "./MultiReviewInspector";
 import { defaultFlowSelection, latestActivityAt } from "@/components/flow-graph/flow-graph-model";
+import { useShowInspector } from "@/components/flow-graph/use-show-inspector";
 import { InspectorTranscriptTabs, type InspectorBodyTab } from "./MultiReviewInspectorViews";
 import {
   flowPendingLabel,
@@ -641,6 +642,7 @@ function MultiReviewOverviewTab({
   /** The tab's root, which the graph's fullscreen covers. */
   const [tabRoot, setTabRoot] = useState<HTMLDivElement | null>(null);
   const panelId = useId();
+  const showInspector = useShowInspector(panelId);
   const mountedRef = useRef(false);
   const isActiveRef = useRef(isActive);
 
@@ -2260,7 +2262,10 @@ function MultiReviewOverviewTab({
                 reviewLabel={reviewerColumnLabel(workflow.reviewers)}
                 reviewTitle={reviewerProgressSummary(workflow.reviewers)}
                 selectedId={selected.node.id}
-                onSelect={setSelectedNodeId}
+                onSelect={(id) => {
+                  setSelectedNodeId(id);
+                  if (id === testView?.node.id) showInspector();
+                }}
                 panelId={panelId}
                 viewKey={workflow.id}
                 fullscreenContainer={tabRoot}

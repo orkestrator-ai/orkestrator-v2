@@ -131,6 +131,9 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   provider, Docker and benchmark files) are never run by file either, and are
   reported as not covered. A listed file that skips every test blocks the
   build, so add a new file of this kind to that `runners` entry.
+- `apps/backend/tests/standalone.test.ts` and `standalone.tailscale.test.ts`
+  start the built backend, so their rule runs `mise run build:backend` first:
+  `test:files` builds nothing.
 
 A Build or Fix step lists the tests that own its change, and the browser specs
 of a screen it changed, because those cannot be traced from the code.
@@ -363,7 +366,10 @@ Tailwind's CSS unoptimized and nothing minified.
   Before any spec runs, global setup also checks the preview's per-run
   identity in case another listener took the port during the build. The
   loopback wrapper retries these collisions on fresh ports in review
-  validation. Set `ORKESTRATOR_E2E_PORT` to run beside another run.
+  validation. Set `ORKESTRATOR_E2E_PORT` to run beside another run, and a
+  separate `--output` folder: Playwright clears its folder at launch, which
+  deletes the open traces of a run that shares it. In review validation each
+  command has its own, `output/playwright/review-validation/<run id>/validation-<nn>`.
 - `ORKESTRATOR_E2E_FIXTURE_SERVER=dev` serves the page through the dev server
   instead. Outside CI, runs can reuse a dev server that identifies itself as
   serving this checkout. That suits iterating on a fixture with hot reload.

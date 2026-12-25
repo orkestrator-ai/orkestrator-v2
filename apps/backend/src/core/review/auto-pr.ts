@@ -6,6 +6,11 @@ import {
   createResolveConflictsPrompt,
   type PRStagingPolicy,
 } from "@orkestrator/protocol/pr-prompt";
+import {
+  pullRequestResultRule,
+  recordedTestRuns,
+  testResults,
+} from "@orkestrator/protocol/test-results";
 import { pullRequestTestResults } from "../build-pipeline/index.js";
 import type { StorageService } from "../storage/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -332,7 +337,15 @@ export async function launchMultiReviewAutoPr(
       missingEnvironmentMessage: "Review environment no longer exists",
       stagingPolicy: multiReviewAutoPrStagingPolicy(workflow),
       ...(workflow.testing?.tests
-        ? { testResults: pullRequestTestResults(workflow.testing.tests, "Multi Review") }
+        ? {
+            testResults: `${pullRequestTestResults(workflow.testing.tests, "Multi Review")}\n\n${pullRequestResultRule(
+              workflow.testing.tests,
+              testResults(
+                workflow.testing.tests,
+                recordedTestRuns(workflow.testing.history, workflow.validationRun),
+              ),
+            )}`,
+          }
         : {}),
     },
     beforeLaunch,

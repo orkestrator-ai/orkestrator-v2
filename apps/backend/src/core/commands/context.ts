@@ -113,6 +113,8 @@ export type CommandContext = {
   userCommands?: import("../user-commands.js").UserCommandService;
   /** Shell prompts waiting on the user, from every detector (human-prompt-registry.ts). */
   humanPrompts?: import("../human-prompt-registry.js").HumanPromptRegistry;
+  /** Keeps the end of test output past its environment (work-history/kept-test-output.ts). */
+  keptTestOutput?: import("../work-history/index.js").KeptTestOutputReader;
   /** This machine's rolling CPU and RAM averages, read through `get_machine_load`. */
   machineLoad?: import("../machine-load.js").MachineLoadSampler;
   /** Health, database and metrics figures for the Debug settings and the bundle. */

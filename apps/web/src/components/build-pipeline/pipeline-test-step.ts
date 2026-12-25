@@ -68,6 +68,11 @@ export function atTestStep(
   );
 }
 
+/** The build waits for a person at its Test step, so a reader opens on it. */
+export function stoppedAtTestStep(pipeline: Parameters<typeof atTestStep>[0]): boolean {
+  return (pipeline.phase === "failed" || pipeline.phase === "paused") && atTestStep(pipeline);
+}
+
 /** Whether the recorded results let the build go on to Verify. */
 export function changeTestsPassed(state: ChangeTestState | undefined): boolean {
   return (

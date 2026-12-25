@@ -121,7 +121,7 @@ function testCommand(result: Record<string, unknown>): WorkTestCommand {
             passed: count(summary?.passed),
             failed: count(summary?.failed),
             skipped: count(summary?.skipped),
-            ...(summary?.partial === true ? { partial: true } : {}),
+            ...(summary?.partial === true || summary?.lowerBound === true ? { partial: true } : {}),
           }
         : UNKNOWN,
   };

@@ -3,11 +3,13 @@ import { FlaskConical, Loader2, Pause, Play } from "lucide-react";
 import {
   canRunMultiReviewTests,
   isMultiReviewTestStep,
+  multiReviewTestResults,
   multiReviewTestStepText,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
-import { changeTestSizeText } from "@orkestrator/protocol/change-tests";
+import { noTestsReason, recordedTestRuns } from "@orkestrator/protocol/test-results";
 import { PipelineTestStep } from "@/components/build-pipeline/PipelineTestStep";
+import { testNodeDetail, testStepRanNothing } from "@/components/build-pipeline/test-results-view";
 import { latestActivityAt } from "@/components/flow-graph/flow-graph-model";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
@@ -76,7 +78,11 @@ export function multiReviewTestView({
   const canRun = Boolean(onRun) && canRunMultiReviewTests(workflow);
   const runLabel = runTestsLabel(workflow);
   const runTests = () => onRun?.(runsAllTests(workflow));
-  const results = testing.tests && testing.tests.items.length > 0 ? testing.tests : undefined;
+  const list = testing.tests;
+  const results = multiReviewTestResults(workflow);
+  // A pass with nothing on the list, or nothing but checks, ran no test.
+  const noTests =
+    status.state === "complete" && (!list || !results || testStepRanNothing(list, results));
   const unfinishedRun = run?.status === "planned" || run?.status === "running";
   return {
     node: {
@@ -84,14 +90,19 @@ export function multiReviewTestView({
       kind: "test",
       title: "Test",
       state: status.state,
+      neutral: noTests,
       stalled: false,
-      statusLabel: status.label,
-      detail: results ? changeTestSizeText(results) : "Only the tests this change needs",
+      statusLabel: noTests ? "No tests ran" : status.label,
+      detail: noTests
+        ? (noTestsReason(list) ?? "This change needs no test")
+        : list && results
+          ? testNodeDetail(list, results)
+          : "Only the tests this change needs",
       runtime: null,
       runtimeLabel: "Test runtime",
       pendingLabel:
         status.state === "not-started" ? flowPendingLabel("step", status.label) : undefined,
-      statusWord: stepStatusWord(status, false),
+      statusWord: noTests ? { text: "no tests ran", tone: "muted" } : stepStatusWord(status, false),
       validation: validationChips(run),
       error:
         status.state !== "failed"
@@ -168,16 +179,20 @@ export function multiReviewTestView({
     ),
     body: (
       <div data-testid="multi-review-test-step" className="flex flex-col gap-3">
-        <p className="text-xs break-words text-foreground/85">
-          {multiReviewTestStepText(workflow)}
-        </p>
+        {/* The results below say it better once the step has passed. */}
+        {testing.outcome === "passed" && results ? null : (
+          <p className="text-xs break-words text-foreground/85">
+            {multiReviewTestStepText(workflow)}
+          </p>
+        )}
         {testing.autoPrProblem && testing.outcome === "passed" ? (
           <p className="text-xs break-words text-muted-foreground">{testing.autoPrProblem}</p>
         ) : null}
-        {testing.tests && (results || testing.tests.listProblem) ? (
+        {list && (results || list.listProblem) ? (
           // A blocked step's own line already says what is wrong with the list.
           <PipelineTestStep
-            state={testing.problem ? { ...testing.tests, listProblem: undefined } : testing.tests}
+            state={testing.problem ? { ...list, listProblem: undefined } : list}
+            runs={recordedTestRuns(testing.history, run)}
           />
         ) : null}
         {run ? (

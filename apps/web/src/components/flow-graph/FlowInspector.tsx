@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { RuntimeParts } from "@/lib/review/runtime-summary";
 import { cn } from "@/lib/utils";
 import type { FlowNodeState } from "./flow-graph-model";
-import { FlowStateIcon, flowNodeElementId, type FlowNodeModel } from "./FlowGraph";
+import { FlowStateIcon, flowNodeElementId, flowNodeFace, type FlowNodeModel } from "./FlowGraph";
 
 const PILL_CLASS: Record<FlowNodeState, string> = {
   "not-started": "border-border text-muted-foreground",
@@ -31,10 +31,11 @@ export function FlowInspectorHeader({
   testIdPrefix: string;
 }) {
   const tokens = tokensInWords(node.runtime);
+  const face = flowNodeFace(node);
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-2">
       <FlowStateIcon
-        state={node.state}
+        state={face}
         stalled={node.stalled}
         idleIcon={node.idleIcon}
         className="size-4"
@@ -46,7 +47,7 @@ export function FlowInspectorHeader({
           "shrink-0 rounded-full border px-2 py-px text-[11px]",
           node.stalled && node.state === "running"
             ? "border-amber-500/30 bg-amber-500/8 text-amber-500"
-            : PILL_CLASS[node.state],
+            : PILL_CLASS[face],
         )}
       >
         {node.statusLabel}

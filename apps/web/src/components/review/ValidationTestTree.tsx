@@ -4,6 +4,7 @@ import type {
   ReviewValidationTestReport,
   ReviewValidationTestVerdict,
 } from "@orkestrator/protocol/review-workflow";
+import { testCommandCount } from "@orkestrator/protocol/test-results";
 import { Check, ChevronRight, Loader2, Minus, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { getReviewValidationTests } from "@/lib/backend";
@@ -295,7 +296,9 @@ export function ValidationTestTree({
       <p className="text-muted-foreground">
         {report.summary?.partial
           ? "Test evidence is incomplete."
-          : "No individual tests were found in this command's output."}{" "}
+          : testCommandCount(result).kind === "none"
+            ? "No tests ran."
+            : "No individual tests were found in this command's output."}{" "}
         <button type="button" className="text-primary hover:underline" onClick={onViewOutput}>
           View output
         </button>

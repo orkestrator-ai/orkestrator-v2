@@ -50,6 +50,7 @@ export {
   isMultiReviewTestStep,
   joinMultiReviewTesting,
   multiReviewFailedAfterReport,
+  multiReviewTestResults,
   multiReviewTestRound,
   multiReviewTestStepEnded,
   multiReviewTestStepText,

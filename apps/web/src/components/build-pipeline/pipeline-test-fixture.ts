@@ -176,6 +176,37 @@ export function rewoundToFirstVerify(overrides: Partial<BuildPipeline> = {}): Bu
 
 const TESTED_COMMIT = "c".repeat(40);
 
+/** The run that gave `changeTests()` its results: a check, then the test files. */
+export function testedRun(overrides: Partial<ValidationRun> = {}): ValidationRun {
+  const run = validationRun();
+  const commands = [
+    { id: "test-01", command: "bun run typecheck", scope: "general" as const },
+    {
+      id: "test-02",
+      command: "bun test tests/unit/totals.test.ts tests/unit/invoice.test.ts",
+      scope: "changed" as const,
+    },
+  ];
+  return {
+    ...run,
+    plan: {
+      ...run.plan,
+      commands: commands.map((command) => ({ ...run.plan.commands[0]!, ...command })),
+    },
+    results: [
+      { ...run.results[0]!, id: "test-01", command: commands[0]!.command, durationMs: 6_200 },
+      {
+        ...run.results[0]!,
+        id: "test-02",
+        command: commands[1]!.command,
+        durationMs: 2_760,
+        testSummary: { passed: 27, failed: 0, skipped: 1, source: "output" },
+      },
+    ],
+    ...overrides,
+  };
+}
+
 /** The checked list of a build that tests after its fixes, with every result in. */
 export function changeTests(overrides: Partial<ChangeTestState> = {}): ChangeTestState {
   return {
@@ -193,6 +224,8 @@ export function changeTests(overrides: Partial<ChangeTestState> = {}): ChangeTes
         status: "passed",
         durationMs: 1_840,
         attempts: 1,
+        runId: "validation-1",
+        commandId: "test-02",
       },
       {
         id: "t2",
@@ -203,6 +236,8 @@ export function changeTests(overrides: Partial<ChangeTestState> = {}): ChangeTes
         status: "passed",
         durationMs: 920,
         attempts: 2,
+        runId: "validation-1",
+        commandId: "test-02",
         rerunReason: "src/totals.ts changed after it passed.",
       },
       {
@@ -214,6 +249,8 @@ export function changeTests(overrides: Partial<ChangeTestState> = {}): ChangeTes
         status: "passed",
         durationMs: 6_200,
         attempts: 1,
+        runId: "validation-1",
+        commandId: "test-01",
       },
     ],
     notes: ["2 test files use the changed code directly."],

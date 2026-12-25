@@ -122,7 +122,7 @@ function collectEvidence(options, result) {
   // competing pool of heavyweight parsers.
   const task = collectionTail.then(async () => {
     if (stopping) return;
-    const summary = await runEvidenceProcess(collectorSource, options, 1024, 20000);
+    const summary = await runEvidenceProcess(collectorSource, options, 16384, 20000);
     try {
       if (summary) {
         result.testSummary = summary;

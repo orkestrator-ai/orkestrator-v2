@@ -626,7 +626,8 @@ side.
   lifecycle's comments are the activity) and Pull request. Index entries are
   links that scroll the column.
 - **Notes**: the linked build's Notes (`KeyInformationDocument`, single column,
-  led by what needs a look), with the Notes headings as its index. The bar
+  led by the recorded test results and what needs a look), with the Notes
+  headings as its index. The bar
   shows the pull request's state (open, draft, checks running or failed,
   conflicts, ready to merge, merged, closed) from the same readiness rule as
   the environment name and auto-merge, a Merge button that opens the action
@@ -639,6 +640,12 @@ side.
   Nothing merges without a click. The tab is disabled, with the reason shown,
   when the ticket has no build here with Notes; a ticket built on another
   machine says which.
+
+- **Test results** appears once the ticket's build or Multi Review is gone with
+  its environment, for the 90 days its results are kept: each command's counts,
+  duration, exit code and the known lines at the end of its output
+  ([kept test output](work-history.md#kept-test-output)). **Load earlier
+  results** adds older work, ten at a time.
 
 A ticket opened from the Review column with Notes opens on the Notes tab;
 every other ticket opens on Ticket (`defaultTicketViewTab`).

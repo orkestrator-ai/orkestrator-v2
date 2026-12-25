@@ -1,7 +1,7 @@
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import {
   changeTests,
-  validationRun,
+  testedRun,
 } from "../../apps/web/src/components/build-pipeline/pipeline-test-fixture";
 
 type Stage = (
@@ -21,24 +21,25 @@ export function testsLastPipeline(
   stage: Stage,
   at: (seconds: number) => string,
 ): Partial<BuildPipeline> {
-  const run = validationRun({
-    id: "listed-tests",
+  const run = testedRun({
     status: running ? "running" : "completed",
     startedAt: at(240),
     completedAt: running ? undefined : at(300),
   });
+  if (running) {
+    delete run.results[1]!.testSummary;
+    run.results[1] = { ...run.results[1]!, status: "running", exitCode: null };
+  }
   const list = changeTests();
   if (running) {
     list.status = "running";
     for (const item of list.items) {
+      if (item.kind === "check") continue;
       item.status = "pending";
       delete item.durationMs;
+      delete item.runId;
+      delete item.commandId;
     }
-    list.items[0] = {
-      ...list.items[0]!,
-      status: "passed",
-      durationMs: 1_840,
-    };
   }
   const sessions = [
     stage("build", "build", 0, 100, {
@@ -92,12 +93,88 @@ export function skippedTestPipeline(
     pausedFromPhase: "preparing-package",
     error:
       "Fix committed nothing and tests still have no result: tests/live/invoice.test.ts. Resume to send them to Fix again, restart an earlier step, or cancel the build.",
-    validationRun: validationRun({
-      id: "listed-tests",
-      status: "completed",
-      startedAt: at(240),
-      completedAt: at(300),
+    validationRun: testedRun({ startedAt: at(240), completedAt: at(300) }),
+    changeTests: list,
+  };
+}
+
+/** A finished build of a change that needs no test. */
+export function untestedPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  return {
+    ...testsLastPipeline(false, stage, at),
+    validationRun: undefined,
+    changeTests: changeTests({
+      items: [],
+      runs: [],
+      notes: ["Only documentation changed, and no test reads it."],
+      notCovered: [],
     }),
+  };
+}
+
+/** A finished build whose suite failed, was fixed and ran again. */
+export function twiceTestedPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const suite = "cargo test --workspace";
+  const list = changeTests({ suiteFiles: undefined, notCovered: [] });
+  list.items = [
+    {
+      ...list.items[0]!,
+      kind: "command",
+      target: suite,
+      reason: "The change is in Rust.",
+      attempts: 2,
+      rerunReason: "It failed, and a fix followed.",
+    },
+    { ...list.items[2]!, target: "cargo clippy" },
+  ];
+  const run = testedRun({ startedAt: at(320), completedAt: at(400) });
+  run.results[0]!.command = "cargo clippy";
+  run.results[1] = {
+    ...run.results[1]!,
+    command: suite,
+    durationMs: 78_000,
+    testSummary: { passed: 46, failed: 0, skipped: 1, source: "output" },
+  };
+  const sessions = [
+    stage("build", "build", 0, 100),
+    stage("review", "review", 110, 60),
+    stage("address-findings", "fix", 250, 50),
+    stage("verify", "verify", 410, 40),
+    stage("pr", "ship", 460, 20),
+  ];
+  return {
+    testOrder: "after-fixes",
+    phase: "complete",
+    sessions,
+    currentSessionIndex: sessions.length - 1,
+    validationHistory: [
+      {
+        runId: "first-run",
+        iteration: 0,
+        status: "completed",
+        headRef: "b".repeat(40),
+        startedAt: at(180),
+        completedAt: at(240),
+        commands: [
+          {
+            id: "test-01",
+            command: suite,
+            status: "failed",
+            exitCode: 101,
+            durationMs: 61_000,
+            testsRun: 46,
+            testSummary: { passed: 44, failed: 2, skipped: 1, source: "output" },
+          },
+        ],
+      },
+    ],
+    validationRun: run,
     changeTests: list,
   };
 }

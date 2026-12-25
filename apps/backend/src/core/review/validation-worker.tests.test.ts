@@ -69,8 +69,20 @@ test("records each command's tests from its JUnit report or its printed lines", 
   const done = await completed(root, run);
   expect(isReviewValidationRun(done)).toBe(true);
   expect(done.results.map((result) => [result.status, result.testSummary])).toEqual([
-    ["passed", { passed: 1, failed: 0, skipped: 1, source: "junit" }],
-    ["failed", { passed: 1, failed: 1, skipped: 0, source: "output" }],
+    [
+      "passed",
+      {
+        passed: 1,
+        failed: 0,
+        skipped: 1,
+        source: "junit",
+        files: [["mixed.test.ts", 1, 0, 1]],
+      },
+    ],
+    [
+      "failed",
+      { passed: 1, failed: 1, skipped: 0, source: "output", files: [["a.test.ts", 1, 1, 0]] },
+    ],
     ["passed", undefined],
   ]);
 

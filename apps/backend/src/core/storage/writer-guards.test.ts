@@ -373,6 +373,7 @@ describe("StorageService store writers", () => {
       "graphTemplates",
       "homeStatusRounds",
       "kanban",
+      "keptTestResults",
       "linear",
       "machineLoadHistory",
       "nodes",

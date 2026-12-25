@@ -10,7 +10,7 @@ import type { KanbanStatus, KanbanTask } from "@/stores/kanbanStore";
  * whether the Notes tab can open, and what its pull request bar says.
  */
 
-export type TicketViewTab = "ticket" | "notes";
+export type TicketViewTab = "ticket" | "notes" | "tests";
 
 export type TicketNotesAvailability =
   { available: true; pipeline: BuildPipeline } | { available: false; reason: string };
@@ -25,6 +25,8 @@ export function ticketNotesAvailability(
   pipeline: BuildPipeline | undefined,
   /** The stored pipeline is a list row without its detail, read whole now. */
   detailPending = false,
+  /** Results of a deleted build are kept, so one did run. */
+  testsKept = false,
 ): TicketNotesAvailability {
   if (pipeline && detailPending) {
     return { available: false, reason: "Loading its build's Notes…" };
@@ -39,7 +41,12 @@ export function ticketNotesAvailability(
     const where = remote.nodeName ?? "another machine";
     return { available: false, reason: `Built on ${where}: open its Notes there.` };
   }
-  return { available: false, reason: "No build has run for this ticket yet." };
+  return {
+    available: false,
+    reason: testsKept
+      ? "Its build was deleted. Its test results are kept."
+      : "No build has run for this ticket yet.",
+  };
 }
 
 /**

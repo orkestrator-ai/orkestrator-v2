@@ -52,6 +52,11 @@ export function validationRunFromSummary(summary: ValidationSummary): Validation
       stderrBytes: 0,
       durationMs: command.durationMs,
       limitation: null,
+      ...(command.executedCommand === undefined
+        ? {}
+        : { executedCommand: command.executedCommand }),
+      ...(command.testsRun === undefined ? {} : { testsRun: command.testsRun }),
+      ...(command.testSummary === undefined ? {} : { testSummary: command.testSummary }),
     })),
   };
 }

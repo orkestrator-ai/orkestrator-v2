@@ -49,6 +49,21 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
     expect(matchesAny(support, config.fullSuite!.except)).toBe(false);
   });
 
+  test("build the backend before the tests that start its bundle", () => {
+    // `test:files` builds nothing, and a new worktree has no `dist`.
+    const files = [...new Glob("apps/backend/tests/standalone*.test.ts").scanSync(root)];
+    const bundled = files.filter((file) =>
+      readFileSync(path.join(root, file), "utf8").includes("apps/backend/dist/main.js"),
+    );
+    expect(bundled).toContain("apps/backend/tests/standalone.test.ts");
+    for (const file of bundled) {
+      expect({ file, command: runnerOf(file) }).toEqual({
+        file,
+        command: "mise run build:backend && mise run test:files -- {files}",
+      });
+    }
+  });
+
   test("never take a file that only skips itself for one that ran", () => {
     // `--allow-skipped` would let such a file pass the Test step.
     expect(runnerOf("apps/backend/src/any.test.ts")).toBe("mise run test:files -- {files}");

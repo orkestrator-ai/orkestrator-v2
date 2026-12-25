@@ -1,15 +1,21 @@
 import { AutoPipelineBuildNotes } from "../review/AutoPipelineBuildNotes";
 import { useRef } from "react";
-import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
-import { PipelineNeedsALook } from "./PipelineNeedsALook";
+import { hasRecordedTests, PipelineNotesLead } from "./PipelineRecordedTests";
 import { KeyInformationDocument } from "./PipelineKeyInformationTab";
 
 /**
- * The Notes step: everything the key information tab shows, led by what a
- * person still has to do or look at. Both are read from the pipeline record.
+ * The Notes step: everything the key information tab shows, led by the test
+ * results and what a person still has to do or look at. All of it is read from
+ * the pipeline record.
  */
-export function PipelineNotesView({ pipeline }: { pipeline: BuildPipeline }) {
+export function PipelineNotesView({
+  pipeline,
+  onShowTests,
+}: {
+  pipeline: BuildPipeline;
+  onShowTests?: () => void;
+}) {
   const scrollRef = useRef<HTMLDivElement>(null);
   return (
     <div
@@ -30,7 +36,8 @@ export function PipelineNotesView({ pipeline }: { pipeline: BuildPipeline }) {
       <KeyInformationDocument
         keyInformation={pipeline.keyInformation}
         scrollRef={scrollRef}
-        lead={<PipelineNeedsALook followUps={pipelineFollowUps(pipeline)} />}
+        lead={<PipelineNotesLead pipeline={pipeline} onShowTests={onShowTests} />}
+        testsRecorded={hasRecordedTests(pipeline)}
       />
     </div>
   );

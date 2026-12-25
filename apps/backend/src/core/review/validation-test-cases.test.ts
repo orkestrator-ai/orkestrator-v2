@@ -377,7 +377,13 @@ describe("collectValidationTests", () => {
       },
       require,
     );
-    expect(report?.summary).toEqual({ passed: 0, failed: 1, skipped: 0, source: "junit" });
+    expect(report?.summary).toEqual({
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      source: "junit",
+      files: [["s.test.ts", 0, 1, 0]],
+    });
     expect(report?.tests.map((t) => t.name)).toEqual(["from report"]);
   });
 
@@ -413,8 +419,12 @@ describe("collectValidationTests", () => {
     };
     expect(
       collectValidationTests({ ...options, consoleCases: [consoleCase] }, require)?.summary,
-    ).toEqual({ passed: 1, failed: 0, skipped: 0, source: "output" });
+    ).toMatchObject({ passed: 1, failed: 0, skipped: 0, source: "output" });
     expect(collectValidationTests({ ...options, consoleCases: [] }, require)).toBeNull();
+    const none = { passed: 0, failed: 0, skipped: 0, source: "output" };
+    expect(
+      collectValidationTests({ ...options, consoleCases: [], emptyRun: true }, require)?.summary,
+    ).toEqual(none as never);
   });
 
   test("keeps package-relative paths distinct and ignores immediately preceding default reports", () => {
@@ -464,7 +474,14 @@ describe("collectValidationTests", () => {
       },
       require,
     )!;
-    expect(report.summary).toEqual({ failed: 1, passed: 50_001, skipped: 0, source: "junit" });
+    expect(report.summary).toEqual({
+      failed: 1,
+      passed: 50_001,
+      skipped: 0,
+      source: "junit",
+      files: [["s.test.ts", 0, 1, 0]],
+      filesOmitted: true,
+    });
     expect(report.omitted).toBe(30_002);
     expect(report.tests.at(-1)?.name).toBe("late failure");
   });

@@ -141,9 +141,76 @@ describe("a Multi Review's Test step", () => {
     expect(multiReviewTestStepText({})).toBeNull();
     expect(multiReviewTestStepText({ testing: testing() })).toContain("have not run yet");
     expect(multiReviewTestStepText({ testing: testing({ active: true }) })).toContain("Choosing");
-    expect(multiReviewTestStepText({ testing: testing({ outcome: "passed" }) })).toStartWith(
-      "Tests passed",
+    // Nothing ran, which is not a pass.
+    expect(multiReviewTestStepText({ testing: testing({ outcome: "passed" }) })).toBe(
+      "No tests ran. This change needs no test.",
     );
+    const tests = {
+      ...newChangeTestState(),
+      status: "finished" as const,
+      items: [
+        {
+          id: "t1",
+          kind: "command" as const,
+          target: "cargo test",
+          addedBy: "prepare" as const,
+          reason: "",
+          status: "passed" as const,
+          runId: "run-1",
+          commandId: "test-01",
+        },
+      ],
+    };
+    const history = [
+      {
+        runId: "run-1",
+        iteration: 0,
+        status: "completed" as const,
+        headRef: "a".repeat(40),
+        startedAt: "2026-12-25T10:00:00.000Z",
+        commands: [
+          {
+            id: "test-01",
+            command: "cargo test",
+            status: "passed" as const,
+            exitCode: 0,
+            durationMs: 90_000,
+            testSummary: { passed: 46, failed: 0, skipped: 1, source: "output" as const },
+          },
+        ],
+      },
+    ];
+    expect(
+      multiReviewTestStepText({ testing: testing({ outcome: "passed", tests, history }) }),
+    ).toBe("Tests passed. 46 tests passed, 0 failed, 1 skipped. 1 suite passed. 90 seconds.");
+    const accepted = {
+      reason: "Known.",
+      acceptedAt: "2026-12-25T10:00:00.000Z",
+      headRef: "a".repeat(40),
+    };
+    expect(
+      multiReviewTestStepText({
+        testing: testing({
+          outcome: "passed",
+          tests: { ...tests, items: [{ ...tests.items[0]!, status: "failed", accepted }] },
+          history,
+        }),
+      }),
+    ).toBe(
+      "Tests ended. 46 tests passed, 0 failed, 1 skipped. 1 did not pass and was accepted by the user. 90 seconds.",
+    );
+    expect(
+      multiReviewTestStepText({
+        testing: testing({
+          outcome: "passed",
+          tests: {
+            ...tests,
+            noTestsReason: "Only a rename.",
+            items: [{ ...tests.items[0]!, kind: "check", runId: undefined, commandId: undefined }],
+          },
+        }),
+      }),
+    ).toBe("No tests ran. 1 check passed. Why no test ran: Only a rename.");
     expect(
       multiReviewTestStepText({ testing: testing({ outcome: "blocked", problem: "One failed." }) }),
     ).toBe("Tests are not passing. One failed.");

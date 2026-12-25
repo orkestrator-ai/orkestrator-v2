@@ -1,0 +1,10 @@
+   Compiling alpha v0.1.0 (/work/ws/alpha)
+   Compiling beta v0.1.0 (/work/ws/beta)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+     Running unittests src/lib.rs (target/debug/build/alpha/8c66ecfaffcea968/out/alpha-8c66ecfaffcea968)
+     Running unittests src/lib.rs (target/debug/build/beta/d5e00eee4c682242/out/beta-d5e00eee4c682242)
+error: test failed, to rerun pass `-p beta --lib`
+   Doc-tests alpha
+   Doc-tests beta
+error: 1 target failed:
+    `-p beta --lib`

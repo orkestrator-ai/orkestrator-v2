@@ -10,6 +10,7 @@ import {
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   requiresChangeTests,
+  splitSuiteDetail,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
@@ -21,6 +22,7 @@ import type {
   ReviewValidationTestCase,
   ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
+import { ranWithoutTests } from "@orkestrator/protocol/test-results";
 import type { ValidationFailureVerdict } from "@orkestrator/protocol/validation-failure-triage";
 import { MISSING_TOOL_LIMITATION, NO_TESTS_LIMITATION } from "./missing-tool.js";
 
@@ -121,16 +123,20 @@ function machineProblemOf(
   return run.error?.trim() || "The test runner stopped before this finished.";
 }
 
-/** Whether a command is known to have executed no test; undefined when nothing says. */
+/**
+ * Whether a command is known to have executed no test; undefined when nothing
+ * says. The shown counts read the same record (`test-results.ts`), so a command
+ * judged here to have run nothing is never shown as a pass.
+ */
 function ranNoTests(
   result: ReviewValidationResult,
   report?: ReviewValidationTestReport,
 ): boolean | undefined {
-  const summary = report?.summary;
-  if (result.testsRun || (summary && summary.passed + summary.failed > 0)) return false;
-  if (result.testsRun === 0) return true;
-  if (/\b(?:ran no tests|no tests ran)\b/i.test(result.limitation ?? "")) return true;
-  return summary && !summary.partial && summary.skipped > 0 ? true : undefined;
+  const testSummary = report?.summary ?? result.testSummary;
+  const known = ranWithoutTests({ ...result, ...(testSummary ? { testSummary } : {}) });
+  if (known !== undefined) return known;
+  // The counts could not be collected, but the worker saw the runner say it.
+  return /\b(?:ran no tests|no tests ran)\b/i.test(result.limitation ?? "") ? true : undefined;
 }
 export const UNKNOWN_COUNT = "How many tests ran is unknown.";
 
@@ -280,7 +286,7 @@ function settleCommand(
             ? `${failingNames(named)}${missing ? `. ${missing}` : ""}`
             : limitation === NO_TESTS_LIMITATION
               ? `${limitation}. Exit code ${result.exitCode}.`
-              : limitation || `Exit code ${result.exitCode}.`,
+              : limitation || `${none ? "Ran no tests. " : ""}Exit code ${result.exitCode}.`,
       });
     }
     return;
@@ -433,7 +439,7 @@ function splitSuiteFailure(
   }
   settle(suite, result, run, {
     status: "passed",
-    detail: `Every test passed except in ${failures.size} ${failures.size === 1 ? "file" : "files"}, listed separately.`,
+    detail: splitSuiteDetail(failures.size),
   });
 }
 

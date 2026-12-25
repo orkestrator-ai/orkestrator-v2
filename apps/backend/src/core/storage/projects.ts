@@ -742,6 +742,7 @@ export class ProjectsRepository {
           // same commit: work that ends during the removal may still record
           // itself until the project is gone, and refuses to after.
           this.repos.workHistory.deleteWorkHistoryForProject(projectId);
+          this.repos.keptTestResults.deleteKeptTestResultsForProject(projectId);
         });
       });
     } catch (error) {

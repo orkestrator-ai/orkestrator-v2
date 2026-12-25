@@ -8,7 +8,7 @@ import {
   type PipelineFlowModel,
   type PipelineFlowNode,
 } from "./pipeline-flow";
-import { laterPhaseLabel, laterStepTitle } from "./pipeline-test-step";
+import { laterPhaseLabel, laterStepTitle, runHasFailure } from "./pipeline-test-step";
 import {
   build,
   changeTests,
@@ -223,4 +223,12 @@ describe("a build that tests after its fixes", () => {
     expect(laterPhaseLabel(build({}), "preparing-package", "now")).toBeUndefined();
     expect(laterStepTitle(build({}), "prepare")).toBeUndefined();
   });
+});
+
+test("a command that ran no tests is a failure of the run only where checks are required", () => {
+  const [result] = validationRun({ status: "completed" }).results;
+  const results = [{ ...result!, status: "passed" as const, testsRun: 0, testSummary: undefined }];
+  expect(runHasFailure({ results }, true)).toBe(true);
+  expect(runHasFailure({ results }, false)).toBe(false);
+  expect(runHasFailure({ results: [{ ...results[0]!, testsRun: 3 }] }, true)).toBe(false);
 });

@@ -10,6 +10,10 @@
  */
 import type { ReviewValidationRun } from "./review-validation.js";
 import {
+  isReviewValidationTestSummary,
+  type ReviewValidationTestSummary,
+} from "./review-validation-tests.js";
+import {
   isValidationFailureSummary,
   type ValidationFailureSummary,
 } from "./validation-failure-triage.js";
@@ -17,8 +21,9 @@ import {
 /**
  * What an older forward pass's validation run keeps once a later pass
  * replaced `BuildPipeline.validationRun`: enough for its Prepare node's
- * chips and a read-only Tests view. Output is not kept; its files belong to
- * the environment and may not outlive the run.
+ * chips and a read-only Tests view with each command's test counts. Output is
+ * not in it: its files belong to the environment, and the end of it is kept
+ * apart (`docs/architecture/work-history.md`, "Kept test output").
  */
 export interface PipelineValidationSummary {
   /** The run's own id (`ReviewValidationRun.id`). */
@@ -56,6 +61,10 @@ export interface PipelineValidationCommandSummary {
   durationMs: number;
   /** Time it waited for the machine; absent when the run recorded none. */
   queuedMs?: number;
+  /** Tests the output reported running (`ReviewValidationResult.testsRun`). */
+  testsRun?: number;
+  /** Its test counts. Absent when the output gave none, or an older version kept the summary. */
+  testSummary?: ReviewValidationTestSummary;
 }
 
 /** The newest replaced validation runs a record keeps; older summaries are dropped. */
@@ -109,7 +118,9 @@ function isPipelineValidationCommandSummary(
     VALIDATION_RESULT_STATUSES.has(value.status as string) &&
     (value.exitCode === null || Number.isSafeInteger(value.exitCode)) &&
     isNonNegativeInteger(value.durationMs) &&
-    (value.queuedMs === undefined || isNonNegativeInteger(value.queuedMs))
+    (value.queuedMs === undefined || isNonNegativeInteger(value.queuedMs)) &&
+    (value.testsRun === undefined || isNonNegativeInteger(value.testsRun)) &&
+    (value.testSummary === undefined || isReviewValidationTestSummary(value.testSummary))
   );
 }
 

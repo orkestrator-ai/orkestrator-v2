@@ -3,6 +3,8 @@
  * (docs/architecture/work-history.md). The store is
  * `storage/work-history.ts`.
  */
+export { bounded, commandRan, summarizeKeptTests, withKeptOutput } from "./kept-tests.js";
+export { KeptTestOutputReader } from "./kept-test-output.js";
 export {
   lastActivityAt,
   reviewHasEnded,

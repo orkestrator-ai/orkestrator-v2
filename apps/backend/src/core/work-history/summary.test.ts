@@ -662,6 +662,21 @@ describe("a Multi Review", () => {
       expect(record.steps.at(-1)).toMatchObject({ step: "tests", result });
     });
 
+    test("counts what the user accepted apart from what passed", () => {
+      const tests = testItem("failed");
+      tests.items[0]!.accepted = {
+        reason: "Known.",
+        acceptedAt: minute(40),
+        headRef: "a".repeat(40),
+      };
+      expect(tested({ tests }).record.tests.selected).toMatchObject({
+        passed: 0,
+        failed: 0,
+        noResult: 0,
+        accepted: 1,
+      });
+    });
+
     test("keeps the runs its repairs replaced, each in its round", () => {
       const first = summarizeValidationRun(
         testRun("run-1", 6, 9, [

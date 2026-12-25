@@ -407,11 +407,23 @@ Verify, PR. `pipeline-test-step.ts` holds its wording and
   off and the one that finished what it left. Test also has a node when nothing
   had to run, and while the list is checked before the first run.
 - Test is complete once its results let the build go on, and failed when they
-  sent it back to Fix.
-- The newest Test node opens on the checked list
-  (`PipelineTestStep.tsx`): its size against the whole suite, why it has that
-  size, each entry with who added it, why, its result, time and any repeat,
-  and what was not covered. The run's commands and output follow.
+  sent it back to Fix. One that ran no test is grey and reads "No tests ran"
+  (`FlowNodeModel.neutral`): its state stays complete, so the edges still show
+  that the work went on.
+- Its face gives the test counts and the real commands, never an id such as
+  `test-01`; before anything ran, how many tests were chosen.
+- The newest Test node opens on the results
+  ([what they say](test-step.md#what-the-results-say)) with the reason when no
+  test ran (`TestResultsSummary.tsx`, `PipelineTestStep.tsx`). Below them are each
+  entry with its count, who added it, why, its result, time and any repeat, then
+  how the tests were chosen, against the size of the whole suite, and what was not
+  covered. The run's commands and output follow.
+- An earlier Test node leads with its own run's counts. A run recorded before
+  counts were kept reads unknown.
+- A build that paused or failed in this step opens on it (`stoppedAtTestStep`),
+  unless the user has picked another node. In the stacked column, where the
+  inspector is below every node, choosing Test also scrolls its results into view
+  (`useShowInspector`); Multi Review does the same.
 - Build and Fix show the report they handed over. Test offers "Restart tests"
   and no skip, and takes no message.
 - While the build is stopped at Test, each entry that blocks it offers **Accept
@@ -1262,7 +1274,12 @@ failed. Only a cancelled run that never shipped omits it.
 
 Its inspector (`PipelineNotesView`) shows the whole key information document
 (`KeyInformationDocument`, the same one the key information tab renders), led
-by **Needs a look** at the top, ahead of the at-a-glance tiles and the summary.
+by the **test results** the Test step recorded, with a button that opens that
+step (`PipelineNotesLead`). They come from the record, never from what an agent
+wrote, so the brief's own list of tests is then titled "Tests the agents noted"
+and gives no total. A build without a Test step has no such lead.
+
+**Needs a look** comes next, ahead of the at-a-glance tiles and the summary.
 It opens collapsed to its header and count; only the header toggles it, so the
 items inside stay selectable, and each mount starts collapsed again. With
 nothing flagged it is a one-line note instead. The list comes from `pipelineFollowUps`
@@ -1271,7 +1288,8 @@ nothing flagged it is a one-line note instead. The list comes from `pipelineFoll
 - criteria the newest live Verify marked `not-checked`, with what was missing;
 - the brief's `notDone` entries;
 - review issues still `open` or `partially-resolved`;
-- tests whose result is not `passed`.
+- tests whose result is not `passed`, unless the Test step has
+  [settled them](test-step.md#what-the-results-say).
 
 A double click on the node (Enter, or its "Open notes in a tab" action) opens
 the same reading on a full pane: the `key-information` tab with `view: "notes"`.

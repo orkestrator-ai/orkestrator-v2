@@ -2,7 +2,10 @@ import { defineConfig } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { reviewValidationRunOptions } from "../tests/playwright-review-validation";
+import {
+  reviewValidationOutputDir,
+  reviewValidationRunOptions,
+} from "../tests/playwright-review-validation";
 import { installPlaywrightRunnerSigterm } from "../tests/playwright-runner-sigterm";
 import { enterPrivateTestTmpdir } from "../tests/private-tmpdir";
 import { FIXTURE_OUT_DIR_ENV, FIXTURE_PREVIEW_IDENTITY_ENV } from "./fixture-server-identity";
@@ -129,7 +132,7 @@ export default defineConfig({
   // workers start, then watch for it to stop answering.
   globalSetup: "./fixture-server-setup.ts",
   metadata: { fixturePreviewIdentity },
-  outputDir: path.join(repositoryRoot, "output/playwright/test-results"),
+  outputDir: reviewValidationOutputDir(path.join(repositoryRoot, "output/playwright/test-results")),
   webServer: fixtureWebServer(),
   use: {
     baseURL,

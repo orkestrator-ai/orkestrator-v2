@@ -14,13 +14,20 @@ import {
   MAX_PIPELINE_VALIDATION_HISTORY,
   type PipelineValidationSummary,
 } from "./build-pipeline-validation-summary.js";
+import { changeTestSizeText, isChangeTestState, type ChangeTestState } from "./change-tests.js";
 import {
-  changeTestSizeText,
-  countChangeTests,
-  isChangeTestState,
-  type ChangeTestState,
-} from "./change-tests.js";
-import { isReviewPackageReference, type ReviewPackageReference } from "./review-workflow.js";
+  isReviewPackageReference,
+  type ReviewPackageReference,
+  type ReviewValidationRun,
+} from "./review-workflow.js";
+import {
+  noTestsReason,
+  ranNoTests,
+  recordedTestRuns,
+  testResults,
+  testResultsLine,
+  type TestResults,
+} from "./test-results.js";
 
 /** Rounds of fixing that failed tests may ask for before the user has to decide. */
 export const MULTI_REVIEW_MAX_TEST_REPAIRS = 3;
@@ -144,20 +151,48 @@ export function canRunMultiReviewTests(
   );
 }
 
-/** One line for a surface that shows no list: "Tests passed: 12 of 5,208 test files and 3 checks." */
-export function multiReviewTestStepText(workflow: Pick<TestedReview, "testing">): string | null {
+/** What the step's runs ran, or undefined while its list is empty. */
+export function multiReviewTestResults(
+  workflow: Pick<TestedReview, "testing"> & { validationRun?: ReviewValidationRun | undefined },
+): TestResults | undefined {
+  const { testing, validationRun } = workflow;
+  return testing?.tests?.items.length
+    ? testResults(testing.tests, recordedTestRuns(testing.history, validationRun))
+    : undefined;
+}
+
+/**
+ * What to call a Test step that let the review go on. Only tests that ran and
+ * that nobody had to accept are a pass.
+ */
+export function multiReviewTestsEnded(
+  workflow: Pick<TestedReview, "testing"> & { validationRun?: ReviewValidationRun | undefined },
+): "Tests passed" | "Tests ended" | "No tests ran" {
+  const results = multiReviewTestResults(workflow);
+  if (results?.accepted) return "Tests ended";
+  return !results || ranNoTests(results) ? "No tests ran" : "Tests passed";
+}
+
+/**
+ * One line for a surface that shows no list: "Tests passed. 27 tests passed, 0
+ * failed, 0 skipped. 3 checks passed. 90 seconds."
+ */
+export function multiReviewTestStepText(
+  workflow: Pick<TestedReview, "testing"> & { validationRun?: ReviewValidationRun | undefined },
+): string | null {
   const testing = workflow.testing;
   if (!testing) return null;
   const tests = testing.tests;
   const size = tests?.items.length ? changeTestSizeText(tests) : undefined;
   if (testing.active) return size ? `Testing ${size}.` : "Choosing the tests this change needs.";
   if (testing.outcome === "passed") {
-    const { preExisting, accepted } = tests
-      ? countChangeTests(tests)
-      : { preExisting: 0, accepted: 0 };
-    return `${accepted ? "Tests ended" : "Tests passed"}: ${size ?? "this change needs no test"}.${
-      preExisting ? ` ${preExisting} failed without this change too.` : ""
-    }${accepted ? ` ${accepted} did not pass and ${accepted === 1 ? "was" : "were"} accepted by you.` : ""}`;
+    const results = multiReviewTestResults(workflow);
+    if (!tests || !results) {
+      return `No tests ran. ${noTestsReason(tests) ?? "This change needs no test."}`;
+    }
+    const line = testResultsLine(tests, results);
+    if (results.tests.kind === "none") return line;
+    return `${multiReviewTestsEnded(workflow)}. ${line}`;
   }
   if (testing.outcome === "blocked") {
     return `Tests are not passing. ${testing.problem ?? ""}`.trim();

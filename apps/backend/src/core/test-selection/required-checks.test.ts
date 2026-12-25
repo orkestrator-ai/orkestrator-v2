@@ -626,6 +626,35 @@ describe("what counts as a pass", () => {
     expect(blockingChangeTestFailures(state).map((item) => item.target)).toEqual(["npm test"]);
   });
 
+  const none = { passed: 0, failed: 0, skipped: 0, source: "output" as const };
+  test.each([
+    ["cargo test missing", { testSummary: none }],
+    ["python3 -m unittest", { testSummary: none }],
+    ["pytest", { testSummary: { ...none, skipped: 3 } }],
+  ])("nor does %s with a count of nothing", (target, outcome) => {
+    const state = run((command) => (command === target ? outcome : {}), commandsOf(target));
+    expect(entry(state, target)).toMatchObject({ status: "failed", verdict: "undetermined" });
+    expect(entry(state, target).detail).toStartWith("Ran no tests.");
+  });
+
+  test("one that ran no tests and failed says both", () => {
+    const state = run((command) =>
+      command === "npm test" ? { status: "failed", exitCode: 5, testsRun: 0 } : {},
+    );
+    expect(entry(state, "npm test").detail).toStartWith("Ran no tests. Exit code 5.");
+  });
+
+  test("the summary gives the shared reason when no test was needed", () => {
+    const scan = scanOf(DOCS);
+    const { state } = checkTestList({ state: required(list([])), scan });
+    runAll(state, scan);
+    state.status = "finished";
+    expect(summarizeTestResults(state)).toMatchObject({
+      outcome: "no-tests",
+      noTestsReason: "Only documentation changed, so no code test runs.",
+    });
+  });
+
   test("nor does a listed file in a run without tests", () => {
     const state = run(
       (command) => (command.startsWith("bun test") ? { testsRun: 0 } : {}),

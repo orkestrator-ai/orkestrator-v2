@@ -558,7 +558,7 @@ describe("ReviewValidationStatus", () => {
 
     const row = screen.getByText("bun run check").closest("tr")!;
     expect(row.querySelector("[data-slot='validation-test-counts']")?.textContent).toBe(
-      "1 failed · 1 passed",
+      "1 failed · 1 passed · 0 skipped",
     );
     const toggle = screen.getByRole("button", { name: "Show tests for bun run check" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");

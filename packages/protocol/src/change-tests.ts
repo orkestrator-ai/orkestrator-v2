@@ -477,6 +477,26 @@ export function isSkippedTestFile(item: ChangeTestItem): boolean {
   return item.kind === "file" && item.status === "skipped";
 }
 
+const SPLIT_SUITE = "Every test passed except in ";
+
+/** What a failed suite says once the files that failed in it are entries of their own. */
+export function splitSuiteDetail(files: number): string {
+  return `${SPLIT_SUITE}${files} ${files === 1 ? "file" : "files"}, listed separately.`;
+}
+
+/**
+ * Whether a suite marked as passed really passed as a whole: the files that
+ * failed in it are listed on their own, and one of them may still be open.
+ */
+export function suitePassedWhole(state: ChangeTestState, item: ChangeTestItem): boolean {
+  return (
+    item.status === "passed" &&
+    (item.kind !== "command" ||
+      !item.detail?.startsWith(SPLIT_SUITE) ||
+      state.items.every((entry) => entry.kind !== "file" || entry.status === "passed"))
+  );
+}
+
 /**
  * Whether an entry is a command of the ticket that Orkestrator may not or
  * cannot run as written, so it never started. Only the user can settle one.

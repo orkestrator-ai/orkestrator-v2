@@ -22,6 +22,7 @@ import {
   multiReviewFailedAfterReport,
   multiReviewStepSessionAccess,
   multiReviewTestStepText,
+  multiReviewTestsEnded,
   type MultiReviewPhase,
   type MultiReviewRewindStep,
   type MultiReviewSkippableStep,
@@ -77,6 +78,7 @@ import {
   StepTranscriptTail,
 } from "./MultiReviewInspector";
 import { defaultFlowSelection, latestActivityAt } from "@/components/flow-graph/flow-graph-model";
+import { useShowInspector } from "@/components/flow-graph/use-show-inspector";
 import { InspectorTranscriptTabs, type InspectorBodyTab } from "./MultiReviewInspectorViews";
 import {
   flowPendingLabel,
@@ -277,7 +279,7 @@ function AutoPrLaunchNotice({
 }: {
   launch: NonNullable<MultiReviewWorkflow["autoPrLaunch"]>;
   graphEngine: boolean;
-  tested: boolean;
+  tested: ReturnType<typeof multiReviewTestsEnded> | undefined;
 }) {
   const notice = autoPrLaunchNotice(launch, graphEngine, tested);
   return (
@@ -650,6 +652,7 @@ function MultiReviewOverviewTab({
   /** The tab's root, which the graph's fullscreen covers. */
   const [tabRoot, setTabRoot] = useState<HTMLDivElement | null>(null);
   const panelId = useId();
+  const showInspector = useShowInspector(panelId);
   const mountedRef = useRef(false);
   const isActiveRef = useRef(isActive);
 
@@ -1647,7 +1650,11 @@ function MultiReviewOverviewTab({
   });
   const canOpenPrTab = workflow.autoPrLaunch?.state === "launched" && prTabOpen;
   const prLaunchNotice = currentPrLaunch
-    ? autoPrLaunchNotice(currentPrLaunch, graphOpensPr, testView !== null).text
+    ? autoPrLaunchNotice(
+        currentPrLaunch,
+        graphOpensPr,
+        testView ? multiReviewTestsEnded(workflow) : undefined,
+      ).text
     : null;
   const prView: MultiReviewFlowNodeView = {
     node: {
@@ -2205,7 +2212,7 @@ function MultiReviewOverviewTab({
         key="auto-pr"
         launch={workflow.autoPrLaunch}
         graphEngine={graphOpensPr}
-        tested={testView !== null}
+        tested={testView ? multiReviewTestsEnded(workflow) : undefined}
       />,
     );
   }
@@ -2288,7 +2295,10 @@ function MultiReviewOverviewTab({
                 reviewLabel={reviewerColumnLabel(workflow.reviewers)}
                 reviewTitle={reviewerProgressSummary(workflow.reviewers)}
                 selectedId={selected.node.id}
-                onSelect={setSelectedNodeId}
+                onSelect={(id) => {
+                  setSelectedNodeId(id);
+                  if (id === testView?.node.id) showInspector();
+                }}
                 panelId={panelId}
                 viewKey={workflow.id}
                 fullscreenContainer={tabRoot}

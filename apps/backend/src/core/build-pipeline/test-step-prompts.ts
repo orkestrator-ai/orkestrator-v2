@@ -285,15 +285,14 @@ export function verifyTestedChangePrompt(input: {
     .join("\n\n");
 }
 
-/** Exceptions a reader of the pull request has to see, whatever else is shortened. */
+/**
+ * Exceptions a reader of the pull request has to see, whatever else is
+ * shortened. That no test ran, and why, is in `pullRequestResultRule`.
+ */
 function exceptionRules(state: ChangeTestState): string {
-  const accepted = state.items.some((item) => item.accepted)
+  return state.items.some((item) => item.accepted)
     ? ' Under a line "Accepted by the user", list every `acceptedByUser` entry on its own, copied word for word with its reason, time and commit. None of them passed, so never count one as passed.'
     : "";
-  const reason = state.noTestsReason
-    ? " No test ran for this change: say so first, and copy `noTestsReason` word for word."
-    : "";
-  return accepted + reason;
 }
 
 /** What the PR stage reports about tests, instead of running or omitting them. */

@@ -1142,7 +1142,10 @@ when an affected leaf cannot supply enough evidence. The model is in
   uncertain write.
 - A disconnected machine keeps its last pending list in every client, so an
   open review and its edits survive the outage; only a machine removed from
-  the fleet takes its requests out of the queue. Each row is checked on its
+  the fleet takes its requests out of the queue. A request also leaves every
+  client's queue at its own deadline (`expiresAt`), connected or not: the owner
+  expires it only when it is next asked and announces nothing, so the client
+  keeps the time and then reads the owner's list again. Each row is checked on its
   own (`apps/web/src/lib/portal/action-request-rows.ts`): a kind the client
   does not know, or a record its review cannot render, is announced and never
   offered for approval, while the other requests stay reviewable. The
@@ -1156,6 +1159,32 @@ when an affected leaf cannot supply enough evidence. The model is in
   the request (`NodeActionRequests`, `unavailable`), refuses it with
   `route-unavailable` and lists the reason as `approvalUnavailable`; the
   client offers only a rejection.
+- Every pending deletion, single or batch, from every connected machine shares
+  one popup (`DeletionRequestsDialog`), whatever order the requests arrived in.
+  Other kinds keep their own popups, and deletions waiting behind one are still
+  shown together.
+  - Each environment is listed once with its project, machine and warnings,
+    even when two requests name it. If one of them carries no preview, the row
+    says "Status unknown" beside whatever the others read.
+  - The tick box covers what was listed when it was ticked. A request that
+    arrives later joins the list and clears it, as does one that could not be
+    approved then and now can, so nothing is deleted that the user had not
+    seen. One press then approves every listed request on the
+    machine that holds it.
+  - A request with an `approvalUnavailable` reason, or whose environments could
+    all not be verified, is listed apart and can only be rejected. One that
+    names an environment already listed points at that row. Cancel rejects
+    every listed request, those included.
+  - The window sends one approval at a time for each machine and two in all
+    (`apps/web/src/lib/portal/deletion-requests.ts`), and machines take turns.
+    Each approval holds an HTTP request until its deletions finish, so more
+    would use up a plain-HTTP browser's connections
+    ([budget](remote-gateway.md#browser-connection-capacity)). A batch still
+    deletes up to four environments at once on its owner.
+  - Requests that would delete the same environment follow each other: the later
+    one finds it gone. One with a preview goes first. If its owner refuses it,
+    the one without a preview is not sent and stays pending. One message reports the whole press and names each
+    environment that was not deleted, with the reason.
 - Batch deletions (`delete-environments`) check routes per target, so losing one
   route does not block the rest. This distinct kind keeps clients that cannot
   show the batch details from offering approval. The owner looks up each
@@ -1170,7 +1199,12 @@ when an affected leaf cannot supply enough evidence. The model is in
   (kept outcomes, the write in flight `outcome-unknown`, the rest
   `not-attempted`), sends its one mail and never replays a write. An approved
   single deletion a restart interrupted settles as `outcome-unknown`. One mail
-  lists all outcomes. A single deletion keeps its original route check.
+  lists all outcomes. A single deletion keeps its original route check. The
+  owner stores the same preview for it, and on approval refuses a project, a name
+  or a warning the preview did not show. A single deletion the owner could not
+  read, or one stored by an older release, has no preview: its status is shown as
+  unknown and there is nothing to compare on approval. One whose environment has
+  already gone settles as `stale`.
 - A coordinator never creates a project on a leaf without asking.
   `request_project_on_node` (with an optional location and suggested files)
   creates a request the user reviews in the same copy dialog, where the

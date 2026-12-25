@@ -95,6 +95,19 @@ describe("counting the tests a validation command ran", () => {
     }
   });
 
+  test("says when an empty result may be only a part of the command", () => {
+    const partial = (command: string, output = "") => scan(command, [[0, output]]).mayBePartial;
+    // These end every test program with its totals, so an empty total is the whole answer.
+    expect(partial("cargo test --workspace")).toBeUndefined();
+    expect(partial("cargo test -p a && python3 -m unittest")).toBeUndefined();
+    expect(partial("python3 -m unittest && npm test")).toBe(true);
+    expect(partial("npm test --workspaces")).toBe(true);
+    expect(partial("go test ./...", "ok  \texample.com/a\t0.01s\n")).toBe(true);
+    expect(partial("go test ./...", "ok  \texample.com/a\t0.01s [no tests to run]\n")).toBe(
+      undefined,
+    );
+  });
+
   test("recognizes Bun's quiet empty-filter result", () => {
     const result = scan("bun test ./a.test.ts --pass-with-no-tests", [
       [1, 'Test filter "./a.test.ts" had no matches\n'],

@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1216,
-    "defined": 1216,
+    "commands": 1217,
+    "defined": 1217,
     "untyped": 0,
     "events": 49
   },
@@ -6424,6 +6424,15 @@
       "argsDigest": "sha256:cefa532778bb66f5dae043ab276f6406ec3c8bb1df5c3f14a7bf04292b2fafc5",
       "resultDigest": "sha256:c03d2956fcba1937a3ec1f53092569069bdee2bdb8cba0fb1d0bbb4952d40cc9"
     },
+    "list_kept_test_results": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:d3e62da3a7e85e2447c61b4f8eefdca6f6cebc8c85f6ffc2531208529a1ba1b5",
+      "resultDigest": "sha256:df92db528210e81723ec61f52324f08352e5669fc64bccc4d51cd0c2af144912"
+    },
     "list_machine_agent_accounts": {
       "domain": "accounts",
       "since": 1,
@@ -6611,7 +6620,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:a318744fd5ce41c00880404ea976918060f2fb4355f983e90301ab530c641524",
-      "resultDigest": "sha256:9aed8a588350464bf6959f2ed0819a7739dac269300d25082ec5e762c41f09f7"
+      "resultDigest": "sha256:5a1935c4a20daff6d27563bcd2de24b0121736b24939a3dcfdf88191838fac90"
     },
     "list_recovery_copies": {
       "domain": "environments",

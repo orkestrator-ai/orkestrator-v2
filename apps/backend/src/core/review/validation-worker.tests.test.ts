@@ -69,8 +69,20 @@ test("records each command's tests from its JUnit report or its printed lines", 
   const done = await completed(root, run);
   expect(isReviewValidationRun(done)).toBe(true);
   expect(done.results.map((result) => [result.status, result.testSummary])).toEqual([
-    ["passed", { passed: 1, failed: 0, skipped: 1, source: "junit" }],
-    ["failed", { passed: 1, failed: 1, skipped: 0, source: "output" }],
+    [
+      "passed",
+      {
+        passed: 1,
+        failed: 0,
+        skipped: 1,
+        source: "junit",
+        files: [["mixed.test.ts", 1, 0, 1]],
+      },
+    ],
+    [
+      "failed",
+      { passed: 1, failed: 1, skipped: 0, source: "output", files: [["a.test.ts", 1, 1, 0]] },
+    ],
     ["passed", undefined],
   ]);
 
@@ -100,6 +112,31 @@ test("records each command's tests from its JUnit report or its printed lines", 
   expect(
     JSON.parse(await readFile(path.join(directory, "validation-02.tests.json"), "utf8")).version,
   ).toBe(1);
+});
+
+test("a Rust or Python command that ran nothing is recorded as such, a part of one is not", async () => {
+  const fixtures = path.join(import.meta.dir, "fixtures/test-output");
+  const { root, run } = await fixture([
+    command("cargo", "PATH=./bin:$PATH cargo test nothing"),
+    command("unittest", "PATH=./bin:$PATH python3 -m unittest nothing"),
+    command("beside", "PATH=./bin:$PATH python3 -m unittest nothing && ./bin/more-tests"),
+  ]);
+  // Stand-ins that print what the real runners printed.
+  const script = (name: string, text: string) =>
+    writeFile(path.join(root, "bin", name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  await mkdir(path.join(root, "bin"));
+  await script(
+    "cargo",
+    `cat '${fixtures}/cargo-filter-none.stderr.txt' >&2; cat '${fixtures}/cargo-filter-none.stdout.txt'`,
+  );
+  await script("python3", `cat '${fixtures}/unittest-none.stderr.txt' >&2`);
+  await script("more-tests", "echo done");
+  const done = await completed(root, run);
+  const none = { passed: 0, failed: 0, skipped: 0 };
+  expect(done.results.map((result) => result.status)).toEqual(["passed", "passed", "passed"]);
+  expect(done.results[0]!.testSummary).toMatchObject(none);
+  expect(done.results[1]!.testSummary).toMatchObject(none);
+  expect(done.results[2]!.testSummary).toBeUndefined();
 });
 
 test("a subsequent command cannot inherit unchanged default XML from its predecessor", async () => {

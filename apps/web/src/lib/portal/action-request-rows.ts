@@ -42,7 +42,7 @@ const TARGET_TEXT = [
   "accountId",
   "accountLabel",
 ] as const;
-const ROW_TEXT = ["reason", "askedBecause", "approvalUnavailable", "state"] as const;
+const ROW_TEXT = ["reason", "askedBecause", "approvalUnavailable", "state", "expiresAt"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -64,27 +64,39 @@ function validTarget(value: unknown): boolean {
   );
 }
 
+/** The warnings an owner read for one environment. */
+function validDeletion(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { running, openPr, uncommitted, unavailable } = value;
+  return (
+    typeof running === "boolean" &&
+    typeof openPr === "boolean" &&
+    (uncommitted === null || typeof uncommitted === "boolean") &&
+    optionalText(unavailable)
+  );
+}
+
 /** The data each kind's review renders, checked before it can reach a dialog. */
 function validKindData(row: Record<string, unknown>, kind: string): boolean {
   switch (kind) {
+    case "delete-environment":
+      // An older owner sends no warnings for a single deletion.
+      return (row.targets as Record<string, unknown>[]).every(
+        (target) => target.deletion === undefined || validDeletion(target.deletion),
+      );
     case "delete-environments":
       return (
         Array.isArray(row.targets) &&
         row.targets.length >= 2 &&
         row.targets.length <= MAX_ENVIRONMENT_DELETIONS &&
-        row.targets.every((target: unknown) => {
-          if (!isRecord(target) || !isRecord(target.deletion)) return false;
-          const { running, openPr, uncommitted, unavailable } = target.deletion;
-          return (
+        row.targets.every(
+          (target: unknown) =>
+            isRecord(target) &&
             ["nodeId", "nodeName", "environmentId", "environmentName", "projectName"].every(
               (key) => typeof target[key] === "string" && target[key].trim().length > 0,
             ) &&
-            typeof running === "boolean" &&
-            typeof openPr === "boolean" &&
-            (uncommitted === null || typeof uncommitted === "boolean") &&
-            optionalText(unavailable)
-          );
-        })
+            validDeletion(target.deletion),
+        )
       );
     case "update-agents-md":
       return (

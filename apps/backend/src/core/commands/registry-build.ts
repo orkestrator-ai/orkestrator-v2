@@ -26,6 +26,7 @@ import {
   getBuildPipelineWorkerTranscriptCommand,
   launchBuildPipelineCommand,
   listBuildPipelinesCommand,
+  listKeptTestResultsCommand,
   listRecentWorkCommand,
   pauseBuildPipelineCommand,
   previewBuildPipelineCodeRewindCommand,
@@ -484,6 +485,13 @@ export function registerBuildPipelineCommands(
   );
   register(listRecentWorkCommand, ({ projectId, ...query }, { storage }) =>
     storage.workHistory.listRecentWork(asNonBlankString(projectId, "projectId"), query),
+  );
+  register(listKeptTestResultsCommand, ({ projectId, ticketId, before }, { storage }) =>
+    storage.keptTestResults.listKeptTestResults(
+      asNonBlankString(projectId, "projectId"),
+      asNonBlankString(ticketId, "ticketId"),
+      before,
+    ),
   );
   register(listBuildPipelinesCommand, async (args, { storage }) =>
     conditionalManifestSnapshot(args, storage, "build-pipeline", async () => {

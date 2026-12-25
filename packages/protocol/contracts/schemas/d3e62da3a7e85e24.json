@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:d3e62da3a7e85e2447c61b4f8eefdca6f6cebc8c85f6ffc2531208529a1ba1b5",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "before": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "ticketId": {
+          "type": "string"
+        }
+      },
+      "required": ["projectId", "ticketId"],
+      "type": "object"
+    }
+  }
+}

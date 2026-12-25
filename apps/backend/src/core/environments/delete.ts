@@ -135,6 +135,9 @@ export async function deleteEnvironment(
       revokeEnvironmentCredentials(context, environmentId);
       await context.suborks?.deleteEnvironment(environmentId);
       await stopEnvironmentReviewValidation(environmentId, context);
+      // The end of each test command's output outlives the files removed below.
+      if (environment)
+        await context.keptTestOutput?.captureEnvironment(environmentId, environment.projectId);
       await stopEnvironmentExecWorkers(environmentId, context);
       // The user's `!` commands run in the worktree too.
       await context.userCommands?.terminateForEnvironment(environmentId);

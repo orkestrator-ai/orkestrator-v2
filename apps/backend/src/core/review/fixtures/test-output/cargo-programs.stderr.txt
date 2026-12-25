@@ -1,0 +1,7 @@
+   Compiling shelf v0.1.0 (/work/shelf)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running unittests src/lib.rs (target/debug/build/shelf/1f02959132b88779/out/shelf-1f02959132b88779)
+     Running unittests src/main.rs (target/debug/build/shelf/68f29434910b4526/out/shelf-68f29434910b4526)
+     Running tests/borrow.rs (target/debug/build/shelf/b2013d3e43ba32fe/out/borrow-b2013d3e43ba32fe)
+     Running tests/returns.rs (target/debug/build/shelf/b2776612d417144a/out/returns-b2776612d417144a)
+   Doc-tests shelf

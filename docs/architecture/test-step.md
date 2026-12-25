@@ -345,13 +345,63 @@ way past a required check.
 
 In a build, the pipeline view draws Test between Fix and Verify and names both repair
 stages Fix ([build pipeline view](build-pipeline-view.md#a-build-that-tests-after-its-fixes)).
-The step's panel lists every entry with who added it, why, its result, its time
-and any repeat, then what was not covered. Coordinators get the counts and the
-checks the user accepted in build status, completion messages and workflow
-summaries.
+The step's panel leads with [how many tests ran](#what-the-results-say), then
+lists every entry with its own count, who added it, why, its result, its time
+and any repeat, then how the tests were chosen and what was not covered. The same
+results open the build's Notes. Coordinators get them in build status, completion
+messages and workflow summaries, with the checks the user accepted.
 
 The [built-in graph templates](graphs.md) have the same orders with two
 differences: an agent plans the tests, and no list is checked.
+
+### What the results say
+
+`packages/protocol/src/test-results.ts` reads the list and the recorded runs once
+for every surface: "27 tests passed, 0 failed, 0 skipped. 1 suite and 3 checks
+passed. 90 seconds." The list alone cannot say it: it names files and suites, and
+one suite can hold a thousand tests.
+
+- **Counts come from each command's own output or report**
+  (`review/validation-test-cases.ts`, `validation-test-programs.ts`), which are
+  read for Bun, Jest, Vitest, Playwright, Go, `cargo test` and nextest, pytest
+  and Python's unittest. A command that runs several test programs is the sum of
+  them.
+- **Unknown is not zero.** "No tests ran" is only said when the runner said so or
+  nothing had to run. Output without a count reads "Number of tests unknown", one
+  that shows only part of it "At least …". No number is guessed. A record of an
+  older version or machine has no counts and reads unknown. While a test still
+  waits and only checks have ended, it reads "No test has a result yet".
+- **Each test counts once.** A command that settled many entries is added once,
+  and a file that ran again after a fix counts with its last result. When an
+  earlier result does not say what that file gave, or lists several paths that
+  could be it, the total is unknown.
+- **No tests ran is not a pass.** The Test node is grey, not green, and the step
+  gives the reason: the one the agent gave, or that the chosen tests ran and
+  found nothing. A note about how the list was made is a reason only when the
+  list has no test. The reason has one source, `noTestsReason` in
+  `test-results.ts`: what the check of the list recorded comes first. A listed
+  command that ran none [fails](#what-a-result-settles) and reads "ran no tests";
+  `ranWithoutTests` decides both, so the step and what is shown cannot disagree. An
+  empty part beside a part without a count is unknown, not zero, except for
+  `cargo`, pytest and unittest, which end every program with its totals.
+- **What the user accepted** is counted apart, never as passed: "1 did not pass and
+  was accepted by the user." The results are then amber, not green, on the Test
+  node, in Notes, in the kept results and in the pull request.
+- **What stops the step** has its own words: a command of the ticket "waiting for
+  the user", and an entry "stopped by a problem on this machine".
+- **An unfamiliar result**, from a newer version, is shown in its own words and
+  counted by them, never as passed.
+
+**The pull request** states this result once, in these words
+(`pullRequestResultRule`). A warning in an agent's notes that the step has since
+settled, such as "unit tests were left to the Test step", is left out of the
+notes' follow-ups and the pull request (`settled-test-warnings.ts`). Each file,
+command, whole suite and kind of check it names, in its text or its detail, has
+to have passed, and a check never answers for a test. A suite whose failed files
+are listed apart has passed only once they have. What it does not name it has
+to say it left to the step, and then every entry of the step has to have passed.
+A failure whose cause is unclear or that the user accepted is no pass.
+Anything else stays.
 
 ## Multi Review
 

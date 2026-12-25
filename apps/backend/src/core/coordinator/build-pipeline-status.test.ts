@@ -51,8 +51,10 @@ describe("the tests of a completed build", () => {
     expect(details({ status: "failed", accepted })).toContain(
       "1 did not pass and was accepted by the user.",
     );
-    expect(details(null, "Only a rename.")).toContain("No test ran for this change");
-    expect(details({})).not.toMatch(/accepted|No test ran/);
+    expect(details(null, "Only a rename.")).toContain(
+      "Tests: No tests ran. Why no test ran: Only a rename.",
+    );
+    expect(details({})).not.toMatch(/accepted|no tests? ran/i);
   });
 });
 

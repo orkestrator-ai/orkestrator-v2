@@ -6,7 +6,6 @@ import {
   type BuildPipelineKeyInformation,
 } from "@orkestrator/protocol/build-pipeline-key-information";
 import type { BuildPipelineSource } from "@orkestrator/protocol/build-pipeline";
-import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
 import { Button } from "@/components/ui/button";
 import { openInBrowser } from "@/lib/backend";
 import { isBuildPipelineDetailOmitted } from "@/lib/build-pipeline-persistence";
@@ -36,7 +35,8 @@ import {
   verificationVerdict,
   WorkDoneList,
 } from "./key-information-tab-sections";
-import { PipelineNeedsALook } from "./PipelineNeedsALook";
+import { usePinTestStep } from "./pipeline-flow-pin";
+import { hasRecordedTests, PipelineNotesLead } from "./PipelineRecordedTests";
 
 interface SectionEntry {
   key: string;
@@ -109,6 +109,7 @@ const TILE_TONE: Record<SummaryTile["tone"], string> = {
 export function PipelineKeyInformationTab({ data }: { data: KeyInformationTabData }) {
   const pipeline = useBuildPipelineStore((state) => state.pipelines.get(data.pipelineId));
   const scope = useNodeScope();
+  const pinTestStep = usePinTestStep();
   const notes = data.view === "notes";
   const subject = notes ? "notes" : "key information";
   const Icon = notes ? StickyNote : FileText;
@@ -211,7 +212,22 @@ export function PipelineKeyInformationTab({ data }: { data: KeyInformationTabDat
         <KeyInformationDocument
           keyInformation={pipeline.keyInformation}
           scrollRef={scrollRef}
-          lead={notes ? <PipelineNeedsALook followUps={pipelineFollowUps(pipeline)} /> : undefined}
+          lead={
+            notes ? (
+              <PipelineNotesLead
+                pipeline={pipeline}
+                onShowTests={
+                  buildTab
+                    ? () => {
+                        pinTestStep(pipeline);
+                        openPipeline();
+                      }
+                    : undefined
+                }
+              />
+            ) : undefined
+          }
+          testsRecorded={notes && hasRecordedTests(pipeline)}
         />
       </div>
     </div>
@@ -226,11 +242,17 @@ export function KeyInformationDocument({
   keyInformation: info,
   scrollRef,
   lead,
+  testsRecorded = false,
   singleColumn = false,
 }: {
   keyInformation: BuildPipelineKeyInformation | undefined;
   scrollRef: RefObject<HTMLDivElement | null>;
   lead?: ReactNode;
+  /**
+   * `lead` holds the Test step's results, so the agents' own list of tests is
+   * named as theirs and gives no total of its own.
+   */
+  testsRecorded?: boolean;
   /**
    * One section per row whatever the width (Context and Solution are not
    * paired), with the section list from a narrower width: the ticket view's
@@ -258,6 +280,7 @@ export function KeyInformationDocument({
       info={info}
       scrollRef={scrollRef}
       lead={lead}
+      testsRecorded={testsRecorded}
       singleColumn={singleColumn}
     />
   );
@@ -267,11 +290,13 @@ function KeyInformationContents({
   info,
   scrollRef,
   lead,
+  testsRecorded,
   singleColumn,
 }: {
   info: BuildPipelineKeyInformation;
   scrollRef: RefObject<HTMLDivElement | null>;
   lead?: ReactNode;
+  testsRecorded: boolean;
   singleColumn: boolean;
 }) {
   const navRef = useRef<HTMLUListElement>(null);
@@ -282,7 +307,7 @@ function KeyInformationContents({
   >((latest, entry) => (!latest || entry.round > latest.round ? entry : latest), undefined);
 
   const tiles: SummaryTile[] = [];
-  if (info.tests.length > 0) {
+  if (info.tests.length > 0 && !testsRecorded) {
     tiles.push({
       key: "tests",
       label: "Tests",
@@ -387,8 +412,9 @@ function KeyInformationContents({
   if (info.tests.length > 0) {
     sections.push({
       key: "tests",
-      title: "Tests",
-      meta: `${tests.passed} of ${info.tests.length} passed`,
+      title: testsRecorded ? "Tests the agents noted" : "Tests",
+      navTitle: "Tests",
+      meta: testsRecorded ? undefined : `${tests.passed} of ${info.tests.length} passed`,
       body: <TestsTable tests={info.tests} />,
     });
   }

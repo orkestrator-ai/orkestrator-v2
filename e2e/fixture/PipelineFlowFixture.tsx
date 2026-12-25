@@ -18,7 +18,13 @@ import { useConfigStore } from "../../apps/web/src/stores/configStore";
 import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore";
 import { useKanbanStore } from "../../apps/web/src/stores/kanbanStore";
 import { TEST_STRUCTURED_REVIEW_REPORT } from "../../apps/web/src/components/build-pipeline/structured-review-test-fixture";
-import { blockedTestPipeline, skippedTestPipeline, testsLastPipeline } from "./tests-last-pipeline";
+import {
+  blockedTestPipeline,
+  skippedTestPipeline,
+  testsLastPipeline,
+  twiceTestedPipeline,
+  untestedPipeline,
+} from "./tests-last-pipeline";
 import { keyInformation } from "../../apps/web/src/components/build-pipeline/key-information-test-fixture";
 import { validationRun } from "../../apps/web/src/components/build-pipeline/pipeline-test-fixture";
 import { usePrMonitorStore } from "../../apps/web/src/stores/prMonitorStore";
@@ -53,8 +59,10 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  *   "Restart reviewer" with the rewind the real one records.
  * - `tests-last`: a finished build that ran its listed tests after a clean
  *   review; `tests-last-running` is in its Test step after a repair, and
- *   `tests-last-skipped` is paused on a test file that skipped itself, and
- *   `tests-last-blocked` on a failed check the user can accept.
+ *   `tests-last-skipped` is paused on a test file that skipped itself;
+ *   `tests-last-blocked` on a failed check the user can accept;
+ *   `tests-last-none` needed no test; `tests-last-twice` ran a failing suite
+ *   again after a fix.
  * - `error-notice`: a failed pipeline with multi-line diagnostics.
  *   `&unbrokenError` starts with a single long error token instead.
  *
@@ -516,6 +524,8 @@ function scenario(): BuildPipeline {
   }
   if (name === "tests-last-skipped") return base(skippedTestPipeline(stage, at));
   if (name === "tests-last-blocked") return base(blockedTestPipeline(stage, at));
+  if (name === "tests-last-none") return base(untestedPipeline(stage, at));
+  if (name === "tests-last-twice") return base(twiceTestedPipeline(stage, at));
   if (name === "reviewer-rerun") return reviewerRerun();
   if (name === "validation-history") return validationHistory();
   if (name === "nested-rewinds") return nestedRewinds();

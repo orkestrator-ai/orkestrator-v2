@@ -11,6 +11,7 @@ import {
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { noTestsReason } from "@orkestrator/protocol/test-results";
 import { UNKNOWN_COUNT } from "./settle.js";
 
 /** Entries of one kind a prompt spells out before it counts the rest. */
@@ -167,7 +168,9 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
   const accepted = state.items.filter((item) => item.accepted);
   // Every one is named, however many there are.
   if (accepted.length > 0) summary.acceptedByUser = accepted.map(acceptedText);
-  if (state.noTestsReason) summary.noTestsReason = state.noTestsReason;
+  const reason =
+    state.noTestsReason ?? (summary.outcome === "no-tests" ? noTestsReason(state) : undefined);
+  if (reason) summary.noTestsReason = reason;
   if (omitted > 0) summary.omitted = omitted;
   return summary;
 }

@@ -1,0 +1,6 @@
+============================= test session starts ==============================
+platform linux -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py
+collected 27 items / 27 deselected / 0 selected
+
+============================ 27 deselected in 0.01s ============================

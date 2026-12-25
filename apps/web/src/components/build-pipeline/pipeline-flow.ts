@@ -591,6 +591,11 @@ interface ReviewPass {
   closed: boolean;
 }
 
+/** The newest Test step the build has reached, or undefined. */
+export function testStepNodeId(model: Pick<PipelineFlowModel, "nodes">): string | undefined {
+  return model.nodes.findLast((node) => node.testStep && !node.superseded && !node.placeholder)?.id;
+}
+
 /**
  * Projects a pipeline record onto the flow graph.
  *
@@ -810,6 +815,7 @@ export function pipelineFlowModel(
     const outcome = validationOutcome(run);
     return outcome === "passed" ? "complete" : outcome === "cancelled" ? "cancelled" : "failed";
   }
+  const required = pipeline.testRules === "required";
   /** An earlier pass's checks on the live line: on its Prepare node, or one of their own. */
   function placeArchived(summary: ValidationSummary) {
     const run = validationRunFromSummary(summary);
@@ -817,7 +823,7 @@ export function pipelineFlowModel(
     const error = run.status === "failed" ? run.error : undefined;
     if (later) {
       placeTestNode(`validation:${run.id}`, {
-        state: state === "complete" && runHasFailure(run) ? "failed" : state,
+        state: state === "complete" && runHasFailure(run, required) ? "failed" : state,
         hasValidation: true,
         validationRun: run,
         startedAt: run.startedAt,
@@ -1056,7 +1062,7 @@ export function pipelineFlowModel(
             (changeTestsPassed(pipeline.changeTests)
               ? "complete"
               : validationState === "complete" &&
-                  (pipeline.changeTests?.status === "finished" || runHasFailure(run))
+                  (pipeline.changeTests?.status === "finished" || runHasFailure(run, required))
                 ? "failed"
                 : validationState),
           hasValidation: true,

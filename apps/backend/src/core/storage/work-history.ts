@@ -99,52 +99,106 @@ export class WorkHistoryRepository {
 
   /** Records a build that a save just left finished; any other save does nothing. */
   async noteBuildSaved(record: PersistedBuildPipeline): Promise<void> {
-    if (buildHasEnded(phaseOf(record.snapshot))) {
-      await this.attempt("build", record.id, () => this.recordBuild(record));
-    }
+    const ended = buildHasEnded(phaseOf(record.snapshot));
+    if (ended || !this.repos.keptTestResults.isSettled(record.snapshot))
+      await this.noteBuild(record, ended);
   }
 
   /** Records builds about to be deleted, unfinished ones as `stopped`. */
   async noteBuildsDeleted(records: readonly PersistedBuildPipeline[]): Promise<void> {
-    for (const record of records) {
-      await this.attempt("build", record.id, () => this.recordBuild(record));
-    }
+    for (const record of records) await this.noteBuild(record, true);
   }
 
   async noteReviewSaved(record: PersistedMultiReviewWorkflow): Promise<void> {
-    if (reviewHasEnded(record.snapshot)) {
-      await this.attempt("multi-review", record.id, () =>
-        this.recordReview(record, record.updatedAt),
-      );
-    }
+    const ended = reviewHasEnded(record.snapshot);
+    if (ended || !this.repos.keptTestResults.isSettled(record.snapshot))
+      await this.noteReview(record, ended, record.updatedAt);
   }
 
   /** Records Multi Reviews that are being deleted, given as stored. */
   async noteReviewsDeleted(records: readonly unknown[]): Promise<void> {
     for (const value of records) {
       if (!isRecord(value) || typeof value.id !== "string") continue;
-      const record = value as unknown as PersistedMultiReviewWorkflow;
-      await this.attempt("multi-review", record.id, () => this.recordReview(record));
+      await this.noteReview(value as unknown as PersistedMultiReviewWorkflow, true);
     }
   }
 
-  private async attempt(kind: WorkKind, id: string, write: () => Promise<void>): Promise<boolean> {
+  /**
+   * Notes the tests of an environment's stored work while its files are still
+   * there. Work that ended before its tests were kept has no row yet.
+   */
+  async noteTestsOfEnvironment(environmentId: string): Promise<void> {
+    // Builds first: a Multi Review takes its ticket from its environment's build.
+    for (const state of await this.repos.buildPipelines.listBuildPipelineStates()) {
+      if (state.environmentId !== environmentId) continue;
+      const record = await this.repos.buildPipelines.getBuildPipeline(state.id);
+      if (record) await this.noteBuild(record, buildHasEnded(state.phase));
+    }
+    for (const record of await this.repos.reviews.listMultiReviewWorkflows(environmentId))
+      await this.noteReview(record, reviewHasEnded(record.snapshot));
+  }
+
+  /**
+   * `over` when the work has ended, or ends with this call. Its tests are kept
+   * from the end its record gives, so deleting work that was finished moves
+   * neither the end nor the day both expire.
+   */
+  private async noteBuild(record: PersistedBuildPipeline, over: boolean): Promise<void> {
+    const endedAt = over
+      ? ((await this.attempt("build", record.id, () => this.recordBuild(record))) ??
+        record.activityEndedAt ??
+        record.updatedAt)
+      : null;
+    await this.keepTests("build", record, endedAt);
+  }
+
+  /** As {@link noteBuild}; `savedAt` is the time of the save that may have ended it. */
+  private async noteReview(
+    record: PersistedMultiReviewWorkflow,
+    over: boolean,
+    savedAt?: string,
+  ): Promise<void> {
+    const endedAt = over
+      ? ((await this.attempt("multi-review", record.id, () =>
+          this.recordReview(record, savedAt),
+        )) ?? record.updatedAt)
+      : null;
+    await this.keepTests("multi-review", record, endedAt);
+  }
+
+  /** What its tests gave, kept apart from the record. */
+  private async keepTests(
+    kind: WorkKind,
+    record: { id: string; environmentId: string; projectId?: string; snapshot: unknown },
+    endedAt: string | null,
+  ): Promise<void> {
+    await this.attempt(kind, record.id, () =>
+      this.repos.keptTestResults.note(kind, record, record.snapshot, endedAt),
+    );
+  }
+
+  /** What `write` gave, or undefined when it failed. */
+  private async attempt<T>(
+    kind: WorkKind,
+    id: string,
+    write: () => Promise<T>,
+  ): Promise<T | undefined> {
     try {
-      await write();
-      return true;
+      return await write();
     } catch (error) {
       log.warn("work-history.record-failed", {
         kind,
         workId: id,
         error: formatLogError(error, { message: false }),
       });
-      return false;
+      return undefined;
     }
   }
 
-  private async recordBuild(record: PersistedBuildPipeline): Promise<void> {
+  /** Answers when the build ended, if its record says. */
+  private async recordBuild(record: PersistedBuildPipeline): Promise<string | undefined> {
     const summary = await this.summaryOfBuild(record);
-    if (summary) await this.write(summary);
+    return summary && this.write(summary);
   }
 
   private async summaryOfBuild(record: PersistedBuildPipeline): Promise<WorkRecord | undefined> {
@@ -172,11 +226,11 @@ export class WorkHistoryRepository {
   private async recordReview(
     record: PersistedMultiReviewWorkflow,
     endedAt?: string,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const summary = await this.summaryOfReview(record, endedAt);
-    if (!summary) return;
+    if (!summary) return undefined;
     const workflow = record.snapshot as unknown as MultiReviewWorkflow;
-    await this.write(summary, { lastStartedAt: reviewLastStartedAt(workflow) });
+    return this.write(summary, { lastStartedAt: reviewLastStartedAt(workflow) });
   }
 
   private async summaryOfReview(
@@ -217,21 +271,27 @@ export class WorkHistoryRepository {
     return isWorkRecord(value) ? value : undefined;
   }
 
-  private async write(next: WorkRecord, review?: ReviewAttempt): Promise<void> {
+  /** Answers the recorded end, also of work too old to be written. */
+  private async write(next: WorkRecord, review?: ReviewAttempt): Promise<string | undefined> {
     const cutoff = this.cutoff();
-    this.context.updateStoreRow<void>(this.file(), rowKey(next.kind, next.id), (current) => {
-      // Its rows leave in the transaction that removes the project, so this
-      // check, in the transaction that writes one, leaves none behind.
-      if (!this.context.loadStoreRow(this.context.file("projects.json"), next.projectId))
-        return { result: undefined };
-      const previous = isWorkRecord(current) ? current : undefined;
-      const value = previous ? merged(previous, next, review) : next;
-      // The sweep removed it, or is about to. Its record being saved or deleted
-      // so much later does not make the work recent.
-      return isDeepStrictEqual(value, current) || isPast(value, cutoff)
-        ? { result: undefined }
-        : { result: undefined, value };
-    });
+    return this.context.updateStoreRow<string | undefined>(
+      this.file(),
+      rowKey(next.kind, next.id),
+      (current) => {
+        // Its rows leave in the transaction that removes the project, so this
+        // check, in the transaction that writes one, leaves none behind.
+        if (!this.context.loadStoreRow(this.context.file("projects.json"), next.projectId))
+          return { result: undefined };
+        const previous = isWorkRecord(current) ? current : undefined;
+        const value = previous ? merged(previous, next, review) : next;
+        const result = value.endedAt === UNKNOWN ? undefined : value.endedAt;
+        // The sweep removed it, or is about to. Its record being saved or deleted
+        // so much later does not make the work recent.
+        return isDeepStrictEqual(value, current) || isPast(value, cutoff)
+          ? { result }
+          : { result, value };
+      },
+    );
   }
 
   private heads(projectId: string): RowHead[] {
@@ -332,6 +392,7 @@ export class WorkHistoryRepository {
     const now = this.now().getTime();
     if (now - this.sweptAt < WORK_HISTORY_SWEEP_INTERVAL_MS) return;
     this.sweptAt = now;
+    this.repos.keptTestResults.sweep();
     const cutoff = this.cutoff();
     const owners = this.context.listStoreRowOwners(this.file())?.owners ?? [];
     const stored = owners.flatMap((owner) => this.heads(owner));

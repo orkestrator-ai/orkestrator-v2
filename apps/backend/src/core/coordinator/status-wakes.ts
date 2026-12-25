@@ -265,7 +265,7 @@ export function multiReviewStatus(
         : findingCounts(snapshot.consolidatedReport).total === 0
           ? "found nothing to fix"
           : "findings were accepted"
-    }${tests ? ", its tests passed" : ""}`;
+    }${tests ? `, ${tests.ended === "no tests ran" ? "" : "its "}${tests.ended}` : ""}`;
     if (prLaunch?.state === "launched") {
       const tab = text(prLaunch.tabId);
       const tools = [
@@ -345,7 +345,7 @@ export function multiReviewStatus(
       state: passed ? "tests-passed" : "tests-failed",
       tone: passed ? "success" : "attention",
       terminal: false,
-      headline: passed ? "tests passed" : "tests are not passing",
+      headline: passed ? tests!.ended : "tests are not passing",
       details: [
         ...details,
         ...testLines,

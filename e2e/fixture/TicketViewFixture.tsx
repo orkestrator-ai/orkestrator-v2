@@ -4,6 +4,10 @@ import type { BuildPipelineKeyInformation } from "@orkestrator/protocol/build-pi
 import { kanbanTaskListRow } from "@orkestrator/protocol/kanban-list-row";
 
 import { keyInformation as briefFixture } from "../../apps/web/src/components/build-pipeline/key-information-test-fixture";
+import {
+  earlierKeptTestResults,
+  keptTestResults,
+} from "../../apps/web/src/components/kanban/ticket-view/kept-test-results-fixture";
 import { KanbanTaskDialog } from "../../apps/web/src/components/kanban/KanbanTaskDialog";
 import { useBuildPipelineStore } from "../../apps/web/src/stores/buildPipelineStore";
 import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore";
@@ -90,10 +94,15 @@ function ticket(status: KanbanStatus): KanbanTask {
   });
 }
 
-function installTicketBackend() {
-  // No backend behind the fixture: every read answers nothing.
+function installTicketBackend(keptTests: boolean, earlier: boolean) {
+  const kept = (args?: Record<string, unknown>) =>
+    args?.before
+      ? earlierKeptTestResults()
+      : { ...keptTestResults(), ...(earlier ? { nextBefore: "earlier" } : {}) };
+  // No backend behind the fixture: every other read answers nothing.
   window.orkestrator = {
-    invoke: async () => null,
+    invoke: async (command: string, args?: Record<string, unknown>) =>
+      keptTests && command === "list_kept_test_results" ? kept(args) : null,
     listen: () => () => undefined,
   } as unknown as Window["orkestrator"];
 }
@@ -101,7 +110,8 @@ function installTicketBackend() {
 /**
  * The ticket view. `?column=review` opens it from the Review column (on its
  * Notes); `?ready` makes the pull request ready to merge; `?nonotes` gives
- * the ticket no build.
+ * the ticket no build, and `?nonotes&kept` one whose environment was deleted
+ * with its test results kept (`&earlier`: more of them than one read returns).
  */
 export function TicketViewFixture() {
   const params = new URLSearchParams(window.location.search);
@@ -109,6 +119,8 @@ export function TicketViewFixture() {
   const ready = params.has("ready");
   const prBaseBranch = params.get("base") ?? "main";
   const withNotes = !params.has("nonotes");
+  const keptTests = params.has("kept");
+  const earlierTests = params.has("earlier");
   const [open, setOpen] = useState(true);
   const simulateBodyFailure = params.has("body-retry");
   const [hasBody, setHasBody] = useState(!simulateBodyFailure);
@@ -136,7 +148,7 @@ export function TicketViewFixture() {
   }, [simulateBodyFailure]);
 
   useLayoutEffect(() => {
-    installTicketBackend();
+    installTicketBackend(keptTests, earlierTests);
     appCommandStore(useBuildPipelineStore.def).setState({
       pipelines: withNotes
         ? new Map([
@@ -202,7 +214,7 @@ export function TicketViewFixture() {
         ],
       ]),
     });
-  }, [prBaseBranch, ready, withNotes]);
+  }, [earlierTests, keptTests, prBaseBranch, ready, withNotes]);
 
   const fullTask = ticket(column);
   const task = hasBody ? fullTask : kanbanTaskListRow(fullTask);

@@ -13,6 +13,11 @@ export interface ValidationTestCounts {
    * packages may have an empty one.
    */
   emptyRun?: true;
+  /**
+   * Set when a line that says no test ran, whichever runner printed it, may
+   * speak for only a part of the command: another part gave no count.
+   */
+  mayBePartial?: true;
 }
 
 export interface ValidationTestCountScanner {
@@ -122,15 +127,20 @@ export function createValidationTestCountScanner(
   let sawPasses = false;
   // More than one test command, or one that visits several packages, may have
   // an empty part beside parts that ran.
+  const testParts = command
+    .split(/&&|\|\||[;|\n]/)
+    .filter((part) => /test|spec|jest|mocha|check|verify|\bci\b/i.test(part));
+  // These end every test program with its totals, so nothing they ran is missed.
+  const alwaysCounted =
+    /^\s*(?:\w+=\S+\s+)*(?:cargo|pytest|python[\d.]*\s+-m\s+(?:pytest|unittest))\b/;
   const severalRuns =
-    command
-      .split(/&&|\|\||[;|\n]/)
-      .filter((part) => /test|spec|jest|mocha|check|verify|\bci\b/i.test(part)).length > 1 ||
-    /(?:^|\s)(?:-r|-ws|-F|--recursive|--workspaces?|--filter)(?=[\s=]|$)|\b(?:turbo|nx|lerna|foreach)\b/.test(
-      command,
-    );
+    !(testParts.length > 0 && testParts.every((part) => alwaysCounted.test(part))) &&
+    (testParts.length > 1 ||
+      /(?:^|\s)(?:-r|-ws|-F|--recursive|--workspaces?|--filter)(?=[\s=]|$)|\b(?:turbo|nx|lerna|foreach)\b/.test(
+        command,
+      ));
   const passes =
-    /\b[1-9]\d*\s+(?:tests?\s+|examples?\s+)?pass(?:ed|ing)?\b|^\s*PASS\s|^ok\s+\S|^Ran [1-9]\d* tests? in |\b[1-9]\d* examples?,/i;
+    /\b[1-9]\d*\s+(?:tests?\s+|examples?\s+)?pass(?:ed|ing)?\b|^\s*PASS\s|^ok\s+\S+(?!.*\[no tests to run\])|^Ran [1-9]\d* tests? in |\b[1-9]\d* examples?,/i;
 
   const line = (raw: string, stream: number) => {
     const text = raw.replace(/\u001b\[[0-9;]*m/g, "").trimEnd();
@@ -243,6 +253,9 @@ export function createValidationTestCountScanner(
             : [],
         sawNoTests,
         ...(wholeRunEmpty && !sawPasses ? { emptyRun: true as const } : {}),
+        ...(testsRun === undefined && (severalRuns || sawPasses)
+          ? { mayBePartial: true as const }
+          : {}),
       };
     },
   };

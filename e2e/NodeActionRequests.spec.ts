@@ -1,55 +1,127 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test("a double-click on Delete cannot approve the next queued deletion", async ({ page }, info) => {
-  await page.goto("/node-action-requests");
-  const dialog = page.getByRole("alertdialog");
-  const remove = dialog.getByRole("button", { name: "Delete on Build box" });
-  const decisions = () =>
-    page.evaluate(() =>
-      JSON.parse(sessionStorage.getItem("node-action-fixture-decisions") ?? "[]"),
+const VIEWPORTS = [
+  { name: "desktop", width: 1280, height: 800 },
+  { name: "narrow", width: 390, height: 844 },
+];
+
+const open = async (page: Page, scenario?: string) => {
+  if (scenario)
+    await page.addInitScript(
+      (name) => sessionStorage.setItem("node-action-fixture-scenario", name),
+      scenario,
     );
-  const capture = async (state: string) => {
-    if (process.env.ORKESTRATOR_CAPTURE_NODE_ACTION_REQUESTS === "1") {
-      await page.screenshot({
-        path: `output/visual-previews/node-action-${state}-${info.project.name}.png`,
-        animations: "disabled",
-      });
-    }
-  };
+  await page.goto("/node-action-requests");
+  return page.getByRole("alertdialog");
+};
+const decisions = (page: Page) =>
+  page.evaluate(() => JSON.parse(sessionStorage.getItem("node-action-fixture-decisions") ?? "[]"));
+const decision = (page: Page, requestId: string) =>
+  page.evaluate((id) => sessionStorage.getItem(`decision:${id}`), requestId);
+const capture = async (page: Page, state: string) => {
+  if (process.env.ORKESTRATOR_CAPTURE_NODE_ACTION_REQUESTS === "1") {
+    await page.screenshot({
+      path: `output/visual-previews/node-action-${state}.png`,
+      animations: "disabled",
+    });
+  }
+};
 
-  await expect(dialog.getByRole("heading")).toContainText("worker-a");
-  await remove.click({ trial: true });
-  await capture("before-handoff");
-  const button = (await remove.boundingBox())!;
-  await page.mouse.dblclick(button.x + button.width / 2, button.y + button.height / 2);
-
-  await expect(dialog.getByRole("heading")).toContainText("worker-b");
+test("two clicks delete every queued environment, and a double click decides once", async ({
+  page,
+}, info) => {
+  const dialog = await open(page);
+  await expect(dialog.getByRole("heading")).toHaveText("Delete 2 environments?");
+  await expect(dialog.getByRole("listitem")).toHaveText([/worker-a/, /worker-b/]);
+  const remove = dialog.getByRole("button", { name: "Delete 2 environments" });
   await expect(remove).toBeDisabled();
-  expect(await decisions()).toEqual(["worker-a"]);
-  await capture("queued");
-
-  const confirm = dialog.getByRole("checkbox", { name: "I confirm this deletion" });
-  await expect(confirm).not.toBeChecked();
+  const confirm = dialog.getByRole("checkbox", { name: "I confirm these 2 deletions" });
   await confirm.focus();
   await page.keyboard.press("Space");
   await expect(confirm).toBeChecked();
-  await expect(remove).toBeEnabled();
-  await capture("confirmed");
-  await remove.click();
+
+  // A request that arrives now joins the list and needs a new tick.
+  await page.evaluate(() => window.dispatchEvent(new Event("node-action-fixture-late-request")));
+  await expect(dialog.getByRole("heading")).toHaveText("Delete 3 environments?");
+  const all = dialog.getByRole("checkbox", { name: "I confirm these 3 deletions" });
+  await expect(all).not.toBeChecked();
+  await expect(dialog.getByRole("status")).toContainText("tick the box again");
+  await capture(page, `late-request-${info.project.name}`);
+
+  await all.click();
+  const button = (await dialog
+    .getByRole("button", { name: "Delete 3 environments" })
+    .boundingBox())!;
+  await page.mouse.dblclick(button.x + button.width / 2, button.y + button.height / 2);
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("Deleted worker-b.")).toBeVisible();
-  expect(await decisions()).toEqual(["worker-a", "worker-b"]);
-  await capture("finished");
+  await expect(page.getByText("Deleted 3 environments.")).toBeVisible();
+  expect((await decisions(page)).sort()).toEqual(["late", "worker-a", "worker-b"]);
 
   await page.reload();
   await expect(dialog).toHaveCount(0);
-  expect(await decisions()).toEqual(["worker-a", "worker-b"]);
 });
 
-for (const viewport of [
-  { name: "desktop", width: 1280, height: 800 },
-  { name: "narrow", width: 390, height: 844 },
-]) {
+test("a single deletion has the same popup and tick box", async ({ page }, info) => {
+  const dialog = await open(page, "one");
+  await expect(dialog.getByRole("heading")).toHaveText("Delete 1 environment?");
+  await expect(dialog.getByRole("listitem")).toContainText("Storefront · Build box");
+  await expect(dialog.getByRole("button", { name: "Delete 1 environment" })).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: "I confirm this deletion" }).click();
+  await capture(page, `one-${info.project.name}`);
+  await dialog.getByRole("button", { name: "Delete 1 environment" }).click();
+  await expect(page.getByText("Deleted 1 environment.")).toBeVisible();
+  expect(await decisions(page)).toEqual(["worker-a"]);
+});
+
+for (const viewport of VIEWPORTS) {
+  test(`a blocked request points at the row that already lists its environment (${viewport.name})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const dialog = await open(page, "blocked-duplicate");
+    await expect(dialog.getByRole("listitem")).toHaveText([/worker-a/]);
+    const apart = dialog.getByTestId("blocked-deletion");
+    await expect(apart).toContainText("It names “worker-a” (Build box), listed above.");
+    await capture(page, `blocked-duplicate-${viewport.name}`);
+    await apart.getByRole("button", { name: "Reject this request" }).click();
+    await expect(apart).toHaveCount(0);
+    await expect(dialog.getByRole("heading")).toHaveText("Delete 1 environment?");
+    expect(await decision(page, "stuck")).toBe("reject");
+    expect(await decisions(page)).toEqual(["stuck"]);
+  });
+}
+
+for (const viewport of [...VIEWPORTS, { name: "landscape", width: 740, height: 360 }]) {
+  test(`a long list scrolls while the tick box and buttons stay in reach (${viewport.name})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const dialog = await open(page, "many");
+    await expect(dialog.getByRole("listitem")).toHaveCount(30);
+    const controls = [
+      dialog.getByRole("checkbox"),
+      dialog.getByRole("button", { name: "Cancel" }),
+      dialog.getByRole("button", { name: "Delete 30 environments" }),
+    ];
+    for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
+    await capture(page, `many-${viewport.name}`);
+    const last = dialog.getByText("review-environment-30");
+    await expect(last).not.toBeInViewport();
+    const list = dialog.getByRole("group", { name: "Requested deletions" });
+    await list.hover();
+    await list.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    await expect(last).toBeInViewport();
+    for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await controls[0]!.click();
+    await controls[2]!.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Deleted 30 environments.")).toBeVisible();
+    expect(await decisions(page)).toHaveLength(30);
+  });
+}
+
+for (const viewport of VIEWPORTS) {
   test(`a request its owner cannot carry out offers only Reject, and a newer kind is announced (${viewport.name})`, async ({
     page,
   }, info) => {
@@ -100,49 +172,57 @@ test("a review whose code fails to load keeps the request pending", async ({ pag
   ).toEqual([]);
 });
 
-for (const decision of ["approve", "reject"]) {
-  test(`a mixed-machine deletion has one review and one decision (${decision})`, async ({
-    page,
-  }, info) => {
-    await page.addInitScript(() => sessionStorage.setItem("node-action-fixture-scenario", "batch"));
-    await page.goto("/node-action-requests");
-    const dialog = page.getByRole("alertdialog");
-    await expect(dialog.getByRole("heading")).toHaveText("Delete 4 environments?");
-    const rows = dialog.getByRole("listitem");
-    await expect(rows).toHaveCount(4);
-    await expect(rows.nth(0)).toContainText("Running");
-    await expect(rows.nth(1)).toContainText("Storefront · Build box");
-    await expect(rows.nth(1)).toContainText("Uncommitted changes");
-    await expect(rows.nth(1)).toContainText("Open PR");
-    await expect(rows.nth(3)).toContainText("Will be skipped");
-    const cancel = dialog.getByRole("button", { name: "Cancel" });
-    await expect(cancel).toBeFocused();
-    await expect.poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    if (decision === "approve" && process.env.ORKESTRATOR_CAPTURE_NODE_ACTION_REQUESTS === "1") {
-      await page.screenshot({
-        path: `output/visual-previews/node-action-batch-review-${info.project.name}.png`,
-        animations: "disabled",
-      });
-    }
-    if (decision === "approve") {
-      await dialog.getByRole("button", { name: "Confirm deletion" }).focus();
-    }
-    await page.keyboard.press("Enter");
-    await expect(dialog).toHaveCount(0);
-    if (decision === "approve") {
-      await expect(page.getByText("Deleted 3 of 4 environments.")).toBeVisible();
-      if (process.env.ORKESTRATOR_CAPTURE_NODE_ACTION_REQUESTS === "1") {
-        await page.screenshot({
-          path: `output/visual-previews/node-action-batch-settled-${info.project.name}.png`,
-          animations: "disabled",
-        });
+for (const viewport of VIEWPORTS) {
+  for (const choice of ["approve", "reject"]) {
+    test(`requests of every kind share one review (${choice}, ${viewport.name})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const dialog = await open(page, "mixed");
+      await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("Delete 4 environments?");
+      const rows = dialog
+        .getByRole("list", { name: "Environments to delete" })
+        .getByRole("listitem");
+      await expect(rows).toHaveCount(5);
+      await expect(rows.nth(0)).toContainText("Running");
+      await expect(rows.nth(1)).toContainText("Storefront · Build box");
+      await expect(rows.nth(1)).toContainText("Uncommitted changes");
+      await expect(rows.nth(1)).toContainText("Open PR");
+      await expect(rows.nth(3)).toContainText("Will be skipped");
+      await expect(rows.nth(4)).toContainText("Status unknown");
+      const apart = dialog.getByTestId("blocked-deletion");
+      await expect(apart).toContainText("not a machine this command node controls");
+      await expect(apart).toContainText("Gateway · Laptop");
+      await expect(dialog).toContainText("Cancel deletes nothing and rejects all 3 requests.");
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      await expect(cancel).toBeFocused();
+      await expect.poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+      if (choice === "reject") {
+        await page.keyboard.press("Enter");
+        await expect(dialog).toHaveCount(0);
+        for (const id of ["batch", "old-node", "route"])
+          expect(await decision(page, id)).toBe("reject");
+        return;
       }
-    }
-    await page.reload();
-    await expect(dialog).toHaveCount(0);
-    expect(await page.evaluate(() => sessionStorage.getItem("batch-decision"))).toBe(decision);
-    expect(await page.evaluate(() => sessionStorage.getItem("node-action-fixture-decisions"))).toBe(
-      '["batch"]',
-    );
-  });
+      await capture(page, `mixed-${viewport.name}`);
+      await apart.scrollIntoViewIfNeeded();
+      await capture(page, `mixed-blocked-${viewport.name}`);
+      await dialog.getByRole("checkbox").click();
+      await dialog.getByRole("button", { name: "Delete 4 environments" }).click();
+      await expect(page.getByText("Deleted 3 of 5 environments")).toBeVisible();
+      await expect(
+        page.getByText("“Checkout fixes” (Storefront · Build box): Merge in progress."),
+      ).toBeVisible();
+      // What cannot be approved is still waiting for its rejection.
+      await expect(dialog.getByRole("heading", { level: 2 })).toHaveText(
+        "1 deletion request cannot be approved here",
+      );
+      expect((await decisions(page)).sort()).toEqual(["batch", "old-node"]);
+      await capture(page, `mixed-settled-${viewport.name}`);
+      await cancel.click();
+      await expect(dialog).toHaveCount(0);
+      expect(await decision(page, "route")).toBe("reject");
+    });
+  }
 }

@@ -1,4 +1,6 @@
 import { readClaudeDefaultModel } from "./claude-default-model.js";
+import { KeptTestOutputReader } from "./work-history/index.js";
+import { readReviewValidationOutput } from "./review/validation-service.js";
 import { RemoteAccess } from "./nodes/index.js";
 import { PortableWorkerPolicyError, portableWorker } from "./portable-worker.js";
 import {
@@ -993,6 +995,11 @@ export class OrkestratorBackend {
     context.deleteWorkflowResultsByEnvironment = (environmentId: string) =>
       this.workflowResults.deleteByEnvironment(environmentId);
     this.context = context;
+    context.keptTestOutput = new KeptTestOutputReader(
+      storage.keptTestResults,
+      (environmentId, runId, commandId) =>
+        readReviewValidationOutput(environmentId, runId, commandId, context),
+    );
     // Never under `bun test`: a reply run would use this machine's real agent login.
     this.agentVoiceChatReplier = createAgentVoiceChatReplier(context);
     context.runtime.gitHubCli.pin(() => resolveManagedBinary(context, "gh"));
@@ -3895,6 +3902,7 @@ export class OrkestratorBackend {
     });
     // Questions not handed over yet stay recorded and resume on the next start.
     stopStepNow("home-status", () => this.context.homeStatus?.stop());
+    stopStepNow("kept-test-output", () => this.context.keptTestOutput?.stop());
     stopStepNow("node-coordination", () => this.nodeCoordination.dispose());
     stopStepNow("capabilities", () => this.context.capabilities?.dispose());
     stopStepNow("usage-sync", () => {

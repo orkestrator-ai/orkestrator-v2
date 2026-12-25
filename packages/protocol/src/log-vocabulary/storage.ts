@@ -86,6 +86,10 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
         "Deleted content could not be scrubbed from the WAL yet because the truncating checkpoint failed or a reader held an older snapshot; it is retried without waiting until it succeeds.",
       "work-history.record-failed":
         "The summary of a finished or deleted build or Multi Review could not be stored (`kind`, `workId`). The save or deletion went on; the hourly sweep tries again while its record still exists.",
+      "kept-test-output.read-failed":
+        "The end of a test command's output could not be read for the kept test results (`environmentId`, `runId`); the counts are kept and the output shows as unavailable.",
+      "kept-test-output.write-failed":
+        "Output that was read for the kept test results could not be stored (`environmentId`, `runId`); the next save of the build or Multi Review asks for it again.",
       "checkpoint.background-failed":
         "The worker thread that checkpoints a database's WAL off the event loop could not start or failed (`database`, and `reason`: `worker-unavailable`, `worker-error`, `open-failed`, `checkpoint-failed`, with SQLite's `code`); that connection checkpoints in its own commits again until the backend restarts.",
       "checkpoint.threshold-failed":

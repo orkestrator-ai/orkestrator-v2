@@ -1,47 +1,93 @@
 import { FederationProvider } from "../../apps/web/src/components/federation/FederationProvider";
 import {
+  NODE_ACTION_REQUESTS_CHANGED_EVENT,
   NodeActionRequestsDialog,
   resetActionRequestEditorsForTests,
 } from "../../apps/web/src/components/federation/NodeActionRequestsDialog";
 import { Toaster } from "../../apps/web/src/components/ui/sonner";
 import type { NodeActionRequestView } from "../../apps/web/src/lib/portal/portal-store";
 
-const requests: NodeActionRequestView[] = ["worker-a", "worker-b"].map((name) => ({
-  requestId: name,
-  kind: "delete-environment",
-  state: "pending",
-  targets: [{ nodeId: "self", nodeName: "Build box", environmentId: name, environmentName: name }],
-}));
-
 const DELETION_DECISIONS = "node-action-fixture-decisions";
-/** Without a scenario, show the queued single deletions above. */
+/** Without a scenario, show the queued single deletions. */
 const SCENARIO = "node-action-fixture-scenario";
+/** Sent by a spec: one more deletion request arrives while the popup is open. */
+const LATE_REQUEST = "node-action-fixture-late-request";
 
+type Target = NodeActionRequestView["targets"][number];
 const owner = { nodeId: "self", nodeName: "Build box" };
+const worker = (name: string, extra: Partial<Target> = {}): Target => ({
+  ...owner,
+  environmentId: name,
+  environmentName: name,
+  projectName: "Storefront",
+  deletion: { running: false, uncommitted: false, openPr: false },
+  ...extra,
+});
+const deletion = (
+  requestId: string,
+  targets: Target[],
+  extra: Partial<NodeActionRequestView> = {},
+): NodeActionRequestView => ({
+  requestId,
+  kind: targets.length > 1 ? "delete-environments" : "delete-environment",
+  state: "pending",
+  targets,
+  ...extra,
+});
+
+const requests = ["worker-a", "worker-b"].map((name) => deletion(name, [worker(name)]));
+const batch = deletion(
+  "batch",
+  ["Search redesign", "Checkout fixes", "API migration", "Release notes"].map((name, index) =>
+    worker(name, {
+      nodeId: String(index),
+      nodeName: ["Desk", "Build box", "Studio", "Laptop"][index],
+      deletion: {
+        running: index === 0,
+        uncommitted: index === 1 ? true : index === 3 ? null : false,
+        openPr: index === 1 || index === 2,
+        ...(index === 3 ? { unavailable: "Machine unavailable." } : {}),
+      },
+    }),
+  ),
+  { reason: "Delete the four review environments." },
+);
+
 const scenarios: Record<string, unknown[]> = {
-  batch: [
-    {
-      requestId: "batch",
-      kind: "delete-environments",
-      state: "pending",
-      reason: "Delete the four review environments.",
-      targets: ["Search redesign", "Checkout fixes", "API migration", "Release notes"].map(
-        (name, index) => ({
-          environmentId: name,
-          environmentName: name,
-          projectName: "Storefront",
-          nodeId: String(index),
-          nodeName: ["Desk", "Build box", "Studio", "Laptop"][index],
-          deletion: {
-            running: index === 0,
-            uncommitted: index === 1 ? true : index === 3 ? null : false,
-            openPr: index === 1 || index === 2,
-            ...(index === 3 ? { unavailable: "Machine unavailable." } : {}),
-          },
-        }),
-      ),
-    },
+  one: [
+    deletion("worker-a", [worker("worker-a")], { reason: "It is merged, so remove worker-a." }),
   ],
+  // Requests of different ages and kinds, and one this machine cannot carry out.
+  mixed: [
+    batch,
+    deletion("old-node", [
+      { ...owner, environmentId: "legacy-import", environmentName: "legacy-import" },
+    ]),
+    deletion(
+      "route",
+      [worker("edge-cache", { nodeId: "laptop", nodeName: "Laptop", projectName: "Gateway" })],
+      {
+        reason: "The spike is finished.",
+        approvalUnavailable:
+          "Laptop is not a machine this command node controls, so it cannot carry this out. Reject it, then ask the coordinator again.",
+      },
+    ),
+  ],
+  // One blocked request names an environment that another request can delete.
+  "blocked-duplicate": [
+    deletion("free", [worker("worker-a")]),
+    deletion("stuck", [worker("worker-a")], {
+      reason: "It is merged.",
+      approvalUnavailable: "This machine cannot reach Build box. Reject it, then ask again.",
+    }),
+  ],
+  many: Array.from({ length: 30 }, (_, index) =>
+    deletion(`many-${index + 1}`, [
+      worker(`review-environment-${index + 1}`, {
+        deletion: { running: index % 4 === 0, uncommitted: index % 5 === 0, openPr: false },
+      }),
+    ]),
+  ),
   // A former command node, now a leaf, still holds a request for another machine.
   "route-blocked": [
     {
@@ -77,11 +123,20 @@ const scenarios: Record<string, unknown[]> = {
   ],
 };
 
+const failed = (target: Target) =>
+  target.deletion?.unavailable ??
+  (target.environmentName === "Checkout fixes" ? "Merge in progress." : undefined);
+
 export function installNodeActionRequestsFixture() {
   const native = window.orkestrator!;
-  const first = Promise.withResolvers<void>();
   const decisions: string[] = JSON.parse(sessionStorage.getItem(DELETION_DECISIONS) ?? "[]");
   const scenario = sessionStorage.getItem(SCENARIO);
+  const rows = [...(scenario ? (scenarios[scenario] ?? []) : requests)] as NodeActionRequestView[];
+  const listeners = new Set<(payload: never) => void>();
+  window.addEventListener(LATE_REQUEST, () => {
+    rows.push(deletion("late", [worker("late-worker")]));
+    for (const listener of listeners) listener(undefined as never);
+  });
   // The review's code fails to arrive, as a stale chunk after an update would.
   if (scenario === "editor-failed") {
     resetActionRequestEditorsForTests({
@@ -91,28 +146,38 @@ export function installNodeActionRequestsFixture() {
   }
   window.orkestrator = {
     ...native,
+    listen: (event, listener) => {
+      // The base fixture serves no events, so only this one has a source.
+      if (event !== NODE_ACTION_REQUESTS_CHANGED_EVENT) return () => {};
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     invoke: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
       if (command === "list_node_action_requests") {
-        const rows = scenario ? (scenarios[scenario] ?? []) : requests;
-        return rows.filter(
-          (row) => !decisions.includes((row as { requestId: string }).requestId),
-        ) as T;
+        return rows.filter((row) => !decisions.includes(row.requestId)) as T;
       }
       if (command === "resolve_node_action_request") {
         const requestId = String(args?.requestId);
         decisions.push(requestId);
         sessionStorage.setItem(DELETION_DECISIONS, JSON.stringify(decisions));
-        if (requestId === "batch") {
-          sessionStorage.setItem("batch-decision", String(args?.decision));
-          return (
-            args?.decision === "approve"
-              ? { state: "failed", result: { message: "Deleted 3 of 4 environments." } }
-              : { state: "rejected" }
-          ) as T;
+        sessionStorage.setItem(`decision:${requestId}`, String(args?.decision));
+        if (args?.decision !== "approve") return { state: "rejected" } as T;
+        const row = rows.find((entry) => entry.requestId === requestId);
+        if (row?.kind !== "delete-environments") {
+          return { state: "executed", result: { message: `Deleted ${requestId}.` } } as T;
         }
-        if (requestId === "worker-a") await first.promise;
-        else first.resolve();
-        return { state: "executed", result: { message: `Deleted ${requestId}.` } } as T;
+        return {
+          state: "failed",
+          result: {
+            message: "Some environments were not deleted.",
+            deletions: row.targets.map((target) => ({
+              nodeId: target.nodeId,
+              environmentId: target.environmentId,
+              status: failed(target) ? "failed" : "deleted",
+              reason: failed(target),
+            })),
+          },
+        } as T;
       }
       return native.invoke<T>(command, args);
     },

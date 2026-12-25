@@ -22,6 +22,7 @@
 import { TICKET_PRIORITIES } from "../../../ticket-priority.js";
 import { PIPELINE_TEST_ORDERS } from "../../../pipeline-test-order.js";
 import { REVIEW_TEST_COVERAGE_MODES } from "../../../review-test-coverage.js";
+import { ListKeptTestResultsSchema } from "../../../kept-test-results.js";
 import { ListRecentWorkResultSchema, WORK_KINDS } from "../../../work-history.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
@@ -804,8 +805,28 @@ export const listRecentWorkCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * What a ticket's tests gave, for builds and Multi Reviews whose own record is
+ * gone, with the end of each command's output (docs/architecture/work-history.md).
+ */
+export const listKeptTestResultsCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "list_kept_test_results",
+  since: 3,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    ticketId: Schema.String,
+    before: Schema.optionalKey(Schema.String),
+  }),
+  result: ListKeptTestResultsSchema,
+  critical: [],
+});
+
 export const PIPELINES_COMMANDS = [
   listRecentWorkCommand,
+  listKeptTestResultsCommand,
   autoPipelineSourcesCommand,
   draftAutoPipelineCommand,
   cancelAutoPipelineDraftCommand,

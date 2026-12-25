@@ -77,7 +77,7 @@ afterEach(() => {
 
 describe("lib/backend factories", () => {
   test("every source file has a factory", () => {
-    expect(modules.length).toBe(40);
+    expect(modules.length).toBe(41);
   });
 
   for (const file of modules) {

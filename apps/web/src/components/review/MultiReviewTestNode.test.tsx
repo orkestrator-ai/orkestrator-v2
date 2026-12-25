@@ -10,7 +10,7 @@ import type { MultiReviewTesting, MultiReviewWorkflow } from "@orkestrator/proto
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
 import { multiReviewStore } from "@/stores/multiReviewStore";
-import { changeTests } from "@/components/build-pipeline/pipeline-test-fixture";
+import { changeTests, testedRun } from "@/components/build-pipeline/pipeline-test-fixture";
 import {
   TEST_CLEAN_STRUCTURED_REVIEW_REPORT,
   TEST_STRUCTURED_REVIEW_REPORT,
@@ -22,6 +22,7 @@ import {
   multiReviewTestStep,
   pullRequestStep,
   reviewPackageGenerationStep,
+  validationChips,
 } from "./multi-review-steps";
 import { multiReviewFlowEdges, multiReviewFlowLayout } from "./multi-review-flow";
 import { MultiReviewTab } from "./MultiReviewTab";
@@ -168,20 +169,73 @@ describe("step states", () => {
     });
     expect(waiting.label).toBe("The PR agent starts once the tests pass");
     expect(
-      autoPrLaunchNotice({ state: "launched", requestId: "pr" }, false, true).text,
+      autoPrLaunchNotice({ state: "launched", requestId: "pr" }, false, "Tests passed").text,
     ).toStartWith("The tests passed");
+    for (const ended of ["Tests ended", "No tests ran"] as const)
+      expect(
+        autoPrLaunchNotice({ state: "launched", requestId: "pr" }, false, ended).text,
+      ).not.toContain("passed");
   });
 });
 
 describe("the review tab", () => {
   test("shows which tests ran, why, and what was not covered", async () => {
-    mount(review({ outcome: "passed", tests: changeTests() }, addressed));
+    mount(
+      review(
+        { outcome: "passed", tests: changeTests() },
+        { ...addressed, validationRun: testedRun() },
+      ),
+    );
     fireEvent.click(await screen.findByRole("tab", { name: /Test/ }));
+    expect(inspector().getByTestId("test-results-summary").textContent).toStartWith(
+      "27 tests passed, 0 failed, 1 skipped.",
+    );
     const list = inspector().getByTestId("pipeline-test-list").textContent ?? "";
-    expect(list).toContain("2 of 5,208 test files and 1 check");
+    expect(list).toContain("Chosen: 2 of 5,208 test files and 1 check.");
     expect(list).toContain("Orkestrator: Uses src/totals.ts");
     expect(inspector().getByRole("region", { name: "Not covered" }).textContent).toContain(
       "Browser tests cannot be traced",
+    );
+  });
+
+  test("a review that goes on with an accepted check does not say its tests passed", async () => {
+    const tests = changeTests({ rules: "required" });
+    tests.items[0] = {
+      ...tests.items[0]!,
+      status: "failed",
+      accepted: { reason: "Known.", acceptedAt: timestamp, headRef: "a".repeat(40) },
+    };
+    const workflow = review(
+      { outcome: "passed", tests },
+      { ...addressed, validationRun: testedRun() },
+    );
+    expect(multiReviewTestStep(workflow)?.label).toBe("Tests ended");
+    mount(workflow);
+    const node = await screen.findByRole("tab", { name: /Test, Tests ended/ });
+    expect(node.textContent).toContain("1 accepted without a pass");
+  });
+
+  test("a chip for a command that ran no tests is not a passed one", () => {
+    const run = testedRun();
+    run.results[0] = { ...run.results[0]!, status: "passed", testsRun: 0, testSummary: undefined };
+    expect(validationChips(run)?.[0]?.status).toBe("no-tests");
+  });
+
+  test("a review whose change needs no test does not look passed", async () => {
+    mount(
+      review(
+        {
+          outcome: "passed",
+          tests: changeTests({ items: [], runs: [], notes: ["Only documentation changed."] }),
+        },
+        addressed,
+      ),
+    );
+    const node = await screen.findByRole("tab", { name: /Test, No tests ran/ });
+    expect(node.hasAttribute("data-flow-neutral")).toBe(true);
+    fireEvent.click(node);
+    expect(inspector().getByTestId("multi-review-test-step").textContent).toContain(
+      "No tests ran. Only documentation changed.",
     );
   });
 

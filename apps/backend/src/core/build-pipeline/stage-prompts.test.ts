@@ -1,0 +1,124 @@
+import { describe, expect, test } from "bun:test";
+import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import { emptyKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
+import { newChangeTestState } from "@orkestrator/protocol/change-tests";
+import type { BuildPipelineContext } from "./context.js";
+import { BuildPipelineStagePrompts } from "./stage-prompts.js";
+
+const context = {
+  storage: {
+    kanban: { getProjectNotes: async () => ({ content: "" }) },
+    loadConfig: async () => ({ global: {}, repositories: {} }),
+    getRepositoryConfig: async () => ({ prBaseBranch: "main" }),
+    getEnvironment: async () => undefined,
+  },
+} as unknown as BuildPipelineContext;
+
+/** A build whose suite ran, with one warning the step settled and one it did not. */
+function build(patch: Partial<BuildPipeline> = {}): BuildPipeline {
+  return {
+    id: "p1",
+    projectId: "project-1",
+    environmentId: "env-1",
+    taskTitle: "Round totals",
+    taskSnapshot: { title: "Round totals", description: "", acceptanceCriteria: "", images: [] },
+    phase: "creating-pr",
+    testOrder: "after-fixes",
+    iteration: 0,
+    currentSessionIndex: 0,
+    sessions: [],
+    keyInformation: {
+      ...emptyKeyInformation("2026-12-25T00:00:00.000Z"),
+      tests: [
+        { name: "Focused unit tests", result: "not-run", details: "Left to the Test step." },
+        { name: "Tried on a real phone", result: "not-run", details: "No phone here." },
+      ],
+    },
+    changeTests: {
+      ...newChangeTestState(),
+      status: "finished",
+      items: [
+        {
+          id: "t1",
+          kind: "command",
+          target: "cargo test",
+          addedBy: "build",
+          reason: "The change is in Rust",
+          status: "passed",
+          runId: "run-1",
+          commandId: "test-01",
+        },
+      ],
+    },
+    validationHistory: [
+      {
+        runId: "run-1",
+        iteration: 0,
+        status: "completed",
+        headRef: "a".repeat(40),
+        startedAt: "2026-12-25T10:00:00.000Z",
+        commands: [
+          {
+            id: "test-01",
+            command: "cargo test",
+            status: "passed",
+            exitCode: 0,
+            durationMs: 90_000,
+            testSummary: { passed: 46, failed: 0, skipped: 1, source: "output" },
+          },
+        ],
+      },
+    ],
+    ...patch,
+  } as unknown as BuildPipeline;
+}
+
+const prompt = async (pipeline: BuildPipeline) =>
+  (
+    await new BuildPipelineStagePrompts(context, async () => undefined).promptFor(
+      pipeline,
+      "pr",
+      "claude",
+    )
+  ).prompt;
+
+describe("the pull request stage's test results", () => {
+  test("gives the final result once and keeps only the warnings still true", async () => {
+    const text = await prompt(build());
+    const result = "46 tests passed, 0 failed, 1 skipped. 1 suite passed. 90 seconds.";
+    expect(text.split(result)).toHaveLength(2);
+    expect(text).toContain("Tried on a real phone");
+    expect(text).not.toContain("Focused unit tests");
+  });
+
+  test("never counts what the user accepted as passed", async () => {
+    const pipeline = build();
+    Object.assign(pipeline.changeTests!.items[0]!, {
+      status: "failed",
+      accepted: {
+        reason: "Known here.",
+        acceptedAt: "2026-12-25T10:00:00.000Z",
+        headRef: "a".repeat(40),
+      },
+    });
+    const text = await prompt(pipeline);
+    expect(text).toContain("1 did not pass and was accepted by the user.");
+    expect(text).toContain("What the user accepted did not pass: never count it as passed.");
+    expect(text).not.toContain("1 suite passed");
+  });
+
+  test("says why no test ran instead of calling it a pass", async () => {
+    const text = await prompt(
+      build({
+        validationHistory: [],
+        changeTests: {
+          ...newChangeTestState(),
+          status: "finished",
+          notes: ["Only documentation changed."],
+        },
+      }),
+    );
+    expect(text).toContain('"No tests ran."');
+    expect(text).toContain("Only documentation changed.");
+  });
+});

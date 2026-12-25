@@ -41,6 +41,11 @@ import {
 } from "@/components/ui/dialog";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { cn } from "@/lib/utils";
+import {
+  countText,
+  passedWithoutTests,
+  testCommandCount,
+} from "@orkestrator/protocol/test-results";
 import { ValidationTestTree } from "./ValidationTestTree";
 
 /** Live output cadence while the modal is open on a queued or running command. */
@@ -387,7 +392,7 @@ export function changedTestsSummary(run: ReviewValidationRun): string | null {
   let reportedCounts = 0;
   for (const result of run.results) {
     if (!ids.has(result.id)) continue;
-    const label = result.status === "queued" ? "waiting for capacity" : result.status;
+    const label = result.status === "queued" ? "waiting for capacity" : statusWord(result);
     counts.set(label, (counts.get(label) ?? 0) + 1);
     if (result.testsRun !== undefined) {
       testsRun = (testsRun ?? 0) + result.testsRun;
@@ -401,6 +406,52 @@ export function changedTestsSummary(run: ReviewValidationRun): string | null {
       ? ""
       : ` (${testsRun} ${testsRun === 1 ? "test" : "tests"} ran${reportedCounts < ids.size ? `, count reported by ${reportedCounts} of ${ids.size} commands` : ""})`;
   return `Changed tests: ${parts.join(", ")}${ran}`;
+}
+
+/** A command that exited 0 without running a test is not called a pass. */
+const statusWord = (result: ReviewValidationResult): string =>
+  passedWithoutTests(result) ? "ran no tests" : result.status;
+
+/**
+ * A settled command's tests, zeros included, so "0 failed" is said rather than
+ * left to be guessed. A command that ran none says so. One whose output gives
+ * no count says that only when it ran test files: a lint has no tests to count.
+ */
+function ResultCounts({
+  result,
+  testFiles,
+}: {
+  result: ReviewValidationRun["results"][number];
+  testFiles: boolean;
+}) {
+  const counted = testCommandCount(result);
+  if (counted.kind === "not-run" || (counted.kind === "unknown" && !testFiles)) return null;
+  // Its status says it already.
+  if (counted.kind === "none" && result.status === "passed") return null;
+  const parts =
+    counted.kind === "counted"
+      ? ([
+          ["failed", counted.failed, "text-failure"],
+          ["passed", counted.passed, "text-success"],
+          ["skipped", counted.skipped, ""],
+        ] as const)
+      : [];
+  return (
+    <span data-slot="validation-test-counts" className="mt-1 block whitespace-normal">
+      {counted.kind === "counted"
+        ? parts
+            .filter(([, count]) => count !== null)
+            .map(([label, count, tone], index) => (
+              <span key={label}>
+                {index > 0 ? " · " : counted.atLeast ? "at least " : ""}
+                <span className={count ? tone : undefined}>
+                  {count} {label}
+                </span>
+              </span>
+            ))
+        : countText(counted)}
+    </span>
+  );
 }
 
 /** Snapshot projection plus an on-demand bounded log reader; lifecycle remains backend-owned. */
@@ -705,28 +756,8 @@ export function ReviewValidationStatus({
                               ? "starting"
                               : result.status === "queued"
                                 ? "waiting for capacity"
-                                : result.status}
-                          {result.testSummary && (
-                            <span
-                              data-slot="validation-test-counts"
-                              className="mt-1 block whitespace-normal"
-                            >
-                              {[
-                                ["failed", result.testSummary.failed, "text-failure"],
-                                ["passed", result.testSummary.passed, "text-success"],
-                                ["skipped", result.testSummary.skipped, ""],
-                              ]
-                                .filter(([, count]) => (count as number) > 0)
-                                .map(([label, count, tone], index) => (
-                                  <span key={label as string}>
-                                    {index > 0 && " · "}
-                                    <span className={tone as string}>
-                                      {count} {label}
-                                    </span>
-                                  </span>
-                                ))}
-                            </span>
-                          )}
+                                : statusWord(result)}
+                          <ResultCounts result={result} testFiles={changedIds.has(result.id)} />
                         </span>
                         <div className="flex shrink-0 items-start">
                           {canRunNow && (

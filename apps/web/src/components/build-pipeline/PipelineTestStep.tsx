@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useMemo, useState, type FormEvent } from "react";
 import {
   canAcceptChangeTest,
   CHANGE_TEST_LIMITS,
@@ -7,14 +7,28 @@ import {
   changeTestSizeText,
   countChangeTests,
   isPreExistingChangeTestFailure,
+  isRefusedTicketCheck,
   isSkippedTestFile,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import {
+  NO_TEST_RESULT_YET,
+  noTestsReason,
+  ranNoTests,
+  ranWithoutTests,
+  testCommandCountText,
+  testCommandResults,
+  testResults,
+  type RecordedTestRun,
+  type TestCommandResult,
+} from "@orkestrator/protocol/test-results";
 import { formatTestDuration } from "@/components/review/validation-test-tree";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { TestResultsSummary } from "./TestResultsSummary";
+import { hasTestResults } from "./test-results-view";
 
 /** Entries shown before the reader asks for the rest; a list can hold 1,500. */
 const VISIBLE_ENTRIES = 40;
@@ -36,15 +50,23 @@ export type AcceptTest = (
   resultKey: string,
 ) => Promise<string | null>;
 
-function entryStatus(item: ChangeTestItem): EntryStatus {
+function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined): EntryStatus {
   if (item.accepted) return { text: "accepted", tone: "text-amber-500", order: 2 };
   if (isPreExistingChangeTestFailure(item)) {
     return { text: "already broken", tone: "text-amber-500", order: 2 };
   }
+  // One command settles many files, whose own results say more than its count.
+  const empty = item.kind === "command" && result !== undefined && ranWithoutTests(result) === true;
   switch (item.status) {
     case "failed":
-      return { text: "failed", tone: "text-failure", order: 0 };
+      return { text: empty ? "ran no tests" : "failed", tone: "text-failure", order: 0 };
     case "unfinished":
+      if (isRefusedTicketCheck(item)) {
+        return { text: "waits for you", tone: "text-amber-300", order: 1 };
+      }
+      if (item.machineProblem) {
+        return { text: "machine problem", tone: "text-failure", order: 1 };
+      }
       return { text: "not finished", tone: "text-failure", order: 1 };
     case "pending":
       return { text: "not run yet", tone: "text-muted-foreground", order: 3 };
@@ -53,11 +75,21 @@ function entryStatus(item: ChangeTestItem): EntryStatus {
         ? { text: "skipped itself", tone: "text-failure", order: 1 }
         : { text: "not needed", tone: "text-muted-foreground", order: 4 };
     case "passed":
-      return { text: "passed", tone: "text-success", order: 5 };
+      return item.kind !== "check" && result && ranWithoutTests(result)
+        ? { text: "ran no tests", tone: "text-muted-foreground", order: 3 }
+        : { text: "passed", tone: "text-success", order: 5 };
+    default:
+      // A result of a newer version, in its own words and never as a pass.
+      return {
+        text: String(item.status).replaceAll("-", " "),
+        tone: "text-amber-300",
+        order: 1,
+      };
   }
 }
 
-function resultFacts(state: ChangeTestState): string {
+/** What became of the entries that were chosen; a file can hold many tests. */
+function entryFacts(state: ChangeTestState): string {
   const counts = countChangeTests(state);
   return [
     `${counts.passed} passed`,
@@ -153,11 +185,14 @@ function AcceptEntry({ item, onAccept }: { item: ChangeTestItem; onAccept: Accep
 function TestEntry({
   item,
   status,
+  result,
   coveredBy,
   onAccept,
 }: {
   item: ChangeTestItem;
   status: EntryStatus;
+  /** The command that gave a suite its result; several files can share one. */
+  result: TestCommandResult | undefined;
   coveredBy: string | undefined;
   onAccept: AcceptTest | undefined;
 }) {
@@ -167,6 +202,9 @@ function TestEntry({
       <span className={cn("font-medium", status.tone)}>{status.text}</span>
       <div className="min-w-0">
         <code className="break-all">{item.target}</code>
+        {result && item.kind === "command" ? (
+          <p className="tabular-nums">{testCommandCountText(result)}</p>
+        ) : null}
         <p className="break-words text-muted-foreground">
           {CHANGE_TEST_SOURCE_LABELS[item.addedBy]}: {item.reason}
         </p>
@@ -225,23 +263,35 @@ function Notes({ title, entries }: { title: string; entries: readonly string[] }
 }
 
 /**
- * The checked test list of a build or Multi Review that tests after its fixes: how long it is
- * and why, what each entry did, and what nothing on it covers. A projection of
- * the backend's record; nothing here decides what runs.
+ * What the Test step of a build or Multi Review ran: how many tests passed,
+ * failed and were skipped, what each entry did, then how the tests were chosen
+ * and what nothing on the list covers. A projection of the backend's record;
+ * nothing here decides what runs.
  */
 export function PipelineTestStep({
   state,
+  runs,
   onAccept,
 }: {
   state: ChangeTestState;
+  /** Every recorded run, which hold the counts; the list has none. */
+  runs: readonly RecordedTestRun[];
   /** Set while the workflow is stopped here, so the user can accept an entry that blocks it. */
   onAccept?: AcceptTest;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const results = useMemo(() => testResults(state, runs), [state, runs]);
+  const commands = useMemo(() => testCommandResults(runs), [runs]);
   const targets = new Map(state.items.map((item) => [item.id, item.target]));
   const entries = state.items
-    .map((item) => ({ item, status: entryStatus(item) }))
+    .map((item) => {
+      const result = commands(item);
+      return { item, result, status: entryStatus(item, result) };
+    })
     .sort((a, b) => a.status.order - b.status.order);
+  // The summary already gives the note that explains why no test ran.
+  const reason = ranNoTests(results) ? noTestsReason(state) : undefined;
+  const notes = state.notes.filter((note) => note !== reason);
   const visible = showAll ? entries : entries.slice(0, VISIBLE_ENTRIES);
   const repeated = state.runs.filter((run) => run.reason);
   return (
@@ -249,23 +299,22 @@ export function PipelineTestStep({
       data-testid="pipeline-test-list"
       className="mb-4 flex flex-col gap-3 text-xs leading-relaxed"
     >
-      <div>
-        <h3 className="text-sm font-semibold">{changeTestSizeText(state)}</h3>
-        {state.items.length > 0 ? (
-          <p className="text-muted-foreground">{resultFacts(state)}</p>
-        ) : null}
-      </div>
+      {hasTestResults(state) ? (
+        <TestResultsSummary state={state} results={results} />
+      ) : (
+        <h3 className="text-sm font-semibold">{NO_TEST_RESULT_YET}</h3>
+      )}
       {state.listProblem ? <p className="break-words text-failure">{state.listProblem}</p> : null}
-      <Notes title="Why this list" entries={state.notes} />
       {visible.length > 0 ? (
         <section aria-label="Tests and checks">
           <h4 className="text-xs font-semibold">Tests and checks</h4>
           <ul className="mt-1 divide-y divide-divider">
-            {visible.map(({ item, status }) => (
+            {visible.map(({ item, result, status }) => (
               <TestEntry
                 key={item.id}
                 item={item}
                 status={status}
+                result={result}
                 coveredBy={item.coveredBy ? targets.get(item.coveredBy) : undefined}
                 onAccept={canAcceptChangeTest(state, item) ? onAccept : undefined}
               />
@@ -283,6 +332,23 @@ export function PipelineTestStep({
               {showAll ? "Show fewer" : `Show all ${entries.length}`}
             </Button>
           ) : null}
+        </section>
+      ) : null}
+      {state.items.length > 0 || notes.length > 0 ? (
+        <section aria-label="How the tests were chosen">
+          <h4 className="text-xs font-semibold">How the tests were chosen</h4>
+          <div className="mt-1 space-y-1 text-muted-foreground">
+            {state.items.length > 0 ? (
+              <p>
+                Chosen: {changeTestSizeText(state)}. {entryFacts(state)}
+              </p>
+            ) : null}
+            {notes.map((note) => (
+              <p key={note} className="break-words">
+                {note}
+              </p>
+            ))}
+          </div>
         </section>
       ) : null}
       <Notes title="Not covered" entries={state.notCovered} />

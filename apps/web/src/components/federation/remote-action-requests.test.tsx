@@ -379,7 +379,7 @@ for (const button of ["Approve and copy", "Reject"]) {
     await waitFor(() => expect(action.disabled).toBe(false));
     fireEvent.click(action);
     await waitFor(() => expect(screen.queryByTestId("project-copy-dialog") === null).toBe(true));
-    const next = await screen.findByTestId("node-action-request");
+    const next = await screen.findByTestId("deletion-requests");
     expect(next.textContent).toContain("Old");
     expect(screen.queryByRole("button", { name: "Review and copy…" }) === null).toBe(true);
     expect(decisions).toHaveLength(1);
@@ -456,54 +456,54 @@ test("worker questions and project-home messages owned by a leaf are settled on 
   ]);
 });
 
-test("two owners' requests with the same ID are each decided on their own owner", async () => {
-  const deletion = (nodeId: BackendId, environmentName: string): NodeActionRequestView => ({
-    ...proposal,
-    kind: "delete-environment",
-    requestId: "same",
-    targets: [{ nodeId, nodeName: "machine", environmentId: "e", environmentName }],
-  });
-  local = [deletion(command, "Desk worker")];
-  remote = [deletion(leaf, "Build worker")];
-  mount();
-  for (let i = 0; i < 2; i++) {
-    await screen.findByTestId("node-action-request");
-    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
-    await waitFor(() => expect(decisions).toHaveLength(i + 1));
-  }
-  expect(decisions).toContainEqual({ node: leaf, args: { requestId: "same", decision: "reject" } });
-  expect(decisions).toContainEqual({
-    node: command,
-    args: { requestId: "same", decision: "reject" },
-  });
-});
-
 for (const decision of ["approve", "reject"]) {
-  test(`one batch decision goes to its owner even when the first target is here (${decision})`, async () => {
-    remote = [
-      {
-        ...nextRequest,
-        requestId: "batch",
-        kind: "delete-environments",
-        targets: [command, leaf].map((nodeId) => ({
-          nodeId,
-          nodeName: nodeId === command ? "Desk" : "Build box",
-          environmentId: "e",
-          environmentName: "Worker",
-          projectName: "Website",
-          deletion: { running: true, openPr: true, uncommitted: true },
-        })),
-      },
-    ];
+  test(`deletions from two machines share one popup, and each owner decides its own (${decision})`, async () => {
+    const deletion = (nodeId: BackendId, environmentName: string): NodeActionRequestView => ({
+      ...proposal,
+      kind: "delete-environment",
+      requestId: "same",
+      targets: [{ nodeId, nodeName: "machine", environmentId: "e", environmentName }],
+    });
+    // A batch goes to its owner even when its first target is this machine.
+    const batch: NodeActionRequestView = {
+      ...nextRequest,
+      requestId: "batch",
+      kind: "delete-environments",
+      targets: [command, leaf].map((nodeId) => ({
+        nodeId,
+        nodeName: nodeId === command ? "Desk" : "Build box",
+        environmentId: "w",
+        environmentName: "Worker",
+        projectName: "Website",
+        deletion: { running: true, openPr: true, uncommitted: true },
+      })),
+    };
+    local = [deletion(command, "Desk worker")];
+    remote = [deletion(leaf, "Build worker"), batch];
     mount();
-    await screen.findByTestId("node-action-request");
-    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    await screen.findByText("Delete 4 environments?");
+    const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows).toEqual([
+      expect.stringContaining("Desk worker"),
+      expect.stringContaining("Build workerBuild Mac"),
+      expect.stringContaining("WorkerWebsite · Desk"),
+      expect.stringContaining("WorkerWebsite · Build Mac"),
+    ]);
     expect(screen.getAllByText("Uncommitted changes")).toHaveLength(2);
-    fireEvent.click(
-      screen.getByRole("button", { name: decision === "approve" ? "Confirm deletion" : "Cancel" }),
-    );
-    await waitFor(() =>
-      expect(decisions).toEqual([{ node: leaf, args: { requestId: "batch", decision } }]),
-    );
+    // Only the machine that holds a request can name itself its owner.
+    expect(screen.getByTestId("deletion-requests").textContent).not.toContain("Forged");
+    if (decision === "approve") {
+      fireEvent.click(screen.getByRole("checkbox"));
+      fireEvent.click(screen.getByRole("button", { name: "Delete 4 environments" }));
+    } else fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(decisions).toHaveLength(3));
+    for (const [node, requestId] of [
+      [command, "same"],
+      [leaf, "same"],
+      [leaf, "batch"],
+    ])
+      expect(decisions).toContainEqual({ node, args: { requestId, decision } });
+    await waitFor(() => expect(screen.queryByTestId("deletion-requests") === null).toBe(true));
+    expect(decisions).toHaveLength(3);
   });
 }

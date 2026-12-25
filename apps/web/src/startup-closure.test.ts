@@ -42,6 +42,7 @@ const ON_DEMAND_MODULES = [
   "lib/design-failure.ts",
   // Node action review dialogs show only while such a request is pending.
   "components/federation/AgentsMdApprovalDialog.tsx",
+  "components/federation/DeletionRequestsDialog.tsx",
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",
@@ -50,6 +51,7 @@ const ON_DEMAND_MODULES = [
   // still parses every pending row before offering it.
   "lib/portal/action-requests.ts",
   "lib/portal/action-request-rows.ts",
+  "lib/portal/deletion-requests.ts",
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",

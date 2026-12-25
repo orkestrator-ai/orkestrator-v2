@@ -26,6 +26,7 @@ test.each([
   ["non-text files", { ...base, targets: [{ ...target, files: [1] }] }],
   ["a non-text reason", { ...base, reason: { text: "x" } }],
   ["a non-text route note", { ...base, approvalUnavailable: 1 }],
+  ["a non-text expiry", { ...base, expiresAt: 1 }],
   ["a malformed requester", { ...base, requestedBy: "p" }],
   [
     "AGENTS.md changes that are not a list",
@@ -102,4 +103,14 @@ test("a batch must have a readable name, project and checks for every row", () =
     { ...row, deletion: { ...row.deletion, running: "no" } },
   ])
     expect(parseActionRequestRow({ ...batch, targets: [row, invalid] })).toHaveProperty("notice");
+});
+
+test("a single deletion may omit its warnings, but cannot carry unreadable ones", () => {
+  const deletion = { running: false, openPr: true, uncommitted: null };
+  const single = (value: unknown) =>
+    parseActionRequestRow({ ...base, targets: [{ ...target, deletion: value }] });
+  expect(parseActionRequestRow(base)).toHaveProperty("row");
+  expect(single(deletion)).toHaveProperty("row");
+  for (const invalid of [null, "clean", {}, { ...deletion, openPr: "yes" }])
+    expect(single(invalid)).toHaveProperty("notice");
 });

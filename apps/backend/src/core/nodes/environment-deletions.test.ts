@@ -31,21 +31,29 @@ async function setup() {
     pr: new Set<string>(),
     started: new Set<string>(),
     unreadable: new Set<string>(),
+    renamed: new Set<string>(),
+    /** Environments that are no longer there. */
+    gone: new Set<string>(),
     /** A delete that waits until the test releases it. */
     hold: null as Promise<void> | null,
   };
   const command = (node: string, name: string, args: Record<string, unknown> = {}) => {
     const id = String(args.environmentId);
     if (name === "get_backend_profile") return { displayName: "Desk" };
-    if (name === "get_environment")
+    if (name === "get_environment") {
+      if (state.gone.has(id)) return null;
       return {
         id,
-        name: id === "multiline" ? "worker\n#9: deleted\u2028#10: deleted" : "worker-" + id,
+        name:
+          id === "multiline"
+            ? "worker\n#9: deleted\u2028#10: deleted"
+            : (state.renamed.has(id) ? "renamed-" : "worker-") + id,
         projectId: id === "foreign" ? "other" : node === "self" ? project.id : "copy",
         projectHome: id === "home" || (state.changed && id === "changed"),
         status: node === "self" || state.started.has(id) ? "running" : "stopped",
         prState: node === "leaf" || state.pr.has(id) ? "open" : "merged",
       };
+    }
     if (name === "get_environment_uncommitted_paths") {
       if (id === "no-git" || state.unreadable.has(id)) throw new Error("offline");
       return { paths: node === "leaf" || state.dirty.has(id) ? ["private-file"] : [] };
@@ -132,7 +140,17 @@ async function setup() {
       await world.storage.getAgentMailMessage(main.environmentId, main.tabId, messages[0]!.id)
     ).body;
   };
-  return { create, keyed, actions: instance.actions, state, writes, mail, world };
+  return {
+    create,
+    keyed,
+    instance,
+    requestedBy,
+    actions: instance.actions,
+    state,
+    writes,
+    mail,
+    world,
+  };
 }
 
 test("one owner-built review, one decision and one mail for local and remote namesakes", async () => {
@@ -385,4 +403,93 @@ test("a restart settles an interrupted batch once, from its saved progress", asy
   expect(writes.length).toBe(writesBefore);
   release();
   await approving;
+});
+
+const single = (h: Awaited<ReturnType<typeof setup>>, target: object, requestId?: string) =>
+  h.instance.createActionRequest({
+    kind: "delete-environment",
+    ...(requestId ? { requestId } : {}),
+    targets: [{ nodeName: "this node", environmentName: "asked", ...target }],
+    requestedBy: h.requestedBy,
+  });
+
+test("a single request carries the project, machine and warnings a batch shows", async () => {
+  const h = await setup();
+  expect((await single(h, local("one"))).targets).toMatchObject([
+    {
+      nodeName: "Desk",
+      environmentName: "worker-one",
+      projectName: expect.any(String),
+      deletion: { running: true, uncommitted: false, openPr: false },
+    },
+  ]);
+  expect((await single(h, remote("one"))).targets).toMatchObject([
+    {
+      nodeName: "Build box",
+      projectName: "Site",
+      deletion: { running: false, uncommitted: true, openPr: true },
+    },
+  ]);
+  // One the owner cannot read keeps its names, and its status stays unknown.
+  h.state.offline = true;
+  const [unread] = (await single(h, remote("one"))).targets;
+  expect(unread).toMatchObject({
+    nodeName: "this node",
+    projectName: "Site",
+    environmentName: "asked",
+  });
+  expect(unread).not.toHaveProperty("deletion");
+  expect(h.writes).toEqual([]);
+});
+
+test("a retried single request is the first one, although its warnings changed", async () => {
+  const h = await setup();
+  await single(h, local("one"), "key");
+  h.state.dirty.add("one");
+  expect((await single(h, local("one"), "key")).targets[0]?.deletion?.uncommitted).toBe(false);
+  expect(await h.actions.list({ pendingOnly: true })).toHaveLength(1);
+});
+
+test("a single deletion is refused for a warning the review did not show", async () => {
+  const h = await setup();
+  const dirty = await single(h, local("dirty"));
+  const clean = await single(h, local("clean"));
+  h.state.dirty.add("dirty");
+  expect(await h.actions.resolve(dirty.requestId, "approve")).toMatchObject({
+    state: "failed",
+    result: { message: expect.stringContaining("uncommitted changes the review did not show") },
+  });
+  expect(await h.actions.resolve(clean.requestId, "approve")).toMatchObject({ state: "executed" });
+  expect(h.writes).toEqual(["self/clean"]);
+});
+
+test("a single deletion is refused once its environment was renamed", async () => {
+  const h = await setup();
+  const requests = [await single(h, local("one")), await single(h, remote("one"))];
+  h.state.renamed.add("one");
+  for (const { requestId } of requests)
+    expect(await h.actions.resolve(requestId, "approve")).toMatchObject({
+      state: "failed",
+      result: { message: expect.stringContaining("changed since the request") },
+    });
+  expect(h.writes).toEqual([]);
+});
+
+test("two requests for one environment delete it once, and both are settled", async () => {
+  const h = await setup();
+  const first = await single(h, local("shared"));
+  const second = await single(h, local("shared"));
+  const batch = await h.create(local("shared"), local("other"));
+  expect(await h.actions.resolve(first.requestId, "approve")).toMatchObject({ state: "executed" });
+  h.state.gone.add("shared");
+  expect(await h.actions.resolve(second.requestId, "approve")).toMatchObject({
+    state: "stale",
+    result: { message: "“worker-shared” on Desk had already been deleted." },
+  });
+  const settled = await h.actions.resolve(batch.requestId, "approve");
+  expect(settled.result?.deletions).toMatchObject([
+    { status: "failed", reason: "It no longer exists." },
+    { status: "deleted" },
+  ]);
+  expect(h.writes).toEqual(["self/shared", "self/other"]);
 });

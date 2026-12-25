@@ -106,6 +106,15 @@ describe("warnings that stay", () => {
     expect(isSettledByTestStep(left, state([item("check", "mise run lint")]))).toBe(false);
   });
 
+  test("while a check has no pass, also once it is recorded as a gap", () => {
+    const gap = { ...item("file", "b.test.ts", "skipped"), gap: "Every test skipped itself." };
+    const withGap = state([item("file", "a.test.ts"), gap]);
+    const left = { text: "Focused unit tests", detail: "Left to the Test step." };
+    expect(isSettledByTestStep(left, withGap)).toBe(false);
+    expect(isSettledByTestStep({ text: "b.test.ts" }, withGap)).toBe(false);
+    expect(isSettledByTestStep({ text: "a.test.ts" }, withGap)).toBe(true);
+  });
+
   test("the full suite, unless that very command passed", () => {
     const suite = state([item("command", "mise run test")], {
       submission: {
@@ -132,16 +141,12 @@ describe("a failure the step did not clear up", () => {
     expect(isSettledByTestStep(left, state([suite, item("file", "a.test.ts")]))).toBe(true);
   });
 
-  test("keeps the warning when the user accepted it", () => {
-    const accepted = {
+  test("keeps the warning when the build went on with a gap", () => {
+    const gap = {
       ...item("command", "mise run test", "failed"),
-      accepted: {
-        reason: "Known.",
-        acceptedAt: "2026-12-25T10:00:00.000Z",
-        headRef: "a".repeat(40),
-      },
+      gap: "It failed, and the cause is unclear.",
     };
-    const list = state([accepted, item("file", "b.test.ts")]);
+    const list = state([gap, item("file", "b.test.ts")]);
     expect(isSettledByTestStep(left, list)).toBe(false);
     expect(isSettledByTestStep({ text: "Focused unit tests", detail: left.detail }, list)).toBe(
       false,

@@ -29,6 +29,7 @@ import {
   type PipelineCriterionResult,
   type TaskSnapshotCriterion,
   type VerificationVerdict,
+  pipelineRoundsUsed,
   testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
 import { blockingFailureReason, unsettledReason } from "../test-selection/index.js";
@@ -325,7 +326,7 @@ export class BuildPipelineRecovery {
       await this.ctx.consumeWorkflowResult(pipeline, session, resolvedRequestId);
       return;
     }
-    if (pipeline.iteration >= pipeline.maxIterations) {
+    if (pipelineRoundsUsed(pipeline) >= pipeline.maxIterations) {
       throw new Error(`Verification failed after ${pipeline.maxIterations} iterations: ${reason}`);
     }
     // Read before archiving: the stall check compares this round's package
@@ -410,6 +411,7 @@ export class BuildPipelineRecovery {
    * pipeline holds, and a later edit only earns a too-late note.
    */
   async deliverVerifiedWork(pipeline: BuildPipeline): Promise<void> {
+    if (await this.finishMergedPullRequest(pipeline)) return;
     if (await this.stageSupervisor.returnToTests(pipeline)) return;
     const policy = await this.currentDeliveryPolicy(pipeline);
     const targetBranch = pipeline.delivery?.targetBranch;
@@ -586,6 +588,29 @@ export class BuildPipelineRecovery {
       return;
     }
     await this.complete(pipeline);
+  }
+
+  /**
+   * Completes a build whose own pull request merged with the commit its tests
+   * ran on. Tests never hold a merge, so that can happen while the commit of a
+   * resolved conflict goes through Test and Verify; nothing is left to deliver
+   * then, and another push or pull request would be wrong.
+   */
+  async finishMergedPullRequest(pipeline: BuildPipeline): Promise<boolean> {
+    const tested = pipeline.changeTests?.headRef;
+    if (!pipeline.shippedPullRequestUrl || !tested) return false;
+    // Without an answer the build goes on as if it had not merged.
+    const detection = await this.detectPullRequest(pipeline).catch(() => null);
+    if (
+      detection?.state !== "merged" ||
+      detection.url !== pipeline.shippedPullRequestUrl ||
+      detection.headSha !== tested
+    ) {
+      return false;
+    }
+    await this.persistPullRequest(pipeline, detection);
+    await this.complete(pipeline);
+    return true;
   }
 
   /**

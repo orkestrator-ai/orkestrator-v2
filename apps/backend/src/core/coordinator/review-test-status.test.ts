@@ -121,19 +121,30 @@ describe("status notices", () => {
     ).toMatchObject({ state: "tests-passed", tone: "success", headline: "tests passed" });
   });
 
-  test("tests that ran nothing or were accepted are not called passed", () => {
-    const ended = (testing: MultiReviewTesting) =>
-      status({ autoPr: false, phase: "ready", consolidatedReport: clean, testing })!;
+  test("tests that ran nothing or left a gap are not called passed", () => {
+    const ended = (testing: MultiReviewTesting, more: object = { autoPr: false }) =>
+      status({ phase: "ready", consolidatedReport: clean, testing, ...more })!;
     expect(ended({ ...passed, tests: undefined }).headline).toBe("no tests ran");
-    const accepted = {
-      reason: "Known.",
-      acceptedAt: "2026-12-23T11:00:00.000Z",
-      headRef: "a".repeat(40),
-    };
-    const items = [{ ...passed.tests!.items[0]!, status: "failed" as const, accepted }];
-    const held = ended({ ...passed, tests: { ...passed.tests!, items } });
-    expect(held.headline).toBe("tests ended");
-    expect(held.details.join(" ")).toContain("1 did not pass and was accepted by the user.");
+    const gap = "Every test in this file skipped itself.";
+    const items = [{ ...passed.tests!.items[0]!, status: "skipped" as const, gap }];
+    const testing = { ...passed, tests: { ...passed.tests!, items } };
+    const line = `Tests need a look: \`a.test.ts\` (${gap.slice(0, -1)}). Nobody has to approve this`;
+    const over = ended(testing);
+    // It is no failure: the review is done, and says what to report.
+    expect(over).toMatchObject({ state: "tests-passed", tone: "success" });
+    expect(over.headline).toBe("tests need a look");
+    expect(over.details.join("\n")).toContain(line);
+    const opened = ended(testing, {
+      autoPrLaunch: {
+        state: "launched",
+        requestId: "pr",
+        tabId: "tab",
+        basis: "clean-review",
+      },
+    });
+    expect(opened.state).toBe("pr-started");
+    expect(opened.headline).toContain("its tests need a look");
+    expect(opened.details.join("\n")).toContain(line);
   });
 });
 

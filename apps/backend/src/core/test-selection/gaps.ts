@@ -1,0 +1,73 @@
+/**
+ * Records test gaps: required entries without a pass that no Fix settles
+ * (`docs/architecture/test-step.md`, "Test gaps"). A gap keeps its reason on
+ * the entry and holds nothing: neither the build, the Multi Review nor a merge.
+ */
+import {
+  CHANGE_TEST_LIMITS,
+  isRefusedTicketCheck,
+  isSkippedTestFile,
+  needsChangeTestPass,
+  openChangeTests,
+  requiresChangeTests,
+  type ChangeTestItem,
+  type ChangeTestState,
+} from "@orkestrator/protocol/change-tests";
+
+/** Whether a Fix is asked for this entry before it becomes a gap. */
+function fixMaySettle(item: ChangeTestItem): boolean {
+  return (
+    item.fixAsked !== true &&
+    item.machineProblem === undefined &&
+    !isSkippedTestFile(item) &&
+    !isRefusedTicketCheck(item)
+  );
+}
+
+const sentence = (text: string): string => (/[.!?…]$/.test(text) ? text : `${text}.`);
+
+function gapReason(item: ChangeTestItem): string {
+  const detail = item.detail ? sentence(item.detail.trim()) : "";
+  const parts: string[] = [];
+  if (isRefusedTicketCheck(item)) parts.push(detail);
+  else if (item.machineProblem) {
+    parts.push(sentence(item.machineProblem));
+    if (item.machineRetried) parts.push("A second try gave the same.");
+    if (item.caused) parts.push("Before that it failed in code this change touches.");
+  } else if (isSkippedTestFile(item)) {
+    parts.push(detail || "Every test in this file skipped itself.", "Nothing in it was tested.");
+  } else {
+    if (item.status === "failed" && !/^Ran no tests\b/.test(detail)) {
+      parts.push("It failed, and the cause is unclear.");
+    } else if (item.status !== "failed") parts.push("It gave no result.");
+    if (detail) parts.push(detail);
+    if (item.fixAsked) parts.push("One Fix did not settle it.");
+  }
+  if (item.waived) {
+    parts.push(
+      "The change's own edit of the test rules leaves it out, but the target branch's rules do not.",
+    );
+  }
+  const text = parts.join(" ");
+  return text.length <= CHANGE_TEST_LIMITS.note
+    ? text
+    : `${text.slice(0, CHANGE_TEST_LIMITS.note - 1)}…`;
+}
+
+export function recordGap(item: ChangeTestItem): void {
+  item.gap = gapReason(item);
+}
+
+/**
+ * Records every open entry that no Fix settles as a gap: a file that skipped
+ * itself, a command that may not run, a problem of the machine, and what one
+ * Fix left open. `final` also records what no Fix was asked for, once the
+ * workflow asks for none. Failures the change has to answer for stay open.
+ */
+export function recordTestGaps(state: ChangeTestState, final = false): void {
+  if (!requiresChangeTests(state)) return;
+  for (const item of openChangeTests(state)) {
+    if (needsChangeTestPass(item) || item.status === "pending") continue;
+    if (final || !fixMaySettle(item)) recordGap(item);
+  }
+}

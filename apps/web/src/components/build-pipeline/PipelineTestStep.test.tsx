@@ -1,12 +1,11 @@
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { changeTestResultKey, type ChangeTestItem } from "@orkestrator/protocol/change-tests";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ChangeTestItem } from "@orkestrator/protocol/change-tests";
 import type { ReviewValidationTestSummary } from "@orkestrator/protocol/review-workflow";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
-import { PipelineTestStep, type AcceptTest } from "./PipelineTestStep";
+import { PipelineTestStep } from "./PipelineTestStep";
 import { build, changeTests, session, testedRun, testsLastBuild } from "./pipeline-test-fixture";
 import {
-  acceptTestMock,
   cleanupBuildChatScope,
   graphNode,
   inspector,
@@ -150,31 +149,60 @@ describe("PipelineTestStep", () => {
     expect(screen.getByText("ran no tests", { exact: true }).className).toContain("text-failure");
   });
 
-  test("names what waits for the user, what the machine stopped and what was accepted", () => {
-    const open = { status: "unfinished", runId: undefined, commandId: undefined } as const;
-    const accepted = {
-      reason: "Known.",
-      acceptedAt: "2026-12-25T10:00:00.000Z",
-      headRef: "a".repeat(40),
-    };
+  test("lists each check without a pass first and apart, with its reason", () => {
+    const missing = "The program docker is not installed on this machine.";
     render(
       <PipelineTestStep
         state={changeTests({
           rules: "required",
+          status: "finished",
+          listGap: "The list of tests could not be checked.",
           items: [
-            suite({ ...open, target: "npm run e2e", ticket: true }),
-            suite({ id: "t2", target: "make test", status: "unfinished", machineProblem: true }),
-            suite({ id: "t3", target: "npm test", status: "failed", accepted }),
+            suite(),
+            suite({
+              id: "t2",
+              target: "make test",
+              ticket: true,
+              status: "unfinished",
+              detail: "docker: command not found",
+              gap: missing,
+            }),
           ],
         })}
-        runs={[]}
+        runs={[suiteRun(counted(46, 0, 0))]}
       />,
     );
-    for (const word of ["waits for you", "machine problem", "accepted"])
-      expect(screen.getByText(word, { exact: true })).toBeTruthy();
+    const gaps = screen.getByRole("region", { name: "Tests need a look" });
+    expect(gaps.textContent).toContain("The list of tests could not be checked.");
+    expect(gaps.textContent).toContain("no pass");
+    expect(gaps.textContent).toContain("make test");
+    expect(gaps.textContent).toContain(missing);
+    // The reason stands for the raw result.
+    expect(gaps.textContent).not.toContain("command not found");
+    expect(gaps.textContent).not.toContain("cargo test");
+    const rest = screen.getByRole("region", { name: "Tests and checks" });
+    expect(rest.textContent).toContain("cargo test --workspace");
+    expect(rest.textContent).not.toContain("make test");
     expect(summary().dataset.tone).toBe("open");
-    expect(summary().textContent).toContain("waiting for the user");
-    expect(summary().textContent).toContain("1 did not pass and was accepted by the user.");
+    expect(summary().textContent).toContain("2 without a pass need a look.");
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
+
+  test("a check the machine stopped is a machine problem, not a failure", () => {
+    const item = suite({
+      status: "unfinished",
+      machineProblem: "The machine ran out of memory.",
+      runId: undefined,
+    });
+    render(
+      <PipelineTestStep state={changeTests({ rules: "required", items: [item] })} runs={[]} />,
+    );
+    expect(screen.getByText("machine problem", { exact: true })).toBeTruthy();
+  });
+
+  test("a build without gaps has no section for them", () => {
+    render(<PipelineTestStep state={changeTests({ rules: "required" })} runs={[testedRun()]} />);
+    expect(screen.queryByRole("region", { name: "Tests need a look" }) === null).toBe(true);
   });
 
   test("a change that needs no test says why, in grey", () => {
@@ -229,121 +257,7 @@ describe("PipelineTestStep", () => {
   });
 });
 
-describe("accepting a check", () => {
-  const failing = () => {
-    const state = changeTests({ status: "finished", rules: "required" });
-    state.items[0] = { ...state.items[0]!, status: "failed", verdict: "undetermined" };
-    return state;
-  };
-  const target = "Accept without a pass: tests/unit/totals.test.ts";
-
-  test("only an entry that blocks can be accepted, and only with a reason", async () => {
-    const onAccept = mock<AcceptTest>(async () => null);
-    render(<PipelineTestStep state={failing()} runs={[]} onAccept={onAccept} />);
-    const buttons = screen.getAllByRole("button", { name: /^Accept without a pass/ });
-    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([target]);
-    fireEvent.click(buttons[0]!);
-    const accept = () => screen.getByRole<HTMLButtonElement>("button", { name: "Accept" });
-    expect(accept().disabled).toBe(true);
-    fireEvent.change(screen.getByRole("textbox", { name: /Why may the change go on/ }), {
-      target: { value: "  The site is down.  " },
-    });
-    fireEvent.click(accept());
-    await waitFor(() => expect(onAccept).toHaveBeenCalledTimes(1));
-    expect(onAccept).toHaveBeenCalledWith(
-      failing().items[0]!.id,
-      "The site is down.",
-      changeTestResultKey(failing().items[0]!),
-    );
-    await waitFor(() => expect(screen.queryByRole("textbox") === null).toBe(true));
-  });
-
-  test("a newer result drops the reason written for the old one", () => {
-    const { rerender } = render(
-      <PipelineTestStep state={failing()} runs={[]} onAccept={async () => null} />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: target }));
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Known." } });
-    // The same result again, as any other update of the build brings it.
-    rerender(<PipelineTestStep state={failing()} runs={[]} onAccept={async () => null} />);
-    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Known.");
-    const newer = failing();
-    newer.items[0] = { ...newer.items[0]!, runId: "validation-2", detail: "Failed: subtracts" };
-    rerender(<PipelineTestStep state={newer} runs={[]} onAccept={async () => null} />);
-    expect(screen.queryByRole("textbox") === null).toBe(true);
-    expect(screen.getByRole("button", { name: target })).toBeTruthy();
-  });
-
-  test("a refusal keeps the reason and is shown", async () => {
-    render(
-      <PipelineTestStep state={failing()} runs={[]} onAccept={async () => "The build moved on"} />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: target }));
-    const field = screen.getByRole<HTMLTextAreaElement>("textbox");
-    fireEvent.change(field, { target: { value: "Known." } });
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain("The build moved on"),
-    );
-    expect(field.value).toBe("Known.");
-  });
-
-  test("offers nothing while the build runs, or for a record from before the rules", () => {
-    const offered = () => screen.queryAllByRole("button", { name: /^Accept without a pass/ });
-    render(<PipelineTestStep state={failing()} runs={[]} />);
-    expect(offered()).toHaveLength(0);
-    cleanup();
-    const { rules: _rules, ...before } = failing();
-    render(<PipelineTestStep state={before} runs={[]} onAccept={async () => null} />);
-    expect(offered()).toHaveLength(0);
-  });
-
-  test("shows who accepted it, why and for which commit", () => {
-    const state = failing();
-    state.items[0]!.accepted = {
-      reason: "The site is down.",
-      acceptedAt: "2026-12-25T10:00:00.000Z",
-      headRef: "abcdef0123456789abcdef0123456789abcdef01",
-    };
-    render(<PipelineTestStep state={state} runs={[]} onAccept={async () => null} />);
-    expect(text()).toContain("1 accepted without a pass");
-    expect(text()).toContain("You accepted it on");
-    expect(text()).toContain("abcdef012: The site is down.");
-    expect(screen.queryAllByRole("button", { name: /^Accept without a pass/ })).toHaveLength(0);
-  });
-});
-
 describe("the Test step in the pipeline tab", () => {
-  test("a build stopped at Test sends the acceptance to the backend", async () => {
-    const state = changeTests({ status: "finished", rules: "required" });
-    state.items[0] = { ...state.items[0]!, status: "failed", verdict: "undetermined" };
-    const stopped = testsLastBuild({
-      phase: "paused",
-      pausedFromPhase: "preparing-package",
-      sessions: [session("build", "b", 1), session("review", "r", 60)],
-      currentSessionIndex: 1,
-      changeTests: state,
-    });
-    acceptTestMock.mockImplementation(async () => stopped);
-    renderPipelineTab(stopped);
-    selectNode("Test");
-    fireEvent.click(
-      screen.getByRole("button", { name: `Accept without a pass: ${state.items[0].target}` }),
-    );
-    fireEvent.change(screen.getByRole("textbox", { name: /Why may the change go on/ }), {
-      target: { value: "Known here." },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    await waitFor(() =>
-      expect(acceptTestMock).toHaveBeenCalledWith(
-        stopped.id,
-        state.items[0]!.id,
-        "Known here.",
-        changeTestResultKey(state.items[0]!),
-      ),
-    );
-  });
-
   test("names the phase, opens the list, and takes no message", () => {
     renderPipelineTab(
       testsLastBuild({
@@ -386,6 +300,33 @@ describe("the Test step in the pipeline tab", () => {
     expect(graphNode("Test").textContent).toContain("27 tests passed, 0 failed, 1 skipped");
     expect(graphNode("Test").textContent).toContain("typecheck");
     expect(graphNode("Test").textContent).not.toContain("test-01");
+  });
+
+  test("a finished build with gaps names them in Notes, without asking for anything", () => {
+    const state = changeTests({ rules: "required" });
+    const skipped = "The file skipped every test in it.";
+    state.items = [
+      ...state.items,
+      ...Array.from({ length: 5 }, (_, index): ChangeTestItem => ({
+        ...state.items[0]!,
+        id: `gap-${index}`,
+        target: `tests/live/${index}.test.ts`,
+        status: "skipped",
+        gap: skipped,
+      })),
+    ];
+    renderPipelineTab(verified({ validationRun: testedRun(), changeTests: state }));
+    expect(selectedTitle()).toBe("Notes");
+    const notes = screen.getByTestId("pipeline-notes");
+    const gaps = within(notes).getByRole("region", { name: "Tests need a look" });
+    expect(gaps.textContent).toContain("tests/live/2.test.ts");
+    expect(gaps.textContent).toContain("and 2 more with the same reason");
+    expect(gaps.textContent?.split(skipped)).toHaveLength(2);
+    expect(notes.textContent).not.toContain("Nothing was flagged");
+    expect(graphNode("Notes").textContent).toContain("Tests need a look");
+    const node = graphNode("Test");
+    expect(node.getAttribute("aria-label")).toContain("Tests need a look");
+    expect(node.textContent).toContain("5 without a pass");
   });
 
   test("a step that ran no test is grey and gives the reason", () => {

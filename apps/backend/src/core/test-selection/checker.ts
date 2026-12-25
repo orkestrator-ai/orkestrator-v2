@@ -13,8 +13,7 @@
  * Under the rules for required checks (`requiresChangeTests`) it also adds
  * every check the ticket names, and a requested entry runs for every change. A
  * ticket's command that cannot run as written, or that comes from an outside
- * issue and is not plainly a test, is on the list without a result: it blocks
- * until the user decides about it.
+ * issue and is not plainly a test, is on the list as a gap from the start.
  */
 import {
   CHANGE_TEST_LIMITS,
@@ -28,6 +27,7 @@ import {
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
+import { recordGap } from "./gaps.js";
 import { MISSING_TOOL_LIMITATION } from "./missing-tool.js";
 import {
   CHANGE_TEST_RULES_FILE,
@@ -105,9 +105,8 @@ function runAgain(item: ChangeTestItem, rerunReason: string): ChangeTestItem {
     alreadyBroken: _broken,
     runId: _run,
     commandId: _command,
-    accepted: _accepted,
+    gap: _gap,
     machineProblem: _machine,
-    machineRetried: _retried,
     ...rest
   } = item;
   return { ...rest, status: "pending", rerunReason: clip(rerunReason, CHANGE_TEST_LIMITS.reason) };
@@ -127,8 +126,14 @@ function carryResults(
   return items.map((item) => {
     if (item.status === "pending" || !item.headRef) return { ...item, status: "pending" };
     const again = (rerunReason: string): ChangeTestItem => runAgain(item, rerunReason);
-    // An acceptance is for the commit it was given at.
-    if (item.accepted && item.headRef === scan.head) return item;
+    // A gap is for the commit it was recorded at, and so is what a Fix that
+    // committed nothing left without a result: another run there says the same.
+    if (
+      item.headRef === scan.head &&
+      (item.gap || (strict && item.fixAsked && item.status === "unfinished" && !item.caused))
+    ) {
+      return item;
+    }
     if (item.status === "unfinished") return again(`It did not finish at ${short(item.headRef)}.`);
     if (item.status === "failed" && !isPreExistingChangeTestFailure(item)) {
       return item.headRef === scan.head
@@ -260,6 +265,8 @@ export function checkTestList(input: {
   withoutList?: string;
   /** What the ticket asks to run; counts only under the rules for required checks. */
   ticket?: TicketChecks;
+  /** No step can be asked to correct the list, so what it lacks is a gap. */
+  noCorrection?: boolean;
 }): CheckedTestList {
   const { scan } = input;
   const strict = requiresChangeTests(input.state);
@@ -307,7 +314,7 @@ export function checkTestList(input: {
   };
   // A change cannot take a required test off its own list by editing the
   // rules: they leave a file out only where the target branch's did already.
-  // Only the user can let any other pass.
+  // Any other stays, and is a gap when it does not pass.
   const baseConfig =
     strict && editsRules
       ? parseChangeTestConfig(scan.baseConfig ?? { rules: null, scheduler: null })
@@ -427,7 +434,8 @@ export function checkTestList(input: {
   const suiteCommand = suiteOf(config.fullSuite?.command, submission.fullSuiteCommand);
   const testSuites = config.suites.filter((rule) => !(strict && isCheck(rule.command)));
   let namedChecks = 0;
-  let needsFilesCommand = false;
+  /** Listed files the project has no known way to run. */
+  const needsFilesCommand = new Set<string>();
   const leftOut: string[] = [];
   const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
     const forbidden = unrunnableReason(file);
@@ -442,7 +450,7 @@ export function checkTestList(input: {
         cannotRun(file, "the project does not say how to run them on their own");
         return;
       }
-      needsFilesCommand = true;
+      needsFilesCommand.add(file);
     }
     add("file", file, addedBy, reason);
   };
@@ -480,14 +488,13 @@ export function checkTestList(input: {
     const item = add("command", target, "orkestrator", TICKET_REASON);
     refused.set(target, item);
     item.ticket = true;
-    // Decided at this commit already, or still for the user to decide.
-    if (item.accepted) continue;
     delete item.rerunReason;
     delete item.runId;
     delete item.commandId;
     item.status = "unfinished";
     item.headRef = scan.head;
     item.detail = clip(`Not run: ${why}.`, limits.note);
+    recordGap(item);
   }
   for (const command of ticket?.commands ?? []) {
     if (outside(command)) continue;
@@ -680,10 +687,12 @@ export function checkTestList(input: {
     notCovered.push("No format, lint or type check command is known for this project.");
   }
 
+  // Entries of earlier lists are not looked up again above.
+  if (baseConfig) for (const item of items) if (item.kind === "file") unrunnableReason(item.target);
   if (ownWaivers.size > 0) {
     notes.push(
       clip(
-        `The change's own edit of the test rules says these cannot run here, but the target branch's rules do not, so they stay on the list: ${names([...ownWaivers])}. Only the user can accept one without a pass.`,
+        `The change's own edit of the test rules says these cannot run here, but the target branch's rules do not, so they stay on the list: ${names([...ownWaivers])}. One that does not pass is a gap.`,
         limits.note,
       ),
     );
@@ -694,8 +703,8 @@ export function checkTestList(input: {
 
   for (const item of items) {
     if (item.kind !== "file" || !missing.has(item.target)) continue;
-    // A suite's result at this commit says more, as does the user's decision.
-    if (strict && item.headRef === scan.head && (item.accepted || item.status === "failed")) {
+    // A suite's result at this commit says more, and a recorded gap says the same.
+    if (strict && item.headRef === scan.head && (item.gap || item.status === "failed")) {
       continue;
     }
     item.status = "unfinished";
@@ -766,7 +775,7 @@ export function checkTestList(input: {
   // tracing found some: only the author knows what else the change needs.
   let problem: string | undefined;
   if (!documentationOnly && !named && (editsCode || !reason)) problem = EMPTY_TEST_LIST_PROBLEM;
-  else if (needsFilesCommand) problem = NO_TEST_FILES_COMMAND_PROBLEM;
+  else if (needsFilesCommand.size > 0) problem = NO_TEST_FILES_COMMAND_PROBLEM;
   // Asked once and answered with a reason, or nobody to ask: the change goes on
   // with what Orkestrator and the project's rules found. That has to be
   // something, and code tracing cannot follow needs a rule or a named test of
@@ -777,10 +786,8 @@ export function checkTestList(input: {
         (rule) => !(strict && isCheck(rule.command)) && matchesAny(file, rule.when),
       ),
   );
-  const why =
-    input.state.listProblem !== undefined || input.withoutList
-      ? reason || input.withoutList
-      : undefined;
+  const asked = input.state.listProblem !== undefined || input.state.listAsked === true;
+  const why = asked || input.withoutList ? reason || input.withoutList : undefined;
   if (problem === EMPTY_TEST_LIST_PROBLEM && why && tests.length > 0 && unruledCode.length === 0) {
     problem = undefined;
     notCovered.unshift(
@@ -799,14 +806,42 @@ export function checkTestList(input: {
     }
     if (!problem && reason) {
       noTestsReason = clip(reason, limits.note);
-      notCovered.unshift(`No test runs for this change. The reason given: ${reason}`);
     }
   }
+  // Nobody corrects the list any more: it runs as far as it goes, and what it
+  // lacks is a gap instead of the end of the workflow.
+  let listGap: string | undefined;
+  if (strict && problem && (asked || input.noCorrection)) {
+    if (problem === EMPTY_TEST_LIST_PROBLEM) {
+      listGap = clip(
+        `No step named a test for this change to code.${reason ? ` The reason given: ${reason}` : ""}`,
+        limits.note,
+      );
+    }
+    problem = undefined;
+    for (const item of items) {
+      if (item.kind !== "file" || item.status !== "pending" || item.coveredBy) continue;
+      if (!needsFilesCommand.has(item.target)) continue;
+      item.status = "unfinished";
+      item.headRef = scan.head;
+      item.detail = "Not run: the project does not say how to run this file on its own.";
+      item.gap = item.detail;
+    }
+  }
+  if (strict) {
+    for (const item of items) {
+      if (item.kind === "file" && ownWaivers.has(item.target)) item.waived = true;
+      else delete item.waived;
+    }
+  }
+  const correctionOpen = !named || needsFilesCommand.size > 0;
 
   const {
     handovers: _checked,
     submission: _earlier,
     noTestsReason: _reason,
+    listGap: _gap,
+    listAsked: _asked,
     listProblem,
     ...rest
   } = input.state;
@@ -822,8 +857,15 @@ export function checkTestList(input: {
       .map((entry) => clip(entry, limits.note)),
     submission,
     ...(noTestsReason ? { noTestsReason } : {}),
+    ...(listGap ? { listGap } : {}),
     // Kept until a step names a test, so the correction is asked for once.
-    ...(!named && listProblem !== undefined ? { listProblem } : {}),
+    ...(strict
+      ? asked && correctionOpen
+        ? { listAsked: true as const }
+        : {}
+      : !named && listProblem !== undefined
+        ? { listProblem }
+        : {}),
   };
   return { state, config, documentationOnly, ...(problem ? { problem } : {}) };
 }

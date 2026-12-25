@@ -275,23 +275,27 @@ export interface ChangeTestItem {
   machineProblem?: string;
   /** It already ran a second time because of a machine problem. */
   machineRetried?: true;
-  /** The user let the change go on without a pass. Only a person's command writes it. */
-  accepted?: ChangeTestAcceptance;
-}
-
-/** Why the user let a change go on although this entry failed or gave no result. */
-export interface ChangeTestAcceptance {
-  reason: string;
-  acceptedAt: string;
-  /** The commit whose missing or failed result was accepted. */
-  headRef: string;
+  /**
+   * The change caused a failure of it, and it has not passed since. It cannot
+   * become a gap by not running any more.
+   */
+  caused?: true;
+  /** A Fix was asked for it once, which is all a gap gets. */
+  fixAsked?: true;
+  /** The change's own edit of the test rules leaves it out; the target branch's rules do not. */
+  waived?: true;
+  /**
+   * It has no pass and does not hold the change: a test gap, with its reason in
+   * words. Only the backend writes it.
+   */
+  gap?: string;
 }
 
 /**
- * How strictly a list is judged. `required`: requested tests run for every
- * change, and only the user can let a missing or failed entry pass
- * (`docs/architecture/test-step.md`, "Required checks"). A state without it was
- * started before these rules and finishes without them.
+ * How a list is judged. `required`: requested tests run for every change, and
+ * an entry without a pass that no Fix settles is recorded as a gap instead of
+ * stopping the workflow (`docs/architecture/test-step.md`, "Required checks").
+ * A state without it was started before these rules and finishes without them.
  */
 export type ChangeTestRules = "required";
 
@@ -339,6 +343,12 @@ export interface ChangeTestState {
   listProblem?: string;
   /** Why the change goes on without any test, in the words of the step that said so. */
   noTestsReason?: string;
+  /** A step was asked to correct the list and did not, so it is not asked again. */
+  listAsked?: true;
+  /** What the list itself still lacks after that: a gap no entry stands for. */
+  listGap?: string;
+  /** Fix rounds asked for gaps alone, which do not count towards the round limit. */
+  gapRounds?: number;
 }
 
 /** Keeps a newly handed-over list until it is checked; a step's newer list replaces its older one. */
@@ -367,15 +377,6 @@ export function newChangeTestState(rules?: ChangeTestRules): ChangeTestState {
   };
 }
 
-function isChangeTestAcceptance(value: unknown): value is ChangeTestAcceptance {
-  return (
-    record(value) &&
-    filled(value.reason, CHANGE_TEST_LIMITS.note) &&
-    date(value.acceptedAt) &&
-    sha(value.headRef)
-  );
-}
-
 function isChangeTestItem(value: unknown): value is ChangeTestItem {
   const limits = CHANGE_TEST_LIMITS;
   return (
@@ -401,7 +402,10 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
     optional(value.ticket, (entry) => entry === true) &&
     optional(value.machineProblem, (entry) => filled(entry, limits.note)) &&
     optional(value.machineRetried, (entry) => entry === true) &&
-    optional(value.accepted, isChangeTestAcceptance)
+    optional(value.caused, (entry) => entry === true) &&
+    optional(value.fixAsked, (entry) => entry === true) &&
+    optional(value.waived, (entry) => entry === true) &&
+    optional(value.gap, (entry) => filled(entry, limits.note))
   );
 }
 
@@ -468,7 +472,10 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
         entry.targets.every((target) => filled(target, limits.command)),
     ) &&
     optional(value.listProblem, (entry) => text(entry, limits.note)) &&
-    optional(value.noTestsReason, (entry) => filled(entry, limits.note))
+    optional(value.noTestsReason, (entry) => filled(entry, limits.note)) &&
+    optional(value.listAsked, (entry) => entry === true) &&
+    optional(value.listGap, (entry) => filled(entry, limits.note)) &&
+    optional(value.gapRounds, uint)
   );
 }
 
@@ -499,26 +506,10 @@ export function suitePassedWhole(state: ChangeTestState, item: ChangeTestItem): 
 
 /**
  * Whether an entry is a command of the ticket that Orkestrator may not or
- * cannot run as written, so it never started. Only the user can settle one.
+ * cannot run as written, so it never started.
  */
 export function isRefusedTicketCheck(item: ChangeTestItem): boolean {
   return item.ticket === true && item.status === "unfinished" && item.runId === undefined;
-}
-
-/**
- * Names the result an entry has now. A person accepts the result they saw, so
- * the request carries this and is refused once a newer run replaced it.
- */
-export function changeTestResultKey(item: ChangeTestItem): string {
-  return JSON.stringify([
-    item.id,
-    item.status,
-    item.headRef ?? null,
-    item.runId ?? null,
-    item.commandId ?? null,
-    item.attempts ?? 0,
-    item.detail ?? null,
-  ]);
 }
 
 /** Whether the list is judged by the rules for required checks. */
@@ -526,11 +517,11 @@ export function requiresChangeTests(state: Pick<ChangeTestState, "rules"> | unde
   return state?.rules === "required";
 }
 
-/** Entries that keep a build from passing because they gave no result. */
+/** Entries without a result that are not recorded as a gap. */
 export function unsettledChangeTests(state: ChangeTestState): ChangeTestItem[] {
   return state.items.filter(
     (item) =>
-      !item.accepted &&
+      !item.gap &&
       (item.status === "pending" || item.status === "unfinished" || isSkippedTestFile(item)),
   );
 }
@@ -543,26 +534,28 @@ export function isPreExistingChangeTestFailure(item: ChangeTestItem): boolean {
 /** Failures the change has to answer for, or that the evidence cannot place. */
 export function blockingChangeTestFailures(state: ChangeTestState): ChangeTestItem[] {
   return state.items.filter(
-    (item) => !item.accepted && item.status === "failed" && !isPreExistingChangeTestFailure(item),
+    (item) => !item.gap && item.status === "failed" && !isPreExistingChangeTestFailure(item),
   );
 }
 
-/** Everything that keeps the change from passing: no result, or a failure it has to answer for. */
+/** Everything without a pass that is neither a gap nor the target branch's own failure. */
 export function openChangeTests(state: ChangeTestState): ChangeTestItem[] {
   return [...unsettledChangeTests(state), ...blockingChangeTestFailures(state)];
 }
 
 /**
- * Whether the user can let the change go on without this entry's pass: it ran,
- * or should have, and it blocks. An entry still waiting for a run has nothing
- * to accept.
+ * Whether the change has to answer for an entry without a pass, so it goes to
+ * Fix until it passes or the rounds are used up. Everything else that is open
+ * becomes a gap. A caused failure that no longer runs is still one, unless a
+ * problem of the machine keeps it from running.
  */
-export function canAcceptChangeTest(state: ChangeTestState, item: ChangeTestItem): boolean {
+export function needsChangeTestPass(item: ChangeTestItem): boolean {
+  if (item.gap) return false;
+  if (item.status === "failed") return item.verdict === "related";
   return (
-    requiresChangeTests(state) &&
-    state.status === "finished" &&
-    item.status !== "pending" &&
-    openChangeTests(state).includes(item)
+    item.caused === true &&
+    item.machineProblem === undefined &&
+    (item.status === "unfinished" || isSkippedTestFile(item))
   );
 }
 
@@ -575,10 +568,10 @@ export interface ChangeTestCounts {
   preExisting: number;
   /** Suites the project's rules leave out for this change. */
   skipped: number;
-  /** Entries without a result, files that skipped themselves included. */
+  /** Entries without a result that are no gap, files that skipped themselves included. */
   unsettled: number;
-  /** Entries without a pass that the user accepted by name. */
-  accepted: number;
+  /** Entries recorded as a gap: none of them passed. */
+  gaps: number;
   addedByOrkestrator: number;
 }
 
@@ -593,7 +586,7 @@ export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
     preExisting: count(isPreExistingChangeTestFailure),
     skipped: count((item) => item.status === "skipped" && !isSkippedTestFile(item)),
     unsettled: unsettledChangeTests(state).length,
-    accepted: count((item) => item.accepted !== undefined),
+    gaps: count((item) => item.gap !== undefined),
     addedByOrkestrator: count(
       (item) => item.addedBy === "orkestrator" || item.addedBy === "project-rule",
     ),

@@ -4,13 +4,13 @@ import {
   changeTestSizeText,
   countChangeTests,
   isPreExistingChangeTestFailure,
-  isRefusedTicketCheck,
   isSkippedTestFile,
   requiresChangeTests,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { testGapCount, testGapGroups } from "@orkestrator/protocol/test-gaps";
 import { noTestsReason } from "@orkestrator/protocol/test-results";
 import { UNKNOWN_COUNT } from "./settle.js";
 
@@ -41,9 +41,9 @@ export function unsettledReason(state: ChangeTestState | undefined): string | un
 }
 
 /**
- * Failures Verify cannot pass over: every one that is not already on the target
- * branch, or, in a build from before checks were required, those tied to the
- * change by its own code.
+ * Failures Verify cannot pass over: every one that is neither on the target
+ * branch already nor recorded as a gap, or, in a build from before checks were
+ * required, those tied to the change by its own code.
  */
 export function blockingFailureReason(state: ChangeTestState): string | undefined {
   const blocking = blockingChangeTestFailures(state);
@@ -58,15 +58,8 @@ export function blockingFailureReason(state: ChangeTestState): string | undefine
     : undefined;
 }
 
-/** One accepted entry: what is missing, who let it pass, when, for which commit and why. */
-export function acceptedText(item: ChangeTestItem): string {
-  const { reason, acceptedAt, headRef } = item.accepted!;
-  const state = item.status === "failed" ? "did not pass" : "gave no result";
-  return `${item.target} ${state}${item.detail ? ` (${item.detail})` : ""}. Accepted by the user on ${acceptedAt} at ${headRef.slice(0, 9)}: ${reason}`;
-}
-
 export interface TestResultSummary {
-  outcome: "passed" | "passed-with-exceptions" | "failed" | "unfinished" | "no-tests";
+  outcome: "passed" | "passed-with-gaps" | "failed" | "unfinished" | "no-tests";
   size: string;
   counts: ReturnType<typeof countChangeTests>;
   commit?: string;
@@ -76,12 +69,10 @@ export interface TestResultSummary {
   /** The evidence says the change did not cause it: it passed on a retry, or reaches no changed code. */
   notCausedByChange: string[];
   didNotFinish: string[];
-  /** The ticket's commands Orkestrator does not run; only the user settles them. */
-  waitsForUser?: string[];
-  /** Files whose every test skipped itself: nothing ran, so they block like the rest. */
+  /** Files whose every test skipped itself, so nothing in them was tested. */
   skippedThemselves: string[];
-  /** Entries without a pass that the user accepted by name; none of them passed. */
-  acceptedByUser?: string[];
+  /** Entries without a pass that hold nothing, each with its reason; none of them passed. */
+  gaps?: string[];
   /** Why the change goes on without any test. */
   noTestsReason?: string;
   ranMoreThanOnce: string[];
@@ -89,16 +80,6 @@ export interface TestResultSummary {
   omitted?: number;
   whyThisSize: string[];
   notCovered: string[];
-}
-
-/** What on the machine kept entries from giving a result, or undefined. */
-export function machineProblemReason(state: ChangeTestState): string | undefined {
-  const stopped = unsettledChangeTests(state).filter((item) => item.machineProblem);
-  if (stopped.length === 0) return undefined;
-  const problems = [...new Set(stopped.map((item) => item.machineProblem!))];
-  const names = stopped.slice(0, 10).map((item) => `\`${item.target}\``);
-  const rest = stopped.length - names.length;
-  return `${problems.slice(0, 3).join(" ")} It kept ${names.join(", ")}${rest > 0 ? ` and ${rest} more` : ""} from running, also on a second try.`;
 }
 
 /** The bounded record Fix, Verify and PR read. */
@@ -123,8 +104,8 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
         ? "unfinished"
         : failed.length > 0
           ? "failed"
-          : counts.accepted > 0
-            ? "passed-with-exceptions"
+          : testGapCount(state) > 0
+            ? "passed-with-gaps"
             : tests.length === 0
               ? "no-tests"
               : "passed",
@@ -144,12 +125,10 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
       (item) => `${where(item)} ${item.detail ?? ""}`,
     ),
     didNotFinish: list(
-      unsettledChangeTests(state).filter(
-        (item) => !isSkippedTestFile(item) && !isRefusedTicketCheck(item),
-      ),
+      unsettledChangeTests(state).filter((item) => !isSkippedTestFile(item)),
       (item) => `${where(item)} ${item.detail ?? ""}`,
     ),
-    // One the user accepted is named with the accepted ones.
+    // Those that are gaps are named with the gaps.
     skippedThemselves: list(unsettledChangeTests(state).filter(isSkippedTestFile), where),
     ranMoreThanOnce: list(
       state.items.filter((item) => (item.attempts ?? 0) > 1 && item.rerunReason),
@@ -163,11 +142,11 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
     whyThisSize: state.notes,
     notCovered: state.notCovered,
   };
-  const refused = unsettledChangeTests(state).filter(isRefusedTicketCheck);
-  if (refused.length > 0) summary.waitsForUser = list(refused, nameItem);
-  const accepted = state.items.filter((item) => item.accepted);
-  // Every one is named, however many there are.
-  if (accepted.length > 0) summary.acceptedByUser = accepted.map(acceptedText);
+  const gaps = testGapGroups(state).flatMap(({ reason, targets }) =>
+    targets.length > 0 ? targets.map((target) => `${target}: ${reason}`) : [reason],
+  );
+  if (gaps.length > 0) summary.gaps = gaps.slice(0, SHOWN);
+  omitted += Math.max(0, gaps.length - SHOWN);
   const reason =
     state.noTestsReason ?? (summary.outcome === "no-tests" ? noTestsReason(state) : undefined);
   if (reason) summary.noTestsReason = reason;

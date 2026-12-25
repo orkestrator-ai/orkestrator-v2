@@ -81,6 +81,8 @@ export class FakeRepository {
   globalChanges: string[] = [];
   missing: string[] = [];
   rules: string | null = null;
+  /** The rules on the target branch, when the change edits them. */
+  baseRules: string | null | undefined;
   suiteFiles = 500;
   /** Tests a commit after `from` affects. */
   affected: Array<{ from: string; file: string; via: string }> = [];
@@ -93,7 +95,14 @@ export class FakeRepository {
   runnerCrashes = 0;
   /** What a look at the pull request finds; the harness's open one when unset. */
   pullRequest:
-    { url: string; state: "open"; baseBranch: string; hasMergeConflicts: boolean } | undefined;
+    | {
+        url: string;
+        state: "open" | "merged";
+        baseBranch: string;
+        hasMergeConflicts: boolean;
+        headSha?: string;
+      }
+    | undefined;
   /** Holds a started run open until cleared. */
   holdRuns = false;
   reviews: StructuredReviewReport[] = [];
@@ -129,6 +138,9 @@ export class FakeRepository {
           .map(({ file, via }) => ({ file, via, reason: "imports" })),
       })),
       config: { rules: this.rules, scheduler: null },
+      ...(this.baseRules === undefined
+        ? {}
+        : { baseConfig: { rules: this.baseRules, scheduler: null } }),
       incomplete: false,
     };
   }

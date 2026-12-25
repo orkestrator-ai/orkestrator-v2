@@ -251,6 +251,7 @@ export class BuildPipelineSupervisor {
       dispatchPending: (pipeline, provider) => this.dispatchPending(pipeline, provider),
       awaitStructuredResult: (pipeline, provider, session, label) =>
         this.recovery.awaitStructuredResult(pipeline, provider, session, label),
+      finishMergedPullRequest: (pipeline) => this.recovery.finishMergedPullRequest(pipeline),
     });
     this.longChecks = new BuildPipelineLongChecks({
       invoke: (command, args) => ctx.invoke(command, args),

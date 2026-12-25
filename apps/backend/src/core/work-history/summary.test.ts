@@ -662,18 +662,14 @@ describe("a Multi Review", () => {
       expect(record.steps.at(-1)).toMatchObject({ step: "tests", result });
     });
 
-    test("counts what the user accepted apart from what passed", () => {
+    test("counts a gap apart from what passed", () => {
       const tests = testItem("failed");
-      tests.items[0]!.accepted = {
-        reason: "Known.",
-        acceptedAt: minute(40),
-        headRef: "a".repeat(40),
-      };
+      tests.items[0]!.gap = "It failed, and the cause is unclear.";
       expect(tested({ tests }).record.tests.selected).toMatchObject({
         passed: 0,
         failed: 0,
         noResult: 0,
-        accepted: 1,
+        gaps: 1,
       });
     });
 

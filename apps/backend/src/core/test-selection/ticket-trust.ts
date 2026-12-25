@@ -6,8 +6,8 @@
  * command from it runs only when the project itself declares it, or when it is
  * plainly a test, lint or build of this repository, spelled without anything a
  * shell expands and with only options that cannot name code or a program to
- * run. This is an allow-list on purpose: what it does not know is refused, and
- * a person decides.
+ * run. This is an allow-list on purpose: what it does not know is refused and
+ * reported as a gap.
  */
 
 /** Script names that say they test, check or build. */

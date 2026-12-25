@@ -61,6 +61,12 @@ export interface ChangeTestSubject {
    * Orkestrator or the project's rules found something to run. Says why.
    */
   readonly withoutList?: string;
+  /**
+   * False when no step can be asked to correct the list now. Under the rules for
+   * required checks what it lacks is then a gap, as it is once a correction was
+   * asked for and did not help.
+   */
+  readonly asksForList?: boolean;
   /** What the change's ticket asks to run, for a workflow that has a ticket. */
   readonly ticketChecks?: TicketChecks;
 }
@@ -81,7 +87,8 @@ export interface ChangeTestRunIo {
  * - `waiting`: a run is in progress, or starts on the next pass.
  * - `settled`: every entry has its result, or no further run can give one.
  * - `list-problem`: the list cannot run until someone corrects it; `repeated`
- *   once a correction was asked for and did not help.
+ *   once a correction was asked for and did not help, which only a workflow from
+ *   before the rules for required checks still meets.
  */
 export type ChangeTestAdvance =
   | { kind: "waiting" }
@@ -116,7 +123,8 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     if (item.status !== "pending") item.rerunReason = "The Test step was started again.";
     item.status = "pending";
     delete item.coveredBy;
-    delete item.accepted;
+    delete item.gap;
+    delete item.fixAsked;
     delete item.machineProblem;
     delete item.machineRetried;
   }
@@ -124,6 +132,7 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
   state.status = "listed";
   delete state.repair;
   delete state.listProblem;
+  delete state.listAsked;
 }
 
 /** Stops a run the workflow no longer waits for and keeps what it finished. */
@@ -183,6 +192,7 @@ async function startRun(
       scan,
       withoutList: subject.withoutList,
       ticket: subject.ticketChecks,
+      noCorrection: subject.asksForList === false,
     });
     subject.tests = checked.state;
     if (checked.problem) {

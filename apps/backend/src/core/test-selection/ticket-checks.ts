@@ -3,7 +3,7 @@
  * one out unnoticed. Nothing the ticket lists is dropped silently: a line that
  * asks for something only a person can do is kept with the reason it does not
  * run, and one that names a command Orkestrator cannot run as written is
- * `refused`, which blocks like a check that gave no result.
+ * `refused`, which is reported as a gap.
  *
  * It reads the ticket's text, which every source has: a ticket written here
  * mirrors its sections there, and a Linear or GitHub issue has only the text.
@@ -21,7 +21,7 @@ export interface TicketCheckNote {
 export interface TicketChecks {
   /** Commands to run as written, in the ticket's order. */
   commands: string[];
-  /** Lines that name a command, but not one that can run as written. They block. */
+  /** Lines that name a command, but not one that can run as written. Each is a gap. */
   refused: TicketCheckNote[];
   /** Lines that name no command, such as something to look at, with the reason. */
   notRunnable: TicketCheckNote[];

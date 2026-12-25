@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { addressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import {
   isSupersededPipelineSession,
+  pipelineRoundsUsed,
   testsRunAfterFixes,
   usesReviewFanout,
   type BuildPipeline,
@@ -29,13 +30,11 @@ import {
   PIPELINE_ADDRESS_FINDINGS_REPORT_KIND,
 } from "@orkestrator/protocol/build-pipeline-address-findings-report";
 import {
-  blockingChangeTestFailures,
   handOverTests,
-  isRefusedTicketCheck,
+  needsChangeTestPass,
   newChangeTestState,
   openChangeTests,
   requiresChangeTests,
-  unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
@@ -57,8 +56,8 @@ import {
 } from "../commands/review.js";
 import { parseReviewPackageReference } from "../review/index.js";
 import {
-  machineProblemReason,
   nameItems,
+  recordTestGaps,
   requeueForRetry,
   ticketNamedChecks,
 } from "../test-selection/index.js";
@@ -87,35 +86,6 @@ export const TESTS_NOT_RUN_LIMITATION =
 export const FIX_CHANGED_NOTHING_MESSAGE =
   "Paused: tests this change needs still fail or give no result, and the last Fix step committed nothing.";
 
-/** What a stopped build offers beside another try. */
-const ACCEPT_BY_NAME =
-  "You can also accept a named check in the Test step, with a reason, to go on without it";
-
-const MACHINE_PAUSE = "Paused: a problem on this machine, not a failing test.";
-
-/** For commands of the ticket Orkestrator does not run: no step can settle those. */
-const refusedText = (items: readonly ChangeTestItem[]): string =>
-  `The ticket asks for checks Orkestrator did not run: ${nameItems(items, 5)}. Run them yourself if they matter, then accept each one in the Test step, with a reason, to go on.`;
-
-/** What still stops a build at the Test step, or undefined once nothing does. */
-export function testStopReason(state: ChangeTestState): string | undefined {
-  const open = openChangeTests(state);
-  if (open.length === 0) return undefined;
-  const refused = open.filter(isRefusedTicketCheck);
-  const rest = open.filter((item) => !isRefusedTicketCheck(item));
-  const machine = machineProblemReason(state);
-  if (machine) {
-    return `${MACHINE_PAUSE} ${machine} Put it right and resume to run them again. ${ACCEPT_BY_NAME}.${refused.length > 0 ? ` ${refusedText(refused)}` : ""}`;
-  }
-  return [
-    "Paused: checks this change needs have no pass.",
-    rest.length > 0 ? `${nameItems(rest, 5)}. ${ACCEPT_BY_NAME}.` : "",
-    refused.length > 0 ? refusedText(refused) : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
 /** The stage operations the step hands back to the supervisor. */
 export interface BuildPipelineTestStepHost {
   startStage(
@@ -136,6 +106,11 @@ export interface BuildPipelineTestStepHost {
     session: PipelineSession,
     label: string,
   ): Promise<void>;
+  /**
+   * Completes a build whose pull request merged with the commit the tests just
+   * ran on, as it may while a resolved conflict is tested. Returns whether it did.
+   */
+  finishMergedPullRequest(pipeline: BuildPipeline): Promise<boolean>;
 }
 
 /** The package of the newest finished test run, or undefined before one. */
@@ -437,41 +412,37 @@ export class BuildPipelineTestStep {
     };
   }
 
-  /** Every entry has its result, or none can be had: Verify, or back to Fix. */
+  /**
+   * Every entry has its result, or none can be had: Verify, or back to Fix.
+   * Only what the change has to answer for can stop the build here. Under the
+   * rules for required checks everything else without a pass becomes a gap,
+   * after at most one Fix.
+   */
   private async finish(pipeline: BuildPipeline): Promise<void> {
     const state = pipeline.changeTests!;
     state.status = "finished";
+    if (await this.host.finishMergedPullRequest(pipeline)) return;
     const strict = requiresChangeTests(state);
-    if (strict && machineProblemReason(state)) {
-      // Nothing in the code repairs this, so Fix is not asked.
-      delete state.repair;
-      await this.pause(pipeline, testStopReason(state)!);
-      return;
-    }
+    if (strict) recordTestGaps(state);
     const config = await this.ctx.storage.loadConfig();
     const repairsBroken = addressFindingsPreExistingFailurePolicy(config.global) === "repair";
     const asked = new Set(state.repair?.targets ?? []);
-    const unsettled = unsettledChangeTests(state);
-    // Only the user settles these, so Fix is not asked about them.
-    const refused = strict ? unsettled.filter(isRefusedTicketCheck) : [];
-    const open = unsettled.filter((item) => !refused.includes(item));
-    const goOn = async (): Promise<void> => {
-      // What Fix was asked stays on the record, so a resume does not ask it again.
-      if (refused.length > 0) await this.pause(pipeline, testStopReason(state)!);
-      else await this.host.startStage(pipeline, "verify", "verifying");
-    };
-    const failed = blockingChangeTestFailures(state);
-    // Fix has to resolve these however often they come back. A failure whose
-    // cause is unclear is one of them, unless the build predates that rule.
-    const blocks = (item: ChangeTestItem): boolean => strict || item.verdict === "related";
-    const required = [...open, ...failed.filter(blocks)];
-    // Fix gets one look at these; what it leaves, Verify judges.
+    const open = openChangeTests(state);
+    // Fix has to resolve these however often they come back.
+    const required = open.filter((item) =>
+      strict ? needsChangeTestPass(item) : item.status !== "failed" || item.verdict === "related",
+    );
+    // Fix gets one look at these; what it leaves is a gap, or Verify's to judge.
     const once = [
-      ...failed.filter((item) => !blocks(item)),
+      ...open.filter((item) => !required.includes(item)),
       ...(repairsBroken ? state.items.filter((item) => item.alreadyBroken) : []),
-    ].filter((item) => !asked.has(item.target));
+    ].filter((item) => !asked.has(item.target) || (strict && !item.alreadyBroken));
+    const goOn = async (): Promise<void> => {
+      recordTestGaps(state, true);
+      await this.host.startStage(pipeline, "verify", "verifying");
+    };
     if (required.length === 0 && once.length === 0) {
-      if (refused.length === 0) delete state.repair;
+      delete state.repair;
       await goOn();
       return;
     }
@@ -482,32 +453,30 @@ export class BuildPipelineTestStep {
       }
       // Another round on the same commit ends the same way. Resume asks again.
       delete state.repair;
-      await this.pause(
-        pipeline,
-        `${FIX_CHANGED_NOTHING_MESSAGE} ${nameItems(required, 5)}. Resume to send them to Fix again, restart an earlier step, or cancel the build.${strict ? ` ${ACCEPT_BY_NAME}.` : ""}`,
-      );
+      pipeline.pausedFromPhase = "preparing-package";
+      pipeline.phase = "paused";
+      pipeline.pauseCause = "supervisor";
+      pipeline.error = `${FIX_CHANGED_NOTHING_MESSAGE} ${nameItems(required, 5)}. Resume to send them to Fix again, restart an earlier step, or cancel the build.`;
+      await this.ctx.save(pipeline, pipeline.backendRevision);
       return;
     }
-    if (pipeline.iteration >= pipeline.maxIterations) {
+    // A round for gaps alone does not count, but there are no more of them
+    // than of the others.
+    const forGaps =
+      strict && required.length === 0 && once.some((item) => item.alreadyBroken !== true);
+    const spent = forGaps ? (state.gapRounds ?? 0) : pipelineRoundsUsed(pipeline);
+    if (spent >= pipeline.maxIterations) {
       if (required.length === 0) {
         await goOn();
         return;
       }
       await this.ctx.save(pipeline, pipeline.backendRevision);
       throw new Error(
-        `Tests still fail or give no result after ${pipeline.maxIterations} fix rounds: ${nameItems(required)}.${strict ? ` ${ACCEPT_BY_NAME}.` : ""}`,
+        `Tests still fail or give no result after ${pipeline.maxIterations} fix rounds: ${nameItems(required)}.`,
       );
     }
+    if (forGaps) state.gapRounds = (state.gapRounds ?? 0) + 1;
     await this.returnToFix(pipeline, state, [...required, ...once]);
-  }
-
-  /** Stops at the Test step for the user. */
-  private async pause(pipeline: BuildPipeline, reason: string): Promise<void> {
-    pipeline.pausedFromPhase = "preparing-package";
-    pipeline.phase = "paused";
-    pipeline.pauseCause = "supervisor";
-    pipeline.error = reason;
-    await this.ctx.save(pipeline, pipeline.backendRevision);
   }
 
   private async returnToFix(
@@ -515,6 +484,9 @@ export class BuildPipelineTestStep {
     state: ChangeTestState,
     items: ChangeTestItem[],
   ): Promise<void> {
+    if (requiresChangeTests(state)) {
+      for (const item of items) if (!item.alreadyBroken) item.fixAsked = true;
+    }
     state.repair = {
       headRef: state.headRef!,
       targets: [

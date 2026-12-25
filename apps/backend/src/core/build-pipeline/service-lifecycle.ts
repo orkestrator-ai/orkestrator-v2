@@ -117,7 +117,6 @@ import {
   readWorktreeStatus,
 } from "./code-rewind.js";
 import { probeReviewWorktree } from "../review/index.js";
-import { acceptChangeTest, settleAcceptedState } from "../test-selection/index.js";
 import {
   applyBuildPipelineRestartSelection,
   pipelineRestartSlot,
@@ -136,7 +135,7 @@ import {
 } from "./restart-targets.js";
 import { retainWaitingUserSteers, settleWaitingUserSteers } from "./user-steers.js";
 import { holdsReviewPackage } from "@orkestrator/protocol/pipeline-test-order";
-import { forgetTestRun, restartTestStep, testStopReason } from "./test-step.js";
+import { forgetTestRun, restartTestStep } from "./test-step.js";
 import { resumeHandoverPrompt } from "./test-step-prompts.js";
 
 const log = createLogger("build-pipeline");
@@ -1924,49 +1923,6 @@ export class BuildPipelineLifecycle {
       );
     }
     void this.stageSupervisor.runLocked(pipelineId);
-    return (await this.ctx.requireRecord(pipelineId)).snapshot as BuildPipeline;
-  }
-
-  /**
-   * The user lets the build go on without one check's pass. Once nothing else
-   * blocks it, the build leaves the Test step for Verify; otherwise it stays
-   * where it stopped, and says what is left.
-   */
-  async acceptTest(
-    pipelineId: string,
-    itemId: string,
-    reason: string,
-    resultKey: string,
-  ): Promise<BuildPipeline> {
-    let continues = false;
-    let rejection: Error | undefined;
-    await this.ctx.mutate(pipelineId, (candidate) => {
-      const stopped =
-        candidate.phase === "paused"
-          ? candidate.pausedFromPhase
-          : candidate.phase === "failed"
-            ? candidate.failureContext?.phase
-            : undefined;
-      if (!testsRunAfterFixes(candidate) || stopped !== "preparing-package") {
-        rejection = new Error("A check can be accepted only while the build is stopped at Test");
-        return;
-      }
-      try {
-        continues = acceptChangeTest(candidate.changeTests, { itemId, reason, resultKey }) === 0;
-      } catch (error) {
-        rejection = error as Error;
-        return;
-      }
-      if (!continues) {
-        candidate.error = testStopReason(candidate.changeTests!);
-        return;
-      }
-      settleAcceptedState(candidate.changeTests!);
-      clearStageControlState(candidate);
-      candidate.phase = "preparing-package";
-    });
-    if (rejection) throw rejection;
-    if (continues) await this.stageSupervisor.runLocked(pipelineId);
     return (await this.ctx.requireRecord(pipelineId)).snapshot as BuildPipeline;
   }
 

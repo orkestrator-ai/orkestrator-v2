@@ -300,7 +300,6 @@ import {
 } from "./auto-pr.js";
 import type { ReviewPackageVerification } from "../commands/index.js";
 import {
-  acceptTestForUser,
   beginTestStep,
   MultiReviewTestStep,
   newMultiReviewTesting,
@@ -1767,33 +1766,6 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         const saved = await this.save(workflow, token);
         handedToSupervisor = true;
         void this.advanceNow(workflowId);
-        return saved;
-      } finally {
-        if (!handedToSupervisor) await this.release(workflow, token);
-      }
-    });
-  }
-
-  /** The user lets the review go on without one check's pass; only their own command calls this. */
-  async acceptTest(
-    workflowId: string,
-    itemId: string,
-    reason: string,
-    resultKey: string,
-  ): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "accepting a check", true);
-    return this.withLock(workflowId, async () => {
-      const controlled = await this.loadControlled(workflowId);
-      if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
-      const { workflow, token } = controlled;
-      let handedToSupervisor = false;
-      try {
-        acceptTestForUser(workflow, { itemId, reason, resultKey });
-        const saved = await this.save(workflow, token);
-        if (isMultiReviewTestStep(workflow)) {
-          handedToSupervisor = true;
-          void this.advanceNow(workflowId);
-        }
         return saved;
       } finally {
         if (!handedToSupervisor) await this.release(workflow, token);

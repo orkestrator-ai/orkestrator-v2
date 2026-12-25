@@ -18,6 +18,7 @@ import {
   multiReviewSharedSessionStep,
   multiReviewTestsEnded,
 } from "@orkestrator/protocol/multi-review";
+import { TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import { passedWithoutTests } from "@orkestrator/protocol/test-results";
 import type { NativeAgentTurnPhase } from "@orkestrator/protocol/native-agent";
 import { AGENT_PLATFORM_LABELS, isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -353,7 +354,7 @@ export function autoPrLaunchNotice(
   const reason = tested
     ? {
         "Tests passed": "The tests passed",
-        "Tests ended": "The tests ended, with a result the user accepted",
+        [TESTS_NEED_A_LOOK]: "The tests ended, and some need a look",
         "No tests ran": "The Test step ended without a test to run",
       }[tested]
     : launch.basis === "clean-review"

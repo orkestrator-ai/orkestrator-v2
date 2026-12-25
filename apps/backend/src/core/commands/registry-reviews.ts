@@ -9,7 +9,6 @@ import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js
 import type { RendererWorkflowRecord } from "./terminal.js";
 import {
   addressMultiReviewCommand,
-  acceptMultiReviewTestCommand,
   runMultiReviewTestsCommand,
   cancelMultiReviewCommand,
   cancelReviewValidationCommand,
@@ -346,17 +345,6 @@ export function registerReviewWorkflowCommands(
     if (!context.multiReviews) throw new Error("Multi review supervisor is unavailable");
     return context.multiReviews
       .runTests(asNonBlankString(workflowId, "workflowId"), asRequiredBoolean(all, "all"))
-      .then(stripWorkflowSnapshotSecrets);
-  });
-  register(acceptMultiReviewTestCommand, ({ workflowId, itemId, reason, resultKey }, context) => {
-    if (!context.multiReviews) throw new Error("Multi review supervisor is unavailable");
-    return context.multiReviews
-      .acceptTest(
-        asNonBlankString(workflowId, "workflowId"),
-        asNonBlankString(itemId, "itemId"),
-        asNonBlankString(reason, "reason"),
-        asNonBlankString(resultKey, "resultKey"),
-      )
       .then(stripWorkflowSnapshotSecrets);
   });
   register(startMultiReviewCustomFixCommand, (args, context) => {

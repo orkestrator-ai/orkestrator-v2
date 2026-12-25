@@ -13,12 +13,12 @@
 import type { PipelineValidationSummary } from "./build-pipeline-validation-summary.js";
 import {
   isPreExistingChangeTestFailure,
-  isRefusedTicketCheck,
   isSkippedTestFile,
   suitePassedWhole,
   type ChangeTestItem,
   type ChangeTestState,
 } from "./change-tests.js";
+import { testGapCount } from "./test-gaps.js";
 import type { ReviewValidationTestSummary } from "./review-validation-tests.js";
 import type { ReviewValidationResult, ReviewValidationRun } from "./review-validation.js";
 
@@ -172,12 +172,12 @@ export interface TestResults {
   preExisting: number;
   /** Entries without a result, the ones below included. */
   unfinished: number;
-  /** Commands of the ticket Orkestrator does not run, which only the user settles. */
-  waitingForUser: number;
-  /** Entries a problem on the machine kept from giving a result. */
+  /** Entries a problem on the machine kept from giving a result, before they are a gap. */
   machineProblems: number;
-  /** Entries without a pass that the user accepted by name. */
-  accepted: number;
+  /** Test gaps (`test-gaps.ts`): none of them passed. */
+  gaps: number;
+  /** Suites that exited 0 without running a test, in a workflow that does not call it a gap. */
+  emptySuites: number;
   /** Files whose every test skipped itself. */
   skippedFiles: number;
   /** Results this version has no word of its own for, by status. */
@@ -283,9 +283,9 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
     checks: { passed: 0, failed: 0 },
     preExisting: 0,
     unfinished: 0,
-    waitingForUser: 0,
     machineProblems: 0,
-    accepted: 0,
+    gaps: testGapCount(state),
+    emptySuites: 0,
     skippedFiles: 0,
     other: {},
     durationMs: 0,
@@ -296,7 +296,7 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
   const files: { target: string; runIndex: number }[] = [];
   let ranWithoutRecord = 0;
   for (const item of state.items) {
-    tally(results, state, item);
+    tally(results, state, item, commandOf(item));
     if (!item.runId || !item.commandId) {
       if (item.kind !== "check" && (item.status === "passed" || item.status === "failed"))
         ranWithoutRecord++;
@@ -345,26 +345,31 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
   return results;
 }
 
-function tally(results: TestResults, state: ChangeTestState, item: ChangeTestItem): void {
+function tally(
+  results: TestResults,
+  state: ChangeTestState,
+  item: ChangeTestItem,
+  result: TestCommandResult | undefined,
+): void {
   // Neither a pass nor something still open, whatever its status.
-  if (item.accepted) {
-    results.accepted++;
-    return;
-  }
+  if (item.gap) return;
   if (item.kind !== "check" && isPreExistingChangeTestFailure(item)) results.preExisting++;
   switch (item.status) {
     case "passed":
     case "failed":
       // The files that failed in a suite answer for it while one of them is open.
       if (item.status === "passed" && !suitePassedWhole(state, item)) return;
+      if (item.kind === "command" && result && passedWithoutTests(result)) {
+        results.emptySuites++;
+        return;
+      }
       if (item.kind === "command") results.suites[item.status]++;
       if (item.kind === "check") results.checks[item.status]++;
       return;
     case "pending":
     case "unfinished":
       results.unfinished++;
-      if (isRefusedTicketCheck(item)) results.waitingForUser++;
-      else if (item.machineProblem) results.machineProblems++;
+      if (item.machineProblem) results.machineProblems++;
       return;
     case "skipped":
       if (isSkippedTestFile(item)) results.skippedFiles++;
@@ -468,8 +473,8 @@ export function testResultsFacts(results: TestResults): string[] {
     ]);
   const passed = group("passed");
   const failed = group("failed");
-  const { accepted, waitingForUser, machineProblems } = results;
-  const unexplained = results.unfinished - waitingForUser - machineProblems;
+  const { gaps, emptySuites, machineProblems } = results;
+  const unexplained = results.unfinished - machineProblems;
   return [
     passed ? `${passed} passed.` : "",
     failed ? `${failed} failed.` : "",
@@ -482,12 +487,8 @@ export function testResultsFacts(results: TestResults): string[] {
       : "",
     unexplained ? `${unexplained} without a result.` : "",
     machineProblems ? `${machineProblems} stopped by a problem on this machine.` : "",
-    waitingForUser
-      ? `${count(waitingForUser, "check")} of the ticket not run, waiting for the user.`
-      : "",
-    accepted
-      ? `${accepted} did not pass and ${accepted === 1 ? "was" : "were"} accepted by the user.`
-      : "",
+    emptySuites ? `${count(emptySuites, "suite")} ran no tests.` : "",
+    gaps ? `${gaps} without a pass ${gaps === 1 ? "needs" : "need"} a look.` : "",
     ...Object.entries(results.other).map(([status, value]) => `${value} ${status}.`),
     results.durationMs > 0 ? `${sentence(testDurationText(results.durationMs))}.` : "",
   ].filter(Boolean);
@@ -506,7 +507,8 @@ export function testResultsText(results: TestResults): string {
  * without a test. Ask only when {@link ranNoTests}.
  */
 export function noTestsReason(state: ChangeTestState | undefined): string | undefined {
-  if (!state) return undefined;
+  // A gap of the list gives the reason itself (`test-gaps.ts`).
+  if (!state || state.listGap) return undefined;
   // What the check of the list recorded, for a change that goes on without a test.
   if (state.noTestsReason) return state.noTestsReason;
   const tests = state.items.filter((item) => item.kind !== "check");
@@ -520,7 +522,7 @@ export function noTestsReason(state: ChangeTestState | undefined): string | unde
   );
 }
 
-/** The results in one line, with the reason when no test ran. */
+/** The results in one line, with the reason when no test ran. `testGapLine` names the gaps. */
 export function testResultsLine(state: ChangeTestState, results: TestResults): string {
   const reason = ranNoTests(results) ? noTestsReason(state) : undefined;
   return `${testResultsText(results)}${reason ? ` Why no test ran: ${reason}` : ""}`;
@@ -538,7 +540,7 @@ export function pullRequestResultRule(state: ChangeTestState, results: TestResul
       ? ` Give the reason no test ran, and do not call it a pass: ${JSON.stringify(reason)}.`
       : ""
   } State the final result only there and only once: do not repeat it elsewhere, do not report an earlier run's failures or missing tests as if they still stood, and do not write that these tests were not run.${
-    results.accepted ? " What the user accepted did not pass: never count it as passed." : ""
+    results.gaps ? " What needs a look did not pass: never count it as passed." : ""
   } A warning listed under \`Needs a look\` is still true, so keep it.`;
 }
 

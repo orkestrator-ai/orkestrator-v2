@@ -154,14 +154,6 @@ export const restartCurrentStepMock = mock(async (pipelineId: string) => ({
   ...pipelineStore().getState().pipelines.get(pipelineId)!,
   backendRevision: 13,
 }));
-export const acceptTestMock = mock(
-  async (
-    pipelineId: string,
-    _itemId: string,
-    _reason: string,
-    _resultKey: string,
-  ): Promise<BuildPipeline> => pipelineStore().getState().pipelines.get(pipelineId)!,
-);
 export const retryStageMock = mock(async (pipelineId: string): Promise<BuildPipeline> => ({
   ...pipelineStore().getState().pipelines.get(pipelineId)!,
   phase: "building" as const,
@@ -259,13 +251,6 @@ export function buildChatScope(): NodeScope {
         remove_queued_build_pipeline_message: (args: Args) =>
           removeQueuedMock(id(args), args.messageId as string),
         restart_build_pipeline_current_step: (args: Args) => restartCurrentStepMock(id(args)),
-        accept_build_pipeline_test: (args: Args) =>
-          acceptTestMock(
-            id(args),
-            args.itemId as string,
-            args.reason as string,
-            args.resultKey as string,
-          ),
         retry_build_pipeline_stage: (args: Args) => retryStageMock(id(args)),
         restart_build_pipeline_step: (args: Args) =>
           "selection" in args
@@ -351,7 +336,6 @@ mock.module("@/lib/backend", () => ({
   steerQueuedBuildPipelineMessage: steerQueuedMock,
   removeQueuedBuildPipelineMessage: removeQueuedMock,
   restartBuildPipelineCurrentStep: restartCurrentStepMock,
-  acceptBuildPipelineTest: acceptTestMock,
   retryBuildPipelineStage: retryStageMock,
   restartBuildPipelineStep: restartStepMock,
   previewBuildPipelineCodeRewind: previewCodeRewindMock,

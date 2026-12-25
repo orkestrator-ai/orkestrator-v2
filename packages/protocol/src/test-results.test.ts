@@ -358,16 +358,12 @@ describe("one earlier run", () => {
 });
 
 describe("results that are not a pass", () => {
-  const accepted = {
-    reason: "Known.",
-    acceptedAt: "2026-12-25T10:00:00.000Z",
-    headRef: "a".repeat(40),
-  };
+  const gap = "It failed, and the cause is unclear.";
 
-  test("what the user accepted counts neither as passed nor as open", () => {
+  test("a gap counts neither as passed nor as open", () => {
     const list = state([
-      item("command", "suite", ["r1", "test-01"], { status: "failed", accepted }),
-      item("check", "lint", ["r1", "c1"], { status: "unfinished", accepted }),
+      item("command", "suite", ["r1", "test-01"], { status: "failed", gap }),
+      item("check", "lint", ["r1", "c1"], { status: "unfinished", gap }),
       item("check", "types", ["r1", "c2"]),
     ]);
     const results = testResults(list, [
@@ -378,32 +374,43 @@ describe("results that are not a pass", () => {
       ]),
     ]);
     expect(results).toMatchObject({
-      accepted: 2,
+      gaps: 2,
       suites: { passed: 0, failed: 0 },
       checks: { passed: 1, failed: 0 },
       unfinished: 0,
     });
-    expect(testResultsText(results)).toContain("2 did not pass and were accepted by the user.");
+    expect(testResultsText(results)).toContain("2 without a pass need a look.");
     expect(pullRequestResultRule(list, results)).toContain("never count it as passed");
   });
 
-  test("checks that wait for the user and a machine problem are named, not only counted", () => {
+  test("a machine problem that is no gap yet is named, not only counted", () => {
     const results = testResults(
       state([
-        item("command", "npm run e2e", undefined, { status: "unfinished", ticket: true }),
         item("command", "cargo test", ["r1", "test-01"], {
           status: "unfinished",
-          machineProblem: true,
+          machineProblem: "The tool `cargo` is missing on this machine.",
         }),
         item("file", "a.test.ts", undefined, { status: "unfinished" }),
       ]),
       [run("r1", [command("test-01", { status: "failed", exitCode: 127 })])],
     );
     const text = testResultsText(results);
-    expect(text).toContain("1 check of the ticket not run, waiting for the user.");
     expect(text).toContain("1 stopped by a problem on this machine.");
     expect(text).toContain("1 without a result.");
     expect(ranNoTests(results)).toBe(false);
+  });
+
+  test("a suite that ran no tests is not a passed suite, whichever rules judged it", () => {
+    const results = testResults(state([item("command", "suite", ["r1", "test-01"])]), [
+      run("r1", [command("test-01", counted(0, 0, 4))]),
+    ]);
+    expect(results).toMatchObject({ emptySuites: 1, suites: { passed: 0 } });
+    expect(testResultsText(results)).toContain("1 suite ran no tests.");
+  });
+
+  test("a gap of the list gives its own reason, which is not repeated", () => {
+    const list = state([], { listGap: "No step named a test.", notes: ["A note."] });
+    expect(noTestsReason(list)).toBeUndefined();
   });
 
   test("a suite whose failed file is still open is not counted as passed", () => {

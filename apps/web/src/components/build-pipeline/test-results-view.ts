@@ -9,6 +9,7 @@ import {
   unsettledChangeTests,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import {
   countText,
   NO_TEST_RESULT_YET,
@@ -18,8 +19,9 @@ import {
 
 /**
  * `none` is grey: nothing ran, so there is nothing to call a pass. `open` needs
- * a reader: an entry without a result, one already broken, one the user
- * accepted without a pass, or a result this version does not know.
+ * a reader: an entry without a result, one already broken, a test gap, a
+ * result this version does not know, or a suite that ran no tests beside others
+ * that did.
  */
 export type TestResultsTone = "passed" | "failed" | "open" | "none";
 
@@ -28,12 +30,13 @@ export function testResultsTone(state: ChangeTestState, results: TestResults): T
   if (
     unsettledChangeTests(state).length > 0 ||
     results.preExisting > 0 ||
-    results.accepted > 0 ||
+    results.gaps > 0 ||
     Object.keys(results.other).length > 0
   ) {
     return "open";
   }
-  return ranNoTests(results) ? "none" : "passed";
+  if (ranNoTests(results)) return "none";
+  return results.emptySuites > 0 ? "open" : "passed";
 }
 
 /** Whether any entry has a result yet, or the step ended with nothing to run. */
@@ -59,12 +62,12 @@ export function testNodeDetail(state: ChangeTestState, results: TestResults): st
       : tests.kind === "unknown"
         ? "Number of tests unknown"
         : countText(tests);
-  return results.accepted ? `${ran} · ${results.accepted} accepted without a pass` : ran;
+  return results.gaps ? `${ran} · ${results.gaps} without a pass` : ran;
 }
 
-/** Beside a Test node that let the work go on although the user accepted an entry. */
-export function acceptedStatusWord(
+/** Beside a Test node that let the work go on although some checks have no pass. */
+export function testGapStatusWord(
   results: TestResults | undefined,
 ): { text: string; tone: "warning" } | undefined {
-  return results?.accepted ? { text: `${results.accepted} accepted`, tone: "warning" } : undefined;
+  return results?.gaps ? { text: TESTS_NEED_A_LOOK.toLowerCase(), tone: "warning" } : undefined;
 }

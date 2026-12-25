@@ -185,16 +185,6 @@ export function createMultiReviewsApi(client: BackendClient) {
     return domain().run_multi_review_tests({ workflowId, all });
   }
 
-  /** The user lets a blocked review go on without this check's pass, for the reason they give. */
-  async function acceptMultiReviewTest(
-    workflowId: string,
-    itemId: string,
-    reason: string,
-    resultKey: string,
-  ): Promise<BackendMultiReviewWorkflow> {
-    return domain().accept_multi_review_test({ workflowId, itemId, reason, resultKey });
-  }
-
   /** A `model` is "Restart in…": the reviewer runs on it from now on. */
   async function restartMultiReviewReviewer(
     workflowId: string,
@@ -468,7 +458,6 @@ export function createMultiReviewsApi(client: BackendClient) {
     stopMultiReviewReviewer,
     stopMultiReviewValidation,
     runMultiReviewTests,
-    acceptMultiReviewTest,
     restartMultiReviewReviewer,
     skipMultiReviewStep,
     previewMultiReviewCodeRewind,
@@ -507,7 +496,6 @@ export const {
   stopMultiReviewReviewer,
   stopMultiReviewValidation,
   runMultiReviewTests,
-  acceptMultiReviewTest,
   restartMultiReviewReviewer,
   skipMultiReviewStep,
   previewMultiReviewCodeRewind,

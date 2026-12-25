@@ -123,8 +123,8 @@ const SelectedTestsSchema = Schema.Struct({
   alreadyBroken: Schema.Int,
   skipped: Schema.Int,
   noResult: Schema.Int,
-  /** Without a pass, and accepted by the user by name. */
-  accepted: Schema.optionalKey(Schema.Int),
+  /** Without a pass and reported as a gap, which does not hold the work. */
+  gaps: Schema.optionalKey(Schema.Int),
   /** Test files the whole suite has. */
   suiteFiles: count,
 });

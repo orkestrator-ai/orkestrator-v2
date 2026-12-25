@@ -21,6 +21,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import {
   buildTestResults,
   countText,
@@ -55,8 +56,8 @@ import {
 import { PipelinePullRequestChecks } from "./PipelinePullRequestView";
 import { validationStageSummary } from "./pipeline-stage-groups";
 import {
-  acceptedStatusWord,
   hasTestResults,
+  testGapStatusWord,
   testNodeDetail,
   testStepRanNothing,
 } from "./test-results-view";
@@ -126,6 +127,7 @@ export function pipelineNodeStatusLabel(
   }
   if (node.state === "cancelled" && isSkipped(node, pipeline)) return "Skipped";
   if (ranNoTests(node, pipeline)) return "No tests ran";
+  if (hasTestGaps(node)) return TESTS_NEED_A_LOOK;
   if (node.reviewer && node.state !== "complete") {
     return reviewerStatusLabel(node.reviewer, pipeline.reviewFanout?.reviewers ?? []);
   }
@@ -144,6 +146,11 @@ function nodeCouldNotReview(node: PipelineFlowNode): boolean {
     node.state === "failed" &&
     reviewerBlockedReason({ status: "failed", error: node.error }) !== null
   );
+}
+
+/** A Test step that let the build go on although some checks have no pass. */
+function hasTestGaps(node: PipelineFlowNode): boolean {
+  return node.testStep === true && node.state === "complete" && testGapCount(node.changeTests) > 0;
 }
 
 /** The user skipped this step: its session, or the validation run it shows. */
@@ -190,7 +197,8 @@ function nodeDetail(
         : "No pull request yet";
     case "notes": {
       const followUps = pipelineFollowUps(pipeline).length;
-      return followUps > 0 ? `${plural(followUps, "item")} to look at` : "Nothing flagged";
+      if (followUps > 0) return `${plural(followUps, "item")} to look at`;
+      return testGapCount(pipeline.changeTests) > 0 ? TESTS_NEED_A_LOOK : "Nothing flagged";
     }
     case "attempt":
       return attemptDetail(node, pipeline);
@@ -308,8 +316,8 @@ export function pipelineNodeView({
                     ? { text: "stopped", tone: "muted" }
                     : noTests
                       ? { text: "no tests ran", tone: "muted" }
-                      : node.testStep && node.changeTests && node.state === "complete"
-                        ? acceptedStatusWord(buildTestResults(pipeline))
+                      : hasTestGaps(node)
+                        ? testGapStatusWord(buildTestResults(pipeline))
                         : node.kind === "ticket"
                           ? pipelineCriteriaStatusWord(pipeline)
                           : undefined;
@@ -320,6 +328,7 @@ export function pipelineNodeView({
     title: node.title,
     state: node.state,
     neutral: noTests,
+    needsALook: hasTestGaps(node),
     stalled: Boolean(node.reviewer?.stalledSince),
     statusLabel: pipelineNodeStatusLabel(node, pipeline, pullRequest),
     detail: nodeDetail(node, pipeline, pullRequest, modelLabel),

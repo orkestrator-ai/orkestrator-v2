@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   blockingChangeTestFailures,
-  canAcceptChangeTest,
-  changeTestResultKey,
   isChangeTestState,
   newChangeTestState,
   openChangeTests,
@@ -10,9 +8,9 @@ import {
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
-import { acceptChangeTest } from "./acceptance.js";
 import { checkTestList, EMPTY_TEST_LIST_PROBLEM } from "./checker.js";
 import { parseChangeTestConfig } from "./config.js";
+import { recordTestGaps } from "./gaps.js";
 import { planTestRun } from "./planner.js";
 import type { ChangeTestScan } from "./scanner.js";
 import { requeueForRetry, requeueUnfinished } from "./settle.js";
@@ -190,7 +188,7 @@ describe("which checks are required", () => {
     expect(plan.commands.find((one) => one.command === "lint")!.always).toBeUndefined();
   });
 
-  test("a listed file that does not exist blocks until it does, whatever a newer list names", () => {
+  test("a listed file that does not exist stays open until it does, whatever a newer list names", () => {
     const files = ["src/app.test.ts", "src/new.test.ts"];
     const scan = scanOf({ missing: ["src/new.test.ts"] }, files);
     const { state } = checkTestList({ state: required(list(files)), scan });
@@ -405,9 +403,9 @@ describe("which checks are required", () => {
       scan: styles,
     });
     expect(problem).toBeUndefined();
-    expect(state.notCovered[0]).toBe(
-      "No test runs for this change. The reason given: Only a colour changed.",
-    );
+    expect(state.noTestsReason).toBe("Only a colour changed.");
+    // Said once, under why no test ran, and not again under what is not covered.
+    expect(state.notCovered.join()).not.toContain("Only a colour changed.");
     expect(summarizeTestResults(state).noTestsReason).toBe("Only a colour changed.");
   });
 
@@ -420,9 +418,32 @@ describe("which checks are required", () => {
     const asked = { ...required(empty), listProblem: EMPTY_TEST_LIST_PROBLEM };
     const { state, problem } = checkTestList({ state: asked, scan: bare });
     expect(problem).toBeUndefined();
-    expect(state.notCovered[0]).toContain("The project has no tests.");
-    // Not where it has some.
-    expect(checkTestList({ state: asked, scan: scanOf() }).problem).toBe(EMPTY_TEST_LIST_PROBLEM);
+    expect(state).toMatchObject({ noTestsReason: "The project has no tests.", listAsked: true });
+    expect(state.listGap).toBeUndefined();
+    // Where it has some, the change goes on with a gap.
+    const some = checkTestList({ state: asked, scan: scanOf() });
+    expect(some.problem).toBeUndefined();
+    expect(some.state.listGap).toBe(
+      "No step named a test for this change to code. The reason given: The project has no tests.",
+    );
+    expect(isChangeTestState(some.state)).toBe(true);
+  });
+
+  test("a list nobody can correct runs as far as it goes, and what it lacks is a gap", () => {
+    const state = required(list([]));
+    const scan = scanOf({ testFileCount: 0 });
+    expect(checkTestList({ state, scan }).problem).toBe(EMPTY_TEST_LIST_PROBLEM);
+    const checked = checkTestList({ state, scan, noCorrection: true });
+    expect(checked.problem).toBeUndefined();
+    expect(checked.state.listGap).toBe("No step named a test for this change to code.");
+    expect(planned(checked.state, scan)).toEqual(["lint"]);
+    // A step that names one later settles it.
+    const next = checkTestList({
+      state: required(commandsOf("npm test"), "fix", checked.state),
+      scan,
+    });
+    expect(next.problem).toBeUndefined();
+    expect(next.state.listGap).toBeUndefined();
   });
 
   test("a list started before these rules is still judged by the old ones", () => {
@@ -435,7 +456,7 @@ describe("which checks are required", () => {
 });
 
 describe("a ticket's command that does not run", () => {
-  test("blocks without a result, on every commit, until the user accepts it", () => {
+  test("is a gap with its reason from the start, on every commit", () => {
     const scan = scanOf({}, ["src/app.test.ts"]);
     const ticket = ticketOf("npm test -- <path>");
     const { state } = checkTestList({ state: required(list(["src/app.test.ts"])), scan, ticket });
@@ -445,28 +466,26 @@ describe("a ticket's command that does not run", () => {
       ticket: true,
       status: "unfinished",
       headRef: A,
-      detail: "Not run: it holds a placeholder to fill in.",
+      gap: "Not run: it holds a placeholder to fill in.",
     });
     expect(isChangeTestState(state)).toBe(true);
     expect(planned(state, scan)).not.toContain("npm test -- <path>");
     runAll(state, scan);
     expect(requeueUnfinished(state)).toBe(0);
     expect(requeueForRetry(state)).toBe(0);
-    expect(openChangeTests(state)).toEqual([refused()]);
+    expect(openChangeTests(state)).toEqual([]);
     const summary = summarizeTestResults(state);
+    expect(summary.outcome).toBe("passed-with-gaps");
     expect(summary.didNotFinish).toEqual([]);
-    expect(summary.waitsForUser!.join()).toContain("npm test -- <path>");
-
-    state.status = "finished";
-    const input = { itemId: refused().id, reason: "Ran it by hand." };
-    const resultKey = changeTestResultKey(refused());
-    expect(acceptChangeTest(state, { ...input, resultKey })).toBe(0);
-    expect(
-      entry(checkTestList({ state, scan, ticket }).state, refused().target).accepted,
-    ).toBeDefined();
+    expect(summary.gaps).toEqual([
+      "npm test -- <path>: Not run: it holds a placeholder to fill in.",
+    ]);
     const next = checkTestList({ state, scan: later(["src/app.ts"]), ticket }).state;
-    expect(entry(next, refused().target)).toMatchObject({ status: "unfinished", headRef: B });
-    expect(entry(next, refused().target).accepted).toBeUndefined();
+    expect(entry(next, refused().target)).toMatchObject({
+      status: "unfinished",
+      headRef: B,
+      gap: "Not run: it holds a placeholder to fill in.",
+    });
   });
 
   test("does not stand for a test the change needs", () => {
@@ -478,14 +497,14 @@ describe("a ticket's command that does not run", () => {
     expect(problem).toBe(EMPTY_TEST_LIST_PROBLEM);
   });
 
-  test("many of them stay within the record and still all block", () => {
+  test("many of them stay within the record and are all gaps", () => {
     const lines = Array.from({ length: 45 }, (_, index) => `npm test -- <path-${index}>`);
     const { state } = checkTestList({
       state: required(list(["src/app.test.ts"])),
       scan: scanOf({}, ["src/app.test.ts"]),
       ticket: ticketOf(...lines),
     });
-    const refused = openChangeTests(state).filter((item) => item.ticket && item.detail);
+    const refused = state.items.filter((item) => item.gap);
     expect(refused).toHaveLength(20);
     expect(refused.at(-1)!.target).toStartWith("26 more commands the ticket names");
   });
@@ -587,19 +606,15 @@ describe("results for the final commit", () => {
     expect(entry(next.state, "npm test").status).toBe("pending");
   });
 
-  test("an accepted failure is accepted for the commit it was seen at", () => {
+  test("a gap holds for the commit it was seen at", () => {
     const scan = scanOf({}, ["src/app.test.ts"]);
     const { state } = checkTestList({ state: required(list(["src/app.test.ts"])), scan });
     runAll(state, scan, (command) => (command === "lint" ? { status: "failed", exitCode: 1 } : {}));
-    entry(state, "lint").accepted = {
-      reason: "Known.",
-      acceptedAt: "2026-12-25T00:00:00.000Z",
-      headRef: A,
-    };
+    recordTestGaps(state, true);
     expect(blockingChangeTestFailures(state)).toEqual([]);
-    expect(entry(checkTestList({ state, scan }).state, "lint").accepted).toBeDefined();
+    expect(entry(checkTestList({ state, scan }).state, "lint").gap).toBeDefined();
     const next = entry(checkTestList({ state, scan: later(["src/app.ts"]) }).state, "lint");
-    expect(next.accepted).toBeUndefined();
+    expect(next.gap).toBeUndefined();
     expect(next.status).toBe("pending");
   });
 });
@@ -777,94 +792,100 @@ describe("problems of the machine", () => {
   });
 });
 
-describe("accepting a check by name", () => {
-  const failedOnce = () => {
-    const files = ["src/app.test.ts"];
-    const scan = scanOf({}, files);
-    const { state } = checkTestList({ state: required(list(files)), scan });
-    const fails = (name: string) => {
-      runAll(
-        state,
-        scan,
-        (command) => (command === "lint" ? {} : { status: "failed", exitCode: 1 }),
-        (command) =>
-          command === "lint"
-            ? undefined
-            : {
-                ...report({ "src/app.test.ts": "failed" }),
-                verdicts: [
-                  {
-                    file: "src/app.test.ts",
-                    name,
-                    outcome: "failed",
-                    verdict: "related",
-                    reasons: ["imports-changed-code"],
-                  },
-                ],
-              },
-      );
-      state.status = "finished";
-    };
-    fails("adds");
-    return { state, fails, item: entry(state, "src/app.test.ts") };
+describe("which entries become a gap", () => {
+  const FILE = "src/app.test.ts";
+  type Outcome = Parameters<typeof runAll>[2];
+  const verdict = (name: "related" | "undetermined") => ({
+    ...report({ [FILE]: "failed" }),
+    verdicts: [
+      {
+        file: FILE,
+        name: "adds",
+        outcome: "failed" as const,
+        verdict: name,
+        reasons: ["imports-changed-code" as const],
+      },
+    ],
+  });
+  const ran = (outcome: Outcome, reports?: Parameters<typeof runAll>[3]) => {
+    const scan = scanOf({}, [FILE]);
+    const { state } = checkTestList({ state: required(list([FILE], { checks: [] })), scan });
+    const again = () => runAll(state, scan, outcome, reports);
+    again();
+    return { state, again, item: entry(state, FILE) };
   };
+  const failed: Outcome = () => ({ status: "failed", exitCode: 1 });
 
-  test("is refused when a newer run replaced the result the user saw", () => {
-    const { state, fails, item } = failedOnce();
-    const resultKey = changeTestResultKey(item);
-    requeueForRetry(state);
-    fails("subtracts");
-    const input = { itemId: item.id, reason: "Known." };
-    expect(() => acceptChangeTest(state, { ...input, resultKey })).toThrow("newer result");
-    expect(item.accepted).toBeUndefined();
-    expect(acceptChangeTest(state, { ...input, resultKey: changeTestResultKey(item) })).toBe(0);
-  });
-
-  test("an accepted file that skipped itself is not reported as open as well", () => {
-    const files = ["src/app.test.ts"];
-    const scan = scanOf({}, files);
-    const { state } = checkTestList({ state: required(list(files)), scan });
-    runAll(state, scan, undefined, (command) =>
-      command === "lint" ? undefined : report({ "src/app.test.ts": "skipped" }),
-    );
-    state.status = "finished";
-    const item = entry(state, "src/app.test.ts");
-    expect(summarizeTestResults(state).skippedThemselves).toEqual(["src/app.test.ts"]);
-    acceptChangeTest(state, {
-      itemId: item.id,
-      reason: "Needs a Mac.",
-      resultKey: changeTestResultKey(item),
+  test("a file that skipped itself is one at once: no Fix is asked for it", () => {
+    const { state, item } = ran(undefined, () => report({ [FILE]: "skipped" }));
+    expect(summarizeTestResults(state).skippedThemselves).toEqual([FILE]);
+    recordTestGaps(state);
+    expect(item).toMatchObject({
+      status: "skipped",
+      gap: "Every test in this file skipped itself. Nothing in it was tested.",
     });
     const summary = summarizeTestResults(state);
-    expect(summary.skippedThemselves).toEqual([]);
-    expect(summary.acceptedByUser).toHaveLength(1);
+    expect(summary).toMatchObject({ outcome: "passed-with-gaps", skippedThemselves: [] });
+    expect(summary.gaps).toHaveLength(1);
   });
 
-  test("only a blocking entry of a finished list can be accepted, and the summary names it", () => {
-    const scan = scanOf();
-    const { state } = checkTestList({
-      state: required(commandsOf("npm test", "npm run e2e")),
-      scan,
-    });
-    runAll(state, scan, (command) =>
-      command === "npm run e2e" ? { status: "failed", exitCode: 1 } : { testsRun: 1 },
+  test("a missing tool is one after its second try, and the reason names the tool", () => {
+    const { state, again, item } = ran(() => ({
+      status: "failed",
+      exitCode: 127,
+      limitation: "The tool `pytest` is missing on this machine.",
+    }));
+    expect(requeueUnfinished(state)).toBe(1);
+    again();
+    expect(requeueUnfinished(state)).toBe(0);
+    recordTestGaps(state);
+    expect(item.gap).toBe(
+      "The tool `pytest` is missing on this machine. A second try gave the same.",
     );
-    const failed = entry(state, "npm run e2e");
-    expect(canAcceptChangeTest(state, failed)).toBe(false);
-    state.status = "finished";
-    expect(canAcceptChangeTest(state, failed)).toBe(true);
-    expect(canAcceptChangeTest(state, entry(state, "npm test"))).toBe(false);
-    failed.accepted = {
-      reason: "The site is down.",
-      acceptedAt: "2026-12-25T10:00:00.000Z",
-      headRef: A,
-    };
-    expect(isChangeTestState(state)).toBe(true);
-    const summary = summarizeTestResults(state);
-    expect(summary.outcome).toBe("passed-with-exceptions");
-    expect(summary.failed).toEqual([]);
-    expect(summary.acceptedByUser).toEqual([
-      "npm run e2e did not pass (Exit code 1.). Accepted by the user on 2026-12-25T10:00:00.000Z at aaaaaaaaa: The site is down.",
-    ]);
+  });
+
+  test("an unclear failure is one only after a Fix was asked, or when none can be", () => {
+    const { state, item } = ran(failed, () => verdict("undetermined"));
+    recordTestGaps(state);
+    expect(item.gap).toBeUndefined();
+    item.fixAsked = true;
+    recordTestGaps(state);
+    expect(item.gap).toStartWith("It failed, and the cause is unclear.");
+    expect(item.gap).toEndWith("One Fix did not settle it.");
+    const unasked = ran(failed, () => verdict("undetermined"));
+    recordTestGaps(unasked.state, true);
+    expect(unasked.item.gap).toStartWith("It failed, and the cause is unclear.");
+    expect(unasked.item.gap).not.toContain("One Fix");
+  });
+
+  test("a failure the change caused never is, not even once the file skips itself", () => {
+    const { state, item } = ran(failed, () => verdict("related"));
+    item.fixAsked = true;
+    recordTestGaps(state, true);
+    expect(item.gap).toBeUndefined();
+    expect(requeueForRetry(state)).toBe(1);
+    runAll(state, scanOf({}, [FILE]), undefined, () => report({ [FILE]: "skipped" }));
+    recordTestGaps(state, true);
+    expect(item.gap).toBeUndefined();
+    expect(openChangeTests(state)).toEqual([item]);
+  });
+
+  test("a person who retries the step gets every try and the Fix again", () => {
+    const { state, item } = ran(failed, () => verdict("undetermined"));
+    item.fixAsked = true;
+    recordTestGaps(state);
+    expect(requeueForRetry(state)).toBe(1);
+    expect(item).toMatchObject({ status: "pending" });
+    expect(item.gap).toBeUndefined();
+    expect(item.fixAsked).toBeUndefined();
+  });
+
+  test("a list from before these rules has none", () => {
+    const scan = scanOf({}, [FILE]);
+    const { state } = checkTestList({ state: handed(list([FILE])), scan });
+    runAll(state, scan, undefined, () => report({ [FILE]: "skipped" }));
+    recordTestGaps(state, true);
+    expect(entry(state, FILE).gap).toBeUndefined();
+    expect(unsettledChangeTests(state)).toHaveLength(1);
   });
 });

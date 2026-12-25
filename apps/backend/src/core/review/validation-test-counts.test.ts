@@ -81,6 +81,13 @@ describe("counting the tests a validation command ran", () => {
     expect(empty("npx vitest run", "No test files found, exiting with code 0\n")).toBe(true);
     expect(empty("cd web && npx jest", "No tests found, exiting with code 0\n")).toBe(true);
     expect(empty("npm run build && npm test", "No tests found\n")).toBe(true);
+    // Joined commands speak for the whole once each of them said it.
+    const both = "No tests found\nNo test files found, exiting with code 0\n";
+    expect(empty("npm test && npx vitest run", both)).toBe(true);
+    expect(scan("npm test; npx vitest run", [[0, both]]).mayBePartial).toBeUndefined();
+    expect(empty("npm test && npx vitest run && npm run e2e:test", both)).toBeUndefined();
+    expect(empty("npm test && npx vitest run", `${both}Tests  3 passed (3)\n`)).toBeUndefined();
+    expect(empty("npm test --workspaces && npx vitest run", both)).toBeUndefined();
     for (const [command, output] of [
       ["npm test", "No tests found\n\nTests:       12 passed, 12 total\n"],
       ["npm test", "collected 0 items\n===== 3 passed in 0.1s =====\n"],

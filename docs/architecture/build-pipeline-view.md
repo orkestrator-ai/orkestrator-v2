@@ -426,10 +426,9 @@ Verify, PR. `pipeline-test-step.ts` holds its wording and
   (`useShowInspector`); Multi Review does the same.
 - Build and Fix show the report they handed over. Test offers "Restart tests"
   and no skip, and takes no message.
-- While the build is stopped at Test, each entry that blocks it offers **Accept
-  without a pass**, which asks for a reason
-  ([Accepting a check](test-step.md#accepting-a-check)). An accepted entry shows
-  the reason, the time and the commit.
+- Checks without a pass that let the build go on ([test gaps](test-step.md#test-gaps))
+  come first in the list, under **Tests need a look**, each with its reason. The
+  node's word, its status pill and the results are then amber. They offer no action.
 
 ### Node faces
 
@@ -1277,12 +1276,15 @@ Its inspector (`PipelineNotesView`) shows the whole key information document
 by the **test results** the Test step recorded, with a button that opens that
 step (`PipelineNotesLead`). They come from the record, never from what an agent
 wrote, so the brief's own list of tests is then titled "Tests the agents noted"
-and gives no total. A build without a Test step has no such lead.
+and gives no total. Its [test gaps](test-step.md#test-gaps) follow under **Tests
+need a look** (`TestGaps`), grouped by reason: five reasons with three names
+each, then how many more the Test step lists. A build without a Test step has no such lead.
 
 **Needs a look** comes next, ahead of the at-a-glance tiles and the summary.
 It opens collapsed to its header and count; only the header toggles it, so the
 items inside stay selectable, and each mount starts collapsed again. With
-nothing flagged it is a one-line note instead. The list comes from `pipelineFollowUps`
+nothing flagged it is a one-line note instead, left out while a test gap is
+shown above it. The list comes from `pipelineFollowUps`
 (`@orkestrator/protocol/build-pipeline-notes`), a pure reading of the record:
 
 - criteria the newest live Verify marked `not-checked`, with what was missing;

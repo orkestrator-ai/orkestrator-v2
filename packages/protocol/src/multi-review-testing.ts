@@ -20,6 +20,7 @@ import {
   type ReviewPackageReference,
   type ReviewValidationRun,
 } from "./review-workflow.js";
+import { testGapCount, TESTS_NEED_A_LOOK } from "./test-gaps.js";
 import {
   noTestsReason,
   ranNoTests,
@@ -29,7 +30,7 @@ import {
   type TestResults,
 } from "./test-results.js";
 
-/** Rounds of fixing that failed tests may ask for before the user has to decide. */
+/** Rounds of fixing that failed tests may ask for before the review stops. */
 export const MULTI_REVIEW_MAX_TEST_REPAIRS = 3;
 
 const PROBLEM_MAX_LENGTH = 4_096;
@@ -65,7 +66,12 @@ export interface MultiReviewTesting {
   repairRequested?: true;
   /** The user ran the tests without addressing the findings: they are accepted as they are. */
   accepted?: true;
-  /** `blocked`: a test failed, has no result, or the list could not be used. */
+  /**
+   * `passed`: nothing the change has to answer for is left; its list may hold
+   * test gaps. `blocked`: a failure the change caused remains, the tests were
+   * stopped, or, in a review from before the rules for required checks, a test
+   * has no result or the list could not be used.
+   */
   outcome?: "passed" | "blocked";
   /** Why the step is blocked. */
   problem?: string;
@@ -163,13 +169,13 @@ export function multiReviewTestResults(
 
 /**
  * What to call a Test step that let the review go on. Only tests that ran and
- * that nobody had to accept are a pass.
+ * left no gap are a pass.
  */
 export function multiReviewTestsEnded(
   workflow: Pick<TestedReview, "testing"> & { validationRun?: ReviewValidationRun | undefined },
-): "Tests passed" | "Tests ended" | "No tests ran" {
+): "Tests passed" | typeof TESTS_NEED_A_LOOK | "No tests ran" {
+  if (testGapCount(workflow.testing?.tests) > 0) return TESTS_NEED_A_LOOK;
   const results = multiReviewTestResults(workflow);
-  if (results?.accepted) return "Tests ended";
   return !results || ranNoTests(results) ? "No tests ran" : "Tests passed";
 }
 
@@ -187,12 +193,13 @@ export function multiReviewTestStepText(
   if (testing.active) return size ? `Testing ${size}.` : "Choosing the tests this change needs.";
   if (testing.outcome === "passed") {
     const results = multiReviewTestResults(workflow);
+    const ended = multiReviewTestsEnded(workflow);
     if (!tests || !results) {
+      if (ended === TESTS_NEED_A_LOOK) return `${ended}. No tests ran.`;
       return `No tests ran. ${noTestsReason(tests) ?? "This change needs no test."}`;
     }
     const line = testResultsLine(tests, results);
-    if (results.tests.kind === "none") return line;
-    return `${multiReviewTestsEnded(workflow)}. ${line}`;
+    return ended === "No tests ran" ? line : `${ended}. ${line}`;
   }
   if (testing.outcome === "blocked") {
     return `Tests are not passing. ${testing.problem ?? ""}`.trim();

@@ -17,6 +17,7 @@ import { MAX_PIPELINE_VALIDATION_HISTORY } from "@orkestrator/protocol/build-pip
 import {
   blockingChangeTestFailures,
   handOverTests,
+  needsChangeTestPass,
   newChangeTestState,
   openChangeTests,
   requiresChangeTests,
@@ -26,7 +27,6 @@ import {
 } from "@orkestrator/protocol/change-tests";
 import { createLogger } from "@orkestrator/protocol/logger";
 import {
-  canRunMultiReviewTests,
   MULTI_REVIEW_MAX_TEST_REPAIRS,
   multiReviewTestRound,
   type MultiReviewTesting,
@@ -40,13 +40,7 @@ import {
 } from "../commands/review.js";
 import type { EnvironmentMutationFence } from "../environments/index.js";
 import type { StorageService } from "../storage/index.js";
-import {
-  acceptChangeTest,
-  machineProblemReason,
-  nameItems,
-  requeueForRetry,
-  settleAcceptedState,
-} from "../test-selection/index.js";
+import { nameItems, recordTestGaps, requeueForRetry } from "../test-selection/index.js";
 import {
   advanceChangeTests,
   forgetChangeTestRun,
@@ -132,9 +126,6 @@ function openItems(state: ChangeTestState | undefined): ChangeTestItem[] {
   return state ? openChangeTests(state) : [];
 }
 
-const openText = (open: readonly ChangeTestItem[]): string =>
-  `${open.length} listed ${open.length === 1 ? "entry" : "entries"} failed or gave no result: ${nameItems(open, 5)}.`;
-
 /** What a new review that tests after its fixes starts with: the rules its list is judged by. */
 export function newMultiReviewTesting(): MultiReviewTesting {
   return { order: "after-fixes", tests: newChangeTestState("required") };
@@ -194,27 +185,7 @@ export function startTestStepForUser(workflow: MultiReviewWorkflow, all: boolean
   }
   retryTestStep(workflow, all);
   delete testing.repairs;
-  beginTestStep(workflow);
-}
-
-/**
- * The user lets the change go on without one check's pass. Once nothing else
- * blocks it the step runs again and passes on the results it has; otherwise it
- * stays blocked by the rest.
- */
-export function acceptTestForUser(
-  workflow: MultiReviewWorkflow,
-  input: { itemId: string; reason: string; resultKey: string },
-): void {
-  const testing = workflow.testing;
-  if (testing?.outcome !== "blocked" || !canRunMultiReviewTests(workflow)) {
-    throw new Error("A check can be accepted only once the Test step has ended without a pass");
-  }
-  if (acceptChangeTest(testing.tests, input) > 0) {
-    recordProblem(workflow, openText(openItems(testing.tests)));
-    return;
-  }
-  settleAcceptedState(testing.tests!);
+  delete testing.tests?.gapRounds;
   beginTestStep(workflow);
 }
 
@@ -234,6 +205,7 @@ export function noteAddressFindingsQueued(workflow: MultiReviewWorkflow): void {
   if (!testing) return;
   withoutVerdict(testing);
   delete testing.repairs;
+  delete testing.tests?.gapRounds;
   delete testing.repairRequested;
   delete testing.accepted;
   delete testing.autoPrProblem;
@@ -350,8 +322,9 @@ export class MultiReviewTestStep {
       return;
     }
     const testing = workflow.testing!;
-    if (!advanced.repeated && this.mayRepair(workflow)) {
-      await this.returnToFix(workflow);
+    const strict = requiresChangeTests(testing.tests);
+    if (!advanced.repeated && this.mayRepair(workflow, strict)) {
+      await this.returnToFix(workflow, strict);
       return;
     }
     // Address Findings is told what is wrong with the list whoever starts it.
@@ -390,32 +363,34 @@ export class MultiReviewTestStep {
     await this.block(workflow, "The tests were stopped before all of them had a result.");
   }
 
-  /** Every entry has its result, or none can be had. */
+  /**
+   * Every entry has its result, or none can be had. Under the rules for
+   * required checks only what the change has to answer for blocks the review;
+   * everything else without a pass becomes a gap, after at most one repair.
+   */
   private async finish(workflow: MultiReviewWorkflow): Promise<void> {
     const testing = workflow.testing!;
     const state = testing.tests!;
     // The list ran, so an earlier problem with it is settled.
     delete state.listProblem;
-    const machine = requiresChangeTests(state) ? machineProblemReason(state) : undefined;
-    if (machine) {
-      // Nothing in the code repairs this, so Address Findings is not asked.
-      delete state.repair;
-      await this.block(workflow, `A problem on this machine, not a failing test. ${machine}`);
-      return;
-    }
+    const strict = requiresChangeTests(state);
+    recordTestGaps(state);
     const asked = new Set(state.repair?.targets ?? []);
     const open = openItems(state);
+    const required = strict ? open.filter(needsChangeTestPass) : open;
     const broken =
       (await this.host.preExistingFailures()) === "repair"
         ? state.items.filter((item) => item.alreadyBroken && !asked.has(item.target))
         : [];
     const unchanged = state.repair !== undefined && state.repair.headRef === state.headRef;
-    if (open.length + broken.length > 0 && !unchanged && this.mayRepair(workflow)) {
+    const forGaps = required.length === 0 && open.length > 0;
+    if (open.length + broken.length > 0 && !unchanged && this.mayRepair(workflow, forGaps)) {
       recordRepair(state, [...open, ...broken]);
-      await this.returnToFix(workflow);
+      await this.returnToFix(workflow, forGaps);
       return;
     }
-    if (open.length === 0) {
+    if (required.length === 0) {
+      recordTestGaps(state, true);
       delete state.repair;
       this.leave(workflow, "passed");
       queueTestedAutoPr(workflow);
@@ -429,25 +404,32 @@ export class MultiReviewTestStep {
         : "";
     // The next start is not held to this turn's commit.
     delete state.repair;
-    await this.block(workflow, `${openText(open)}${why}`);
-  }
-
-  /** Whether a failure goes back to Address Findings without the user. */
-  private mayRepair(workflow: MultiReviewWorkflow): boolean {
-    return (
-      workflow.autoAddressFindings === true &&
-      (workflow.testing?.repairs ?? 0) < MULTI_REVIEW_MAX_TEST_REPAIRS
+    await this.block(
+      workflow,
+      `${required.length} listed ${required.length === 1 ? "entry" : "entries"} failed or gave no result: ${nameItems(required, 5)}.${why}`,
     );
   }
 
-  private async returnToFix(workflow: MultiReviewWorkflow): Promise<void> {
+  /**
+   * Whether an entry goes back to Address Findings without the user. Turns
+   * asked for gaps alone have a bound of their own and use up none of the others.
+   */
+  private mayRepair(workflow: MultiReviewWorkflow, forGaps: boolean): boolean {
+    const gapRounds = workflow.testing?.tests?.gapRounds ?? 0;
+    const used = forGaps ? gapRounds : (workflow.testing?.repairs ?? 0) - gapRounds;
+    return workflow.autoAddressFindings === true && used < MULTI_REVIEW_MAX_TEST_REPAIRS;
+  }
+
+  private async returnToFix(workflow: MultiReviewWorkflow, forGaps: boolean): Promise<void> {
     const testing = workflow.testing!;
     const repairs = (testing.repairs ?? 0) + 1;
+    const gapRounds = (testing.tests?.gapRounds ?? 0) + (forGaps ? 1 : 0);
     delete testing.active;
     testing.completedAt = new Date().toISOString();
     keepRun(workflow);
     this.host.queueRepair(workflow, await this.host.preExistingFailures());
     testing.repairs = repairs;
+    if (testing.tests && gapRounds > 0) testing.tests.gapRounds = gapRounds;
     await this.host.save(workflow);
   }
 
@@ -531,12 +513,16 @@ export class MultiReviewTestStep {
       // Nobody is asked twice for a list: the tests found by tracing and the
       // project's rules run instead, as long as there are any.
       withoutList: testing.missingList ?? "none.",
+      asksForList: this.mayRepair(workflow, true),
     };
   }
 }
 
 /** The failures a repair is asked for, so the same commit is not sent round again. */
 function recordRepair(state: ChangeTestState, items: ChangeTestItem[]): void {
+  if (requiresChangeTests(state)) {
+    for (const item of items) if (!item.alreadyBroken) item.fixAsked = true;
+  }
   state.repair = {
     headRef: state.headRef!,
     targets: [

@@ -72,7 +72,7 @@ function settle(
       Pick<ChangeTestItem, "verdict" | "alreadyBroken" | "detail" | "durationMs" | "machineProblem">
     >,
 ): void {
-  delete item.accepted;
+  delete item.gap;
   delete item.machineProblem;
   delete item.verdict;
   delete item.alreadyBroken;
@@ -83,6 +83,10 @@ function settle(
   item.commandId = result.id;
   item.durationMs = Math.round(outcome.durationMs ?? result.durationMs);
   if (outcome.verdict) item.verdict = outcome.verdict;
+  if (outcome.status === "failed" && outcome.verdict === "related") item.caused = true;
+  else if (outcome.status === "passed" || outcome.status === "failed") delete item.caused;
+  // A pass ends what was tried for an earlier problem of the machine.
+  if (outcome.status === "passed") delete item.machineRetried;
   if (outcome.alreadyBroken) item.alreadyBroken = true;
   if (outcome.detail) item.detail = clip(outcome.detail, CHANGE_TEST_LIMITS.note);
   if (outcome.machineProblem) {
@@ -90,7 +94,7 @@ function settle(
   }
 }
 
-/** Why a command gave no result that lies with the command, the user or the commit. */
+/** Why a command gave no result that lies with the command, a stop by a person or the commit. */
 const NOT_THE_MACHINE =
   /^(?:Validation command timed out|Validation command produced no output|Validation output limit|Validation command was interrupted|Validation working directory|Stopped by the user|Covering validation|A prerequisite did not pass|One or more groups|Repository HEAD)/;
 
@@ -613,6 +617,7 @@ function requeue(items: ChangeTestItem[], reason: (item: ChangeTestItem) => stri
     item.rerunReason = clip(reason(item), CHANGE_TEST_LIMITS.reason);
     item.status = "pending";
     delete item.machineProblem;
+    delete item.gap;
     if (item.coveredBy && !queued.has(item.coveredBy)) delete item.coveredBy;
   }
   return items.length;
@@ -620,7 +625,7 @@ function requeue(items: ChangeTestItem[], reason: (item: ChangeTestItem) => stri
 
 /** An entry that never started (no such file) gains nothing from a rerun. */
 const gaveNoResult = (item: ChangeTestItem): boolean =>
-  item.status === "unfinished" && item.runId !== undefined && !item.accepted;
+  item.status === "unfinished" && item.runId !== undefined && !item.gap;
 
 /**
  * Puts entries without a result back in the queue. Returns how many another
@@ -629,8 +634,15 @@ const gaveNoResult = (item: ChangeTestItem): boolean =>
  */
 export function requeueUnfinished(state: ChangeTestState): number {
   const spent = state.attempts >= MAX_TEST_RUN_ATTEMPTS;
+  // A Fix was asked about it and it still ends the same way, which can take hours.
+  const hopeless = (item: ChangeTestItem): boolean =>
+    requiresChangeTests(state) &&
+    item.fixAsked === true &&
+    /^Validation command (?:timed out|produced no output)/.test(item.detail ?? "");
   const items = state.items.filter(
-    (item) => gaveNoResult(item) && (item.machineProblem ? !item.machineRetried : !spent),
+    (item) =>
+      gaveNoResult(item) &&
+      (item.machineProblem ? !item.machineRetried : !spent && !hopeless(item)),
   );
   for (const item of items) if (item.machineProblem) item.machineRetried = true;
   return requeue(
@@ -640,18 +652,21 @@ export function requeueUnfinished(state: ChangeTestState): number {
 }
 
 /**
- * Queues everything that keeps the build from passing again, for a person who
- * retries the step: the cause may be outside the code.
+ * Queues everything without a pass again, gaps included, for a person who
+ * retries the step: the cause may be outside the code. A Fix may be asked for
+ * each of them once more.
  */
 export function requeueForRetry(state: ChangeTestState): number {
   state.attempts = 0;
   const items = state.items.filter(
     (item) =>
-      !item.accepted &&
-      (gaveNoResult(item) ||
-        isSkippedTestFile(item) ||
-        (item.status === "failed" && !isPreExistingChangeTestFailure(item))),
+      (item.status === "unfinished" && item.runId !== undefined) ||
+      isSkippedTestFile(item) ||
+      (item.status === "failed" && !isPreExistingChangeTestFailure(item)),
   );
-  for (const item of items) delete item.machineRetried;
+  for (const item of items) {
+    delete item.machineRetried;
+    delete item.fixAsked;
+  }
   return requeue(items, () => "The Test step was retried.");
 }

@@ -31,6 +31,7 @@ import {
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { boundedLine, PLAN_WAITING_HINT } from "./waiting-status.js";
 import { hash, MAX_DETAILS, record, stalledSession, text } from "./status-support.js";
+import { testGapNotice } from "./review-test-status.js";
 import type { CoordinatorStatus } from "./status-wakes.js";
 
 const BUILD_STAGE_LABELS: Record<string, string> = {
@@ -123,6 +124,7 @@ export function buildPipelineStatus(
           boundedLine(
             `Tests: ${testResultsLine(snapshot.changeTests, buildTestResults(snapshot as unknown as BuildPipeline)!)}`,
           ),
+          ...testGapNotice(snapshot.changeTests),
         ]
       : [];
     const used = task.length + verification.length + tests.length + delivery.length;

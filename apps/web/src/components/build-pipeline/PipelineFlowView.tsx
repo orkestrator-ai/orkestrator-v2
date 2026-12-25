@@ -88,7 +88,7 @@ import { PipelineNotesView } from "./PipelineNotesView";
 import { PipelinePullRequestView, usePipelinePullRequest } from "./PipelinePullRequestView";
 import { PipelineSessionTranscript, pipelineAcceptsMessages } from "./PipelineSessionTranscript";
 import { PipelineTicketView } from "./PipelineTicketView";
-import { PipelineTestStep, type AcceptTest } from "./PipelineTestStep";
+import { PipelineTestStep } from "./PipelineTestStep";
 import { laterStepTitle, stoppedAtTestStep } from "./pipeline-test-step";
 import { PipelineAddressFindingsReport } from "./PipelineAddressFindingsReport";
 import { usePipelineCodeRewind } from "./PipelineCodeRewindDialog";
@@ -799,7 +799,6 @@ export function PipelineFlowView({
                     pullRequest={pullRequest}
                     shipped={shipped}
                     validationStop={validationStop}
-                    onAcceptTest={controls.acceptTest}
                     onShowAttemptStep={showAttemptStep}
                     onShowTests={testNodeId ? () => select(testNodeId) : undefined}
                   />
@@ -987,7 +986,6 @@ function InspectorBody({
   pullRequest,
   shipped,
   validationStop,
-  onAcceptTest,
   onShowAttemptStep,
   onShowTests,
 }: {
@@ -997,7 +995,6 @@ function InspectorBody({
   pullRequest: ReturnType<typeof usePipelinePullRequest>;
   shipped: boolean;
   validationStop: { onStop?: () => void; stopping?: boolean };
-  onAcceptTest: AcceptTest;
   onShowAttemptStep: (attemptId: string, sessionKey: string) => void;
   /** Opens the Test step, when the build has one. */
   onShowTests?: () => void;
@@ -1006,8 +1003,6 @@ function InspectorBody({
     () => recordedTestRuns(pipeline.validationHistory, pipeline.validationRun),
     [pipeline.validationHistory, pipeline.validationRun],
   );
-  // Only a build stopped at the Test step can go on without a check.
-  const onAccept = stoppedAtTestStep(pipeline) ? onAcceptTest : undefined;
   if (node.kind === "ticket") return <PipelineTicketView pipeline={pipeline} />;
   if (node.kind === "notes")
     return <PipelineNotesView pipeline={pipeline} onShowTests={onShowTests} />;
@@ -1051,9 +1046,7 @@ function InspectorBody({
             {none ? "No tests ran in this step." : testStepNote(node)}
           </p>
         )}
-        {node.changeTests ? (
-          <PipelineTestStep state={node.changeTests} runs={runs} onAccept={onAccept} />
-        ) : null}
+        {node.changeTests ? <PipelineTestStep state={node.changeTests} runs={runs} /> : null}
       </>
     );
   }
@@ -1072,7 +1065,7 @@ function InspectorBody({
     if (node.changeTests) {
       return (
         <>
-          <PipelineTestStep state={node.changeTests} runs={runs} onAccept={onAccept} />
+          <PipelineTestStep state={node.changeTests} runs={runs} />
           {status}
         </>
       );

@@ -334,21 +334,6 @@ export const runMultiReviewTestsCommand = workflowCommand(
   Schema.Struct({ workflowId: Schema.String, all: Schema.Boolean }),
 );
 
-/**
- * The user lets a review whose Test step is blocked go on without one named
- * check's pass. Refused to every coordinator credential. `resultKey`
- * (`changeTestResultKey`) names the result the user saw.
- */
-export const acceptMultiReviewTestCommand = workflowCommand(
-  "accept_multi_review_test",
-  Schema.Struct({
-    workflowId: Schema.String,
-    itemId: Schema.String,
-    reason: Schema.String,
-    resultKey: Schema.String,
-  }),
-);
-
 export const startMultiReviewCustomFixCommand = workflowCommand(
   "start_multi_review_custom_fix",
   // `StartMultiReviewCustomAddressFindingsInput`, checked by its guard.
@@ -474,7 +459,6 @@ export const MULTI_REVIEW_COMMANDS = [
   startMultiReviewCommand,
   addressMultiReviewCommand,
   runMultiReviewTestsCommand,
-  acceptMultiReviewTestCommand,
   startMultiReviewCustomFixCommand,
   retryMultiReviewCommand,
   recoverMultiReviewFixSessionCommand,

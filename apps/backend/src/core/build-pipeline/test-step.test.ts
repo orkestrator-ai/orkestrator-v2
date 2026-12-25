@@ -12,7 +12,6 @@ import {
 
 const complete = (value: BuildPipeline) => value.phase === "complete";
 const paused = (value: BuildPipeline) => value.phase === "paused";
-const failed = (value: BuildPipeline) => value.phase === "failed";
 const testing = (value: BuildPipeline) =>
   value.phase === "preparing-package" && value.validationRun?.status === "running";
 
@@ -163,24 +162,24 @@ describe("a build that tests after its fixes", () => {
     });
   });
 
-  test("does not pass while a listed test gives no result, and names it", async () => {
+  test("a listed test that never gives a result gets one Fix and is then named as a gap", async () => {
     const repo = repository(["src/app.test.ts", "src/slow.test.ts"]);
     repo.outcomes.set("src/slow.test.ts", "hangs");
     repo.handovers.push(
       { list: testList(["src/slow.test.ts"]), commit: commit("b") },
       { list: testList(["src/slow.test.ts"]), commit: commit("c") },
-      { list: testList(["src/slow.test.ts"]), commit: commit("d") },
     );
     await withNewOrderBuild(
       repo,
       async (build) => {
-        const ended = await build.until(failed);
-        expect(ended.error).toContain("src/slow.test.ts");
-        expect(ended.error).toContain("Validation command timed out");
-        expect(stages(ended)).not.toContain("verify");
+        const done = await build.until(complete);
+        expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
+        expect(item(done, "src/slow.test.ts")).toMatchObject({ status: "unfinished" });
+        expect(item(done, "src/slow.test.ts")!.gap).toContain("Validation command timed out");
         // The one that finished is kept through every attempt.
         expect(runs(repo, "src/app.test.ts")).toBe(1);
-        expect(runs(repo, "src/slow.test.ts")).toBeGreaterThan(2);
+        // Once more after the Fix, not as often as before it.
+        expect(repo.ran.filter(({ head }) => head === commit("b"))).toHaveLength(2);
       },
       { maxIterations: 1 },
     );
@@ -236,84 +235,60 @@ describe("a build that tests after its fixes", () => {
     });
   });
 
-  test("an empty list for a code change goes back to Fix, and is never a pass", async () => {
+  test("an empty list for a code change goes back to Fix once, and is never a pass", async () => {
     const repo = repository([]);
     await withNewOrderBuild(repo, async (build) => {
       const asked = await build.until((value) => value.phase === "addressing-findings");
       expect(asked.sessions.at(-1)!.label).toBe("Fix Session");
       expect(prompt(build, "address-findings")).toContain("The test list is empty");
-      const ended = await build.until(failed);
-      expect(ended.error).toContain("The test list is empty");
-      expect(ended.error).toContain("so the build cannot pass");
-      expect(repo.ran).toEqual([]);
-      repo.handovers = [{ list: testList(["src/app.test.ts"]) }];
-      await build.service.retryStage(build.id);
+      const done = await build.until(complete);
+      expect(stages(done)).toEqual(["build", "review", "address-findings", "verify", "pr"]);
+      expect(done.changeTests!.listGap).toContain("No step named a test");
+      expect(prompt(build, "pr")).toContain("No step named a test for this change to code.");
+    });
+  });
+
+  test("an empty list that Fix completes leaves no gap", async () => {
+    const repo = repository([]);
+    repo.handovers.push({ list: testList(["src/app.test.ts"]) });
+    await withNewOrderBuild(repo, async (build) => {
       const done = await build.until(complete);
       expect(runs(repo, "src/app.test.ts")).toBe(1);
+      expect(done.changeTests!.listGap).toBeUndefined();
       expect(done.changeTests!.listProblem).toBeUndefined();
     });
   });
 
-  test("a project without a traceable test still has to run the suite it names", async () => {
+  test("a project without a traceable test is asked for the suite it names", async () => {
     const repo = repository([]);
     repo.suiteFiles = 0;
     repo.changed = ["app/main.py"];
+    const compile = { kind: "command" as const, target: "make build", reason: "Compiles it." };
+    repo.handovers.push({ list: testList([], { tests: [compile] }) });
     await withNewOrderBuild(repo, async (build) => {
-      const ended = await build.until(failed);
-      expect(ended.error).toContain("The test list is empty");
-      expect(stages(ended)).not.toContain("verify");
-      expect(repo.ran).toEqual([]);
-      const compile = { kind: "command" as const, target: "make build", reason: "Compiles it." };
-      repo.handovers = [{ list: testList([], { tests: [compile] }) }];
-      await build.service.retryStage(build.id);
       const done = await build.until(complete);
       expect(repo.ran.map(({ command }) => command)).toEqual(["bun run lint", "make build"]);
       expect(done.changeTests!.notCovered.join()).toContain("cannot trace tests for app/main.py");
     });
   });
 
-  test("a file that skips all its tests blocks the build, also when the change edits the rules", async () => {
+  test("a file that skips all its tests never costs a Fix, also beside a failure that does", async () => {
     const repo = repository(["src/app.test.ts", "src/live.test.ts"]);
     repo.outcomes.set("src/live.test.ts", "skips-itself");
+    repo.outcomes.set("src/app.test.ts", "failed");
     repo.handovers.push({ list: testList(["src/app.test.ts"]), commit: commit("b") });
+    repo.affected = [{ from: commit("a"), file: "src/app.test.ts", via: "src/app.ts" }];
     await withNewOrderBuild(repo, async (build) => {
       const fixing = await build.until((value) => value.phase === "reworking");
-      expect(item(fixing, "src/live.test.ts")!.status).toBe("skipped");
-      expect(prompt(build, "rework")).toContain("src/live.test.ts");
+      expect(item(fixing, "src/live.test.ts")).toMatchObject({ status: "skipped" });
+      expect(item(fixing, "src/live.test.ts")!.gap).toContain("skipped itself");
+      expect(prompt(build, "rework")).toContain("Leave the entries under `gaps` alone");
       expect(prompt(build, "rework")).toContain("Do not change the project's test rules");
-      repo.rules = JSON.stringify({
-        runners: [{ files: ["src/live.test.ts"], command: null, reason: "it needs an account" }],
-      });
-      repo.changed.push(".orkestrator-change-tests.json");
-      const stopped = await build.until(paused);
-      expect(item(stopped, "src/live.test.ts")!.status).toBe("skipped");
-      expect(stopped.error).toContain("src/live.test.ts");
-      expect(stages(stopped)).not.toContain("verify");
-    });
-  });
-
-  test("a build whose own rules leave a test out from the start stops and names that test", async () => {
-    const repo = repository(["src/live.test.ts"]);
-    repo.outcomes.set("src/live.test.ts", "skips-itself");
-    repo.rules = JSON.stringify({
-      runners: [{ files: ["src/live.test.ts"], command: null, reason: "it needs an account" }],
-    });
-    repo.changed.push(".orkestrator-change-tests.json");
-    await withNewOrderBuild(repo, async (build) => {
-      const stopped = await build.until(paused);
-      expect(item(stopped, "src/live.test.ts")!.status).toBe("skipped");
-      expect(stopped.error).toContain("src/live.test.ts");
-      expect(stages(stopped)).not.toContain("verify");
-    });
-  });
-
-  test("a file that keeps skipping itself never reaches Verify", async () => {
-    const repo = repository(["src/live.test.ts"]);
-    repo.outcomes.set("src/live.test.ts", "skips-itself");
-    await withNewOrderBuild(repo, async (build) => {
-      const stopped = await build.until(paused);
-      expect(stopped.error).toContain("src/live.test.ts");
-      expect(stages(stopped)).not.toContain("verify");
+      repo.outcomes.delete("src/app.test.ts");
+      const done = await build.until(complete);
+      expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
+      expect(item(done, "src/live.test.ts")!.gap).toContain("skipped itself");
+      expect(prompt(build, "pr")).toContain("- `src/live.test.ts`: Every test in this file");
     });
   });
 
@@ -512,16 +487,13 @@ describe("the Test step's controls", () => {
     });
   });
 
-  test("a runner that keeps failing pauses the build, and Resume runs the tests again", async () => {
+  test("a runner that keeps failing is tried twice and then a gap", async () => {
     const repo = repository();
     repo.runnerCrashes = 2;
     await withNewOrderBuild(repo, async (build) => {
-      const stopped = await build.until(paused);
-      expect(stopped.error).toContain("The test runner was killed");
-      expect(runs(repo, "src/app.test.ts")).toBe(2);
-      await build.service.resume(build.id);
       const done = await build.until(complete);
-      expect(runs(repo, "src/app.test.ts")).toBe(3);
+      expect(runs(repo, "src/app.test.ts")).toBe(2);
+      expect(item(done, "src/app.test.ts")!.gap).toContain("The test runner was killed");
       expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
     });
   });

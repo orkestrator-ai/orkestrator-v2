@@ -310,17 +310,6 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     );
   }
 
-  acceptTest(
-    pipelineId: string,
-    itemId: string,
-    reason: string,
-    resultKey: string,
-  ): Promise<BuildPipeline> {
-    return this.reactivate(pipelineId, () =>
-      this.lifecycle.acceptTest(pipelineId, itemId, reason, resultKey),
-    );
-  }
-
   retryStage(pipelineId: string): Promise<BuildPipeline> {
     return this.reactivate(pipelineId, () => this.lifecycle.retryStage(pipelineId));
   }

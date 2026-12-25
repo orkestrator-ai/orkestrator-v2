@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   blockingChangeTestFailures,
-  canAcceptChangeTest,
-  changeTestResultKey,
   changeTestSizeText,
   countChangeTests,
   handOverTests,
   isChangeTestState,
   isRefusedTicketCheck,
+  needsChangeTestPass,
   newChangeTestState,
+  openChangeTests,
   parseSubmittedTestList,
   requiresChangeTests,
   unsettledChangeTests,
@@ -132,64 +132,63 @@ describe("a change's test state", () => {
       headRef: COMMIT,
       items: [{ ...failed, ...item }],
     });
-    const accepted = { reason: "Known.", acceptedAt: new Date(0).toISOString(), headRef: COMMIT };
-
-    test("a record holds the ticket's mark, a machine problem and an acceptance", () => {
-      expect(isChangeTestState(state({ machineProblem: "No tool.", machineRetried: true }))).toBe(
-        true,
-      );
-      expect(isChangeTestState(state({ accepted }))).toBe(true);
-      expect(isChangeTestState(state({ accepted: { ...accepted, reason: "" } }))).toBe(false);
-      expect(isChangeTestState(state({ accepted: { ...accepted, headRef: "main" } }))).toBe(false);
+    test("a record holds the ticket's mark, what was tried, and a gap", () => {
+      expect(
+        isChangeTestState(
+          state({
+            machineProblem: "No tool.",
+            machineRetried: true,
+            caused: true,
+            fixAsked: true,
+            waived: true,
+          }),
+        ),
+      ).toBe(true);
+      expect(isChangeTestState(state({ gap: "The cause is unclear." }))).toBe(true);
+      expect(isChangeTestState(state({ gap: "" }))).toBe(false);
       expect(isChangeTestState({ ...state(), rules: "lenient" })).toBe(false);
-      expect(isChangeTestState({ ...state(), noTestsReason: "Only a rename." })).toBe(true);
+      expect(
+        isChangeTestState({
+          ...state(),
+          noTestsReason: "Only a rename.",
+          listAsked: true,
+          listGap: "No step named a test.",
+          gapRounds: 1,
+        }),
+      ).toBe(true);
       expect(requiresChangeTests(state())).toBe(true);
       expect(requiresChangeTests(newChangeTestState())).toBe(false);
     });
 
-    test("an accepted entry stops blocking, and still did not pass", () => {
+    test("a gap is no longer open, and still did not pass", () => {
       expect(blockingChangeTestFailures(state())).toHaveLength(1);
-      const after = state({ accepted });
-      expect(blockingChangeTestFailures(after)).toEqual([]);
-      expect(countChangeTests(after)).toMatchObject({ passed: 0, accepted: 1 });
+      for (const status of ["failed", "unfinished", "skipped"] as const) {
+        const after = state({ status, kind: "file", gap: "The cause is unclear." });
+        expect(openChangeTests(after)).toEqual([]);
+        expect(countChangeTests(after)).toMatchObject({ passed: 0, failed: 0, gaps: 1 });
+      }
     });
 
-    test("only an entry that blocks a finished list can be accepted", () => {
-      const can = (value: ChangeTestState) => canAcceptChangeTest(value, value.items[0]!);
-      expect(can(state())).toBe(true);
-      expect(can(state({ status: "unfinished" }))).toBe(true);
-      expect(can(state({ status: "pending" }))).toBe(false);
-      expect(can(state({ status: "passed" }))).toBe(false);
-      expect(can(state({ verdict: "unrelated" }))).toBe(false);
-      expect(can({ ...state(), status: "running" })).toBe(false);
-      const { rules: _rules, ...before } = state();
-      expect(can(before)).toBe(false);
+    test.each([
+      ["a failure the change caused", { verdict: "related" }, true],
+      ["an unclear failure", {}, false],
+      ["a failure on the target branch", { verdict: "unrelated" }, false],
+      ["no result", { status: "unfinished" }, false],
+      ["a caused failure that no longer runs", { status: "unfinished", caused: true }, true],
+      [
+        "a caused failure whose file now skips itself",
+        { status: "skipped", kind: "file", caused: true },
+        true,
+      ],
+      [
+        "a caused failure the machine keeps from running",
+        { status: "unfinished", caused: true, machineProblem: "No tool." },
+        false,
+      ],
+      ["a gap", { verdict: "related", gap: "Known." }, false],
+    ] as Array<[string, Partial<ChangeTestItem>, boolean]>)("%s", (_name, item, expected) => {
+      expect(needsChangeTestPass({ ...failed, ...item })).toBe(expected);
     });
-  });
-
-  test("a result is named by what a person could have seen of it", () => {
-    const item: ChangeTestItem = {
-      id: "t1",
-      kind: "file",
-      target: "src/a.test.ts",
-      addedBy: "build",
-      reason: "Covers it.",
-      status: "failed",
-      headRef: "a".repeat(40),
-      runId: "run-1",
-      commandId: "test-01",
-      detail: "Failed: adds",
-    };
-    const key = changeTestResultKey(item);
-    expect(changeTestResultKey({ ...item })).toBe(key);
-    for (const newer of [
-      { status: "unfinished" as const },
-      { headRef: "b".repeat(40) },
-      { runId: "run-2" },
-      { detail: "Failed: subtracts" },
-    ]) {
-      expect(changeTestResultKey({ ...item, ...newer })).not.toBe(key);
-    }
   });
 
   test("a ticket's command without any run is refused, one that ran is not", () => {

@@ -65,6 +65,8 @@ export interface FlowNodeModel {
    * test. Drawn grey; its state stays `complete`, so the work still flowed on.
    */
   neutral?: boolean;
+  /** The step is over, and its result needs a reader: the status pill is amber. */
+  needsALook?: boolean;
   stalled: boolean;
   /** The full status, for the inspector pill and the node's accessible name. */
   statusLabel: string;

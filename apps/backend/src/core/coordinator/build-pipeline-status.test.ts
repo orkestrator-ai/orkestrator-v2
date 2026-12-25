@@ -46,15 +46,50 @@ describe("the tests of a completed build", () => {
       "p",
     )!.details.join("\n");
 
-  test("names what the user accepted, and that no test ran, only when so", () => {
-    const accepted = { reason: "Known.", acceptedAt: new Date(0).toISOString(), headRef: COMMIT };
-    expect(details({ status: "failed", accepted })).toContain(
-      "1 did not pass and was accepted by the user.",
+  test("names each gap with its reason, and asks nobody to approve it", () => {
+    const gap = "The tool `npm` is missing on this machine. A second try gave the same.";
+    const lines = details({ status: "unfinished", gap });
+    expect(lines).toContain("1 without a pass needs a look.");
+    expect(lines).toContain(
+      `Tests need a look: \`npm run e2e\` (${gap.slice(0, -1)}). Nobody has to approve this; name it in your report.`,
     );
     expect(details(null, "Only a rename.")).toContain(
       "Tests: No tests ran. Why no test ran: Only a rename.",
     );
-    expect(details({})).not.toMatch(/accepted|no tests? ran/i);
+    expect(details({})).not.toMatch(/look|approve|no tests? ran/i);
+  });
+
+  test("many gaps stay one line of the one message sent anyway", () => {
+    const status = buildPipelineStatus(
+      {
+        phase: "complete",
+        changeTests: {
+          ...newChangeTestState("required"),
+          status: "finished",
+          headRef: COMMIT,
+          items: Array.from({ length: 300 }, (_, index) => ({
+            id: `t${index}`,
+            kind: "file" as const,
+            target: `src/a-rather-long-directory-name/part-${index}.test.ts`,
+            addedBy: "build" as const,
+            reason: "",
+            status: "skipped" as const,
+            gap: `Every test in this file skipped itself. ${index} ${"x".repeat(400)}`,
+          })),
+        },
+      },
+      "p",
+    )!;
+    const { body } = renderCoordinatorStatusNotice(
+      { kind: "build-pipeline", id: "p", label: "Many" },
+      status,
+    );
+    const lines = body.split("\n").filter((line) => line.includes("Tests need a look"));
+    expect(lines).toHaveLength(1);
+    // Whole, with how many it leaves out: the message does not cut it.
+    expect(lines[0]).toMatch(
+      /; and \d+ more\. Nobody has to approve this; name it in your report\.$/,
+    );
   });
 });
 

@@ -1,17 +1,14 @@
-import { useId, useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState } from "react";
 import {
-  canAcceptChangeTest,
-  CHANGE_TEST_LIMITS,
   CHANGE_TEST_SOURCE_LABELS,
-  changeTestResultKey,
   changeTestSizeText,
   countChangeTests,
   isPreExistingChangeTestFailure,
-  isRefusedTicketCheck,
   isSkippedTestFile,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import {
   NO_TEST_RESULT_YET,
   noTestsReason,
@@ -25,7 +22,6 @@ import {
 } from "@orkestrator/protocol/test-results";
 import { formatTestDuration } from "@/components/review/validation-test-tree";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { TestResultsSummary } from "./TestResultsSummary";
 import { hasTestResults } from "./test-results-view";
@@ -40,18 +36,8 @@ interface EntryStatus {
   order: number;
 }
 
-/**
- * Records that the user accepts one entry, with the result they were shown;
- * resolves to an error message, or null.
- */
-export type AcceptTest = (
-  itemId: string,
-  reason: string,
-  resultKey: string,
-) => Promise<string | null>;
-
 function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined): EntryStatus {
-  if (item.accepted) return { text: "accepted", tone: "text-amber-500", order: 2 };
+  if (item.gap) return { text: "no pass", tone: "text-amber-300", order: -1 };
   if (isPreExistingChangeTestFailure(item)) {
     return { text: "already broken", tone: "text-amber-500", order: 2 };
   }
@@ -61,9 +47,6 @@ function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined
     case "failed":
       return { text: empty ? "ran no tests" : "failed", tone: "text-failure", order: 0 };
     case "unfinished":
-      if (isRefusedTicketCheck(item)) {
-        return { text: "waits for you", tone: "text-amber-300", order: 1 };
-      }
       if (item.machineProblem) {
         return { text: "machine problem", tone: "text-failure", order: 1 };
       }
@@ -97,89 +80,11 @@ function entryFacts(state: ChangeTestState): string {
     counts.preExisting ? `${counts.preExisting} already broken` : "",
     counts.skipped ? `${counts.skipped} not needed` : "",
     counts.unsettled ? `${counts.unsettled} without a result` : "",
-    counts.accepted ? `${counts.accepted} accepted without a pass` : "",
+    counts.gaps ? `${counts.gaps} without a pass` : "",
     counts.addedByOrkestrator ? `${counts.addedByOrkestrator} added by Orkestrator` : "",
   ]
     .filter(Boolean)
     .join(" · ");
-}
-
-/**
- * Asks for the reason before it accepts an entry without a pass. Keyed by the
- * entry's result, so a reason written for an older one starts over.
- */
-function AcceptEntry({ item, onAccept }: { item: ChangeTestItem; onAccept: AcceptTest }) {
-  const [open, setOpen] = useState(false);
-  const [reason, setReason] = useState("");
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const field = useId();
-  if (!open) {
-    return (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="mt-1.5 h-7 px-2 text-xs"
-        aria-label={`Accept without a pass: ${item.target}`}
-        onClick={() => setOpen(true)}
-      >
-        Accept without a pass
-      </Button>
-    );
-  }
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!reason.trim() || pending) return;
-    setPending(true);
-    setError(null);
-    const failure = await onAccept(item.id, reason.trim(), changeTestResultKey(item));
-    setPending(false);
-    if (failure) setError(failure);
-    else setOpen(false);
-  };
-  return (
-    <form className="mt-1.5 flex flex-col gap-1.5" onSubmit={(event) => void submit(event)}>
-      <label htmlFor={field} className="text-muted-foreground">
-        Why may the change go on without it? The pull request shows this reason.
-      </label>
-      <Textarea
-        id={field}
-        autoFocus
-        rows={2}
-        maxLength={CHANGE_TEST_LIMITS.note}
-        className="text-xs"
-        value={reason}
-        disabled={pending}
-        onChange={(event) => setReason(event.target.value)}
-      />
-      {error ? (
-        <p role="alert" className="break-words text-failure">
-          {error}
-        </p>
-      ) : null}
-      <div className="flex gap-1.5">
-        <Button
-          type="submit"
-          size="sm"
-          className="h-7 px-2 text-xs"
-          disabled={pending || !reason.trim()}
-        >
-          Accept
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-7 px-2 text-xs"
-          disabled={pending}
-          onClick={() => setOpen(false)}
-        >
-          Cancel
-        </Button>
-      </div>
-    </form>
-  );
 }
 
 function TestEntry({
@@ -187,14 +92,12 @@ function TestEntry({
   status,
   result,
   coveredBy,
-  onAccept,
 }: {
   item: ChangeTestItem;
   status: EntryStatus;
   /** The command that gave a suite its result; several files can share one. */
   result: TestCommandResult | undefined;
   coveredBy: string | undefined;
-  onAccept: AcceptTest | undefined;
 }) {
   const ran = item.attempts && item.attempts > 1 ? `Ran ${item.attempts} times` : "";
   return (
@@ -217,26 +120,21 @@ function TestEntry({
         {coveredBy ? (
           <p className="break-words text-muted-foreground">Runs as part of {coveredBy}</p>
         ) : null}
-        {item.detail ? (
+        {/* The reason of a gap says what went wrong too. */}
+        {item.gap || item.detail ? (
           <p
             className={cn(
               "break-words whitespace-pre-wrap",
-              item.status === "failed" || item.status === "unfinished" || isSkippedTestFile(item)
+              item.gap ||
+                item.status === "failed" ||
+                item.status === "unfinished" ||
+                isSkippedTestFile(item)
                 ? "text-foreground"
                 : "text-muted-foreground",
             )}
           >
-            {item.detail}
+            {item.gap ?? item.detail}
           </p>
-        ) : null}
-        {item.accepted ? (
-          <p className="break-words text-foreground">
-            You accepted it on {new Date(item.accepted.acceptedAt).toLocaleString()} at{" "}
-            <code>{item.accepted.headRef.slice(0, 9)}</code>: {item.accepted.reason}
-          </p>
-        ) : null}
-        {onAccept ? (
-          <AcceptEntry key={changeTestResultKey(item)} item={item} onAccept={onAccept} />
         ) : null}
       </div>
       <span className="text-muted-foreground tabular-nums">
@@ -271,13 +169,10 @@ function Notes({ title, entries }: { title: string; entries: readonly string[] }
 export function PipelineTestStep({
   state,
   runs,
-  onAccept,
 }: {
   state: ChangeTestState;
   /** Every recorded run, which hold the counts; the list has none. */
   runs: readonly RecordedTestRun[];
-  /** Set while the workflow is stopped here, so the user can accept an entry that blocks it. */
-  onAccept?: AcceptTest;
 }) {
   const [showAll, setShowAll] = useState(false);
   const results = useMemo(() => testResults(state, runs), [state, runs]);
@@ -293,6 +188,21 @@ export function PipelineTestStep({
   const reason = ranNoTests(results) ? noTestsReason(state) : undefined;
   const notes = state.notes.filter((note) => note !== reason);
   const visible = showAll ? entries : entries.slice(0, VISIBLE_ENTRIES);
+  const gaps = visible.filter(({ item }) => item.gap);
+  const others = visible.filter(({ item }) => !item.gap);
+  const list = (shown: typeof visible) => (
+    <ul className="mt-1 divide-y divide-divider">
+      {shown.map(({ item, result, status }) => (
+        <TestEntry
+          key={item.id}
+          item={item}
+          status={status}
+          result={result}
+          coveredBy={item.coveredBy ? targets.get(item.coveredBy) : undefined}
+        />
+      ))}
+    </ul>
+  );
   const repeated = state.runs.filter((run) => run.reason);
   return (
     <div
@@ -305,34 +215,30 @@ export function PipelineTestStep({
         <h3 className="text-sm font-semibold">{NO_TEST_RESULT_YET}</h3>
       )}
       {state.listProblem ? <p className="break-words text-failure">{state.listProblem}</p> : null}
-      {visible.length > 0 ? (
+      {gaps.length > 0 || state.listGap ? (
+        <section aria-label={TESTS_NEED_A_LOOK}>
+          <h4 className="text-xs font-semibold text-amber-300">{TESTS_NEED_A_LOOK}</h4>
+          {state.listGap ? <p className="mt-1 break-words">{state.listGap}</p> : null}
+          {gaps.length > 0 ? list(gaps) : null}
+        </section>
+      ) : null}
+      {others.length > 0 ? (
         <section aria-label="Tests and checks">
           <h4 className="text-xs font-semibold">Tests and checks</h4>
-          <ul className="mt-1 divide-y divide-divider">
-            {visible.map(({ item, result, status }) => (
-              <TestEntry
-                key={item.id}
-                item={item}
-                status={status}
-                result={result}
-                coveredBy={item.coveredBy ? targets.get(item.coveredBy) : undefined}
-                onAccept={canAcceptChangeTest(state, item) ? onAccept : undefined}
-              />
-            ))}
-          </ul>
-          {entries.length > VISIBLE_ENTRIES ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="mt-1 h-7 px-2 text-xs"
-              aria-expanded={showAll}
-              onClick={() => setShowAll(!showAll)}
-            >
-              {showAll ? "Show fewer" : `Show all ${entries.length}`}
-            </Button>
-          ) : null}
+          {list(others)}
         </section>
+      ) : null}
+      {entries.length > VISIBLE_ENTRIES ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 self-start px-2 text-xs"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(!showAll)}
+        >
+          {showAll ? "Show fewer" : `Show all ${entries.length}`}
+        </Button>
       ) : null}
       {state.items.length > 0 || notes.length > 0 ? (
         <section aria-label="How the tests were chosen">

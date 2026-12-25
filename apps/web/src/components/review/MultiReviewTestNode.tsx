@@ -7,10 +7,11 @@ import {
   multiReviewTestStepText,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { testGapCount } from "@orkestrator/protocol/test-gaps";
 import { noTestsReason, recordedTestRuns } from "@orkestrator/protocol/test-results";
-import { PipelineTestStep, type AcceptTest } from "@/components/build-pipeline/PipelineTestStep";
+import { PipelineTestStep } from "@/components/build-pipeline/PipelineTestStep";
 import {
-  acceptedStatusWord,
+  testGapStatusWord,
   testNodeDetail,
   testStepRanNothing,
 } from "@/components/build-pipeline/test-results-view";
@@ -60,7 +61,6 @@ export function multiReviewTestView({
   pending,
   stopping,
   onRun,
-  onAccept,
   onStop,
   onPause,
   onResume,
@@ -69,7 +69,6 @@ export function multiReviewTestView({
   pending: boolean;
   stopping: boolean;
   onRun?: (all: boolean) => void;
-  onAccept?: AcceptTest;
   onStop?: () => void;
   onPause?: () => void;
   onResume?: () => void;
@@ -97,6 +96,7 @@ export function multiReviewTestView({
       title: "Test",
       state: status.state,
       neutral: noTests,
+      needsALook: status.state === "complete" && testGapCount(list) > 0,
       stalled: false,
       statusLabel: noTests ? "No tests ran" : status.label,
       detail: noTests
@@ -110,7 +110,7 @@ export function multiReviewTestView({
         status.state === "not-started" ? flowPendingLabel("step", status.label) : undefined,
       statusWord: noTests
         ? { text: "no tests ran", tone: "muted" }
-        : ((status.state === "complete" ? acceptedStatusWord(results) : undefined) ??
+        : ((status.state === "complete" ? testGapStatusWord(results) : undefined) ??
           stepStatusWord(status, false)),
       validation: validationChips(run),
       error:
@@ -202,11 +202,6 @@ export function multiReviewTestView({
           <PipelineTestStep
             state={testing.problem ? { ...list, listProblem: undefined } : list}
             runs={recordedTestRuns(testing.history, run)}
-            onAccept={
-              testing.outcome === "blocked" && canRunMultiReviewTests(workflow)
-                ? onAccept
-                : undefined
-            }
           />
         ) : null}
         {run ? (

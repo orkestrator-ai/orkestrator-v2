@@ -5,7 +5,6 @@
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { changeTestResultKey } from "@orkestrator/protocol/change-tests";
 import type { MultiReviewTesting, MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
@@ -75,9 +74,6 @@ function mount(workflow: MultiReviewWorkflow) {
     cancel: answer(),
     stopValidation: answer(),
     runTests: answer(),
-    acceptTest: mock(
-      async (_id: string, _itemId: string, _reason: string, _resultKey: string) => workflow,
-    ),
     stopReviewer: answer(),
     restartStep: answer(),
     pauseStep: answer(),
@@ -171,7 +167,7 @@ describe("step states", () => {
     expect(
       autoPrLaunchNotice({ state: "launched", requestId: "pr" }, false, "Tests passed").text,
     ).toStartWith("The tests passed");
-    for (const ended of ["Tests ended", "No tests ran"] as const)
+    for (const ended of ["Tests need a look", "No tests ran"] as const)
       expect(
         autoPrLaunchNotice({ state: "launched", requestId: "pr" }, false, ended).text,
       ).not.toContain("passed");
@@ -198,21 +194,21 @@ describe("the review tab", () => {
     );
   });
 
-  test("a review that goes on with an accepted check does not say its tests passed", async () => {
+  test("a review that goes on with a check without a pass does not say its tests passed", async () => {
     const tests = changeTests({ rules: "required" });
-    tests.items[0] = {
-      ...tests.items[0]!,
-      status: "failed",
-      accepted: { reason: "Known.", acceptedAt: timestamp, headRef: "a".repeat(40) },
-    };
+    const gap = "It failed, and the cause stays unclear after one fix.";
+    tests.items[0] = { ...tests.items[0]!, status: "failed", gap };
     const workflow = review(
       { outcome: "passed", tests },
       { ...addressed, validationRun: testedRun() },
     );
-    expect(multiReviewTestStep(workflow)?.label).toBe("Tests ended");
+    expect(multiReviewTestStep(workflow)?.label).toBe("Tests need a look");
     mount(workflow);
-    const node = await screen.findByRole("tab", { name: /Test, Tests ended/ });
-    expect(node.textContent).toContain("1 accepted without a pass");
+    const node = await screen.findByRole("tab", { name: /Test, Tests need a look/ });
+    expect(node.textContent).toContain("1 without a pass");
+    fireEvent.click(node);
+    const region = inspector().getByRole("region", { name: "Tests need a look" });
+    expect(region.textContent).toContain(gap);
   });
 
   test("a chip for a command that ran no tests is not a passed one", () => {
@@ -268,31 +264,6 @@ describe("the review tab", () => {
     await waitFor(() => expect(commands.runTests).toHaveBeenCalledWith("multi-tested", false));
     fireEvent.click(screen.getByRole("button", { name: "Address failed tests" }));
     await waitFor(() => expect(commands.address).toHaveBeenCalledWith("multi-tested"));
-  });
-
-  test.each([
-    ["bespoke", {}],
-    ["graph", { engine: "graph", graphRun: { runId: "run", projectedRevision: 1, settled: true } }],
-  ] as const)("a blocked check can be accepted with a reason (%s engine)", async (_, fields) => {
-    const tests = changeTests({ rules: "required" });
-    tests.items[0] = { ...tests.items[0]!, status: "failed", verdict: "related" };
-    const commands = mount(
-      review({ outcome: "blocked", problem: "1 failed.", tests }, { ...addressed, ...fields }),
-    );
-    fireEvent.click(await screen.findByRole("tab", { name: /Test/ }));
-    fireEvent.click(inspector().getByRole("button", { name: /^Accept without a pass/ }));
-    fireEvent.change(inspector().getByRole("textbox", { name: /Why may the change go on/ }), {
-      target: { value: "Known here." },
-    });
-    fireEvent.click(inspector().getByRole("button", { name: "Accept" }));
-    await waitFor(() =>
-      expect(commands.acceptTest).toHaveBeenCalledWith(
-        "multi-tested",
-        "t1",
-        "Known here.",
-        changeTestResultKey(tests.items[0]!),
-      ),
-    );
   });
 
   test("passed tests can all run again", async () => {

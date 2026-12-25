@@ -1,0 +1,50 @@
+setUpClass (test_broken.NoSetup) ... ERROR
+test_known (test_broken.Returns.test_known) ... expected failure
+test_late (test_broken.Returns.test_late)
+A late return costs a fee. ... FAIL
+test_later (test_broken.Returns.test_later) ... skipped 'made-up reason'
+test_ok (test_broken.Returns.test_ok) ... ok
+test_parts (test_broken.Returns.test_parts) ... 
+  test_parts (test_broken.Returns.test_parts) (part=1) ... FAIL
+  test_parts (test_broken.Returns.test_parts) (part=2) ... FAIL
+
+======================================================================
+ERROR: setUpClass (test_broken.NoSetup)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/py/test_broken.py", line 23, in setUpClass
+    raise RuntimeError('made-up setup error')
+RuntimeError: made-up setup error
+
+======================================================================
+FAIL: test_late (test_broken.Returns.test_late)
+A late return costs a fee.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/py/test_broken.py", line 8, in test_late
+    self.assertEqual(1, 2, 'made-up failure')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 2 : made-up failure
+
+======================================================================
+FAIL: test_parts (test_broken.Returns.test_parts) (part=1)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/py/test_broken.py", line 12, in test_parts
+    self.assertEqual(part, 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^
+AssertionError: 1 != 0
+
+======================================================================
+FAIL: test_parts (test_broken.Returns.test_parts) (part=2)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/py/test_broken.py", line 12, in test_parts
+    self.assertEqual(part, 0)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^
+AssertionError: 2 != 0
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.001s
+
+FAILED (failures=3, errors=1, skipped=1, expected failures=1)

@@ -1,0 +1,51 @@
+..s........................xFs..E                                     [100%]
+==================================== ERRORS ====================================
+_____________________ ERROR at setup of NoSetup.test_never _____________________
+
+cls = <class 'test_broken.NoSetup'>
+
+    @classmethod
+    def setUpClass(cls):
+>       raise RuntimeError('made-up setup error')
+E       RuntimeError: made-up setup error
+
+test_broken.py:23: RuntimeError
+=================================== FAILURES ===================================
+______________________________ Returns.test_late _______________________________
+
+self = <test_broken.Returns testMethod=test_late>
+
+    def test_late(self):
+        """A late return costs a fee."""
+>       self.assertEqual(1, 2, 'made-up failure')
+E       AssertionError: 1 != 2 : made-up failure
+
+test_broken.py:8: AssertionError
+_________________________ Returns.test_parts (part=1) __________________________
+
+self = <test_broken.Returns testMethod=test_parts>
+
+    def test_parts(self):
+        for part in range(3):
+            with self.subTest(part=part):
+>               self.assertEqual(part, 0)
+E               AssertionError: 1 != 0
+
+test_broken.py:12: AssertionError
+_________________________ Returns.test_parts (part=2) __________________________
+
+self = <test_broken.Returns testMethod=test_parts>
+
+    def test_parts(self):
+        for part in range(3):
+            with self.subTest(part=part):
+>               self.assertEqual(part, 0)
+E               AssertionError: 2 != 0
+
+test_broken.py:12: AssertionError
+=========================== short test summary info ============================
+FAILED test_broken.py::Returns::test_late - AssertionError: 1 != 2 : made-up ...
+SUBFAILED(part=1) test_broken.py::Returns::test_parts - AssertionError: 1 != 0
+SUBFAILED(part=2) test_broken.py::Returns::test_parts - AssertionError: 2 != 0
+ERROR test_broken.py::NoSetup::test_never - RuntimeError: made-up setup error
+3 failed, 28 passed, 2 skipped, 1 xfailed, 1 error, 1 subtests passed in 0.04s

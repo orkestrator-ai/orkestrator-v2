@@ -8,6 +8,7 @@ import {
   scanValidationReportFiles,
   validationReportStamp,
 } from "./validation-test-cases.js";
+import { createTestProgramScanner } from "./validation-test-programs.js";
 
 /** Reads only metadata before launch, on the same bounds as report discovery. */
 export const REVIEW_VALIDATION_REPORT_SNAPSHOT = String.raw`
@@ -31,11 +32,12 @@ const fs = require("node:fs");
 const options = JSON.parse(process.argv[1]);
 const withValidationArtifact = (${withValidationArtifact.toString()});
 const readValidationArtifact = (${readValidationArtifact.toString()});
+const createPrograms = (${createTestProgramScanner.toString()});
 const createScanner = (${createValidationTestCaseScanner.toString()});
 const collect = (${collectValidationTests.toString()});
 (${installFatalRejectionGuard.toString()})({ label: "[validation-test-collector]", warn: () => {} });
 function consoleCases() {
-  const scanner = createScanner();
+  const scanner = createScanner(createPrograms);
   let partial = false;
   for (const [stream, file] of options.streams.entries()) {
     const read = withValidationArtifact(file, options.maxStreamBytes, require, (fd, info) => {
@@ -52,7 +54,8 @@ function consoleCases() {
     if (!read) partial = true;
   }
   const tests = scanner.finish();
-  return { tests, partial: partial || scanner.partial };
+  const { ranNone, lowerBound } = scanner;
+  return { tests, partial: partial || scanner.partial, ranNone, lowerBound };
 }
 const report = collect({
   ...options,

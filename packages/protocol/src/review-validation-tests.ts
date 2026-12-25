@@ -23,8 +23,8 @@ export type ReviewValidationTestStatus = (typeof REVIEW_VALIDATION_TEST_STATUSES
 
 /**
  * - `junit`: JUnit XML reports the command wrote.
- * - `output`: test lines the runner printed (Bun, Vitest, Jest, Playwright,
- *   pytest, Go, Cargo).
+ * - `output`: test lines and totals the runner printed (Bun, Vitest, Jest,
+ *   Playwright, pytest, unittest, Go, Cargo).
  */
 export const REVIEW_VALIDATION_TEST_SOURCES = ["junit", "output"] as const;
 export type ReviewValidationTestSource = (typeof REVIEW_VALIDATION_TEST_SOURCES)[number];
@@ -42,6 +42,9 @@ export const REVIEW_VALIDATION_TEST_RUNNER_MAX_LENGTH = 32;
 export const REVIEW_VALIDATION_TEST_VERDICTS_MAX = 100;
 /** Size bound of a saved `validation-NN.tests.json`. */
 export const REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES = 16 * 1024 * 1024;
+/** Most files a summary counts one by one, and the size of that list. */
+export const REVIEW_VALIDATION_TEST_SUMMARY_FILES_MAX = 200;
+export const REVIEW_VALIDATION_TEST_SUMMARY_FILES_MAX_BYTES = 8 * 1024;
 
 export interface ReviewValidationTestCase {
   /**
@@ -72,7 +75,27 @@ export interface ReviewValidationTestSummary {
   source: ReviewValidationTestSource;
   /** A collection limit or unreadable report prevented complete counts. */
   partial?: boolean;
+  /**
+   * The runner ran tests that it neither named nor counted (Go without `-v`, a
+   * test program that crashed), so the real numbers may be higher.
+   */
+  lowerBound?: boolean;
+  /**
+   * Counts per test file, files with a failure first, so that a file which ran
+   * again in a later run is counted once ({@link ReviewValidationTestFileCounts}).
+   */
+  files?: ReviewValidationTestFileCounts[];
+  /** `files` was cut at its bound, or some tests named no file. */
+  filesOmitted?: boolean;
 }
+
+/** Path, then passed, failed and skipped tests. */
+export type ReviewValidationTestFileCounts = [
+  file: string,
+  passed: number,
+  failed: number,
+  skipped: number,
+];
 
 /** What the worker saves as `validation-NN.tests.json`. */
 export interface ReviewValidationTestFile {
@@ -121,6 +144,18 @@ export function isReviewValidationTestSummary(
     uint(value.failed) &&
     uint(value.skipped) &&
     (value.partial === undefined || typeof value.partial === "boolean") &&
+    (value.lowerBound === undefined || typeof value.lowerBound === "boolean") &&
+    (value.files === undefined ||
+      (Array.isArray(value.files) &&
+        value.files.length <= REVIEW_VALIDATION_TEST_SUMMARY_FILES_MAX &&
+        value.files.every(
+          (entry) =>
+            Array.isArray(entry) &&
+            entry.length === 4 &&
+            bounded(entry[0], REVIEW_VALIDATION_TEST_FILE_MAX_LENGTH) &&
+            entry.slice(1).every(uint),
+        ))) &&
+    (value.filesOmitted === undefined || typeof value.filesOmitted === "boolean") &&
     REVIEW_VALIDATION_TEST_SOURCES.includes(value.source as ReviewValidationTestSource)
   );
 }

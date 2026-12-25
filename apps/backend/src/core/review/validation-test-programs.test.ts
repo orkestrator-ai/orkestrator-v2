@@ -1,0 +1,242 @@
+/**
+ * Counts read from recorded output (`fixtures/test-output/`): real runs of
+ * made-up projects, kept as cargo, unittest and pytest printed them.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  isReviewValidationTestCase,
+  isReviewValidationTestSummary,
+} from "@orkestrator/protocol/review-workflow";
+import { createValidationTestCaseScanner } from "./validation-test-cases.js";
+import { REVIEW_VALIDATION_TEST_COLLECTOR } from "./validation-test-collector.js";
+
+const FIXTURES = path.join(import.meta.dir, "fixtures", "test-output");
+const STREAMS = ["stdout", "stderr"] as const;
+const recorded = (name: string, stream: (typeof STREAMS)[number]) =>
+  path.join(FIXTURES, `${name}.${stream}.txt`);
+
+function scan(...outputs: { stream?: number; text: string }[]) {
+  const scanner = createValidationTestCaseScanner();
+  for (const { stream = 0, text } of outputs) {
+    scanner.push(stream, new TextEncoder().encode(text));
+  }
+  const cases = scanner.finish();
+  expect(cases.every(isReviewValidationTestCase)).toBe(true);
+  const totals = { passed: 0, failed: 0, skipped: 0 };
+  for (const entry of cases) totals[entry.status] += entry.count ?? 1;
+  return { cases, totals, ranNone: scanner.ranNone, lowerBound: scanner.lowerBound };
+}
+
+function scanRecorded(name: string) {
+  return scan(
+    ...STREAMS.flatMap((stream, index) =>
+      existsSync(recorded(name, stream))
+        ? [{ stream: index, text: readFileSync(recorded(name, stream), "utf8") }]
+        : [],
+    ),
+  );
+}
+
+describe("recorded output", () => {
+  test.each([
+    ["cargo-programs", { passed: 46, failed: 0, skipped: 1 }],
+    ["cargo-quiet", { passed: 46, failed: 0, skipped: 1 }],
+    ["cargo-workspace", { passed: 5, failed: 1, skipped: 1 }],
+    ["unittest-passed", { passed: 26, failed: 0, skipped: 1 }],
+    ["unittest-failed", { passed: 1, failed: 3, skipped: 2 }],
+    ["unittest-verbose", { passed: 1, failed: 3, skipped: 2 }],
+    ["pytest-passed", { passed: 26, failed: 0, skipped: 1 }],
+    ["pytest-quiet", { passed: 27, failed: 3, skipped: 3 }],
+  ])("%s", (name, totals) => {
+    const result = scanRecorded(name);
+    expect(result.totals).toEqual(totals);
+    expect(result.lowerBound).toBe(false);
+  });
+
+  test.each(["cargo-filter-none", "unittest-none", "pytest-none"])("%s ran no tests", (name) => {
+    const result = scanRecorded(name);
+    expect(result.cases).toEqual([]);
+    expect(result.ranNone).toBe(true);
+  });
+
+  test("equal names in several Rust programs stay apart, each under its own file", () => {
+    const { cases } = scanRecorded("cargo-programs");
+    const files = new Map<string | null, number>();
+    for (const entry of cases) files.set(entry.file, (files.get(entry.file) ?? 0) + 1);
+    expect(Object.fromEntries(files)).toEqual({
+      "src/lib.rs": 19,
+      "tests/borrow.rs": 15,
+      "tests/returns.rs": 13,
+    });
+  });
+
+  test("workspace crates that share a source path are told apart by crate", () => {
+    const { cases } = scanRecorded("cargo-workspace");
+    expect(cases.filter((entry) => entry.name === "adds").map((entry) => entry.groups)).toEqual([
+      ["alpha", "tests"],
+      ["beta", "tests"],
+    ]);
+  });
+
+  test("unittest keeps the exception, not the source lines around it", () => {
+    const { cases } = scanRecorded("unittest-failed");
+    expect(cases.find((entry) => entry.name === "test_late")?.message).toBe(
+      "AssertionError: 1 != 2 : made-up failure",
+    );
+  });
+});
+
+describe("totals", () => {
+  const cargo = (passed: number, failed = 0, ignored = 0) =>
+    `running ${passed + failed + ignored} tests\n\ntest result: ${failed ? "FAILED" : "ok"}. ${passed} passed; ${failed} failed; ${ignored} ignored; 0 measured; 0 filtered out; finished in 0.00s\n`;
+
+  test("several runners in one command add up", () => {
+    const { totals } = scan(
+      { text: `${cargo(3)}\n${cargo(4, 0, 1)}\n` },
+      { text: "......\n5 passed, 1 skipped in 0.10s\n" },
+      { stream: 1, text: "..\n----\nRan 2 tests in 0.001s\n\nOK\n" },
+    );
+    expect(totals).toEqual({ passed: 14, failed: 0, skipped: 2 });
+  });
+
+  test("a Rust program that crashed leaves a lower bound", () => {
+    const { totals, lowerBound } = scan({
+      text: `${cargo(3)}\nrunning 9 tests\ntest tests::one ... ok\n`,
+    });
+    expect(totals.passed).toBe(4);
+    expect(lowerBound).toBe(true);
+  });
+
+  test("the same Rust program run twice by one command is counted once", () => {
+    const header = "     Running unittests src/lib.rs (target/debug/deps/demo-0123456789abcdef)\n";
+    const program = `${header}\nrunning 1 test\ntest tests::one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n`;
+    expect(scan({ text: program + program }).totals.passed).toBe(1);
+  });
+
+  test("cargo-nextest, whose skipped count includes filtered tests", () => {
+    const { totals, ranNone } = scan({
+      stream: 1,
+      text: [
+        "    Starting 2 tests across 1 binary (40 tests skipped)",
+        "        PASS [   0.004s] (1/2) demo tests::works",
+        "        FAIL [   0.005s] (2/2) demo tests::breaks",
+        "     Summary [   0.006s] 2 tests run: 1 passed, 1 failed, 40 skipped",
+        "        FAIL [   0.005s] (2/2) demo tests::breaks",
+      ].join("\n"),
+    });
+    expect(totals).toEqual({ passed: 1, failed: 1, skipped: 0 });
+    expect(ranNone).toBe(false);
+  });
+
+  test("Bun with only its failures listed", () => {
+    const { totals, cases } = scan({
+      stream: 1,
+      text: "src/a.test.ts:\n(fail) breaks [1.00ms]\n\n 40 pass\n 2 skip\n 1 fail\n 90 expect() calls\nRan 43 tests across 5 files. [1.00s]\n",
+    });
+    expect(totals).toEqual({ passed: 40, failed: 1, skipped: 2 });
+    expect(cases[0]?.name).toBe("breaks");
+  });
+
+  test("Jest, Vitest and Playwright totals without a list", () => {
+    expect(
+      scan({
+        text: "PASS src/a.test.js\nTests:       1 failed, 2 skipped, 40 passed, 43 total\n",
+      }).totals,
+    ).toEqual({ passed: 40, failed: 1, skipped: 2 });
+    expect(
+      scan({
+        text: " ✓ src/b.test.ts (2 tests) 3ms\n Test Files  2 passed (2)\n      Tests  5 passed | 1 skipped (6)\n",
+      }).totals,
+    ).toEqual({ passed: 5, failed: 0, skipped: 1 });
+    expect(
+      scan({
+        text: "Running 6 tests using 2 workers\n····\n  1 flaky\n    e2e/a.spec.ts:3:5 › loads\n  1 skipped\n  4 passed (2.1s)\n",
+      }).totals,
+    ).toEqual({ passed: 5, failed: 0, skipped: 1 });
+  });
+
+  test("Go without -v names only failures, so its count is a lower bound", () => {
+    const failed = scan({ text: "--- FAIL: TestA (0.01s)\nFAIL\nFAIL\texample.com/a\t0.1s\n" });
+    expect(failed.totals.failed).toBe(1);
+    expect(failed.lowerBound).toBe(true);
+    const passed = scan({ text: "ok  \texample.com/a\t0.1s\n" });
+    expect(passed.cases).toEqual([]);
+    expect(passed.ranNone).toBe(false);
+  });
+
+  test("a pytest failure in teardown is one failed test", () => {
+    const { totals } = scan({
+      text: [
+        "============ test session starts ============",
+        "___________ ERROR at teardown of test_a ___________",
+        "ERROR tests/test_x.py::test_a - RuntimeError: made up",
+        "=========== 2 passed, 1 error in 0.10s ===========",
+      ].join("\n"),
+    });
+    expect(totals).toEqual({ passed: 1, failed: 1, skipped: 0 });
+  });
+});
+
+describe("the detached collector", () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+
+  /** Runs the collector as the validation worker does: from its source alone. */
+  function collect(name: string | null) {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "validation-programs-")));
+    roots.push(root);
+    const reportDir = path.join(root, "reports");
+    mkdirSync(reportDir);
+    const streams = STREAMS.map((stream) => {
+      const file = path.join(root, `${stream}.log`);
+      if (name && existsSync(recorded(name, stream))) copyFileSync(recorded(name, stream), file);
+      else writeFileSync(file, name ? "" : "All good.\n");
+      return file;
+    });
+    const options = {
+      streams,
+      maxStreamBytes: 1024 * 1024,
+      reportDir,
+      cwd: root,
+      root,
+      file: path.join(root, "tests.json"),
+      temp: path.join(root, "tests.json.tmp"),
+    };
+    const child = spawnSync(
+      process.execPath,
+      ["--no-env-file", "-e", REVIEW_VALIDATION_TEST_COLLECTOR, JSON.stringify(options)],
+      { encoding: "utf8", timeout: 20_000 },
+    );
+    expect(child.stderr).toBe("");
+    expect(child.status).toBe(0);
+    return child.stdout ? JSON.parse(child.stdout) : null;
+  }
+
+  test("counts, says when no tests ran, and stays silent when it cannot tell", () => {
+    const counted = collect("cargo-programs");
+    expect(isReviewValidationTestSummary(counted)).toBe(true);
+    expect(counted).toMatchObject({ passed: 46, failed: 0, skipped: 1, source: "output" });
+    expect(collect("pytest-none")).toEqual({
+      passed: 0,
+      failed: 0,
+      skipped: 0,
+      source: "output",
+    });
+    expect(collect(null)).toBeNull();
+  });
+});

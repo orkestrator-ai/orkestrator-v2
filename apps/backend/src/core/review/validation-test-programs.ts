@@ -291,7 +291,7 @@ export function createTestProgramScanner(): TestProgramScanner {
     let last = -1;
     lines.forEach((text, index) => {
       if (/^\s/.test(text) || text === "") last = index;
-      else if (/^Traceback /.test(text)) last = index;
+      else if (text.startsWith("Traceback ")) last = index;
     });
     // The exception, without the source lines the traceback shows.
     const message = (last + 1 < lines.length ? lines.slice(last + 1) : lines.slice(-1))

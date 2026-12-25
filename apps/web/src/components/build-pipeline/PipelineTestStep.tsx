@@ -9,6 +9,7 @@ import {
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 import {
+  noTestsReason,
   testCommandCount,
   testCommandCountText,
   testCommandResults,
@@ -169,6 +170,9 @@ export function PipelineTestStep({
       return { item, result, status: entryStatus(item, result) };
     })
     .sort((a, b) => a.status.order - b.status.order);
+  // The summary already gives the note that explains why no test ran.
+  const reason = results.tests.kind === "none" ? noTestsReason(state) : undefined;
+  const notes = state.notes.filter((note) => note !== reason);
   const visible = showAll ? entries : entries.slice(0, VISIBLE_ENTRIES);
   const repeated = state.runs.filter((run) => run.reason);
   return (
@@ -210,7 +214,7 @@ export function PipelineTestStep({
           ) : null}
         </section>
       ) : null}
-      {state.items.length > 0 || state.notes.length > 0 ? (
+      {state.items.length > 0 || notes.length > 0 ? (
         <section aria-label="How the tests were chosen">
           <h4 className="text-xs font-semibold">How the tests were chosen</h4>
           <div className="mt-1 space-y-1 text-muted-foreground">
@@ -219,7 +223,7 @@ export function PipelineTestStep({
                 Chosen: {changeTestSizeText(state)}. {entryFacts(state)}
               </p>
             ) : null}
-            {state.notes.map((note) => (
+            {notes.map((note) => (
               <p key={note} className="break-words">
                 {note}
               </p>

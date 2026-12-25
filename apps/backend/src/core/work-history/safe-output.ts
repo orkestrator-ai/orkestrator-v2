@@ -86,7 +86,7 @@ export function withoutSourceLines(text: string): string {
     }
     // `12 | code`, `> 12 | code`, `12 │ code`, and the marks below them.
     if (/^\s*>?\s*\d+\s*[|│┆]/.test(line) || /^\s*[|│·]/.test(line)) continue;
-    if (/^\s*[\^~─╰╭╯╮]+[\s\^~─]*$/.test(line)) continue;
+    if (/^\s*[~─╰╭╯╮^]+[\s~─^]*$/.test(line)) continue;
     kept.push(line);
   }
   return kept.join("\n");

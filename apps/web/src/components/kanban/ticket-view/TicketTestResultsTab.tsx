@@ -32,7 +32,7 @@ export default function TicketTestResultsTab({ kept }: { kept: ListKeptTestResul
     >
       <p className="text-muted-foreground">
         The environment is deleted. Its test results are kept for {kept.retentionDays} days, with
-        the end of each command's output. Secrets and code are taken out.
+        the end of each command's output. What looks like a secret or source code is taken out.
       </p>
       {kept.results.map((work) => (
         <KeptWork key={`${work.kind}:${work.id}`} work={work} />

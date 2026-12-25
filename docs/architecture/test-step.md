@@ -244,12 +244,46 @@ which runs what the new commits affect and returns.
 
 In a build, the pipeline view draws Test between Fix and Verify and names both repair
 stages Fix ([build pipeline view](build-pipeline-view.md#a-build-that-tests-after-its-fixes)).
-The step's panel lists every entry with who added it, why, its result, its time
-and any repeat, then what was not covered. Coordinators get the counts in build
-status, completion messages and workflow summaries.
+The step's panel leads with [how many tests ran](#what-the-results-say), then
+lists every entry with its own count, who added it, why, its result, its time
+and any repeat, then how the tests were chosen and what was not covered. The same
+results open the build's Notes. Coordinators get them in build status, completion
+messages and workflow summaries.
 
 The [built-in graph templates](graphs.md) have the same orders with two
 differences: an agent plans the tests, and no list is checked.
+
+### What the results say
+
+`packages/protocol/src/test-results.ts` reads the list and the recorded runs once
+for every surface: "27 tests passed, 0 failed, 0 skipped. 1 suite and 3 checks
+passed. 90 seconds." The list alone cannot say it: it names files and suites, and
+one suite can hold a thousand tests.
+
+- **Counts come from each command's own output or report**
+  (`review/validation-test-cases.ts`, `validation-test-programs.ts`), which are
+  read for Bun, Jest, Vitest, Playwright, Go, `cargo test` and nextest, pytest
+  and Python's unittest. A command that runs several test programs is the sum of
+  them.
+- **Unknown is not zero.** "No tests ran" is only said when the runner said so or
+  nothing had to run. Output without a count reads "Number of tests unknown", one
+  that shows only part of it "At least …". No number is guessed. A record of an
+  older version or machine has no counts and reads unknown.
+- **Each test counts once.** A command that settled many entries is added once,
+  and a file that ran again after a fix counts with its last result. When an
+  earlier result does not say what that file gave, the total is unknown.
+- **No tests ran is not a pass.** The Test node is grey, not green, and the step
+  gives the reason. This changes nothing about what lets a build go on.
+- **An unfamiliar result**, from a newer version, is shown in its own words and
+  counted by them, never as passed.
+
+**The pull request** states this result once, in these words
+(`pullRequestResultRule`). A warning in an agent's notes that the step has since
+settled, such as "unit tests were left to the Test step", is left out of the
+notes' follow-ups and the pull request (`settled-test-warnings.ts`): only when
+every entry of the step passed, and only when the warning names something that
+ran, or says that it was left to the step and asks for a kind of check that ran.
+Anything else stays.
 
 ## Multi Review
 

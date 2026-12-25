@@ -68,7 +68,7 @@ export class KeptTestOutputReader {
     private readonly read: ReadOutput,
   ) {
     store.onFinishedCommands = (pending) => {
-      for (const target of pending) this.enqueue(target);
+      for (const target of pending) void this.enqueue(target);
     };
   }
 

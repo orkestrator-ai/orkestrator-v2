@@ -214,7 +214,7 @@ export function TicketViewFixture() {
         ],
       ]),
     });
-  }, [keptTests, prBaseBranch, ready, withNotes]);
+  }, [earlierTests, keptTests, prBaseBranch, ready, withNotes]);
 
   const fullTask = ticket(column);
   const task = hasBody ? fullTask : kanbanTaskListRow(fullTask);

@@ -11,6 +11,7 @@
     "./backend-startup": "./src/backend-startup.ts",
     "./change-tests": "./src/change-tests.ts",
     "./test-results": "./src/test-results.ts",
+    "./settled-test-warnings": "./src/settled-test-warnings.ts",
     "./pipeline-test-order": "./src/pipeline-test-order.ts",
     "./capacity-retry": "./src/capacity-retry.ts",
     "./agent-accounts": "./src/agent-accounts.ts",

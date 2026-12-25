@@ -377,6 +377,20 @@ export function noTestsReason(state: ChangeTestState | undefined): string | unde
   return state.submission?.noTestsReason ?? leftOut?.detail ?? state.notes[0];
 }
 
+/**
+ * What a pull request says of the tests: the final result, once and in these
+ * words. The full record beside it names each entry; this is the sentence a
+ * reader sees first, and no agent has to add anything up.
+ */
+export function pullRequestResultRule(state: ChangeTestState, results: TestResults): string {
+  const reason = ranNoTests(results) ? noTestsReason(state) : undefined;
+  return `**Final result**: begin the \`Tests\` section with this sentence, which counts tests and not files, and change no number in it: "${testResultsText(results)}"${
+    reason
+      ? ` Give the reason no test ran, and do not call it a pass: ${JSON.stringify(reason)}.`
+      : ""
+  } State the final result only there and only once: do not repeat it elsewhere, do not report an earlier run's failures or missing tests as if they still stood, and do not write that these tests were not run. A warning listed under \`Needs a look\` is still true, so keep it.`;
+}
+
 /** Whether the step ended without running a single test, which is no pass. */
 export function ranNoTests(results: TestResults): boolean {
   return results.tests.kind === "none" && results.unfinished === 0;

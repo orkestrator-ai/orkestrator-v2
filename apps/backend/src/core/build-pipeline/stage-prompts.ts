@@ -16,6 +16,7 @@ import {
   resolvePrTargetBranch,
 } from "@orkestrator/protocol/git-workflow-prompts";
 import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
+import { buildTestResults, pullRequestResultRule } from "@orkestrator/protocol/test-results";
 import {
   type BuildPipeline,
   type BuildPipelineAgent,
@@ -343,7 +344,12 @@ export class BuildPipelineStagePrompts {
           followUps,
           followUpsPath,
           ...(testsLast && pipeline.changeTests
-            ? { testResults: pullRequestTestResults(pipeline.changeTests) }
+            ? {
+                testResults: `${pullRequestTestResults(pipeline.changeTests)}\n\n${pullRequestResultRule(
+                  pipeline.changeTests,
+                  buildTestResults(pipeline)!,
+                )}`,
+              }
             : {}),
         }),
         images: [],

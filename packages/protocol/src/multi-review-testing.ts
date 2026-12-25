@@ -21,6 +21,7 @@ import {
   type ReviewValidationRun,
 } from "./review-workflow.js";
 import {
+  noTestsReason,
   recordedTestRuns,
   testResults,
   testResultsText,
@@ -173,7 +174,7 @@ export function multiReviewTestStepText(
   if (testing.active) return size ? `Testing ${size}.` : "Choosing the tests this change needs.";
   if (testing.outcome === "passed") {
     const results = multiReviewTestResults(workflow);
-    if (!results) return "No tests ran. This change needs no test.";
+    if (!results) return `No tests ran. ${noTestsReason(tests) ?? "This change needs no test."}`;
     return results.tests.kind === "none"
       ? testResultsText(results)
       : `Tests passed. ${testResultsText(results)}`;

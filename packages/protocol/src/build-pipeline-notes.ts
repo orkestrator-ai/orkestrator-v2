@@ -9,8 +9,10 @@
 import {
   isSupersededPipelineSession,
   taskSnapshotCriteria,
+  testsRunAfterFixes,
   type BuildPipeline,
 } from "./build-pipeline.js";
+import { isSettledByTestStep, isSettledNotDone } from "./settled-test-warnings.js";
 
 export const PIPELINE_FOLLOW_UP_KINDS = ["not-checked", "not-done", "open-issue", "test"] as const;
 export type PipelineFollowUpKind = (typeof PIPELINE_FOLLOW_UP_KINDS)[number];
@@ -24,7 +26,8 @@ export interface PipelineFollowUp {
 
 /** Everything still outstanding, in the order a reader should take it. */
 export function pipelineFollowUps(
-  pipeline: Pick<BuildPipeline, "sessions" | "taskSnapshot" | "keyInformation">,
+  pipeline: Pick<BuildPipeline, "sessions" | "taskSnapshot" | "keyInformation"> &
+    Partial<Pick<BuildPipeline, "changeTests" | "testOrder">>,
 ): PipelineFollowUp[] {
   const followUps: PipelineFollowUp[] = [];
   // Only the newest verdict counts: an earlier round's gap may have been closed.
@@ -46,9 +49,13 @@ export function pipelineFollowUps(
       });
     }
   }
+  // What the Test step ran settles what an agent wrote before it.
+  const tested = testsRunAfterFixes(pipeline) ? pipeline.changeTests : undefined;
   const info = pipeline.keyInformation;
   if (!info) return followUps;
-  for (const item of info.notDone) followUps.push({ kind: "not-done", text: item });
+  for (const item of info.notDone) {
+    if (!isSettledNotDone(item, tested)) followUps.push({ kind: "not-done", text: item });
+  }
   for (const issue of info.issues) {
     if (issue.status !== "open" && issue.status !== "partially-resolved") continue;
     followUps.push({
@@ -59,6 +66,7 @@ export function pipelineFollowUps(
   }
   for (const test of info.tests) {
     if (test.result === "passed") continue;
+    if (isSettledByTestStep({ text: test.name, detail: test.details }, tested)) continue;
     followUps.push({
       kind: "test",
       text: test.name,

@@ -47,7 +47,8 @@ function setup(read: (commandId: string) => Promise<ReviewValidationOutput>) {
 
 describe("reading output to keep", () => {
   test("each finished command once, cleaned, and a failed read says so", async () => {
-    await captureLogs(async (logs) => {
+    const logs = captureLogs();
+    try {
       const { kept, reads, reader, store } = setup(async (commandId) => {
         if (commandId === "c2") throw new Error("container is stopped");
         return output("API_KEY=madeupmadeup\n27 passed\n");
@@ -58,7 +59,9 @@ describe("reading output to keep", () => {
       expect(kept.get("c1")).toEqual({ stdout: "API_KEY=[redacted]\n27 passed", stderr: "" });
       expect(kept.get("c2")).toEqual({ stdout: "", stderr: "", missing: "unreadable" });
       expect(logs.lines.join("\n")).toContain("kept-test-output.read-failed");
-    });
+    } finally {
+      logs.restore();
+    }
   });
 
   test("a deletion waits for what is missing, but not for ever", async () => {

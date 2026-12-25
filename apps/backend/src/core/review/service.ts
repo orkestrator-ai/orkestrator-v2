@@ -1779,6 +1779,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     workflowId: string,
     itemId: string,
     reason: string,
+    resultKey: string,
   ): Promise<MultiReviewWorkflow> {
     await this.assertBespokeControl(workflowId, "accepting a check", true);
     return this.withLock(workflowId, async () => {
@@ -1787,7 +1788,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       const { workflow, token } = controlled;
       let handedToSupervisor = false;
       try {
-        acceptTestForUser(workflow, { itemId, reason });
+        acceptTestForUser(workflow, { itemId, reason, resultKey });
         const saved = await this.save(workflow, token);
         if (isMultiReviewTestStep(workflow)) {
           handedToSupervisor = true;

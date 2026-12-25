@@ -3,6 +3,7 @@ import {
   MULTI_REVIEW_MAX_TEST_REPAIRS,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { changeTestResultKey } from "@orkestrator/protocol/change-tests";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import { commit, FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
 import { multiReviewStatus } from "../coordinator/index.js";
@@ -647,14 +648,19 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
       const blocked = await r.settle();
       const first = item(blocked, "src/app.test.ts")!.id;
       const second = item(blocked, "src/other.test.ts")!.id;
-      await expect(r.service.acceptTest(r.id, first, " ")).rejects.toThrow("Say why");
-      const still = await r.service.acceptTest(r.id, first, "Known here.");
+      const seen = (target: string) => changeTestResultKey(item(blocked, target)!);
+      const firstSeen = seen("src/app.test.ts");
+      await expect(r.service.acceptTest(r.id, first, " ", firstSeen)).rejects.toThrow("Say why");
+      await expect(r.service.acceptTest(r.id, first, "Known.", "older")).rejects.toThrow(
+        "newer result",
+      );
+      const still = await r.service.acceptTest(r.id, first, "Known here.", firstSeen);
       expect(still.testing).toMatchObject({ outcome: "blocked" });
       expect(still.testing!.problem).not.toContain("src/app.test.ts");
       expect(still.testing!.problem).toContain("src/other.test.ts");
       expect(r.prs).toEqual([]);
       const ran = repo.ran.length;
-      await r.service.acceptTest(r.id, second, "Known too.");
+      await r.service.acceptTest(r.id, second, "Known too.", seen("src/other.test.ts"));
       const done = await r.settle();
       expect(done.testing).toMatchObject({ outcome: "passed" });
       expect(item(done, "src/app.test.ts")).toMatchObject({
@@ -665,7 +671,7 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
       expect(repo.ran).toHaveLength(ran);
       expect(r.prs).toHaveLength(1);
       expect(String(r.prs[0]!.prompt)).toContain("Known here.");
-      await expect(r.service.acceptTest(r.id, first, "Again.")).rejects.toThrow(
+      await expect(r.service.acceptTest(r.id, first, "Again.", firstSeen)).rejects.toThrow(
         "only once the Test step has ended without a pass",
       );
     });

@@ -4,6 +4,7 @@ import {
   changeTestSizeText,
   countChangeTests,
   isPreExistingChangeTestFailure,
+  isRefusedTicketCheck,
   isSkippedTestFile,
   requiresChangeTests,
   unsettledChangeTests,
@@ -74,6 +75,8 @@ export interface TestResultSummary {
   /** The evidence says the change did not cause it: it passed on a retry, or reaches no changed code. */
   notCausedByChange: string[];
   didNotFinish: string[];
+  /** The ticket's commands Orkestrator does not run; only the user settles them. */
+  waitsForUser?: string[];
   /** Files whose every test skipped itself: nothing ran, so they block like the rest. */
   skippedThemselves: string[];
   /** Entries without a pass that the user accepted by name; none of them passed. */
@@ -140,10 +143,13 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
       (item) => `${where(item)} ${item.detail ?? ""}`,
     ),
     didNotFinish: list(
-      unsettledChangeTests(state).filter((item) => !isSkippedTestFile(item)),
+      unsettledChangeTests(state).filter(
+        (item) => !isSkippedTestFile(item) && !isRefusedTicketCheck(item),
+      ),
       (item) => `${where(item)} ${item.detail ?? ""}`,
     ),
-    skippedThemselves: list(state.items.filter(isSkippedTestFile), where),
+    // One the user accepted is named with the accepted ones.
+    skippedThemselves: list(unsettledChangeTests(state).filter(isSkippedTestFile), where),
     ranMoreThanOnce: list(
       state.items.filter((item) => (item.attempts ?? 0) > 1 && item.rerunReason),
       (item) => `${where(item)}: ${item.rerunReason}`,
@@ -156,6 +162,8 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
     whyThisSize: state.notes,
     notCovered: state.notCovered,
   };
+  const refused = unsettledChangeTests(state).filter(isRefusedTicketCheck);
+  if (refused.length > 0) summary.waitsForUser = list(refused, nameItem);
   const accepted = state.items.filter((item) => item.accepted);
   // Every one is named, however many there are.
   if (accepted.length > 0) summary.acceptedByUser = accepted.map(acceptedText);

@@ -151,10 +151,16 @@ export function usePipelineControls(pipeline: BuildPipeline | undefined, onFollo
     });
 
   /** Resolves to an error message, or null once the backend recorded the acceptance. */
-  const acceptTest = async (itemId: string, reason: string): Promise<string | null> => {
+  const acceptTest = async (
+    itemId: string,
+    reason: string,
+    resultKey: string,
+  ): Promise<string | null> => {
     const result = await run(async (pipelineId) => {
       try {
-        replacePipeline(await nodeBackend.acceptBuildPipelineTest(pipelineId, itemId, reason));
+        replacePipeline(
+          await nodeBackend.acceptBuildPipelineTest(pipelineId, itemId, reason, resultKey),
+        );
         toast.success("Check accepted");
         return null;
       } catch (error) {

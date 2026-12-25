@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   blockingChangeTestFailures,
   canAcceptChangeTest,
+  changeTestResultKey,
   changeTestSizeText,
   countChangeTests,
   handOverTests,
   isChangeTestState,
+  isRefusedTicketCheck,
   newChangeTestState,
   parseSubmittedTestList,
   requiresChangeTests,
@@ -163,6 +165,46 @@ describe("a change's test state", () => {
       const { rules: _rules, ...before } = state();
       expect(can(before)).toBe(false);
     });
+  });
+
+  test("a result is named by what a person could have seen of it", () => {
+    const item: ChangeTestItem = {
+      id: "t1",
+      kind: "file",
+      target: "src/a.test.ts",
+      addedBy: "build",
+      reason: "Covers it.",
+      status: "failed",
+      headRef: "a".repeat(40),
+      runId: "run-1",
+      commandId: "test-01",
+      detail: "Failed: adds",
+    };
+    const key = changeTestResultKey(item);
+    expect(changeTestResultKey({ ...item })).toBe(key);
+    for (const newer of [
+      { status: "unfinished" as const },
+      { headRef: "b".repeat(40) },
+      { runId: "run-2" },
+      { detail: "Failed: subtracts" },
+    ]) {
+      expect(changeTestResultKey({ ...item, ...newer })).not.toBe(key);
+    }
+  });
+
+  test("a ticket's command without any run is refused, one that ran is not", () => {
+    const item: ChangeTestItem = {
+      id: "t1",
+      kind: "command",
+      target: "npm test -- <path>",
+      addedBy: "orkestrator",
+      reason: "The ticket asks for it.",
+      status: "unfinished",
+      ticket: true,
+    };
+    expect(isRefusedTicketCheck(item)).toBe(true);
+    expect(isRefusedTicketCheck({ ...item, runId: "run-1" })).toBe(false);
+    expect(isRefusedTicketCheck({ ...item, ticket: undefined })).toBe(false);
   });
 
   test("states its size against the whole suite", () => {

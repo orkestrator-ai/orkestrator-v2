@@ -7,14 +7,19 @@
 import {
   canAcceptChangeTest,
   CHANGE_TEST_LIMITS,
+  changeTestResultKey,
   openChangeTests,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 
-/** Records the acceptance on the entry, and returns how many entries still block. */
+/**
+ * Records the acceptance on the entry, and returns how many entries still
+ * block. `resultKey` names the result the user was looking at: a decision about
+ * an older one does not carry over to what a later run found.
+ */
 export function acceptChangeTest(
   state: ChangeTestState | undefined,
-  input: { itemId: string; reason: string },
+  input: { itemId: string; reason: string; resultKey: string },
   now = new Date(),
 ): number {
   const reason = input.reason.trim();
@@ -27,6 +32,11 @@ export function acceptChangeTest(
   if (!state || !item || !headRef || !canAcceptChangeTest(state, item)) {
     throw new Error(
       "This check is not one that stops the change now, so there is nothing to accept",
+    );
+  }
+  if (changeTestResultKey(item) !== input.resultKey) {
+    throw new Error(
+      "This check has a newer result than the one you were looking at. Read it, then accept it if you still want to",
     );
   }
   item.accepted = { reason, acceptedAt: now.toISOString(), headRef };

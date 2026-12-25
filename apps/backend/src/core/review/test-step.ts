@@ -204,7 +204,7 @@ export function startTestStepForUser(workflow: MultiReviewWorkflow, all: boolean
  */
 export function acceptTestForUser(
   workflow: MultiReviewWorkflow,
-  input: { itemId: string; reason: string },
+  input: { itemId: string; reason: string; resultKey: string },
 ): void {
   const testing = workflow.testing;
   if (testing?.outcome !== "blocked" || !canRunMultiReviewTests(workflow)) {

@@ -31,7 +31,9 @@ import {
 import {
   blockingChangeTestFailures,
   handOverTests,
+  isRefusedTicketCheck,
   newChangeTestState,
+  openChangeTests,
   requiresChangeTests,
   unsettledChangeTests,
   type ChangeTestItem,
@@ -88,6 +90,31 @@ export const FIX_CHANGED_NOTHING_MESSAGE =
 /** What a stopped build offers beside another try. */
 const ACCEPT_BY_NAME =
   "You can also accept a named check in the Test step, with a reason, to go on without it";
+
+const MACHINE_PAUSE = "Paused: a problem on this machine, not a failing test.";
+
+/** For commands of the ticket Orkestrator does not run: no step can settle those. */
+const refusedText = (items: readonly ChangeTestItem[]): string =>
+  `The ticket asks for checks Orkestrator did not run: ${nameItems(items, 5)}. Run them yourself if they matter, then accept each one in the Test step, with a reason, to go on.`;
+
+/** What still stops a build at the Test step, or undefined once nothing does. */
+export function testStopReason(state: ChangeTestState): string | undefined {
+  const open = openChangeTests(state);
+  if (open.length === 0) return undefined;
+  const refused = open.filter(isRefusedTicketCheck);
+  const rest = open.filter((item) => !isRefusedTicketCheck(item));
+  const machine = machineProblemReason(state);
+  if (machine) {
+    return `${MACHINE_PAUSE} ${machine} Put it right and resume to run them again. ${ACCEPT_BY_NAME}.${refused.length > 0 ? ` ${refusedText(refused)}` : ""}`;
+  }
+  return [
+    "Paused: checks this change needs have no pass.",
+    rest.length > 0 ? `${nameItems(rest, 5)}. ${ACCEPT_BY_NAME}.` : "",
+    refused.length > 0 ? refusedText(refused) : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 /** The stage operations the step hands back to the supervisor. */
 export interface BuildPipelineTestStepHost {
@@ -377,7 +404,10 @@ export class BuildPipelineTestStep {
       archiveRun: (run) => archiveValidationRun(pipeline, run),
       environmentId: pipeline.environmentId,
       round: pipeline.iteration + 1,
-      ticketChecks: ticketNamedChecks(pipeline.taskSnapshot),
+      // A Linear or GitHub issue is text other people can write.
+      ticketChecks: ticketNamedChecks(pipeline.taskSnapshot, {
+        external: pipeline.source !== undefined && pipeline.source.type !== "kanban",
+      }),
       get tests() {
         return pipeline.changeTests;
       },
@@ -412,20 +442,24 @@ export class BuildPipelineTestStep {
     const state = pipeline.changeTests!;
     state.status = "finished";
     const strict = requiresChangeTests(state);
-    const machine = strict ? machineProblemReason(state) : undefined;
-    if (machine) {
+    if (strict && machineProblemReason(state)) {
       // Nothing in the code repairs this, so Fix is not asked.
       delete state.repair;
-      await this.pause(
-        pipeline,
-        `Paused: a problem on this machine, not a failing test. ${machine} Put it right and resume to run them again. ${ACCEPT_BY_NAME}.`,
-      );
+      await this.pause(pipeline, testStopReason(state)!);
       return;
     }
     const config = await this.ctx.storage.loadConfig();
     const repairsBroken = addressFindingsPreExistingFailurePolicy(config.global) === "repair";
     const asked = new Set(state.repair?.targets ?? []);
-    const open = unsettledChangeTests(state);
+    const unsettled = unsettledChangeTests(state);
+    // Only the user settles these, so Fix is not asked about them.
+    const refused = strict ? unsettled.filter(isRefusedTicketCheck) : [];
+    const open = unsettled.filter((item) => !refused.includes(item));
+    const goOn = async (): Promise<void> => {
+      // What Fix was asked stays on the record, so a resume does not ask it again.
+      if (refused.length > 0) await this.pause(pipeline, testStopReason(state)!);
+      else await this.host.startStage(pipeline, "verify", "verifying");
+    };
     const failed = blockingChangeTestFailures(state);
     // Fix has to resolve these however often they come back. A failure whose
     // cause is unclear is one of them, unless the build predates that rule.
@@ -437,13 +471,13 @@ export class BuildPipelineTestStep {
       ...(repairsBroken ? state.items.filter((item) => item.alreadyBroken) : []),
     ].filter((item) => !asked.has(item.target));
     if (required.length === 0 && once.length === 0) {
-      delete state.repair;
-      await this.host.startStage(pipeline, "verify", "verifying");
+      if (refused.length === 0) delete state.repair;
+      await goOn();
       return;
     }
     if (state.repair && state.repair.headRef === state.headRef) {
       if (required.length === 0) {
-        await this.host.startStage(pipeline, "verify", "verifying");
+        await goOn();
         return;
       }
       // Another round on the same commit ends the same way. Resume asks again.
@@ -456,7 +490,7 @@ export class BuildPipelineTestStep {
     }
     if (pipeline.iteration >= pipeline.maxIterations) {
       if (required.length === 0) {
-        await this.host.startStage(pipeline, "verify", "verifying");
+        await goOn();
         return;
       }
       await this.ctx.save(pipeline, pipeline.backendRevision);

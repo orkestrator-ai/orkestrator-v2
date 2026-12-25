@@ -35,12 +35,13 @@ describe("the checks a ticket names", () => {
         "./scripts/check.sh",
         "CI=1 custom-runner --all",
       ],
+      refused: [],
       notRunnable: [],
     });
   });
 
   test("keeps a line that is no command, with the reason", () => {
-    const { commands, notRunnable } = checks(
+    const { commands, refused, notRunnable } = checks(
       [
         "- Open the page and look at it",
         "- make sure the menu opens",
@@ -57,8 +58,84 @@ describe("the checks a ticket names", () => {
         text: "test that `src/app.ts` still builds",
         why: "it is not a command Orkestrator can run",
       },
+    ]);
+    // This one is a command, only not a finished one.
+    expect(refused).toEqual([
       { text: "mise run test:files -- <path>", why: "it holds a placeholder to fill in" },
     ]);
+  });
+
+  test.each([
+    ["cargo test passes", ["cargo test"]],
+    ["npm test passes.", ["npm test"]],
+    ["mise run lint is green", ["mise run lint"]],
+    ["npm test && npm run lint should pass", ["npm test && npm run lint"]],
+    ["mise run lint and mise run test pass", ["mise run lint", "mise run test"]],
+    ['pytest -k "a and not b" passes', ['pytest -k "a and not b"']],
+    ["go test ./...", ["go test ./..."]],
+    ["`go test ./...`", ["go test ./..."]],
+    ["go test ./pkg/... -race", ["go test ./pkg/... -race"]],
+    ["cd web && npm test", ["cd web && npm test"]],
+    ["swift test --filter Menu", ["swift test --filter Menu"]],
+    ["make", ["make"]],
+    ["test: npm test", ["npm test"]],
+    ["`npm test` and `runtests docs`", ["npm test", "runtests docs"]],
+    ["npm test, `npm run e2e`", ["npm test", "npm run e2e"]],
+    ["`npm test`, pytest -q and `mise run lint`", ["npm test", "pytest -q", "mise run lint"]],
+    ["npm test -- `src/a.test.ts`", ["npm test -- src/a.test.ts"]],
+  ])("%s runs exactly its commands", (line, commands) => {
+    expect(checks(`- ${line}`)).toEqual({ commands, refused: [], notRunnable: [] });
+  });
+
+  test.each([
+    ["npm test, then open the page", ["npm test"], "open the page"],
+    ["`npm test` passes and the page opens", ["npm test"], "the page opens"],
+    ["Run `npm test` in `web`", ["npm test"], "web"],
+  ])("%s runs its command and keeps the rest", (line, commands, rest) => {
+    const found = checks(`- ${line}`);
+    expect(found.commands).toEqual(commands);
+    expect(found.refused).toEqual([]);
+    expect(found.notRunnable.map(({ text }) => text)).toEqual([rest]);
+  });
+
+  test.each([
+    ["npm test doesn't print warnings", [], ["npm test doesn't print warnings"]],
+    ["cargo test must pass on Linux", [], ["cargo test must pass on Linux"]],
+    ["pytest in the api folder", [], ["pytest in the api folder"]],
+    ["`runtests`", [], ["runtests"]],
+    ["npm test ...", [], ["npm test ..."]],
+    ["cargo test, clippy and fmt", ["cargo test"], ["clippy", "fmt"]],
+    ["cargo test `foo` and `npm run lint`", ["npm run lint"], ["cargo test"]],
+  ])("%s does not guess at a command", (line, commands, refused) => {
+    const found = checks(`- ${line}`);
+    expect(found.commands).toEqual(commands);
+    expect(found.refused.map(({ text }) => text)).toEqual(refused);
+  });
+
+  test.each([
+    "test coverage does not drop",
+    "just look at it",
+    "go live in docs",
+    "Look at npm, yarn and pnpm",
+    "Press the `Save` button",
+    "bundle the app",
+  ])("%s is for a person", (line) => {
+    expect(checks(`- ${line}`)).toEqual({
+      commands: [],
+      refused: [],
+      notRunnable: [{ text: line, why: "it is not a command Orkestrator can run" }],
+    });
+  });
+
+  test("a command over the limits is refused, not dropped", () => {
+    const long = checks(`- npm test -- ${"a".repeat(1_100)}`);
+    expect(long.commands).toEqual([]);
+    expect(long.refused[0]).toMatchObject({ why: "it is too long to run" });
+    const many = checks(
+      Array.from({ length: 53 }, (_, index) => `- npm run test:${index}`).join("\n"),
+    );
+    expect(many.commands).toHaveLength(50);
+    expect(many.refused).toHaveLength(3);
   });
 
   test("reads code blocks, nested lists and several commands in one line", () => {
@@ -88,9 +165,10 @@ describe("the checks a ticket names", () => {
     }
     expect(ticketNamedChecks({ description: "Run npm test." })).toEqual({
       commands: [],
+      refused: [],
       notRunnable: [],
     });
-    expect(ticketNamedChecks({})).toEqual({ commands: [], notRunnable: [] });
+    expect(ticketNamedChecks({})).toEqual({ commands: [], refused: [], notRunnable: [] });
   });
 });
 

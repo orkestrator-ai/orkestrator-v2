@@ -155,8 +155,12 @@ export const restartCurrentStepMock = mock(async (pipelineId: string) => ({
   backendRevision: 13,
 }));
 export const acceptTestMock = mock(
-  async (pipelineId: string, _itemId: string, _reason: string): Promise<BuildPipeline> =>
-    pipelineStore().getState().pipelines.get(pipelineId)!,
+  async (
+    pipelineId: string,
+    _itemId: string,
+    _reason: string,
+    _resultKey: string,
+  ): Promise<BuildPipeline> => pipelineStore().getState().pipelines.get(pipelineId)!,
 );
 export const retryStageMock = mock(async (pipelineId: string): Promise<BuildPipeline> => ({
   ...pipelineStore().getState().pipelines.get(pipelineId)!,
@@ -256,7 +260,12 @@ export function buildChatScope(): NodeScope {
           removeQueuedMock(id(args), args.messageId as string),
         restart_build_pipeline_current_step: (args: Args) => restartCurrentStepMock(id(args)),
         accept_build_pipeline_test: (args: Args) =>
-          acceptTestMock(id(args), args.itemId as string, args.reason as string),
+          acceptTestMock(
+            id(args),
+            args.itemId as string,
+            args.reason as string,
+            args.resultKey as string,
+          ),
         retry_build_pipeline_stage: (args: Args) => retryStageMock(id(args)),
         restart_build_pipeline_step: (args: Args) =>
           "selection" in args

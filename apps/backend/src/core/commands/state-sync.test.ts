@@ -4399,10 +4399,12 @@ describe("multi review commands", () => {
       ...workflow("runTests"),
       id,
     }));
-    const acceptTest = mock(async (id: string, _itemId: string, _reason: string) => ({
-      ...workflow("acceptTest"),
-      id,
-    }));
+    const acceptTest = mock(
+      async (id: string, _itemId: string, _reason: string, _resultKey: string) => ({
+        ...workflow("acceptTest"),
+        id,
+      }),
+    );
     const restartReviewer = mock(async (id: string, _reviewerId: string) => ({
       ...workflow("restartReviewer"),
       id,
@@ -4469,7 +4471,12 @@ describe("multi review commands", () => {
           ["run_multi_review_tests", { workflowId: "multi-1", all: true }],
           [
             "accept_multi_review_test",
-            { workflowId: "multi-1", itemId: "t1", reason: "The site is down." },
+            {
+              workflowId: "multi-1",
+              itemId: "t1",
+              reason: "The site is down.",
+              resultKey: "result-1",
+            },
           ],
           ["stop_multi_review_reviewer", { workflowId: "multi-1", reviewerId: "reviewer-1" }],
           ["restart_multi_review_reviewer", { workflowId: "multi-1", reviewerId: "reviewer-1" }],
@@ -4514,7 +4521,7 @@ describe("multi review commands", () => {
         expect(cancel).toHaveBeenCalledWith("multi-1");
         expect(stopValidation).toHaveBeenCalledWith("multi-1");
         expect(runTests).toHaveBeenCalledWith("multi-1", true);
-        expect(acceptTest).toHaveBeenCalledWith("multi-1", "t1", "The site is down.");
+        expect(acceptTest).toHaveBeenCalledWith("multi-1", "t1", "The site is down.", "result-1");
         expect(stopReviewer).toHaveBeenCalledWith("multi-1", "reviewer-1");
         expect(restartReviewer).toHaveBeenCalledWith("multi-1", "reviewer-1", undefined);
         expect(restartReviewer).toHaveBeenCalledWith("multi-1", "reviewer-2", {
@@ -5531,7 +5538,12 @@ describe("build pipeline commands", () => {
         ["skip_build_pipeline_step", { pipelineId: "pipeline-1", stageId: "verify-session" }],
         [
           "accept_build_pipeline_test",
-          { pipelineId: "pipeline-1", itemId: "t1", reason: "The site is down." },
+          {
+            pipelineId: "pipeline-1",
+            itemId: "t1",
+            reason: "The site is down.",
+            resultKey: "result-1",
+          },
         ],
         [
           "preview_build_pipeline_code_rewind",

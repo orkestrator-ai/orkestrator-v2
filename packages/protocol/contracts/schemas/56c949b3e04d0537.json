@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:d132c5401cba8ee35d43aacb78decfe69faa8da87342d5b73e78c93744c98f23",
+  "digest": "sha256:56c949b3e04d0537eb3339a350c249c4d2ee83c3d617fdf66a6a63d5cd75e573",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -13,11 +13,14 @@
         "reason": {
           "type": "string"
         },
+        "resultKey": {
+          "type": "string"
+        },
         "workflowId": {
           "type": "string"
         }
       },
-      "required": ["itemId", "reason", "workflowId"],
+      "required": ["itemId", "reason", "resultKey", "workflowId"],
       "type": "object"
     }
   }

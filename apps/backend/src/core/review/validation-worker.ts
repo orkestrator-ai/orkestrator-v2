@@ -520,8 +520,9 @@ async function execute(cmd, index, readyAt) {
       delete result.queueReason;
       // A replaced on-demand suite keeps saying what ran in its place.
       const missingTool = unavailable ? null : missingToolLimitation(code, cmd.command, outputTail.toString("utf8"));
-      // Other commands may have no tests to run, so only the record says so.
-      const saidNoTests = !unavailable && !ranNoTests && counted?.testsRun === undefined && counted?.sawNoTests ? NO_TESTS_LIMITATION : null;
+      // Other commands may have no tests to run, so only the record says so,
+      // and an empty package of a longer run says nothing about the rest.
+      const saidNoTests = !unavailable && !ranNoTests && counted?.testsRun === undefined && counted?.emptyRun ? NO_TESTS_LIMITATION : null;
       result.limitation = [unavailable, missingTool, ranNoTests, saidNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
       result.durationMs = cooperative && projection ? projection.executionMs : Math.round(wallMs);
       const cpuMs = childCpuMs(cpuPath);
@@ -684,6 +685,8 @@ async function main() {
       // A skipped on-demand suite runs nothing, so it covers nothing.
       if (coveredBy.has(candidate.index) || onDemandSkipped.has(candidate.index)) continue;
       for (const [index, cmd] of commands.entries()) {
+        // A command that was asked for by name runs itself.
+        if (cmd.always) continue;
         if (!(cmd.scope === "changed" && commands[candidate.index].scope !== "changed") && index !== candidate.index && cmd.cwd === "." && !coveredBy.has(index) && !Array.from(coveredBy.values()).includes(index) && candidate.covers.includes(cmd.command) && !dependsOn(candidate.index, index) && cmd.dependsOn.every(id => dependsOn(candidate.index, commands.findIndex(dependency => dependency.id === id)))) coveredBy.set(index, candidate.index);
       }
     }
@@ -696,6 +699,8 @@ async function main() {
       if (coveredBy.has(index) || onDemandSkipped.has(index)) continue;
       const first = commands.findIndex((other, otherIndex) => !onDemandSkipped.has(otherIndex) && !(cmd.scope === "changed" && other.scope !== "changed") && other.command === cmd.command && other.cwd === cmd.cwd);
       if (first === index) continue;
+      // The first copy is left to a wider suite, which cannot stand for one that has to run itself.
+      if (cmd.always && coveredBy.has(first)) continue;
       const prerequisites = cmd.dependsOn.map(id => commands.findIndex(dependency => dependency.id === id));
       if (!prerequisites.every(dependency => dependency === first || dependsOn(first, dependency))) continue;
       coveredBy.set(index, coveredBy.get(first) ?? first);

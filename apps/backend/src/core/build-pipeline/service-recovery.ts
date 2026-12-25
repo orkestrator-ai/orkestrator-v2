@@ -643,6 +643,9 @@ export class BuildPipelineRecovery {
       // actually gone; an indeterminate answer is not successful resolution.
       return;
     }
+    // The resolution is a new commit, already on the open pull request. The
+    // Test step, Verify and the PR step run on it before the build is done.
+    if (detection.state === "open" && (await this.stageSupervisor.returnToTests(pipeline))) return;
     await this.complete(pipeline);
   }
 

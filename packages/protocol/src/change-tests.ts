@@ -477,6 +477,30 @@ export function isSkippedTestFile(item: ChangeTestItem): boolean {
   return item.kind === "file" && item.status === "skipped";
 }
 
+/**
+ * Whether an entry is a command of the ticket that Orkestrator may not or
+ * cannot run as written, so it never started. Only the user can settle one.
+ */
+export function isRefusedTicketCheck(item: ChangeTestItem): boolean {
+  return item.ticket === true && item.status === "unfinished" && item.runId === undefined;
+}
+
+/**
+ * Names the result an entry has now. A person accepts the result they saw, so
+ * the request carries this and is refused once a newer run replaced it.
+ */
+export function changeTestResultKey(item: ChangeTestItem): string {
+  return JSON.stringify([
+    item.id,
+    item.status,
+    item.headRef ?? null,
+    item.runId ?? null,
+    item.commandId ?? null,
+    item.attempts ?? 0,
+    item.detail ?? null,
+  ]);
+}
+
 /** Whether the list is judged by the rules for required checks. */
 export function requiresChangeTests(state: Pick<ChangeTestState, "rules"> | undefined): boolean {
   return state?.rules === "required";

@@ -190,8 +190,9 @@ export function createMultiReviewsApi(client: BackendClient) {
     workflowId: string,
     itemId: string,
     reason: string,
+    resultKey: string,
   ): Promise<BackendMultiReviewWorkflow> {
-    return domain().accept_multi_review_test({ workflowId, itemId, reason });
+    return domain().accept_multi_review_test({ workflowId, itemId, reason, resultKey });
   }
 
   /** A `model` is "Restart in…": the reviewer runs on it from now on. */

@@ -283,8 +283,9 @@ export function createBuildPipelinesApi(client: BackendClient) {
     pipelineId: string,
     itemId: string,
     reason: string,
+    resultKey: string,
   ): Promise<BackendBuildPipeline> {
-    return domain().accept_build_pipeline_test({ pipelineId, itemId, reason });
+    return domain().accept_build_pipeline_test({ pipelineId, itemId, reason, resultKey });
   }
 
   async function retryBuildPipelineInteractionFailure(

@@ -72,6 +72,7 @@ function changeTestResults(
       alreadyBroken: results.alreadyBroken,
       notCausedByChange: results.notCausedByChange,
       ...(state.status === "finished" ? { didNotFinish: results.didNotFinish } : {}),
+      ...(results.waitsForUser ? { waitsForUser: results.waitsForUser } : {}),
       ...(results.acceptedByUser ? { acceptedByUser: results.acceptedByUser } : {}),
       ...(results.noTestsReason ? { noTestsReason: results.noTestsReason } : {}),
       ranMoreThanOnce: results.ranMoreThanOnce,

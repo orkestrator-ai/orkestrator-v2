@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { changeTestResultKey } from "@orkestrator/protocol/change-tests";
 import type { MultiReviewTesting, MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
@@ -73,7 +74,9 @@ function mount(workflow: MultiReviewWorkflow) {
     cancel: answer(),
     stopValidation: answer(),
     runTests: answer(),
-    acceptTest: mock(async (_id: string, _itemId: string, _reason: string) => workflow),
+    acceptTest: mock(
+      async (_id: string, _itemId: string, _reason: string, _resultKey: string) => workflow,
+    ),
     stopReviewer: answer(),
     restartStep: answer(),
     pauseStep: answer(),
@@ -229,7 +232,12 @@ describe("the review tab", () => {
     });
     fireEvent.click(inspector().getByRole("button", { name: "Accept" }));
     await waitFor(() =>
-      expect(commands.acceptTest).toHaveBeenCalledWith("multi-tested", "t1", "Known here."),
+      expect(commands.acceptTest).toHaveBeenCalledWith(
+        "multi-tested",
+        "t1",
+        "Known here.",
+        changeTestResultKey(tests.items[0]!),
+      ),
     );
   });
 

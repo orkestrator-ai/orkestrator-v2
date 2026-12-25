@@ -8,7 +8,12 @@
  * group: every finished command is a checkpoint.
  */
 import path from "node:path";
-import type { ChangeTestItem, ChangeTestState } from "@orkestrator/protocol/change-tests";
+import {
+  isChangeTestHandoverStep,
+  requiresChangeTests,
+  type ChangeTestItem,
+  type ChangeTestState,
+} from "@orkestrator/protocol/change-tests";
 import type { ReviewValidationPlan } from "@orkestrator/protocol/review-workflow";
 import { matchesAny, type ChangeTestConfig } from "./config.js";
 import type { ChangeTestScan } from "./scanner.js";
@@ -97,6 +102,12 @@ export function planTestRun(input: {
   const commands: ReviewValidationPlan["commands"] = [];
   const itemsByCommand = new Map<string, string[]>();
   const listFiles: PlannedTestRun["listFiles"] = [];
+  // The project's on-demand rules do not overrule the ticket, nor a suite a
+  // step asked for by name.
+  const strict = requiresChangeTests(state);
+  const always = (item: ChangeTestItem): boolean =>
+    item.ticket === true ||
+    (strict && item.kind === "command" && isChangeTestHandoverStep(item.addedBy));
   let deferred = 0;
   let bytes = 0;
   const push = (
@@ -113,8 +124,7 @@ export function planTestRun(input: {
       dependsOn: [],
       resources: [],
       ...options,
-      // The project's on-demand rules do not overrule the ticket.
-      ...(settles.some((item) => item.ticket) ? { always: true } : {}),
+      ...(settles.some(always) ? { always: true } : {}),
     };
     const size = Buffer.byteLength(JSON.stringify(planned));
     if (

@@ -123,7 +123,8 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   test runner and test setup add `mise run test`.
 - A change to the command contract adds `contract:check` and `contract:ci`.
 - The suites with an `onDemand.when` rule in
-  `.orkestrator-test-scheduler.json` apply as they do for review.
+  `.orkestrator-test-scheduler.json` apply as they do for review. One that the
+  ticket or a step lists by name runs whatever its rule says.
 - Other `packages/protocol` source is traced like any code. It does not add the
   full suite, unlike the plan above.
 - Specs that need a running profile (`e2e/agent-testing/*.spec.ts`,

@@ -142,7 +142,7 @@ export function multiReviewFixPrompt(
     return `${listProblem ? MULTI_REVIEW_LIST_USER_INSTRUCTION : MULTI_REVIEW_REPAIR_USER_INSTRUCTION}\n\n${wrapSystemInstructions(
       MULTI_REVIEW_TESTS_LATER_RESPONSE_INSTRUCTION,
       listProblem
-        ? `Finish the test list for the change on this branch. ${listProblem} Read the change with \`git diff origin/${targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. A reason alone does not pass a change to code: when the project has no tests, list a \`command\` that exercises the change, such as its build. A suite the project's rules leave out for this change does not count.`
+        ? `Finish the test list for the change on this branch. ${listProblem} Read the change with \`git diff origin/${targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. A reason alone does not pass a change to code: when the project has no tests, list a \`command\` that exercises the change, such as its build.${requiresChangeTests(state) ? "" : " A suite the project's rules leave out for this change does not count."}`
         : `The tests the change on this branch needs did not all pass. Repair what the change broke. Read the change with \`git diff origin/${targetBranch}...HEAD\`.`,
       ...sections,
       `${REFERENCE_UPDATE_RULE} ${NO_TESTS_BETWEEN_FIXES}`,

@@ -3,6 +3,7 @@ import {
   canAcceptChangeTest,
   CHANGE_TEST_LIMITS,
   CHANGE_TEST_SOURCE_LABELS,
+  changeTestResultKey,
   changeTestSizeText,
   countChangeTests,
   isPreExistingChangeTestFailure,
@@ -25,8 +26,15 @@ interface EntryStatus {
   order: number;
 }
 
-/** Records that the user accepts one entry; resolves to an error message, or null. */
-export type AcceptTest = (itemId: string, reason: string) => Promise<string | null>;
+/**
+ * Records that the user accepts one entry, with the result they were shown;
+ * resolves to an error message, or null.
+ */
+export type AcceptTest = (
+  itemId: string,
+  reason: string,
+  resultKey: string,
+) => Promise<string | null>;
 
 function entryStatus(item: ChangeTestItem): EntryStatus {
   if (item.accepted) return { text: "accepted", tone: "text-amber-500", order: 2 };
@@ -64,7 +72,10 @@ function resultFacts(state: ChangeTestState): string {
     .join(" · ");
 }
 
-/** Asks for the reason before it accepts an entry without a pass. */
+/**
+ * Asks for the reason before it accepts an entry without a pass. Keyed by the
+ * entry's result, so a reason written for an older one starts over.
+ */
 function AcceptEntry({ item, onAccept }: { item: ChangeTestItem; onAccept: AcceptTest }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -90,7 +101,7 @@ function AcceptEntry({ item, onAccept }: { item: ChangeTestItem; onAccept: Accep
     if (!reason.trim() || pending) return;
     setPending(true);
     setError(null);
-    const failure = await onAccept(item.id, reason.trim());
+    const failure = await onAccept(item.id, reason.trim(), changeTestResultKey(item));
     setPending(false);
     if (failure) setError(failure);
     else setOpen(false);
@@ -186,7 +197,9 @@ function TestEntry({
             <code>{item.accepted.headRef.slice(0, 9)}</code>: {item.accepted.reason}
           </p>
         ) : null}
-        {onAccept ? <AcceptEntry item={item} onAccept={onAccept} /> : null}
+        {onAccept ? (
+          <AcceptEntry key={changeTestResultKey(item)} item={item} onAccept={onAccept} />
+        ) : null}
       </div>
       <span className="text-muted-foreground tabular-nums">
         {item.durationMs ? formatTestDuration(item.durationMs) : ""}

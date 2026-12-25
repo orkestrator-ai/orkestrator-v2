@@ -94,9 +94,9 @@ one (no test file, no suite rule, no full suite command), the second empty
 answer passes on its reason alone.
 
 A command that only formats, lints or type checks does not count as a test. It
-moves to the checks, wherever it was listed (`isCheckCommand`). An `onDemand`
-suite whose paths the change does not touch would not run, so an agent naming
-one does not count either. When the ticket names it, it runs.
+moves to the checks, wherever it was listed (`isCheckCommand`): as a test, as
+the full suite or as the command of a suite rule. An `onDemand` suite the ticket
+or an agent names runs, also when the change touches none of its paths.
 
 ## Required checks
 
@@ -111,18 +111,36 @@ A build carries `testRules: "required"` from its start and a Multi Review the
 same mark in its list (`rules`, read with `requiresChangeTests`). A workflow
 without it started before these rules and finishes as it began: a failure the
 evidence cannot place goes to Verify, documentation changes run checks only,
-and a command counts by its exit status alone.
+a command counts by its exit status alone, and an `onDemand` suite an agent
+names is left out unless the change touches its paths.
 
 **The ticket's own checks** (`ticket-checks.ts`) come from its Checks section,
 under any of the headings that section has, in the ticket as the build started
 with it. A line in backticks, in a code block or that starts with a known
-program is a command. Each becomes an entry marked `ticket`, whether or not an
-agent handed it over. A line that is not a command, holds a placeholder or
-asks a person to look is listed under `notCovered` as not run, with the reason.
+program is a command. A verdict after it ("`npm test` passes") is left off, and
+a line may name several. Each command becomes an entry marked `ticket`, whether
+or not an agent handed it over. The rest falls into two groups:
+
+- **Something for a person**, such as "open the page and look". It is listed
+  under `notCovered` as not run, with the reason, and blocks nothing.
+- **A command that cannot run as written**: it holds a placeholder, is too long,
+  is mixed with other text so that its end is unclear, or is one word in
+  backticks Orkestrator does not know. It becomes an entry without a result, so
+  it blocks. No step can settle it: Fix is not asked, and the build pauses until
+  the user accepts it (`isRefusedTicketCheck`).
+
+**A Linear or GitHub issue is written by people outside the project's board**, so
+its commands are data. One runs only when the project's rules declare it, and
+this change did not edit them, or when it is plainly a test, check or build of
+this repository (`ticket-trust.ts`): a known tool or a project script with a
+testing name, without shell syntax, paths outside the repository or options that
+name code to load. Anything else is refused as above, also when an agent hands
+the same command over.
 
 **A problem on this machine** is told apart from a failing product: a missing
 tool (`missing-tool.ts`), a runner that was killed, a run that
-was cut off. The entry is tried once more. If the problem remains, a build
+was cut off. A tool missing halfway through a command counts too, whatever tests
+passed before it. The entry is tried once more. If the problem remains, a build
 pauses and a Multi Review blocks, naming the tool or the problem, and no Fix is
 asked for. A time limit, a command that printed nothing and a wrong path stay
 with Fix.
@@ -142,9 +160,9 @@ plan and a record to save.
    change only through other files are not added.
 2. **Check** (`checker.ts`). Keeps every entry an agent named and adds each
    direct test and each suite a project rule asks for. Later lists extend the
-   earlier one, so an agent cannot take an added entry off. An agent's entry
-   leaves only when a newer list omits it and the file does not exist. A command
-   stays, because a missing tool looks the same as a command that never existed.
+   earlier one, so no agent can take an entry off. A listed file that does not
+   exist stays and blocks until it is written or accepted, and so does a command,
+   because a missing tool looks the same as a command that never existed.
 3. **Plan** (`planner.ts`). Groups files into commands of about 12 for the
    validation worker, at most 30 commands a run. The rest waits for another run.
 4. **Settle** (`settle.ts`). Writes results onto the entries. The exit status
@@ -161,16 +179,18 @@ plan and a record to save.
   report. A failed suite's report that does not show the file leaves it without
   a result.
 - **A command the worker skipped as covered** by one that passed counts as
-  passed, and names it.
+  passed, and names it. A command the ticket or an agent names always runs
+  itself: no wider suite and no replacement stands for it.
 - **A suite the project runs on demand only**, for paths the change does not
-  touch, is recorded as not needed. It blocks nothing and is listed under
+  touch, is recorded as not needed when only a project rule put it on the list. It blocks nothing and is listed under
   `notCovered`.
 - **A file whose every test skipped itself** tested nothing, so it blocks like
   a test without a result. Fix makes it run. A `runners` rule with
   `command: null` and a reason reports such a file as not covered, but not when
   the change itself edits the rules: only the user can let that one pass.
 - **A command known to have run no tests** does not pass, also when it exits 0.
-  It reads "Ran no tests." Where the output gives no count, the command may
+  It reads "Ran no tests." One empty package in a run over several says nothing
+  about the rest. Where the output gives no count, the command may
   pass and the entry says that the number of tests is unknown. A check needs no
   tests.
 
@@ -187,7 +207,7 @@ Each list records why it has its size (`notes`) and what it does not cover
   a note that none is known.
 - **Documentation-only changes** run the project's documentation checks and
   every test the ticket or an agent asked for. Orkestrator adds no code test of
-  its own.
+  its own, but a file that failed inside a requested suite stays until it passes.
 - **What cannot be traced** is stated: browser tests, other languages, tests
   the project's rules say cannot run here, a scan that ran out of time, and
   changed files no test uses directly. The list never claims full coverage.
@@ -226,7 +246,7 @@ that cannot be read is reported in the notes.
 | `fullSuite` | The whole suite's `command`, the test files a run of it `covers`, and those it leaves out (`except`) |
 
 Suites with an `onDemand.when` rule in `.orkestrator-test-scheduler.json`
-apply too. A suite the ticket names runs whatever they say. The rules are a separate file because a validation worker ignores a
+apply too. A suite the ticket or an agent names runs whatever they say. The rules are a separate file because a validation worker ignores a
 scheduler file over 16 KiB. The branch's own copy is used, and the list says
 when the change edits it. This repository's rules are described in the
 [testing guide](../development/testing-guide.md#change-test-rules).
@@ -262,13 +282,17 @@ goes on through a backend restart.
 | A failure the evidence cannot place | The same. It blocks until it passes or the user accepts it |
 | A problem on this machine, after one more try | Pause, naming it. **Resume** tries again |
 | Fix committed nothing and the same required checks remain | Pause, naming them |
+| Only commands of the ticket that cannot run remain | Pause, naming them, for the user to accept |
 | The round limit is reached with required checks open | The build fails, naming them |
 
 Verify's pass is refused by the backend, whatever the agent says, while a
 required check has no result or a failure remains that the target branch does
 not have. The same is checked once more right before delivery
 (`returnToTests`): a build whose results are open or belong to another commit
-goes back to Test, whichever way it got there, a skipped Verify included.
+goes back to Test, whichever way it got there, a skipped Verify included. So
+does one whose conflict was resolved on an open pull request: the new commit is
+tested and verified before the build completes, and the pull request keeps its
+target branch.
 
 Verify judges results for the commit it reads. When the branch moved after the
 tests ran, for example before a restarted Verify, the build goes back to Test,
@@ -280,8 +304,11 @@ The user can let a stopped build or review go on without one check's pass: the
 entry has **Accept without a pass** and asks for the reason. This is the only
 way past a required check.
 
-- Each check is accepted by itself. The rest still blocks, and once nothing
-  does the build goes on to Verify and the review to its pull request.
+- Each check is accepted by itself. The rest still blocks and is named in the
+  build's message, and once nothing does the build goes on to Verify and the
+  review to its pull request.
+- The request names the result the user saw (`changeTestResultKey`). If a newer
+  run replaced it, the backend refuses and the form starts over.
 - The entry keeps its status and records `accepted`: the reason, the time and
   the commit. The Test step shows it, and the pull request's prompt has to list
   it with the reason.
@@ -439,6 +466,22 @@ the counts and any reason no pull request opened
 - Everything required blocks (chosen): a build can stop on a failure the change
   did not cause. The target branch's own failures still do not block, a problem
   on the machine is retried and named, and one click with a reason goes on.
+
+**Commands of an outside issue run only when they are plainly tests.** Anyone who
+can file an issue writes its text, and a command runs in a shell of the user's
+machine.
+- Run what the issue names: nothing is missed, but a stranger's text becomes a
+  shell command.
+- Run none: safe, but every such build stops for the user.
+- Run declared and plainly routine ones, refuse the rest (chosen): most issues
+  build without a stop. The list of known forms is short on purpose, so a rare
+  but harmless command waits for the user.
+
+**A ticket's command that cannot run blocks.**
+- Only report it: no stop, but a build passes without a check its ticket asked
+  for.
+- Block until the user accepts it (chosen). Lines without a command are still
+  only reported, so a line such as "look at the page" stops nothing.
 
 **A command without a test count may pass.** Decided by the user on 2026-12-25.
 - Refuse it: catches every empty run, but Orkestrator cannot count the tests of

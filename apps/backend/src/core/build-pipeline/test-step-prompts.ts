@@ -141,7 +141,7 @@ ${promptCarrierJson(summarizeTestResults(state))}
 }
 
 const EMPTY_RUN_RULE =
-  "An entry whose detail says `Ran no tests` tested nothing: make the command run its tests. A file under `skippedThemselves` tested nothing either and blocks the change: make its tests run. When they cannot run on this machine, leave the file and say why in `limitations`. Do not change the project's test rules to get past it: only the user can accept a check without a pass. Leave `acceptedByUser` entries alone.";
+  "An entry whose detail says `Ran no tests` tested nothing: make the command run its tests. A file under `skippedThemselves` tested nothing either and blocks the change: make its tests run. When they cannot run on this machine, leave the file and say why in `limitations`. Do not change the project's test rules to get past it: only the user can accept a check without a pass. Leave `acceptedByUser` entries alone, and those under `waitsForUser`: they are commands of the ticket Orkestrator does not run, so do not run them either, and leave them to the user.";
 /** For a build that started before checks were required. */
 const EMPTY_RUN_RULE_BEFORE =
   'A file under `skippedThemselves` tested nothing and blocks the change: make its tests run, or, when they cannot run on this machine, add its path to a `runners` entry with `"command": null` and a `reason` in `.orkestrator-change-tests.json`, which reports it as not covered.';
@@ -157,7 +157,7 @@ export function failedTestRules(
     preExisting === "repair"
       ? `Repair the \`alreadyBroken\` tests as well, each in its own commit whose message says the failure is already on origin/${targetBranch}. Fix the cause: never weaken, skip or delete a test to make it pass. If one cannot be repaired within a reasonable change, leave it and say why.`
       : "Leave the `alreadyBroken` tests alone.";
-  return `Repair every \`related\` failure. Repair an \`undetermined\` one when the change caused it; otherwise leave it and give the evidence in \`limitations\`${strict ? "; it blocks the change until it passes or the user accepts it" : ""}. ${broken} Leave \`notCausedByChange\` tests alone. For an entry under \`didNotFinish\`, find out why it gives no result (it hangs, it has the wrong path, its command does not exist) and repair that; to replace an entry that names no real test, hand over the right one. ${strict ? EMPTY_RUN_RULE : EMPTY_RUN_RULE_BEFORE} Do not run anything against origin/${targetBranch} or check it out.`;
+  return `Repair every \`related\` failure. Repair an \`undetermined\` one when the change caused it; otherwise leave it and give the evidence in \`limitations\`${strict ? "; it blocks the change until it passes or the user accepts it" : ""}. ${broken} Leave \`notCausedByChange\` tests alone. For an entry under \`didNotFinish\`, find out why it gives no result (it hangs, it has the wrong path, its command does not exist) and repair that; ${strict ? "a listed test that does not exist has to be written at that path, because naming another one does not take it off the list" : "to replace an entry that names no real test, hand over the right one"}. ${strict ? EMPTY_RUN_RULE : EMPTY_RUN_RULE_BEFORE} Do not run anything against origin/${targetBranch} or check it out.`;
 }
 
 /** Said with the list rules once the list has already run. */
@@ -213,7 +213,7 @@ export function correctTestListPrompt(input: {
     `Finish the test list for the change on this branch. ${input.problem}`,
     ticketContext(input.task),
     input.notes ? `**Project Notes**:\n${input.notes}` : "",
-    `Read the change with \`git diff origin/${input.targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. Do not run tests or other checks. A reason alone does not pass a change to code: when the project has no tests, list a \`command\` that exercises the change, such as its build, and only where there is none either say so in \`noTestsReason\`. A suite the project's rules leave out for this change does not count.`,
+    `Read the change with \`git diff origin/${input.targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. Do not run tests or other checks. A reason alone does not pass a change to code: when the project has no tests, list a \`command\` that exercises the change, such as its build, and only where there is none either say so in \`noTestsReason\`.${requiresChangeTests(input.state) ? "" : " A suite the project's rules leave out for this change does not count."}`,
     currentListSection(input.state),
     fixHandover(input.targetBranch, TEST_LIST_RULES),
   ]
@@ -244,7 +244,7 @@ function recordedCriteriaSection(task: TaskSnapshot): string {
 
 const JUDGING_REST =
   "An `alreadyBroken` or `notCausedByChange` failure never blocks, unless a criterion names that test or its repair. Name each failure you did not count as blocking in the rationale, with its verdict. `notCovered` is what no test checked: never call those parts tested.";
-const JUDGING_REQUIRED = `**Judging the results**: you cannot pass the change while a listed test did not run, skipped itself or did not finish, or while anything is left under \`failed\`, whatever its verdict; Orkestrator refuses such a pass. An \`acceptedByUser\` entry did not pass: the user let the change go on without it. It does not block, and a criterion only that entry could have shown is not-checked, not unmet. Never call it passed. ${JUDGING_REST}`;
+const JUDGING_REQUIRED = `**Judging the results**: you cannot pass the change while a listed test did not run, skipped itself or did not finish, or while anything is left under \`failed\`, whatever its verdict; Orkestrator refuses such a pass. An entry under \`waitsForUser\` is a command of the ticket Orkestrator did not run, and blocks the same way. An \`acceptedByUser\` entry did not pass: the user let the change go on without it. It does not block, and a criterion only that entry could have shown is not-checked, not unmet. Never call it passed. ${JUDGING_REST}`;
 /** For a build that started before checks were required. */
 const JUDGING_BEFORE = `**Judging the results**: you cannot pass the change while a listed test did not run, skipped itself or did not finish, or while a \`related\` failure remains; Orkestrator refuses such a pass. An \`undetermined\` failure blocks when its output shows it exercises code this branch changes or an acceptance criterion depends on it. ${JUDGING_REST}`;
 

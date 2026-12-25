@@ -297,12 +297,13 @@ export function registerBuildPipelineCommands(
       asNonBlankString(stageId, "stageId"),
     );
   });
-  register(acceptBuildPipelineTestCommand, ({ pipelineId, itemId, reason }, context) => {
+  register(acceptBuildPipelineTestCommand, ({ pipelineId, itemId, reason, resultKey }, context) => {
     if (!context.buildPipelines) throw new Error("Build pipeline supervisor is unavailable");
     return context.buildPipelines.acceptTest(
       asNonBlankString(pipelineId, "pipelineId"),
       asNonBlankString(itemId, "itemId"),
       asNonBlankString(reason, "reason"),
+      asNonBlankString(resultKey, "resultKey"),
     );
   });
   register(restartBuildPipelineCurrentStepCommand, ({ pipelineId }, context) => {

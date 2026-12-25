@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:fd01f95329f8b0d8efd7aaa80f3ff2523191cd3e4f0c4cb87b065a6f1b5954a6",
+  "digest": "sha256:25b8b7a94a4116a6656c1057490a0adab20a26df81df39f56f4ecf3ca749a8c9",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -15,9 +15,12 @@
         },
         "reason": {
           "type": "string"
+        },
+        "resultKey": {
+          "type": "string"
         }
       },
-      "required": ["itemId", "pipelineId", "reason"],
+      "required": ["itemId", "pipelineId", "reason", "resultKey"],
       "type": "object"
     }
   }

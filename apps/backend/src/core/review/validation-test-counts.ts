@@ -7,6 +7,12 @@ export interface ValidationTestCounts {
   testsRun: number | undefined;
   missingFiles: string[];
   sawNoTests: boolean;
+  /**
+   * Set when that line speaks for the whole command: one test command, no task
+   * prefix, and no other output that shows a test passed. A run over several
+   * packages may have an empty one.
+   */
+  emptyRun?: true;
 }
 
 export interface ValidationTestCountScanner {
@@ -112,6 +118,19 @@ export function createValidationTestCountScanner(
   let canonicalTotal: number | undefined;
   let invalidTotal = false;
   let sawNoTests = false;
+  let wholeRunEmpty = false;
+  let sawPasses = false;
+  // More than one test command, or one that visits several packages, may have
+  // an empty part beside parts that ran.
+  const severalRuns =
+    command
+      .split(/&&|\|\||[;|\n]/)
+      .filter((part) => /test|spec|jest|mocha|check|verify|\bci\b/i.test(part)).length > 1 ||
+    /(?:^|\s)(?:-r|-ws|-F|--recursive|--workspaces?|--filter)(?=[\s=]|$)|\b(?:turbo|nx|lerna|foreach)\b/.test(
+      command,
+    );
+  const passes =
+    /\b[1-9]\d*\s+(?:tests?\s+|examples?\s+)?pass(?:ed|ing)?\b|^\s*PASS\s|^ok\s+\S|^Ran [1-9]\d* tests? in |\b[1-9]\d* examples?,/i;
 
   const line = (raw: string, stream: number) => {
     const text = raw.replace(/\u001b\[[0-9;]*m/g, "").trimEnd();
@@ -127,13 +146,16 @@ export function createValidationTestCountScanner(
             : undefined;
         if (canonicalTotal === undefined) invalidTotal = true;
       }
-      if (focusedRunner && /^FAIL: no test file to run, so no tests ran\.$/.test(text))
+      if (focusedRunner && /^FAIL: no test file to run, so no tests ran\.$/.test(text)) {
         sawNoTests = true;
+        wholeRunEmpty = true;
+      }
       return;
     }
 
     const prefix = /^@?[\w./-]+:[\w:-]+: /.exec(text)?.[0] ?? "";
     const body = text.slice(prefix.length);
+    if (passes.test(body)) sawPasses = true;
     const buckets = summaries[stream]!;
     if (!buckets.has(prefix) && buckets.size >= 64) return;
     const state = buckets.get(prefix) ?? { skipped: 0, headers: new Set<string>() };
@@ -177,11 +199,12 @@ export function createValidationTestCountScanner(
       buckets.delete(prefix);
       return;
     } else if (
-      /did not match any test files|^Test filter .* had no matches$|^No tests found!?$|^No test files found|collected 0 items/i.test(
+      /did not match any test files|^Test filter .* had no matches$|^No tests found(?:!?$|, exiting with code)|^No test files found|collected 0 items/i.test(
         body,
       )
     ) {
       sawNoTests = true;
+      if (!prefix && !severalRuns) wholeRunEmpty = true;
       if (!prefix && invocations.length > 0) {
         const invocation = invocations[completedInvocations++];
         if (trackInvocations && invocation) missingFiles.push(...invocation.files.values());
@@ -219,6 +242,7 @@ export function createValidationTestCountScanner(
             ? [...new Set(missingFiles)]
             : [],
         sawNoTests,
+        ...(wholeRunEmpty && !sawPasses ? { emptyRun: true as const } : {}),
       };
     },
   };

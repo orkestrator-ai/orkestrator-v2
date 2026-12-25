@@ -92,6 +92,12 @@ function settle(
 const NOT_THE_MACHINE =
   /^(?:Validation command timed out|Validation command produced no output|Validation output limit|Validation command was interrupted|Validation working directory|Stopped by the user|Covering validation|A prerequisite did not pass|One or more groups|Repository HEAD)/;
 
+/** Whether the per-test results hold a failure of their own. */
+const showsFailure = (report: ReviewValidationTestReport | undefined): boolean =>
+  (report?.summary?.failed ?? 0) > 0 ||
+  failedVerdicts(report).length > 0 ||
+  (report?.tests ?? []).some((test) => test.status === "failed");
+
 /**
  * What on the machine kept a command from giving a result: a missing tool, a
  * lost worker, a run that was cut off. Undefined for everything a repair of
@@ -104,8 +110,9 @@ function machineProblemOf(
 ): string | undefined {
   const limitation = result.limitation?.trim() ?? "";
   if (result.status === "failed") {
-    // A command that reported tests got further than its missing tool.
-    return report?.tests.length ? undefined : MISSING_TOOL_LIMITATION.exec(limitation)?.[0];
+    // Only a failure explains the exit status. Tests that passed before a later
+    // part missed its tool leave that part without a result.
+    return showsFailure(report) ? undefined : MISSING_TOOL_LIMITATION.exec(limitation)?.[0];
   }
   if (result.status === "passed" || result.status === "skipped") return undefined;
   if (run.status === "cancelled" || /HEAD changed/.test(run.error ?? "")) return undefined;
@@ -250,6 +257,8 @@ function settleCommand(
   const verdicts = failedVerdicts(report);
   if (!files) {
     const judgement = judged(verdicts);
+    // Beside a failure the missing tool still kept a part of the command from running.
+    const missing = strict ? MISSING_TOOL_LIMITATION.exec(limitation ?? "")?.[0] : undefined;
     for (const item of items) {
       if (result.status === "passed") {
         settle(item, result, run, {
@@ -263,12 +272,12 @@ function settleCommand(
         status: "failed",
         // Failures no test explains (a type or lint error, a crash) stay open,
         // even beside named ones the change did not cause.
-        ...(judgement.verdict === "unrelated" && hasUnexplainedFailure(report)
+        ...(judgement.verdict === "unrelated" && (missing || hasUnexplainedFailure(report))
           ? { verdict: "undetermined" as const }
           : judgement),
         detail:
           named.length > 0
-            ? failingNames(named)
+            ? `${failingNames(named)}${missing ? `. ${missing}` : ""}`
             : limitation === NO_TESTS_LIMITATION
               ? `${limitation}. Exit code ${result.exitCode}.`
               : limitation || `Exit code ${result.exitCode}.`,
@@ -328,7 +337,12 @@ function settleCommand(
   const open = items.filter((item) => item.status === "unfinished");
   // A runner may refuse a file that skipped itself, which looks the same as a
   // crash. The skipped file blocks either way; the others run again without it.
-  if (open.length === 0 && complete && items.some((item) => item.status === "skipped")) {
+  if (
+    !machineProblem &&
+    open.length === 0 &&
+    complete &&
+    items.some((item) => item.status === "skipped")
+  ) {
     for (const item of items.filter((entry) => entry.status === "passed")) {
       settle(item, result, run, {
         status: "unfinished",
@@ -338,6 +352,10 @@ function settleCommand(
     return;
   }
   for (const item of open.length > 0 ? open : items) {
+    if (machineProblem) {
+      settle(item, result, run, { status: "unfinished", detail: machineProblem, machineProblem });
+      continue;
+    }
     settle(item, result, run, {
       status: "failed",
       verdict: "undetermined",
@@ -345,6 +363,10 @@ function settleCommand(
     });
   }
 }
+
+/** Why a file is on the list that only a suite's failure put there. */
+export const suiteFailureReason = (suite: string): string =>
+  clip(`Failed in \`${suite}\`.`, CHANGE_TEST_LIMITS.reason);
 
 /** The failing test files a suite's triage named, by repository path. */
 function suiteFailures(
@@ -397,7 +419,7 @@ function splitSuiteFailure(
         kind: "file",
         target: file,
         addedBy: "orkestrator",
-        reason: clip(`Failed in \`${suite.target}\`.`, CHANGE_TEST_LIMITS.reason),
+        reason: suiteFailureReason(suite.target),
         status: "pending",
         attempts: 1,
       };
@@ -551,7 +573,11 @@ export function settleTestRun(
     settleCommand(own, result, run, report, strict);
     const suite = own.length === 1 && own[0]!.kind === "command" ? own[0]! : undefined;
     if (!suite) continue;
-    if (suite.status === "failed") splitSuiteFailure(state, suite, result, run, report);
+    // Its files cannot stand for a part of it that never ran.
+    const cutShort = strict && MISSING_TOOL_LIMITATION.test(result.limitation?.trim() ?? "");
+    if (suite.status === "failed" && !cutShort) {
+      splitSuiteFailure(state, suite, result, run, report);
+    }
     // `splitSuiteFailure` already settled the files that failed.
     settleCovered(
       mine.filter((item) => item.coveredBy === suite.id && item.status === "pending"),

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ChangeTestItem } from "@orkestrator/protocol/change-tests";
+import { changeTestResultKey, type ChangeTestItem } from "@orkestrator/protocol/change-tests";
 import { PipelineTestStep, type AcceptTest } from "./PipelineTestStep";
 import { changeTests, session, testsLastBuild } from "./pipeline-test-fixture";
 import {
@@ -102,8 +102,26 @@ describe("accepting a check", () => {
     });
     fireEvent.click(accept());
     await waitFor(() => expect(onAccept).toHaveBeenCalledTimes(1));
-    expect(onAccept).toHaveBeenCalledWith(failing().items[0]!.id, "The site is down.");
+    expect(onAccept).toHaveBeenCalledWith(
+      failing().items[0]!.id,
+      "The site is down.",
+      changeTestResultKey(failing().items[0]!),
+    );
     await waitFor(() => expect(screen.queryByRole("textbox") === null).toBe(true));
+  });
+
+  test("a newer result drops the reason written for the old one", () => {
+    const { rerender } = render(<PipelineTestStep state={failing()} onAccept={async () => null} />);
+    fireEvent.click(screen.getByRole("button", { name: target }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Known." } });
+    // The same result again, as any other update of the build brings it.
+    rerender(<PipelineTestStep state={failing()} onAccept={async () => null} />);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Known.");
+    const newer = failing();
+    newer.items[0] = { ...newer.items[0]!, runId: "validation-2", detail: "Failed: subtracts" };
+    rerender(<PipelineTestStep state={newer} onAccept={async () => null} />);
+    expect(screen.queryByRole("textbox") === null).toBe(true);
+    expect(screen.getByRole("button", { name: target })).toBeTruthy();
   });
 
   test("a refusal keeps the reason and is shown", async () => {
@@ -165,7 +183,12 @@ describe("the Test step in the pipeline tab", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
     await waitFor(() =>
-      expect(acceptTestMock).toHaveBeenCalledWith(stopped.id, state.items[0]!.id, "Known here."),
+      expect(acceptTestMock).toHaveBeenCalledWith(
+        stopped.id,
+        state.items[0]!.id,
+        "Known here.",
+        changeTestResultKey(state.items[0]!),
+      ),
     );
   });
 

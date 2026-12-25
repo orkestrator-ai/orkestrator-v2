@@ -91,6 +91,9 @@ export class FakeRepository {
   workerSkips = new Map<string, string>();
   /** How many more runs end with the runner itself failing, before any result. */
   runnerCrashes = 0;
+  /** What a look at the pull request finds; the harness's open one when unset. */
+  pullRequest:
+    { url: string; state: "open"; baseBranch: string; hasMergeConflicts: boolean } | undefined;
   /** Holds a started run open until cleared. */
   holdRuns = false;
   reviews: StructuredReviewReport[] = [];
@@ -261,6 +264,8 @@ export class FakeRepository {
         return { head: this.head, paths: [] };
       case "get_environment_commit_ancestry":
         return { isAncestor: true };
+      case "detect_pr_local":
+        return this.pullRequest;
       default:
         return undefined;
     }

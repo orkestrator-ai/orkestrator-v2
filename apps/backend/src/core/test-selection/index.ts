@@ -32,7 +32,12 @@ export {
   requeueUnfinished,
   settleTestRun,
 } from "./settle.js";
-export { isCheckCommand, ticketNamedChecks, type TicketChecks } from "./ticket-checks.js";
+export {
+  isCheckCommand,
+  ticketNamedChecks,
+  type TicketCheckNote,
+  type TicketChecks,
+} from "./ticket-checks.js";
 export {
   acceptedText,
   machineProblemReason,

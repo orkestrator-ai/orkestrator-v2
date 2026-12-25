@@ -143,7 +143,12 @@ interface MultiReviewCommands {
   /** Starts the Test step of a review that tests after its fixes. */
   runTests?: (workflowId: string, all: boolean) => Promise<MultiReviewWorkflow>;
   /** Lets a review whose Test step is blocked go on without one check's pass. */
-  acceptTest?: (workflowId: string, itemId: string, reason: string) => Promise<MultiReviewWorkflow>;
+  acceptTest?: (
+    workflowId: string,
+    itemId: string,
+    reason: string,
+    resultKey: string,
+  ) => Promise<MultiReviewWorkflow>;
   stopReviewer: (workflowId: string, reviewerId: string) => Promise<MultiReviewWorkflow>;
   restartReviewer?: (
     workflowId: string,
@@ -837,11 +842,15 @@ function MultiReviewOverviewTab({
   };
 
   /** Resolves to an error message, or null once the backend recorded the acceptance. */
-  const acceptTest = async (itemId: string, reason: string): Promise<string | null> => {
+  const acceptTest = async (
+    itemId: string,
+    reason: string,
+    resultKey: string,
+  ): Promise<string | null> => {
     if (pending || !workflow || !commands.acceptTest) return "Another action is still running";
     setPending(true);
     try {
-      replaceWorkflow(await commands.acceptTest(workflow.id, itemId, reason));
+      replaceWorkflow(await commands.acceptTest(workflow.id, itemId, reason, resultKey));
       return null;
     } catch (failure) {
       return failure instanceof Error ? failure.message : String(failure);

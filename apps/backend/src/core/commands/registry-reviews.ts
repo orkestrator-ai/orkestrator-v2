@@ -348,13 +348,14 @@ export function registerReviewWorkflowCommands(
       .runTests(asNonBlankString(workflowId, "workflowId"), asRequiredBoolean(all, "all"))
       .then(stripWorkflowSnapshotSecrets);
   });
-  register(acceptMultiReviewTestCommand, ({ workflowId, itemId, reason }, context) => {
+  register(acceptMultiReviewTestCommand, ({ workflowId, itemId, reason, resultKey }, context) => {
     if (!context.multiReviews) throw new Error("Multi review supervisor is unavailable");
     return context.multiReviews
       .acceptTest(
         asNonBlankString(workflowId, "workflowId"),
         asNonBlankString(itemId, "itemId"),
         asNonBlankString(reason, "reason"),
+        asNonBlankString(resultKey, "resultKey"),
       )
       .then(stripWorkflowSnapshotSecrets);
   });

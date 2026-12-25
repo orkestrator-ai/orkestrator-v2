@@ -590,7 +590,8 @@ export const skipBuildPipelineStepCommand = defineCommand({
 
 /**
  * The user lets a stopped build go on without one named check's pass. Refused
- * to every coordinator credential (`COORDINATOR_DENIED_COMMANDS`).
+ * to every coordinator credential (`COORDINATOR_DENIED_COMMANDS`). `resultKey`
+ * (`changeTestResultKey`) names the result the user saw.
  */
 export const acceptBuildPipelineTestCommand = defineCommand({
   domain: pipelinesDomain,
@@ -602,6 +603,7 @@ export const acceptBuildPipelineTestCommand = defineCommand({
     pipelineId: Schema.String,
     itemId: Schema.String,
     reason: Schema.String,
+    resultKey: Schema.String,
   }),
   result: BuildPipelineSchema,
   critical: [],

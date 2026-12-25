@@ -32,7 +32,10 @@ export interface ReviewValidationPlan {
     timeoutMs: number;
     /** {@link ReviewValidationScope}; absent means `general`. */
     scope?: ReviewValidationScope;
-    /** Runs even where the project's on-demand rule would leave it out: the ticket asks for it. */
+    /**
+     * Runs itself, even where the project's rules would leave it out, replace it
+     * or let a wider suite stand for it: the ticket or a step asks for it by name.
+     */
     always?: true;
   }>;
   limitations: string[];

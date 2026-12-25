@@ -21,7 +21,12 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { changeTestSizeText } from "@orkestrator/protocol/change-tests";
+import {
+  buildTestResults,
+  countText,
+  noTestsReason,
+  testRunCount,
+} from "@orkestrator/protocol/test-results";
 import { pipelineReviewerConfigs, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import {
   FlowGraph,
@@ -49,6 +54,7 @@ import {
 } from "./pipeline-flow";
 import { PipelinePullRequestChecks } from "./PipelinePullRequestView";
 import { validationStageSummary } from "./pipeline-stage-groups";
+import { hasTestResults, testNodeDetail, testStepRanNothing } from "./test-results-view";
 
 /** The PR status node's detail when the run ends without a pull request. */
 const NO_PULL_REQUEST_DETAIL: Record<DeliveryPolicy, string> = {
@@ -114,6 +120,7 @@ export function pipelineNodeStatusLabel(
         : "Open";
   }
   if (node.state === "cancelled" && isSkipped(node, pipeline)) return "Skipped";
+  if (ranNoTests(node, pipeline)) return "No tests ran";
   if (node.reviewer && node.state !== "complete") {
     return reviewerStatusLabel(node.reviewer, pipeline.reviewFanout?.reviewers ?? []);
   }
@@ -147,6 +154,14 @@ function isSkipped(node: PipelineFlowNode, pipeline: BuildPipeline): boolean {
   return node.session?.skipped === true;
 }
 
+/** The Test step is over and no test ran, which is not a pass. */
+export function ranNoTests(node: PipelineFlowNode, pipeline: BuildPipeline): boolean {
+  if (!node.testStep || node.placeholder || node.state !== "complete") return false;
+  if (node.changeTests) return testStepRanNothing(node.changeTests, buildTestResults(pipeline));
+  // A record with no list and no run at all: nothing says a test ran.
+  return !node.hasValidation && !pipeline.validationRun && !pipeline.validationHistory?.length;
+}
+
 /** `{agent} · {model} · {effort}`, or what describes a node without a session. */
 function nodeDetail(
   node: PipelineFlowNode,
@@ -178,9 +193,19 @@ function nodeDetail(
       break;
   }
   if (node.testStep) {
-    if (node.changeTests?.items.length) return changeTestSizeText(node.changeTests);
+    const list = node.changeTests;
+    if (list && (list.items.length > 0 || hasTestResults(list))) {
+      const results = buildTestResults(pipeline)!;
+      return ranNoTests(node, pipeline)
+        ? (noTestsReason(list) ?? "This change needs no test")
+        : testNodeDetail(list, results);
+    }
     const run = node.validationRun ?? (node.hasValidation ? pipeline.validationRun : undefined);
-    return run ? plural(run.plan.commands.length, "command") : "The tests this change needs";
+    if (!run) return "The tests this change needs";
+    return (
+      countText(testRunCount(run, pipeline.changeTests)) ||
+      plural(run.plan.commands.length, "command")
+    );
   }
   if (node.kind === "prepare" && !node.agent) {
     const run = node.validationRun ?? pipeline.validationRun;
@@ -237,6 +262,7 @@ export function pipelineNodeView({
   contextMenu: ReactNode;
 }): FlowNodeModel {
   const running = node.state === "running";
+  const noTests = ranNoTests(node, pipeline);
   // The ticket did not run; its clock is when the pipeline picked it up.
   const ticketStarted = node.kind === "ticket" ? formatObservedAt(pipeline.createdAt) : null;
   const runtime =
@@ -275,15 +301,18 @@ export function pipelineNodeView({
                   ? { text: "failed", tone: "destructive" }
                   : node.state === "cancelled"
                     ? { text: "stopped", tone: "muted" }
-                    : node.kind === "ticket"
-                      ? pipelineCriteriaStatusWord(pipeline)
-                      : undefined;
+                    : noTests
+                      ? { text: "no tests ran", tone: "muted" }
+                      : node.kind === "ticket"
+                        ? pipelineCriteriaStatusWord(pipeline)
+                        : undefined;
   return {
     id: node.id,
     kind: node.kind,
     stage: node.passKey ?? node.id,
     title: node.title,
     state: node.state,
+    neutral: noTests,
     stalled: Boolean(node.reviewer?.stalledSince),
     statusLabel: pipelineNodeStatusLabel(node, pipeline, pullRequest),
     detail: nodeDetail(node, pipeline, pullRequest, modelLabel),

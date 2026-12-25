@@ -24,8 +24,9 @@ test("a finished build shows Test after Review with the list, its reasons and it
   await node(page, "Test").click();
   const list = page.getByTestId("pipeline-test-list");
   await expect(list.getByRole("heading", { level: 3 })).toHaveText(
-    "2 of 5,208 test files and 1 check",
+    "27 tests passed, 0 failed, 1 skipped.",
   );
+  await expect(list).toContainText("Chosen: 2 of 5,208 test files and 1 check.");
   await expect(list.getByText("Orkestrator: Uses src/totals.ts", { exact: false })).toBeVisible();
   await expect(list.getByRole("region", { name: "Not covered" })).toBeVisible();
   const width = await list.evaluate((element) => element.scrollWidth - element.clientWidth);
@@ -53,6 +54,56 @@ test("a test file that skipped itself is shown as open, apart from a suite not n
   await expect(list.getByText("skipped itself", { exact: true })).toBeVisible();
   await expect(list.getByText("not needed", { exact: true })).toBeVisible();
   await shot(page, "skipped", testInfo.project.name);
+});
+
+test("a finished build opens on Notes, whose results lead to the Test step", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-twice&view=build");
+  const recorded = page.getByTestId("pipeline-recorded-tests");
+  await expect(recorded.getByRole("heading")).toHaveText("46 tests passed, 0 failed, 1 skipped.");
+  await expect(recorded).toBeInViewport();
+  await shot(page, "notes", testInfo.project.name);
+  await recorded.getByRole("button", { name: "Open the Test step" }).click();
+  await expect(node(page, "Test 2")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("test-results-summary")).toBeInViewport();
+  await expect(node(page, "Test 2")).not.toContainText("test-01");
+});
+
+test("an earlier test run keeps its counts", async ({ page }, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-twice&view=build");
+  await node(page, "Test").click();
+  await expect(page.getByTestId("pipeline-earlier-test-run")).toHaveText(
+    "44 tests passed, 2 failed, 1 skipped",
+  );
+  await expect(page.getByTestId("pipeline-earlier-test-run")).toBeInViewport();
+  await shot(page, "earlier-run", testInfo.project.name);
+});
+
+test("a step that ran no test is grey and says why", async ({ page }, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-none&view=build");
+  await expect(node(page, "Test")).toHaveAttribute("aria-label", /No tests ran/);
+  await node(page, "Test").click();
+  const summary = page.getByTestId("test-results-summary");
+  await expect(summary).toHaveAttribute("data-tone", "none");
+  await expect(summary).toContainText("Why: Only documentation changed, and no test reads it.");
+  await shot(page, "none", testInfo.project.name);
+});
+
+test("a build stopped on its tests opens there, with the results in view", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-skipped&view=build");
+  await expect(node(page, "Test")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("test-results-summary")).toBeInViewport();
+  await shot(page, "stopped", testInfo.project.name);
+});
+
+test("choosing the Test step brings its results into view", async ({ page }) => {
+  await page.goto("/pipeline-flow?scenario=tests-last&view=build");
+  await node(page, "Build").click();
+  await node(page, "Test").click();
+  await expect(page.getByTestId("test-results-summary")).toBeInViewport();
 });
 
 test("project settings explain both orders and start on the new one", async ({

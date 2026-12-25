@@ -10,6 +10,7 @@ import {
   renderInAppCommandScope,
 } from "@/test/render-in-node-scope";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
+import type { ListKeptTestResults } from "@orkestrator/protocol/kept-test-results";
 import type { KanbanTask } from "@/stores/kanbanStore";
 import {
   mockToastError as toastErrorMock,
@@ -38,9 +39,12 @@ const setEnvironmentAutoMergeMock = mock(
 
 import * as realUseBuildPipeline from "@/hooks/useBuildPipeline";
 import * as realBackend from "@/lib/backend";
+import * as realKeptTestResults from "@/lib/backend/kept-test-results";
+import { keptTestResults } from "@/components/kanban/ticket-view/kept-test-results-fixture";
 import { kanbanTask } from "../../../apps/web/src/test/kanban-task";
 const realUseBuildPipelineSnapshot = { ...realUseBuildPipeline };
 const realBackendSnapshot = { ...realBackend };
+const realKeptTestResultsSnapshot = { ...realKeptTestResults };
 
 mock.module("@/hooks/useBuildPipeline", () => ({
   ...realUseBuildPipelineSnapshot,
@@ -53,6 +57,17 @@ mock.module("@/lib/backend", () => ({
   getCachedOpenCodeModelCatalog: mock(async () => null),
   mergeEnvironmentPr: mergeEnvironmentPrMock,
   setEnvironmentAutoMerge: setEnvironmentAutoMergeMock,
+}));
+
+const listKeptTestResults = mock(
+  async (_projectId: string, _ticketId: string): Promise<ListKeptTestResults> => ({
+    results: [],
+    retentionDays: 90,
+  }),
+);
+mock.module("@/lib/backend/kept-test-results", () => ({
+  ...realKeptTestResultsSnapshot,
+  listKeptTestResults,
 }));
 
 const { KanbanTaskDialog } = await import("@/components/kanban/KanbanTaskDialog");
@@ -203,6 +218,7 @@ describe("the ticket view's tabs", () => {
   afterAll(() => {
     mock.module("@/hooks/useBuildPipeline", () => realUseBuildPipelineSnapshot);
     mock.module("@/lib/backend", () => realBackendSnapshot);
+    mock.module("@/lib/backend/kept-test-results", () => realKeptTestResultsSnapshot);
     mock.restore();
   });
 
@@ -370,6 +386,33 @@ describe("the ticket view's tabs", () => {
     expect(screen.getByTestId("ticket-notes-unavailable").textContent).toBe(
       "No build has run for this ticket yet.",
     );
+  });
+
+  test("a ticket whose environment was deleted still gives its test results", async () => {
+    listKeptTestResults.mockResolvedValueOnce(keptTestResults());
+    renderInAppCommandScope(<KanbanTaskDialog task={makeTask()} open onOpenChange={() => {}} />);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Test results" }), { button: 0 });
+    const results = within(await screen.findByTestId("ticket-test-results-tab"));
+    expect(listKeptTestResults).toHaveBeenCalledWith("project-1", "task-1");
+    expect(results.getByText("46 tests passed, 0 failed, 1 skipped.")).toBeTruthy();
+    expect(results.getByText("Exit code 101", { exact: false }).textContent).toBe(
+      "44 tests passed, 2 failed, 1 skipped · Exit code 101 · 61 seconds",
+    );
+    expect(results.getByLabelText("Output").textContent).toContain("46 passed; 0 failed");
+    expect(results.getByText(/newer runs used the room/)).toBeTruthy();
+    // A check has no tests to count.
+    expect(results.getByText("Exit code 0 · 12 seconds")).toBeTruthy();
+    expect(screen.getByTestId("ticket-notes-unavailable").textContent).toBe(
+      "Its build was deleted. Its test results are kept.",
+    );
+  });
+
+  test("a ticket without kept results, or an older backend, has no Test results tab", async () => {
+    listKeptTestResults.mockRejectedValueOnce(new Error("Unknown command"));
+    renderInAppCommandScope(<KanbanTaskDialog task={makeTask()} open onOpenChange={() => {}} />);
+    await waitFor(() => expect(listKeptTestResults).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByRole("tab", { name: "Test results" }) === null).toBe(true);
   });
 
   test("the header shows when the ticket was created and last updated", () => {

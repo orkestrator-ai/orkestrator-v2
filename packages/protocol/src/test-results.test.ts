@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { PipelineValidationSummary } from "./build-pipeline-validation-summary.js";
 import { newChangeTestState, type ChangeTestItem, type ChangeTestState } from "./change-tests.js";
 import {
+  countText,
   noTestsReason,
   ranNoTests,
   recordedTestRuns,
@@ -10,6 +11,7 @@ import {
   testDurationText,
   testResults,
   testResultsText,
+  testRunCount,
   type TestCommandResult,
 } from "./test-results.js";
 
@@ -177,7 +179,7 @@ describe("test results", () => {
 
   test("a record without its runs reads unknown", () => {
     const results = testResults(state([item("file", "a.test.ts", ["gone", "test-01"])]), []);
-    expect(results.tests).toEqual({ kind: "unknown", reason: "no-count" });
+    expect(results.tests).toEqual({ kind: "unknown", reason: "not-recorded" });
     expect(results.missingRuns).toBe(true);
   });
 
@@ -258,4 +260,24 @@ test.each([
   [3_900_000, "1 hour 5 minutes"],
 ])("%d ms", (ms, text) => {
   expect(testDurationText(ms)).toBe(text);
+});
+
+describe("one earlier run", () => {
+  const list = state([item("check", "run lint", undefined)]);
+  test.each([
+    [
+      "adds up its test commands and leaves its checks out",
+      [command("a", counted(20, 2)), command("b", counted(6)), command("lint")],
+      "26 tests passed, 2 failed, 0 skipped",
+    ],
+    [
+      "gives a lower bound when one command gave no count",
+      [command("a", counted(20)), command("b")],
+      "At least 20 tests passed, 0 failed, 0 skipped",
+    ],
+    ["reads unknown without any count", [command("a")], "Number of tests unknown"],
+    ["ran no tests when it ran only checks", [command("lint")], "No tests ran"],
+  ] as const)("%s", (_name, commands, expected) => {
+    expect(countText(testRunCount(run("r1", [...commands]), list))).toBe(expected);
+  });
 });

@@ -42,6 +42,7 @@ import {
 } from "./flow-graph-model";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { flowGraphViewKey, useFlowGraphViewStore } from "@/stores/flowGraphViewStore";
+import { scrollingAncestor } from "./use-show-inspector";
 import { FlowHeightDivider, FlowZoomControls, useFlowViewport } from "./FlowViewport";
 import { FLOW_VIEWPORT_RESIZE_MIN_HEIGHT, resizedFlowViewportHeight } from "./flow-viewport";
 
@@ -59,6 +60,11 @@ export interface FlowNodeModel {
   stage?: string;
   title: string;
   state: FlowNodeState;
+  /**
+   * The step is over with nothing to call a pass, e.g. a Test step that ran no
+   * test. Drawn grey; its state stays `complete`, so the work still flowed on.
+   */
+  neutral?: boolean;
   stalled: boolean;
   /** The full status, for the inspector pill and the node's accessible name. */
   statusLabel: string;
@@ -104,6 +110,11 @@ export interface FlowNodeModel {
   openHint?: string;
   onOpen: () => void;
   contextMenu: ReactNode;
+}
+
+/** The state a node is drawn in. */
+export function flowNodeFace(node: Pick<FlowNodeModel, "state" | "neutral">): FlowNodeState {
+  return node.neutral && node.state === "complete" ? "cancelled" : node.state;
 }
 
 const NODE_STATE_CLASS: Record<FlowNodeState, string> = {
@@ -297,7 +308,8 @@ function FlowNode({
   const openHint = node.canOpen
     ? (node.openHint ?? "Double-click or press Enter to open the session")
     : undefined;
-  const muted = node.state === "not-started" || node.state === "cancelled";
+  const face = flowNodeFace(node);
+  const muted = face === "not-started" || face === "cancelled";
   const runtimeRow = flowNodeHasRuntimeRow(node);
   // Live under the owning view's clock: only this node re-renders on a tick.
   const runtime = useLiveRuntimeParts(node.runtime);
@@ -330,6 +342,7 @@ function FlowNode({
         tabIndex={focusable ? 0 : -1}
         data-flow-node={node.kind}
         data-flow-state={node.state}
+        data-flow-neutral={node.neutral ? "" : undefined}
         data-flow-placeholder={node.placeholder ? "" : undefined}
         data-flow-superseded={node.superseded ? "" : undefined}
         style={style}
@@ -343,7 +356,7 @@ function FlowNode({
           // MessageShell's long-press target. No WebKit engine runs in CI, so
           // the iOS behaviour itself is checked by hand.
           "select-none [-webkit-touch-callout:none]",
-          NODE_STATE_CLASS[node.state],
+          NODE_STATE_CLASS[face],
           node.placeholder && "opacity-55",
           node.superseded && "border-dashed opacity-60 grayscale",
           selected && "outline-ring",
@@ -357,7 +370,7 @@ function FlowNode({
       >
         {/* Row 1: the title, whole, and at most a small badge that gives way to it. */}
         <span data-flow-node-row="title" className="flex min-w-0 items-center gap-2">
-          <FlowStateIcon state={node.state} stalled={node.stalled} idleIcon={node.idleIcon} />
+          <FlowStateIcon state={face} stalled={node.stalled} idleIcon={node.idleIcon} />
           <span
             data-flow-node-title=""
             className={cn(
@@ -768,14 +781,6 @@ const STACKED_FIT_MARGIN = 96;
 
 /** Room a landing leaves above a stacked node: the sticky zoom controls and the stage's label. */
 const STACKED_LANDING_MARGIN = 88;
-
-function scrollingAncestor(element: HTMLElement | null): HTMLElement | null {
-  for (let node = element?.parentElement ?? null; node; node = node.parentElement) {
-    const overflow = getComputedStyle(node).overflowY;
-    if ((overflow === "auto" || overflow === "scroll") && node.clientHeight > 0) return node;
-  }
-  return null;
-}
 
 /**
  * A workflow as a left-to-right graph of nodes joined by hand-drawn edges.

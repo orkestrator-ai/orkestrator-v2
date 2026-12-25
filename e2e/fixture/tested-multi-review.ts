@@ -1,7 +1,7 @@
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import {
   changeTests,
-  validationRun,
+  testedRun,
 } from "../../apps/web/src/components/build-pipeline/pipeline-test-fixture";
 
 /**
@@ -48,7 +48,7 @@ export function testedMultiReview(
     return {
       ...base,
       phase: "preparing",
-      validationRun: validationRun({ status: "running", startedAt, completedAt: undefined }),
+      validationRun: testedRun({ status: "running", startedAt, completedAt: undefined }),
       testing: {
         order: "after-fixes",
         active: true,
@@ -67,7 +67,7 @@ export function testedMultiReview(
       testing: { order: "after-fixes", active: true, startedAt, tests },
     };
   }
-  const finished = { ...base, validationRun: validationRun({ startedAt, completedAt }) };
+  const finished = { ...base, validationRun: testedRun({ startedAt, completedAt }) };
   if (state === "blocked") {
     tests.items[1] = {
       ...tests.items[1]!,

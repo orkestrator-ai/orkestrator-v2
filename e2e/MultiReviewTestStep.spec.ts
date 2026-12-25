@@ -48,8 +48,9 @@ test("a finished review shows its tests, why each ran and what was not covered",
   await expect(node(page, "Test")).toHaveAttribute("data-flow-state", "complete");
   const list = inspector(page).getByTestId("pipeline-test-list");
   await expect(list.getByRole("heading", { level: 3 })).toHaveText(
-    "2 of 5,208 test files and 1 check",
+    "27 tests passed, 0 failed, 1 skipped.",
   );
+  await expect(list.getByRole("heading", { level: 3 })).toBeInViewport();
   await expect(list.getByText("Orkestrator: Uses src/totals.ts", { exact: false })).toBeVisible();
   await expect(list.getByRole("region", { name: "Not covered" })).toBeVisible();
   const width = await list.evaluate((element) => element.scrollWidth - element.clientWidth);

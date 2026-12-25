@@ -85,7 +85,11 @@ export function testCountText(counts: {
 
 /** One command's count for a table or a list. */
 export function testCommandCountText(result: TestCommandResult): string {
-  const counted = testCommandCount(result);
+  return countText(testCommandCount(result));
+}
+
+/** A count in words; empty for what has not run. */
+export function countText(counted: TestCommandCount): string {
   switch (counted.kind) {
     case "counted":
       return testCountText(counted);
@@ -98,19 +102,34 @@ export function testCommandCountText(result: TestCommandResult): string {
   }
 }
 
-type RecordedRun = ReviewValidationRun | PipelineValidationSummary;
+export type RecordedTestRun = ReviewValidationRun | PipelineValidationSummary;
 
-function commandsOf(run: RecordedRun): { runId: string; commands: readonly TestCommandResult[] } {
+function commandsOf(run: RecordedTestRun): {
+  runId: string;
+  commands: readonly TestCommandResult[];
+} {
   return "plan" in run
     ? { runId: run.id, commands: run.results }
     : { runId: run.runId, commands: run.commands };
+}
+
+/** Finds the command that gave an entry its last result, if its run is recorded. */
+export function testCommandResults(
+  runs: readonly RecordedTestRun[],
+): (item: Pick<ChangeTestItem, "runId" | "commandId">) => TestCommandResult | undefined {
+  const results = new Map<string, TestCommandResult>();
+  for (const run of runs) {
+    const { runId, commands } = commandsOf(run);
+    for (const result of commands) results.set(`${runId}\0${result.id}`, result);
+  }
+  return (item) => results.get(`${item.runId}\0${item.commandId}`);
 }
 
 /** A build's runs, oldest first: the ones it replaced, then the newest. */
 export function recordedTestRuns(
   history: readonly PipelineValidationSummary[] | undefined,
   newest: ReviewValidationRun | undefined,
-): RecordedRun[] {
+): RecordedTestRun[] {
   const earlier = (history ?? []).filter((run) => run.runId !== newest?.id);
   return newest ? [...earlier, newest] : earlier;
 }
@@ -123,7 +142,7 @@ export interface TestResults {
   tests:
     | { kind: "counted"; passed: number; failed: number; skipped: number | null; atLeast: boolean }
     | { kind: "none" }
-    | { kind: "unknown"; reason: "no-count" | "ran-again" };
+    | { kind: "unknown"; reason: "no-count" | "not-recorded" | "ran-again" };
   /** Test commands that ran and gave no count. */
   uncounted: number;
   suites: { passed: number; failed: number };
@@ -212,14 +231,10 @@ function withoutRepeats(counted: Counted[], files: { target: string; runIndex: n
 }
 
 /** What the runs behind a list's results ran, each test counted once. */
-export function testResults(state: ChangeTestState, runs: readonly RecordedRun[]): TestResults {
+export function testResults(state: ChangeTestState, runs: readonly RecordedTestRun[]): TestResults {
   const order = new Map<string, number>();
-  const commands = new Map<string, TestCommandResult>();
-  runs.forEach((run, index) => {
-    const { runId, commands: results } = commandsOf(run);
-    order.set(runId, index);
-    for (const result of results) commands.set(`${runId}\0${result.id}`, result);
-  });
+  const commandOf = testCommandResults(runs);
+  runs.forEach((run, index) => order.set(commandsOf(run).runId, index));
   const results: TestResults = {
     tests: { kind: "none" },
     uncounted: 0,
@@ -244,7 +259,7 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedRun[]
       continue;
     }
     const key = `${item.runId}\0${item.commandId}`;
-    const result = commands.get(key);
+    const result = commandOf(item);
     const runIndex = order.get(item.runId);
     if (item.kind === "file" && runIndex !== undefined && item.status !== "pending")
       files.push({ target: item.target, runIndex });
@@ -278,7 +293,10 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedRun[]
     }
     results.tests = { kind: "counted", ...total, atLeast: total.atLeast || results.uncounted > 0 };
   } else if (results.uncounted > 0) {
-    results.tests = { kind: "unknown", reason: "no-count" };
+    results.tests = {
+      kind: "unknown",
+      reason: results.uncounted === ranWithoutRecord ? "not-recorded" : "no-count",
+    };
   }
   return results;
 }
@@ -306,6 +324,42 @@ function tally(results: TestResults, item: ChangeTestItem): void {
   }
 }
 
+/**
+ * What the tests of one run gave, for a reader who opens an earlier one. The
+ * list says which of its commands are checks, and those count no tests.
+ */
+export function testRunCount(
+  run: RecordedTestRun,
+  state: ChangeTestState | undefined,
+): TestCommandCount {
+  const checks = new Set([
+    ...(state?.submission?.checks ?? []),
+    ...(state?.items ?? []).flatMap((item) => (item.kind === "check" ? [item.target] : [])),
+  ]);
+  const total: Extract<TestCommandCount, { kind: "counted" }> = {
+    kind: "counted",
+    passed: 0,
+    failed: 0,
+    skipped: 0,
+    atLeast: false,
+  };
+  const seen = new Set<TestCommandCount["kind"]>();
+  for (const result of commandsOf(run).commands) {
+    if (checks.has(result.command)) continue;
+    const own = testCommandCount(result);
+    seen.add(own.kind);
+    if (own.kind !== "counted") continue;
+    total.passed += own.passed;
+    total.failed += own.failed;
+    total.skipped =
+      total.skipped === null || own.skipped === null ? null : total.skipped + own.skipped;
+    total.atLeast ||= own.atLeast;
+  }
+  if (seen.has("counted")) return { ...total, atLeast: total.atLeast || seen.has("unknown") };
+  if (seen.has("unknown")) return { kind: "unknown" };
+  return seen.has("not-run") ? { kind: "not-run" } : { kind: "none" };
+}
+
 /** "90 seconds", "3 minutes 5 seconds". */
 export function testDurationText(ms: number): string {
   const seconds = Math.round(ms / 1000);
@@ -329,9 +383,14 @@ export function testResultsHeadline(results: TestResults): string {
   const { tests } = results;
   if (tests.kind === "counted") return `${testCountText(tests)}.`;
   if (tests.kind === "none") return "No tests ran.";
-  return tests.reason === "ran-again"
-    ? "The number of tests is unknown, because some ran again and an earlier run does not list them."
-    : "The number of tests is unknown: the output does not say how many ran.";
+  switch (tests.reason) {
+    case "ran-again":
+      return "The number of tests is unknown, because some ran again and an earlier run does not list them.";
+    case "not-recorded":
+      return "The number of tests is unknown: it was not recorded.";
+    case "no-count":
+      return "The number of tests is unknown: the output does not say how many ran.";
+  }
 }
 
 const list = (parts: string[]): string =>

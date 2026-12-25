@@ -38,6 +38,7 @@ import {
   Hammer,
   ExternalLink,
   FileText,
+  FlaskConical,
   Loader2,
   Paperclip,
   ImageIcon,
@@ -59,6 +60,9 @@ import { TicketActionBar } from "./ticket-view/TicketActionBar";
 import { TicketDocument, type TicketDocumentSection } from "./ticket-view/TicketDocument";
 import { PipelineDetailStatus } from "@/components/build-pipeline/PipelineDetailStatus";
 import { TicketNotesTab } from "./ticket-view/TicketNotesTab";
+import { TicketKeptTests } from "./ticket-view/TicketKeptTests";
+import { useKeptTestResults } from "./ticket-view/use-kept-test-results";
+import { usePinTestStep } from "@/components/build-pipeline/pipeline-flow-pin";
 import { TicketTimesLine } from "./ticket-view/TicketTimesLine";
 import {
   TicketComments,
@@ -297,13 +301,22 @@ export function KanbanTaskDialog({
   );
   // A pipeline stored from a list row has no Notes yet: read it whole.
   const ticketPipelineDetailOmitted = isBuildPipelineDetailOmitted(ticketPipeline);
-  const notes = ticketNotesAvailability(task ?? {}, ticketPipeline, ticketPipelineDetailOmitted);
+  const keptTests = useKeptTestResults(task, ticketPipeline?.id, open);
+  const notes = ticketNotesAvailability(
+    task ?? {},
+    ticketPipeline,
+    ticketPipelineDetailOmitted,
+    keptTests !== null,
+  );
+  const pinTestStep = usePinTestStep();
   // The tab the user picked for this ticket; until then, the default for the
   // column it was opened from. Cleared on close, so a reopen starts afresh.
   const [chosenTab, setChosenTab] = useState<{ taskId: string; tab: TicketViewTab } | null>(null);
   const defaultTab = defaultTicketViewTab(openedFrom ?? task?.status ?? "backlog", notes);
   const pickedTab = task && chosenTab?.taskId === task.id ? chosenTab.tab : defaultTab;
-  const activeTab: TicketViewTab = pickedTab === "notes" && !notes.available ? "ticket" : pickedTab;
+  const pickedIsGone =
+    pickedTab === "notes" ? !notes.available : pickedTab === "tests" && !keptTests;
+  const activeTab: TicketViewTab = pickedIsGone ? "ticket" : pickedTab;
   const ticketScrollRef = useRef<HTMLDivElement>(null);
   const [isSavingDelivery, setIsSavingDelivery] = useState(false);
   // Guard the form through save and admission. The backend owns setup.
@@ -1788,6 +1801,12 @@ export function KanbanTaskDialog({
                     <StickyNote aria-hidden />
                     Notes
                   </TabsTrigger>
+                  {keptTests ? (
+                    <TabsTrigger value="tests" className={TICKET_VIEW_TAB_CLASS}>
+                      <FlaskConical aria-hidden />
+                      Test results
+                    </TabsTrigger>
+                  ) : null}
                 </TabsList>
                 {open && ticketPipeline && ticketPipelineDetailOmitted ? (
                   <PipelineDetailStatus
@@ -1879,7 +1898,19 @@ export function KanbanTaskDialog({
             </TabsContent>
             {notes.available ? (
               <TabsContent value="notes" className="flex min-h-0 flex-1 flex-col">
-                <TicketNotesTab pipeline={notes.pipeline} />
+                <TicketNotesTab
+                  pipeline={notes.pipeline}
+                  onShowTests={() => {
+                    pinTestStep(notes.pipeline);
+                    void navigateToBuild(task);
+                    handleOpenChange(false);
+                  }}
+                />
+              </TabsContent>
+            ) : null}
+            {keptTests ? (
+              <TabsContent value="tests" className="flex min-h-0 flex-1 flex-col">
+                <TicketKeptTests kept={keptTests} />
               </TabsContent>
             ) : null}
           </Tabs>

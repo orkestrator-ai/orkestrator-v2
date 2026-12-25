@@ -3,10 +3,11 @@ import type {
   KeptTestCommand,
   KeptTestResults,
   KeptTestRun,
-  ListKeptTestResults,
 } from "@orkestrator/protocol/kept-test-results";
 import { testDurationText } from "@orkestrator/protocol/test-results";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { KeptTests } from "./use-kept-test-results";
 
 const KIND_LABEL: Record<KeptTestResults["kind"], string> = {
   build: "Build",
@@ -24,7 +25,8 @@ const STATUS_TONE: Record<string, string> = {
  * counts, durations and exit codes, and the end of each command's output.
  * Loaded on demand; see `docs/architecture/work-history.md`, "Kept test output".
  */
-export default function TicketTestResultsTab({ kept }: { kept: ListKeptTestResults }) {
+export default function TicketTestResultsTab({ tests }: { tests: KeptTests }) {
+  const { kept, loadEarlier, loadingEarlier, earlierFailed } = tests;
   return (
     <div
       data-testid="ticket-test-results-tab"
@@ -32,11 +34,30 @@ export default function TicketTestResultsTab({ kept }: { kept: ListKeptTestResul
     >
       <p className="text-muted-foreground">
         The environment is deleted. Its test results are kept for {kept.retentionDays} days, with
-        the end of each command's output. What looks like a secret or source code is taken out.
+        the end of each command's output: results and errors only, without what looks like a secret.
+        Lines left out show as “…”.
       </p>
       {kept.results.map((work) => (
         <KeptWork key={`${work.kind}:${work.id}`} work={work} />
       ))}
+      {kept.nextBefore ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loadingEarlier}
+            onClick={loadEarlier}
+          >
+            {loadingEarlier ? "Loading…" : "Load earlier results"}
+          </Button>
+          {earlierFailed ? (
+            <p role="alert" className="text-failure">
+              The earlier results could not be loaded.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

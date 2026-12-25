@@ -24,6 +24,10 @@ export interface PendingTestOutput {
 }
 
 const rowKey = (kind: WorkKind, id: string) => `${kind}:${id}`;
+/** Newest first; the key settles work that ended in the same millisecond. */
+const cursorOf = (head: { at: string; key: string }) => `${head.at}|${head.key}`;
+const newestFirst = (a: { at: string; key: string }, b: { at: string; key: string }) =>
+  cursorOf(a) < cursorOf(b) ? 1 : cursorOf(a) > cursorOf(b) ? -1 : 0;
 const ageOf = (row: Record<string, unknown>) => String(row.endedAt ?? row.updatedAt ?? "");
 
 /**
@@ -113,12 +117,17 @@ export class KeptTestResultsRepository {
     if (stored) this.request(key, stored);
   }
 
-  private pending(key: string, row: KeptTestResults): PendingTestOutput[] {
+  /** `again` also asks for what an earlier read failed to get. */
+  private pending(key: string, row: KeptTestResults, again = false): PendingTestOutput[] {
     return row.runs
       .filter((run) => run.status !== "planned" && run.status !== "running")
       .flatMap((run) =>
         run.commands
-          .filter((command) => commandRan(command) && !command.output)
+          .filter(
+            (command) =>
+              commandRan(command) &&
+              (!command.output || (again && command.output.missing === "unreadable")),
+          )
           .map((command) => ({
             key,
             environmentId: row.environmentId,
@@ -144,17 +153,29 @@ export class KeptTestResultsRepository {
     return build?.projectId === projectId ? (build.ticketId ?? undefined) : undefined;
   }
 
-  /** Finished commands of an environment whose output nobody read yet. */
-  pendingOfEnvironment(environmentId: string, projectId: string): PendingTestOutput[] {
+  /**
+   * Finished commands of an environment about to be deleted that have no
+   * output yet. Its work is noted first: a build that ended before this store
+   * existed, or whose row the sweep removed, has no row until then. An output
+   * that could not be read is asked for once more, as there is no later chance.
+   */
+  async pendingOfEnvironment(
+    environmentId: string,
+    projectId: string,
+  ): Promise<PendingTestOutput[]> {
+    await this.repos.workHistory.noteTestsOfEnvironment(environmentId);
     return this.heads(projectId)
       .filter((head) => head.environmentId === environmentId)
       .flatMap((head) => {
         const row = this.read(head.key);
-        return row ? this.pending(head.key, row) : [];
+        return row ? this.pending(head.key, row, true) : [];
       });
   }
 
-  /** Adds output that was read, already cleaned (`work-history/safe-output.ts`). */
+  /**
+   * Adds output that was read, already cleaned (`work-history/safe-output.ts`).
+   * A failed read never replaces output an earlier one got.
+   */
   addOutput(target: Omit<PendingTestOutput, "environmentId">, output: KeptTestOutput): void {
     this.context.updateStoreRow<void>(this.file(), target.key, (current) => {
       if (!isKeptTestResults(current)) return { result: undefined };
@@ -166,7 +187,10 @@ export class KeptTestResultsRepository {
             : {
                 ...run,
                 commands: run.commands.map((command) =>
-                  command.id === target.commandId ? { ...command, output } : command,
+                  command.id === target.commandId &&
+                  !(output.missing && command.output && !command.output.missing)
+                    ? { ...command, output }
+                    : command,
                 ),
               },
         ),
@@ -205,32 +229,53 @@ export class KeptTestResultsRepository {
     );
   }
 
-  /** A ticket's test results whose environment and own record are gone, newest first. */
-  async listKeptTestResults(projectId: string, ticketId: string): Promise<ListKeptTestResults> {
+  /**
+   * One page of a ticket's test results whose environment and own record are
+   * gone, newest first. `before` is the `nextBefore` of the previous page.
+   */
+  async listKeptTestResults(
+    projectId: string,
+    ticketId: string,
+    before?: string,
+  ): Promise<ListKeptTestResults> {
     const cutoff = this.cutoff();
     const results: KeptTestResults[] = [];
+    let last: string | undefined;
+    let more = false;
     const heads = this.heads(projectId)
-      .filter((head) => head.ticketId === ticketId && head.at >= cutoff)
-      .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+      .filter(
+        (head) =>
+          head.ticketId === ticketId &&
+          head.at >= cutoff &&
+          (before === undefined || cursorOf(head) < before),
+      )
+      .sort(newestFirst);
     for (const head of heads) {
-      if (results.length >= KEPT_TEST_RESULTS_LIMITS.page) break;
       const live =
         head.kind === "build"
           ? await this.repos.buildPipelines.getBuildPipeline(head.id)
           : await this.repos.reviews.getMultiReviewWorkflow(head.id);
       const row = live ? undefined : this.read(head.key);
-      if (row) results.push(row);
+      if (!row) continue;
+      if (results.length === KEPT_TEST_RESULTS_LIMITS.page) {
+        more = true;
+        break;
+      }
+      results.push(row);
+      last = cursorOf(head);
     }
-    return { results, retentionDays: WORK_HISTORY_RETENTION_DAYS };
+    return {
+      results,
+      ...(more && last ? { nextBefore: last } : {}),
+      retentionDays: WORK_HISTORY_RETENTION_DAYS,
+    };
   }
 
   /** Removes rows past ninety days and keeps the newest {@link maxRows}. */
   sweep(): void {
     const cutoff = this.cutoff();
     const owners = this.context.listStoreRowOwners(this.file())?.owners ?? [];
-    const heads = owners
-      .flatMap((owner) => this.heads(owner))
-      .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+    const heads = owners.flatMap((owner) => this.heads(owner)).sort(newestFirst);
     heads.forEach((head, index) => {
       if (head.at < cutoff || index >= this.maxRows) this.deleteRow(head);
     });

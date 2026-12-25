@@ -476,10 +476,11 @@ export function registerBuildPipelineCommands(
   register(listRecentWorkCommand, ({ projectId, ...query }, { storage }) =>
     storage.workHistory.listRecentWork(asNonBlankString(projectId, "projectId"), query),
   );
-  register(listKeptTestResultsCommand, ({ projectId, ticketId }, { storage }) =>
+  register(listKeptTestResultsCommand, ({ projectId, ticketId, before }, { storage }) =>
     storage.keptTestResults.listKeptTestResults(
       asNonBlankString(projectId, "projectId"),
       asNonBlankString(ticketId, "ticketId"),
+      before,
     ),
   );
   register(listBuildPipelinesCommand, async (args, { storage }) =>

@@ -161,6 +161,18 @@ describe("PipelineTestStep", () => {
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("No test has a result yet");
   });
 
+  test("a check that passed first does not say that no tests ran", () => {
+    const list = pendingTests();
+    list.status = "running";
+    list.items = list.items.map((entry) =>
+      entry.kind === "check" ? { ...entry, status: "passed" } : entry,
+    );
+    render(<PipelineTestStep state={list} runs={[]} />);
+    expect(summary().textContent).toStartWith("No test has a result yet.");
+    expect(text()).not.toContain("No tests ran");
+    expect(text()).not.toContain("Why:");
+  });
+
   test("keeps a long list short until the reader asks for it", () => {
     const items = Array.from({ length: 90 }, (_, index): ChangeTestItem => ({
       id: `t${index}`,

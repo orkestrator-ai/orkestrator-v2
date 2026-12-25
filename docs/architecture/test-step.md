@@ -268,21 +268,26 @@ one suite can hold a thousand tests.
 - **Unknown is not zero.** "No tests ran" is only said when the runner said so or
   nothing had to run. Output without a count reads "Number of tests unknown", one
   that shows only part of it "At least …". No number is guessed. A record of an
-  older version or machine has no counts and reads unknown.
+  older version or machine has no counts and reads unknown. While a test still
+  waits and only checks have ended, it reads "No test has a result yet".
 - **Each test counts once.** A command that settled many entries is added once,
   and a file that ran again after a fix counts with its last result. When an
-  earlier result does not say what that file gave, the total is unknown.
+  earlier result does not say what that file gave, or lists several paths that
+  could be it, the total is unknown.
 - **No tests ran is not a pass.** The Test node is grey, not green, and the step
-  gives the reason. This changes nothing about what lets a build go on.
+  gives the reason: the one the agent gave, or that the chosen tests ran and
+  found nothing. A note about how the list was made is a reason only when the
+  list has no test. This changes nothing about what lets a build go on.
 - **An unfamiliar result**, from a newer version, is shown in its own words and
   counted by them, never as passed.
 
 **The pull request** states this result once, in these words
 (`pullRequestResultRule`). A warning in an agent's notes that the step has since
 settled, such as "unit tests were left to the Test step", is left out of the
-notes' follow-ups and the pull request (`settled-test-warnings.ts`): only when
-every entry of the step passed, and only when the warning names something that
-ran, or says that it was left to the step and asks for a kind of check that ran.
+notes' follow-ups and the pull request (`settled-test-warnings.ts`). Each file,
+command, whole suite and kind of check it names, in its text or its detail, has
+to have passed, and a check never answers for a test. What it does not name it has
+to say it left to the step, and then every entry of the step has to have passed.
 Anything else stays.
 
 ## Multi Review

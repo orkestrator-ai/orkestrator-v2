@@ -591,8 +591,9 @@ export function createValidationTestCaseScanner(
             (c.status !== "failed" || goParentsWithFailures.has(`${c.file ?? ""}\0${c.full}`))
           ),
       );
-      // Without `-v`, Go prints only the packages and the tests that failed.
-      if (goSilent && !goVerbose && named.some((c) => c.runner === "go")) lowerBound = true;
+      // Without `-v`, Go prints only the packages and the tests that failed. A
+      // package without tests beside one that passed is therefore no zero.
+      if (goSilent && !goVerbose) lowerBound = true;
       const ended = programs.finish();
       ranNone ||= ended.ranNone;
       lowerBound ||= ended.lowerBound;

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { KeptTestOutput } from "@orkestrator/protocol/kept-test-results";
 import type { ReviewValidationOutput } from "@orkestrator/protocol/review-workflow";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
-import { KeptTestOutputReader } from "./kept-test-output.js";
+import { KeptTestOutputReader, MAX_QUEUED } from "./kept-test-output.js";
 
 const target = (commandId: string) => ({
   key: "build:b1",
@@ -22,6 +22,8 @@ const output = (stdout: string): ReviewValidationOutput => ({
   stderr: null,
 });
 
+const UNREADABLE = { stdout: "", stderr: "", missing: "unreadable" } as const;
+
 const readers: KeptTestOutputReader[] = [];
 afterEach(() => {
   for (const reader of readers.splice(0)) reader.stop();
@@ -32,7 +34,7 @@ function setup(read: (commandId: string) => Promise<ReviewValidationOutput>) {
   let pending: ReturnType<typeof target>[] = [];
   const store = {
     onFinishedCommands: undefined as ((targets: ReturnType<typeof target>[]) => void) | undefined,
-    pendingOfEnvironment: () => pending,
+    pendingOfEnvironment: async () => pending,
     addOutput: (at: { commandId: string }, value: KeptTestOutput) =>
       void kept.set(at.commandId, value),
   };
@@ -67,22 +69,35 @@ describe("reading output to keep", () => {
   test("a deletion waits for what is missing, but not for ever", async () => {
     let release = () => {};
     const { kept, reader, setPending } = setup(
-      () => new Promise((resolve) => (release = () => resolve(output("late")))),
+      () => new Promise((resolve) => (release = () => resolve(output("27 passed")))),
     );
     setPending([target("c1")]);
     await reader.captureEnvironment("e1", "p1", 5);
-    expect(kept.size).toBe(0);
+    expect(kept.get("c1")).toEqual(UNREADABLE);
     release();
     await reader.idle();
-    expect(kept.get("c1")?.stdout).toBe("late");
+    // A read that still ends well replaces the mark.
+    expect(kept.get("c1")).toEqual({ stdout: "27 passed", stderr: "" });
   });
 
-  test("reads nothing more once stopped", async () => {
-    const { reads, reader, setPending, store } = setup(async () => output("x"));
+  test("a deletion marks what a full queue refuses", async () => {
+    const { kept, reads, reader, setPending, store } = setup(() => new Promise(() => {}));
+    store.onFinishedCommands!(
+      Array.from({ length: MAX_QUEUED }, (_, index) => target(`queued-${index}`)),
+    );
+    setPending([target("refused")]);
+    await reader.captureEnvironment("e1", "p1", 5);
+    expect(reads).not.toContain("refused");
+    expect(kept.get("refused")).toEqual(UNREADABLE);
+  });
+
+  test("reads nothing more once stopped, and says that the output is missing", async () => {
+    const { kept, reads, reader, setPending, store } = setup(async () => output("27 passed"));
     reader.stop();
     setPending([target("c1")]);
     await reader.captureEnvironment("e1", "p1", 5);
     expect(reads).toEqual([]);
+    expect(kept.get("c1")).toEqual(UNREADABLE);
     expect(store.onFinishedCommands).toBeUndefined();
   });
 });

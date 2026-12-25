@@ -643,8 +643,9 @@ side.
 
 - **Test results** appears once the ticket's build or Multi Review is gone with
   its environment, for the 90 days its results are kept: each command's counts,
-  duration, exit code and the end of its output
-  ([kept test output](work-history.md#kept-test-output)).
+  duration, exit code and the known lines at the end of its output
+  ([kept test output](work-history.md#kept-test-output)). **Load earlier
+  results** adds older work, ten at a time.
 
 A ticket opened from the Review column with Notes opens on the Notes tab;
 every other ticket opens on Ticket (`defaultTicketViewTab`).

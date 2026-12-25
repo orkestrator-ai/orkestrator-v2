@@ -1910,7 +1910,7 @@ export function KanbanTaskDialog({
             ) : null}
             {keptTests ? (
               <TabsContent value="tests" className="flex min-h-0 flex-1 flex-col">
-                <TicketKeptTests kept={keptTests} />
+                <TicketKeptTests tests={keptTests} />
               </TabsContent>
             ) : null}
           </Tabs>

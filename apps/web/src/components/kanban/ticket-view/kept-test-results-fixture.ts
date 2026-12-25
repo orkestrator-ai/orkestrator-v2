@@ -1,5 +1,23 @@
 import type { ListKeptTestResults } from "@orkestrator/protocol/kept-test-results";
 
+/** The page before {@link keptTestResults}, whose `nextBefore` is `earlier`. */
+export function earlierKeptTestResults(): ListKeptTestResults {
+  const [work] = keptTestResults().results;
+  return {
+    retentionDays: 90,
+    results: [
+      {
+        ...work!,
+        id: "pipeline-earlier",
+        environmentName: "round-lines",
+        endedAt: "2026-12-10T12:00:00.000Z",
+        headline: "31 tests passed, 0 failed, 0 skipped.",
+        runs: work!.runs.slice(1),
+      },
+    ],
+  };
+}
+
 /** The kept results of a made-up build whose environment is gone. */
 export function keptTestResults(): ListKeptTestResults {
   return {

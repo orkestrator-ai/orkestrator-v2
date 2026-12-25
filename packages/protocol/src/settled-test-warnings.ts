@@ -28,6 +28,7 @@ const TEST_FILE =
 const COMMAND =
   /^(?:\w+=\S+ )*(?:mise|bun|bunx|npm|npx|pnpm|yarn|cargo|go|make|just|python3?|pytest|uv|poetry|tox|gradle|\.\/gradlew|mvn|dotnet|swift|ruff|tsc|deno|node|rake|bundle|composer|phpunit)\b.+$/;
 
+const BROWSER_ENTRY = /browser|e2e|playwright|cypress/i;
 /** Kinds of check a note may name in words, and what a list entry of that kind says. */
 const TOPICS: [note: RegExp, entry: RegExp][] = [
   [/\bformat(?:ter|ting)?\b/i, /\b(?:format|fmt|prettier|rustfmt|black)\b/i],
@@ -35,11 +36,17 @@ const TOPICS: [note: RegExp, entry: RegExp][] = [
   [/\btype[ -]?check(?:s|ing)?\b/i, /\b(?:type-?check|tsc|mypy|pyright|cargo check|bun check)\b/i],
   [/\bguards?\b/i, /\bguards?\b/i],
   [/\bbuild (?:verification|check)\b|\bproduction build\b/i, /\bbuild\b/i],
-  [/\b(?:browser|e2e|end[- ]to[- ]end|playwright|cypress)\b/i, /browser|e2e|playwright|cypress/i],
+  [/\b(?:browser|e2e|end[- ]to[- ]end|playwright|cypress)\b/i, BROWSER_ENTRY],
 ];
 /** What no list entry settles unless it is that very thing. */
 const WHOLE_SUITE =
   /\b(?:full|whole|entire|complete) (?:\w+ )?(?:test )?suite\b|\ball (?:the )?tests\b/i;
+const TEST_STEP = /\btest (?:step|stage)\b/gi;
+const ABOUT_TESTS = /\btests?\b|\bspecs?\b|\bsuites?\b/i;
+const BROWSER_TESTS =
+  /\b(?:browser|e2e|end[- ]to[- ]end|playwright|cypress)(?: \w+)? (?:tests?|specs?|suites?)\b/gi;
+/** It names something and asks for more than that. */
+const ALSO = /\b(?:and|plus|also|other|rest|remaining|as well)\b|[,;&+]/i;
 const BY_HAND =
   /\b(?:by hand|manual(?:ly)?|real (?:device|phone|machine|account|login|provider|backend|data)s?|live|in production|screen reader)\b/i;
 
@@ -67,7 +74,19 @@ export interface TestWarning {
   detail?: string | undefined;
 }
 
-/** Whether `state`'s results settle the warning, so that nobody has to look at it. */
+/** `text` without the files and commands it names, which are looked up as such. */
+function withoutNames(text: string): string {
+  if (COMMAND.test(plain(text))) return "";
+  return text
+    .replace(/`([^`\n]+)`/g, (quoted, inner: string) => (COMMAND.test(plain(inner)) ? " " : quoted))
+    .replace(TEST_FILE, " ");
+}
+
+/**
+ * Whether `state`'s results settle the warning, so that nobody has to look at
+ * it: each file, command, kind of check and kind of test it names has to have
+ * passed, in its text and in its detail.
+ */
 export function isSettledByTestStep(
   warning: TestWarning,
   state: ChangeTestState | undefined,
@@ -75,13 +94,13 @@ export function isSettledByTestStep(
   if (!state || state.status !== "finished") return false;
   const passed = state.items.filter((item) => item.status === "passed");
   if (passed.length === 0) return false;
-  const said = `${warning.text}\n${warning.detail ?? ""}`;
+  const detail = warning.detail ?? "";
+  const said = `${warning.text}\n${detail}`;
   if (BY_HAND.test(said)) return false;
 
   const has = (test: (item: ChangeTestItem) => boolean) => passed.some(test);
-  // Only what the note is about: its detail often names what did run.
-  const files = warning.text.match(TEST_FILE) ?? [];
-  const commands = commandsIn(warning.text);
+  const files = said.match(TEST_FILE) ?? [];
+  const commands = [...commandsIn(warning.text), ...commandsIn(detail)];
   const commandPassed = (command: string) =>
     has((item) => item.kind !== "file" && plain(item.target) === command);
   if (
@@ -97,23 +116,36 @@ export function isSettledByTestStep(
   // A command that only names files is settled by its files.
   if (!commands.every((command) => commandPassed(command) || command.match(TEST_FILE)))
     return false;
-  if (files.length > 0 || commands.length > 0) return true;
-
-  // Without a name, the note has to say that it left this to the Test step, and
-  // the step has to have passed as a whole.
-  if (!LEFT_TO_TEST_STEP.test(said)) return false;
-  if (blockingChangeTestFailures(state).length > 0 || unsettledChangeTests(state).length > 0)
-    return false;
   if (WHOLE_SUITE.test(said)) {
     const suite = state.submission?.fullSuiteCommand;
     if (!suite || !commandPassed(plain(suite))) return false;
   }
-  const topics = TOPICS.filter(([note]) => note.test(warning.text));
+
+  const text = withoutNames(warning.text);
+  const topics = TOPICS.filter(([note]) => note.test(`${text}\n${withoutNames(detail)}`));
   if (!topics.every(([, entry]) => has((item) => item.kind !== "file" && entry.test(item.target))))
     return false;
-  const aboutTests = /\btests?\b|\bspecs?\b|\bsuites?\b/i.test(warning.text);
-  if (topics.length === 0 && !aboutTests) return false;
-  return !aboutTests || topics.length > 0 || has((item) => item.kind !== "check");
+  // Tests it asks for besides the suite and the browser tests settled above. No
+  // check answers those, nor does a browser test when it names both.
+  const others = text.replace(TEST_STEP, " ").replace(WHOLE_SUITE, " ").replace(BROWSER_TESTS, " ");
+  const otherTests = ABOUT_TESTS.test(others);
+  const browser = topics.some(([, entry]) => entry === BROWSER_ENTRY);
+  if (
+    otherTests &&
+    !has((item) => item.kind !== "check" && !(browser && BROWSER_ENTRY.test(item.target)))
+  )
+    return false;
+  const asksForKind = TOPICS.some(([note]) => note.test(text));
+  const named = files.length > 0 || commands.length > 0;
+  if (named && !(ALSO.test(others) && (otherTests || asksForKind))) return true;
+
+  // What it does not name, it has to say that it left to the Test step, and the
+  // step has to have passed as a whole.
+  if (!LEFT_TO_TEST_STEP.test(said)) return false;
+  if (blockingChangeTestFailures(state).length > 0 || unsettledChangeTests(state).length > 0)
+    return false;
+  if (asksForKind) return true;
+  return ABOUT_TESTS.test(text) && has((item) => item.kind !== "check");
 }
 
 /**

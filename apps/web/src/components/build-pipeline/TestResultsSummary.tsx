@@ -2,6 +2,7 @@ import { CircleAlert, CircleCheck, CircleMinus, CircleX, type LucideIcon } from 
 import type { ChangeTestState } from "@orkestrator/protocol/change-tests";
 import {
   noTestsReason,
+  ranNoTests,
   testResultsFacts,
   testResultsHeadline,
   type TestResults,
@@ -32,7 +33,7 @@ export function TestResultsSummary({
   const tone = testResultsTone(state, results);
   const { icon: Icon, className } = TONE[tone];
   const facts = testResultsFacts(results).join(" ");
-  const reason = results.tests.kind === "none" ? noTestsReason(state) : undefined;
+  const reason = ranNoTests(results) ? noTestsReason(state) : undefined;
   return (
     <div data-testid="test-results-summary" data-tone={tone} className="flex items-start gap-2">
       <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", className)} />

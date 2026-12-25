@@ -57,6 +57,30 @@ describe("warnings that stay", () => {
     expect(isSettledByTestStep({ text, detail }, RAN)).toBe(false);
   });
 
+  test.each([
+    [
+      "a file that ran beside a suite that did not",
+      "src/App.test.tsx and the full test suite",
+      "Left to the Test step.",
+    ],
+    [
+      "a file named only in the detail",
+      "src/App.test.tsx",
+      "apps/web/src/Other.test.tsx was not run either.",
+    ],
+    ["a command named only in the detail", "src/App.test.tsx", "Nor was `mise run test:perf`."],
+  ])("%s", (_name, text, detail) => {
+    expect(isSettledByTestStep({ text, detail }, RAN)).toBe(false);
+  });
+
+  test("tests and a check, when only the check ran", () => {
+    const lintOnly = state([item("check", "mise run lint")]);
+    const both = { text: "Unit tests and lint", detail: "Left to the Test step." };
+    expect(isSettledByTestStep(both, lintOnly)).toBe(false);
+    expect(isSettledByTestStep({ ...both, text: "Lint" }, lintOnly)).toBe(true);
+    expect(isSettledByTestStep(both, RAN)).toBe(true);
+  });
+
   test("a kind of check the step did not run", () => {
     const withoutLint = state([item("command", "bun test"), item("check", "mise run typecheck")]);
     const lint = { text: "Lint and typecheck", detail: "Left to the Test step." };

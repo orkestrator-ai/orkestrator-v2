@@ -4,9 +4,9 @@
  * output. It lives as long as the work's record (`work-history.ts`).
  *
  * Unlike that record it holds output, so everything in it went through
- * `apps/backend/src/core/work-history/safe-output.ts` first: secrets and the
- * source lines runners print around a failure are taken out, and little is
- * kept. Prompts and code never belong here. See
+ * `apps/backend/src/core/work-history/safe-output.ts` first: secrets are taken
+ * out, only lines known to be results or errors stay, and little is kept.
+ * Prompts and code never belong here. See
  * `docs/architecture/work-history.md`, "Kept test output".
  *
  * Browser-safe.
@@ -93,6 +93,8 @@ export const isKeptTestResults = Schema.is(KeptTestResultsSchema);
 export const ListKeptTestResultsSchema = Schema.Struct({
   /** Newest first; only work whose own record and environment are gone. */
   results: Schema.Array(KeptTestResultsSchema),
+  /** Present when there are earlier results: the `before` that reads them. */
+  nextBefore: Schema.optionalKey(Schema.String),
   retentionDays: Schema.Int,
 });
 export type ListKeptTestResults = typeof ListKeptTestResultsSchema.Type;

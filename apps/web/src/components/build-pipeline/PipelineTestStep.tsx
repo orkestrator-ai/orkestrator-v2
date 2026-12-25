@@ -9,7 +9,9 @@ import {
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 import {
+  NO_TEST_RESULT_YET,
   noTestsReason,
+  ranNoTests,
   testCommandCount,
   testCommandCountText,
   testCommandResults,
@@ -171,7 +173,7 @@ export function PipelineTestStep({
     })
     .sort((a, b) => a.status.order - b.status.order);
   // The summary already gives the note that explains why no test ran.
-  const reason = results.tests.kind === "none" ? noTestsReason(state) : undefined;
+  const reason = ranNoTests(results) ? noTestsReason(state) : undefined;
   const notes = state.notes.filter((note) => note !== reason);
   const visible = showAll ? entries : entries.slice(0, VISIBLE_ENTRIES);
   const repeated = state.runs.filter((run) => run.reason);
@@ -183,7 +185,7 @@ export function PipelineTestStep({
       {hasTestResults(state) ? (
         <TestResultsSummary state={state} results={results} />
       ) : (
-        <h3 className="text-sm font-semibold">No test has a result yet</h3>
+        <h3 className="text-sm font-semibold">{NO_TEST_RESULT_YET}</h3>
       )}
       {state.listProblem ? <p className="break-words text-failure">{state.listProblem}</p> : null}
       {visible.length > 0 ? (

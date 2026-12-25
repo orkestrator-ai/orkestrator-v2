@@ -50,6 +50,8 @@ export function createTestProgramScanner(): TestProgramScanner {
     totals?: Totals;
     /** It said it was starting, so it owes totals even when it named no test. */
     started?: boolean;
+    /** In what `--show-output` prints of the tests that passed. */
+    successes?: boolean;
   }
   interface CargoHeader {
     id: string;
@@ -182,6 +184,12 @@ export function createTestProgramScanner(): TestProgramScanner {
       return true;
     }
     const test = /^test (.+?) \.\.\. (ok|FAILED|ignored)\b/.exec(body);
+    const section = test ? null : /^(successes|failures):$/.exec(body);
+    if (section) {
+      const program: Program | undefined = states.get("cargo\0" + prefix)?.current[stream]?.program;
+      if (program) program.successes = section[1] === "successes";
+      return false;
+    }
     // `-q` names a failing test only above its captured output.
     const failure = test ? null : /^---- (.+?) stdout ----$/.exec(body);
     if (test || failure) {
@@ -189,11 +197,18 @@ export function createTestProgramScanner(): TestProgramScanner {
       if (!cargo) return true;
       if (failure && !cargo.current[stream]) return false;
       const program = cargo.current[stream]?.program ?? cargoOpen(cargo, stream);
-      const name = (test ?? failure)![1]!;
+      if (failure && program.successes) return true;
+      // The result line also says how the test runs; its output heading does not.
+      const name = (test ?? failure)![1]!.replace(/ - (?:should panic|compile fail|compile)$/, "");
+      const file = /^(.+?\.rs) - /.exec(name)?.[1] ?? null;
+      const path = parts(name.replace(/^.+?\.rs - /, ""), "::");
+      // A test that passed prints a heading too, and may itself print `failures:`.
+      if (failure && program.tests.get([file ?? "", ...path].join("\0"))?.status === "passed")
+        return true;
       note(
         program,
-        /^(.+?\.rs) - /.exec(name)?.[1] ?? null,
-        parts(name.replace(/^.+?\.rs - /, ""), "::"),
+        file,
+        path,
         !test || test[2] === "FAILED" ? "failed" : test[2] === "ok" ? "passed" : "skipped",
       );
       return true;

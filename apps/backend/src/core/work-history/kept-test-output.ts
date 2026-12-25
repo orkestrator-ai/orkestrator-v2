@@ -19,7 +19,8 @@ const log = createLogger("storage");
 /** How long a deletion waits for output that was not read yet. */
 export const KEPT_OUTPUT_DELETION_WAIT_MS = 15_000;
 /** Commands waiting to be read; a later save asks again for what was refused. */
-const MAX_QUEUED = 500;
+export const MAX_QUEUED = 500;
+const UNREADABLE: KeptTestOutput = { stdout: "", stderr: "", missing: "unreadable" };
 
 interface Target {
   key: string;
@@ -30,7 +31,8 @@ interface Target {
 
 interface OutputStore {
   onFinishedCommands: ((pending: Target[]) => void) | undefined;
-  pendingOfEnvironment(environmentId: string, projectId: string): Target[];
+  /** Also what an earlier read could not get: a deletion is the last chance. */
+  pendingOfEnvironment(environmentId: string, projectId: string): Promise<Target[]>;
   addOutput(target: Omit<Target, "environmentId">, output: KeptTestOutput): void;
 }
 
@@ -59,8 +61,8 @@ export function keptOutput(output: ReviewValidationOutput): KeptTestOutput {
 }
 
 export class KeptTestOutputReader {
-  private readonly queued = new Map<string, Promise<void>>();
-  private tail: Promise<void> = Promise.resolve();
+  private readonly queued = new Map<string, Promise<boolean>>();
+  private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
 
   constructor(
@@ -72,11 +74,12 @@ export class KeptTestOutputReader {
     };
   }
 
-  private enqueue(target: Target): Promise<void> {
+  /** Whether the target ended with a result in the store; false when it was refused. */
+  private enqueue(target: Target): Promise<boolean> {
     const id = [target.key, target.runId, target.commandId].join("\0");
     const queued = this.queued.get(id);
     if (queued) return queued;
-    if (this.stopped || this.queued.size >= MAX_QUEUED) return Promise.resolve();
+    if (this.stopped || this.queued.size >= MAX_QUEUED) return Promise.resolve(false);
     // One at a time: each read starts a process in the environment.
     const task = this.tail.then(() => this.keep(target)).finally(() => this.queued.delete(id));
     this.queued.set(id, task);
@@ -84,31 +87,41 @@ export class KeptTestOutputReader {
     return task;
   }
 
-  private async keep(target: Target): Promise<void> {
-    if (this.stopped) return;
+  private async keep(target: Target): Promise<boolean> {
+    if (this.stopped) return false;
     let output: KeptTestOutput;
     try {
       output = keptOutput(await this.read(target.environmentId, target.runId, target.commandId));
     } catch (error) {
-      output = { stdout: "", stderr: "", missing: "unreadable" };
+      output = UNREADABLE;
       log.warn("kept-test-output.read-failed", {
         environmentId: target.environmentId,
         runId: target.runId,
         error: formatLogError(error, { message: false }),
       });
     }
+    return this.write(target, output);
+  }
+
+  private write(target: Target, output: KeptTestOutput): boolean {
     try {
       this.store.addOutput(target, output);
+      return true;
     } catch (error) {
       log.warn("kept-test-output.write-failed", {
         environmentId: target.environmentId,
         runId: target.runId,
         error: formatLogError(error, { message: false }),
       });
+      return false;
     }
   }
 
-  /** Before an environment's files go: reads what is still missing. Never throws. */
+  /**
+   * Before an environment's files go: reads what is still missing, and records
+   * as unreadable what the wait or the queue left without a result. A read that
+   * still ends well replaces that. Never throws.
+   */
   async captureEnvironment(
     environmentId: string,
     projectId: string,
@@ -116,16 +129,20 @@ export class KeptTestOutputReader {
   ): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const reads = this.store
-        .pendingOfEnvironment(environmentId, projectId)
-        .map((target) => this.enqueue(target));
-      if (reads.length === 0) return;
+      const targets = await this.store.pendingOfEnvironment(environmentId, projectId);
+      if (targets.length === 0) return;
+      const done = new Set<Target>();
       await Promise.race([
-        Promise.all(reads),
+        Promise.all(
+          targets.map(async (target) => {
+            if (await this.enqueue(target)) done.add(target);
+          }),
+        ),
         new Promise<void>((resolve) => {
           timer = setTimeout(resolve, waitMs);
         }),
       ]);
+      for (const target of targets) if (!done.has(target)) this.write(target, UNREADABLE);
     } catch (error) {
       log.warn("kept-test-output.read-failed", {
         environmentId,
@@ -137,8 +154,8 @@ export class KeptTestOutputReader {
   }
 
   /** Everything asked for so far; tests wait on it. */
-  idle(): Promise<void> {
-    return this.tail;
+  async idle(): Promise<void> {
+    await this.tail;
   }
 
   /** Stops reading. Output not read by then is read after the next save. */

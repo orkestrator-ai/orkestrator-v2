@@ -128,6 +128,72 @@ describe("test results", () => {
     });
   });
 
+  test("a file at the root that ran again leaves its namesakes counted", () => {
+    const results = testResults(
+      state([
+        item("file", "src/index.test.ts", ["r1", "test-01"]),
+        item("file", "index.test.ts", ["r2", "test-01"]),
+      ]),
+      [
+        run("r1", [
+          command("test-01", {
+            status: "failed",
+            ...counted(6, 1, 0, [
+              ["src/index.test.ts", 5, 0, 0],
+              ["index.test.ts", 1, 1, 0],
+            ]),
+          }),
+        ]),
+        run("r2", [command("test-01", counted(2, 0, 0, [["index.test.ts", 2, 0, 0]]))]),
+      ],
+    );
+    expect(results.tests).toMatchObject({ kind: "counted", passed: 7, failed: 0 });
+  });
+
+  test("gives no total when several reported paths could be the repeated file", () => {
+    const results = testResults(
+      state([
+        item("command", "bun test", ["r1", "test-01"]),
+        item("file", "packages/a/src/x.test.ts", ["r2", "test-01"]),
+      ]),
+      [
+        run("r1", [
+          command("test-01", {
+            status: "failed",
+            ...counted(3, 1, 0, [
+              ["src/x.test.ts", 1, 1, 0],
+              ["x.test.ts", 2, 0, 0],
+            ]),
+          }),
+        ]),
+        run("r2", [command("test-01", counted(2))]),
+      ],
+    );
+    expect(results.tests).toEqual({ kind: "unknown", reason: "ran-again" });
+  });
+
+  test("a check that passed while tests wait does not say that no tests ran", () => {
+    const results = testResults(
+      state([
+        item("check", "lint", ["r1", "c1"]),
+        item("file", "a.test.ts", undefined, { status: "pending" }),
+      ]),
+      [run("r1", [command("c1")])],
+    );
+    expect(ranNoTests(results)).toBe(false);
+    expect(testResultsText(results)).toStartWith("No test has a result yet. 1 check passed.");
+  });
+
+  test("a note about the list is not why a suite found no test", () => {
+    const list = state([item("command", "make test", ["r1", "test-01"])], {
+      notes: ["The list grew to include src/b.test.ts."],
+    });
+    expect(ranNoTests(testResults(list, [run("r1", [command("test-01", counted(0))])]))).toBe(true);
+    expect(noTestsReason(list)).toBe(
+      "The tests that were chosen ran, and their commands found no test.",
+    );
+  });
+
   test("a suite that ran again counts only its last run", () => {
     const results = testResults(state([item("command", "cargo test", ["r2", "test-01"])]), [
       run("r1", [command("test-01", { status: "failed", ...counted(45, 1) })]),

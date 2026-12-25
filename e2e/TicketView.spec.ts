@@ -147,6 +147,22 @@ test("a ticket whose environment was deleted keeps its test results", async ({
   await preview(page, testInfo, "kept-test-results");
 });
 
+test("a ticket with many deleted builds loads its earlier test results", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/ticket-view?nonotes&kept&earlier");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: "Test results" }).click();
+  const results = dialog.getByTestId("ticket-test-results-tab");
+  const more = results.getByRole("button", { name: "Load earlier results" });
+  await more.scrollIntoViewIfNeeded();
+  await preview(page, testInfo, "kept-test-results-earlier");
+  await more.click();
+  await expect(results.getByText("31 tests passed, 0 failed, 0 skipped.")).toBeVisible();
+  await expect(results.getByText("46 tests passed, 0 failed, 1 skipped.")).toHaveCount(1);
+  await expect(more).toHaveCount(0);
+});
+
 test("ticket merge and both auto-merge controls ask for the ticket project's destination", async ({
   page,
 }, testInfo) => {

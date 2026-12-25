@@ -40,6 +40,7 @@ test("a build in its Test step names the step and takes no message", async ({ pa
   await expect(node(page, "Fix")).toBeVisible();
   await expect(node(page, "Test")).toHaveAttribute("data-flow-state", "running");
   await expect(page.getByTestId("pipeline-test-list")).toContainText("not run yet");
+  await expect(page.getByTestId("pipeline-test-list")).not.toContainText("No tests ran");
   await expect(page.getByRole("textbox")).toHaveCount(0);
   await shot(page, "running", testInfo.project.name);
 });

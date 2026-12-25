@@ -175,10 +175,20 @@ export function buildTestResults(pipeline: {
     : undefined;
 }
 
-const samePath = (reported: string, target: string): boolean => {
-  const file = reported.replaceAll("\\", "/").replace(/^(?:\.{1,2}\/)+/, "");
-  return file === target || target.endsWith(`/${file}`) || file.endsWith(`/${target}`);
-};
+/**
+ * Which of the reported paths is the file `target`. Runners name files from
+ * where they ran, so a path that only ends alike counts when it is the only
+ * one. Of several, nobody can tell which: undefined.
+ */
+function reportedFile(reported: readonly string[], target: string): number[] | undefined {
+  const paths = reported.map((path) => path.replaceAll("\\", "/").replace(/^(?:\.{1,2}\/)+/, ""));
+  const at = (test: (path: string) => boolean) =>
+    paths.flatMap((path, index) => (test(path) ? [index] : []));
+  const exact = at((path) => path === target);
+  if (exact.length > 0) return exact;
+  const alike = at((path) => target.endsWith(`/${path}`) || path.endsWith(`/${target}`));
+  return alike.length > 1 ? undefined : alike;
+}
 
 interface Counted {
   runIndex: number;
@@ -199,22 +209,26 @@ function withoutRepeats(counted: Counted[], files: { target: string; runIndex: n
     const listed = summary?.files ?? [];
     const complete = summary?.files !== undefined && summary.filesOmitted !== true;
     const taken = new Set<number>();
-    const take = (matches: (file: string) => boolean): boolean => {
-      let found = false;
-      listed.forEach(([file, passed, failed, skipped], index) => {
-        if (!matches(file)) return;
-        found = true;
-        if (taken.has(index)) return;
+    const names = listed.map(([file]) => file);
+    const take = (indexes: readonly number[]) => {
+      for (const index of indexes) {
+        if (taken.has(index)) continue;
         taken.add(index);
+        const [, passed, failed, skipped] = listed[index]!;
         earlier.count.passed -= passed;
         earlier.count.failed -= failed;
         if (earlier.count.skipped !== null) earlier.count.skipped -= skipped;
-      });
-      return found;
+      }
     };
     for (const later of files) {
       if (later.runIndex <= earlier.runIndex) continue;
-      if (take((file) => samePath(file, later.target)) || complete) continue;
+      const found = reportedFile(names, later.target);
+      if (!found) {
+        known = false;
+        continue;
+      }
+      take(found);
+      if (found.length > 0 || complete) continue;
       const command = `${earlier.result.command}\n${earlier.result.executedCommand ?? ""}`;
       if (earlier.suite || command.includes(later.target)) known = false;
     }
@@ -224,7 +238,7 @@ function withoutRepeats(counted: Counted[], files: { target: string; runIndex: n
       if (later.runIndex <= earlier.runIndex || later.result.testSummary?.source !== "junit")
         continue;
       const again = new Set((later.result.testSummary.files ?? []).map(([file]) => file));
-      take((file) => again.has(file));
+      take(names.flatMap((file, index) => (again.has(file) ? [index] : [])));
     }
   }
   return known;
@@ -324,6 +338,14 @@ function tally(results: TestResults, item: ChangeTestItem): void {
   }
 }
 
+/** The commands of a list that are format, lint or type checks, by their text. */
+export function changeTestCheckCommands(state: ChangeTestState | undefined): ReadonlySet<string> {
+  return new Set([
+    ...(state?.submission?.checks ?? []),
+    ...(state?.items ?? []).flatMap((item) => (item.kind === "check" ? [item.target] : [])),
+  ]);
+}
+
 /**
  * What the tests of one run gave, for a reader who opens an earlier one. The
  * list says which of its commands are checks, and those count no tests.
@@ -332,10 +354,7 @@ export function testRunCount(
   run: RecordedTestRun,
   state: ChangeTestState | undefined,
 ): TestCommandCount {
-  const checks = new Set([
-    ...(state?.submission?.checks ?? []),
-    ...(state?.items ?? []).flatMap((item) => (item.kind === "check" ? [item.target] : [])),
-  ]);
+  const checks = changeTestCheckCommands(state);
   const total: Extract<TestCommandCount, { kind: "counted" }> = {
     kind: "counted",
     passed: 0,
@@ -378,11 +397,15 @@ export function testDurationText(ms: number): string {
   );
 }
 
+/** Said while tests are queued or running and nothing says yet that none will run. */
+export const NO_TEST_RESULT_YET = "No test has a result yet";
+
 /** The leading words: the tests that ran, or that none did or nobody knows. */
 export function testResultsHeadline(results: TestResults): string {
   const { tests } = results;
   if (tests.kind === "counted") return `${testCountText(tests)}.`;
-  if (tests.kind === "none") return "No tests ran.";
+  if (tests.kind === "none")
+    return ranNoTests(results) ? "No tests ran." : `${NO_TEST_RESULT_YET}.`;
   switch (tests.reason) {
     case "ran-again":
       return "The number of tests is unknown, because some ran again and an earlier run does not list them.";
@@ -429,11 +452,22 @@ export function testResultsText(results: TestResults): string {
   return [testResultsHeadline(results), ...testResultsFacts(results)].join(" ");
 }
 
-/** Why no test ran, in the words of whoever decided it; undefined when nobody said. */
+/**
+ * Why no test ran, in the words of whoever decided it; undefined when nobody
+ * said. A note says how the list was made, so it is the reason only for a list
+ * without a test. Ask only when {@link ranNoTests}.
+ */
 export function noTestsReason(state: ChangeTestState | undefined): string | undefined {
   if (!state) return undefined;
-  const leftOut = state.items.find((item) => item.kind !== "check" && item.status === "skipped");
-  return state.submission?.noTestsReason ?? leftOut?.detail ?? state.notes[0];
+  const tests = state.items.filter((item) => item.kind !== "check");
+  if (tests.some((item) => item.status === "passed" || item.status === "failed"))
+    return "The tests that were chosen ran, and their commands found no test.";
+  const leftOut = tests.find((item) => item.status === "skipped");
+  return (
+    state.submission?.noTestsReason ??
+    leftOut?.detail ??
+    (tests.length === 0 ? state.notes[0] : undefined)
+  );
 }
 
 /**

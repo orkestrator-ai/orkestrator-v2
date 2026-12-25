@@ -8,8 +8,17 @@ import { pipelines } from "@/lib/node-scope/domains/pipelines";
 import { commandBackendClient, type BackendClient } from "./client";
 
 export function createKeptTestResultsApi(client: BackendClient) {
-  function listKeptTestResults(projectId: string, ticketId: string): Promise<ListKeptTestResults> {
-    return pipelines(client).list_kept_test_results({ projectId, ticketId });
+  /** `before` is the `nextBefore` of the page read last. */
+  function listKeptTestResults(
+    projectId: string,
+    ticketId: string,
+    before?: string,
+  ): Promise<ListKeptTestResults> {
+    return pipelines(client).list_kept_test_results({
+      projectId,
+      ticketId,
+      ...(before === undefined ? {} : { before }),
+    });
   }
 
   return { listKeptTestResults };

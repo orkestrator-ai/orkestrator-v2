@@ -85,7 +85,8 @@ const prompt = async (pipeline: BuildPipeline) =>
 describe("the pull request stage's test results", () => {
   test("gives the final result once and keeps only the warnings still true", async () => {
     const text = await prompt(build());
-    expect(text).toContain("46 tests passed, 0 failed, 1 skipped. 1 suite passed. 90 seconds.");
+    const result = "46 tests passed, 0 failed, 1 skipped. 1 suite passed. 90 seconds.";
+    expect(text.split(result)).toHaveLength(2);
     expect(text).toContain("Tried on a real phone");
     expect(text).not.toContain("Focused unit tests");
   });

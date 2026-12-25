@@ -1,11 +1,11 @@
 import { lazy, Suspense } from "react";
-import type { ListKeptTestResults } from "@orkestrator/protocol/kept-test-results";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { KeptTests } from "./use-kept-test-results";
 
 /** Few tickets have kept results, so what draws them loads when the tab opens. */
 const TicketTestResultsTab = lazy(() => import("./TicketTestResultsTab"));
 
-export function TicketKeptTests({ kept }: { kept: ListKeptTestResults }) {
+export function TicketKeptTests({ tests }: { tests: KeptTests }) {
   return (
     <Suspense
       fallback={
@@ -19,7 +19,7 @@ export function TicketKeptTests({ kept }: { kept: ListKeptTestResults }) {
         </div>
       }
     >
-      <TicketTestResultsTab kept={kept} />
+      <TicketTestResultsTab tests={tests} />
     </Suspense>
   );
 }

@@ -14,6 +14,7 @@ import {
 } from "@orkestrator/protocol/kept-test-results";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import {
+  changeTestCheckCommands,
   noTestsReason,
   ranNoTests,
   recordedTestRuns,
@@ -58,7 +59,10 @@ const FINISHED = new Set(["passed", "failed", "incomplete"]);
 export const commandRan = (command: Pick<KeptTestCommand, "status">): boolean =>
   FINISHED.has(command.status);
 
-function keptRun(run: TestedWork["runs"][number], checks: ReadonlySet<string>): KeptTestRun {
+function keptRun(
+  run: TestedWork["runs"][number],
+  isCheck: (runId: string, command: { id: string; command: string }) => boolean,
+): KeptTestRun {
   const [id, commands] = "plan" in run ? [run.id, run.results] : [run.runId, run.commands];
   return {
     id,
@@ -70,7 +74,7 @@ function keptRun(run: TestedWork["runs"][number], checks: ReadonlySet<string>): 
       status: command.status,
       exitCode: Number.isSafeInteger(command.exitCode) ? command.exitCode : null,
       durationMs: whole(command.durationMs),
-      ...(checks.has(`${id}\0${command.id}`) ? { check: true } : {}),
+      ...(isCheck(id, command) ? { check: true } : {}),
       tests: testCommandCountText(command),
     })),
   };
@@ -92,11 +96,15 @@ export function summarizeKeptTests(
   const { tests, runs } = testedWork(kind, snapshot);
   const listed = tests && (tests.items.length > 0 || tests.status === "finished");
   if (!listed && runs.length === 0) return undefined;
+  // An entry points only at its newest run, so an earlier one is known by its command.
+  const checkCommands = changeTestCheckCommands(tests);
   const checks = new Set<string>();
   for (const item of tests?.items ?? []) {
     if (item.kind === "check" && item.runId && item.commandId)
       checks.add(`${item.runId}\0${item.commandId}`);
   }
+  const isCheck = (runId: string, command: { id: string; command: string }) =>
+    checks.has(`${runId}\0${command.id}`) || checkCommands.has(command.command);
   const results = listed ? testResults(tests, runs) : undefined;
   const none = results !== undefined && ranNoTests(results);
   const reason = none ? noTestsReason(tests) : undefined;
@@ -114,7 +122,7 @@ export function summarizeKeptTests(
     facts: results ? testResultsFacts(results) : [],
     ...(none ? { ranNone: true } : {}),
     ...(reason ? { reason: safeText(redactOutput(reason), LIMITS.text) } : {}),
-    runs: runs.slice(-LIMITS.runs).map((run) => keptRun(run, checks)),
+    runs: runs.slice(-LIMITS.runs).map((run) => keptRun(run, isCheck)),
   };
 }
 
@@ -122,8 +130,9 @@ const outputSize = (command: KeptTestCommand): number =>
   Buffer.byteLength(command.output?.stdout ?? "") + Buffer.byteLength(command.output?.stderr ?? "");
 
 /**
- * `next` with what an earlier write already kept: the output, the names of an
- * environment that is gone, and runs its record has since dropped.
+ * `next` with what an earlier write already kept: the output, which commands
+ * were checks, the names of an environment that is gone, and runs its record
+ * has since dropped.
  */
 export function withKeptOutput(
   previous: KeptTestResults | undefined,
@@ -136,8 +145,12 @@ export function withKeptOutput(
     return {
       ...run,
       commands: run.commands.map((command) => {
-        const output = before.get(command.id)?.output;
-        return output && commandRan(command) ? { ...command, output } : command;
+        const earlier = before.get(command.id);
+        return {
+          ...command,
+          ...(earlier?.check ? { check: true } : {}),
+          ...(earlier?.output && commandRan(command) ? { output: earlier.output } : {}),
+        };
       }),
     };
   });

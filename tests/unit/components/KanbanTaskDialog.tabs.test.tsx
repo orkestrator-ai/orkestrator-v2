@@ -40,7 +40,10 @@ const setEnvironmentAutoMergeMock = mock(
 import * as realUseBuildPipeline from "@/hooks/useBuildPipeline";
 import * as realBackend from "@/lib/backend";
 import * as realKeptTestResults from "@/lib/backend/kept-test-results";
-import { keptTestResults } from "@/components/kanban/ticket-view/kept-test-results-fixture";
+import {
+  earlierKeptTestResults,
+  keptTestResults,
+} from "@/components/kanban/ticket-view/kept-test-results-fixture";
 import { kanbanTask } from "../../../apps/web/src/test/kanban-task";
 const realUseBuildPipelineSnapshot = { ...realUseBuildPipeline };
 const realBackendSnapshot = { ...realBackend };
@@ -60,7 +63,11 @@ mock.module("@/lib/backend", () => ({
 }));
 
 const listKeptTestResults = mock(
-  async (_projectId: string, _ticketId: string): Promise<ListKeptTestResults> => ({
+  async (
+    _projectId: string,
+    _ticketId: string,
+    _before?: string,
+  ): Promise<ListKeptTestResults> => ({
     results: [],
     retentionDays: 90,
   }),
@@ -405,6 +412,26 @@ describe("the ticket view's tabs", () => {
     expect(screen.getByTestId("ticket-notes-unavailable").textContent).toBe(
       "Its build was deleted. Its test results are kept.",
     );
+  });
+
+  test("earlier results load below the newest, and a failed read can be tried again", async () => {
+    listKeptTestResults.mockResolvedValueOnce({ ...keptTestResults(), nextBefore: "earlier" });
+    renderInAppCommandScope(<KanbanTaskDialog task={makeTask()} open onOpenChange={() => {}} />);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Test results" }), { button: 0 });
+    const results = within(await screen.findByTestId("ticket-test-results-tab"));
+    const more = () => results.queryByRole("button", { name: "Load earlier results" });
+
+    listKeptTestResults.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(more()!);
+    expect((await results.findByRole("alert")).textContent).toContain("could not be loaded");
+
+    listKeptTestResults.mockResolvedValueOnce(earlierKeptTestResults());
+    fireEvent.click(more()!);
+    expect(await results.findByText("31 tests passed, 0 failed, 0 skipped.")).toBeTruthy();
+    expect(results.getByText("46 tests passed, 0 failed, 1 skipped.")).toBeTruthy();
+    expect(listKeptTestResults).toHaveBeenLastCalledWith("project-1", "task-1", "earlier");
+    expect(results.queryByRole("alert") === null).toBe(true);
+    expect(more() === null).toBe(true);
   });
 
   test("a ticket without kept results, or an older backend, has no Test results tab", async () => {

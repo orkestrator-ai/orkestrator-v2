@@ -794,7 +794,11 @@ export const listKeptTestResultsCommand = defineCommand({
   since: 3,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ projectId: Schema.String, ticketId: Schema.String }),
+  args: Schema.Struct({
+    projectId: Schema.String,
+    ticketId: Schema.String,
+    before: Schema.optionalKey(Schema.String),
+  }),
   result: ListKeptTestResultsSchema,
   critical: [],
 });

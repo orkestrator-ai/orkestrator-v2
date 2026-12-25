@@ -9,7 +9,12 @@ import {
   unsettledChangeTests,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
-import { countText, ranNoTests, type TestResults } from "@orkestrator/protocol/test-results";
+import {
+  countText,
+  NO_TEST_RESULT_YET,
+  ranNoTests,
+  type TestResults,
+} from "@orkestrator/protocol/test-results";
 
 /**
  * `none` is grey: nothing ran, so there is nothing to call a pass. `open` needs
@@ -47,5 +52,6 @@ export function testStepRanNothing(
 export function testNodeDetail(state: ChangeTestState, results: TestResults): string {
   if (!hasTestResults(state)) return changeTestSizeText(state);
   const { tests } = results;
+  if (tests.kind === "none" && !ranNoTests(results)) return NO_TEST_RESULT_YET;
   return tests.kind === "unknown" ? "Number of tests unknown" : countText(tests);
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { KEPT_TEST_RESULTS_LIMITS } from "@orkestrator/protocol/kept-test-results";
 import { build, minute, testedReview, testRun } from "../work-history/test-support.js";
+import { KeptTestOutputReader } from "../work-history/index.js";
 import type { PendingTestOutput } from "./kept-test-results.js";
 import type { StorageService } from "./service.js";
 import { readStoredValue, storageInternals, withTemporaryStorage } from "./test-support.js";
@@ -82,7 +83,160 @@ function tested(overrides: Partial<BuildPipeline> = {}): BuildPipeline {
   } as Partial<BuildPipeline>);
 }
 
+/** Bun's last line, as the environment's output files hold it. */
+const output = (text: string) => ({
+  resultId: "x",
+  status: "passed" as const,
+  stdout: {
+    contentBase64: Buffer.from(text).toString("base64"),
+    totalBytes: Buffer.byteLength(text),
+    startOffset: 0,
+  },
+  stderr: null,
+});
+
+/** The row of a build whose record is gone. */
+const outputs = async (storage: StorageService) =>
+  (await list(storage))[0]?.runs[0]?.commands.map((command) => command.output);
+
+describe("before an environment is deleted", () => {
+  test("a build that finished before its tests were kept gets its row and its output", async () => {
+    await withProject(async (storage) => {
+      await save(storage, tested());
+      storageInternals(storage).repos.keptTestResults.deleteKeptTestResultsForProject("project-1");
+      expect(rows(storage)).toEqual({});
+      const reader = new KeptTestOutputReader(storage.keptTestResults, async () =>
+        output("27 passed\n"),
+      );
+      try {
+        await reader.captureEnvironment("environment-1", "project-1");
+      } finally {
+        reader.stop();
+      }
+      await storage.deleteBuildPipelinesByEnvironment("environment-1");
+      const kept = { stdout: "27 passed", stderr: "" };
+      expect(await outputs(storage)).toEqual([kept, kept]);
+    });
+  });
+
+  test("output that could not be read is asked for once more", async () => {
+    await withProject(async (storage) => {
+      let up = false;
+      const reader = new KeptTestOutputReader(storage.keptTestResults, async () => {
+        if (!up) throw new Error("not now");
+        return output("27 passed\n");
+      });
+      try {
+        await save(storage, tested());
+        await reader.idle();
+        up = true;
+        await reader.captureEnvironment("environment-1", "project-1");
+      } finally {
+        reader.stop();
+      }
+      await storage.deleteBuildPipelinesByEnvironment("environment-1");
+      const kept = { stdout: "27 passed", stderr: "" };
+      expect(await outputs(storage)).toEqual([kept, kept]);
+    });
+  });
+
+  test("a failed read never replaces output that was read", async () => {
+    await withProject(async (storage) => {
+      await save(storage, tested());
+      const at = { key: "build:pipeline-1", runId: "run-1", commandId: "command-0" };
+      storage.keptTestResults.addOutput(at, { stdout: "27 passed", stderr: "" });
+      storage.keptTestResults.addOutput(at, { stdout: "", stderr: "", missing: "unreadable" });
+      await storage.deleteBuildPipelinesByEnvironment("environment-1");
+      expect((await outputs(storage))?.[0]).toEqual({ stdout: "27 passed", stderr: "" });
+    });
+  });
+});
+
 describe("the kept test results", () => {
+  test("work deleted a month after it ended still expires 90 days after its end", async () => {
+    await withProject(async (storage) => {
+      const { keptTestResults, workHistory } = storageInternals(storage).repos;
+      const at = (days: number) => {
+        const now = () => new Date(Date.now() + days * DAY);
+        keptTestResults.now = now;
+        workHistory.now = now;
+      };
+      const ends = () =>
+        Object.entries(rows(storage))
+          .map(([key, row]) => [key, (row as { endedAt: string }).endedAt])
+          .sort();
+      await save(storage, tested());
+      const review = testedReview();
+      await storage.saveMultiReviewWorkflow(review.id, "environment-1", 1, review);
+      const ended = ends();
+      expect(ended.map(([key]) => key)).toEqual(["build:pipeline-1", "multi-review:review-1"]);
+
+      at(29);
+      await storage.deleteBuildPipelinesByEnvironment("environment-1");
+      await storage.deleteMultiReviewWorkflowsByEnvironment("environment-1");
+      expect(ends()).toEqual(ended);
+      at(88);
+      expect(await list(storage)).toHaveLength(2);
+      at(91);
+      expect(await list(storage)).toEqual([]);
+    });
+  });
+
+  test("more results than one page are all reachable, newest first", async () => {
+    await withProject(async (storage) => {
+      const ids = Array.from({ length: 11 }, (_, index) => `pipeline-${index + 1}`);
+      for (const id of ids) {
+        await save(storage, tested({ id }));
+        await storage.deleteBuildPipeline(id);
+      }
+      const read = (before?: string) =>
+        storage.keptTestResults.listKeptTestResults("project-1", "ticket-1", before);
+      const first = await read();
+      expect(first.results).toHaveLength(KEPT_TEST_RESULTS_LIMITS.page);
+      const second = await read(first.nextBefore);
+      expect(second.results).toHaveLength(1);
+      expect(second.nextBefore).toBeUndefined();
+      const found = [...first.results, ...second.results];
+      expect(found.map((entry) => entry.id).sort()).toEqual(ids.toSorted());
+      const ends = found.map((entry) => entry.endedAt!);
+      expect(ends).toEqual(ends.toSorted().toReversed());
+    });
+  });
+
+  test("the checks of an earlier run stay checks after a repair", async () => {
+    await withProject(async (storage) => {
+      await save(storage, tested({ phase: "reworking" }));
+      const { validationRun, changeTests } = tested();
+      await save(
+        storage,
+        tested({
+          validationRun: { ...validationRun!, id: "run-2", startedAt: minute(40) },
+          validationHistory: [
+            {
+              runId: "run-1",
+              iteration: 0,
+              status: "completed",
+              headRef: "a".repeat(40),
+              startedAt: validationRun!.startedAt,
+              commands: validationRun!.results,
+            },
+          ],
+          // The list now names only the newest run.
+          changeTests: {
+            ...changeTests!,
+            items: changeTests!.items.map((entry) => ({ ...entry, runId: "run-2" })),
+          },
+        }),
+      );
+      await storage.deleteBuildPipeline("pipeline-1");
+      const [kept] = await list(storage);
+      expect(kept!.runs.map((run) => run.commands.map((command) => command.check))).toEqual([
+        [undefined, true],
+        [undefined, true],
+      ]);
+    });
+  });
+
   test("a ticket still has its counts, times, exit codes and output after the deletion", async () => {
     await withProject(async (storage) => {
       const asked: PendingTestOutput[] = [];

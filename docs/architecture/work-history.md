@@ -104,30 +104,41 @@ each run its counts, duration, exit code and the end of its output.
 
 - **One row per piece of work**, written by the work history repository wherever
   it notes a save or a deletion. It expires with the work's record, 90 days after
-  the work ended, is swept by the same job and goes with its project. At most
-  1,000 rows are kept.
+  the work ended, is swept by the same job and goes with its project. Deleting
+  finished work later does not move its end. At most 1,000 rows are kept.
 - **Output is read when a command has ended**, not when the environment goes,
   because a stopped container cannot be read (`work-history/kept-test-output.ts`).
-  Deleting an environment stops its tests, then waits up to 15 seconds for
-  output that is still missing. Output that could not be read says so.
+  Deleting an environment stops its tests and first notes its stored work, so a
+  build that ended before this store existed gets its row while the files are
+  still there. It then waits up to 15 seconds for output that is missing, and
+  asks once more for output an earlier read failed to get. What the wait or a full
+  queue (500 commands) leaves without a result is marked as unreadable. A later
+  good read replaces that mark, and a failed read never replaces good output.
 - **Little is kept**: the last 4 KiB of each stream and 128 KiB for a piece of
   work, the oldest runs losing theirs first, in at most 20 runs of 40 commands.
-- **It is cleaned first** (`work-history/safe-output.ts`): secrets by shape,
-  assignments to names that end like a secret, long random runs and private keys
-  become `[redacted]`, and the source lines and diffs that runners print around a
-  failure are left out. Cleaning covers the last 64 KiB before anything is cut,
-  so a value is not kept because its name was cut off. Like all redaction by
-  shape it is best effort, which is why the size is small. Prompts and code never
-  belong here. The command line goes through the same `safe-command.ts`.
+- **Secrets are removed first** (`work-history/safe-output.ts`): secrets by shape,
+  whole cookie headers, assignments to names that say they hold a secret
+  (`DB_PASS`, `SECRET_KEY_BASE`), long random runs and private keys become
+  `[redacted]`. This covers the last 64 KiB before anything is cut, so a value is
+  not kept because its name was cut off. Like all redaction by shape it is best
+  effort.
+- **Only known lines are kept** (`work-history/known-output.ts`): what test
+  runners, compilers and formatters are known to print for a result or an error.
+  Any other line may be code or a prompt, so it shows as `…`, and so do the source
+  lines, diffs and listings around a failure. A tool this does not know keeps
+  little more than its counts; to keep more, add the shape of its lines there. The
+  command line goes through `safe-command.ts`, which works the same way.
 - **Failures never fail the work.** They log `kept-test-output.read-failed` or
   `kept-test-output.write-failed`, without any of the output.
 
-`list_kept_test_results` answers a ticket's rows, newest first, and only for
-work whose own record is gone: while it exists, the Test step shows more. The
-ticket view reads it when a ticket opens and then has a **Test results** tab
-(`TicketTestResultsTab.tsx`, loaded on demand). Each machine keeps the results
-of what it ran, so a ticket built on another machine has them there. A backend
-without the command has no tab.
+`list_kept_test_results` answers a ticket's rows, newest first and ten at a time,
+and only for work whose own record is gone: while it exists, the Test step shows
+more. While there are earlier rows the answer has `nextBefore`, which the next
+call passes as `before`. The ticket view reads the first page when a ticket opens
+and then has a **Test results** tab (`TicketTestResultsTab.tsx`, loaded on
+demand), whose **Load earlier results** button reads the next. Each machine keeps
+the results of what it ran, so a ticket built on another machine has them there.
+A backend without the command has no tab.
 
 ## A Multi Review with a Test step
 

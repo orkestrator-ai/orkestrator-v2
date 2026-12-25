@@ -6412,8 +6412,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:f50ba8b551cbd7a455734ed0d33f0df1de0a9ca69bb81afa368c5b6cd45bcaf8",
-      "resultDigest": "sha256:14229a10f2d640ba037ce0245b4be9c68fa7fbd42e448cba3f36f1f0e964f90c"
+      "argsDigest": "sha256:d3e62da3a7e85e2447c61b4f8eefdca6f6cebc8c85f6ffc2531208529a1ba1b5",
+      "resultDigest": "sha256:2f81b07ec7d12e2821b012f1b76e72099f3637c9eebb1b88db35642d2354f65e"
     },
     "list_machine_agent_accounts": {
       "domain": "accounts",

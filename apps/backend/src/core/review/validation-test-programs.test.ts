@@ -23,6 +23,9 @@ import {
 import { createValidationTestCaseScanner } from "./validation-test-cases.js";
 import { REVIEW_VALIDATION_TEST_COLLECTOR } from "./validation-test-collector.js";
 
+/** What `go test ./...` prints for a package without tests and one that passed. */
+const GO_MIXED = "?   \texample.com/a\t[no test files]\nok  \texample.com/b\t0.1s\n";
+
 const FIXTURES = path.join(import.meta.dir, "fixtures", "test-output");
 const STREAMS = ["stdout", "stderr"] as const;
 const recorded = (name: string, stream: (typeof STREAMS)[number]) =>
@@ -112,6 +115,70 @@ describe("totals", () => {
     expect(totals).toEqual({ passed: 14, failed: 0, skipped: 2 });
   });
 
+  test("Rust output shown for a test that passed is no failure", () => {
+    const shown = [
+      "successes:",
+      "",
+      "---- tests::prints stdout ----",
+      "hello",
+      "",
+      "successes:",
+      "    tests::prints",
+      "",
+    ];
+    const passed = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+    for (const progress of ["test tests::prints ... ok", "."]) {
+      const { totals, cases } = scan({
+        text: ["running 1 test", progress, "", ...shown, passed, ""].join("\n"),
+      });
+      expect(totals).toEqual({ passed: 1, failed: 0, skipped: 0 });
+      expect(cases.filter((entry) => entry.status === "failed")).toEqual([]);
+    }
+    const { totals, cases } = scan({
+      text: [
+        "running 2 tests",
+        "test tests::breaks ... FAILED",
+        "test tests::prints ... ok",
+        "",
+        ...shown,
+        "failures:",
+        "",
+        "---- tests::breaks stdout ----",
+        "thread 'tests::breaks' panicked at src/lib.rs:9:9:",
+        "",
+        "failures:",
+        "    tests::breaks",
+        "",
+        "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",
+        "",
+      ].join("\n"),
+    });
+    expect(totals).toEqual({ passed: 1, failed: 1, skipped: 0 });
+    expect(cases.find((entry) => entry.status === "failed")?.name).toBe("breaks");
+  });
+
+  test("a failing should_panic test is one failure under its own name", () => {
+    const { totals, cases } = scan({
+      text: [
+        "running 1 test",
+        "test tests::must_panic - should panic ... FAILED",
+        "",
+        "failures:",
+        "",
+        "---- tests::must_panic stdout ----",
+        "note: test did not panic as expected",
+        "",
+        "failures:",
+        "    tests::must_panic",
+        "",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",
+        "",
+      ].join("\n"),
+    });
+    expect(totals).toEqual({ passed: 0, failed: 1, skipped: 0 });
+    expect(cases.map((entry) => entry.name)).toEqual(["must_panic"]);
+  });
+
   test("a Rust program that crashed leaves a lower bound", () => {
     const { totals, lowerBound } = scan({
       text: `${cargo(3)}\nrunning 9 tests\ntest tests::one ... ok\n`,
@@ -175,6 +242,10 @@ describe("totals", () => {
     const passed = scan({ text: "ok  \texample.com/a\t0.1s\n" });
     expect(passed.cases).toEqual([]);
     expect(passed.ranNone).toBe(false);
+    // One package has no tests; how many the other ran is still not known.
+    const mixed = scan({ text: GO_MIXED });
+    expect(mixed.cases).toEqual([]);
+    expect(mixed.lowerBound).toBe(true);
   });
 
   test("a pytest failure in teardown is one failed test", () => {
@@ -197,7 +268,7 @@ describe("the detached collector", () => {
   });
 
   /** Runs the collector as the validation worker does: from its source alone. */
-  function collect(name: string | null) {
+  function collect(name: string | null, text = "All good.\n") {
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), "validation-programs-")));
     roots.push(root);
     const reportDir = path.join(root, "reports");
@@ -205,7 +276,7 @@ describe("the detached collector", () => {
     const streams = STREAMS.map((stream) => {
       const file = path.join(root, `${stream}.log`);
       if (name && existsSync(recorded(name, stream))) copyFileSync(recorded(name, stream), file);
-      else writeFileSync(file, name ? "" : "All good.\n");
+      else writeFileSync(file, name || stream === "stderr" ? "" : text);
       return file;
     });
     const options = {
@@ -238,5 +309,6 @@ describe("the detached collector", () => {
       source: "output",
     });
     expect(collect(null)).toBeNull();
+    expect(collect(null, GO_MIXED)).toBeNull();
   });
 });

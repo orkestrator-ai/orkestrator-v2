@@ -37,13 +37,20 @@ import type { StorageService } from "../storage/index.js";
 import { agentsMdBranchName, agentsMdRequestKey, type AgentsMdPrResult } from "../agents-md-pr.js";
 import {
   describeNodeAction,
+  isDeletionKind,
   NodeActionRequests,
   type NodeActionApproval,
   type NodeActionKind,
   type NodeActionRequest,
   type NodeActionTarget,
 } from "./node-action-requests.js";
-import { prepareDeletions, executeDeletions, deletionMail } from "./environment-deletions.js";
+import {
+  prepareDeletions,
+  executeDeletions,
+  deletionMail,
+  previewDeletion,
+  recheckDeletion,
+} from "./environment-deletions.js";
 import { executeAgentAccountSwitch } from "./node-account-switch.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
 import { receiveCollectedHomeReport } from "./home-status.js";
@@ -1298,7 +1305,7 @@ export class NodeCoordination {
       coordinatorTabId: by.coordinatorTabId,
       projectId: by.projectId,
     };
-    if (kind === "delete-environments") {
+    if (isDeletionKind(kind)) {
       // A retry of the same call answers with the first request, before any
       // probe: its warnings may have changed, the coordinator's choice has not.
       const replay = await this.actions.replayDeletionBatch({
@@ -1318,6 +1325,11 @@ export class NodeCoordination {
       kind === "delete-environments"
         ? await prepareDeletions(this.options, by.projectId, args.targets)
         : args.targets.map(cleanTarget);
+    if (kind === "delete-environment") {
+      // The review shows the same project and warnings for one as for several.
+      for (const [index, target] of targets.entries())
+        targets[index] = await previewDeletion(this.options, by.projectId, target);
+    }
     const workerQuestion =
       kind === "answer-worker-question" ? parseWorkerQuestionRelay(args.workerQuestion) : undefined;
     if (kind === "answer-worker-question" && !workerQuestion)
@@ -1454,8 +1466,15 @@ export class NodeCoordination {
   private async executeDeletion(request: NodeActionRequest) {
     const self = await this.options.nodes.selfIdentity();
     const done: string[] = [];
+    const gone: string[] = [];
     for (const target of request.targets) {
       if (!target.environmentId) throw new Error("A deletion target names its environment.");
+      const label = `“${target.environmentName ?? target.environmentId}” on ${target.nodeName}`;
+      const found = await recheckDeletion(this.options, request.requestedBy.projectId, target);
+      if (found === "gone") {
+        gone.push(label);
+        continue;
+      }
       if (target.nodeId === self) {
         await this.options.invoke("delete_environment", { environmentId: target.environmentId });
       } else {
@@ -1484,9 +1503,19 @@ export class NodeCoordination {
           throw error;
         }
       }
-      done.push(`“${target.environmentName ?? target.environmentId}” on ${target.nodeName}`);
+      done.push(label);
     }
-    return { code: "deleted", message: `Deleted ${done.join(", ")}.` };
+    // Another approved request can name the same environment.
+    if (!done.length)
+      return {
+        code: "already-gone",
+        message: `${gone.join(", ")} had already been deleted.`,
+        stale: true,
+      };
+    return {
+      code: "deleted",
+      message: `Deleted ${done.join(", ")}.${gone.length ? ` ${gone.join(", ")} had already been deleted.` : ""}`,
+    };
   }
 
   /**

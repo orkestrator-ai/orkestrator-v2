@@ -714,9 +714,11 @@ works across the nodes that node controls:
   `{nodeId, environmentId}` pairs. Use `self.nodeId` from `list_nodes` for this
   machine. Local and remote workers of this project can share a request.
   Project checkouts are excluded.
-- The user reviews one list of names, projects and machines. Running workers,
-  uncommitted changes and open PRs are marked as of the request. An unreadable
-  worktree shows unknown Git status. Cancel rejects the entire request.
+- The user reviews one list of names, projects and machines, which holds every
+  pending deletion request, single or batch, whenever each arrived. Running
+  workers, uncommitted changes and open PRs are marked as of the request. An
+  unreadable worktree shows unknown Git status. The user ticks one box and
+  presses one button to approve them all; Cancel rejects them all.
   Confirmation checks each worker again and deletes the verified ones. A
   worker that has since started, gained uncommitted changes or an open PR the
   review did not show is not deleted; its row fails with that reason. A

@@ -1156,6 +1156,24 @@ when an affected leaf cannot supply enough evidence. The model is in
   the request (`NodeActionRequests`, `unavailable`), refuses it with
   `route-unavailable` and lists the reason as `approvalUnavailable`; the
   client offers only a rejection.
+- Every pending deletion, single or batch, from every connected machine shares
+  one popup (`DeletionRequestsDialog`), whatever order the requests arrived in.
+  Other kinds keep their own popups, and deletions waiting behind one are still
+  shown together.
+  - Each environment is listed once with its project, machine and warnings,
+    even when two requests name it.
+  - The tick box covers what was listed when it was ticked. A request that
+    arrives later joins the list and clears it, so nothing is deleted that the
+    user had not seen. One press then approves every listed request on the
+    machine that holds it.
+  - A request with an `approvalUnavailable` reason, or whose environments could
+    all not be verified, is listed apart and can only be rejected. Cancel
+    rejects every listed request, those included.
+  - Approvals run side by side, at most four at a time for one machine
+    (`apps/web/src/lib/portal/deletion-requests.ts`), so a slow machine holds up
+    no other. Requests naming the same environment follow each other: the later
+    one finds it gone. One message reports the whole press and names each
+    environment that was not deleted, with the reason.
 - Batch deletions (`delete-environments`) check routes per target, so losing one
   route does not block the rest. This distinct kind keeps clients that cannot
   show the batch details from offering approval. The owner looks up each
@@ -1170,7 +1188,12 @@ when an affected leaf cannot supply enough evidence. The model is in
   (kept outcomes, the write in flight `outcome-unknown`, the rest
   `not-attempted`), sends its one mail and never replays a write. An approved
   single deletion a restart interrupted settles as `outcome-unknown`. One mail
-  lists all outcomes. A single deletion keeps its original route check.
+  lists all outcomes. A single deletion keeps its original route check. The
+  owner stores the same preview for it, reads the warnings again on approval and
+  refuses one the preview did not show. A single deletion the owner could not
+  read, or one stored by an older release, has no preview: its status is shown as
+  unknown and there is nothing to compare on approval. One whose environment has
+  already gone settles as `stale`.
 - A coordinator never creates a project on a leaf without asking.
   `request_project_on_node` (with an optional location and suggested files)
   creates a request the user reviews in the same copy dialog, where the

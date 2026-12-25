@@ -523,9 +523,9 @@ export class NodeActionRequests {
   }
 
   /**
-   * The batch a retry of the same deletion call already created: the same
-   * `requestId`, or without one an identical batch still pending from the
-   * same conversation. Only the coordinator's own choices are compared, so a
+   * The request a retry of the same deletion call already created: the same
+   * `requestId`, or for a batch without one an identical batch still pending
+   * from the same conversation. Only the coordinator's own choices are compared, so a
    * warning that changed since the first call cannot break a retry. A
    * `requestId` reused for a different batch is refused.
    */
@@ -536,7 +536,7 @@ export class NodeActionRequests {
     requestedBy: NodeActionRequest["requestedBy"];
     reason?: string;
   }): NodeActionRequest | null {
-    if (input.kind !== "delete-environments") return null;
+    if (!isDeletionKind(input.kind)) return null;
     const identity = batchIdentity(input);
     if (input.requestId) {
       const existing = this.requests.find((request) => request.requestId === input.requestId);
@@ -545,6 +545,7 @@ export class NodeActionRequests {
         throw new Error("Request ID was reused with a different payload");
       return structuredClone(existing);
     }
+    if (input.kind !== "delete-environments") return null;
     const pending = this.requests.find(
       (request) =>
         request.kind === "delete-environments" &&

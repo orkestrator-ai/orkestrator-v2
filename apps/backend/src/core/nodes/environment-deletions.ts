@@ -27,6 +27,13 @@ interface Address {
   environmentId: string;
 }
 
+/** The machine answered that the environment is not there. */
+class EnvironmentGoneError extends Error {
+  constructor() {
+    super("It no longer exists.");
+  }
+}
+
 /** Line breaks and other controls: an ID never carries them, and mail rows must not. */
 // oxlint-disable-next-line no-control-regex -- matching control characters is the point
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
@@ -101,7 +108,8 @@ async function directory(ctx: Context, projectId: string, targets: Address[]) {
       const env = await read<Environment | null>("get_environment").catch(() => {
         throw new Error("Could not verify the environment on this machine.");
       });
-      if (!env || env.id !== environmentId || env.projectId !== ownerId || env.projectHome === true)
+      if (!env) throw new EnvironmentGoneError();
+      if (env.id !== environmentId || env.projectId !== ownerId || env.projectHome === true)
         throw new Error("Not a worker in this project.");
       if (typeof env.name !== "string" || !env.name.trim() || env.name.length > 1024)
         throw new Error("Could not verify the environment name.");
@@ -166,6 +174,59 @@ function newRisk(
   if (now.openPr && !shown.openPr) return "It has an open pull request the review did not show.";
   if (now.running && !shown.running) return "It started running after the review.";
   return null;
+}
+
+/**
+ * A single request's target with its machine, project and warnings, read by
+ * the owner as for a batch. When the environment cannot be read, the target
+ * keeps its names and carries no warnings, and the review shows them as unknown.
+ */
+export async function previewDeletion(
+  ctx: Context,
+  projectId: string,
+  target: NodeActionTarget,
+): Promise<NodeActionTarget> {
+  if (!target.environmentId) return target;
+  const entry = { nodeId: target.nodeId, environmentId: target.environmentId };
+  const found = await directory(ctx, projectId, [entry])
+    .then((lookup) => lookup(entry))
+    .catch(() => null);
+  if (!found) return target;
+  const { nodeName, projectName } = found.target;
+  // `directory` names an unknown project by its ID, which tells the user nothing.
+  const named = projectName === projectId ? target : { ...target, projectName };
+  try {
+    const env = await found.worker();
+    return { ...named, nodeName, environmentName: env.name, deletion: await found.risks(env) };
+  } catch {
+    return named;
+  }
+}
+
+/**
+ * Check a single request's target again before its deletion, as a batch does.
+ * Throws on a warning the review did not show, and answers whether the
+ * environment has already gone. A target without a preview (an older record,
+ * or one that could not be read) has nothing to compare with.
+ */
+export async function recheckDeletion(
+  ctx: Context,
+  projectId: string,
+  target: NodeActionTarget,
+): Promise<"present" | "gone"> {
+  if (!target.deletion || !target.environmentId) return "present";
+  const entry = { nodeId: target.nodeId, environmentId: target.environmentId };
+  const { worker, risks } = (await directory(ctx, projectId, [entry]))(entry);
+  let env: Environment;
+  try {
+    env = await worker();
+  } catch (error) {
+    if (error instanceof EnvironmentGoneError) return "gone";
+    throw error;
+  }
+  const changed = newRisk(target.deletion, await risks(env));
+  if (changed) throw new Error(`${changed} Ask again to delete it.`);
+  return "present";
 }
 
 /**

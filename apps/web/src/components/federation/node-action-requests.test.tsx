@@ -9,7 +9,6 @@ import {
   mockToastError,
   mockToastLoading,
   mockToastSuccess,
-  mockToastWarning,
 } from "../../../../../tests/mocks/sonner";
 import {
   NODE_ACTION_REQUESTS_CHANGED_EVENT,
@@ -27,85 +26,11 @@ afterEach(() => {
   listenMock.mockImplementation(() => Promise.resolve(() => {}));
 });
 
-describe("CO-04 the user confirms a coordinator's deletion request", () => {
-  test("the dialog names node and environment; only Approve resolves it", async () => {
-    const resolved: Array<Record<string, unknown>> = [];
-    let pending = [
-      {
-        requestId: "req-1",
-        kind: "delete-environment",
-        targets: [
-          {
-            nodeId: "bk_leaf",
-            nodeName: "Build box",
-            environmentId: "e1",
-            environmentName: "feature-a",
-          },
-        ],
-        reason: "Remove feature-a, it is merged.",
-        state: "pending",
-      },
-    ];
-    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-      if (command === "list_node_action_requests") return pending;
-      if (command === "resolve_node_action_request") {
-        resolved.push(args);
-        pending = [];
-        return { ...args, state: "executed", result: { code: "deleted", message: "Deleted." } };
-      }
-      return undefined;
-    });
-    render(
-      <FederationProvider>
-        <NodeActionRequestsDialog />
-      </FederationProvider>,
-    );
-    const dialog = await screen.findByTestId("node-action-request");
-    expect(dialog.textContent).toContain("Delete “feature-a” on Build box?");
-    expect(dialog.textContent).toContain("Nothing happens unless you approve it");
-    expect(resolved).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "Delete on Build box" }));
-    await waitFor(() => expect(resolved).toEqual([{ requestId: "req-1", decision: "approve" }]));
-    await waitFor(() => expect(screen.queryByTestId("node-action-request") === null).toBe(true));
-  });
-
-  test("Reject closes the dialog immediately without a progress toast", async () => {
-    const resolved: Array<Record<string, unknown>> = [];
-    const decision = Promise.withResolvers<unknown>();
-    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-      if (command === "list_node_action_requests") {
-        return resolved.length
-          ? []
-          : [
-              {
-                requestId: "req-2",
-                kind: "delete-environment",
-                targets: [{ nodeId: "bk_self", nodeName: "this node", environmentId: "e2" }],
-                state: "pending",
-              },
-            ];
-      }
-      if (command === "resolve_node_action_request") {
-        resolved.push(args);
-        return decision.promise;
-      }
-      return undefined;
-    });
-    render(
-      <FederationProvider>
-        <NodeActionRequestsDialog />
-      </FederationProvider>,
-    );
-    await screen.findByTestId("node-action-request");
-    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
-    expect(screen.queryByTestId("node-action-request") === null).toBe(true);
-    expect(resolved).toEqual([{ requestId: "req-2", decision: "reject" }]);
-    expect(mockToastLoading).not.toHaveBeenCalled();
-    await act(async () => decision.resolve({ state: "rejected" }));
-    expect(mockToastSuccess).not.toHaveBeenCalled();
-    expect(mockToastWarning).not.toHaveBeenCalled();
-  });
-});
+/** Tick the box, then press the main button: the two clicks of a deletion. */
+function confirmDeletion() {
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: /^Delete \d+ environments?$/ }));
+}
 
 describe("an answered request does not hold the app while it runs", () => {
   const deletion = (requestId: string, environmentName: string) => ({
@@ -136,19 +61,23 @@ describe("an answered request does not hold the app while it runs", () => {
         <NodeActionRequestsDialog />
       </FederationProvider>,
     );
-    await screen.findByTestId("node-action-request");
-    fireEvent.click(screen.getByRole("button", { name: "Delete on this node" }));
+    await screen.findByTestId("deletion-requests");
+    confirmDeletion();
     // Closed while the deletion is still running.
-    expect(screen.queryByTestId("node-action-request") === null).toBe(true);
-    expect(mockToastLoading.mock.calls[0]?.[0]).toBe("Deleting “db-rationalization” on this node…");
+    expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
+    expect(mockToastLoading.mock.calls[0]?.[0]).toBe("Deleting 1 environment…");
     expect(mockToastSuccess).not.toHaveBeenCalled();
+    await waitFor(() => expect(pending).toEqual([]));
     await act(async () => finish(undefined));
     await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledTimes(1));
-    expect(mockToastSuccess.mock.calls[0]).toEqual(["Deleted.", { id: "toast-id" }]);
-    expect(screen.queryByTestId("node-action-request") === null).toBe(true);
+    expect(mockToastSuccess.mock.calls[0]).toEqual([
+      "Deleted 1 environment.",
+      { id: "toast-id", description: undefined },
+    ]);
+    expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
   });
 
-  test("an approval that could not execute replaces the progress toast with a warning", async () => {
+  test("an approval that could not execute replaces the progress toast with the reason", async () => {
     let pending = [deletion("req-warning", "busy-worker")];
     invokeMock.mockImplementation(async (command: string) => {
       if (command === "list_node_action_requests") return pending;
@@ -163,53 +92,15 @@ describe("an answered request does not hold the app while it runs", () => {
         <NodeActionRequestsDialog />
       </FederationProvider>,
     );
-    await screen.findByTestId("node-action-request");
-    fireEvent.click(screen.getByRole("button", { name: "Delete on this node" }));
-    await waitFor(() =>
-      expect(mockToastWarning).toHaveBeenCalledWith("Delete: failed", {
-        id: "toast-id",
-        description: "Environment is busy.",
-      }),
-    );
+    await screen.findByTestId("deletion-requests");
+    confirmDeletion();
+    await waitFor(() => expect(mockToastError).toHaveBeenCalledTimes(1));
+    expect(mockToastError.mock.calls[0]).toMatchObject([
+      "Deleted 0 of 1 environment",
+      { id: "toast-id", description: "“busy-worker” (this node): Environment is busy." },
+    ]);
     expect(mockToastLoading).toHaveBeenCalledTimes(1);
     expect(mockToastSuccess).not.toHaveBeenCalled();
-  });
-
-  test("a queued deletion is visible but needs its own confirmation while the first runs", async () => {
-    const resolved: unknown[] = [];
-    const firstDecision = Promise.withResolvers<unknown>();
-    let pending = [deletion("req-a", "first"), deletion("req-b", "second")];
-    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-      if (command === "list_node_action_requests") return pending;
-      if (command === "resolve_node_action_request") {
-        resolved.push(args);
-        pending = pending.filter((entry) => entry.requestId !== args.requestId);
-        return args.requestId === "req-a" ? firstDecision.promise : { state: "executed" };
-      }
-      return undefined;
-    });
-    render(
-      <FederationProvider>
-        <NodeActionRequestsDialog />
-      </FederationProvider>,
-    );
-    expect((await screen.findByTestId("node-action-request")).textContent).toContain("“first”");
-    fireEvent.click(screen.getByRole("button", { name: "Delete on this node" }));
-    expect(screen.getByTestId("node-action-request").textContent).toContain("“second”");
-    const nextDelete = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Delete on this node",
-    });
-    expect(nextDelete.disabled).toBe(true);
-    fireEvent.click(nextDelete);
-    expect(resolved).toEqual([{ requestId: "req-a", decision: "approve" }]);
-
-    fireEvent.click(screen.getByRole("checkbox", { name: "I confirm this deletion" }));
-    fireEvent.click(nextDelete);
-    expect(resolved).toEqual([
-      { requestId: "req-a", decision: "approve" },
-      { requestId: "req-b", decision: "approve" },
-    ]);
-    await act(async () => firstDecision.resolve({ state: "executed" }));
   });
 
   test("a request that could not be resolved comes back so the user can retry", async () => {
@@ -223,15 +114,16 @@ describe("an answered request does not hold the app while it runs", () => {
         <NodeActionRequestsDialog />
       </FederationProvider>,
     );
-    await screen.findByTestId("node-action-request");
-    fireEvent.click(screen.getByRole("button", { name: "Delete on this node" }));
-    expect(screen.queryByTestId("node-action-request") === null).toBe(true);
+    await screen.findByTestId("deletion-requests");
+    confirmDeletion();
+    expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
     await waitFor(() => expect(mockToastError).toHaveBeenCalledTimes(1));
     expect(mockToastError.mock.calls[0]?.[1]).toMatchObject({
       id: "toast-id",
-      description: "backend unreachable",
+      description: "“keep-me” (this node): not confirmed. backend unreachable",
     });
-    expect((await screen.findByTestId("node-action-request")).textContent).toContain("“keep-me”");
+    expect((await screen.findByTestId("deletion-requests")).textContent).toContain("keep-me");
+    expect(screen.getByRole("checkbox").getAttribute("data-state")).toBe("unchecked");
   });
 
   test("a late failure preserves file selections in the active approval and queues a retry", async () => {
@@ -261,7 +153,8 @@ describe("an answered request does not hold the app while it runs", () => {
         <NodeActionRequestsDialog />
       </FederationProvider>,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Delete on this node" }));
+    await screen.findByTestId("deletion-requests");
+    confirmDeletion();
     fireEvent.click(await screen.findByRole("checkbox", { name: "b.ts" }));
     await act(async () => firstDecision.reject(new Error("backend unreachable")));
     expect(screen.getByRole("checkbox", { name: "b.ts" }).getAttribute("data-state")).toBe(
@@ -276,7 +169,7 @@ describe("an answered request does not hold the app while it runs", () => {
         approval: { paths: ["a.ts", "b.ts"] },
       },
     ]);
-    expect((await screen.findByTestId("node-action-request")).textContent).toContain("“first”");
+    expect((await screen.findByTestId("deletion-requests")).textContent).toContain("first");
   });
 
   test("a lost decision reply keeps an accepted deletion hidden through failed reconciliation", async () => {
@@ -299,17 +192,18 @@ describe("an answered request does not hold the app while it runs", () => {
         <NodeActionRequestsDialog />
       </FederationProvider>,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Delete on this node" }));
+    await screen.findByTestId("deletion-requests");
+    confirmDeletion();
     list = () => refreshRead.promise;
     await act(async () => decision.reject(new Error("connection dropped")));
     expect(mockToastError).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("node-action-request") === null).toBe(true);
+    expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
     await act(async () => refreshRead.reject(new Error("still disconnected")));
-    expect(screen.queryByTestId("node-action-request") === null).toBe(true);
+    expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
 
     list = () => Promise.resolve([]);
     await act(async () => onChanged({ payload: undefined }));
-    expect(screen.queryByTestId("node-action-request") === null).toBe(true);
+    expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
   });
 });
 
@@ -349,7 +243,7 @@ test("pending coordinator approvals appear after stream resync without remount",
     for (const handler of handlers.get("native-event-stream-connected") ?? [])
       handler({ payload: undefined });
   });
-  expect((await screen.findByTestId("node-action-request")).textContent).toContain("Leaf");
+  expect((await screen.findByTestId("deletion-requests")).textContent).toContain("Leaf");
 });
 
 describe("the user picks which uncommitted changes a coordinator's worker gets", () => {

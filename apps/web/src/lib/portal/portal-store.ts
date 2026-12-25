@@ -710,7 +710,18 @@ export interface NodeActionRequestView {
    */
   approvalUnavailable?: string;
   /** `url`: the pull request an `update-agents-md` approval opened. */
-  result?: { code: string; message: string; url?: string };
+  result?: {
+    code: string;
+    message: string;
+    url?: string;
+    /** `delete-environments`: what happened to each target. */
+    deletions?: Array<{
+      nodeId: string;
+      environmentId: string;
+      status: "deleted" | "failed" | "outcome-unknown" | "not-attempted";
+      reason?: string;
+    }>;
+  };
 }
 
 /** Bind all steps of a review to the coordinator that stored it. */

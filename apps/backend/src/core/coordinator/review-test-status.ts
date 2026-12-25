@@ -3,6 +3,7 @@ import {
   multiReviewTestStepText,
   type MultiReviewTesting,
 } from "@orkestrator/protocol/multi-review";
+import { isReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 
 /** What a coordinator hears about the Test step of a Multi Review that tests after its fixes. */
 export interface ReviewTestNotice {
@@ -21,6 +22,11 @@ export function reviewTestNotice(snapshot: Record<string, unknown>): ReviewTestN
   return {
     ...(outcome ? { outcome } : {}),
     key: outcome ? `:tests:${testing.completedAt ?? outcome}` : "",
-    line: multiReviewTestStepText({ testing })!,
+    line: multiReviewTestStepText({
+      testing,
+      ...(isReviewValidationRun(snapshot.validationRun)
+        ? { validationRun: snapshot.validationRun }
+        : {}),
+    })!,
   };
 }

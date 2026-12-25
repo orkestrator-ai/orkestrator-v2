@@ -239,7 +239,9 @@ export function createTestProgramScanner(): TestProgramScanner {
       ? null
       : /^\s*Summary \[\s*[\d.]+s\]\s+(\d+)(?:\/\d+)? tests? run: (.+)$/.exec(body);
     if (!test && !summary) return false;
-    const state = stateFor("nextest\0" + prefix, () => ({ program: undefined as Program | undefined }));
+    const state = stateFor("nextest\0" + prefix, () => ({
+      program: undefined as Program | undefined,
+    }));
     if (!state) return true;
     if (test) {
       state.program ??= open("cargo");
@@ -268,8 +270,7 @@ export function createTestProgramScanner(): TestProgramScanner {
       named: undefined as { owner: string; name: string } | undefined,
       dots: undefined as string | undefined,
       failure: undefined as
-        | { path: string[]; owner: string | null; opened: boolean; lines: string[] }
-        | undefined,
+        { path: string[]; owner: string | null; opened: boolean; lines: string[] } | undefined,
       sawRule: false,
       /** Failures outside a test (`setUpClass`), which `Ran` leaves out. */
       outside: 0,
@@ -346,8 +347,7 @@ export function createTestProgramScanner(): TestProgramScanner {
       if (!/^Ran \d+ tests? in [\d.]+s$/.test(body)) return false;
     } else if (known.sawRule) {
       known.sawRule = false;
-      const failure =
-        /^(?:FAIL|ERROR): (\S+)(?: \((\w[\w.<>]*)\))?(?: .*)?$/.exec(body);
+      const failure = /^(?:FAIL|ERROR): (\S+)(?: \((\w[\w.<>]*)\))?(?: .*)?$/.exec(body);
       if (failure) {
         const { name, owner } = unittestId(failure[1]!, failure[2] ?? "");
         if (/^(?:setUp|tearDown)(?:Class|Module)$/.test(name)) known.outside++;

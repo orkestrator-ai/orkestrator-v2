@@ -8,6 +8,7 @@ import {
   multiReviewTestStepText,
   type MultiReviewTesting,
 } from "@orkestrator/protocol/multi-review";
+import { isReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import { summarizeTestResults } from "../test-selection/index.js";
 import { buildPipelineCriteriaReport } from "./criteria-report.js";
 
@@ -257,7 +258,11 @@ function testStepNext(
     ? workflow.addressFindingsSession
     : undefined;
   if (phase === "failed" || phase === "cancelled" || phase === "cancelling") return undefined;
-  const text = multiReviewTestStepText({ testing })?.slice(0, MAX_AUTOMATION_MESSAGE_CHARS);
+  const run = workflow.validationRun;
+  const text = multiReviewTestStepText({
+    testing,
+    ...(isReviewValidationRun(run) ? { validationRun: run } : {}),
+  })?.slice(0, MAX_AUTOMATION_MESSAGE_CHARS);
   if (isMultiReviewTestStep({ testing })) {
     return `${text}${autoPr && !testing.autoPrProblem ? " A PR session starts once they pass." : ""}`;
   }

@@ -99,8 +99,10 @@ export class WorkHistoryRepository {
 
   /** Records a build that a save just left finished; any other save does nothing. */
   async noteBuildSaved(record: PersistedBuildPipeline): Promise<void> {
-    if (buildHasEnded(phaseOf(record.snapshot))) {
-      await this.attempt("build", record.id, () => this.recordBuild(record));
+    const ended = buildHasEnded(phaseOf(record.snapshot));
+    if (ended) await this.attempt("build", record.id, () => this.recordBuild(record));
+    if (ended || !this.repos.keptTestResults.isSettled(record.snapshot)) {
+      await this.keepTests("build", record, ended ? (record.activityEndedAt ?? true) : false);
     }
   }
 
@@ -108,14 +110,19 @@ export class WorkHistoryRepository {
   async noteBuildsDeleted(records: readonly PersistedBuildPipeline[]): Promise<void> {
     for (const record of records) {
       await this.attempt("build", record.id, () => this.recordBuild(record));
+      await this.keepTests("build", record, true);
     }
   }
 
   async noteReviewSaved(record: PersistedMultiReviewWorkflow): Promise<void> {
-    if (reviewHasEnded(record.snapshot)) {
+    const ended = reviewHasEnded(record.snapshot);
+    if (ended) {
       await this.attempt("multi-review", record.id, () =>
         this.recordReview(record, record.updatedAt),
       );
+    }
+    if (ended || !this.repos.keptTestResults.isSettled(record.snapshot)) {
+      await this.keepTests("multi-review", record, ended ? record.updatedAt : false);
     }
   }
 
@@ -125,7 +132,23 @@ export class WorkHistoryRepository {
       if (!isRecord(value) || typeof value.id !== "string") continue;
       const record = value as unknown as PersistedMultiReviewWorkflow;
       await this.attempt("multi-review", record.id, () => this.recordReview(record));
+      await this.keepTests("multi-review", record, true);
     }
+  }
+
+  /**
+   * What its tests gave, kept apart from the record. `ended` is when the work
+   * ended, or true for work that ends with this call.
+   */
+  private keepTests(
+    kind: WorkKind,
+    record: { id: string; environmentId: string; projectId?: string; snapshot: unknown },
+    ended: string | boolean,
+  ): Promise<boolean> {
+    const endedAt = ended === true ? this.now().toISOString() : ended || null;
+    return this.attempt(kind, record.id, () =>
+      this.repos.keptTestResults.note(kind, record, record.snapshot, endedAt),
+    );
   }
 
   private async attempt(kind: WorkKind, id: string, write: () => Promise<void>): Promise<boolean> {
@@ -332,6 +355,7 @@ export class WorkHistoryRepository {
     const now = this.now().getTime();
     if (now - this.sweptAt < WORK_HISTORY_SWEEP_INTERVAL_MS) return;
     this.sweptAt = now;
+    this.repos.keptTestResults.sweep();
     const cutoff = this.cutoff();
     const owners = this.context.listStoreRowOwners(this.file())?.owners ?? [];
     const stored = owners.flatMap((owner) => this.heads(owner));

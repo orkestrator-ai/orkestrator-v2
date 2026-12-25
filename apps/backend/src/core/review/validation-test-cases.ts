@@ -993,7 +993,9 @@ export function collectValidationTests(
   if (files.size > 0) {
     let bytes = 0;
     summary.files = [];
-    const ordered = Array.from(files).sort((a, b) => Number(b[1].failed > 0) - Number(a[1].failed > 0));
+    const ordered = Array.from(files).sort(
+      (a, b) => Number(b[1].failed > 0) - Number(a[1].failed > 0),
+    );
     for (const [file, counts] of ordered) {
       const row: NonNullable<typeof summary.files>[number] = [
         file,

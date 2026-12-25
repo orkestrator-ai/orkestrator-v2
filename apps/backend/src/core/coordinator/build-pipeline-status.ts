@@ -20,7 +20,8 @@ import {
   pipelineBuildStop,
   pipelineBuildStopSummary,
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
-import { changeTestSizeText, isChangeTestState } from "@orkestrator/protocol/change-tests";
+import { isChangeTestState } from "@orkestrator/protocol/change-tests";
+import { buildTestResults, testResultsText } from "@orkestrator/protocol/test-results";
 import { isDeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import {
   buildPipelineCriteriaReport,
@@ -118,7 +119,11 @@ export function buildPipelineStatus(
     if (buildStop) delivery.push(boundedLine(pipelineBuildStopSummary(buildStop)));
     // What the Test step ran, for a build that tests after its fixes.
     const tests = isChangeTestState(snapshot.changeTests)
-      ? [boundedLine(`Tests: ran ${changeTestSizeText(snapshot.changeTests)}.`)]
+      ? [
+          boundedLine(
+            `Tests: ${testResultsText(buildTestResults(snapshot as unknown as BuildPipeline)!)}`,
+          ),
+        ]
       : [];
     const used = task.length + verification.length + tests.length + delivery.length;
     const criteria = criteriaNoticeLines(buildPipelineCriteriaReport(snapshot), MAX_DETAILS - used);

@@ -1,0 +1,261 @@
+import { describe, expect, test } from "bun:test";
+import type { PipelineValidationSummary } from "./build-pipeline-validation-summary.js";
+import { newChangeTestState, type ChangeTestItem, type ChangeTestState } from "./change-tests.js";
+import {
+  noTestsReason,
+  ranNoTests,
+  recordedTestRuns,
+  testCommandCount,
+  testCommandCountText,
+  testDurationText,
+  testResults,
+  testResultsText,
+  type TestCommandResult,
+} from "./test-results.js";
+
+const command = (
+  id: string,
+  extra: Partial<PipelineValidationSummary["commands"][number]> = {},
+): PipelineValidationSummary["commands"][number] => ({
+  id,
+  command: `run ${id}`,
+  status: "passed",
+  exitCode: 0,
+  durationMs: 30_000,
+  ...extra,
+});
+
+const counted = (
+  passed: number,
+  failed = 0,
+  skipped = 0,
+  files?: [string, number, number, number][],
+) => ({
+  testSummary: {
+    passed,
+    failed,
+    skipped,
+    source: "junit" as const,
+    ...(files ? { files } : {}),
+  },
+});
+
+const run = (
+  runId: string,
+  commands: PipelineValidationSummary["commands"],
+): PipelineValidationSummary => ({
+  runId,
+  iteration: 0,
+  status: "completed",
+  headRef: "a".repeat(40),
+  startedAt: "2026-12-25T10:00:00.000Z",
+  commands,
+});
+
+let nextId = 0;
+const item = (
+  kind: ChangeTestItem["kind"],
+  target: string,
+  ref: [string, string] | undefined,
+  extra: Partial<ChangeTestItem> = {},
+): ChangeTestItem => ({
+  id: `t${++nextId}`,
+  kind,
+  target,
+  addedBy: "build",
+  reason: "",
+  status: "passed",
+  ...(ref ? { runId: ref[0], commandId: ref[1] } : {}),
+  ...extra,
+});
+const state = (items: ChangeTestItem[], extra: Partial<ChangeTestState> = {}): ChangeTestState => ({
+  ...newChangeTestState(),
+  status: "finished",
+  items,
+  ...extra,
+});
+
+describe("test results", () => {
+  test("leads with the tests that ran, then suites, checks and time", () => {
+    const results = testResults(
+      state([
+        item("command", "run tests", ["r1", "test-01"]),
+        item("check", "lint", ["r1", "c1"]),
+        item("check", "format", ["r1", "c2"]),
+        item("check", "types", ["r1", "c3"]),
+      ]),
+      [
+        run("r1", [
+          command("test-01", counted(27)),
+          command("c1", { durationMs: 20_000 }),
+          command("c2", { durationMs: 20_000 }),
+          command("c3", { durationMs: 20_000 }),
+        ]),
+      ],
+    );
+    expect(testResultsText(results)).toBe(
+      "27 tests passed, 0 failed, 0 skipped. 1 suite and 3 checks passed. 90 seconds.",
+    );
+  });
+
+  test("a file that ran again after a fix is counted once, with its last result", () => {
+    const results = testResults(
+      state([
+        item("file", "src/a.test.ts", ["r1", "test-01"]),
+        item("file", "src/b.test.ts", ["r2", "test-01"]),
+      ]),
+      [
+        run("r1", [
+          command("test-01", {
+            status: "failed",
+            ...counted(10, 1, 0, [
+              ["src/b.test.ts", 3, 1, 0],
+              ["src/a.test.ts", 7, 0, 0],
+            ]),
+          }),
+        ]),
+        run("r2", [command("test-01", counted(4, 0, 0, [["src/b.test.ts", 4, 0, 0]]))]),
+      ],
+    );
+    expect(results.tests).toEqual({
+      kind: "counted",
+      passed: 11,
+      failed: 0,
+      skipped: 0,
+      atLeast: false,
+    });
+  });
+
+  test("a suite that ran again counts only its last run", () => {
+    const results = testResults(state([item("command", "cargo test", ["r2", "test-01"])]), [
+      run("r1", [command("test-01", { status: "failed", ...counted(45, 1) })]),
+      run("r2", [command("test-01", counted(46))]),
+    ]);
+    expect(results.tests).toMatchObject({ passed: 46, failed: 0 });
+  });
+
+  test("gives no total when an earlier run does not say what the repeated file gave", () => {
+    const results = testResults(
+      state([
+        item("command", "bun test", ["r1", "test-01"]),
+        item("file", "src/b.test.ts", ["r2", "test-01"]),
+      ]),
+      [
+        run("r1", [command("test-01", counted(10, 1))]),
+        run("r2", [command("test-01", counted(4))]),
+      ],
+    );
+    expect(results.tests).toEqual({ kind: "unknown", reason: "ran-again" });
+    expect(testResultsText(results)).toStartWith("The number of tests is unknown");
+  });
+
+  test("unknown, none and zero are different answers", () => {
+    const one = (extra: Partial<PipelineValidationSummary["commands"][number]>) =>
+      testResults(state([item("command", "make test", ["r1", "test-01"])]), [
+        run("r1", [command("test-01", extra)]),
+      ]);
+    expect(testResultsText(one({}))).toStartWith("The number of tests is unknown");
+    expect(ranNoTests(one({}))).toBe(false);
+    expect(testResultsText(one(counted(0)))).toStartWith("No tests ran.");
+    expect(ranNoTests(one(counted(0)))).toBe(true);
+    expect(testResultsText(one(counted(0, 0, 3)))).toStartWith(
+      "0 tests passed, 0 failed, 3 skipped.",
+    );
+  });
+
+  test("a command without a count makes the total a lower bound and says so", () => {
+    const results = testResults(
+      state([
+        item("command", "cargo test", ["r1", "test-01"]),
+        item("command", "make test", ["r1", "test-02"]),
+      ]),
+      [run("r1", [command("test-01", counted(5)), command("test-02")])],
+    );
+    expect(testResultsText(results)).toStartWith("At least 5 tests passed, 0 failed, 0 skipped.");
+    expect(testResultsText(results)).toContain("1 command did not say how many tests ran.");
+  });
+
+  test("a record without its runs reads unknown", () => {
+    const results = testResults(state([item("file", "a.test.ts", ["gone", "test-01"])]), []);
+    expect(results.tests).toEqual({ kind: "unknown", reason: "no-count" });
+    expect(results.missingRuns).toBe(true);
+  });
+
+  test("only checks is no test run, with the reason", () => {
+    const list = state([item("check", "lint", ["r1", "c1"])], {
+      submission: {
+        tests: [],
+        checks: ["lint"],
+        testFilesCommand: null,
+        fullSuiteCommand: null,
+        notCovered: [],
+        noTestsReason: "Only documentation changed.",
+      },
+    });
+    const results = testResults(list, [run("r1", [command("c1")])]);
+    expect(ranNoTests(results)).toBe(true);
+    expect(testResultsText(results)).toStartWith("No tests ran. 1 check passed.");
+    expect(noTestsReason(list)).toBe("Only documentation changed.");
+  });
+
+  test("a status this version does not know is named, not counted as passed", () => {
+    const results = testResults(
+      state([item("command", "cargo test", undefined, { status: "ran-no-tests" as never })]),
+      [],
+    );
+    expect(results.suites.passed).toBe(0);
+    expect(testResultsText(results)).toContain("1 ran no tests.");
+  });
+
+  test("a failure that is not the change's is named apart", () => {
+    const results = testResults(
+      state([
+        item("command", "suite", ["r1", "test-01"], { status: "failed", verdict: "unrelated" }),
+      ]),
+      [run("r1", [command("test-01", { status: "failed", ...counted(3, 1) })])],
+    );
+    expect(testResultsText(results)).toContain("1 failed without this change too.");
+  });
+});
+
+describe("one command's count", () => {
+  const result = (extra: Partial<TestCommandResult>): TestCommandResult => ({
+    ...command("x"),
+    ...extra,
+  });
+  test.each([
+    [counted(2, 1, 0), "2 tests passed, 1 failed, 0 skipped"],
+    [counted(0), "No tests ran"],
+    [{}, "Number of tests unknown"],
+    [{ testsRun: 12 }, "12 tests passed, 0 failed"],
+    [{ testsRun: 12, status: "failed" as const }, "Number of tests unknown"],
+    [{ status: "running" as const }, ""],
+    [
+      { testSummary: { ...counted(2).testSummary, lowerBound: true } },
+      "At least 2 tests passed, 0 failed, 0 skipped",
+    ],
+  ])("%j", (extra, text) => {
+    expect(testCommandCountText(result(extra))).toBe(text);
+  });
+
+  test("a partial summary of nothing is unknown, not none", () => {
+    expect(
+      testCommandCount(result({ testSummary: { ...counted(0).testSummary, partial: true } })).kind,
+    ).toBe("unknown");
+  });
+});
+
+test("the newest run replaces its own summary", () => {
+  const newest = { id: "r1", plan: {}, results: [] } as never;
+  expect(recordedTestRuns([run("r1", []), run("r0", [])], newest)).toHaveLength(2);
+});
+
+test.each([
+  [400, "under 1 second"],
+  [1_000, "1 second"],
+  [90_000, "90 seconds"],
+  [185_000, "3 minutes 5 seconds"],
+  [3_900_000, "1 hour 5 minutes"],
+])("%d ms", (ms, text) => {
+  expect(testDurationText(ms)).toBe(text);
+});

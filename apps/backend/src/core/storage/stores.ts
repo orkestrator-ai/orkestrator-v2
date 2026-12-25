@@ -210,6 +210,8 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "machine-load-history": { kind: "record" },
   // What finished builds and Multi Reviews left behind, one row each (`work-history.ts`).
   "work-history": { kind: "record", owner: ownerField("projectId") },
+  // What their tests gave, with the end of each command's output (`kept-test-results.ts`).
+  "kept-test-results": { kind: "record", owner: ownerField("projectId") },
   // Agent Capabilities (`capabilities.ts`): the command node's setups,
   // packages, operations and receipts; one row per record in each collection.
   capabilities: {

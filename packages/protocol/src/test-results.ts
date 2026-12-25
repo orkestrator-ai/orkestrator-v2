@@ -1,0 +1,383 @@
+/**
+ * What a Test step really ran: tests passed, failed and skipped, suites and
+ * checks, and how long they took. One reading for the Test step, the Notes, a
+ * pull request, a coordinator and the kept record, so they cannot disagree.
+ *
+ * The counts come from the commands that gave the list its results, never from
+ * the list: a list names files and suites, and one suite can hold a thousand
+ * tests. Unknown and zero stay apart. A command whose output held no count is
+ * reported as such, and a total is given only when it can be worked out.
+ *
+ * Browser-safe. See `docs/architecture/test-step.md`, "What the results say".
+ */
+import type { PipelineValidationSummary } from "./build-pipeline-validation-summary.js";
+import {
+  isPreExistingChangeTestFailure,
+  isSkippedTestFile,
+  type ChangeTestItem,
+  type ChangeTestState,
+} from "./change-tests.js";
+import type { ReviewValidationTestSummary } from "./review-validation-tests.js";
+import type { ReviewValidationResult, ReviewValidationRun } from "./review-validation.js";
+
+/** The part of a command's result that says what it ran; kept for earlier runs too. */
+export type TestCommandResult = Pick<
+  ReviewValidationResult,
+  "id" | "command" | "status" | "durationMs"
+> &
+  Partial<Pick<ReviewValidationResult, "executedCommand" | "testsRun" | "testSummary">>;
+
+export type TestCommandCount =
+  /** `skipped` is null when the runner said only how many tests ran. */
+  | { kind: "counted"; passed: number; failed: number; skipped: number | null; atLeast: boolean }
+  /** The runner said that it ran no test. */
+  | { kind: "none" }
+  /** It ran, and its output does not say how many tests. */
+  | { kind: "unknown" }
+  /** It has not finished, or never ran. */
+  | { kind: "not-run" };
+
+/** What one command's output says about its tests. */
+export function testCommandCount(result: TestCommandResult): TestCommandCount {
+  const summary = result.testSummary;
+  if (summary) {
+    const { passed, failed, skipped } = summary;
+    const atLeast =
+      summary.partial === true || summary.lowerBound === true || result.status === "incomplete";
+    if (passed + failed + skipped > 0) return { kind: "counted", passed, failed, skipped, atLeast };
+    return atLeast ? { kind: "unknown" } : { kind: "none" };
+  }
+  if (result.testsRun !== undefined) {
+    if (result.testsRun === 0) return { kind: "none" };
+    // Every test of a command that passed has passed; a failed one gives no split.
+    if (result.status === "passed") {
+      return {
+        kind: "counted",
+        passed: result.testsRun,
+        failed: 0,
+        skipped: null,
+        atLeast: false,
+      };
+    }
+  }
+  return result.status === "passed" || result.status === "failed" || result.status === "incomplete"
+    ? { kind: "unknown" }
+    : { kind: "not-run" };
+}
+
+const count = (value: number, one: string, many = `${one}s`): string =>
+  `${value.toLocaleString("en-US")} ${value === 1 ? one : many}`;
+
+/** "27 tests passed, 0 failed, 0 skipped"; a skip count nobody reported is left out. */
+export function testCountText(counts: {
+  passed: number;
+  failed: number;
+  skipped: number | null;
+  atLeast?: boolean;
+}): string {
+  const text = [
+    `${count(counts.passed, "test")} passed`,
+    `${counts.failed.toLocaleString("en-US")} failed`,
+    ...(counts.skipped === null ? [] : [`${counts.skipped.toLocaleString("en-US")} skipped`]),
+  ].join(", ");
+  return counts.atLeast ? `At least ${text}` : text;
+}
+
+/** One command's count for a table or a list. */
+export function testCommandCountText(result: TestCommandResult): string {
+  const counted = testCommandCount(result);
+  switch (counted.kind) {
+    case "counted":
+      return testCountText(counted);
+    case "none":
+      return "No tests ran";
+    case "unknown":
+      return "Number of tests unknown";
+    case "not-run":
+      return "";
+  }
+}
+
+type RecordedRun = ReviewValidationRun | PipelineValidationSummary;
+
+function commandsOf(run: RecordedRun): { runId: string; commands: readonly TestCommandResult[] } {
+  return "plan" in run
+    ? { runId: run.id, commands: run.results }
+    : { runId: run.runId, commands: run.commands };
+}
+
+/** A build's runs, oldest first: the ones it replaced, then the newest. */
+export function recordedTestRuns(
+  history: readonly PipelineValidationSummary[] | undefined,
+  newest: ReviewValidationRun | undefined,
+): RecordedRun[] {
+  const earlier = (history ?? []).filter((run) => run.runId !== newest?.id);
+  return newest ? [...earlier, newest] : earlier;
+}
+
+export interface TestResults {
+  /**
+   * `counted`: at least one command said how many tests it ran.
+   * `none`: no test ran. `unknown`: tests ran, and no total can be given.
+   */
+  tests:
+    | { kind: "counted"; passed: number; failed: number; skipped: number | null; atLeast: boolean }
+    | { kind: "none" }
+    | { kind: "unknown"; reason: "no-count" | "ran-again" };
+  /** Test commands that ran and gave no count. */
+  uncounted: number;
+  suites: { passed: number; failed: number };
+  checks: { passed: number; failed: number };
+  /** Failures the evidence says the change did not cause. */
+  preExisting: number;
+  /** Entries without a result. */
+  unfinished: number;
+  /** Files whose every test skipped itself. */
+  skippedFiles: number;
+  /** Results this version has no word of its own for, by status. */
+  other: Record<string, number>;
+  /** Running time of the commands that gave these results. */
+  durationMs: number;
+  /** Nothing is known of these runs any more, only what the list recorded. */
+  missingRuns: boolean;
+}
+
+/** A build's results, or undefined while its Test step has no list. */
+export function buildTestResults(pipeline: {
+  changeTests?: ChangeTestState | undefined;
+  validationHistory?: readonly PipelineValidationSummary[] | undefined;
+  validationRun?: ReviewValidationRun | undefined;
+}): TestResults | undefined {
+  return pipeline.changeTests
+    ? testResults(
+        pipeline.changeTests,
+        recordedTestRuns(pipeline.validationHistory, pipeline.validationRun),
+      )
+    : undefined;
+}
+
+const samePath = (reported: string, target: string): boolean => {
+  const file = reported.replaceAll("\\", "/").replace(/^(?:\.{1,2}\/)+/, "");
+  return file === target || target.endsWith(`/${file}`) || file.endsWith(`/${target}`);
+};
+
+interface Counted {
+  runIndex: number;
+  result: TestCommandResult;
+  suite: boolean;
+  count: Extract<TestCommandCount, { kind: "counted" }>;
+}
+
+/**
+ * Takes out of each earlier result the files that ran again in a later run,
+ * so a test repeated after a fix is counted once, with its last result.
+ * Returns false when an earlier result does not say what that file gave.
+ */
+function withoutRepeats(counted: Counted[], files: { target: string; runIndex: number }[]) {
+  let known = true;
+  for (const earlier of counted) {
+    const summary: ReviewValidationTestSummary | undefined = earlier.result.testSummary;
+    const listed = summary?.files ?? [];
+    const complete = summary?.files !== undefined && summary.filesOmitted !== true;
+    const taken = new Set<number>();
+    const take = (matches: (file: string) => boolean): boolean => {
+      let found = false;
+      listed.forEach(([file, passed, failed, skipped], index) => {
+        if (!matches(file)) return;
+        found = true;
+        if (taken.has(index)) return;
+        taken.add(index);
+        earlier.count.passed -= passed;
+        earlier.count.failed -= failed;
+        if (earlier.count.skipped !== null) earlier.count.skipped -= skipped;
+      });
+      return found;
+    };
+    for (const later of files) {
+      if (later.runIndex <= earlier.runIndex) continue;
+      if (take((file) => samePath(file, later.target)) || complete) continue;
+      const command = `${earlier.result.command}\n${earlier.result.executedCommand ?? ""}`;
+      if (earlier.suite || command.includes(later.target)) known = false;
+    }
+    // A JUnit report names files from the repository's root, so two of them agree.
+    if (summary?.source !== "junit") continue;
+    for (const later of counted) {
+      if (later.runIndex <= earlier.runIndex || later.result.testSummary?.source !== "junit")
+        continue;
+      const again = new Set((later.result.testSummary.files ?? []).map(([file]) => file));
+      take((file) => again.has(file));
+    }
+  }
+  return known;
+}
+
+/** What the runs behind a list's results ran, each test counted once. */
+export function testResults(state: ChangeTestState, runs: readonly RecordedRun[]): TestResults {
+  const order = new Map<string, number>();
+  const commands = new Map<string, TestCommandResult>();
+  runs.forEach((run, index) => {
+    const { runId, commands: results } = commandsOf(run);
+    order.set(runId, index);
+    for (const result of results) commands.set(`${runId}\0${result.id}`, result);
+  });
+  const results: TestResults = {
+    tests: { kind: "none" },
+    uncounted: 0,
+    suites: { passed: 0, failed: 0 },
+    checks: { passed: 0, failed: 0 },
+    preExisting: 0,
+    unfinished: 0,
+    skippedFiles: 0,
+    other: {},
+    durationMs: 0,
+    missingRuns: false,
+  };
+  const seen = new Set<string>();
+  const counted: Counted[] = [];
+  const files: { target: string; runIndex: number }[] = [];
+  let ranWithoutRecord = 0;
+  for (const item of state.items) {
+    tally(results, item);
+    if (!item.runId || !item.commandId) {
+      if (item.kind !== "check" && (item.status === "passed" || item.status === "failed"))
+        ranWithoutRecord++;
+      continue;
+    }
+    const key = `${item.runId}\0${item.commandId}`;
+    const result = commands.get(key);
+    const runIndex = order.get(item.runId);
+    if (item.kind === "file" && runIndex !== undefined && item.status !== "pending")
+      files.push({ target: item.target, runIndex });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!result || runIndex === undefined) {
+      results.missingRuns = true;
+      if (item.kind !== "check" && item.status !== "skipped" && item.status !== "pending")
+        ranWithoutRecord++;
+      results.durationMs += item.durationMs ?? 0;
+      continue;
+    }
+    results.durationMs += result.durationMs;
+    if (item.kind === "check") continue;
+    const own = testCommandCount(result);
+    if (own.kind === "unknown") results.uncounted++;
+    if (own.kind === "counted")
+      counted.push({ runIndex, result, suite: item.kind === "command", count: { ...own } });
+  }
+  results.uncounted += ranWithoutRecord;
+  if (!withoutRepeats(counted, files)) {
+    results.tests = { kind: "unknown", reason: "ran-again" };
+  } else if (counted.length > 0) {
+    const total = { passed: 0, failed: 0, skipped: 0 as number | null, atLeast: false };
+    for (const { count: own } of counted) {
+      total.passed += own.passed;
+      total.failed += own.failed;
+      total.skipped =
+        total.skipped === null || own.skipped === null ? null : total.skipped + own.skipped;
+      total.atLeast ||= own.atLeast;
+    }
+    results.tests = { kind: "counted", ...total, atLeast: total.atLeast || results.uncounted > 0 };
+  } else if (results.uncounted > 0) {
+    results.tests = { kind: "unknown", reason: "no-count" };
+  }
+  return results;
+}
+
+function tally(results: TestResults, item: ChangeTestItem): void {
+  if (item.kind !== "check" && isPreExistingChangeTestFailure(item)) results.preExisting++;
+  switch (item.status) {
+    case "passed":
+    case "failed":
+      if (item.kind === "command") results.suites[item.status]++;
+      if (item.kind === "check") results.checks[item.status]++;
+      return;
+    case "pending":
+    case "unfinished":
+      results.unfinished++;
+      return;
+    case "skipped":
+      if (isSkippedTestFile(item)) results.skippedFiles++;
+      return;
+    default: {
+      // A status of a newer version is named, never taken for a pass.
+      const status = String(item.status).replaceAll("-", " ");
+      results.other[status] = (results.other[status] ?? 0) + 1;
+    }
+  }
+}
+
+/** "90 seconds", "3 minutes 5 seconds". */
+export function testDurationText(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 1) return "under 1 second";
+  if (seconds < 120) return count(seconds, "second");
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return [
+      count(minutes, "minute"),
+      ...(seconds % 60 ? [count(seconds % 60, "second")] : []),
+    ].join(" ");
+  }
+  const rest = minutes % 60;
+  return [count(Math.floor(minutes / 60), "hour"), ...(rest ? [count(rest, "minute")] : [])].join(
+    " ",
+  );
+}
+
+/** The leading words: the tests that ran, or that none did or nobody knows. */
+export function testResultsHeadline(results: TestResults): string {
+  const { tests } = results;
+  if (tests.kind === "counted") return `${testCountText(tests)}.`;
+  if (tests.kind === "none") return "No tests ran.";
+  return tests.reason === "ran-again"
+    ? "The number of tests is unknown, because some ran again and an earlier run does not list them."
+    : "The number of tests is unknown: the output does not say how many ran.";
+}
+
+const list = (parts: string[]): string =>
+  parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? "");
+
+/** What else ran, and what gave no result; one sentence each. */
+export function testResultsFacts(results: TestResults): string[] {
+  const { suites, checks } = results;
+  const group = (status: "passed" | "failed") =>
+    list([
+      ...(suites[status] ? [count(suites[status], "suite")] : []),
+      ...(checks[status] ? [count(checks[status], "check")] : []),
+    ]);
+  const passed = group("passed");
+  const failed = group("failed");
+  return [
+    passed ? `${passed} passed.` : "",
+    failed ? `${failed} failed.` : "",
+    results.preExisting ? `${results.preExisting} failed without this change too.` : "",
+    results.tests.kind === "counted" && results.uncounted
+      ? `${count(results.uncounted, "command")} did not say how many tests ran.`
+      : "",
+    results.skippedFiles
+      ? `${count(results.skippedFiles, "test file")} skipped ${results.skippedFiles === 1 ? "itself" : "themselves"}.`
+      : "",
+    results.unfinished ? `${results.unfinished} without a result.` : "",
+    ...Object.entries(results.other).map(([status, value]) => `${value} ${status}.`),
+    results.durationMs > 0 ? `${sentence(testDurationText(results.durationMs))}.` : "",
+  ].filter(Boolean);
+}
+
+const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** "27 tests passed, 0 failed, 0 skipped. 1 suite and 3 checks passed. 90 seconds." */
+export function testResultsText(results: TestResults): string {
+  return [testResultsHeadline(results), ...testResultsFacts(results)].join(" ");
+}
+
+/** Why no test ran, in the words of whoever decided it; undefined when nobody said. */
+export function noTestsReason(state: ChangeTestState | undefined): string | undefined {
+  if (!state) return undefined;
+  const leftOut = state.items.find((item) => item.kind !== "check" && item.status === "skipped");
+  return state.submission?.noTestsReason ?? leftOut?.detail ?? state.notes[0];
+}
+
+/** Whether the step ended without running a single test, which is no pass. */
+export function ranNoTests(results: TestResults): boolean {
+  return results.tests.kind === "none" && results.unfinished === 0;
+}

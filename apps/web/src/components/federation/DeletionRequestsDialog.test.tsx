@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invoke } from "@/lib/native/backend";
 import { listen } from "@/lib/native/events";
@@ -70,6 +79,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setSystemTime();
   invokeMock.mockReset().mockResolvedValue(undefined);
   listenMock.mockReset().mockImplementation(async () => () => {});
 });
@@ -83,7 +93,7 @@ function mount(...requests: NodeActionRequestView[]) {
   );
   return screen.findByRole("alertdialog");
 }
-/** The owner's list changed: another request, a decision elsewhere, an expiry. */
+/** The owner's list changed: another request, or a decision elsewhere. */
 async function update(...requests: NodeActionRequestView[]) {
   pending = requests;
   await act(async () => onChanged({ payload: undefined }));
@@ -141,7 +151,9 @@ test("two clicks delete everything listed, with one message for the batch", asyn
   fireEvent.click(box());
   await press(3);
   await closed();
-  expect(decisions.map((entry) => entry.requestId).sort()).toEqual(["a", "b", "c"]);
+  await waitFor(() =>
+    expect(decisions.map((entry) => entry.requestId).sort()).toEqual(["a", "b", "c"]),
+  );
   // The slow machine does not hide what is known already.
   await waitFor(() =>
     expect(mockToastLoading.mock.calls.at(-1)?.[1]).toMatchObject({
@@ -150,12 +162,14 @@ test("two clicks delete everything listed, with one message for the batch", asyn
     }),
   );
   await act(async () => slow.resolve({ state: "executed" }));
-  expect(mockToastWarning.mock.calls).toMatchObject([
-    [
-      "Deleted 2 of 3 environments",
-      { id: "toast-id", description: "“a” (Site · Desk): Merge in progress" },
-    ],
-  ]);
+  await waitFor(() =>
+    expect(mockToastWarning.mock.calls).toMatchObject([
+      [
+        "Deleted 2 of 3 environments",
+        { id: "toast-id", description: "“a” (Site · Desk): Merge in progress" },
+      ],
+    ]),
+  );
   expect(mockToastSuccess).not.toHaveBeenCalled();
 });
 
@@ -175,11 +189,100 @@ test("a request that arrives after the tick joins the list and clears the box", 
   fireEvent.click(box());
   expect(screen.getByRole("status").textContent).toBe("");
   await press(2);
-  expect(decisions.map((entry) => entry.requestId)).toEqual(["a", "b"]);
+  await waitFor(() => expect(decisions.map((entry) => entry.requestId)).toEqual(["a", "b"]));
   await closed();
 });
 
-test("a request decided elsewhere or expired leaves the list, and the last one closes it", async () => {
+test("a blocked request that arrives after the tick, or can be approved again, clears the box", async () => {
+  const stuck = deletion("stuck", { approvalUnavailable: "Not controlled here." });
+  await mount(deletion("a"));
+  fireEvent.click(box());
+  await update(deletion("a"), stuck);
+  expect(ticked()).toBe(false);
+  expect(main(1).disabled).toBe(true);
+  fireEvent.click(box());
+  expect(ticked()).toBe(true);
+  // It was listed when the box was ticked, but not as one to delete.
+  await update(deletion("a"), deletion("stuck"));
+  expect(ticked()).toBe(false);
+  expect(main(2).disabled).toBe(true);
+  // One that can no longer be approved leaves less to delete, all of it seen.
+  fireEvent.click(box());
+  await update(deletion("a"), stuck);
+  expect(ticked()).toBe(true);
+  expect(main(1).disabled).toBe(false);
+});
+
+test("a blocked request for a listed environment points at its row and is rejected alone", async () => {
+  await mount(
+    deletion("a"),
+    deletion(
+      "again",
+      { approvalUnavailable: "Not controlled here.", reason: "Merged." },
+      { environmentId: "a", environmentName: "a" },
+    ),
+  );
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  const apart = screen.getByTestId("blocked-deletion");
+  expect(apart.textContent).toContain("Not controlled here.“Merged.”It names “a” (Desk), listed");
+  fireEvent.click(within(apart).getByRole("button", { name: "Reject this request" }));
+  await waitFor(() => expect(decisions).toEqual([{ requestId: "again", decision: "reject" }]));
+  expect(environments()).toEqual(["aSite · Desk"]);
+});
+
+describe("a request past its deadline", () => {
+  const hour = 60 * 60_000;
+  const lasting = (requestId: string, hours: number) =>
+    deletion(requestId, { expiresAt: new Date(Date.now() + hours * hour).toISOString() });
+
+  test("leaves an idle popup, and the last one closes it, with no event from its owner", async () => {
+    // The queue looks at its deadlines once a minute; the test runs that timer itself.
+    let look = () => {};
+    const realSetTimeout = globalThis.setTimeout;
+    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      ms?: number,
+    ) => {
+      if (ms !== 60_000) return realSetTimeout(run, ms);
+      look = run;
+      return undefined;
+    }) as typeof setTimeout);
+    try {
+      const [first, second] = [lasting("a", 1), lasting("b", 3)];
+      const start = Date.now();
+      await mount(first, second);
+      fireEvent.click(box());
+      pending = [second];
+      setSystemTime(start + 2 * hour);
+      await act(async () => look());
+      expect(environments()).toEqual(["bSite · Desk"]);
+      expect(ticked()).toBe(true);
+      pending = [];
+      setSystemTime(start + 4 * hour);
+      await act(async () => look());
+      expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
+      expect(decisions).toEqual([]);
+    } finally {
+      timer.mockRestore();
+    }
+  });
+
+  test("cannot be confirmed", async () => {
+    const start = Date.now();
+    await mount(lasting("a", 1), lasting("b", 3));
+    fireEvent.click(box());
+    pending = pending.slice(1);
+    setSystemTime(start + 2 * hour);
+    await press(2);
+    await closed();
+    await waitFor(() => expect(decisions).toEqual([{ requestId: "b", decision: "approve" }]));
+    await waitFor(() =>
+      expect(mockToastSuccess.mock.calls.at(-1)?.[0]).toBe("Deleted 1 environment."),
+    );
+  });
+});
+
+test("a request decided elsewhere leaves the list, and the last one closes it", async () => {
   await mount(deletion("a"), deletion("b"));
   fireEvent.click(box());
   await update(deletion("b"));

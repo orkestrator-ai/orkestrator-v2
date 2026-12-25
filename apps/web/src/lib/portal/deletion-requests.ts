@@ -30,7 +30,14 @@ export interface DeletionReview {
   /** How many of `rows` an approval deletes. */
   count: number;
   /** Requests that can only be rejected, with the reason. */
-  blocked: Array<{ request: NodeActionRequestView; reason: string; rows: DeletionRow[] }>;
+  blocked: Array<{
+    request: NodeActionRequestView;
+    reason: string;
+    /** Its environments that no row before it lists. */
+    rows: DeletionRow[];
+    /** The rows, here or in an earlier blocked request, that list the others. */
+    listed: DeletionRow[];
+  }>;
 }
 
 /** Names the window knows, for a record from before its owner sent them. */
@@ -49,12 +56,20 @@ function targetKey(request: NodeActionRequestView, target: DeletionTarget): stri
   );
 }
 
-function statusLabels(targets: DeletionTarget[]): Pick<DeletionRow, "warnings" | "skipped"> {
-  const previews = targets.flatMap((target) => target.deletion ?? []);
-  const verified = previews.filter((preview) => !preview.unavailable);
-  if (!verified.length && previews.length < targets.length) return { warnings: ["Status unknown"] };
-  const shown = verified.length ? verified : previews;
+/** Its owner could not verify it for review, so an approval skips it. */
+const isSkipped = (target: DeletionTarget) => !!target.deletion?.unavailable;
+
+/** `others`: what requests listed elsewhere read of the same environment. */
+function statusLabels(
+  targets: DeletionTarget[],
+  others: DeletionTarget[],
+): Pick<DeletionRow, "warnings" | "skipped"> {
+  const skipped = targets.every(isSkipped) ? targets[0]!.deletion!.unavailable : undefined;
   // Two requests can have read it at different times: show every warning.
+  const shown = [
+    ...targets.filter((target) => skipped || !isSkipped(target)),
+    ...others.filter((target) => !isSkipped(target)),
+  ].flatMap((target) => target.deletion ?? []);
   return {
     warnings: [
       shown.some((preview) => preview.running) ? "Running" : "",
@@ -64,20 +79,30 @@ function statusLabels(targets: DeletionTarget[]): Pick<DeletionRow, "warnings" |
           ? "Git status unknown"
           : "",
       shown.some((preview) => preview.openPr) ? "Open PR" : "",
+      // Its owner checks nothing before this deletion, whatever another request read.
+      targets.some((target) => !target.deletion) ? "Status unknown" : "",
     ].filter(Boolean),
-    ...(verified.length ? {} : { skipped: previews[0]!.unavailable }),
+    ...(skipped ? { skipped } : {}),
   };
 }
 
-function deletionRows(requests: NodeActionRequestView[], names: DeletionNames): DeletionRow[] {
+/** One row for each environment `requests` name; `all` adds the warnings other requests read. */
+function deletionRows(
+  requests: NodeActionRequestView[],
+  all: NodeActionRequestView[],
+  names: DeletionNames,
+): DeletionRow[] {
   const byKey = new Map<
     string,
     Array<{ request: NodeActionRequestView; target: DeletionTarget }>
   >();
-  for (const request of requests) {
+  const others = new Map<string, DeletionTarget[]>();
+  for (const request of all) {
     for (const target of request.targets) {
       const key = targetKey(request, target);
-      byKey.set(key, [...(byKey.get(key) ?? []), { request, target }]);
+      if (requests.includes(request))
+        byKey.set(key, [...(byKey.get(key) ?? []), { request, target }]);
+      else others.set(key, [...(others.get(key) ?? []), target]);
     }
   }
   return Array.from(byKey, ([key, entries]) => {
@@ -93,7 +118,10 @@ function deletionRows(requests: NodeActionRequestView[], names: DeletionNames): 
         "Unnamed environment",
       ...(projectName ? { projectName } : {}),
       nodeName: names.machine(target.nodeId) ?? target.nodeName,
-      ...statusLabels(entries.map((entry) => entry.target)),
+      ...statusLabels(
+        entries.map((entry) => entry.target),
+        others.get(key) ?? [],
+      ),
       reasons: Array.from(new Set(entries.flatMap((entry) => entry.request.reason ?? []))),
     };
   });
@@ -113,14 +141,21 @@ export function reviewDeletions(
   names: DeletionNames,
 ): DeletionReview {
   const approvable = requests.filter((request) => rejectOnlyReason(request) === null);
-  const rows = deletionRows(approvable, names);
+  const rows = deletionRows(approvable, requests, names);
+  // An environment has one row in the whole review; a later request points at it.
+  const byKey = new Map(rows.map((row) => [row.key, row]));
   return {
     approvable,
     rows,
     count: rows.filter((row) => !row.skipped).length,
     blocked: requests.flatMap((request) => {
       const reason = rejectOnlyReason(request);
-      return reason === null ? [] : [{ request, reason, rows: deletionRows([request], names) }];
+      if (reason === null) return [];
+      const named = deletionRows([request], requests, names);
+      const listed = named.flatMap((row) => byKey.get(row.key) ?? []);
+      const fresh = named.filter((row) => !byKey.has(row.key));
+      for (const row of fresh) byKey.set(row.key, row);
+      return [{ request, reason, rows: fresh, listed }];
     }),
   };
 }
@@ -164,32 +199,69 @@ function combined(results: TargetResult[]): TargetResult {
   );
 }
 
-/** At most this many approvals run at once for one machine's environments. */
-const PER_MACHINE = 4;
+/**
+ * An approval holds its HTTP request open until its deletions finish. A
+ * plain-HTTP browser allows about six connections per origin and the window's
+ * event streams hold two or more (docs/architecture/remote-gateway.md, "Browser
+ * connection capacity"), so the window sends at most this many at once.
+ */
+const MAX_APPROVALS = 2;
 
-/** Runs jobs of one key at most `limit` at a time; other keys never wait for them. */
-function createLanes(limit: number) {
-  const lanes = new Map<string, { active: number; waiting: Array<() => void> }>();
-  return async <T>(key: string, run: () => Promise<T>): Promise<T> => {
-    const lane = lanes.get(key) ?? { active: 0, waiting: [] };
-    lanes.set(key, lane);
-    // A finished job hands its place over, so `active` does not change then.
-    if (lane.active < limit) lane.active += 1;
-    else await new Promise<void>((resolve) => lane.waiting.push(resolve));
+/**
+ * Runs one job at a time for each machine and `limit` in all. Machines take
+ * turns: a free place goes to the job whose machines have waited longest.
+ */
+function createSlots(limit: number) {
+  const busy = new Set<string>();
+  const lastStart = new Map<string, number>();
+  let active = 0;
+  let starts = 0;
+  let waiting: Array<{ machines: string[]; start: () => void }> = [];
+  const startNext = () => {
+    while (active < limit) {
+      const last = (job: { machines: string[] }) =>
+        Math.max(0, ...job.machines.map((machine) => lastStart.get(machine) ?? 0));
+      const [job] = waiting
+        .filter(({ machines }) => !machines.some((machine) => busy.has(machine)))
+        .sort((a, b) => last(a) - last(b));
+      if (!job) return;
+      waiting = waiting.filter((entry) => entry !== job);
+      active += 1;
+      starts += 1;
+      for (const machine of job.machines) {
+        busy.add(machine);
+        lastStart.set(machine, starts);
+      }
+      job.start();
+    }
+  };
+  return async <T>(machines: string[], run: () => Promise<T>): Promise<T> => {
+    await new Promise<void>((start) => {
+      waiting.push({ machines, start });
+      startNext();
+    });
     try {
       return await run();
     } finally {
-      const next = lane.waiting.shift();
-      if (next) next();
-      else lane.active -= 1;
+      active -= 1;
+      for (const machine of machines) busy.delete(machine);
+      startNext();
     }
   };
 }
 
-function laneKey(request: NodeActionRequestView): string {
-  const machines = Array.from(new Set(request.targets.map((target) => target.nodeId)));
-  return JSON.stringify([request.owner, machines.sort((a, b) => a.localeCompare(b))]);
+/** Shared by every press in this window: a later popup's approvals wait their turn too. */
+const inSlot = createSlots(MAX_APPROVALS);
+
+/** The machines an approval deletes on; a skipped environment uses none. */
+function machinesOf(request: NodeActionRequestView): string[] {
+  const targets = request.targets.filter((target) => !isSkipped(target));
+  return Array.from(new Set(targets.map((target) => target.nodeId)));
 }
+
+/** An older owner's record, or one it could not read: it checks nothing before deleting. */
+const isUnchecked = (request: NodeActionRequestView) =>
+  request.targets.some((target) => !target.deletion);
 
 type Dismiss = (request: NodeActionRequestView) => ActionRequestDecision | undefined;
 
@@ -207,11 +279,13 @@ function claim(requests: NodeActionRequestView[], dismiss: Dismiss) {
 }
 
 /**
- * Approve every reviewed request on its own machine. They run side by side,
- * so a slow or failing machine holds up nothing else; only requests that name
- * the same environment follow each other, so it is deleted once. Reports the
- * outcomes so far after each request, and returns the final ones (none when
- * no request was still listed). Never rejects.
+ * Approve every reviewed request on its own machine, a few at a time, so a
+ * slow or failing machine holds up nothing else (`createSlots`). Requests that
+ * would delete the same environment follow each other, so it is deleted once,
+ * and one its owner checks first goes before one it does not: when the check
+ * refuses the deletion, the unchecked request is not sent and stays pending.
+ * Reports the outcomes so far after each request, and returns the final ones
+ * (none when no request was still listed). Never rejects.
  */
 export async function approveDeletions(
   review: Pick<DeletionReview, "approvable" | "rows">,
@@ -235,37 +309,56 @@ export async function approveDeletions(
         { row, ...(settled.length < found.length ? { status: "pending" } : combined(settled)) },
       ];
     });
+  /** Whether a checked request deleted the environment, once one was answered. */
+  const checked = new Map<string, boolean>();
   const record = (request: NodeActionRequestView, result: (t: DeletionTarget) => TargetResult) => {
     for (const target of request.targets) {
-      const found = results.get(targetKey(request, target))!;
-      found[found.indexOf(null)] = result(target);
+      const key = targetKey(request, target);
+      const found = results.get(key)!;
+      const settled = result(target);
+      // A request that skips it says least about it, so its reason comes last.
+      found[isSkipped(target) ? found.lastIndexOf(null) : found.indexOf(null)] = settled;
+      if (target.deletion && !isSkipped(target))
+        checked.set(key, checked.get(key) === true || settled.status === "deleted");
     }
   };
 
-  const inLane = createLanes(PER_MACHINE);
+  const send = async (request: NodeActionRequestView) => {
+    try {
+      const resolved = await resolveNodeActionRequest(
+        request.requestId,
+        "approve",
+        undefined,
+        request.owner,
+      );
+      record(request, (target) => targetResult(target, resolved));
+    } catch (error) {
+      // A lost reply looks like a refusal here, so neither is claimed.
+      record(request, () => ({ status: "unknown", reason: errorText(error) }));
+    }
+  };
+
   const lastFor = new Map<string, Promise<void>>();
-  const runs = claimed.map(({ request, handle }) => {
-    const keys = request.targets.map((target) => targetKey(request, target));
+  const ordered = [
+    ...claimed.filter(({ request }) => !isUnchecked(request)),
+    ...claimed.filter(({ request }) => isUnchecked(request)),
+  ];
+  const runs = ordered.map(({ request, handle }) => {
+    // One that skips an environment writes nothing there and waits for nobody.
+    const keys = request.targets
+      .filter((target) => !isSkipped(target))
+      .map((target) => targetKey(request, target));
     const earlier = keys.flatMap((key) => lastFor.get(key) ?? []);
-    const run = Promise.all(earlier).then(() =>
-      inLane(laneKey(request), async () => {
-        try {
-          const resolved = await resolveNodeActionRequest(
-            request.requestId,
-            "approve",
-            undefined,
-            request.owner,
-          );
-          record(request, (target) => targetResult(target, resolved));
-        } catch (error) {
-          // A lost reply looks like a refusal here, so neither is claimed.
-          record(request, () => ({ status: "unknown", reason: errorText(error) }));
-        } finally {
-          handle.finish();
-          onProgress(outcomes());
-        }
-      }),
-    );
+    const run = Promise.all(earlier).then(async () => {
+      if (isUnchecked(request) && keys.some((key) => checked.get(key) === false))
+        record(request, () => ({
+          status: "failed",
+          reason: "Not sent, because another request to delete it was not carried out.",
+        }));
+      else await inSlot(machinesOf(request), () => send(request));
+      handle.finish();
+      onProgress(outcomes());
+    });
     for (const key of keys) lastFor.set(key, run);
     return run;
   });

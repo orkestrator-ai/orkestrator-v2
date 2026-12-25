@@ -34,6 +34,7 @@ let listed: boolean;
 let watcher: ReturnType<typeof watchActionRequests> | null = null;
 let snapshots: ActionQueueSnapshot[];
 let timers: { ms: number; run: () => void; cleared: boolean }[];
+let clock: number;
 
 const fakeTimers: ActionRequestTimers = {
   set: (run, ms) => {
@@ -44,6 +45,7 @@ const fakeTimers: ActionRequestTimers = {
     const timer = handle === undefined ? undefined : timers[Number(handle) - 1];
     if (timer) timer.cleared = true;
   },
+  now: () => clock,
 };
 
 const empty: ActionQueueSnapshot = { pending: [], answering: new Set(), notices: [] };
@@ -71,6 +73,7 @@ beforeEach(() => {
   listed = true;
   snapshots = [];
   timers = [];
+  clock = Date.parse("2026-01-01T12:00:00Z");
   local = async () => [];
   remote = async () => [];
   listenMock.mockImplementation(async (name: string, handler) => {
@@ -244,4 +247,74 @@ test("a late read from before a disconnect cannot replace the retained snapshot"
   slow.resolve([]);
   await settle();
   expect(ids()).toEqual(["bk_build/first"]);
+});
+
+/** A request whose owner takes a decision for `ms` more. */
+const expiring = (requestId: string, ms: number) =>
+  row(requestId, { expiresAt: new Date(clock + ms).toISOString() });
+/** Let `ms` pass, then run the timer that is due. */
+function pass(ms: number) {
+  clock += ms;
+  const timer = timers.at(-1)!;
+  expect(timer).toMatchObject({ ms, cleared: false });
+  timer.run();
+}
+
+test("a request leaves the queue at its deadline, although nothing announces it", async () => {
+  local = async () => [expiring("soon", 5_000), expiring("later", 600_000), row("undated")];
+  await start();
+  await until(() => ids().length === 3);
+  local = async () => [row("undated")];
+  pass(5_000);
+  // Dropped before the owner answers, then the owner's list is read again.
+  expect(ids()).toEqual(["command/later", "command/undated"]);
+  await until(() => ids().length === 1);
+  expect(ids()).toEqual(["command/undated"]);
+});
+
+test("stopping the watcher clears its expiry timer", async () => {
+  local = async () => [expiring("soon", 5_000)];
+  await start();
+  await until(() => ids().length === 1);
+  watcher!.stop();
+  expect(timers.every((timer) => timer.cleared)).toBe(true);
+});
+
+test("a disconnected owner's requests expire too", async () => {
+  remote = async () => [expiring("kept", 90_000)];
+  await start();
+  await until(() => ids().length === 1);
+  connected = false;
+  await portalStore.refresh();
+  // Looked at every minute at least, so time spent asleep counts.
+  pass(60_000);
+  expect(ids()).toEqual(["bk_build/kept"]);
+  pass(30_000);
+  expect(ids()).toEqual([]);
+});
+
+test("an expired request gets no decision, even before its timer runs", async () => {
+  local = async () => [expiring("slept", 5_000), expiring("open", 600_000)];
+  await start();
+  await until(() => ids().length === 2);
+  clock += 60_000;
+  expect(watcher!.dismiss({ requestId: "slept" })).toBeUndefined();
+  expect(ids()).toEqual(["command/open"]);
+  expect(watcher!.dismiss({ requestId: "open" })).toBeDefined();
+});
+
+test("an owner whose clock is behind keeps its request until it stops listing it", async () => {
+  const late = expiring("late", -5_000);
+  local = async () => [late];
+  await start();
+  await until(() => ids().length === 1);
+  const before = timers.length;
+  // It asks again each minute: one timer when it wakes, one after the answer.
+  pass(60_000);
+  await until(() => timers.length === before + 2);
+  expect(ids()).toEqual(["command/late"]);
+  local = async () => [];
+  pass(60_000);
+  await until(() => ids().length === 0);
+  expect(timers.every((timer) => timer.cleared)).toBe(true);
 });

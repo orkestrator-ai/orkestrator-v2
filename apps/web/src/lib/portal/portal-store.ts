@@ -703,6 +703,8 @@ export interface NodeActionRequestView {
   projectHomeMessage?: ProjectHomeMessage;
   /** Why the user is asked although Settings lets coordinators act without asking. */
   askedBecause?: string;
+  /** When its owner stops accepting a decision. */
+  expiresAt?: string;
   state: string;
   /**
    * Why the owner cannot carry out an approval now (it no longer reaches a

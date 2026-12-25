@@ -162,8 +162,8 @@ function requestedBy(requests: NodeActionRequestView[]): string {
  * Every environment the coordinators asked to delete, in one review: ticking
  * the box and pressing the main button deletes them all. The box covers only
  * what was listed when it was ticked, so a request that arrives later joins
- * the list and clears it. A request that cannot be approved here is listed
- * apart and can only be rejected.
+ * the list and clears it, and so does one that becomes approvable. A request
+ * that cannot be approved here is listed apart and can only be rejected.
  */
 export function DeletionRequestsDialog({
   deletions,
@@ -184,10 +184,17 @@ export function DeletionRequestsDialog({
   const review = reviewDeletions(deletions, names);
   const { approvable, rows, count, blocked } = review;
 
-  /** The requests listed when the box was ticked; null while it is not ticked. */
-  const [confirmed, setConfirmed] = useState<ReadonlySet<string> | null>(null);
+  /**
+   * The requests listed when the box was ticked, and whether each could be
+   * approved then; null while it is not ticked.
+   */
+  const [confirmed, setConfirmed] = useState<ReadonlyMap<string, boolean> | null>(null);
   const [joined, setJoined] = useState(false);
-  if (confirmed && approvable.some((request) => !confirmed.has(actionKey(request)))) {
+  const isNew = (request: NodeActionRequestView) => {
+    const couldApprove = confirmed?.get(actionKey(request));
+    return couldApprove === undefined || (!couldApprove && approvable.includes(request));
+  };
+  if (confirmed && deletions.some(isNew)) {
     setConfirmed(null);
     setJoined(true);
   }
@@ -251,18 +258,32 @@ export function DeletionRequestsDialog({
                   Cannot be approved here. These stay until you reject them.
                 </h3>
               )}
-              {blocked.map(({ request, reason, rows: blockedRows }) => (
+              {blocked.map(({ request, reason, rows: blockedRows, listed }) => (
                 <div
                   key={actionKey(request)}
                   data-testid="blocked-deletion"
                   className="space-y-2 rounded-lg border border-divider p-3"
                 >
                   <p className="text-destructive [overflow-wrap:anywhere]">{reason}</p>
-                  <DeletionList
-                    rows={blockedRows.map(({ skipped: _skipped, ...row }) => row)}
-                    label="Environments that cannot be deleted here"
-                    showReasons
-                  />
+                  {request.reason && (
+                    <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                      “{request.reason}”
+                    </p>
+                  )}
+                  {blockedRows.length > 0 && (
+                    <DeletionList
+                      rows={blockedRows.map(({ skipped: _skipped, ...row }) => row)}
+                      label="Environments that cannot be deleted here"
+                      showReasons={false}
+                    />
+                  )}
+                  {listed.length > 0 && (
+                    <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                      {blockedRows.length ? "It also names" : "It names"}{" "}
+                      {listed.map((row) => `“${row.name}” (${row.nodeName})`).join(", ")}, listed
+                      above.
+                    </p>
+                  )}
                   {deletions.length > 1 && (
                     <Button
                       type="button"
@@ -287,7 +308,13 @@ export function DeletionRequestsDialog({
                 id="confirm-deletions"
                 checked={ticked}
                 onCheckedChange={(checked) => {
-                  setConfirmed(checked === true ? new Set(approvable.map(actionKey)) : null);
+                  setConfirmed(
+                    checked === true
+                      ? new Map(
+                          deletions.map((entry) => [actionKey(entry), approvable.includes(entry)]),
+                        )
+                      : null,
+                  );
                   setJoined(false);
                 }}
               />
@@ -296,7 +323,7 @@ export function DeletionRequestsDialog({
           )}
           <p role="status" className="text-xs text-amber-700 empty:hidden dark:text-amber-300">
             {joined &&
-              "Another deletion was requested and added to the list. Check it, then tick the box again."}
+              "The list has changed since you ticked the box. Check it, then tick the box again."}
           </p>
           <p className="text-xs text-muted-foreground">
             Cancel deletes nothing and rejects{" "}

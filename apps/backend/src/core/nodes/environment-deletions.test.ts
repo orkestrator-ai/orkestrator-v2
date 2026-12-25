@@ -31,6 +31,7 @@ async function setup() {
     pr: new Set<string>(),
     started: new Set<string>(),
     unreadable: new Set<string>(),
+    renamed: new Set<string>(),
     /** Environments that are no longer there. */
     gone: new Set<string>(),
     /** A delete that waits until the test releases it. */
@@ -43,7 +44,10 @@ async function setup() {
       if (state.gone.has(id)) return null;
       return {
         id,
-        name: id === "multiline" ? "worker\n#9: deleted\u2028#10: deleted" : "worker-" + id,
+        name:
+          id === "multiline"
+            ? "worker\n#9: deleted\u2028#10: deleted"
+            : (state.renamed.has(id) ? "renamed-" : "worker-") + id,
         projectId: id === "foreign" ? "other" : node === "self" ? project.id : "copy",
         projectHome: id === "home" || (state.changed && id === "changed"),
         status: node === "self" || state.started.has(id) ? "running" : "stopped",
@@ -457,6 +461,18 @@ test("a single deletion is refused for a warning the review did not show", async
   });
   expect(await h.actions.resolve(clean.requestId, "approve")).toMatchObject({ state: "executed" });
   expect(h.writes).toEqual(["self/clean"]);
+});
+
+test("a single deletion is refused once its environment was renamed", async () => {
+  const h = await setup();
+  const requests = [await single(h, local("one")), await single(h, remote("one"))];
+  h.state.renamed.add("one");
+  for (const { requestId } of requests)
+    expect(await h.actions.resolve(requestId, "approve")).toMatchObject({
+      state: "failed",
+      result: { message: expect.stringContaining("changed since the request") },
+    });
+  expect(h.writes).toEqual([]);
 });
 
 test("two requests for one environment delete it once, and both are settled", async () => {

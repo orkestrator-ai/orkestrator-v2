@@ -73,6 +73,24 @@ test("a single deletion has the same popup and tick box", async ({ page }, info)
   expect(await decisions(page)).toEqual(["worker-a"]);
 });
 
+for (const viewport of VIEWPORTS) {
+  test(`a blocked request points at the row that already lists its environment (${viewport.name})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const dialog = await open(page, "blocked-duplicate");
+    await expect(dialog.getByRole("listitem")).toHaveText([/worker-a/]);
+    const apart = dialog.getByTestId("blocked-deletion");
+    await expect(apart).toContainText("It names “worker-a” (Build box), listed above.");
+    await capture(page, `blocked-duplicate-${viewport.name}`);
+    await apart.getByRole("button", { name: "Reject this request" }).click();
+    await expect(apart).toHaveCount(0);
+    await expect(dialog.getByRole("heading")).toHaveText("Delete 1 environment?");
+    expect(await decision(page, "stuck")).toBe("reject");
+    expect(await decisions(page)).toEqual(["stuck"]);
+  });
+}
+
 for (const viewport of [...VIEWPORTS, { name: "landscape", width: 740, height: 360 }]) {
   test(`a long list scrolls while the tick box and buttons stay in reach (${viewport.name})`, async ({
     page,

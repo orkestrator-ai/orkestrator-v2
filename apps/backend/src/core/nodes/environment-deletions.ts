@@ -192,12 +192,18 @@ export async function previewDeletion(
     .then((lookup) => lookup(entry))
     .catch(() => null);
   if (!found) return target;
-  const { nodeName, projectName } = found.target;
+  const { nodeName, projectName, projectId: ownerId } = found.target;
   // `directory` names an unknown project by its ID, which tells the user nothing.
   const named = projectName === projectId ? target : { ...target, projectName };
   try {
     const env = await found.worker();
-    return { ...named, nodeName, environmentName: env.name, deletion: await found.risks(env) };
+    return {
+      ...named,
+      nodeName,
+      projectId: ownerId,
+      environmentName: env.name,
+      deletion: await found.risks(env),
+    };
   } catch {
     return named;
   }
@@ -205,8 +211,8 @@ export async function previewDeletion(
 
 /**
  * Check a single request's target again before its deletion, as a batch does.
- * Throws on a warning the review did not show, and answers whether the
- * environment has already gone. A target without a preview (an older record,
+ * Throws on a project, name or warning the review did not show, and answers
+ * whether the environment has already gone. A target without a preview (an older record,
  * or one that could not be read) has nothing to compare with.
  */
 export async function recheckDeletion(
@@ -216,7 +222,7 @@ export async function recheckDeletion(
 ): Promise<"present" | "gone"> {
   if (!target.deletion || !target.environmentId) return "present";
   const entry = { nodeId: target.nodeId, environmentId: target.environmentId };
-  const { worker, risks } = (await directory(ctx, projectId, [entry]))(entry);
+  const { target: current, worker, risks } = (await directory(ctx, projectId, [entry]))(entry);
   let env: Environment;
   try {
     env = await worker();
@@ -224,6 +230,10 @@ export async function recheckDeletion(
     if (error instanceof EnvironmentGoneError) return "gone";
     throw error;
   }
+  if (current.projectId !== target.projectId || env.name !== target.environmentName)
+    throw new Error(
+      "The project or environment changed since the request. Ask again to delete it.",
+    );
   const changed = newRisk(target.deletion, await risks(env));
   if (changed) throw new Error(`${changed} Ask again to delete it.`);
   return "present";

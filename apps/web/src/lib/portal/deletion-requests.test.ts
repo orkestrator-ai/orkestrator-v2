@@ -93,6 +93,43 @@ test("a missing status is unknown, and missing names come from what the window k
   ]);
 });
 
+test("a duplicate nothing was read for stays marked unknown beside a clean one", () => {
+  const unread = target("shared", { deletion: undefined });
+  const dirty = target("shared", { deletion: { ...clean, uncommitted: true } });
+  const labels = (...targets: Target[]) =>
+    reviewDeletions(
+      targets.map((entry, index) => request(String(index), [entry])),
+      names,
+    ).rows.map((row) => row.warnings);
+  expect(labels(target("shared"), unread)).toEqual([["Status unknown"]]);
+  expect(labels(unread, dirty)).toEqual([["Uncommitted changes", "Status unknown"]]);
+});
+
+test("an environment has one row, although blocked requests name it too", () => {
+  const blocked = { approvalUnavailable: "Not controlled here." };
+  const review = reviewDeletions(
+    [
+      request("free", [target("a")]),
+      request("one", [target("a", { deletion: { ...clean, openPr: true } }), target("b")], blocked),
+      request("two", [target("b")], blocked),
+    ],
+    names,
+  );
+  // What the blocked request read of it is shown on its one row.
+  expect(review.rows).toMatchObject([{ name: "a", warnings: ["Open PR"] }]);
+  expect(review.count).toBe(1);
+  expect(
+    review.blocked.map(({ request: { requestId }, rows, listed }) => [
+      requestId,
+      rows.map((row) => row.name),
+      listed.map((row) => row.name),
+    ]),
+  ).toEqual([
+    ["one", ["b"], ["a"]],
+    ["two", [], ["b"]],
+  ]);
+});
+
 test("requests that cannot be approved are apart; a skipped environment is not counted", () => {
   const unavailable = { ...clean, uncommitted: null, unavailable: "Machine unavailable." };
   const review = reviewDeletions(
@@ -120,8 +157,8 @@ test("a slow machine holds up no other, and progress names what is still running
   const progress: DeletionOutcome[][] = [];
   const done = approveDeletions(review, dismiss, (outcomes) => progress.push(outcomes));
   await flush();
-  // Four at a time on one machine; the other machine does not wait.
-  expect(ids()).toEqual(["slow-0", "slow-1", "slow-2", "slow-3", "fast"]);
+  // One at a time on one machine; the other machine does not wait.
+  expect(ids()).toEqual(["slow-0", "fast"]);
   reply("fast");
   await flush();
   expect(finished).toEqual(["fast"]);
@@ -134,12 +171,107 @@ test("a slow machine holds up no other, and progress names what is still running
   expect((await done).every((outcome) => outcome.status === "deleted")).toBe(true);
 });
 
+test("two approvals are open at once, and the machines take turns", async () => {
+  const on = (id: string, ...machines: string[]) =>
+    request(
+      id,
+      machines.map((nodeId) => target(id, { nodeId, nodeName: nodeId })),
+    );
+  const review = reviewDeletions(
+    [on("a1", "A"), on("a2", "A"), on("ab", "A", "B"), on("b1", "B"), on("c1", "C"), on("d1", "D")],
+    names,
+  );
+  const done = approveDeletions(review, dismiss, () => {});
+  await flush();
+  // The mixed request needs A, which is busy, and leaves B to the next one.
+  expect(ids()).toEqual(["a1", "b1"]);
+  // A second press shares the two places.
+  const later = approveDeletions(reviewDeletions([on("e1", "E")], names), dismiss, () => {});
+  await flush();
+  expect(ids()).toHaveLength(2);
+  const order = ["a1", "b1"];
+  for (const next of ["c1", "d1", "e1", "a2", "ab"]) {
+    reply(ids().at(-2)!);
+    await flush();
+    order.push(next);
+    // "ab" waits until both of its machines are free.
+    if (next !== "ab") expect(ids()).toEqual(order);
+  }
+  for (const id of ids()) reply(id);
+  await flush();
+  expect(ids()).toEqual(order);
+  reply("ab");
+  expect((await done).every((outcome) => outcome.status === "deleted")).toBe(true);
+  expect(await later).toHaveLength(1);
+});
+
+test("a request that skips an environment does not wait for the one deleting it", async () => {
+  const unavailable = { ...clean, uncommitted: null, unavailable: "Machine unavailable." };
+  const review = reviewDeletions(
+    [
+      request("first", [target("a")]),
+      request("batch", [
+        target("a", { deletion: unavailable }),
+        target("b", { nodeId: "build", nodeName: "Build" }),
+      ]),
+    ],
+    names,
+  );
+  const done = approveDeletions(review, dismiss, () => {});
+  await flush();
+  expect(ids()).toEqual(["first", "batch"]);
+  reply("batch", {
+    state: "failed",
+    result: {
+      deletions: [
+        { nodeId: "desk", environmentId: "a", status: "failed", reason: "Machine unavailable." },
+        { nodeId: "build", environmentId: "b", status: "deleted" },
+      ],
+    },
+  });
+  await flush();
+  reply("first", { state: "failed", result: { message: "Merge in progress" } });
+  // The request that tried says why, not the one that skipped it.
+  expect((await done).map(({ status, reason }) => [status, reason])).toEqual([
+    ["failed", "Merge in progress"],
+    ["deleted", undefined],
+  ]);
+});
+
+test.each([
+  ["refused", { state: "failed", result: { message: "It has uncommitted changes." } }, "failed"],
+  ["done", { state: "executed" }, "deleted"],
+] as const)(
+  "an unchecked request waits for the checked one, and is sent only when that is %s",
+  async (_name, answer, status) => {
+    const review = reviewDeletions(
+      [
+        request("unchecked", [target("shared", { deletion: undefined })]),
+        request("checked", [target("shared")]),
+      ],
+      names,
+    );
+    const done = approveDeletions(review, dismiss, () => {});
+    await flush();
+    expect(ids()).toEqual(["checked"]);
+    reply("checked", answer);
+    await flush();
+    expect(ids()).toEqual(status === "deleted" ? ["checked", "unchecked"] : ["checked"]);
+    if (status === "deleted") reply("unchecked");
+    expect(await done).toMatchObject([
+      status === "deleted" ? { status } : { status, reason: "It has uncommitted changes." },
+    ]);
+    // Read again from its owner, so one that was not sent is offered again.
+    expect(finished).toEqual(["checked", "unchecked"]);
+  },
+);
+
 test("requests naming one environment follow each other and report it once", async () => {
   const review = reviewDeletions(
     [
       request("first", [target("shared")]),
       request("second", [target("shared"), target("own")]),
-      request("third", [target("else")]),
+      request("third", [target("else", { nodeId: "build", nodeName: "Build" })]),
     ],
     names,
   );
@@ -166,13 +298,14 @@ test("requests naming one environment follow each other and report it once", asy
 
 test("each outcome keeps its own reason, and a lost reply is never called deleted or failed", async () => {
   const review = reviewDeletions(
-    ["ok", "busy", "gone", "lost"].map((id) => request(id, [target(id)])),
+    ["ok", "busy", "gone", "lost"].map((id) => request(id, [target(id, { nodeId: id })])),
     names,
   );
   const done = approveDeletions(review, dismiss, () => {});
   await flush();
   reply("ok");
   reply("busy", { state: "failed", result: { message: "Merge in progress" } });
+  await flush();
   reply("gone", { state: "stale", result: { message: "x" } });
   sent.find((entry) => entry.id === "lost")!.reply.reject(new Error("connection dropped"));
   expect((await done).map(({ status, reason }) => [status, reason])).toEqual([

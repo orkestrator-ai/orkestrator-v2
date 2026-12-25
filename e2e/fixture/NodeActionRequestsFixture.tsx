@@ -73,6 +73,14 @@ const scenarios: Record<string, unknown[]> = {
       },
     ),
   ],
+  // One blocked request names an environment that another request can delete.
+  "blocked-duplicate": [
+    deletion("free", [worker("worker-a")]),
+    deletion("stuck", [worker("worker-a")], {
+      reason: "It is merged.",
+      approvalUnavailable: "This machine cannot reach Build box. Reject it, then ask again.",
+    }),
+  ],
   many: Array.from({ length: 30 }, (_, index) =>
     deletion(`many-${index + 1}`, [
       worker(`review-environment-${index + 1}`, {

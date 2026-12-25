@@ -26,6 +26,7 @@ test.each([
   ["non-text files", { ...base, targets: [{ ...target, files: [1] }] }],
   ["a non-text reason", { ...base, reason: { text: "x" } }],
   ["a non-text route note", { ...base, approvalUnavailable: 1 }],
+  ["a non-text expiry", { ...base, expiresAt: 1 }],
   ["a malformed requester", { ...base, requestedBy: "p" }],
   [
     "AGENTS.md changes that are not a list",

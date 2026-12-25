@@ -1,13 +1,4 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  mock,
-  setSystemTime,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invoke } from "@/lib/native/backend";
 import { listen } from "@/lib/native/events";
@@ -236,35 +227,24 @@ describe("a request past its deadline", () => {
     deletion(requestId, { expiresAt: new Date(Date.now() + hours * hour).toISOString() });
 
   test("leaves an idle popup, and the last one closes it, with no event from its owner", async () => {
-    // The queue looks at its deadlines once a minute; the test runs that timer itself.
-    let look = () => {};
-    const realSetTimeout = globalThis.setTimeout;
-    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
-      run: () => void,
-      ms?: number,
-    ) => {
-      if (ms !== 60_000) return realSetTimeout(run, ms);
-      look = run;
-      return undefined;
-    }) as typeof setTimeout);
-    try {
-      const [first, second] = [lasting("a", 1), lasting("b", 3)];
-      const start = Date.now();
-      await mount(first, second);
-      fireEvent.click(box());
-      pending = [second];
-      setSystemTime(start + 2 * hour);
-      await act(async () => look());
-      expect(environments()).toEqual(["bSite · Desk"]);
-      expect(ticked()).toBe(true);
-      pending = [];
-      setSystemTime(start + 4 * hour);
-      await act(async () => look());
-      expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
-      expect(decisions).toEqual([]);
-    } finally {
-      timer.mockRestore();
-    }
+    // The queue wakes at the next deadline. The clock stands still 20 ms before
+    // one, so the queue looks again every 20 ms until the test moves the clock.
+    // No spy on `setTimeout`: Testing Library takes one for fake timers.
+    const start = Date.now();
+    setSystemTime(start);
+    const [first, second] = [lasting("a", 1), lasting("b", 3)];
+    setSystemTime(start + hour - 20);
+    await mount(first, second);
+    fireEvent.click(box());
+    expect(environments()).toEqual(["aSite · Desk", "bSite · Desk"]);
+    pending = [second];
+    setSystemTime(start + 3 * hour - 20);
+    await waitFor(() => expect(environments()).toEqual(["bSite · Desk"]));
+    expect(ticked()).toBe(true);
+    pending = [];
+    setSystemTime(start + 3 * hour);
+    await closed();
+    expect(decisions).toEqual([]);
   });
 
   test("cannot be confirmed", async () => {

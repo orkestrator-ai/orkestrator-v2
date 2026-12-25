@@ -243,7 +243,7 @@ export function DeletionRequestsDialog({
           aria-label="Requested deletions"
           // Focusable, so the keyboard can scroll a long list.
           tabIndex={0}
-          className="flex min-h-24 flex-1 flex-col gap-3 overflow-y-auto rounded-lg text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-h-24 flex-1 flex-col gap-3 overflow-y-auto rounded-lg text-sm focus-hairline"
         >
           {oneReason && (
             <p className="text-muted-foreground [overflow-wrap:anywhere]">“{reasons[0]}”</p>

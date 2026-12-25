@@ -304,6 +304,95 @@ describe("which checks are required", () => {
     expect(targets(next.state)).toContain("src/skips.test.ts");
   });
 
+  describe("a change that edits the test rules", () => {
+    const FILE = "src/live.test.ts";
+    const waiver = JSON.stringify({
+      runners: [
+        { files: [FILE], command: null, reason: "it needs a Mac" },
+        { files: ["src/**"], command: "run {files}" },
+      ],
+    });
+    const editing = (rules: string | null, base: string | null, tests = [FILE]) =>
+      scanOf(
+        {
+          changedFiles: [
+            { path: "src/app.ts", deleted: false },
+            { path: ".orkestrator-change-tests.json", deleted: false },
+          ],
+          direct: tests.map((file) => ({ file, via: "src/app.ts", reason: "imports" as const })),
+          config: { rules, scheduler: null },
+          baseConfig: { rules: base, scheduler: null },
+        },
+        tests,
+      );
+
+    test("cannot keep a test off its first list", () => {
+      const scan = editing(waiver, null);
+      for (const files of [[FILE], ["src/app.test.ts"]]) {
+        const { state } = checkTestList({ state: required(list(files)), scan });
+        expect(targets(state)).toContain(FILE);
+        expect(state.notCovered.join()).not.toContain("it needs a Mac");
+        expect(state.notes.join()).toContain(`so they stay on the list: ${FILE}`);
+        // It runs the way the project runs its other files.
+        const planned = planTestRun({
+          state,
+          scan,
+          config: parseChangeTestConfig(scan.config),
+          listDirectory: "lists",
+        })!;
+        expect(planned.plan.commands.map(({ command }) => command).join("\n")).toMatch(
+          /^run .*src\/live\.test\.ts/m,
+        );
+        runAll(state, scan, undefined, () => report({ [FILE]: "skipped" }));
+        expect(unsettledChangeTests(state).map((item) => item.target)).toContain(FILE);
+      }
+    });
+
+    test("still leaves out what the target branch's rules leave out", () => {
+      const { state } = checkTestList({
+        state: required(list(["src/app.test.ts"])),
+        scan: editing(waiver, waiver),
+      });
+      expect(targets(state)).toEqual(["src/app.test.ts"]);
+      expect(state.notCovered).toContain(`${FILE}: not run, because it needs a Mac.`);
+    });
+
+    test("cannot call its code documentation", () => {
+      const rules = JSON.stringify({ documentation: { files: ["**"], checks: [] } });
+      const { state } = checkTestList({
+        state: required(list(["src/app.test.ts"])),
+        scan: editing(rules, null),
+      });
+      expect(targets(state)).toEqual(["src/app.test.ts", FILE]);
+    });
+
+    test("cannot drop a project check that failed", () => {
+      const base = JSON.stringify({ checks: ["lint", "types"] });
+      const files = ["src/app.test.ts"];
+      const before = scanOf({ config: { rules: base, scheduler: null } }, files);
+      const { state } = checkTestList({
+        state: required(list(files, { checks: [] })),
+        scan: before,
+      });
+      runAll(state, before, (command) =>
+        command === "types" ? { status: "failed", exitCode: 1 } : {},
+      );
+      const next = checkTestList({
+        state,
+        scan: editing(JSON.stringify({ checks: ["lint"] }), base, files),
+      });
+      expect(targets(next.state, "check")).toEqual(["lint", "types"]);
+    });
+
+    test("keeps the earlier behaviour for a build that started before these rules", () => {
+      const { state } = checkTestList({
+        state: handed(list(["src/app.test.ts"])),
+        scan: editing(waiver, null),
+      });
+      expect(targets(state)).toEqual(["src/app.test.ts"]);
+    });
+  });
+
   test("a change that is not documentation goes on without a test only with a recorded reason", () => {
     const styles = scanOf({
       changedFiles: [{ path: "src/app.css", deleted: false }],

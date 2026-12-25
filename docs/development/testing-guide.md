@@ -131,10 +131,10 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   `e2e/preview/`) are never run by file. The unit tests beside them are.
 - Tests that run only when an environment variable turns them on (live
   provider, Docker and benchmark files) are never run by file either, and are
-  reported as not covered. A listed file that skips every test blocks the
-  build, so add a new file of this kind to that `runners` entry in the commit
-  that adds the file. Once such a file has blocked, editing the rules in the
-  same change does not release it; only the user can
+  reported as not covered. Add a new file of this kind to that `runners` entry
+  in the commit that adds the file. The entry counts for later changes, once it
+  is on the target branch. In the change that adds it the file still runs,
+  blocks when it skips every test, and only the user can let it pass
   ([Accepting a check](../architecture/test-step.md#accepting-a-check)).
 
 A Build or Fix step lists the tests that own its change, and the browser specs

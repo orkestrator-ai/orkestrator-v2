@@ -292,6 +292,21 @@ describe("a build that tests after its fixes", () => {
     });
   });
 
+  test("a build whose own rules leave a test out from the start stops and names that test", async () => {
+    const repo = repository(["src/live.test.ts"]);
+    repo.outcomes.set("src/live.test.ts", "skips-itself");
+    repo.rules = JSON.stringify({
+      runners: [{ files: ["src/live.test.ts"], command: null, reason: "it needs an account" }],
+    });
+    repo.changed.push(".orkestrator-change-tests.json");
+    await withNewOrderBuild(repo, async (build) => {
+      const stopped = await build.until(paused);
+      expect(item(stopped, "src/live.test.ts")!.status).toBe("skipped");
+      expect(stopped.error).toContain("src/live.test.ts");
+      expect(stages(stopped)).not.toContain("verify");
+    });
+  });
+
   test("a file that keeps skipping itself never reaches Verify", async () => {
     const repo = repository(["src/live.test.ts"]);
     repo.outcomes.set("src/live.test.ts", "skips-itself");

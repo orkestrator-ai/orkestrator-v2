@@ -186,8 +186,13 @@ plan and a record to save.
   `notCovered`.
 - **A file whose every test skipped itself** tested nothing, so it blocks like
   a test without a result. Fix makes it run. A `runners` rule with
-  `command: null` and a reason reports such a file as not covered, but not when
-  the change itself edits the rules: only the user can let that one pass.
+  `command: null` and a reason reports such a file as not covered.
+- **A change cannot waive its own tests.** When it edits the rules, a
+  `command: null` runner counts only for files the merge base's rules leave out
+  as well (`baseConfig` in the scan). Any other file stays on the list, whether
+  it ran before or not, and the notes name it. A project check that blocks also
+  stays when the edit removes it. Only the user can accept either. Nor does
+  such a change count as documentation only.
 - **A command known to have run no tests** does not pass, also when it exits 0.
   It reads "Ran no tests." One empty package in a run over several says nothing
   about the rest. Where the output gives no count, the command may
@@ -248,7 +253,8 @@ that cannot be read is reported in the notes.
 Suites with an `onDemand.when` rule in `.orkestrator-test-scheduler.json`
 apply too. A suite the ticket or an agent names runs whatever they say. The rules are a separate file because a validation worker ignores a
 scheduler file over 16 KiB. The branch's own copy is used, and the list says
-when the change edits it. This repository's rules are described in the
+when the change edits it; an edit cannot waive the change's own tests
+([What a result settles](#what-a-result-settles)). This repository's rules are described in the
 [testing guide](../development/testing-guide.md#change-test-rules).
 
 ## Running it

@@ -31,6 +31,7 @@ import {
 import { MISSING_TOOL_LIMITATION } from "./missing-tool.js";
 import {
   CHANGE_TEST_RULES_FILE,
+  commandRunnerFor,
   matchesAny,
   parseChangeTestConfig,
   SCHEDULER_RULES_FILE,
@@ -276,16 +277,20 @@ export function checkTestList(input: {
   const deleted = new Set(
     scan.changedFiles.filter((file) => file.deleted).map((file) => file.path),
   );
+  const editedRules = changed.filter(
+    (file) => file === CHANGE_TEST_RULES_FILE || file === SCHEDULER_RULES_FILE,
+  );
+  const editsRules = editedRules.length > 0;
+  // Edited rules cannot declare their own change documentation.
   const documentationOnly =
-    changed.length > 0 && changed.every((file) => isDocumentationFile(file, config));
+    changed.length > 0 &&
+    !(strict && editsRules) &&
+    changed.every((file) => isDocumentationFile(file, config));
   const notes: string[] = [];
   const notCovered: string[] = [];
   if (config.problem) notes.push(clip(config.problem, limits.note));
   // The rules in force are the branch's own, so say when the change edits them.
-  const editedRules = changed.filter(
-    (file) => file === CHANGE_TEST_RULES_FILE || file === SCHEDULER_RULES_FILE,
-  );
-  if (editedRules.length > 0) {
+  if (editsRules) {
     notes.push(
       `The change edits the project's own test rules (${names(editedRules)}), and this list follows the edited rules.`,
     );
@@ -300,13 +305,23 @@ export function checkTestList(input: {
   const cannotRun = (file: string, why: string): void => {
     unrunnable.set(why, [...(unrunnable.get(why) ?? []), file]);
   };
+  // A change cannot take a required test off its own list by editing the
+  // rules: they leave a file out only where the target branch's did already.
+  // Only the user can let any other pass.
+  const baseConfig =
+    strict && editsRules
+      ? parseChangeTestConfig(scan.baseConfig ?? { rules: null, scheduler: null })
+      : undefined;
+  const ownWaivers = new Set<string>();
   const unrunnableReason = (file: string): string | undefined => {
     const runner = runnerFor(file, config);
-    return runner?.command === null
-      ? (runner.reason ?? "the project's rules say they cannot run here")
-      : undefined;
+    if (runner?.command !== null) return undefined;
+    if (baseConfig && runnerFor(file, baseConfig)?.command !== null) {
+      ownWaivers.add(file);
+      return undefined;
+    }
+    return runner.reason ?? "the project's rules say they cannot run here";
   };
-  const editsRules = editedRules.length > 0;
   const dropNote = (file: string, why: string): void => {
     if (strict) notes.push(clip(`${file} ${why}, so it does not run.`, limits.note));
   };
@@ -318,13 +333,8 @@ export function checkTestList(input: {
       return false;
     }
     // The way out for a file that skips itself on this machine: the project's
-    // rules now say so. A file that ever ran here stays, and so does a required
-    // one when it is this change that edits the rules: only the user can let
-    // that one pass.
-    const why =
-      isSkippedTestFile(item) && !(strict && editsRules)
-        ? unrunnableReason(item.target)
-        : undefined;
+    // rules now say so. A file that ever ran here stays.
+    const why = isSkippedTestFile(item) ? unrunnableReason(item.target) : undefined;
     if (why) {
       cannotRun(item.target, why);
       return false;
@@ -425,7 +435,7 @@ export function checkTestList(input: {
       cannotRun(file, forbidden);
       return;
     }
-    const runner = runnerFor(file, config);
+    const runner = commandRunnerFor(file, config);
     const kind = described.get(file)?.runner;
     if (!runner && !submission.testFilesCommand && (kind !== "bun" || !scan.bunProject)) {
       if (addedBy === "orkestrator") {
@@ -642,10 +652,19 @@ export function checkTestList(input: {
       }
     }
   }
+  const baseChecks = new Set([
+    ...(baseConfig?.checks ?? []),
+    ...(baseConfig?.documentation?.checks ?? []),
+    ...(baseConfig ? [...baseConfig.suites, ...baseConfig.onDemand] : []).map(
+      (rule) => rule.command,
+    ),
+  ]);
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
     if (item.kind !== "check" || wanted.has(item.target)) continue;
-    if (!strict || !requested(item)) items.splice(index, 1);
+    // Nor can the change's own edit of the rules drop a check that blocks it.
+    const ruledOut = owed.has(item.id) && baseChecks.has(item.target);
+    if (!strict || !(requested(item) || ruledOut)) items.splice(index, 1);
   }
   for (const check of checks) {
     // Listed as a test already, so it does not run twice.
@@ -659,6 +678,15 @@ export function checkTestList(input: {
   }
   if (!documentationOnly && checks.length === 0) {
     notCovered.push("No format, lint or type check command is known for this project.");
+  }
+
+  if (ownWaivers.size > 0) {
+    notes.push(
+      clip(
+        `The change's own edit of the test rules says these cannot run here, but the target branch's rules do not, so they stay on the list: ${names([...ownWaivers])}. Only the user can accept one without a pass.`,
+        limits.note,
+      ),
+    );
   }
 
   collapseLongList(items, suiteCommand, notes, notCovered);

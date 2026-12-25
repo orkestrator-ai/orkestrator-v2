@@ -15,7 +15,7 @@ import {
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 import type { ReviewValidationPlan } from "@orkestrator/protocol/review-workflow";
-import { matchesAny, type ChangeTestConfig } from "./config.js";
+import { commandRunnerFor, type ChangeTestConfig } from "./config.js";
 import type { ChangeTestScan } from "./scanner.js";
 
 /** Commands one plan may hold (the worker's own bound is 32). */
@@ -61,8 +61,7 @@ function groupFiles(
   const packages = new Map(scan.files.map((file) => [file.file, file.package]));
   const groups = new Map<string, FileGroup>();
   for (const item of items) {
-    const runner = config.runners.find((candidate) => matchesAny(item.target, candidate.files));
-    const template = runner?.command ?? testFilesCommand;
+    const template = commandRunnerFor(item.target, config)?.command ?? testFilesCommand;
     // Without a command of the project's own, `bun test` runs a file from its
     // package, where that package's settings apply.
     const cwd = template ? "." : (packages.get(item.target) ?? ".");

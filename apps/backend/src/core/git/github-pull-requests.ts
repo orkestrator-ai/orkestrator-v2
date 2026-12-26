@@ -1176,6 +1176,14 @@ function assertReviewsAllowMerge(
 }
 
 /**
+ * The same rule for a review list read another way (`gh api`): refuses an
+ * outstanding change request and an entry it cannot read.
+ */
+export function assertNoRequestedChanges(ref: GitHubPullRequestRef, reviews: unknown[]): void {
+  assertReviewsAllowMerge(ref, {}, { values: reviews, truncated: false });
+}
+
+/**
  * Re-read the reviews just before a merge write. The merge PUT pins the head
  * SHA, which a new review does not change, so a change request that arrived
  * while the other readiness reads were in flight is only seen here.
@@ -1251,8 +1259,10 @@ export async function readReadyMerge(
   const [identity, reviews, checks] = await Promise.all([
     loadViewerIdentity(client, ref),
     loadReviews(client, ref),
-    // Checks that do not decide are only reported, so unreadable ones do not matter.
-    loadChecks(client, ref, expectedHeadSha, checksDecide),
+    // Checks that do not decide are only reported, so no failure to read them matters.
+    checksDecide
+      ? loadChecks(client, ref, expectedHeadSha, true)
+      : loadChecks(client, ref, expectedHeadSha).catch(() => ({ checks: [], unreadable: true })),
   ]);
   assertReviewsAllowMerge(ref, pull, reviews);
   const status = rollUpChecks(checks.checks);
@@ -1278,6 +1288,11 @@ export async function readReadyMerge(
     expectedHeadSha,
     expectedBaseRef,
     viewerLogin: identity.viewer.login,
+    /** Who opened the pull request, and when, as GitHub says. */
+    author: prUser(pull.user)?.login ?? null,
+    createdAt: optionalString(pull.created_at) ?? null,
+    /** Checks do not decide, and GitHub did not say how they ended. */
+    checksUnreadable: !checksDecide && checks.unreadable,
     /** Finished checks that failed; empty unless checks do not decide. */
     failedChecks: checksDecide
       ? []

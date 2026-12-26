@@ -1,5 +1,6 @@
 import { EnvironmentUnavailableError, type EnvironmentGit } from "../workspace-code-rewind.js";
 import {
+  assertNoRequestedChanges,
   gitHubCli,
   type GitHubCliConfigSource,
   gitHubCliEnv,
@@ -1418,6 +1419,8 @@ async function verifyPullRequestDestination(
 
 interface MergeDispatchGuard {
   expectedBaseRef?: string;
+  /** Refuse while a reviewer's change request is outstanding, read now. */
+  refuseRequestedChanges?: boolean;
   beforeDispatch?: () => Promise<void>;
 }
 
@@ -1434,8 +1437,38 @@ async function prepareMergeDispatch(
     }
     expectedHeadSha = head;
   }
+  if (guard?.refuseRequestedChanges) await verifyNoRequestedChanges(prUrl, runGh);
   await guard?.beforeDispatch?.();
   return expectedHeadSha;
+}
+
+/**
+ * GitHub enforces a change request only where the branch's protection requires
+ * reviews. Fails closed: an unreadable list throws.
+ */
+async function verifyNoRequestedChanges(prUrl: string, runGh: GhCliRunner): Promise<void> {
+  const pr = parseGitHubPullRequestUrl(prUrl);
+  const output = await runGh(
+    [
+      "api",
+      `repos/${encodeGitHubPathSegment(pr.owner)}/${encodeGitHubPathSegment(pr.repo)}/pulls/${pr.number}/reviews?per_page=100`,
+      "--paginate",
+      "--jq",
+      ".[] | {state, user: {login: .user.login}}",
+    ],
+    60_000,
+  );
+  const reviews = output
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line): unknown => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null; // Counts as a review nobody can read.
+      }
+    });
+  assertNoRequestedChanges(pr, reviews);
 }
 
 /**

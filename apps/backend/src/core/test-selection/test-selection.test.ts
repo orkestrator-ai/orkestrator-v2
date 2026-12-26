@@ -194,6 +194,25 @@ describe("checking a handed-over list", () => {
     expect(checkTestList({ state: asked, scan: scanOf() }).problem).toBe(EMPTY_TEST_LIST_PROBLEM);
   });
 
+  test("where nobody can correct the list, what was found runs and the rest is a gap", () => {
+    const changedFiles = ["src/app.ts", "app/main.py"].map((path) => ({ path, deleted: false }));
+    const direct = [{ file: "src/a.test.ts", via: "src/app.ts", reason: "imports" as const }];
+    const state = newChangeTestState();
+    const found = checkTestList({
+      state,
+      scan: scanOf({ changedFiles, direct }),
+      nobodyCorrects: true,
+    });
+    expect(found.problem).toBeUndefined();
+    expect(targets(found.state)).toEqual(["src/a.test.ts"]);
+    expect(found.state.notCovered[0]).toContain("none is known for app/main.py");
+    const none = checkTestList({ state, scan: scanOf({ changedFiles }), nobodyCorrects: true });
+    expect(none.problem).toBeUndefined();
+    expect(none.state.notCovered[0]).toBe(
+      "Orkestrator found no test it could run for this change.",
+    );
+  });
+
   test("a reason does not cover code nobody can trace, unless a project rule names it", () => {
     const asked = {
       ...handed(list([], { noTestsReason: "No tests here." })),

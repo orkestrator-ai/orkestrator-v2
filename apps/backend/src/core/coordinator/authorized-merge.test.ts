@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { buildCoordinatorRules } from "@orkestrator/protocol/coordinator-context";
+import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import type { CommandContext } from "../commands/index.js";
+import type { CommandHandler } from "../commands/context.js";
+import { registrarFrom } from "../commands/registry-contracts.js";
+import { registerControllerWorkflowCommands } from "../commands/registry-controller-workflows.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
 import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
+import { MergeReports } from "../merge-decisions/reports.js";
 import { CoordinatorRequestFlights } from "./request-flights.js";
 import { requestedProjectMerge, turnMayRequestMerge } from "./merge-request.js";
 
@@ -529,6 +534,7 @@ function withPipeline(decision: MergeDecision | (() => MergeDecision), requiresC
   Object.assign(f.context, {
     mergeDecisions: {
       lanes: new MergeLanes(),
+      reports: new MergeReports(f.context.storage),
       requiresChecks: async () => requiresChecks,
       decide: async (input: Record<string, unknown>) => {
         decided.push(input);
@@ -568,7 +574,18 @@ test("with checks not required, a passed pipeline merges past failing checks and
   ];
   expect(await f.merge()).toEqual({ url, method: "merge", sha: "b".repeat(40), report });
   expect(f.decided).toEqual([
-    { environmentId: "env-1", prUrl: url, headSha: sha, baseRef: "main" },
+    {
+      environmentId: "env-1",
+      prUrl: url,
+      headSha: sha,
+      baseRef: "main",
+      origin: {
+        kind: "coordinator",
+        projectId: "project",
+        coordinatorId: "coord",
+        mode: "autonomous",
+      },
+    },
   ]);
   expect(f.updates).toEqual([{ prMergeReport: report }]);
   // A repeat reads the same answer from the receipt.
@@ -695,6 +712,251 @@ test("a pull request on a machine that cannot answer keeps needing its checks", 
     await expect(f.merge()).rejects.toThrow("GitHub checks are failing or pending");
     f.pull.mergeable_state = "clean";
     expect(await f.merge()).not.toHaveProperty("report");
+  } finally {
+    logs.restore();
+  }
+});
+
+test("a merge GitHub refuses leaves no report behind", async () => {
+  const f = withPipeline({ kind: "ready", report: ["Test gap: The installer."] });
+  f.hooks.putAnswer = () => {
+    Object.assign(f.pull, { state: "open", merged: false, merge_commit_sha: null });
+    Object.assign(f.pull, { merged_by: null, merged_at: null });
+    return Response.json({ message: "Base branch was modified" }, { status: 405 });
+  };
+  await expect(f.merge()).rejects.toThrow();
+  expect(f.updates).toEqual([
+    { prMergeReport: ["Test gap: The installer."] },
+    { prMergeReport: null },
+  ]);
+  // Refused before it is sent, a merge writes none at all.
+  const changed = withPipeline(() => {
+    changed.config.authorizedMerge = "on-request";
+    return { kind: "ready", report: ["Test gap: The installer."] };
+  });
+  await expect(changed.merge()).rejects.toThrow();
+  expect(changed.writes).toEqual([]);
+  expect(changed.updates.filter((change) => change.prMergeReport !== null)).toEqual([]);
+});
+
+test("a pull request this coordinator may not merge starts no tests and no writes", async () => {
+  const f = withPipeline({ kind: "ready", report: [] });
+  f.pipelines.length = 0;
+  f.follows.push({
+    id: "follow",
+    kind: "pull-request",
+    coordinatorId: "coord",
+    pullRequest: {
+      source: "create-pr",
+      prUrl: url,
+      publication: { tabId: "pr", requestedAt: new Date().toISOString() },
+    },
+  });
+  f.pull.user = { login: "someone-else" };
+  await expect(f.merge()).rejects.toThrow("opened by another GitHub account");
+  expect(f.decided).toEqual([]);
+  expect([...f.writes, ...f.updates]).toEqual([]);
+});
+
+test("checks that cannot be read hold a merge only where checks decide", async () => {
+  const unreadable = (target: URL) =>
+    target.pathname.endsWith("/check-runs")
+      ? Response.json({ message: "Forbidden" }, { status: 403 })
+      : undefined;
+  const f = withPipeline({ kind: "ready", report: [] });
+  f.hooks.route = unreadable;
+  expect(await f.merge()).toMatchObject({
+    report: ["GitHub's checks could not be read. They did not hold the merge."],
+  });
+  const strict = withPipeline({ kind: "ready", report: [] }, true);
+  strict.hooks.route = unreadable;
+  await expect(strict.merge()).rejects.toThrow();
+  expect(strict.writes).toEqual([]);
+});
+
+/**
+ * The pull request's environment is on another machine, whose own registered
+ * commands answer. `interfere` runs before each of them and may throw.
+ */
+function onAnotherMachine(
+  decision: MergeDecision,
+  options: {
+    interfere?: (command: string, call: number) => void;
+    available?: boolean;
+    requiresChecks?: boolean;
+    row?: Record<string, unknown>;
+  } = {},
+) {
+  const f = withPipeline({ kind: "refused", reason: "never asked here" }, true);
+  f.environments.length = 0;
+  f.follows.push({
+    id: "follow",
+    kind: "pull-request",
+    coordinatorId: "coord",
+    nodeId: "bk_worker",
+    resourceId: "env-9",
+    pullRequest: { source: "build-pipeline", prUrl: url },
+  } as never);
+  const handlers = new Map<string, CommandHandler>();
+  registerControllerWorkflowCommands(
+    registrarFrom((name, handler) => handlers.set(name, handler)),
+    { commands: new Map() },
+  );
+  const lanes = new MergeLanes();
+  const asked: Record<string, unknown>[] = [];
+  const worker = {
+    storage: { getEnvironment: async (id: string) => ({ id, projectId: "p-worker", prUrl: url }) },
+    mergeDecisions: {
+      lanes,
+      requiresChecks: async () => options.requiresChecks === true,
+      decide: async (input: Record<string, unknown>) => {
+        asked.push(input);
+        return decision;
+      },
+    },
+  } as unknown as CommandContext;
+  const routed: string[] = [];
+  Object.assign(f.context, {
+    nodes: {
+      status: async () => ({ nodeId: "bk_here", mode: "command" }),
+      link: () => null,
+    },
+    nodePortal: {
+      summaries: async () => ({
+        nodes: [
+          {
+            nodeId: "bk_worker",
+            available: options.available ?? true,
+            view: { displayName: "Build box" },
+            projects: [{ ref: { projectId: "p-worker" }, repositoryHint: "github.com/acme/repo" }],
+            environments: [{ ref: { environmentId: "env-9" }, ...options.row }],
+          },
+        ],
+      }),
+      invokeOnNode: async (input: { command: string; args: Record<string, unknown> }) => {
+        routed.push(input.command);
+        options.interfere?.(input.command, routed.length);
+        return { outcome: "ok", result: await handlers.get(input.command)!(input.args, worker) };
+      },
+    },
+  });
+  /** Whether that machine's own merges of the repository can go on. */
+  const laneFree = async () => {
+    let ran = false;
+    const next = lanes.run("acme/repo", async () => void (ran = true));
+    await Bun.sleep(0);
+    const free = ran;
+    lanes.stop();
+    await next;
+    return free;
+  };
+  return { ...f, asked, routed, laneFree };
+}
+
+test("another machine's pipeline decides, and keeps its own merges waiting until this one is through", async () => {
+  const f = onAnotherMachine({ kind: "ready", report: ["Test gap: The installer."] });
+  f.pull.mergeable_state = "unstable";
+  f.hooks.route = (target) => failingChecks(target.pathname);
+  expect(await f.merge()).toMatchObject({
+    sha: "b".repeat(40),
+    report: [
+      "Test gap: The installer.",
+      "GitHub check “ci / slow” failed. It did not hold the merge.",
+    ],
+  });
+  expect(f.asked).toEqual([
+    {
+      environmentId: "env-9",
+      prUrl: url,
+      headSha: sha,
+      baseRef: "main",
+      origin: { kind: "remote-coordinator", at: expect.any(String) },
+    },
+  ]);
+  expect(f.routed).toEqual(["prepare_controller_merge", "finish_controller_merge"]);
+  expect(f.writes).toHaveLength(1);
+  expect(await f.laneFree()).toBe(true);
+});
+
+test("another machine's tests or refusal hold the merge there", async () => {
+  const logs = captureLogs();
+  try {
+    const testing = onAnotherMachine({ kind: "testing", reason: "The tests are running." });
+    await expect(testing.merge()).rejects.toThrow("Not merged yet: The tests are running.");
+    const refused = onAnotherMachine({ kind: "refused", reason: "A test fails each time." });
+    await expect(refused.merge()).rejects.toThrow("does not merge by itself: A test fails");
+    expect([...testing.writes, ...refused.writes]).toEqual([]);
+    expect([await testing.laneFree(), await refused.laneFree()]).toEqual([true, true]);
+  } finally {
+    logs.restore();
+  }
+});
+
+test("only a machine that needs its checks, or does not know the question, leaves it to them", async () => {
+  const logs = captureLogs();
+  try {
+    const machines = [
+      onAnotherMachine({ kind: "checks-required" }, { requiresChecks: true }),
+      onAnotherMachine(
+        { kind: "ready", report: [] },
+        {
+          interfere: (command) => {
+            throw new Error(unknownBackendCommandMessage(command));
+          },
+        },
+      ),
+    ];
+    for (const f of machines) {
+      f.pull.mergeable_state = "unstable";
+      await expect(f.merge()).rejects.toThrow("GitHub checks are failing or pending");
+      expect(f.routed).toEqual(["prepare_controller_merge"]);
+      f.pull.mergeable_state = "clean";
+      expect(await f.merge()).not.toHaveProperty("report");
+    }
+  } finally {
+    logs.restore();
+  }
+});
+
+test("a lost answer is asked again, and never falls back to the checks", async () => {
+  const logs = captureLogs();
+  try {
+    const recovered = onAnotherMachine(
+      { kind: "ready", report: [] },
+      {
+        interfere: (_command, call) => {
+          if (call === 1) throw new Error("connection lost");
+        },
+      },
+    );
+    expect(await recovered.merge()).toMatchObject({ report: [] });
+    const silent = onAnotherMachine(
+      { kind: "ready", report: [] },
+      {
+        interfere: () => {
+          throw new Error("connection lost");
+        },
+      },
+    );
+    await expect(silent.merge()).rejects.toThrow("Not merged yet: Build box did not say");
+    expect(silent.routed).toHaveLength(3);
+    expect(silent.writes).toEqual([]);
+  } finally {
+    logs.restore();
+  }
+});
+
+test("an unreachable machine that decides by its pipeline holds the merge", async () => {
+  const logs = captureLogs();
+  try {
+    const off = onAnotherMachine(
+      { kind: "ready", report: [] },
+      { available: false, row: { prRequireChecks: false } },
+    );
+    await expect(off.merge()).rejects.toThrow("cannot be reached");
+    expect([...off.routed, ...off.writes]).toEqual([]);
+    const unknown = onAnotherMachine({ kind: "ready", report: [] }, { available: false });
+    expect(await unknown.merge()).not.toHaveProperty("report");
   } finally {
     logs.restore();
   }

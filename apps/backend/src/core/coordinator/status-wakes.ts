@@ -71,6 +71,7 @@ import type { CoordinatorRemoteAccess, RemoteWork } from "./remote.js";
 import { CoordinatorRemoteGone } from "./remote-gone.js";
 import { RequiredChecksWatch } from "./required-checks-watch.js";
 import {
+  failedRequiredChecksMessage,
   prCondition,
   prKeyTag,
   prReadingFrom,
@@ -1534,7 +1535,13 @@ export class CoordinatorStatusWakes {
       environmentId,
       previousKey,
       deleting,
-      blocked ? await this.requiredChecks.blocked(association.id, reading.prUrl!) : null,
+      blocked
+        ? await this.requiredChecks.blocked(
+            association.id,
+            reading.prUrl!,
+            failedRequiredChecksMessage(reading),
+          )
+        : null,
     );
     const resolve = follow.resolve;
     // While a Resolve tab runs, its own report says how the PR ended up.

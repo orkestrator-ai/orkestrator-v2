@@ -56,6 +56,8 @@ export interface ChangeTestSubject {
    * Orkestrator or the project's rules found something to run. Says why.
    */
   readonly withoutList?: string;
+  /** Set when nobody can correct the list: what was found runs, and the rest is a gap. */
+  readonly nobodyCorrects?: boolean;
 }
 
 export interface ChangeTestRunIo {
@@ -168,7 +170,12 @@ async function startRun(
   let state = current;
   let config = parseChangeTestConfig(scan.config);
   if (!continues) {
-    const checked = checkTestList({ state: current, scan, withoutList: subject.withoutList });
+    const checked = checkTestList({
+      state: current,
+      scan,
+      withoutList: subject.withoutList,
+      nobodyCorrects: subject.nobodyCorrects,
+    });
     subject.tests = checked.state;
     if (checked.problem) {
       const repeated = current.listProblem !== undefined;

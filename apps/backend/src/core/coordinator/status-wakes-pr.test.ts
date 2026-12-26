@@ -1073,43 +1073,44 @@ describe("Authorized merge: Autonomous", () => {
   });
 });
 
-test("without required checks, a blocked pull request names its check once and wakes when it can merge", async () => {
-  const current = await createWorld();
-  const config = await current.storage.loadConfig();
-  await current.storage.updateGlobalConfig({ ...config.global, autoMergeRequireChecks: false });
-  const coordinator = await current.main();
-  const worker = await current.addEnvironment("pr-env");
-  await follow(current, worker, "create-pr", {
-    publication: { tabId: "pr-tab", requestedAt: new Date(timers.now()).toISOString() },
-  });
-  const failing = { passed: 1, total: 2, pending: 0, requiredFailed: 0 };
-  const read = (mergeability: "blocked" | "unstable") =>
-    monitor(
-      current,
-      worker,
-      {
-        prUrl: PR_URL,
-        prState: "open",
-        hasMergeConflicts: false,
-        prMergeability: mergeability,
-        prPipelineResult: { status: "passed", prUrl: PR_URL, source: "build-pipeline" },
-      },
-      { confirmed: true, checks: failing },
-    );
-  requiredChecks = "“ci / lint” did not run.";
-  await read("blocked");
-  await settle(current);
-  expect(states(current, coordinator)).toEqual(["pr-opened"]);
-  await current.finishTurn(coordinator);
-  // Long enough blocked that the check is not only starting.
-  for (let count = 0; count < 4; count += 1) {
-    timers.advance(REQUIRED_CHECKS_GRACE_MS + 1);
+for (const requiredFailed of [0, 1])
+  test(`without required checks, a blocked pull request names its check once and wakes when it can merge, requiredFailed=${requiredFailed}`, async () => {
+    const current = await createWorld();
+    const config = await current.storage.loadConfig();
+    await current.storage.updateGlobalConfig({ ...config.global, autoMergeRequireChecks: false });
+    const coordinator = await current.main();
+    const worker = await current.addEnvironment("pr-env");
+    await follow(current, worker, "create-pr", {
+      publication: { tabId: "pr-tab", requestedAt: new Date(timers.now()).toISOString() },
+    });
+    const failing = { passed: 1, total: 2, pending: 0, requiredFailed };
+    const read = (mergeability: "blocked" | "unstable", checks: PrCheckSummary = failing) =>
+      monitor(
+        current,
+        worker,
+        {
+          prUrl: PR_URL,
+          prState: "open",
+          hasMergeConflicts: false,
+          prMergeability: mergeability,
+          prPipelineResult: { status: "passed", prUrl: PR_URL, source: "build-pipeline" },
+        },
+        { confirmed: true, checks },
+      );
+    requiredChecks = "“ci / lint” did not run.";
     await read("blocked");
     await settle(current);
-  }
-  expect(states(current, coordinator)).toEqual(["pr-opened", "pr-required-checks"]);
-  await current.finishTurn(coordinator);
-  await read("unstable");
-  await settle(current);
-  expect(states(current, coordinator)).toEqual(["pr-opened", "pr-required-checks", "pr-ready"]);
-});
+    expect(states(current, coordinator)).toEqual(["pr-opened"]);
+    await current.finishTurn(coordinator);
+    // Long enough blocked that the check is not only starting.
+    for (let count = 0; count < 4; count += 1) {
+      timers.advance(REQUIRED_CHECKS_GRACE_MS + 1);
+      await read("blocked");
+      await settle(current);
+    }
+    expect(states(current, coordinator)).toEqual(["pr-opened", "pr-required-checks"]);
+    await current.finishTurn(coordinator);
+    await read("unstable", { ...failing, requiredFailed: 0 });
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-opened", "pr-required-checks", "pr-ready"]);
+  });

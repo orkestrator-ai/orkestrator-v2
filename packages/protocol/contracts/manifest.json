@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1216,
-    "defined": 1216,
+    "commands": 1217,
+    "defined": 1217,
     "untyped": 0,
     "events": 49
   },
@@ -3057,6 +3057,15 @@
       "critical": [],
       "argsDigest": "sha256:e3d66a8764ac8af89131b9994ea47cd89d8267d66a31a9fb64bc8f3abe2d7d09",
       "resultDigest": "sha256:c78bb38b4c6f516ac16a6b175019a47357d2d95af283d557fcf233844f5e4de9"
+    },
+    "finish_controller_merge": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:9c1fec0d676d98c7b03756a67c4595613f207e8229987a168a85811d760fc255",
+      "resultDigest": "sha256:6414c56c5daba49089b3fb2eae336f8d43c057e35f1d630269d5f30f4c0fef7c"
     },
     "finish_prompt_queue_message_edit": {
       "domain": "native-sessions",
@@ -7195,7 +7204,7 @@
       "read": false,
       "critical": ["headSha", "prUrl"],
       "argsDigest": "sha256:b2b052b22a13b3dffbaac1772d6a4c45417ed2cffe372f35261b0fee37f4f483",
-      "resultDigest": "sha256:deb74ccb692a7c83f37170ee3c58e980c0ee137a6a74150d043a0812ecfd3318"
+      "resultDigest": "sha256:9d93931a9fa6d952fcb66186719d6521f8d059a08ce066d7244ff1331396f578"
     },
     "prepare_environment_first_prompt": {
       "domain": "environments",

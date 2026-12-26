@@ -197,6 +197,8 @@ export interface PrMergeGate {
     prUrl: string;
     headSha: string;
     baseRef?: string;
+    /** The switch as it was turned on, which a check needs before it writes to the branch. */
+    origin: { kind: "auto-merge"; enabledAt: string };
   }): Promise<
     | { kind: "checks-required" }
     | { kind: "ready"; report: string[] }
@@ -204,6 +206,11 @@ export interface PrMergeGate {
     | { kind: "refused"; reason: string }
   >;
   lanes: { run<T>(repository: string, work: () => Promise<T>): Promise<T> };
+  /** What a merge leaves open, kept only while that merge stands. */
+  reports: {
+    write(environmentId: string, prUrl: string, report: string[]): Promise<void>;
+    drop(environmentId: string, prUrl: string): Promise<void>;
+  };
 }
 
 export interface PrAutoMergeOptions {
@@ -668,46 +675,68 @@ export class PrAutoMergeController {
   }
 
   /**
-   * Asks the pipeline's results whether this commit may merge. False while its
-   * affected tests run: the end of that check evaluates the environment again.
+   * Asks the pipeline's results whether this commit may merge. Gives the lines
+   * for its report, null when checks decide, or false while its affected tests
+   * run: the end of that check evaluates the environment again.
    */
-  private async passesGate(environment: Environment, headSha: string): Promise<boolean> {
+  private async passesGate(
+    environment: Environment,
+    headSha: string,
+  ): Promise<string[] | null | false> {
     const decision = await this.options.gate?.decide({
       environmentId: environment.id,
       prUrl: environment.prUrl!,
       headSha,
       ...(environment.prBaseBranch ? { baseRef: environment.prBaseBranch } : {}),
+      origin: { kind: "auto-merge", enabledAt: environment.autoMergeEnabledAt! },
     });
-    if (!decision || decision.kind === "checks-required") return true;
+    if (!decision || decision.kind === "checks-required") return null;
     if (decision.kind !== "ready") {
       if (decision.kind === "refused") throw new Error(decision.reason);
       return false;
     }
     const checks = this.options.monitorState(environment.id)?.checkSummary;
     const failed = checks ? prRequiredCheckFailures(checks).failed : 0;
-    await this.options.storage.updateEnvironment(
-      environment.id,
-      {
-        prMergeReport: [
-          ...decision.report,
-          ...(failed > 0
-            ? [
-                `${failed} GitHub ${failed === 1 ? "check" : "checks"} failed. ${failed === 1 ? "It" : "They"} did not hold the merge.`,
-              ]
-            : []),
-        ],
-      },
-      (current) => current.prUrl === environment.prUrl,
-    );
-    return true;
+    return [
+      ...decision.report,
+      ...(failed > 0
+        ? [
+            `${failed} GitHub ${failed === 1 ? "check" : "checks"} failed. ${failed === 1 ? "It" : "They"} did not hold the merge.`,
+          ]
+        : []),
+    ];
   }
 
   private async mergeNow(environment: Environment, target: string): Promise<boolean> {
     const headSha = this.options.monitorState(environment.id)?.headSha;
     if (!headSha) return false;
-    if (!(await this.passesGate(environment, headSha))) return false;
+    // It may have waited for its turn: a request that ended meanwhile starts no
+    // tests and moves no branch.
+    const waited = await this.authorized(environment, "merge", headSha);
+    if (!waited || (await this.authorizedTarget(waited)) !== target) return false;
+    const report = await this.passesGate(waited, headSha);
+    if (report === false) return false;
     const current = await this.authorized(environment, "merge", headSha);
-    if (!current || this.closed) return false;
+    if (!current || this.closed || (await this.authorizedTarget(current)) !== target) return false;
+    const { gate } = this.options;
+    const prUrl = environment.prUrl!;
+    if (report) await gate?.reports.write(environment.id, prUrl, report);
+    try {
+      await this.sendMerge(environment, current, target, headSha);
+    } catch (error) {
+      // Cleanup may have removed the environment after a merge that went through.
+      if (report) await gate?.reports.drop(environment.id, prUrl).catch(() => undefined);
+      throw error;
+    }
+    return true;
+  }
+
+  private async sendMerge(
+    environment: Environment,
+    current: Environment,
+    target: string,
+    headSha: string,
+  ): Promise<void> {
     await this.options.invoke("merge_environment_pr", {
       environmentId: environment.id,
       method: "squash",
@@ -720,7 +749,6 @@ export class PrAutoMergeController {
       expectedBaseRef: current.autoMergeBaseRef ?? target,
       expectedTargetBranch: target,
     });
-    return true;
   }
 
   /** The Resolve button's launch, in the background and without taking focus. */

@@ -2958,7 +2958,8 @@ and starts them; the coordinator does not retry and is woken with `pr-ready` or
 `pr-tests-failed` when they end. Under On request the user then asks once more,
 because the permission was for that turn.
 
-The tool checks GitHub again for the open, non-draft PR, reviews, checks (when
+Ownership is checked first, because the decision can start tests and push the
+target branch into the PR. The tool then checks GitHub again for the open, non-draft PR, reviews, checks (when
 they decide), mergeability and write access. It uses the viewer's default allowed method,
 pins the head and rechecks the base, with no branch deletion or override.
 The reviews are read once more just before the write, because the head pin

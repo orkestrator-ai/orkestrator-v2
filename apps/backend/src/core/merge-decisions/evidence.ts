@@ -11,6 +11,7 @@ import {
   type BuildPipeline,
 } from "@orkestrator/protocol/build-pipeline";
 import {
+  blockingChangeTestFailures,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
@@ -21,6 +22,7 @@ import {
 } from "@orkestrator/protocol/multi-review";
 import { isReviewPackageReference } from "@orkestrator/protocol/review-workflow";
 import type { Environment } from "../models.js";
+import { interactiveAddressFindingsAutoPrSkipMessage } from "../review/index.js";
 import type { StorageService } from "../storage/index.js";
 
 export interface PipelineEvidence {
@@ -33,6 +35,11 @@ export interface PipelineEvidence {
   /** The commit its results are for. */
   headSha?: string;
   tests?: ChangeTestState;
+  /**
+   * Which results these are: new for each commit and each run of the same
+   * workflow, so a merge check never outlives the results it continued.
+   */
+  fingerprint: string;
   /** Why there may be no list from an agent, for the test list's check. */
   withoutList: string;
 }
@@ -43,12 +50,27 @@ const commit = (value: unknown): string | undefined =>
 const packageHead = (reference: unknown): string | undefined =>
   isReviewPackageReference(reference) ? commit(reference.headRef) : undefined;
 
+function fingerprint(
+  headSha: string | undefined,
+  tests: ChangeTestState | undefined,
+  sealed: unknown,
+): string {
+  const run = tests?.runs.at(-1);
+  const results = run
+    ? `${run.runId}:${run.completedAt ?? ""}`
+    : isReviewPackageReference(sealed)
+      ? sealed.id
+      : "none";
+  return `${headSha ?? "unknown"}@${results}`;
+}
+
 const WITHOUT_LIST = "This is the check before a merge, which no agent takes part in.";
 
 export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence {
   const base = {
     source: "build-pipeline" as const,
     basis: `build-pipeline:${pipeline.id}`,
+    fingerprint: "none",
     withoutList: WITHOUT_LIST,
   };
   if (pipeline.phase === "complete") {
@@ -59,6 +81,7 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
     return {
       ...base,
       status: "passed",
+      fingerprint: fingerprint(headSha, pipeline.changeTests, pipeline.reviewPackage),
       ...(headSha ? { headSha } : {}),
       ...(pipeline.changeTests ? { tests: pipeline.changeTests } : {}),
     };
@@ -78,12 +101,44 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
 
 const REVIEW_ENDED = new Set<MultiReviewWorkflow["phase"]>(["ready", "interactive", "completed"]);
 
+/**
+ * Whether the only thing left open is entries without a result. Those are gaps
+ * for the merge report. A failure, a list nobody could run and a run a person
+ * stopped (its entries are still queued) are not.
+ */
+function onlyGapsLeft(tests: ChangeTestState | undefined): tests is ChangeTestState {
+  return (
+    tests !== undefined &&
+    unsettledChangeTests(tests).length > 0 &&
+    tests.listProblem === undefined &&
+    blockingChangeTestFailures(tests).length === 0 &&
+    !tests.items.some((item) => item.status === "pending")
+  );
+}
+
+/** Whether the turn that addresses the findings ended without finishing its work. */
+function fixesDidNotFinish(review: MultiReviewWorkflow, clean: boolean): boolean {
+  const { addressFindingsSession: session, autoPrLaunch, testing } = review;
+  if (session?.status === "failed" || session?.status === "cancelled") return true;
+  // Its Test step starts once the turn ends well, and always leaves an outcome.
+  if (testing) return testing.outcome === undefined;
+  return (
+    !clean &&
+    autoPrLaunch?.state === "skipped" &&
+    [
+      interactiveAddressFindingsAutoPrSkipMessage("failed"),
+      interactiveAddressFindingsAutoPrSkipMessage("interrupted"),
+    ].includes(autoPrLaunch.message ?? "")
+  );
+}
+
 /** Null for a cancelled review, which says nothing about the pull request. */
 export function multiReviewEvidence(review: MultiReviewWorkflow): PipelineEvidence | null {
   if (review.phase === "cancelled" || review.phase === "cancelling") return null;
   const base = {
     source: "multi-review" as const,
     basis: `multi-review:${review.id}`,
+    fingerprint: "none",
     withoutList: WITHOUT_LIST,
   };
   if (review.phase === "failed")
@@ -98,11 +153,22 @@ export function multiReviewEvidence(review: MultiReviewWorkflow): PipelineEviden
           : "Its Multi Review is still working.",
     };
   const { testing } = review;
-  if (testing?.outcome === "passed") {
+  if (
+    review.phase === "interactive" &&
+    (review.addressPromptPending === true ||
+      review.addressFindingsSession?.status === "running" ||
+      testing?.active === true)
+  )
+    return { ...base, status: "running", reason: "Its Multi Review's findings are being fixed." };
+  if (
+    testing?.outcome === "passed" ||
+    (testing?.outcome === "blocked" && onlyGapsLeft(testing.tests))
+  ) {
     const headSha = commit(testing.tests?.headRef) ?? packageHead(testing.resultPackage);
     return {
       ...base,
       status: "passed",
+      fingerprint: fingerprint(headSha, testing.tests, testing.resultPackage),
       ...(headSha ? { headSha } : {}),
       ...(testing.tests ? { tests: testing.tests } : {}),
     };
@@ -111,6 +177,12 @@ export function multiReviewEvidence(review: MultiReviewWorkflow): PipelineEviden
     return { ...base, status: "failed", reason: "The tests of its Multi Review did not pass." };
   const report = review.consolidatedReport;
   const clean = report?.issues.length === 0 && report.testCoverageGaps.length === 0;
+  if (review.phase === "interactive" && fixesDidNotFinish(review, clean))
+    return {
+      ...base,
+      status: "failed",
+      reason: "The turn that fixes its Multi Review's findings did not finish.",
+    };
   if (review.phase === "ready" && !clean && !review.autoPrLaunch)
     return {
       ...base,
@@ -120,7 +192,12 @@ export function multiReviewEvidence(review: MultiReviewWorkflow): PipelineEviden
   // Fixes after the package are commits it did not test, which the caller
   // finds by comparing this commit with the pull request's.
   const headSha = packageHead(review.reviewPackage);
-  return { ...base, status: "passed", ...(headSha ? { headSha } : {}) };
+  return {
+    ...base,
+    status: "passed",
+    fingerprint: fingerprint(headSha, undefined, review.reviewPackage),
+    ...(headSha ? { headSha } : {}),
+  };
 }
 
 /**
@@ -149,6 +226,7 @@ export async function readPipelineEvidence(
         basis: `${source}:${record.id}`,
         status: "failed",
         reason: `The record of its ${name} could not be read.`,
+        fingerprint: "none",
         withoutList: WITHOUT_LIST,
       },
     });

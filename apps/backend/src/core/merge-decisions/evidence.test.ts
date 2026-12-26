@@ -3,6 +3,7 @@ import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import { cleanReview } from "../build-pipeline/service-test-support.js";
 import { reviewWithFinding } from "../build-pipeline/test-step-test-support.js";
+import { interactiveAddressFindingsAutoPrSkipMessage } from "../review/index.js";
 import { review } from "../work-history/test-support.js";
 import {
   buildPipelineEvidence,
@@ -50,11 +51,63 @@ describe("a Multi Review", () => {
     expect(
       evidence({ phase: "interactive", testing: { ...testing, outcome: "passed" } }),
     ).toMatchObject({ status: "passed", headSha: sha("a"), tests });
+    const failing = finishedTests([testItem("src/app.test.ts", { status: "failed" })]);
     expect(
-      evidence({ phase: "interactive", testing: { ...testing, outcome: "blocked" } }),
+      evidence({
+        phase: "interactive",
+        testing: { ...testing, tests: failing, outcome: "blocked" },
+      }),
     ).toMatchObject({ status: "failed" });
     expect(evidence({ phase: "reviewing" })).toMatchObject({ status: "running" });
     expect(evidence({ phase: "failed" })).toMatchObject({ status: "failed" });
+  });
+
+  test("blocked only by entries without a result counts, and they are gaps", () => {
+    const withItem = (status: "unfinished" | "pending", change = {}) => ({
+      ...testing,
+      tests: finishedTests([testItem("a.test.ts"), testItem("b.test.ts", { status })], change),
+      outcome: "blocked" as const,
+    });
+    const gap = evidence({ phase: "ready", testing: withItem("unfinished") })!;
+    expect(gap).toMatchObject({ status: "passed", headSha: sha("a") });
+    expect(mergeTestGaps(gap.tests)).toEqual(["`b.test.ts` gave no result."]);
+    // A run someone stopped, and a list nobody could run, are no results at all.
+    expect(evidence({ phase: "ready", testing: withItem("pending") })).toMatchObject({
+      status: "failed",
+    });
+    expect(
+      evidence({ phase: "ready", testing: withItem("unfinished", { listProblem: "Empty." }) }),
+    ).toMatchObject({ status: "failed" });
+  });
+
+  test("findings that are still being fixed, or whose fix did not finish, hold the merge", () => {
+    const session = (status: "running" | "idle" | "failed" | "cancelled") => ({
+      sessionKey: "multi-review:review-1:interactive",
+      providerSessionId: "provider",
+      requestIds: ["request"],
+      status,
+      startedAt: "2026-12-01T00:00:00.000Z",
+    });
+    const interactive = (change: Partial<MultiReviewWorkflow>) =>
+      evidence({ phase: "interactive", ...report(reviewWithFinding), ...change } as never);
+    const status = (change: Record<string, unknown>) =>
+      interactive(change as Partial<MultiReviewWorkflow>)?.status;
+    expect(status({ addressPromptPending: true })).toBe("running");
+    expect(status({ addressFindingsSession: session("running") })).toBe("running");
+    expect(status({ testing: { ...testing, active: true } })).toBe("running");
+    expect(status({ addressFindingsSession: session("failed") })).toBe("failed");
+    expect(status({ addressFindingsSession: session("cancelled") })).toBe("failed");
+    // The Test step starts once the turn ended well, so no outcome means it did not.
+    expect(status({ addressFindingsSession: session("idle"), testing })).toBe("failed");
+    const skipped = (message: string) => ({
+      addressFindingsSession: session("idle"),
+      autoPrLaunch: { state: "skipped", requestId: "pr", message },
+    });
+    expect(status(skipped(interactiveAddressFindingsAutoPrSkipMessage("interrupted")))).toBe(
+      "failed",
+    );
+    expect(status(skipped("A pull request already exists."))).toBe("passed");
+    expect(status({ addressFindingsSession: session("idle") })).toBe("passed");
   });
 
   test("findings nobody addressed hold the merge; a clean report does not", () => {
@@ -70,6 +123,19 @@ describe("a Multi Review", () => {
   test("a cancelled one says nothing", () => {
     expect(evidence({ phase: "cancelled" })).toBeNull();
   });
+});
+
+test("each run and commit of one workflow has its own fingerprint", () => {
+  const of = (change: Parameters<typeof finishedTests>[1]) =>
+    buildPipelineEvidence(
+      buildPipelineRecord({ changeTests: finishedTests([testItem("a.test.ts")], change) }),
+    ).fingerprint;
+  const run = (runId: string) => ({
+    runs: [{ runId, headRef: sha("a"), startedAt: "2026-12-01T00:00:00.000Z", items: 1 }],
+  });
+  const all = [of({}), of({ headRef: sha("b") }), of(run("one")), of(run("two"))];
+  expect(new Set(all).size).toBe(4);
+  expect(of(run("one"))).toBe(all[2]!);
 });
 
 describe("the newest work decides", () => {

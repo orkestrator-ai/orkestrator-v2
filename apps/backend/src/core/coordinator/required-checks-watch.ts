@@ -25,8 +25,15 @@ export class RequiredChecksWatch {
     this.watched.delete(key);
   }
 
-  /** The sentence for a pull request GitHub blocks, once it is known. */
-  async blocked(key: string, prUrl: string): Promise<string | null> {
+  /**
+   * The sentence for a pull request GitHub blocks, once it is known.
+   * `fallback` stands in when GitHub was asked and named no check.
+   */
+  async blocked(
+    key: string,
+    prUrl: string,
+    fallback: string | null = null,
+  ): Promise<string | null> {
     if (!this.read) return null;
     const now = this.now();
     const entry = this.watched.get(key) ?? { since: now };
@@ -36,10 +43,10 @@ export class RequiredChecksWatch {
     if (entry.askedAt !== undefined && now - entry.askedAt < ASK_AGAIN_MS) return null;
     entry.askedAt = now;
     try {
-      return await this.read(prUrl);
+      return (await this.read(prUrl)) ?? fallback;
     } catch (error) {
       log.warn("pr.required-checks-failed", { error: formatLogError(error) });
-      return null;
+      return fallback;
     }
   }
 }

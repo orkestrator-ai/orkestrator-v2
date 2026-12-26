@@ -19,6 +19,8 @@ export function createMergeDecisionService(
     writers: Pick<WorkspaceWriters, "ready" | "holders">;
     /** Whether an agent turn may still write to the environment's checkout. */
     agentWorking(environmentId: string): Promise<boolean>;
+    /** GitHub's answer now, past every cache. */
+    readPullRequest: MergeDecisionDependencies["readPullRequest"];
     onCheckEnded(environmentId: string): void;
   },
 ): MergeDecisionService {
@@ -43,6 +45,7 @@ export function createMergeDecisionService(
       !(await options.writers.ready()) ||
       options.writers.holders(environmentId).length > 0 ||
       (await options.agentWorking(environmentId)),
+    readPullRequest: options.readPullRequest,
     monitoredHead: (environmentId) => {
       const reading = prMonitor.announcedStates().get(environmentId);
       return reading?.detectedHeadSha ?? reading?.headSha ?? null;

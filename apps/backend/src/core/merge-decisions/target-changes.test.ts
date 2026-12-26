@@ -1,4 +1,6 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { createRequire } from "node:module";
 import { commit, git, TemporaryRepositories } from "./git-test-support.js";
@@ -57,6 +59,56 @@ describe("what the target branch changed", () => {
     const changes = scan({ [file]: file === "package.json" ? '{"name":"new"}' : "export {};\n" });
     expect(changes.used).toMatchObject({ file, use });
     expect(relevantTargetChange(changes, [])).toContain(reason);
+  });
+});
+
+describe("a workspace that is not at the pull request's commit", () => {
+  const uses = (input: ReturnType<typeof parted>) =>
+    scanTargetChanges(input, createRequire(import.meta.url));
+  const temporary = process.env.TMPDIR;
+  afterEach(() => {
+    if (temporary === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = temporary;
+  });
+
+  test("is compared by the commit, not by the files another checkout has", () => {
+    const input = parted({ "src/shared.ts": "export const shared = 2;\n" });
+    const copies = repositories.folder();
+    process.env.TMPDIR = copies;
+    // Neither this commit nor these edits use the shared file.
+    git(input.root, "checkout", "-q", "main");
+    expect(uses(input)).toMatchObject({
+      used: { file: "src/shared.ts", use: "imported" },
+      incomplete: false,
+    });
+    git(input.root, "checkout", "-q", "work");
+    writeFileSync(path.join(input.root, "src/feature.ts"), "export const feature = 1;\n");
+    expect(uses(input).used).toMatchObject({ file: "src/shared.ts", use: "imported" });
+    // The checkout stays as it was, and so does the temporary folder.
+    expect(git(input.root, "status", "--porcelain")).toBe("M src/feature.ts");
+    expect(git(input.root, "worktree", "list").split("\n")).toHaveLength(1);
+    expect(readdirSync(copies)).toEqual([]);
+  });
+
+  test("finds the project's own packages there too", () => {
+    const root = repositories.folder();
+    git(root, "init", "-q", "-b", "main");
+    commit(root, {
+      "package.json": JSON.stringify({ name: "app", workspaces: ["packages/*"] }),
+      "packages/kit/package.json": JSON.stringify({ name: "@acme/kit", main: "./index.ts" }),
+      "packages/kit/index.ts": "export const kit = 1;\n",
+      "src/feature.ts": "export const feature = 1;\n",
+    });
+    git(root, "checkout", "-qb", "work");
+    const headRef = commit(root, {
+      "src/feature.ts": 'import { kit } from "@acme/kit";\nexport const feature = kit;\n',
+    });
+    git(root, "checkout", "-q", "main");
+    const targetRef = commit(root, { "packages/kit/index.ts": "export const kit = 2;\n" });
+    expect(uses({ root, headRef, targetRef, tests: [] }).used).toMatchObject({
+      file: "packages/kit/index.ts",
+      use: "imported",
+    });
   });
 });
 

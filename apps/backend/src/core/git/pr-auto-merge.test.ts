@@ -1334,7 +1334,10 @@ describe("a merge the pipeline's results decide", () => {
   function gated(decision: Decision, env: Partial<Environment> = {}) {
     const asked: unknown[] = [];
     const lanes: string[] = [];
+    const reports: Array<string[] | null> = [];
     let current = decision;
+    /** Runs while the merge waits for its turn. */
+    const waiting: { before?: () => void } = {};
     const h = harness(
       environment({ prMergeability: "unstable", prBaseBranch: "develop", ...env }),
       false,
@@ -1348,8 +1351,13 @@ describe("a merge the pipeline's results decide", () => {
           lanes: {
             run: async (repository, work) => {
               lanes.push(repository);
+              waiting.before?.();
               return work();
             },
+          },
+          reports: {
+            write: async (_id, _url, report) => void reports.push(report),
+            drop: async () => void reports.push(null),
           },
         },
       },
@@ -1358,11 +1366,21 @@ describe("a merge the pipeline's results decide", () => {
     h.setMonitor(
       monitor(h.stored, { checkSummary: { passed: 1, total: 3, pending: 1, requiredFailed: 0 } }),
     );
-    return { h, asked, lanes, decide: (next: Decision) => void (current = next) };
+    return {
+      h,
+      asked,
+      lanes,
+      reports,
+      waiting,
+      decide: (next: Decision) => void (current = next),
+    };
   }
 
   test("a ready one merges past failing and pending checks, in its repository's turn", async () => {
-    const { h, asked, lanes } = gated({ kind: "ready", report: ["Test gap: The installer."] });
+    const { h, asked, lanes, reports } = gated({
+      kind: "ready",
+      report: ["Test gap: The installer."],
+    });
     await h.controller.evaluate("env-1");
     expect(asked).toEqual([
       {
@@ -1370,15 +1388,42 @@ describe("a merge the pipeline's results decide", () => {
         prUrl: PR_URL,
         headSha: "a".repeat(40),
         baseRef: "develop",
+        origin: { kind: "auto-merge", enabledAt: h.stored.autoMergeEnabledAt! },
       },
     ]);
     expect(lanes).toEqual(["acme/repo"]);
     expect(h.invocations.map(({ command }) => command)).toEqual(["merge_environment_pr"]);
-    expect(h.stored.prMergeReport).toEqual([
-      "Test gap: The installer.",
-      "1 GitHub check failed. It did not hold the merge.",
+    expect(reports).toEqual([
+      ["Test gap: The installer.", "1 GitHub check failed. It did not hold the merge."],
     ]);
     h.controller.dispose();
+  });
+
+  test("a merge that is refused leaves no report behind", async () => {
+    const { h, reports } = gated({ kind: "ready", report: ["Test gap: One."] });
+    h.failNextInvoke(new Error("Refused"));
+    await h.controller.evaluate("env-1");
+    expect(reports).toHaveLength(2);
+    expect(reports.at(-1)).toBeNull();
+    expect(h.stored.autoMergeError).toBe("Refused");
+    h.controller.dispose();
+  });
+
+  test("a request that ended while it waited for its turn starts nothing", async () => {
+    const other = new Date().toISOString();
+    for (const change of [
+      { autoMerge: false },
+      { autoMergeEnabledAt: other },
+      { prState: "closed" },
+      { prBaseBranch: "release" },
+    ] as Partial<Environment>[]) {
+      const { h, asked, reports, waiting } = gated({ kind: "ready", report: [] });
+      waiting.before = () => h.set({ ...h.stored, ...change });
+      await h.controller.evaluate("env-1");
+      expect({ change, asked, reports }).toEqual({ change, asked: [], reports: [] });
+      expect(h.invocations).toEqual([]);
+      h.controller.dispose();
+    }
   });
 
   test("tests that run first hold it without an error, and their end merges it", async () => {

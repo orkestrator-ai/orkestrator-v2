@@ -47,6 +47,8 @@ test("controller PR publication is node-link only, never workspace-grant access"
   // It can push the target branch into the pull request, so a grant never admits it.
   expect(isNodeRoutingExcludedCommand("prepare_controller_merge")).toBe(false);
   expect(grantAdmits("prepare_controller_merge")).toBe(false);
+  expect(isNodeRoutingExcludedCommand("finish_controller_merge")).toBe(false);
+  expect(grantAdmits("finish_controller_merge")).toBe(false);
   expect(isNodeRoutingExcludedCommand("merge_coordinator_pr")).toBe(true);
 });
 

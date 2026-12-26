@@ -15,6 +15,7 @@ import {
   evaluatePrMergeReadiness,
   isPrMergeability,
   parsePrPipelineResult,
+  parseRelayedPrPipelineResult,
   type PrMergeReadiness,
   type PrPipelineResult,
 } from "@orkestrator/protocol/pr-merge-readiness";
@@ -97,7 +98,13 @@ export function prReadingFrom(environment: JsonRecord, health: CoordinatorPrHeal
     typeof health.lastSuccessfulCheckAt === "string"
       ? Date.parse(health.lastSuccessfulCheckAt)
       : Number.NaN;
-  const result = parsePrPipelineResult(environment.prPipelineResult);
+  // Another machine's row names no pull request, neither its own nor the result's.
+  const own = parsePrPipelineResult(environment.prPipelineResult);
+  const pipelineResult = own
+    ? own.prUrl === environment.prUrl
+      ? own
+      : null
+    : parseRelayedPrPipelineResult(environment.prPipelineResult);
   const reading: CoordinatorPrReading = {
     prUrl: typeof environment.prUrl === "string" && environment.prUrl ? environment.prUrl : null,
     prState: PR_STATES.has(environment.prState) ? (environment.prState as PrState) : null,
@@ -119,7 +126,7 @@ export function prReadingFrom(environment: JsonRecord, health: CoordinatorPrHeal
       typeof environment.prRecheckAfterAgentCompletionArmedAt === "string" &&
       environment.prRecheckAfterAgentCompletionArmedAt.length > 0,
     requireChecks: (health.prRequireChecks ?? environment.prRequireChecks) !== false,
-    pipelineResult: result && result.prUrl === environment.prUrl ? result : null,
+    pipelineResult,
     mergeReport: Array.isArray(environment.prMergeReport)
       ? environment.prMergeReport.filter((line): line is string => typeof line === "string")
       : [],
@@ -330,6 +337,18 @@ export function prCondition(reading: CoordinatorPrReading): PrCondition {
 
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 16);
+}
+
+/**
+ * What to say about a blocked pull request when GitHub names no check: the
+ * monitor counted failing required ones, or null when it did not.
+ */
+export function failedRequiredChecksMessage(reading: CoordinatorPrReading): string | null {
+  const failed = prChecks(reading.checkSummary)?.requiredFailed ?? 0;
+  if (failed === 0) return null;
+  return failed === 1
+    ? "A check that GitHub requires failed."
+    : `${failed} checks that GitHub requires failed.`;
 }
 
 /** Starts the status key of a pull request blocked by required checks. */
@@ -544,7 +563,8 @@ export function pullRequestStatus(
             ],
           ),
         };
-      return blockingCheckFailures(prChecks(reading.checkSummary)) > 0 ? checksFailed() : idle();
+      // Said once, with the check's name where GitHub gives one (`RequiredChecksWatch`).
+      return idle();
     case "checks-failed":
       return checksFailed();
     case "ready":

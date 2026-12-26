@@ -347,6 +347,11 @@ export function registerPullRequestCommands(
       // Automatic intent remains revocable until confirmation; manual requests
       // retain their independent durable recovery timestamp.
       const beforeDispatch = async () => {
+        if (automatic) {
+          const current = await context.storage.getEnvironment(id);
+          if (current?.autoMerge !== true || current.autoMergeEnabledAt !== autoMergeEnabledAt)
+            throw new Error("Auto-merge options changed before merge dispatch");
+        }
         if (expectedBaseRef !== undefined) {
           const current = await context.storage.getEnvironment(id);
           if (current?.prUrl !== expectedPrUrl) throw new PrDestinationChangedError();
@@ -374,6 +379,9 @@ export function registerPullRequestCommands(
         }
       };
 
+      // While GitHub's checks do not decide, nothing else reads the reviews.
+      const refuseRequestedChanges =
+        automatic && (await context.storage.loadConfig()).global.autoMergeRequireChecks === false;
       if (expectedBaseRef === undefined && requestedCleanup && !automatic) await beforeDispatch();
       try {
         return await runStoredEnvironmentMerge(
@@ -453,7 +461,13 @@ export function registerPullRequestCommands(
           },
           expectedHeadSha as string | undefined,
           autoMergeEnabledAt as string | undefined,
-          expectedBaseRef === undefined ? undefined : { expectedBaseRef, beforeDispatch },
+          expectedBaseRef === undefined && !refuseRequestedChanges
+            ? undefined
+            : {
+                ...(expectedBaseRef === undefined ? {} : { expectedBaseRef }),
+                refuseRequestedChanges,
+                beforeDispatch,
+              },
         );
       } catch (error) {
         if (error instanceof PrDestinationChangedError) {

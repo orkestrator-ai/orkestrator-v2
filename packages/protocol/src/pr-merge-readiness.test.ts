@@ -7,6 +7,7 @@ import {
   isPrReadyToMerge,
   mergeabilityFromMergeStateStatus,
   parsePrPipelineResult,
+  parseRelayedPrPipelineResult,
   PR_MERGEABILITY_VALUES,
   type PrMergeReadinessSignals,
 } from "./pr-merge-readiness.js";
@@ -291,5 +292,13 @@ describe("the pipeline's result", () => {
       { ...value, source: "ci" },
     ])
       expect(parsePrPipelineResult(broken)).toBeNull();
+  });
+
+  test("a relayed result reads without a pull request, and one that names one does not", () => {
+    const relayed = { status: "failed", source: "build-pipeline" };
+    expect(parseRelayedPrPipelineResult(relayed)).toEqual(relayed as never);
+    expect(parseRelayedPrPipelineResult({ ...relayed, prUrl: "https://x/pull/1" })).toBeNull();
+    for (const broken of [null, "failed", { ...relayed, status: "ok" }])
+      expect(parseRelayedPrPipelineResult(broken)).toBeNull();
   });
 });

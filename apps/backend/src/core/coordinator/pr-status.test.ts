@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { pullRequestStateFromNotice } from "@orkestrator/protocol/coordinator";
+import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
 import {
   coordinatorPrFields,
+  failedRequiredChecksMessage,
   prKeyTag,
   prReadingFrom,
   pullRequestStatus,
@@ -228,6 +230,32 @@ describe("coordinator environment PR fields", () => {
     expect(ready({ available: false, freshness: "current" })).toBe(false);
     expect(ready({ available: true, freshness: "stale" })).toBe(false);
   });
+
+  test("another node's row keeps the pipeline result it relays without a pull request", () => {
+    const fields = (status: "passed" | "failed") => {
+      const row = toNodeEnvironmentSummary("bk_worker" as never, {
+        id: "env-9",
+        projectId: "project",
+        name: "worker",
+        status: "running",
+        prUrl: URL,
+        prState: "open",
+        hasMergeConflicts: false,
+        prMergeability: "clean",
+        prPipelineResult: { status, prUrl: URL, source: "build-pipeline" },
+      });
+      expect(row!.prPipelineResult).not.toHaveProperty("prUrl");
+      const relayed = { ...row, prMonitorConfirmed: true, prRequireChecks: false };
+      return coordinatorPrFields(
+        prReadingFrom(relayed, summaryPrHealth({ available: true, freshness: "current" }, relayed)),
+      );
+    };
+    expect(fields("failed")).toMatchObject({ prReadyToMerge: false, prPipelineStatus: "failed" });
+    expect(fields("passed")).toMatchObject({ prReadyToMerge: true, prPipelineStatus: "passed" });
+    // A record's own result for an earlier pull request is still left out.
+    const earlier = { status: "failed", prUrl: `${URL}1`, source: "build-pipeline" };
+    expect(prReadingFrom({ prUrl: URL, prPipelineResult: earlier }).pipelineResult).toBeNull();
+  });
 });
 
 describe("a machine that does not require checks", () => {
@@ -295,6 +323,23 @@ describe("a machine that does not require checks", () => {
     )!;
     expect(named).toMatchObject({ wake: true, status: { state: "pr-required-checks" } });
     expect(named.status.details.join("\n")).toContain("“ci / lint” did not run.");
+  });
+
+  test("a required check that failed is told as the block, not as failed checks too", () => {
+    const blocked = off({
+      mergeability: "blocked",
+      checkSummary: { passed: 1, total: 2, pending: 0, requiredFailed: 1 },
+      pipelineResult: result("passed"),
+    });
+    const told = pullRequestStatus(blocked, "env-1", undefined)!.status.key;
+    expect(pullRequestStatus(blocked, "env-1", told)!.wake).toBe(false);
+    const message = failedRequiredChecksMessage(blocked);
+    expect(message).toBe("A check that GitHub requires failed.");
+    expect(pullRequestStatus(blocked, "env-1", told, false, message)).toMatchObject({
+      wake: true,
+      status: { state: "pr-required-checks" },
+    });
+    expect(failedRequiredChecksMessage(off())).toBeNull();
   });
 
   test("the merged notice carries the merge report, and the fields say what decides", () => {

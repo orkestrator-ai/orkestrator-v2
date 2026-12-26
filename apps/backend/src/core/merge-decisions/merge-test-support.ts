@@ -10,8 +10,12 @@ import { FakeRepository, testList } from "../build-pipeline/test-step-test-suppo
 import type { Environment } from "../models.js";
 import type { PersistedBuildPipeline } from "../storage/index.js";
 import { createEnvironment } from "../storage/service.js";
-import { MergeDecisionService, type MergeDecisionDependencies } from "./service.js";
-import type { MergeCheckRecord } from "./record.js";
+import {
+  MergeDecisionService,
+  type MergeDecisionDependencies,
+  type PullRequestReading,
+} from "./service.js";
+import { runningCheckStands, type MergeCheckRecord, type MergeOrigin } from "./record.js";
 import type { TargetChanges } from "./target-changes.js";
 import { MergeWorkspaceError } from "./workspace.js";
 
@@ -107,6 +111,9 @@ export function mergeRepository() {
   return repo;
 }
 
+export const ENABLED_AT = "2026-12-26T09:00:00.000Z";
+export const AUTO_MERGE: MergeOrigin = { kind: "auto-merge", enabledAt: ENABLED_AT };
+
 const NO_CHANGES: TargetChanges = {
   targetHead: sha("f"),
   mergeBase: sha("f"),
@@ -127,6 +134,9 @@ export class MergeHarness {
     prUrl: PR_URL,
     prState: "open",
     prBaseBranch: "main",
+    autoMerge: true,
+    autoMergeEnabledAt: ENABLED_AT,
+    autoMergePrUrl: PR_URL,
   };
   requireChecks: boolean | undefined = false;
   pipelines: BuildPipeline[] = [buildPipelineRecord()];
@@ -140,23 +150,45 @@ export class MergeHarness {
   /** What merging the target branch gives: a commit, or null for a conflict. */
   merged: string | null = sha("c");
   checkoutError: string | null = null;
+  /** The workspace is no longer as the tests found it when they ended. */
+  movedError: string | null = null;
+  /** The pull request's commit already has the target branch's. */
+  upToDate = false;
+  /** The pull request branch's newest commit on the remote. */
+  branchTip = sha("a");
+  /** GitHub's own answer; null when it gives none. */
+  pull: PullRequestReading | null = { url: PR_URL, state: "open", baseBranch: "main" };
+  /** Runs between the merge commit and its push. */
+  duringMerge: () => void = () => {};
+  origin: MergeOrigin = AUTO_MERGE;
+  authorizedMerge: "off" | "on-request" | "autonomous" = "off";
+  coordinator: { projectId: string; lifecycleState: string } | null = null;
   now = Date.parse("2026-12-26T10:00:00.000Z");
   readonly calls: string[] = [];
   readonly ended: string[] = [];
   readonly timers: Array<{ callback: () => void; delayMs: number }> = [];
+  readonly monitorListeners = new Set<(environmentId: string) => void>();
   readonly changeListeners = new Set<(change: never) => void>();
+  readonly storage = this.createStorage();
   service = this.create();
 
-  create(): MergeDecisionService {
-    const storage = {
+  private createStorage() {
+    return {
       addResourceChangeListener: (listener: (change: never) => void) => {
         this.changeListeners.add(listener);
         return () => this.changeListeners.delete(listener);
       },
       getEnvironment: async (id: string) => (id === this.environment.id ? this.environment : null),
       loadEnvironments: async () => [this.environment],
-      loadConfig: async () => ({ global: { autoMergeRequireChecks: this.requireChecks } }),
-      getRepositoryConfig: async () => ({ prBaseBranch: "main" }),
+      loadConfig: async () => ({
+        global: { autoMergeRequireChecks: this.requireChecks, enabledAgentPlatforms: ["claude"] },
+        repositories: {},
+      }),
+      getRepositoryConfig: async () => ({
+        prBaseBranch: "main",
+        authorizedMerge: this.authorizedMerge,
+      }),
+      coordinators: { getCoordinatorWorkspaceById: async () => this.coordinator },
       getBuildPipeline: async (id: string) => this.persisted().find((entry) => entry.id === id),
       getMultiReviewWorkflow: async () => null,
       listMultiReviewWorkflows: async () => [],
@@ -173,7 +205,8 @@ export class MergeHarness {
         getMergeCheck: (id: string) => structuredClone(this.checks.get(id) ?? null),
         listMergeChecks: async () => [...this.checks.values()],
         createMergeCheck: (record: MergeCheckRecord) => {
-          if (this.checks.get(record.environmentId)?.status === "running") return false;
+          const current = this.checks.get(record.environmentId);
+          if (current && runningCheckStands(current, record)) return false;
           this.checks.set(record.environmentId, structuredClone(record));
           return true;
         },
@@ -186,8 +219,11 @@ export class MergeHarness {
         deleteMergeCheck: (id: string) => void this.checks.delete(id),
       },
     };
+  }
+
+  create(): MergeDecisionService {
     return new MergeDecisionService({
-      storage: storage as unknown as MergeDecisionDependencies["storage"],
+      storage: this.storage as unknown as MergeDecisionDependencies["storage"],
       invoke: async <T>(command: string, args: Record<string, unknown>) => {
         this.calls.push(command);
         return this.repo.intercept(command, args) as T;
@@ -197,15 +233,25 @@ export class MergeHarness {
         ensureCommit: async () => {},
         fetch: async (_environment, branch) => {
           this.calls.push(`fetch ${branch}`);
-          return sha("f");
+          return branch === "main" ? sha("f") : this.branchTip;
         },
+        contains: async () => this.upToDate,
+        assertAt: async () => {
+          if (this.movedError) throw new MergeWorkspaceError(this.movedError);
+        },
+        undoMerge: async (_environment, merged) =>
+          void this.calls.push(`undo ${merged.slice(0, 1)}`),
         checkoutHead: async (_environment, head) => {
           if (this.checkoutError) throw new MergeWorkspaceError(this.checkoutError);
           this.repo.head = head;
         },
-        mergeTarget: async (_environment, _head, target, branch) => {
-          this.calls.push(`merge ${branch} ${target.slice(0, 1)}`);
-          if (this.merged) this.repo.head = this.merged;
+        mergeTarget: async (_environment, input) => {
+          this.calls.push(`merge ${input.targetBranch} ${input.targetSha.slice(0, 1)}`);
+          if (!this.merged) return null;
+          this.duringMerge();
+          await input.beforePush(this.merged);
+          this.calls.push(`push ${this.merged.slice(0, 1)}`);
+          this.repo.head = this.merged;
           return this.merged;
         },
       },
@@ -214,8 +260,12 @@ export class MergeHarness {
         return this.changes;
       },
       workspaceBusy: async () => this.busy,
+      readPullRequest: async () => this.pull,
       monitoredHead: () => this.monitored,
-      onMonitorChange: () => () => {},
+      onMonitorChange: (listener) => {
+        this.monitorListeners.add(listener);
+        return () => void this.monitorListeners.delete(listener);
+      },
       onCheckEnded: (environmentId) => this.ended.push(environmentId),
       now: () => this.now,
       schedule: (callback, delayMs) => {
@@ -246,12 +296,17 @@ export class MergeHarness {
   }
 
   decide(headSha = sha("a")) {
-    return this.service.decide({ environmentId: "env-1", prUrl: PR_URL, headSha });
+    return this.service.decide({
+      environmentId: "env-1",
+      prUrl: PR_URL,
+      headSha,
+      origin: this.origin,
+    });
   }
 
   /** Runs the started check to its end, as its timer would. */
-  async finishCheck(): Promise<MergeCheckRecord> {
-    for (let count = 0; count < 60 && this.check?.status === "running"; count += 1) {
+  async finishCheck(passes = 60): Promise<MergeCheckRecord> {
+    for (let count = 0; count < passes && this.check?.status === "running"; count += 1) {
       await this.service.pass("env-1");
     }
     if (this.check?.status !== "finished") throw new Error("The merge check did not end");

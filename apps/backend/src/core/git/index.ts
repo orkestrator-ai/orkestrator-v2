@@ -107,6 +107,7 @@ export {
   pullRequestChangesRequested,
   readMergedPullRequest,
   readReadyMerge,
+  assertNoRequestedChanges,
   recheckMergeReviews,
   verifyMergeCandidate,
   listGitHubPullRequests,

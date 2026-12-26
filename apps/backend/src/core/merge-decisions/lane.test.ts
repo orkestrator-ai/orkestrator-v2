@@ -40,3 +40,44 @@ test("another repository does not wait, and the queue is bounded", async () => {
   await Promise.all(waiting);
   expect(await lanes.run("acme/repo", async () => "again")).toBe("again");
 });
+
+test("a turn leased to another machine holds the repository until it is given back or lapses", async () => {
+  const lanes = new MergeLanes();
+  try {
+    const order: string[] = [];
+    const turn = (await lanes.lease("acme/repo", "env-1"))!;
+    const own = lanes.run("Acme/Repo", async () => void order.push("own"));
+    await Bun.sleep(5);
+    expect(order).toEqual([]);
+    expect(lanes.endLease("env-1", "another")).toBe(false);
+    expect(lanes.endLease("env-1", turn)).toBe(true);
+    await own;
+    expect(order).toEqual(["own"]);
+    expect(lanes.endLease("env-1", turn)).toBe(false);
+
+    expect(await lanes.lease("acme/repo", "env-1", { heldMs: 5 })).toBeString();
+    expect(await lanes.run("acme/repo", async () => "after it lapsed")).toBe("after it lapsed");
+  } finally {
+    lanes.stop();
+  }
+});
+
+test("a lease does not wait for ever, a repeated one replaces the first, and stop ends all", async () => {
+  const lanes = new MergeLanes();
+  try {
+    const gate = Promise.withResolvers<void>();
+    const busy = lanes.run("acme/repo", () => gate.promise);
+    expect(await lanes.lease("acme/repo", "env-1", { waitMs: 5 })).toBeNull();
+    gate.resolve();
+    await busy;
+    const lost = await lanes.lease("acme/repo", "env-1");
+    const again = await lanes.lease("acme/repo", "env-1");
+    expect(again).toBeString();
+    expect(again).not.toBe(lost);
+    const own = lanes.run("acme/repo", async () => "own");
+    lanes.stop();
+    expect(await own).toBe("own");
+  } finally {
+    lanes.stop();
+  }
+});

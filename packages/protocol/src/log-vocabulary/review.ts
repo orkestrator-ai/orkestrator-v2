@@ -72,10 +72,12 @@ export const REVIEW_LOG_AREAS = defineLogAreas({
         "The tests a pull request needs before it merges started (`checkId`), after merging the target branch in when `updateTarget` is set.",
       "merge-check.finished":
         "The tests before a merge ended (`outcome`: passed, failed, conflict or blocked).",
+      "merge-check.held":
+        "The tests before a merge cannot go on (a busy or changed workspace, GitHub or the test runner); they are tried again later (`holds` in a row).",
       "merge-check.pass-failed":
         "One pass of the tests before a merge failed; it is tried again a few times.",
       "merge-check.compare-failed":
-        "The target branch could not be compared with a pull request; it merges and the merge report says so.",
+        "The target branch could not be compared with a pull request; it is merged in and the affected tests run again.",
       "merge-check.result-failed":
         "How a pull request was tested could not be stored; the next change tries again.",
       "test-step.run-started":

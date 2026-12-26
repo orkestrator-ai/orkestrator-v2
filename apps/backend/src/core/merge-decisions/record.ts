@@ -19,10 +19,40 @@ export const MERGE_CHECK_VERSION = 1;
  * - `passed`: every failure is settled, and none is the change's.
  * - `failed`: the change causes a failure.
  * - `conflict`: the target branch does not merge cleanly.
- * - `blocked`: the tests could not run; a later merge attempt starts again.
+ * - `blocked`: nobody asks for this merge any more, or the pull request moved
+ *   on; the next merge attempt starts again at once.
  */
 export const MERGE_CHECK_OUTCOMES = ["passed", "failed", "conflict", "blocked"] as const;
 export type MergeCheckOutcome = (typeof MERGE_CHECK_OUTCOMES)[number];
+
+/**
+ * Who asked for the merge. A check pushes the merged target branch only while
+ * that request still stands.
+ *
+ * - `auto-merge`: the environment's switch, as it was turned on at `enabledAt`.
+ * - `coordinator`: this machine's coordinator under the project's
+ *   "Authorized merge" mode.
+ * - `remote-coordinator`: another machine's coordinator, which asked at `at`.
+ *   Its permission cannot be read here, so the request lapses after a while.
+ */
+export type MergeOrigin =
+  | { kind: "auto-merge"; enabledAt: string }
+  | {
+      kind: "coordinator";
+      projectId: string;
+      coordinatorId: string;
+      mode: "on-request" | "autonomous";
+    }
+  | { kind: "remote-coordinator"; at: string };
+
+/** Something outside the change keeps the check from going on; it tries again by itself. */
+export interface MergeCheckHold {
+  reason: string;
+  /** Holds in a row, which the wait before the next try grows with. */
+  count: number;
+  /** When it is tried again. */
+  until: string;
+}
 
 export interface MergeCheckRecord {
   version: typeof MERGE_CHECK_VERSION;
@@ -33,6 +63,10 @@ export interface MergeCheckRecord {
   targetBranch: string;
   /** The pipeline or Multi Review whose results it continues. */
   basis: string;
+  /** Which of that workflow's results it continues; newer results replace the check. */
+  evidence: string;
+  /** The newest merge attempt that wants it. */
+  origin: MergeOrigin;
   status: "running" | "finished";
   outcome?: MergeCheckOutcome;
   /** Why it did not pass, for the person or coordinator who wants to merge. */
@@ -44,6 +78,11 @@ export interface MergeCheckRecord {
    * GitHub may still report it for a moment.
    */
   mergedFrom?: string;
+  /**
+   * The merge commit this check made in the workspace, until it is pushed. Only
+   * this commit is pushed after a restart, never another one found there.
+   */
+  createdMerge?: string;
   /** The target branch still has to be merged into the pull request. */
   updateTarget: boolean;
   /** Sealed packages of one check are numbered. */
@@ -61,15 +100,40 @@ export interface MergeCheckRecord {
   passOnTarget: string[];
   /** Passes in a row that failed for a reason of their own. */
   errors: number;
+  /** Set while the check waits for something outside the change. */
+  hold?: MergeCheckHold;
   startedAt: string;
   updatedAt: string;
   finishedAt?: string;
 }
 
-/** Failing entries that run again alone, one after another, in one check. */
-export const MAX_ALONE_RERUNS = 8;
-
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const commit = (value: unknown): boolean => /^[a-f0-9]{40}$/.test(String(value));
+
+export function isMergeOrigin(value: unknown): value is MergeOrigin {
+  if (typeof value !== "object" || value === null) return false;
+  const origin = value as Record<string, unknown>;
+  switch (origin.kind) {
+    case "auto-merge":
+      return text(origin.enabledAt);
+    case "coordinator":
+      return (
+        text(origin.projectId) &&
+        text(origin.coordinatorId) &&
+        (origin.mode === "on-request" || origin.mode === "autonomous")
+      );
+    case "remote-coordinator":
+      return text(origin.at);
+    default:
+      return false;
+  }
+}
+
+function isHold(value: unknown): value is MergeCheckHold {
+  if (typeof value !== "object" || value === null) return false;
+  const hold = value as Record<string, unknown>;
+  return text(hold.reason) && text(hold.until) && Number.isSafeInteger(hold.count);
+}
 
 export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
   if (typeof value !== "object" || value === null) return false;
@@ -83,6 +147,7 @@ export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
       record.prUrl,
       record.targetBranch,
       record.basis,
+      record.evidence,
       record.withoutList,
       record.startedAt,
       record.updatedAt,
@@ -90,8 +155,11 @@ export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
     (record.status === "running" || record.status === "finished") &&
     (record.outcome === undefined ||
       MERGE_CHECK_OUTCOMES.includes(record.outcome as MergeCheckOutcome)) &&
-    /^[a-f0-9]{40}$/.test(String(record.headSha)) &&
-    (record.mergedFrom === undefined || /^[a-f0-9]{40}$/.test(String(record.mergedFrom))) &&
+    isMergeOrigin(record.origin) &&
+    commit(record.headSha) &&
+    (record.mergedFrom === undefined || commit(record.mergedFrom)) &&
+    (record.createdMerge === undefined || commit(record.createdMerge)) &&
+    (record.hold === undefined || isHold(record.hold)) &&
     typeof record.updateTarget === "boolean" &&
     Number.isSafeInteger(record.round) &&
     Number.isSafeInteger(record.errors) &&
@@ -100,5 +168,22 @@ export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
     (record.resultPackage === undefined || isReviewPackageReference(record.resultPackage)) &&
     Array.isArray(record.settled) &&
     Array.isArray(record.passOnTarget)
+  );
+}
+
+/**
+ * Whether `current` still runs for what `next` asks. It does not when the pull
+ * request or the results it continues are others, or when it is on hold for a
+ * commit the pull request no longer has.
+ */
+export function runningCheckStands(current: MergeCheckRecord, next: MergeCheckRecord): boolean {
+  return (
+    current.status === "running" &&
+    current.prUrl === next.prUrl &&
+    current.basis === next.basis &&
+    current.evidence === next.evidence &&
+    (current.hold === undefined ||
+      current.headSha === next.headSha ||
+      current.mergedFrom === next.headSha)
   );
 }

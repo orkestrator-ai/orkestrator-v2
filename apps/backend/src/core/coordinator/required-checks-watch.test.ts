@@ -47,3 +47,23 @@ test("an unreadable answer is null, and without a reader nothing is asked", asyn
     logs.restore();
   }
 });
+
+test("what the monitor counted stands in once GitHub names no check, never before", async () => {
+  const logs = captureLogs();
+  try {
+    for (const read of [
+      async () => null,
+      async () => {
+        throw new Error("offline");
+      },
+    ]) {
+      let now = 0;
+      const watch = new RequiredChecksWatch(() => now, read);
+      expect(await watch.blocked("follow", URL, "A check failed.")).toBeNull();
+      now += REQUIRED_CHECKS_GRACE_MS;
+      expect(await watch.blocked("follow", URL, "A check failed.")).toBe("A check failed.");
+    }
+  } finally {
+    logs.restore();
+  }
+});

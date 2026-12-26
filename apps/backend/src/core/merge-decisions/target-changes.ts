@@ -20,7 +20,7 @@ import { executeInEnvironment } from "../validation-failure-triage-service.js";
 
 export interface TargetChangeInput {
   root: string;
-  /** The pull request's commit, checked out. */
+  /** The pull request's commit. The workspace may be on another one. */
   headRef: string;
   /** The target branch's newest fetched commit. */
   targetRef: string;
@@ -41,7 +41,7 @@ export interface TargetChanges {
   used: { file: string; use: TargetChangeUse; by?: string } | null;
   /** The project's own rule files, for the suites it names. */
   config: { rules: string | null; scheduler: string | null };
-  /** Set when the scan stopped at its time limit. */
+  /** Set when the scan stopped at its time limit, or the workspace changed under it. */
   incomplete: boolean;
 }
 
@@ -61,9 +61,10 @@ export function scanTargetChanges(
     incomplete = true;
     return true;
   };
-  function git(args: string[]): string {
+  function git(args: string[], cwd = root, env: Record<string, string> = {}): string {
     const result = childProcess.spawnSync("git", args, {
-      cwd: root,
+      cwd,
+      env: { ...process.env, ...env },
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
       timeout: 30_000,
@@ -79,17 +80,51 @@ export function scanTargetChanges(
   const targetHead = git(["rev-parse", "--verify", `${input.targetRef}^{commit}`]).trim();
   const mergeBase = git(["merge-base", targetHead, input.headRef]).trim();
   const changedFiles = targetHead === mergeBase ? [] : changedBetween(mergeBase, targetHead);
+
+  // What is read has to be the pull request's commit. The checkout serves only
+  // while it is exactly that; an agent can have it on another commit or dirty.
+  const atHead = (): boolean =>
+    git(["rev-parse", "--verify", "HEAD^{commit}"]).trim() === input.headRef &&
+    git(["--no-optional-locks", "status", "--porcelain"]).trim() === "";
+  const live = atHead();
+  let copy: string | undefined;
+  /** Writes the commit's files to a folder of their own, beside every checkout. */
+  function copyOfHead(): string {
+    copy = fs.realpathSync(
+      fs.mkdtempSync(path.join(req("node:os").tmpdir(), "orkestrator-merge-scan-")),
+    ) as string;
+    const files = path.join(copy, "files");
+    fs.mkdirSync(files);
+    const env = { GIT_INDEX_FILE: path.join(copy, "index"), GIT_LFS_SKIP_SMUDGE: "1" };
+    git(["read-tree", input.headRef], root, env);
+    git(["checkout-index", "--all", "--force", `--prefix=${files}/`], root, env);
+    // The tracer lists the files through Git, and finds the project's own
+    // packages where an install would have linked them.
+    git(["init", "--quiet"], files);
+    for (const manifest of git(["ls-tree", "-r", "-z", "--name-only", input.headRef])
+      .split("\0")
+      .filter((file) => /(?:^|\/)package\.json$/.test(file) && !file.includes("node_modules/"))
+      .slice(0, 500)) {
+      try {
+        const { name } = JSON.parse(fs.readFileSync(path.join(files, manifest), "utf8"));
+        if (typeof name !== "string" || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(name)) continue;
+        const link = path.join(files, "node_modules", name);
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        fs.symlinkSync(path.join(files, path.dirname(manifest)), link);
+      } catch {
+        // Two packages with one name, or an unreadable manifest: no link.
+      }
+    }
+    return files;
+  }
+  let source = root;
   const settings = (name: string): string | null => {
     try {
-      const file = path.join(root, name);
+      const file = path.join(source, name);
       return fs.statSync(file).size <= 262_144 ? fs.readFileSync(file, "utf8") : null;
     } catch {
       return null; // The project has no such file.
     }
-  };
-  const config = {
-    rules: settings(".orkestrator-change-tests.json"),
-    scheduler: settings(".orkestrator-test-scheduler.json"),
   };
   function firstUse(): TargetChanges["used"] {
     if (changedFiles.length === 0) return null;
@@ -99,7 +134,7 @@ export function scanTargetChanges(
     if (both !== undefined) return { file: both, use: "edited" };
     // Documentation is used by nothing that runs.
     if (changedFiles.every((file) => /\.(?:md|mdx|rst|adoc)$/.test(file))) return null;
-    const tracer = importTracer(root, req, outOfTime);
+    const tracer = importTracer(source, req, outOfTime);
     const shared = changedFiles.find((file) => tracer.isGlobalChange(file));
     if (shared !== undefined) return { file: shared, use: "settings" };
     const imports = (file: string, use: TargetChangeUse, by: string): TargetChanges["used"] => {
@@ -131,8 +166,19 @@ export function scanTargetChanges(
     }
     return null;
   }
-  const used = firstUse();
-  return { targetHead, mergeBase, changedFiles, used, config, incomplete };
+  try {
+    // Nothing to compare needs no copy.
+    if (!live && changedFiles.length > 0) source = copyOfHead();
+    const config = {
+      rules: settings(".orkestrator-change-tests.json"),
+      scheduler: settings(".orkestrator-test-scheduler.json"),
+    };
+    const used = firstUse();
+    if (source === root && live && !atHead()) incomplete = true;
+    return { targetHead, mergeBase, changedFiles, used, config, incomplete };
+  } finally {
+    if (copy !== undefined) fs.rmSync(copy, { recursive: true, force: true });
+  }
 }
 
 export const TARGET_CHANGE_SCRIPT = `const input = JSON.parse(require("node:zlib").gunzipSync(Buffer.from(process.argv[1], "base64")).toString());

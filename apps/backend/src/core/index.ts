@@ -2192,11 +2192,18 @@ export class OrkestratorBackend {
       branchWorktrees: graphBranchWorktrees,
     });
     this.graphRuns.executors.register(this.graphSystemExecutor);
+    const readPullRequestNow = (environment: Environment) =>
+      detectEnvironmentPullRequest(environmentToPrMonitorTarget(environment), {
+        storage,
+        gitHubCli: context.runtime.gitHubCli,
+        fresh: true,
+      });
     this.mergeDecisions = createMergeDecisionService(context, {
       invoke: invokeCommand,
       shell: deliveryShell,
       writers: workspaceWriters,
       agentWorking: (environmentId) => this.nativeAgents.hasActiveCheckoutWork(environmentId),
+      readPullRequest: readPullRequestNow,
       onCheckEnded: (environmentId) => void this.prAutoMerge.evaluate(environmentId),
     });
     context.mergeDecisions = this.mergeDecisions;
@@ -2214,12 +2221,7 @@ export class OrkestratorBackend {
         resolveOutcome(await storage.listNativeAgentSessions(), id, requestId, (input) =>
           this.nativeAgents.sessionTurnOutcome(input),
         ),
-      confirmConflict: (environment) =>
-        detectEnvironmentPullRequest(environmentToPrMonitorTarget(environment), {
-          storage,
-          gitHubCli: context.runtime.gitHubCli,
-          fresh: true,
-        }),
+      confirmConflict: readPullRequestNow,
       resolveSettled: (environmentId) => resolveTabsSettled(storage, environmentId),
     });
     context.prAutoMerge = this.prAutoMerge;

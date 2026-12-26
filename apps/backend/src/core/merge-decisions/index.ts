@@ -10,5 +10,6 @@ export {
   type MergeDecisionDependencies,
   type MergeDecisionInput,
 } from "./service.js";
+export type { MergeOrigin } from "./record.js";
 export { readTargetChanges } from "./target-changes.js";
 export { MergeWorkspace } from "./workspace.js";

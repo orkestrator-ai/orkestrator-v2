@@ -132,19 +132,21 @@ async function authorizeMerge(
 /** A monitor-discovered URL counts only for a PR the merging account opened after the publication was requested. */
 function assertPublished(
   ownership: Ownership | null,
-  pull: Record<string, unknown>,
+  pull: { author: string | null; createdAt: unknown },
   viewerLogin: string,
 ): void {
   if (ownership?.kind !== "publication") return;
-  const author =
-    pull.user && typeof pull.user === "object" ? (pull.user as { login?: unknown }).login : null;
-  if (
-    !sameLogin(typeof author === "string" ? author : null, viewerLogin) ||
-    !notBefore(pull.created_at, ownership.since)
-  )
+  if (!sameLogin(pull.author, viewerLogin) || !notBefore(pull.createdAt, ownership.since))
     throw new Error(
       "Autonomous merge could not confirm that this coordinator's publication opened this PR: it was opened by another GitHub account or before the publication was requested. Ask the user to merge it.",
     );
+}
+
+/** The opener and time in GitHub's own pull request record. */
+function openedBy(pull: Record<string, unknown>): { author: string | null; createdAt: unknown } {
+  const login =
+    pull.user && typeof pull.user === "object" ? (pull.user as { login?: unknown }).login : null;
+  return { author: typeof login === "string" ? login : null, createdAt: pull.created_at };
 }
 
 /**
@@ -186,7 +188,7 @@ export async function mergeCoordinatorPr(
   fetchImpl?: GitHubFetch,
   sleep?: (ms: number) => Promise<void>,
 ) {
-  const { url, mode } = await authorizeMerge(context, caller, number);
+  const { url, mode, ownership } = await authorizeMerge(context, caller, number);
   const ref = parseGitHubPullRequestLink(url);
   if (!ref) throw new Error("Invalid project pull request.");
   const watchIfBlocked = async (error: unknown) => {
@@ -227,6 +229,7 @@ export async function mergeCoordinatorPr(
               token,
               options,
               ...(sleep ? { sleep } : {}),
+              assertOwned: (pull, viewer) => assertPublished(ownership, pull, viewer),
             });
           } catch (error) {
             // A merge an earlier attempt of this request sent, whose answer or
@@ -243,63 +246,74 @@ export async function mergeCoordinatorPr(
             await watchIfBlocked(error);
             throw error;
           }
-          const { input, requireChecks } = decision;
-          if (decision.environmentId && decision.report)
-            await context.storage.updateEnvironment(
-              decision.environmentId,
-              { prMergeReport: decision.report },
-              (current) => current.prUrl?.toLowerCase() === url.toLowerCase(),
-            );
+          const { input, requireChecks, environmentId, report } = decision;
+          const reports = environmentId && report ? context.mergeDecisions?.reports : undefined;
           let sent = false;
+          let through = false;
           let failure: unknown;
           let answer: Awaited<ReturnType<typeof mergeGitHubPullRequest>> | undefined;
           try {
-            answer = await mergeGitHubPullRequest(
-              token,
-              ref,
-              { ...input, deleteBranch: false },
-              {
-                ...options,
-                beforeMerge: async (latest) => {
-                  const candidate = verifyMergeCandidate(ref, latest, { requireChecks });
-                  if (candidate.expectedHeadSha !== input.expectedHeadSha || !candidate.mergeable)
-                    throw new Error("The PR changed or is no longer ready. Check GitHub again.");
-                  const current = await authorizeMerge(context, caller, number);
-                  if (
-                    current.url !== url ||
-                    current.mode !== mode ||
-                    (await context.storage.getRepositoryConfig(caller.projectId))
-                      .authorizedMerge !== mode
-                  )
-                    throw new Error("Project or merge permission changed. Check the PR again.");
-                  assertPublished(current.ownership, latest, input.viewerLogin);
-                  // Last read before the write: a review the head pin cannot see.
-                  await recheckMergeReviews(token, ref, latest, options);
-                  sent = true;
+            try {
+              answer = await mergeGitHubPullRequest(
+                token,
+                ref,
+                { ...input, deleteBranch: false },
+                {
+                  ...options,
+                  beforeMerge: async (latest) => {
+                    const candidate = verifyMergeCandidate(ref, latest, { requireChecks });
+                    if (candidate.expectedHeadSha !== input.expectedHeadSha || !candidate.mergeable)
+                      throw new Error("The PR changed or is no longer ready. Check GitHub again.");
+                    const current = await authorizeMerge(context, caller, number);
+                    if (
+                      current.url !== url ||
+                      current.mode !== mode ||
+                      (await context.storage.getRepositoryConfig(caller.projectId))
+                        .authorizedMerge !== mode
+                    )
+                      throw new Error("Project or merge permission changed. Check the PR again.");
+                    assertPublished(current.ownership, openedBy(latest), input.viewerLogin);
+                    // Last read before the write: a review the head pin cannot see.
+                    await recheckMergeReviews(token, ref, latest, options);
+                    await reports?.write(environmentId!, url, report!);
+                    sent = true;
+                  },
                 },
-              },
-            );
-          } catch (error) {
-            if (!sent) {
-              await watchIfBlocked(error);
-              throw error;
+              );
+            } catch (error) {
+              if (!sent) {
+                await watchIfBlocked(error);
+                throw error;
+              }
+              failure = error;
             }
-            failure = error;
+            if (answer?.merged && answer.sha) {
+              through = true;
+              return merged(input.method, answer.sha, false);
+            }
+            // The merge was sent but its answer was lost or unconfirmed: GitHub
+            // may still have merged it. Read it back before reporting a failure.
+            const outcome = await readMergedPullRequest(token, ref, options).catch(() => null);
+            if (
+              outcome &&
+              outcome.headSha === input.expectedHeadSha &&
+              sameLogin(outcome.mergedBy, input.viewerLogin)
+            ) {
+              through = true;
+              return merged(input.method, outcome.sha, true);
+            }
+            if (failure) throw failure;
+            throw new Error(
+              answer?.message ?? "GitHub did not confirm the merge commit. Check the pull request.",
+            );
+          } finally {
+            // A report describes a merge; without one it would describe the next.
+            if (!through)
+              await reports?.drop(environmentId!, url).catch((error: unknown) => {
+                log.warn("pr.report-drop-failed", { error: formatLogError(error) });
+              });
+            await decision.release?.();
           }
-          if (answer?.merged && answer.sha) return merged(input.method, answer.sha, false);
-          // The merge was sent but its answer was lost or unconfirmed: GitHub
-          // may still have merged it. Read it back before reporting a failure.
-          const outcome = await readMergedPullRequest(token, ref, options).catch(() => null);
-          if (
-            outcome &&
-            outcome.headSha === input.expectedHeadSha &&
-            sameLogin(outcome.mergedBy, input.viewerLogin)
-          )
-            return merged(input.method, outcome.sha, true);
-          if (failure) throw failure;
-          throw new Error(
-            answer?.message ?? "GitHub did not confirm the merge commit. Check the pull request.",
-          );
         }),
       ),
     { keepUnsaved: true },

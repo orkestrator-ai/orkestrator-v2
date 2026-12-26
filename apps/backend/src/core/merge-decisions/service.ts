@@ -7,7 +7,9 @@
  * When something has to be tested first, the answer is `testing` and a merge
  * check starts by itself. The check lives on its own stored record, so it goes
  * on across a restart and with no window open, and whoever wanted the merge
- * hears once it ended.
+ * hears once it ended. What only keeps the tests from running (a busy or
+ * changed workspace, an unreachable GitHub) does not end it: the check holds
+ * and tries again by itself.
  */
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -35,14 +37,17 @@ import {
   type ChangeTestSubject,
 } from "../test-selection/run.js";
 import { nameItems } from "../test-selection/index.js";
+import { MAX_TEST_RUN_ATTEMPTS, requeueUnfinished } from "../test-selection/settle.js";
+import { withdrawnRequest } from "./authorization.js";
 import { mergeTestGaps, readPipelineEvidence, type PipelineEvidence } from "./evidence.js";
 import { MergeLanes } from "./lane.js";
 import {
-  MAX_ALONE_RERUNS,
   MERGE_CHECK_VERSION,
   type MergeCheckOutcome,
   type MergeCheckRecord,
+  type MergeOrigin,
 } from "./record.js";
+import { hasReport, MergeReports } from "./reports.js";
 import { relevantTargetChange, type TargetChanges } from "./target-changes.js";
 import { MergeWorkspaceError, type MergeWorkspace } from "./workspace.js";
 
@@ -50,12 +55,19 @@ const log = createLogger("pull-request");
 
 export const MERGE_CHECK_POLL_MS = 5_000;
 export const MERGE_CHECK_RETRY_MS = 30_000;
-/** Passes in a row that may fail before the check gives up. */
+/** Passes in a row that may fail before the check holds. */
 export const MERGE_CHECK_MAX_ERRORS = 5;
-/** How long a check waits for an agent to leave the workspace. */
+/** How long a check waits for an agent to leave the workspace before it holds. */
 export const MERGE_CHECK_MAX_WAIT_MS = 60 * 60_000;
-/** After this a merge attempt starts a check that could not run once more. */
+/** The first wait of a check on hold; it doubles up to {@link MERGE_CHECK_MAX_HOLD_MS}. */
+export const MERGE_CHECK_HOLD_MS = 5 * 60_000;
+export const MERGE_CHECK_MAX_HOLD_MS = 60 * 60_000;
+/** Holds in a row after which the pull request reads as not passed, while it still tries. */
+export const MERGE_CHECK_SHOWN_HOLDS = 3;
+/** After this a merge attempt asks again whether the target branch still conflicts. */
 export const MERGE_CHECK_RESTART_MS = 5 * 60_000;
+/** A check nobody wanted any more does not start again for the same commit sooner. */
+const BLOCKED_PAUSE_MS = 60_000;
 const REFRESH_DEBOUNCE_MS = 500;
 /** Lines a merge report keeps, and the length of each. */
 export const MERGE_REPORT_LIMITS = Object.freeze({ lines: 12, line: 300 });
@@ -82,12 +94,23 @@ export interface MergeDecisionInput {
   headSha: string;
   /** The branch it merges into; the environment's own reading otherwise. */
   baseRef?: string;
+  /** Who asks, which a check needs before it writes to the pull request. */
+  origin: MergeOrigin;
+}
+
+/** GitHub's own answer about the pull request, read now. */
+export interface PullRequestReading {
+  url: string;
+  state: string;
+  baseBranch?: string;
+  headSha?: string | null;
 }
 
 export interface MergeDecisionDependencies {
   storage: Pick<
     StorageService,
     | "addResourceChangeListener"
+    | "coordinators"
     | "getBuildPipeline"
     | "getEnvironment"
     | "getMultiReviewWorkflow"
@@ -101,13 +124,24 @@ export interface MergeDecisionDependencies {
   >;
   invoke: ChangeTestRunIo["invoke"];
   writeArtifact: ChangeTestRunIo["writeArtifact"];
-  workspace: Pick<MergeWorkspace, "checkoutHead" | "ensureCommit" | "fetch" | "mergeTarget">;
+  workspace: Pick<
+    MergeWorkspace,
+    | "assertAt"
+    | "checkoutHead"
+    | "contains"
+    | "ensureCommit"
+    | "fetch"
+    | "mergeTarget"
+    | "undoMerge"
+  >;
   targetChanges(
     environment: Environment,
     input: { headRef: string; targetRef: string; tests: string[] },
   ): Promise<TargetChanges>;
   /** Whether an agent or a workflow is using the environment's workspace. */
   workspaceBusy(environmentId: string): Promise<boolean>;
+  /** Asks GitHub about the pull request, past every cache; null when it gave no answer. */
+  readPullRequest(environment: Environment): Promise<PullRequestReading | null>;
   /** The pull request's commit in the monitor's last reading, or null. */
   monitoredHead(environmentId: string): string | null;
   onMonitorChange(listener: (environmentId: string) => void): () => void;
@@ -117,6 +151,12 @@ export interface MergeDecisionDependencies {
   schedule?: (callback: () => void, delayMs: number) => unknown;
   cancel?: (timer: unknown) => void;
 }
+
+/** Another check took this one's place; its pass ends without a trace. */
+class MergeCheckReplaced extends Error {}
+
+/** The merge is not wanted any more, or the pull request moved on; the message says which. */
+class MergeRequestEnded extends Error {}
 
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
@@ -141,8 +181,11 @@ function repeatedFailure(record: MergeCheckRecord, items: ChangeTestItem[]): str
 
 export class MergeDecisionService {
   readonly lanes = new MergeLanes();
+  readonly reports: MergeReports;
   private readonly timers = new Map<string, unknown>();
   private readonly passes = new Set<string>();
+  /** Environments whose pass was asked for while one ran. */
+  private readonly again = new Set<string>();
   /** The monitored commit each environment's stored result was computed for. */
   private readonly heads = new Map<string, string | null>();
   private readonly changed = new Map<string, ResourceChange>();
@@ -154,6 +197,7 @@ export class MergeDecisionService {
   private readonly cancel: (timer: unknown) => void;
 
   constructor(private readonly deps: MergeDecisionDependencies) {
+    this.reports = new MergeReports(deps.storage);
     this.now = deps.now ?? Date.now;
     this.schedule =
       deps.schedule ??
@@ -177,11 +221,16 @@ export class MergeDecisionService {
       }),
     );
     for (const record of await this.deps.storage.mergeChecks.listMergeChecks()) {
-      if (record.status === "running") this.plan(record.environmentId, 0);
+      if (record.status !== "running") continue;
+      const heldFor = record.hold ? Date.parse(record.hold.until) - this.now() : 0;
+      this.plan(record.environmentId, Math.max(0, heldFor || 0));
     }
     for (const environment of await this.deps.storage.loadEnvironments()) {
       if (this.stopped) return;
-      if (environment.prUrl && environment.prState === "open") await this.refresh(environment.id);
+      if (!environment.prUrl || environment.prState !== "open") continue;
+      // A merge the restart cut off: the next one writes its own report.
+      if (hasReport(environment)) await this.dropReport(environment.id, environment.prUrl);
+      await this.refresh(environment.id);
     }
   }
 
@@ -191,6 +240,8 @@ export class MergeDecisionService {
     for (const unsubscribe of this.unsubscribe.splice(0)) unsubscribe();
     for (const timer of this.timers.values()) this.cancel(timer);
     this.timers.clear();
+    this.again.clear();
+    this.lanes.stop();
     if (this.changeTimer !== undefined) this.cancel(this.changeTimer);
     this.changeTimer = undefined;
     this.changed.clear();
@@ -217,26 +268,52 @@ export class MergeDecisionService {
       input.baseRef ??
       environment.prBaseBranch ??
       defaultPrTargetBranch(await storage.getRepositoryConfig(environment.projectId));
-    const check = this.checkFor(environment, evidence);
+    let check = this.checkFor(environment, evidence);
     const begin = (reason: string, updateTarget = false): MergeDecision => {
       this.begin(environment, evidence, check, { ...input, targetBranch, updateTarget });
       return { kind: "testing", reason };
     };
-    if (check?.status === "running")
-      return { kind: "testing", reason: "The affected tests are running." };
-    if (check?.mergedFrom === input.headSha && check.headSha !== input.headSha)
-      return {
-        kind: "testing",
-        reason: "The latest target branch was merged in. GitHub does not show that commit yet.",
-      };
+    if (check?.status === "running") {
+      const itsCommit = check.headSha === input.headSha || check.mergedFrom === input.headSha;
+      if (check.hold && !itsCommit)
+        return begin("The pull request has commits the pipeline did not test.");
+      this.adopt(check, input.origin);
+      return check.hold
+        ? { kind: "refused", reason: `${check.hold.reason} It is tried again by itself.` }
+        : { kind: "testing", reason: "The affected tests are running." };
+    }
+    if (check?.mergedFrom === input.headSha && check.headSha !== input.headSha) {
+      let tip: string;
+      try {
+        tip = await this.deps.workspace.fetch(environment, environment.branch);
+      } catch (error) {
+        this.logCompareFailure(environment.id, error);
+        return { kind: "refused", reason: "The pull request's branch could not be read." };
+      }
+      if (tip !== input.headSha)
+        return {
+          kind: "testing",
+          reason: "The latest target branch was merged in. GitHub does not show that commit yet.",
+        };
+      // Someone took that merge back, so the check says nothing about this commit.
+      check = undefined;
+    }
+    // The branch went back to the commit the pipeline itself tested.
+    if (check && check.headSha !== input.headSha && evidence.headSha === input.headSha)
+      check = undefined;
     const checked = check?.headSha === input.headSha ? check : undefined;
     if (checked && checked.outcome !== "passed") {
       const reason = checked.reason ?? "The affected tests did not pass.";
+      const since = this.now() - Date.parse(checked.finishedAt ?? "");
       const retry =
-        checked.outcome !== "failed" &&
-        this.now() - Date.parse(checked.finishedAt ?? "") >= MERGE_CHECK_RESTART_MS;
+        checked.outcome === "blocked"
+          ? since >= BLOCKED_PAUSE_MS || !sameRequest(checked.origin, input.origin)
+          : checked.outcome === "conflict" && since >= MERGE_CHECK_RESTART_MS;
       return retry
-        ? begin("The affected tests start again.", checked.updateTarget)
+        ? begin(
+            "The affected tests start again.",
+            checked.updateTarget || checked.outcome === "conflict",
+          )
         : { kind: "refused", reason };
     }
     if (!checked) {
@@ -247,35 +324,53 @@ export class MergeDecisionService {
     }
 
     const tests = checked?.tests ?? evidence.tests;
-    const report = mergeReport(tests, checked);
+    const report = boundedReport(mergeReport(tests, checked));
     if (isProjectHomeEnvironment(environment) || environment.branch === targetBranch)
-      return { kind: "ready", report: boundedReport(report) };
+      return { kind: "ready", report };
+    // Only a finished comparison lets it merge as it is. Otherwise the target
+    // branch is merged in, which answers the same question by testing.
+    let changes: TargetChanges;
     try {
-      await this.deps.workspace.ensureCommit(environment, input.headSha);
-      const targetRef = await this.deps.workspace.fetch(environment, targetBranch);
-      const changes = await this.deps.targetChanges(environment, {
+      const { workspace } = this.deps;
+      await workspace.ensureCommit(environment, input.headSha);
+      const targetRef = await workspace.fetch(environment, targetBranch);
+      if (await workspace.contains(environment, input.headSha, targetRef))
+        return { kind: "ready", report };
+      changes = await this.deps.targetChanges(environment, {
         headRef: input.headSha,
         targetRef,
         tests: (tests?.items ?? []).filter((item) => item.kind === "file").map((i) => i.target),
       });
-      const relevant = relevantTargetChange(
-        changes,
-        (tests?.items ?? []).filter((item) => item.kind === "command").map((item) => item.target),
-      );
-      if (relevant)
-        return begin(`${relevant} It is merged in and the affected tests run again.`, true);
-      if (changes.incomplete)
-        report.push(
-          "The comparison with the target branch ran out of time, so it is not complete.",
-        );
     } catch (error) {
-      log.warn("merge-check.compare-failed", {
-        environmentId: environment.id,
-        error: formatLogError(error),
-      });
-      report.push("The latest target branch could not be compared with this change.");
+      this.logCompareFailure(environment.id, error);
+      return begin(
+        "The latest target branch could not be compared with this change. It is merged in and the affected tests run again.",
+        true,
+      );
     }
-    return { kind: "ready", report: boundedReport(report) };
+    const relevant = relevantTargetChange(
+      changes,
+      (tests?.items ?? []).filter((item) => item.kind === "command").map((item) => item.target),
+    );
+    if (relevant)
+      return begin(`${relevant} It is merged in and the affected tests run again.`, true);
+    if (changes.incomplete)
+      return begin(
+        "The comparison with the target branch did not finish. It is merged in and the affected tests run again.",
+        true,
+      );
+    return { kind: "ready", report };
+  }
+
+  private logCompareFailure(environmentId: string, error: unknown): void {
+    log.warn("merge-check.compare-failed", { environmentId, error: formatLogError(error) });
+  }
+
+  /** The newest merge attempt is the one a running check works for. */
+  private adopt(check: MergeCheckRecord, origin: MergeOrigin): void {
+    if (isDeepStrictEqual(check.origin, origin)) return;
+    // Not `save`: a wait counts from the check's own last step.
+    this.deps.storage.mergeChecks.saveMergeCheck({ ...check, origin });
   }
 
   /** The newest check, while it continues this evidence for this pull request. */
@@ -284,7 +379,10 @@ export class MergeDecisionService {
     evidence: PipelineEvidence,
   ): MergeCheckRecord | undefined {
     const check = this.deps.storage.mergeChecks.getMergeCheck(environment.id);
-    return check && check.prUrl === environment.prUrl && check.basis === evidence.basis
+    return check &&
+      check.prUrl === environment.prUrl &&
+      check.basis === evidence.basis &&
+      check.evidence === evidence.fingerprint
       ? check
       : undefined;
   }
@@ -293,7 +391,7 @@ export class MergeDecisionService {
     environment: Environment,
     evidence: PipelineEvidence,
     previous: MergeCheckRecord | undefined,
-    input: { headSha: string; targetBranch: string; updateTarget: boolean },
+    input: { headSha: string; targetBranch: string; updateTarget: boolean; origin: MergeOrigin },
   ): void {
     const known = previous?.tests ?? evidence.tests;
     let tests: ChangeTestState | undefined;
@@ -312,6 +410,8 @@ export class MergeDecisionService {
       prUrl: environment.prUrl!,
       targetBranch: input.targetBranch,
       basis: evidence.basis,
+      evidence: evidence.fingerprint,
+      origin: input.origin,
       status: "running",
       headSha: input.headSha,
       updateTarget: input.updateTarget,
@@ -352,11 +452,17 @@ export class MergeDecisionService {
 
   /** One pass of an environment's check. Never rejects. */
   async pass(environmentId: string): Promise<void> {
-    if (this.stopped || this.passes.has(environmentId)) return;
+    if (this.stopped) return;
+    if (this.passes.has(environmentId)) {
+      this.again.add(environmentId);
+      return;
+    }
     this.passes.add(environmentId);
     let next: number | null = null;
+    let id: string | undefined;
     try {
       const record = this.deps.storage.mergeChecks.getMergeCheck(environmentId);
+      id = record?.id;
       if (record?.status === "running") next = await this.advance(record);
     } catch (error) {
       log.warn("merge-check.pass-failed", { environmentId, error: formatLogError(error) });
@@ -364,7 +470,21 @@ export class MergeDecisionService {
     } finally {
       this.passes.delete(environmentId);
     }
+    if (this.again.delete(environmentId) || next === null) {
+      // A check that took this one's place found this pass in its way.
+      const stored = this.stored(environmentId);
+      if (stored?.status === "running" && stored.id !== id) next = 0;
+    }
     if (next !== null) this.plan(environmentId, next);
+  }
+
+  private stored(environmentId: string): MergeCheckRecord | null {
+    try {
+      return this.deps.storage.mergeChecks.getMergeCheck(environmentId);
+    } catch (error) {
+      log.warn("merge-check.pass-failed", { environmentId, error: formatLogError(error) });
+      return null;
+    }
   }
 
   /** Moves a check on. Resolves to the delay before its next pass, or null once it ended. */
@@ -376,73 +496,181 @@ export class MergeDecisionService {
         return null;
       }
       if (environment.prUrl !== record.prUrl || environment.prState !== "open")
-        return await this.finish(record, "blocked", "The pull request is no longer open.");
-      if (!runInProgress(record)) {
+        throw new MergeRequestEnded("The pull request is no longer open.");
+      const wasRunning = runInProgress(record);
+      if (!wasRunning) {
+        if (record.hold) await this.requireWantedAfterHold(record, environment);
         if (await this.deps.workspaceBusy(environment.id)) {
-          if (this.now() - Date.parse(record.updatedAt) < MERGE_CHECK_MAX_WAIT_MS)
+          if (!record.hold && this.now() - Date.parse(record.updatedAt) < MERGE_CHECK_MAX_WAIT_MS)
             return MERGE_CHECK_RETRY_MS;
-          return await this.finish(
+          return await this.hold(
             record,
-            "blocked",
             "The affected tests could not start, because an agent kept working in the environment.",
           );
         }
-        if (record.updateTarget) {
-          const target = await this.deps.workspace.fetch(environment, record.targetBranch);
-          const merged = await this.deps.workspace.mergeTarget(
-            environment,
-            record.headSha,
-            target,
-            record.targetBranch,
-          );
-          if (merged === null)
-            return await this.finish(
-              record,
-              "conflict",
-              `The latest ${record.targetBranch} conflicts with this pull request. Resolve the conflicts first.`,
-            );
-          record.mergedFrom = record.headSha;
-          record.headSha = merged;
-          record.updateTarget = false;
-          this.save(record);
-        } else {
+        if (!record.updateTarget) {
           await this.deps.workspace.checkoutHead(environment, record.headSha);
+        } else if (!(await this.integrateTarget(record, environment))) {
+          return await this.finish(
+            record,
+            "conflict",
+            `The latest ${record.targetBranch} conflicts with this pull request. Resolve the conflicts first.`,
+          );
         }
       }
       const advanced = await advanceChangeTests(this.subject(record), this.io(record));
+      if ((wasRunning || advanced.kind === "settled") && !runInProgress(record))
+        await this.confirmResults(record, environment);
       record.errors = 0;
+      const held = record.hold !== undefined;
+      delete record.hold;
       if (advanced.kind === "waiting") {
         this.save(record);
+        if (held) await this.refresh(environment.id);
         return MERGE_CHECK_POLL_MS;
       }
-      if (advanced.kind === "list-problem") {
-        // Nobody is there to correct a list, and a gap does not hold a merge.
-        const tests = record.tests!;
-        tests.notCovered = [
-          "Orkestrator found no test it could run for the commits the pipeline did not test.",
-          ...tests.notCovered,
-        ].slice(0, 20);
-        return await this.finish(record, "passed");
-      }
+      if (advanced.kind === "list-problem")
+        return await this.finish(
+          record,
+          "failed",
+          `The affected tests could not run: ${advanced.problem}`,
+        );
       return await this.settleFailures(record);
     } catch (error) {
-      if (error instanceof MergeWorkspaceError)
-        return this.finish(record, "blocked", error.message);
+      if (error instanceof MergeCheckReplaced) return null;
+      if (error instanceof MergeRequestEnded) return this.finish(record, "blocked", error.message);
+      if (error instanceof MergeWorkspaceError) return this.hold(record, error.message);
       record.errors += 1;
       log.warn("merge-check.pass-failed", {
         environmentId: record.environmentId,
         checkId: record.id,
         error: formatLogError(error),
       });
-      if (record.errors >= MERGE_CHECK_MAX_ERRORS)
-        return this.finish(
-          record,
-          "blocked",
-          `The affected tests could not run: ${errorLine(error)}`,
-        );
+      // The runner itself ended without any result: that is no gap of the
+      // change, so the same tests run again after the hold.
+      const { tests, validationRun: run } = record;
+      const runnerGaveUp =
+        tests !== undefined &&
+        run?.status === "failed" &&
+        !runInProgress(record) &&
+        tests.attempts >= MAX_TEST_RUN_ATTEMPTS;
+      if (runnerGaveUp) {
+        tests.attempts = 0;
+        requeueUnfinished(tests);
+      }
+      if (runnerGaveUp || record.errors >= MERGE_CHECK_MAX_ERRORS)
+        return this.hold(record, `The affected tests could not run: ${errorLine(error)}`);
       this.save(record);
       return MERGE_CHECK_RETRY_MS;
     }
+  }
+
+  /**
+   * Merges the target branch into the pull request and moves the check to the
+   * new commit. False when the two conflict. Every write follows a look at
+   * whether the merge is still wanted, because hours can have passed.
+   */
+  private async integrateTarget(
+    record: MergeCheckRecord,
+    environment: Environment,
+  ): Promise<boolean> {
+    await this.requireWanted(record, environment);
+    const pull = await this.deps.readPullRequest(environment);
+    if (!pull) throw new Error("GitHub gave no answer about the pull request.");
+    if (pull.url.toLowerCase() !== record.prUrl.toLowerCase() || pull.state !== "open")
+      throw new MergeRequestEnded("The pull request is no longer open.");
+    if (pull.baseBranch !== record.targetBranch)
+      throw new MergeRequestEnded("The pull request merges into another branch now.");
+    if (pull.headSha && pull.headSha !== record.headSha && pull.headSha !== record.createdMerge)
+      throw new MergeRequestEnded("The pull request has a new commit.");
+    const { workspace } = this.deps;
+    const merged = await workspace.mergeTarget(environment, {
+      headSha: record.headSha,
+      targetSha: await workspace.fetch(environment, record.targetBranch),
+      targetBranch: record.targetBranch,
+      ...(record.createdMerge ? { createdMerge: record.createdMerge } : {}),
+      beforePush: async (sha) => {
+        record.createdMerge = sha;
+        if (!this.save(record)) {
+          await workspace.undoMerge(environment, sha, record.headSha);
+          throw new MergeCheckReplaced();
+        }
+        await this.requireWanted(record, environment);
+      },
+    });
+    if (merged === null) return false;
+    if (merged !== record.headSha) {
+      record.mergedFrom = record.headSha;
+      record.headSha = merged;
+    }
+    delete record.createdMerge;
+    record.updateTarget = false;
+    this.save(record);
+    return true;
+  }
+
+  private async requireWanted(record: MergeCheckRecord, environment: Environment): Promise<void> {
+    const { storage } = this.deps;
+    // The stored one: a later attempt may have taken the check over meanwhile.
+    const stored = storage.mergeChecks.getMergeCheck(record.environmentId);
+    const origin = stored?.id === record.id ? stored.origin : record.origin;
+    const withdrawn = await withdrawnRequest(storage, origin, environment, this.now());
+    if (withdrawn) throw new MergeRequestEnded(withdrawn);
+  }
+
+  /** A hold does not go on for a commit or a request that is gone. */
+  private async requireWantedAfterHold(
+    record: MergeCheckRecord,
+    environment: Environment,
+  ): Promise<void> {
+    if (movedOn(record, this.deps.monitoredHead(environment.id)))
+      throw new MergeRequestEnded("The pull request has a new commit.");
+    // Another machine's request lapses only where a write needs it.
+    if (record.origin.kind !== "remote-coordinator") await this.requireWanted(record, environment);
+  }
+
+  /**
+   * Results count only for the exact commit. When the workspace changed under
+   * the run, everything it said about this commit runs again.
+   */
+  private async confirmResults(record: MergeCheckRecord, environment: Environment): Promise<void> {
+    try {
+      await this.deps.workspace.assertAt(environment, record.headSha);
+    } catch (error) {
+      if (error instanceof MergeWorkspaceError && record.tests) {
+        for (const item of record.tests.items) {
+          if (item.headRef !== record.headSha && item.status !== "unfinished") continue;
+          item.status = "pending";
+          item.rerunReason = "The workspace changed while it ran.";
+          delete item.coveredBy;
+        }
+        record.tests.attempts = 0;
+        record.settled = [];
+        record.passOnTarget = [];
+        delete record.aloneId;
+      }
+      throw error;
+    }
+  }
+
+  /** Waits for whatever is in the way, longer each time, and says so. */
+  private async hold(record: MergeCheckRecord, reason: string): Promise<number | null> {
+    const count = (record.hold?.count ?? 0) + 1;
+    const delay = Math.min(MERGE_CHECK_HOLD_MS * 2 ** (count - 1), MERGE_CHECK_MAX_HOLD_MS);
+    record.hold = {
+      reason: clip(reason, PR_PIPELINE_REASON_MAX),
+      count,
+      until: new Date(this.now() + delay).toISOString(),
+    };
+    record.errors = 0;
+    if (!this.save(record)) return null;
+    log.info("merge-check.held", {
+      environmentId: record.environmentId,
+      checkId: record.id,
+      holds: count,
+    });
+    await this.refresh(record.environmentId);
+    return delay;
   }
 
   /**
@@ -474,12 +702,6 @@ export class MergeDecisionService {
     }
     const open = blockingChangeTestFailures(tests);
     if (open.length === 0) return this.finish(record, "passed");
-    if (record.settled.length + open.length > MAX_ALONE_RERUNS)
-      return this.finish(
-        record,
-        "failed",
-        `${open.length} tests fail, too many to run again one by one: ${nameItems(open, 5)}.`,
-      );
     const [next] = open;
     next!.status = "pending";
     next!.rerunReason = "It failed, so it ran again alone to see whether the failure repeats.";
@@ -501,7 +723,12 @@ export class MergeDecisionService {
     else delete record.reason;
     if (record.tests) record.tests.status = "finished";
     record.finishedAt = new Date(this.now()).toISOString();
-    if (!this.save(record)) return null;
+    delete record.hold;
+    const { createdMerge } = record;
+    delete record.createdMerge;
+    const saved = this.save(record);
+    if (createdMerge) await this.takeBackMerge(record, createdMerge);
+    if (!saved) return null;
     log.info("merge-check.finished", {
       environmentId: record.environmentId,
       checkId: record.id,
@@ -512,9 +739,25 @@ export class MergeDecisionService {
     return null;
   }
 
+  /** Leaves no unpushed merge behind, which the next check would stop at. */
+  private async takeBackMerge(record: MergeCheckRecord, merged: string): Promise<void> {
+    try {
+      const environment = await this.deps.storage.getEnvironment(record.environmentId);
+      if (environment) await this.deps.workspace.undoMerge(environment, merged, record.headSha);
+    } catch (error) {
+      log.warn("merge-check.pass-failed", {
+        environmentId: record.environmentId,
+        checkId: record.id,
+        error: formatLogError(error),
+      });
+    }
+  }
+
   /** False when another check replaced this one, or its environment is gone. */
   private save(record: MergeCheckRecord): boolean {
     record.updatedAt = new Date(this.now()).toISOString();
+    const stored = this.deps.storage.mergeChecks.getMergeCheck(record.environmentId);
+    if (stored?.id === record.id) record.origin = stored.origin;
     return this.deps.storage.mergeChecks.saveMergeCheck(record);
   }
 
@@ -523,6 +766,7 @@ export class MergeDecisionService {
       environmentId: record.environmentId,
       round: record.round,
       withoutList: record.withoutList,
+      nobodyCorrects: true,
       get tests() {
         return record.tests;
       },
@@ -547,7 +791,7 @@ export class MergeDecisionService {
         delete record.validationRun;
       },
       save: async () => {
-        if (!this.save(record)) throw new MergeWorkspaceError("Another check replaced this one.");
+        if (!this.save(record)) throw new MergeCheckReplaced();
       },
       targetBranch: async () => record.targetBranch,
       limitations: async () => ["These are the tests that ran again before a merge."],
@@ -582,6 +826,12 @@ export class MergeDecisionService {
     }, REFRESH_DEBOUNCE_MS);
   }
 
+  private async dropReport(environmentId: string, prUrl: string): Promise<void> {
+    await this.reports.drop(environmentId, prUrl).catch((error: unknown) => {
+      log.warn("merge-check.result-failed", { environmentId, error: formatLogError(error) });
+    });
+  }
+
   private async refreshWorkflows(changes: ResourceChange[]): Promise<void> {
     const environments = new Set<string>();
     for (const { resource, id } of changes) {
@@ -606,8 +856,18 @@ export class MergeDecisionService {
       const prUrl = environment?.prUrl;
       if (!environment || !prUrl || environment.prState !== "open") return;
       const head = this.deps.monitoredHead(environmentId);
+      const before = this.heads.get(environmentId);
       this.heads.set(environmentId, head);
+      if (before && head && before !== head && hasReport(environment))
+        await this.reports.drop(environmentId, prUrl);
       if (this.heads.size > 5_000) this.heads.delete(this.heads.keys().next().value!);
+      // A new commit ends a hold at once instead of at its next try. Only a
+      // change says so: the monitor can still show the commit before.
+      if (before !== undefined && before !== head) {
+        const held = this.deps.storage.mergeChecks.getMergeCheck(environmentId);
+        if (held?.status === "running" && held.hold && movedOn(held, head))
+          this.plan(environmentId, 0);
+      }
       const evidence = await readPipelineEvidence(this.deps.storage, environment);
       const result = evidence
         ? pipelineResult(prUrl, evidence, this.checkFor(environment, evidence), head)
@@ -623,6 +883,17 @@ export class MergeDecisionService {
     }
   }
 }
+
+/** Whether the pull request shows a commit this check is not about. */
+const movedOn = (record: MergeCheckRecord, head: string | null): boolean =>
+  head !== null &&
+  head !== record.headSha &&
+  head !== record.mergedFrom &&
+  head !== record.createdMerge;
+
+/** The same request asked again; a remote one names only when it asked. */
+const sameRequest = (left: MergeOrigin, right: MergeOrigin): boolean =>
+  left.kind === "remote-coordinator" ? right.kind === left.kind : isDeepStrictEqual(left, right);
 
 const runInProgress = (record: MergeCheckRecord): boolean => {
   const run = record.validationRun;
@@ -689,11 +960,19 @@ export function pipelineResult(
     headSha: check.headSha,
     checkId: check.id,
   };
-  if (check.status === "running")
-    return { ...base, status: "running", reason: "The affected tests are running." };
+  if (check.status === "running") {
+    const { hold } = check;
+    if (!hold) return { ...base, status: "running", reason: "The affected tests are running." };
+    // Never `untested`, which reads as ready to merge: it would only hold again.
+    return {
+      ...base,
+      status: hold.count >= MERGE_CHECK_SHOWN_HOLDS ? "failed" : "running",
+      reason: hold.reason,
+    };
+  }
   const current = head === null || head === check.headSha || head === check.mergedFrom;
-  // A check that could not run says nothing about the change: the next merge
-  // attempt names the reason, and starts it again after a while.
+  // Nobody wanted that check any more, so it says nothing about the change:
+  // the next merge attempt starts another.
   if (!current || check.outcome === "blocked") return { ...base, status: "untested" };
   return check.outcome === "passed"
     ? { ...base, status: "passed" }

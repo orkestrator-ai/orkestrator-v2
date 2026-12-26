@@ -4,7 +4,8 @@
  *
  * Nothing here discards work. Uncommitted or unpushed changes stop it, and a
  * merge that conflicts is aborted, so the existing conflict step finds the
- * branch as it was.
+ * branch as it was. The only commit it pushes, or takes back, is the merge its
+ * caller recorded.
  */
 import type { Environment } from "../models.js";
 import type { GraphEnvironmentShell } from "../graph/index.js";
@@ -14,7 +15,36 @@ export type MergeWorkspaceShell = Pick<GraphEnvironmentShell, "git" | "remoteGit
 /** The workspace cannot be used as it is; the message says what is in the way. */
 export class MergeWorkspaceError extends Error {}
 
+export interface TargetMerge {
+  /** The pull request's commit. */
+  headSha: string;
+  /** The target branch's newest fetched commit. */
+  targetSha: string;
+  targetBranch: string;
+  /** The merge an earlier attempt made and recorded, but may not have pushed. */
+  createdMerge?: string;
+  /**
+   * Records the merge commit, and refuses by throwing when it must not be
+   * published any more. Awaited before every push.
+   */
+  beforePush(merged: string): Promise<void>;
+}
+
 const COMMIT = /^[a-f0-9]{40}$/;
+/** An untracked file of these types can change what a build or a test does. */
+const SOURCE_CODE =
+  /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|kts|swift|m|mm|c|cc|cpp|h|hpp|cs|php|scala|ex|exs|dart|lua|sh|sql|vue|svelte)$/;
+
+/** The first change in `git status --porcelain -z --no-renames` that no commit has, or null. */
+function uncommittedPath(status: string): string | null {
+  for (const entry of status.split("\0")) {
+    const file = entry.slice(3);
+    if (!file) continue;
+    if (!entry.startsWith("??")) return file;
+    if (!file.startsWith(".orkestrator/") && SOURCE_CODE.test(file)) return file;
+  }
+  return null;
+}
 
 export class MergeWorkspace {
   constructor(private readonly shell: MergeWorkspaceShell) {}
@@ -61,55 +91,72 @@ export class MergeWorkspace {
       await this.fetch(environment, environment.branch);
   }
 
+  /** Whether `commit` already contains `ancestor`; both must be readable here. */
+  contains(environment: Environment, commit: string, ancestor: string): Promise<boolean> {
+    return this.succeeds(environment, "merge-base", "--is-ancestor", ancestor, commit);
+  }
+
   /**
    * Puts the workspace on the pull request's commit: it already is, or its
    * branch can move forward to it.
    */
   async checkoutHead(environment: Environment, headSha: string): Promise<void> {
+    await this.requireBranch(environment);
+    await this.requireClean(environment);
     const head = await this.head(environment);
     if (head === headSha) return;
     await this.ensureCommit(environment, headSha);
-    if (await this.succeeds(environment, "merge-base", "--is-ancestor", headSha, head))
+    if (await this.contains(environment, head, headSha))
       throw new MergeWorkspaceError(
         "The workspace has commits that are not in the pull request. Push them first.",
       );
-    if (!(await this.succeeds(environment, "merge-base", "--is-ancestor", head, headSha)))
+    if (!(await this.contains(environment, headSha, head)))
       throw new MergeWorkspaceError("The workspace is not on the pull request's branch.");
-    await this.requireClean(environment);
     await this.git(environment, "merge", "--ff-only", headSha);
   }
 
+  /** Throws unless the workspace still is exactly at this commit, as it was when tests began. */
+  async assertAt(environment: Environment, headSha: string): Promise<void> {
+    await this.requireBranch(environment);
+    await this.requireClean(environment);
+    if ((await this.head(environment)) !== headSha)
+      throw new MergeWorkspaceError("The workspace moved to another commit while the tests ran.");
+  }
+
+  private async requireBranch(environment: Environment): Promise<void> {
+    // Empty while no branch is checked out.
+    if ((await this.git(environment, "branch", "--show-current")) !== environment.branch)
+      throw new MergeWorkspaceError("The workspace is not on the pull request's branch.");
+  }
+
   private async requireClean(environment: Environment): Promise<void> {
-    if (await this.git(environment, "status", "--porcelain", "--untracked-files=no"))
+    // Not trimmed: the first entry can start with a space.
+    const status = await this.shell.git(environment, [
+      "status",
+      "--porcelain",
+      "-z",
+      "--no-renames",
+      "--untracked-files=all",
+    ]);
+    if (uncommittedPath(status) !== null)
       throw new MergeWorkspaceError("The workspace has changes that are not committed.");
   }
 
   /**
    * Merges the fetched target commit into the pull request's branch and pushes
-   * it, only onto the commit the pull request had. Returns the new commit, or
-   * null when the two conflict. A merge an earlier attempt made but did not
-   * push is pushed as it is.
+   * it, only onto the commit the pull request had. Returns the new commit, the
+   * same one when it already has the target's changes, or null when the two
+   * conflict. A recorded merge an earlier attempt did not push is pushed as it is.
    */
-  async mergeTarget(
-    environment: Environment,
-    headSha: string,
-    targetSha: string,
-    targetBranch: string,
-  ): Promise<string | null> {
+  async mergeTarget(environment: Environment, input: TargetMerge): Promise<string | null> {
+    const { headSha, targetSha, targetBranch, createdMerge } = input;
     if (environment.branch === targetBranch)
       throw new MergeWorkspaceError("The workspace is on the target branch itself.");
-    const current = await this.head(environment);
-    const parents = (await this.git(environment, "rev-list", "--parents", "-n", "1", current))
-      .split(" ")
-      .slice(1);
-    let merged = current;
-    const alreadyMerged =
-      parents.length === 2 &&
-      parents[0] === headSha &&
-      (await this.succeeds(environment, "merge-base", "--is-ancestor", parents[1]!, targetSha));
-    if (!alreadyMerged) {
+    await this.requireBranch(environment);
+    let merged = await this.head(environment);
+    if (createdMerge === undefined || merged !== createdMerge) {
       await this.checkoutHead(environment, headSha);
-      await this.requireClean(environment);
+      if (await this.contains(environment, headSha, targetSha)) return headSha;
       try {
         await this.git(
           environment,
@@ -133,11 +180,33 @@ export class MergeWorkspace {
       }
       merged = await this.head(environment);
     }
-    await this.shell.remoteGit(environment, "push", [
-      `--force-with-lease=refs/heads/${environment.branch}:${headSha}`,
-      "origin",
-      `${merged}:refs/heads/${environment.branch}`,
-    ]);
+    await input.beforePush(merged);
+    try {
+      await this.shell.remoteGit(environment, "push", [
+        `--force-with-lease=refs/heads/${environment.branch}:${headSha}`,
+        "origin",
+        `${merged}:refs/heads/${environment.branch}`,
+      ]);
+    } catch (error) {
+      // The answer may be lost although the push arrived, now or before a restart.
+      const tip = await this.fetch(environment, environment.branch);
+      if (tip === merged) return merged;
+      if (tip === headSha) throw error;
+      await this.undoMerge(environment, merged, headSha);
+      throw new MergeWorkspaceError(
+        "The pull request got a new commit while the target branch was merged in.",
+      );
+    }
     return merged;
+  }
+
+  /**
+   * Takes back a merge commit that was made here and never pushed. Does
+   * nothing when the branch moved on since, and keeps uncommitted changes.
+   */
+  async undoMerge(environment: Environment, merged: string, headSha: string): Promise<void> {
+    if ((await this.git(environment, "branch", "--show-current")) !== environment.branch) return;
+    if ((await this.head(environment)) !== merged) return;
+    await this.git(environment, "reset", "--keep", headSha);
   }
 }

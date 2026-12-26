@@ -1,4 +1,8 @@
-import { isMergeCheckRecord, type MergeCheckRecord } from "../merge-decisions/record.js";
+import {
+  isMergeCheckRecord,
+  runningCheckStands,
+  type MergeCheckRecord,
+} from "../merge-decisions/record.js";
 import type { StorageContext } from "./context.js";
 
 /**
@@ -25,13 +29,13 @@ export class MergeChecksRepository {
     return Object.values(stored).filter(isMergeCheckRecord);
   }
 
-  /** Stores a new check in place of a finished one; false while one still runs. */
+  /**
+   * Stores a new check; false while one that answers the same question still
+   * runs (`runningCheckStands`).
+   */
   createMergeCheck(record: MergeCheckRecord): boolean {
     return this.context.updateStoreRow<boolean>(this.file(), record.environmentId, (current) =>
-      isMergeCheckRecord(current) &&
-      current.status === "running" &&
-      current.prUrl === record.prUrl &&
-      current.basis === record.basis
+      isMergeCheckRecord(current) && runningCheckStands(current, record)
         ? { result: false }
         : { result: true, value: structuredClone(record) },
     );

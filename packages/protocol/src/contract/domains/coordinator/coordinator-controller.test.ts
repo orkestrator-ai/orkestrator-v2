@@ -77,10 +77,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("coordinator controller definitions", () => {
-  it("defines 36 commands once each, at version 1, all in the domain's list", () => {
+  it("defines 37 commands once each, at version 1, all in the domain's list", () => {
     const names = COORDINATOR_CONTROLLER_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(36);
-    expect(new Set(names).size).toBe(36);
+    expect(names).toHaveLength(37);
+    expect(new Set(names).size).toBe(37);
     expect(coordinatorDomain).toMatchObject({ name: "coordinator", version: 1, min: 1 });
     for (const def of COORDINATOR_CONTROLLER_COMMANDS) {
       expect(def.domain).toBe(coordinatorDomain);

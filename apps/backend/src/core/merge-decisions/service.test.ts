@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { PrMonitorEnvironmentState, PrMonitorEvent } from "@orkestrator/protocol/pr-monitor";
+import { PrAutoMergeController } from "../git/pr-auto-merge.js";
 import {
   buildPipelineRecord,
   finishedTests,
@@ -7,11 +9,14 @@ import {
   sha,
   testItem,
 } from "./merge-test-support.js";
+import { REMOTE_REQUEST_MS } from "./authorization.js";
 import {
+  MERGE_CHECK_HOLD_MS,
   MERGE_CHECK_MAX_ERRORS,
+  MERGE_CHECK_MAX_HOLD_MS,
   MERGE_CHECK_MAX_WAIT_MS,
-  MERGE_CHECK_RESTART_MS,
   MERGE_CHECK_RETRY_MS,
+  MERGE_CHECK_SHOWN_HOLDS,
   NOT_TESTED_REPORT,
 } from "./service.js";
 
@@ -94,12 +99,24 @@ describe("who decides", () => {
     expect(report).toContain("`bun run e2e` gave no result: No browser.");
   });
 
-  test("a target branch that cannot be compared is named and does not hold it", async () => {
-    harness.compareError = new Error("offline");
-    expect(await harness.decide()).toEqual({
-      kind: "ready",
-      report: ["The latest target branch could not be compared with this change."],
-    });
+  test("a comparison that failed or did not finish merges the target branch in and tests", async () => {
+    for (const [prepare, reason] of [
+      [() => (harness.compareError = new Error("offline")), "could not be compared"],
+      [() => (harness.changes = { ...harness.changes, incomplete: true }), "did not finish"],
+    ] as const) {
+      harness = new MergeHarness();
+      prepare();
+      expect(await harness.decide()).toEqual({
+        kind: "testing",
+        reason: expect.stringContaining(reason),
+      });
+      expect(harness.check).toMatchObject({ status: "running", updateTarget: true });
+      expect(await harness.finishCheck()).toMatchObject({ outcome: "passed", headSha: sha("c") });
+      // The commit has the target branch now, so there is nothing left to compare.
+      harness.upToDate = true;
+      expect(await harness.decide(sha("c"))).toEqual({ kind: "ready", report: [] });
+      harness.service.stop();
+    }
   });
 });
 
@@ -144,46 +161,223 @@ describe("commits the pipeline did not test", () => {
     expect(ranFiles()).toHaveLength(1);
   });
 
-  test("a workspace with unpushed commits blocks it, and a later attempt starts again", async () => {
-    harness.checkoutError = "The workspace has changes that are not committed.";
+  test("tests that Orkestrator found run although no step ever named one", async () => {
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests([], { items: [] }),
+      }),
+    ];
+    harness.repo.direct = [{ file: "src/new.test.ts", via: "src/app.ts", reason: "imports" }];
+    // Code that tracing cannot follow does not keep the found test from running.
+    harness.repo.changed = ["src/app.ts", "tools/build.py"];
     await harness.decide(sha("b"));
-    expect(await harness.finishCheck()).toMatchObject({ outcome: "blocked" });
-    harness.monitored = sha("b");
-    await harness.service.refresh("env-1");
-    // It says nothing about the change, so the pull request does not read as failed.
-    expect(harness.environment.prPipelineResult?.status).toBe("untested");
-    expect(await harness.decide(sha("b"))).toEqual({
-      kind: "refused",
-      reason: "The workspace has changes that are not committed.",
-    });
-    harness.checkoutError = null;
-    harness.now += MERGE_CHECK_RESTART_MS;
-    expect(await harness.decide(sha("b"))).toMatchObject({ kind: "testing" });
-    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+    const check = await harness.finishCheck();
+    expect(check.outcome).toBe("passed");
+    expect(ranFiles().join()).toContain("src/new.test.ts");
+    const report = (await harness.decide(sha("b"))) as { report: string[] };
+    expect(report.report.join("\n")).toContain("No step named a test for this change");
+
+    harness.service.stop();
+    harness = new MergeHarness();
+    harness.pipelines = [buildPipelineRecord({ changeTests: finishedTests([], { items: [] }) })];
+    harness.repo.direct = [{ file: "src/new.test.ts", via: "src/app.ts", reason: "imports" }];
+    harness.repo.changed = ["src/app.ts", "tools/build.py"];
+    harness.repo.outcomes.set("src/new.test.ts", "failed");
+    await harness.decide(sha("b"));
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "failed" });
   });
 
-  test("it waits while an agent uses the workspace, but not without end", async () => {
+  test("newer results of the same pipeline replace a check that continued the old ones", async () => {
+    harness.repo.outcomes.set("src/app.test.ts", "failed");
+    affected();
+    await harness.decide(sha("b"));
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "failed" });
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests([testItem("src/app.test.ts", { headRef: sha("b") })], {
+          headRef: sha("b"),
+        }),
+      }),
+    ];
+    expect(await harness.decide(sha("b"))).toMatchObject({ kind: "ready" });
+  });
+
+  test("a pull request that went back to the tested commit needs no check", async () => {
+    affected();
+    await harness.decide(sha("b"));
+    await harness.finishCheck();
+    expect(await harness.decide(sha("a"))).toEqual({ kind: "ready", report: [] });
+  });
+});
+
+describe("a check that cannot go on", () => {
+  test("holds, never reads as ready, and goes on by itself", async () => {
+    harness.checkoutError = "The workspace has changes that are not committed.";
+    harness.monitored = sha("b");
+    await harness.decide(sha("b"));
+    const id = harness.check!.id;
+    for (let count = 1; count <= MERGE_CHECK_SHOWN_HOLDS; count += 1) {
+      await harness.service.pass("env-1");
+      const delay = MERGE_CHECK_HOLD_MS * 2 ** (count - 1);
+      expect(harness.timers.at(-1)?.delayMs).toBe(delay);
+      expect(harness.check).toMatchObject({ id, status: "running", hold: { count } });
+      expect(harness.environment.prPipelineResult).toMatchObject({
+        status: count < MERGE_CHECK_SHOWN_HOLDS ? "running" : "failed",
+        checkId: id,
+        reason: "The workspace has changes that are not committed.",
+      });
+      harness.now += delay;
+    }
+    expect(await harness.decide(sha("b"))).toEqual({
+      kind: "refused",
+      reason: "The workspace has changes that are not committed. It is tried again by itself.",
+    });
+    expect(harness.ended).toEqual([]);
+    // A restart waits for the same time instead of starting at once.
+    harness.service.stop();
+    harness.timers.length = 0;
+    harness.service = harness.create();
+    harness.now -= 1_000;
+    await harness.service.start();
+    expect(harness.timers.map((timer) => timer.delayMs)).toEqual([1_000]);
+    harness.checkoutError = null;
+    expect(await harness.finishCheck()).toMatchObject({ id, outcome: "passed" });
+    expect(harness.check!.hold).toBeUndefined();
+    expect(harness.ended).toEqual(["env-1"]);
+  });
+
+  test("the wait between tries is bounded", async () => {
+    harness.checkoutError = "No.";
+    await harness.decide(sha("b"));
+    harness.monitored = sha("b");
+    for (let count = 0; count < 8; count += 1) await harness.service.pass("env-1");
+    expect(harness.timers.at(-1)?.delayMs).toBe(MERGE_CHECK_MAX_HOLD_MS);
+  });
+
+  test("a new commit replaces it at once", async () => {
+    harness.checkoutError = "No.";
+    harness.monitored = sha("b");
+    await harness.service.start();
+    await harness.decide(sha("b"));
+    const { id } = harness.check!;
+    await harness.service.pass("env-1");
+    harness.monitored = sha("d");
+    await harness.service.refresh("env-1");
+    expect(harness.timers.at(-1)?.delayMs).toBe(0);
+    await harness.service.pass("env-1");
+    expect(harness.check).toMatchObject({ id, outcome: "blocked" });
+    expect(harness.environment.prPipelineResult?.status).toBe("untested");
+    // Or by the merge attempt itself, before the monitor saw the commit.
+    await harness.decide(sha("d"));
+    await harness.service.pass("env-1");
+    expect(harness.check).toMatchObject({ status: "running", hold: { count: 1 } });
+    harness.checkoutError = null;
+    expect(await harness.decide(sha("e"))).toMatchObject({ kind: "testing" });
+    expect(harness.check).toMatchObject({ headSha: sha("e"), status: "running" });
+    expect(harness.check!.hold).toBeUndefined();
+  });
+
+  test("ends once auto-merge is off", async () => {
+    harness.checkoutError = "No.";
+    harness.monitored = sha("b");
+    await harness.decide(sha("b"));
+    await harness.service.pass("env-1");
+    harness.environment.autoMerge = false;
+    await harness.service.pass("env-1");
+    expect(harness.check).toMatchObject({
+      outcome: "blocked",
+      reason: "Auto-merge was turned off.",
+    });
+  });
+
+  test("it waits while an agent uses the workspace, then holds", async () => {
     harness.busy = true;
+    harness.monitored = sha("b");
     await harness.decide(sha("b"));
     await harness.service.pass("env-1");
     expect(harness.timers.at(-1)?.delayMs).toBe(MERGE_CHECK_RETRY_MS);
-    expect(harness.check?.status).toBe("running");
+    expect(harness.check?.hold).toBeUndefined();
     harness.now += MERGE_CHECK_MAX_WAIT_MS;
     await harness.service.pass("env-1");
-    expect(harness.check).toMatchObject({ status: "finished", outcome: "blocked" });
+    expect(harness.check).toMatchObject({ status: "running", hold: { count: 1 } });
+    harness.busy = false;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
   });
 
-  test("a step that keeps failing ends the check instead of trying for ever", async () => {
+  test("a step that keeps failing holds with its reason", async () => {
+    const { intercept } = harness.repo;
     harness.repo.intercept = () => {
       throw new Error("runner unavailable");
     };
+    harness.monitored = sha("b");
     await harness.decide(sha("b"));
     for (let count = 0; count < MERGE_CHECK_MAX_ERRORS; count += 1)
       await harness.service.pass("env-1");
     expect(harness.check).toMatchObject({
-      status: "finished",
-      outcome: "blocked",
-      reason: "The affected tests could not run: runner unavailable",
+      status: "running",
+      hold: { count: 1, reason: "The affected tests could not run: runner unavailable" },
+    });
+    harness.repo.intercept = intercept;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+  });
+
+  test("a runner that died before any result is not taken for a test gap", async () => {
+    affected();
+    harness.monitored = sha("b");
+    harness.repo.runnerCrashes = 3;
+    await harness.decide(sha("b"));
+    for (let count = 0; count < 20 && !harness.check?.hold; count += 1)
+      await harness.service.pass("env-1");
+    expect(harness.check).toMatchObject({ status: "running", hold: { count: 1 } });
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+    expect(harness.check!.tests!.items[0]).toMatchObject({ status: "passed" });
+  });
+
+  test("results do not count when the workspace changed under them", async () => {
+    affected();
+    harness.monitored = sha("b");
+    await harness.decide(sha("b"));
+    harness.movedError = "The workspace has changes that are not committed.";
+    for (let count = 0; count < 20 && !harness.check?.hold; count += 1)
+      await harness.service.pass("env-1");
+    expect(harness.check).toMatchObject({ status: "running", hold: { count: 1 } });
+    expect(harness.check!.tests!.items.map((item) => item.status)).not.toContain("passed");
+    harness.movedError = null;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+    expect(ranFiles()).toHaveLength(2);
+  });
+
+  test("a check that takes the place of a running pass gets its own pass", async () => {
+    const reached = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    let held = false;
+    const original = harness.storage.getEnvironment;
+    harness.storage.getEnvironment = async (id: string) => {
+      if (held) {
+        held = false;
+        reached.resolve();
+        await go.promise;
+      }
+      return original(id);
+    };
+    await harness.decide(sha("b"));
+    await harness.service.refresh("env-1");
+    const first = harness.check!.id;
+    held = true;
+    const pass = harness.service.pass("env-1");
+    await reached.promise;
+    // The pipeline ran again meanwhile, so another check is started.
+    harness.pipelines = [buildPipelineRecord({ id: "pipeline-2" })];
+    await harness.decide(sha("b"));
+    expect(harness.check!.id).not.toBe(first);
+    await harness.service.pass("env-1");
+    harness.timers.length = 0;
+    go.resolve();
+    await pass;
+    expect(harness.timers.map((timer) => timer.delayMs)).toContain(0);
+    expect(await harness.finishCheck()).toMatchObject({
+      outcome: "passed",
+      basis: "build-pipeline:pipeline-2",
     });
   });
 });
@@ -236,6 +430,21 @@ describe("a failure is settled with evidence", () => {
     });
   });
 
+  test("many failures are each settled alone, however many there are", async () => {
+    const files = Array.from({ length: 9 }, (_, index) => `src/t${index}.test.ts`);
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests(
+          files.map((file) => testItem(file, { status: "failed", verdict: "undetermined" })),
+        ),
+      }),
+    ];
+    await harness.decide();
+    const check = await harness.finishCheck(200);
+    expect(check.outcome).toBe("passed");
+    expect(check.settled).toHaveLength(9);
+  });
+
   test("a failure the pipeline left open runs again before the merge", async () => {
     harness.pipelines = [
       buildPipelineRecord({
@@ -272,7 +481,10 @@ describe("a target branch that moved", () => {
       headSha: sha("c"),
       mergedFrom: sha("a"),
     });
-    expect(harness.calls.filter((call) => call.startsWith("merge "))).toEqual(["merge main f"]);
+    expect(harness.calls.filter((call) => /^(?:merge|push) /.test(call))).toEqual([
+      "merge main f",
+      "push c",
+    ]);
     expect(harness.repo.ran.every((run) => run.head === sha("c"))).toBe(true);
     // GitHub still shows the old commit for a moment.
     expect(await harness.decide()).toMatchObject({ kind: "testing" });
@@ -282,6 +494,184 @@ describe("a target branch that moved", () => {
     expect(harness.calls.filter((call) => /launch|create_build|multi_review/.test(call))).toEqual(
       [],
     );
+  });
+
+  test("a branch that was reset to before that merge is decided anew", async () => {
+    relevant();
+    await harness.decide();
+    await harness.finishCheck();
+    // GitHub lags: the branch itself has the merge.
+    harness.branchTip = sha("c");
+    expect(await harness.decide()).toMatchObject({
+      kind: "testing",
+      reason: expect.stringContaining("GitHub does not show that commit yet"),
+    });
+    const { id } = harness.check!;
+    harness.branchTip = sha("a");
+    expect(await harness.decide()).toMatchObject({ kind: "testing" });
+    expect(harness.check!.id).not.toBe(id);
+  });
+
+  test("nothing is pushed once nobody wants the merge or the pull request moved", async () => {
+    const ended = async (prepare: () => void, reason: string) => {
+      harness.service.stop();
+      harness = new MergeHarness();
+      relevant();
+      await harness.decide();
+      prepare();
+      expect(await harness.finishCheck()).toMatchObject({
+        outcome: "blocked",
+        reason: expect.stringContaining(reason),
+      });
+      expect(harness.calls.filter((call) => call.startsWith("push"))).toEqual([]);
+    };
+    await ended(() => (harness.environment.autoMerge = false), "Auto-merge was turned off");
+    await ended(
+      () => (harness.environment.autoMergeEnabledAt = "2026-12-26T09:30:00.000Z"),
+      "Auto-merge was turned off",
+    );
+    await ended(() => (harness.requireChecks = true), "was turned on");
+    await ended(
+      () => (harness.pull = { url: PR_URL, state: "open", baseBranch: "release" }),
+      "another branch",
+    );
+    await ended(
+      () => (harness.pull = { url: PR_URL, state: "closed", baseBranch: "main" }),
+      "no longer open",
+    );
+    await ended(
+      () => (harness.pull = { url: PR_URL, state: "open", baseBranch: "main", headSha: sha("9") }),
+      "new commit",
+    );
+    // Turned off between the merge commit and its push: the commit goes too.
+    await ended(() => {
+      harness.duringMerge = () => (harness.environment.autoMerge = false);
+    }, "Auto-merge was turned off");
+    expect(harness.calls).toContain("undo c");
+  });
+
+  test("a coordinator's check pushes only while its mode allows it, and another machine's for a while", async () => {
+    const run = async (prepare: () => void) => {
+      harness.service.stop();
+      harness = new MergeHarness();
+      relevant();
+      harness.environment.autoMerge = false;
+      harness.origin = {
+        kind: "coordinator",
+        projectId: "project",
+        coordinatorId: "coordinator",
+        mode: "autonomous",
+      };
+      harness.authorizedMerge = "autonomous";
+      harness.coordinator = { projectId: "project", lifecycleState: "ready" };
+      await harness.decide();
+      prepare();
+      return (await harness.finishCheck()).outcome;
+    };
+    expect(await run(() => {})).toBe("passed");
+    expect(await run(() => (harness.authorizedMerge = "off"))).toBe("blocked");
+    expect(await run(() => (harness.coordinator = null))).toBe("blocked");
+
+    harness.service.stop();
+    harness = new MergeHarness();
+    relevant();
+    harness.origin = { kind: "remote-coordinator", at: new Date(harness.now).toISOString() };
+    await harness.decide();
+    harness.now += REMOTE_REQUEST_MS + 1;
+    // Asking again renews the running check's request.
+    harness.origin = { kind: "remote-coordinator", at: new Date(harness.now).toISOString() };
+    expect(await harness.decide()).toMatchObject({ kind: "testing" });
+    harness.now += 1_000;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+  });
+
+  test("GitHub giving no answer is tried again, not taken for a yes", async () => {
+    relevant();
+    await harness.decide();
+    harness.pull = null;
+    await harness.service.pass("env-1");
+    expect(harness.check).toMatchObject({ status: "running", errors: 1 });
+    expect(harness.calls.filter((call) => call.startsWith("push"))).toEqual([]);
+    harness.pull = { url: PR_URL, state: "open", baseBranch: "main" };
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+  });
+
+  test("a conflict starts Resolve once, and its commit is tested before the merge", async () => {
+    relevant();
+    harness.merged = null;
+    await harness.decide();
+    await harness.finishCheck();
+    const invoked: Array<{ command: string; args: Record<string, unknown> }> = [];
+    let head = sha("a");
+    let conflicts = true;
+    const reading = () =>
+      ({
+        environmentId: "env-1",
+        consecutiveErrors: 0,
+        prUrl: PR_URL,
+        prState: "open",
+        hasMergeConflicts: conflicts,
+        lastSuccessfulCheckAt: new Date().toISOString(),
+        headSha: head,
+        detectedHeadSha: head,
+        baseSha: sha("f"),
+        mergeability: conflicts ? "dirty" : "clean",
+        checkSummary: null,
+        viewerCanMerge: true,
+        lastSuccessfulCheckStartedAt: new Date().toISOString(),
+      }) as unknown as PrMonitorEnvironmentState;
+    Object.assign(harness.environment, {
+      autoMergeEnabledAt: new Date(Date.now() - 1_000).toISOString(),
+      hasMergeConflicts: true,
+      prMergeability: "dirty",
+      setupScriptsComplete: true,
+    });
+    const controller = new PrAutoMergeController({
+      storage: harness.storage as never,
+      gate: harness.service,
+      invoke: (async (command: string, args: Record<string, unknown>) => {
+        invoked.push({ command, args });
+        if (command === "launch_native_agent_job") {
+          harness.environment.prRecheckAfterAgentCompletionArmedAt = "armed";
+          return { status: "accepted" };
+        }
+        return { outcome: "merged" };
+      }) as never,
+      subscribe: (_listener: (event: PrMonitorEvent) => void) => () => {},
+      monitorState: reading,
+      schedule: () => 0,
+      cancel: () => {},
+      onWarning: () => {},
+    });
+    try {
+      await controller.evaluate("env-1");
+      await controller.evaluate("env-1");
+      expect(invoked.map(({ command }) => command)).toEqual(["launch_native_agent_job"]);
+      // Resolve pushed a commit without conflicts: its tests run, nothing merges yet.
+      head = sha("d");
+      conflicts = false;
+      harness.monitored = head;
+      harness.merged = sha("c");
+      harness.changes = { ...harness.changes, changedFiles: [], used: null };
+      Object.assign(harness.environment, {
+        hasMergeConflicts: false,
+        prMergeability: "clean",
+        prRecheckAfterAgentCompletionArmedAt: undefined,
+      });
+      await harness.service.refresh("env-1");
+      await controller.evaluate("env-1");
+      expect(harness.check).toMatchObject({ status: "running", headSha: head });
+      expect(invoked).toHaveLength(1);
+      expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+      await controller.evaluate("env-1");
+      expect(invoked.map(({ command }) => command)).toEqual([
+        "launch_native_agent_job",
+        "merge_environment_pr",
+      ]);
+      expect(invoked[1]!.args.expectedHeadSha).toBe(head);
+    } finally {
+      controller.dispose();
+    }
   });
 
   test("a conflict goes to the existing conflict step", async () => {
@@ -314,6 +704,34 @@ describe("a target branch that moved", () => {
       kind: "testing",
       reason: expect.stringContaining("`mise run e2e` covers"),
     });
+  });
+});
+
+describe("the merge report", () => {
+  test("goes when nothing merged, a new commit arrives or a restart cut the merge off", async () => {
+    const { reports } = harness.service;
+    await reports.write("env-1", PR_URL, ["Test gap: One."]);
+    expect(harness.environment.prMergeReport).toEqual(["Test gap: One."]);
+    await reports.drop("env-1", PR_URL);
+    expect(harness.environment.prMergeReport).toBeNull();
+
+    await harness.service.refresh("env-1");
+    await reports.write("env-1", PR_URL, ["Test gap: Two."]);
+    await harness.service.refresh("env-1");
+    expect(harness.environment.prMergeReport).toEqual(["Test gap: Two."]);
+    harness.monitored = sha("b");
+    await harness.service.refresh("env-1");
+    expect(harness.environment.prMergeReport).toBeNull();
+
+    await reports.write("env-1", PR_URL, ["Test gap: Three."]);
+    await harness.service.start();
+    expect(harness.environment.prMergeReport).toBeNull();
+
+    // A merged pull request keeps its report.
+    await reports.write("env-1", PR_URL, ["Test gap: Four."]);
+    harness.environment.prState = "merged";
+    await reports.drop("env-1", PR_URL);
+    expect(harness.environment.prMergeReport).toEqual(["Test gap: Four."]);
   });
 });
 

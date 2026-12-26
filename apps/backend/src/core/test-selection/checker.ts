@@ -226,6 +226,11 @@ export function checkTestList(input: {
    * the project's rules found something to run. Says why there is none.
    */
   withoutList?: string;
+  /**
+   * Set where nobody can correct the list and a gap holds nothing: what was
+   * found runs anyway, and the missing test becomes a gap.
+   */
+  nobodyCorrects?: boolean;
 }): CheckedTestList {
   const { scan } = input;
   const handovers = input.state.handovers ?? [];
@@ -549,6 +554,16 @@ export function checkTestList(input: {
     problem = undefined;
     notCovered.unshift(
       `No step named a test for this change, so only the tests Orkestrator found run. The reason given: ${why}`,
+    );
+  }
+
+  if (problem === EMPTY_TEST_LIST_PROBLEM && input.nobodyCorrects) {
+    problem = undefined;
+    const unchecked = unruledCode.length > 0 ? `, and none is known for ${names(unruledCode)}` : "";
+    notCovered.unshift(
+      tests.length > 0
+        ? `No step named a test for this change, so only the tests Orkestrator found run${unchecked}.`
+        : "Orkestrator found no test it could run for this change.",
     );
   }
 

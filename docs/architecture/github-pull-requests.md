@@ -733,7 +733,8 @@ coordinators alike ([merge decisions](merge-decisions.md)). On, every check has
 to pass. Off, an `unstable` PR and a failing or pending check rollup count as
 ready, and before the merge `PrAutoMergeController` asks the merge decision
 service, which may run affected tests first. Checks required by branch
-protection always block, because GitHub reports them as `blocked`. The
+protection always block, because GitHub reports them as `blocked`, and a
+reviewer's outstanding change request refuses the merge. The
 setting is per machine and is read on every decision, so a change applies at
 the next monitor reading. The green shimmer follows the same setting, so a
 green name means auto-merge would merge it, after those tests when some are

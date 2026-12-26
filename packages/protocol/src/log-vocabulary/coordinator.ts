@@ -14,7 +14,9 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
       "pr.required-checks-failed":
         "Which required checks block a followed PR could not be read; a later pass asks again.",
       "pr.merge-decision-unavailable":
-        "The machine a pull request's environment is on could not say what decides its merge, so GitHub's checks do.",
+        "The machine a pull request's environment is on could not say what decides its merge; GitHub's checks decide for an older or offline one, and otherwise the merge waits.",
+      "pr.report-drop-failed":
+        "The report of a coordinator merge that did not go through could not be removed from its environment.",
       "pr.merge-held":
         "A coordinator merge did not go through because the pipeline's results do not allow it yet (`decision`).",
       "receipt.complete-failed":

@@ -146,6 +146,21 @@ export function parsePrPipelineResult(value: unknown): PrPipelineResult | null {
   };
 }
 
+/**
+ * Reads the result a node summary relays, which names no pull request
+ * (`NodePrPipelineResult`): it belongs to the row that carries it. A result
+ * that does name one is a record's own, and null here.
+ */
+export function parseRelayedPrPipelineResult(
+  value: unknown,
+): Omit<PrPipelineResult, "prUrl"> | null {
+  if (typeof value !== "object" || value === null || "prUrl" in value) return null;
+  const result = parsePrPipelineResult({ ...value, prUrl: "relayed" });
+  if (!result) return null;
+  const { prUrl: _prUrl, ...rest } = result;
+  return rest;
+}
+
 export interface PrMergeReadinessSignals {
   prState: PrState | null | undefined;
   hasMergeConflicts: boolean | null | undefined;

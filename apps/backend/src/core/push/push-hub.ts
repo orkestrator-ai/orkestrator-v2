@@ -48,7 +48,8 @@ const log = createLogger("push");
  *   that asked. Coalescing chains them, up to `maxInlineLinks` and
  *   `maxInlineBytes` per change and `maxPendingInlineBytes` per connection;
  *   past any of those, or when a delta does not continue the chain, the change
- *   goes out as a plain signal. Inline data never causes a resync.
+ *   goes out as a plain signal. Inline data never causes a resync: it is shed
+ *   first when the pending map is over its byte bound.
  *
  * Throttle: the first change of a key after a quiet period is sent within
  * {@link PUSH_COALESCE_MS}; later changes of the same key wait until
@@ -444,6 +445,7 @@ export class PushHub {
       const held = connection.subscriptions.get(subscription.id);
       if (held) {
         held.inline = subscription.inline;
+        if (!held.inline) this.dropTranscript(connection, held.id);
         continue;
       }
       connection.subscriptions.set(subscription.id, subscription);
@@ -687,6 +689,9 @@ export class PushHub {
       Array.from(accepted.values(), ({ topic, key }) => nodeSubscriptionId(nodeId, topic, key)),
     );
     this.dropNodePending(connection, nodeId, kept);
+    for (const { topic, key, inline } of accepted.values()) {
+      if (!inline) this.dropTranscript(connection, nodeSubscriptionId(nodeId, topic, key));
+    }
 
     // The controller registers before it asks the leaf (invariant 7): a leaf
     // change after this point is pending here and goes out with `seq > seqBase`.
@@ -815,6 +820,32 @@ export class PushHub {
     connection.pendingInlineBytes -= pending.transcriptBytes;
   }
 
+  /** Turns a pending change that carries its transcript into the plain signal. */
+  private dropTranscript(connection: Connection, id: string): void {
+    const pending = connection.pending.get(id);
+    if (!pending?.transcript) return;
+    connection.pendingBytes -= pending.transcriptBytes;
+    connection.pendingInlineBytes -= pending.transcriptBytes;
+    pending.bytes -= pending.transcriptBytes;
+    pending.transcript = null;
+    pending.transcriptBytes = 0;
+    this.counters.inlineDropped += 1;
+  }
+
+  /**
+   * Sheds inline data, oldest change first, until the pending map is within its
+   * byte bound. Sheds nothing when the signals alone are over it: a resync
+   * replaces them all then.
+   */
+  private shedInline(connection: Connection): void {
+    const { maxPendingBytes } = this.limits;
+    if (connection.pendingBytes - connection.pendingInlineBytes > maxPendingBytes) return;
+    for (const id of connection.pending.keys()) {
+      if (connection.pendingBytes <= maxPendingBytes) return;
+      this.dropTranscript(connection, id);
+    }
+  }
+
   /**
    * The transcript data a pending change carries once `parts` joined it, or
    * `null` for a plain signal: the transcript moved without data, the delta
@@ -910,6 +941,7 @@ export class PushHub {
       });
       connection.pendingBytes += bytes;
     }
+    this.shedInline(connection);
     if (
       connection.pending.size > this.limits.maxPendingEntries ||
       connection.pendingBytes > this.limits.maxPendingBytes
@@ -1075,8 +1107,9 @@ export class PushHub {
       let changeSize = pushUtf8Bytes(JSON.stringify(change));
       if (change.transcript && emptyFrameBytes() + changeSize > this.limits.maxFrameBytes) {
         // Too large for any frame with its data: the signal alone still fits.
+        // Dropped from the pending change too, so a held write counts it once.
         delete change.transcript;
-        this.counters.inlineDropped += 1;
+        this.dropTranscript(connection, id);
         changeSize = pushUtf8Bytes(JSON.stringify(change));
       }
       if (

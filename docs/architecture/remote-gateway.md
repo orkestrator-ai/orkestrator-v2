@@ -1002,7 +1002,10 @@ gateway. What happens to each kind of event:
 **The drain rate** (`apps/backend/src/gateway-drain-rate.ts`) is measured per
 stream from bytes on the wire, only over spans of 200 ms or more in which
 something stayed queued: a client that keeps up says nothing about its link.
-Until there is a measurement the limit is 64 KiB. The figures are in
+A slower measurement replaces the estimate at once; a faster one is averaged
+in. Until the current backlog has a measurement the limit is at most 64 KiB,
+whatever was measured before it, because the link may have slowed while the
+queue was empty. The figures are in
 [push-events.md](push-events.md#bytes-per-streamed-update).
 
 **What it cannot see.** Bytes the kernel, a proxy or a tunnel has taken count
@@ -1013,7 +1016,7 @@ kernel grows a connection's send buffer with what the link has proved to carry,
 so a slow link should hold much less, but that was not measured. The time limit
 is therefore a limit on the gateway's own queue. A client acknowledgement would
 close the gap and was not added
-([D6](push-events.md#d6-a-frame-waits-by-time-not-by-size)).
+([D6.1](push-events.md#d61-a-frame-waits-by-time-not-by-size)).
 
 **Why terminals keep 1 MiB.** Dropping terminal output saves time only if the
 reload is smaller than what was dropped. A terminal snapshot holds up to 500 Ki

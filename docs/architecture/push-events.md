@@ -166,9 +166,13 @@ A `native-session` change that names `transcript` may carry it:
 - **Bounds** (`PUSH_LIMITS`): 8 KiB and 16 links per change, 64 KiB per
   connection. Past any of them, or when the transcript moved in a way the
   chain cannot say (a new history, a move with no delta), the change goes out
-  as a plain signal. Inline data never causes a resync.
-- A malformed `transcript` is dropped by the parser and the change stays a
-  signal.
+  as a plain signal. Inline data never causes a resync: when a connection's
+  pending changes pass their 256 KiB, the deltas are shed first.
+- A malformed `transcript`, or one over 8 KiB, is dropped by the parser and the
+  change stays a signal.
+- **A subscription that stops asking** gets signals from then on, for a change
+  already waiting in the hub too. Within one client, only the listeners that
+  asked are handed the delta.
 
 `ORKESTRATOR_PUSH_INLINE_CHANGES=off` (also `0` or `false`) in the backend's
 environment turns it off: the backend offers version 1 only, ignores `inline`,
@@ -214,8 +218,8 @@ never delays another key's first change.
 While a connection has more than about a second of data queued ahead (or its
 replay handshake is still draining) changes wait in the map and the hub
 retries every 250 ms. The gateway measures that second from what the client
-drains: at least 16 KiB, at most 1 MiB, and 64 KiB until there is a
-measurement
+drains: at least 16 KiB, at most 1 MiB, and never more than 64 KiB until the
+current backlog has been measured
 ([Slow clients](remote-gateway.md#slow-clients)). Changes that wait merge:
 stamps and parts as above, and transcript deltas into one chain. A write the gateway refuses (the hard limit dropped the
 client) closes the push connection; the client's reconnect re-subscribes.
@@ -666,7 +670,8 @@ window:
 - **Inline transcripts.** The controller asks the node for `inline` on a key
   while any downstream connection takes it and the node offers version 2. The
   delta crosses the link once and is handed to each connection that asked;
-  the others get the signal.
+  the others get the signal. When the last one that asked closes, leaves the
+  key or stops asking, the union goes out again without `inline`.
 - **Resync.** A node `seq` gap, a node `push.resync`, a new upstream
   `streamId` (the relay replaced or reopened its stream) or the relay's
   resync hint once the node has answered the current stream makes it send the
@@ -1054,6 +1059,12 @@ of other events at once every 5 s while text streams:
 | Changes that fell back to a signal; resyncs; reads | 0; 0; 0 |
 | The same bursts, 512 KiB each, at 100 Mbit/s: longest wait; resyncs | 0.1 ms; 0 |
 
+These figures predate two later changes to the estimate, which now falls at
+once and starts each backlog at 64 KiB or less
+([D6.1](#d61-a-frame-waits-by-time-not-by-size)); they were not taken again.
+The test holds the longest wait to 1.1 s, also on a link that slowed from
+1 MB/s while it was idle.
+
 Neither burst reaches the earlier fixed 1 MiB limit, so under it no frame
 would have been held. A full 1 MiB at 400 kbit/s is 21 s.
 
@@ -1337,7 +1348,7 @@ Goals:
   than a poller.
 - A quiet surface costs nothing but a slow recovery poll; a busy one costs
   no more than polling did, within the latency target (see
-  [the throttle](#d6-the-throttle-is-150-ms-not-500-ms)).
+  [the throttle](#d62-the-throttle-is-150-ms-not-500-ms)).
 - Every missed change is detectable and recovered from the authoritative
   read the surface already has (root `AGENTS.md` invariants 3, 4, 6, 7, 8
   and 11).
@@ -1469,7 +1480,7 @@ latest stamp and the union of parts, so their size follows the subscription
 count, not the change rate; every drop becomes a `seq` gap or a
 `push.resync`, never silence ([The hub](#the-hub)).
 
-#### D6. A frame waits by time, not by size
+#### D6.1. A frame waits by time, not by size
 
 Changes first waited only past the gateway's 1 MiB soft limit, which is 21 s
 on a 400 kbit/s link, approvals included.
@@ -1478,7 +1489,9 @@ on a 400 kbit/s link, approvals included.
   (chosen).** Pros: the same delay for every client; measured without the
   client's help. Cons: the rate is an estimate, and it sees only the gateway's
   own queue. Holding a frame is a 250 ms retry and a merge, never a desync, so
-  a wrong estimate costs a fast client a short wait and nothing else.
+  a wrong estimate costs a fast client a short wait and nothing else. Too
+  high an estimate is the costly mistake, so it falls at once and rises by
+  halves, and each new backlog starts at 64 KiB or less.
 - **A smaller fixed limit.** Pros: simple. Cons: any size that is a second on a
   phone is a few milliseconds on a LAN, so bursts would hold fast clients.
 - **A client acknowledgement.** Not added, for now. Pros: it would also count
@@ -1492,7 +1505,7 @@ on a 400 kbit/s link, approvals included.
 Terminal output keeps the 1 MiB limit, for the reason in
 [Slow clients](remote-gateway.md#slow-clients).
 
-#### D6. The throttle is 150 ms, not 500 ms
+#### D6.2. The throttle is 150 ms, not 500 ms
 
 The draft recommended 500 ms per key, the polling rate while streaming. The
 build ticket's p95 target, under 250 ms on a local fixture, also applies to a
@@ -1699,7 +1712,7 @@ the same lookup, and a key the caller could not read answers `denied` or
    idle rounds back off through 3, 5, 10 and 15 s. Use the interval in effect
    when estimating traffic from the per-round counts.
 
-The draft's other open questions are settled: the throttle (D6), and
+The draft's other open questions are settled: the throttle (D6.2), and
 window-level subscriptions in Electron, where each window keeps its own push
 stream (held for it in the main process on the IPC transport,
 [`push_set_subscriptions`](#push_set_subscriptions)).

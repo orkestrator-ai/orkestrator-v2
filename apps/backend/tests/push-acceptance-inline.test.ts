@@ -266,7 +266,8 @@ describe("a session on another node", () => {
 /**
  * A link of `bytesPerSecond` between the gateway and one viewer, on the
  * stack's virtual clock, standing where the socket's own queue is: what the
- * gateway wrote leaves at that rate. Everything above it is the real gateway.
+ * gateway wrote leaves at that rate, until `setRate` changes it for what is
+ * written after. Everything above it is the real gateway.
  */
 function limitLink(stack: AcceptanceStack, viewer: Viewer, bytesPerSecond: number) {
   const writer = stack.writers.get(viewer)! as {
@@ -276,6 +277,7 @@ function limitLink(stack: AcceptanceStack, viewer: Viewer, bytesPerSecond: numbe
   };
   const deliver = writer.write.bind(writer);
   const estimator = new DrainRateEstimator(() => stack.clock.now());
+  let rate = bytesPerSecond;
   const queue: Array<{ chunk: string | Buffer; bytes: number; at: number; push: boolean }> = [];
   let queued = 0;
   let written = 0;
@@ -299,7 +301,7 @@ function limitLink(stack: AcceptanceStack, viewer: Viewer, bytesPerSecond: numbe
     const now = stack.clock.now();
     drainRate();
     const push = chunk.toString().includes('"event":"push.');
-    freeAt = Math.max(freeAt, now) + (bytes / bytesPerSecond) * 1_000;
+    freeAt = Math.max(freeAt, now) + (bytes / rate) * 1_000;
     if (push) pushFrames.push({ behind: queued, waitedMs: freeAt - now });
     queue.push({ chunk, bytes, at: freeAt, push });
     queued += bytes;
@@ -307,7 +309,14 @@ function limitLink(stack: AcceptanceStack, viewer: Viewer, bytesPerSecond: numbe
     timer ??= stack.clock.setTimeout(pump, freeAt - now);
     return true;
   };
-  return { pushFrames, queued: () => queued };
+  return {
+    pushFrames,
+    queued: () => queued,
+    drainRate,
+    setRate: (next: number) => {
+      rate = next;
+    },
+  };
 }
 
 describe("a client's backlog", () => {
@@ -331,6 +340,30 @@ describe("a client's backlog", () => {
     // A second of backlog, plus the frame itself.
     const waits = link.pushFrames.map(({ waitedMs }) => waitedMs);
     expect(Math.max(...waits)).toBeLessThanOrEqual(1_100);
+    expect(viewer.diagnostics()).toMatchObject({ seqGaps: 0, resyncs: 0 });
+    await expectAuthoritative(stack, viewer);
+  });
+
+  test("a link that slowed while it was idle is not trusted with its old, faster limit", async () => {
+    const stack = await startStack();
+    const viewer = await openViewer(stack, "roaming", { inline: true, lean: true });
+    const link = limitLink(stack, viewer, 1_000_000);
+    // Half a second of backlog, long enough to measure the fast link.
+    for (let index = 0; index < 64; index += 1) stack.emitBackendEvent("fixture-noise", noise);
+    await streamFor(stack, 400);
+    expect(link.drainRate()).toBeGreaterThan(500_000);
+    await streamFor(stack, 2_000);
+    expect(link.queued()).toBeLessThan(1_024);
+
+    link.setRate(LINK);
+    const before = link.pushFrames.length;
+    // About ten seconds of the slow link, all of it under the fast link's limit.
+    for (let index = 0; index < 60; index += 1) stack.emitBackendEvent("fixture-noise", noise);
+    await streamFor(stack, 14_000);
+    const waits = link.pushFrames.slice(before).map(({ waitedMs }) => waitedMs);
+    expect(waits.length).toBeGreaterThan(0);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(1_100);
+    await stack.advance(1_500);
     expect(viewer.diagnostics()).toMatchObject({ seqGaps: 0, resyncs: 0 });
     await expectAuthoritative(stack, viewer);
   });

@@ -75,6 +75,26 @@ describe("DrainRateEstimator", () => {
     expect(step(200, 2_000)).toBe(10_000);
     expect(step(100, 100_000, false)).toBe(1_000_000);
   });
+
+  test("a link that slows while it is behind is believed at the first measurement", () => {
+    const { step } = harness();
+    step(0, 0);
+    expect(step(200, 200_000)).toBe(1_000_000);
+    expect(pushBacklogLimit(step(200, 10_000), MAX)).toBe(50_000);
+  });
+
+  test("a new backlog starts at the unmeasured limit at most, however fast the last one drained", () => {
+    const { step } = harness();
+    step(0, 0);
+    expect(step(200, 200_000)).toBe(1_000_000);
+    step(100, 0, false);
+    // The link may have changed since, after a minute or a moment.
+    expect(pushBacklogLimit(step(1, 0), MAX)).toBe(PUSH_BACKLOG_UNMEASURED_BYTES);
+    expect(step(200, 10_000)).toBe(50_000);
+    // A link known to be slower than that keeps its own limit.
+    step(100, 0, false);
+    expect(step(1, 0)).toBe(50_000);
+  });
 });
 
 /** A response whose connection takes 10 KiB every 10 ms: at most 1 MB a second. */

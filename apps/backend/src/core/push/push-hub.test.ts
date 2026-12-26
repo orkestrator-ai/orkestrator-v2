@@ -673,4 +673,66 @@ describe("PushHub inline transcripts", () => {
       expect(h.tokens(h.viewer.written)).toEqual([null, ["t4", "t5"]]);
     },
   );
+
+  // A signal for k1 or k2 is charged 126 bytes here, and each delta 178 more.
+  test("deltas are shed, oldest first, before the pending bound forces a resync", async () => {
+    const h = await subscribed({ maxPendingBytes: 450 });
+    for (const key of ["k1", "k2"])
+      h.hub.publish(TOPIC, key, stamp(1), ["transcript"], inline("a", "b", 120));
+    expect(h.hub.metrics().inlineDropped).toBe(1);
+    h.clock.advance(50);
+    expect(h.viewer.written.map(({ event }) => event)).toEqual([PUSH_CHANGED_EVENT]);
+    expect(h.tokens(h.viewer.written)).toEqual([null, ["a", "b"]]);
+    expect(h.hub.metrics()).toMatchObject({ pendingBytes: 0, inlineSent: 1 });
+  });
+
+  test("signals that are over the pending bound on their own still resync", async () => {
+    const h = await subscribed({ maxPendingBytes: 200 });
+    for (const key of ["k1", "k2"])
+      h.hub.publish(TOPIC, key, stamp(1), ["transcript"], inline("a", "b", 120));
+    h.clock.advance(50);
+    expect(h.viewer.written.map(({ event }) => event)).toEqual([PUSH_RESYNC_EVENT]);
+    expect(h.hub.metrics()).toMatchObject({ pendingBytes: 0, pendingEntries: 0 });
+  });
+
+  test("a subscription that stops asking gets a signal for the delta already waiting", async () => {
+    // Room for one delta: k2's fits only once k1's bytes are released.
+    const h = await subscribed({ maxPendingInlineBytes: 200 });
+    h.viewer.state.backpressured = true;
+    h.hub.publish(TOPIC, "k1", stamp(1), ["transcript"], inline("a", "b", 120));
+    h.clock.advance(60);
+    await h.hub.setSubscriptions("owner", {
+      streamId: h.viewer.streamId,
+      setRevision: 2,
+      subscriptions: [
+        { topic: TOPIC, key: "k1" },
+        { topic: TOPIC, key: "k2", inline: true },
+      ],
+    });
+    h.hub.publish(TOPIC, "k2", stamp(1), ["transcript"], inline("a", "b", 120));
+    h.viewer.state.backpressured = false;
+    h.clock.advance(300);
+    expect(h.changes(h.viewer.written).map(({ key, parts }) => [key, parts])).toEqual([
+      ["k1", ["transcript"]],
+      ["k2", ["transcript"]],
+    ]);
+    expect(h.tokens(h.viewer.written)).toEqual([null, ["a", "b"]]);
+    expect(h.hub.metrics()).toMatchObject({ pendingBytes: 0, inlineSent: 1, inlineDropped: 1 });
+  });
+
+  test("a delta too large for a frame is counted once, however often its write is held", async () => {
+    const h = await subscribed({ maxFrameBytes: 600 });
+    // The socket fills between a flush's first check and its write, twice.
+    let checks = 0;
+    Object.defineProperty(h.viewer.state, "backpressured", {
+      get: () => {
+        checks += 1;
+        return checks === 2 || checks === 4;
+      },
+    });
+    h.hub.publish(TOPIC, "k2", stamp(1), ["transcript"], inline("a", "b", 800));
+    h.clock.advance(1_000);
+    expect(h.hub.metrics()).toMatchObject({ backpressureHolds: 2, inlineDropped: 1 });
+    expect(h.tokens(h.viewer.written)).toEqual([null]);
+  });
 });

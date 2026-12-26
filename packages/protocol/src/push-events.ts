@@ -149,7 +149,7 @@ export const PUSH_COALESCE_MS = 50;
  * A key that keeps changing is announced at most this often (leading edge).
  * The same spacing bounds how often a bridge hint may make the backend read
  * a session (`NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS`). The 250 ms p95 target for
- * a streamed delta (push-events.md, design D6) set it: a delta waits up to one
+ * a streamed delta (push-events.md, design D6.2) set it: a delta waits up to one
  * spacing for the next read and frame, plus the frames' 50 ms offset from the
  * leading edge's coalescing window. 200 ms measured a p95 of 250.6 ms; 150 ms
  * keeps it near 200.
@@ -406,7 +406,8 @@ const isViewToken = (value: unknown): value is string =>
 
 /**
  * The inline transcript of a change, or `undefined` when there is none this
- * client can follow: the change is then the plain signal it always was.
+ * client can follow, one over {@link PUSH_LIMITS} included: the change is then
+ * the plain signal it always was.
  */
 function parseInlineTranscript(value: unknown): PushInlineTranscript | undefined {
   if (!isRecord(value) || !isViewToken(value.base) || !Array.isArray(value.links)) return undefined;
@@ -416,7 +417,10 @@ function parseInlineTranscript(value: unknown): PushInlineTranscript | undefined
     if (!isRecord(link) || !isViewToken(link.token) || !isRecord(link.delta)) return undefined;
     links.push({ token: link.token, delta: link.delta });
   }
-  return { base: value.base, links };
+  const transcript = { base: value.base, links };
+  // Past this a client's queue could drop the delta it was just handed.
+  if (pushUtf8Bytes(JSON.stringify(transcript)) > PUSH_LIMITS.maxInlineBytes) return undefined;
+  return transcript;
 }
 
 function parseChange(value: unknown): PushChange | null {

@@ -209,6 +209,19 @@ describe("inline transcripts", () => {
     expect(change(transcript).transcript).toEqual(transcript);
   });
 
+  test("one over the byte bound, counted in UTF-8, leaves the plain signal", () => {
+    const sized = (title: string) => ({
+      base: "t1",
+      links: [{ token: "t2", delta: { title } }],
+    });
+    const room = PUSH_LIMITS.maxInlineBytes - pushUtf8Bytes(JSON.stringify(sized("")));
+    const title = "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
+    expect(change(sized(title)).transcript).toEqual(sized(title));
+    const over = change(sized(`${title}x`));
+    expect(over).not.toHaveProperty("transcript");
+    expect(over).toMatchObject({ revision: 2, parts: ["transcript"] });
+  });
+
   test("anything else leaves the plain signal, never a dropped change", () => {
     const tooMany = Array.from({ length: PUSH_LIMITS.maxInlineLinks + 1 }, (_, i) => link(`t${i}`));
     for (const transcript of [

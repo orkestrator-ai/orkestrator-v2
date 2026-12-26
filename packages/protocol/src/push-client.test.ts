@@ -584,6 +584,33 @@ describe("inline transcripts", () => {
     h.client.dispose();
   });
 
+  test("a listener that did not ask is told of the change without the delta", async () => {
+    const h = harness();
+    const asked: PushKeyChange[] = [];
+    h.listen("k1");
+    h.client.subscribe(TOPIC, "k1", (change) => asked.push(change), { inline: true });
+    h.client.streamConnected(INLINE_OFFER);
+    await h.tick();
+    await h.applyLast({});
+    h.changes.length = 0;
+    asked.length = 0;
+    const change = { topic: TOPIC, key: "k1", generation: "g1", revision: 1 };
+    h.client.accept(PUSH_CHANGED_EVENT, {
+      seq: 1,
+      changes: [{ ...change, parts: ["transcript"], transcript }],
+    });
+    const signal: PushKeyChange = {
+      topic: TOPIC,
+      key: "k1",
+      parts: ["transcript"],
+      reason: "frame",
+    };
+    expect(h.changes).toEqual([signal]);
+    expect(h.changes[0]).not.toHaveProperty("transcript");
+    expect(asked).toEqual([{ ...signal, transcript }]);
+    h.client.dispose();
+  });
+
   test("the set is sent again only when a key starts or stops wanting them", async () => {
     const h = harness();
     const stopPlain = h.listen("k1");

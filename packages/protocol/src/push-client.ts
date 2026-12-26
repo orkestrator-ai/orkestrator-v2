@@ -356,13 +356,16 @@ export class PushSubscriptionClient {
           continue;
         }
         if (change.transcript) this.counters.inlineChanges += 1;
-        this.emit(entry, {
-          topic: entry.topic,
-          key: entry.key,
-          parts: change.parts.length > 0 ? change.parts : null,
-          reason: "frame",
-          ...(change.transcript ? { transcript: change.transcript } : {}),
-        });
+        this.emit(
+          entry,
+          {
+            topic: entry.topic,
+            key: entry.key,
+            parts: change.parts.length > 0 ? change.parts : null,
+            reason: "frame",
+          },
+          change.transcript,
+        );
       }
       this.counters.frameProcessingMs += this.now() - started;
       return true;
@@ -684,10 +687,12 @@ export class PushSubscriptionClient {
     this.retryMissing();
   }
 
-  private emit(entry: Entry, change: PushKeyChange): void {
+  /** Tells the key's listeners; only those that asked for `transcript` are handed it. */
+  private emit(entry: Entry, signal: PushKeyChange, transcript?: PushInlineTranscript): void {
+    const change = transcript ? { ...signal, transcript } : signal;
     for (const listener of Array.from(entry.listeners)) {
       try {
-        listener(change);
+        listener(entry.inline.has(listener) ? change : signal);
       } catch (error) {
         this.options.onListenerError?.(error);
       }

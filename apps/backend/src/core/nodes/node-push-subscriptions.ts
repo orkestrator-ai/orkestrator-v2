@@ -47,7 +47,8 @@ const log = createLogger("push");
  *   `seq`; this checks it;
  * - asks the node for inline transcripts (design D4) on a key while a
  *   downstream connection takes them and the node offers them, and hands each
- *   delta to those connections, so it crosses the link once for every window;
+ *   delta to those connections, so it crosses the link once for every window.
+ *   When the last of them stops, the union goes out again without `inline`;
  * - on a node `seq` gap, a node `push.resync`, a new upstream `streamId` or
  *   the relay's resync hint, sends the union again and gives every affected
  *   downstream connection a `push.resync` for that node, so each window
@@ -242,6 +243,7 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     this.cancelCleanupRetry(node);
     // Each apply owns a distinct set, even when the union did not change.
     const previous = new Set(node.sets.get(streamId));
+    const offersInline = this.offersInline(nodeId);
     let unionChanged = false;
 
     // Removals first, so a key let go frees room for one added in the same set.
@@ -283,16 +285,15 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
       previous.add(id);
       unionChanged = true;
     }
-    const offersInline = this.upstreams.get(nodeId)?.offersInline === true;
     for (const [id, request] of requested) {
       const held = node.keys.get(id);
       if (!held?.streams.has(streamId)) continue;
-      if (!request.inline) held.inline.delete(streamId);
-      else {
-        // The node has to be told once per key, whichever window asks first.
-        if (held.inline.size === 0 && offersInline) unionChanged = true;
-        held.inline.add(streamId);
-      }
+      const wanted = held.inline.size > 0;
+      if (request.inline) held.inline.add(streamId);
+      else held.inline.delete(streamId);
+      // The node is told once per key: by the first window that takes deltas,
+      // and by the last one that stops.
+      if (offersInline && wanted !== held.inline.size > 0) unionChanged = true;
     }
     if (previous.size > 0) {
       node.sets.set(streamId, previous);
@@ -535,13 +536,20 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     return node;
   }
 
-  /** Drops one downstream reference; true when the key left the union. */
+  private offersInline(nodeId: string): boolean {
+    return this.upstreams.get(nodeId)?.offersInline === true;
+  }
+
+  /**
+   * Drops one downstream reference; true when the node has to be told: the key
+   * left the union, or nothing that still holds it takes inline transcripts.
+   */
   private unref(node: NodeState, id: string, streamId: string): boolean {
     const held = node.keys.get(id);
     if (!held) return false;
     held.streams.delete(streamId);
-    held.inline.delete(streamId);
-    if (held.streams.size > 0) return false;
+    const lastInline = held.inline.delete(streamId) && held.inline.size === 0;
+    if (held.streams.size > 0) return lastInline && this.offersInline(node.nodeId);
     node.keys.delete(id);
     const count = (node.topics.get(held.topic) ?? 1) - 1;
     if (count > 0) node.topics.set(held.topic, count);

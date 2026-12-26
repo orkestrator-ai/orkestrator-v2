@@ -9,8 +9,10 @@ import { act, cleanup, waitFor } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import type {
   NativeAgentDiscoveryUpdate,
+  NativeAgentMessagePage,
   NativeAgentSessionStateUpdate,
   NativeAgentTranscriptUpdate,
+  NativeAgentTranscriptView,
   NativeAgentViewIdentity,
 } from "@orkestrator/protocol/native-agent";
 import {
@@ -87,6 +89,13 @@ const setPushSubscriptionsMock = mock(
 let transcriptVersion = 1;
 let transcriptReads = 0;
 let transcriptGate: Promise<void> | null = null;
+/** Whether a read that names the current token is answered `unchanged`. */
+let answersUnchanged = false;
+let lastTranscriptAnswer: string | null = null;
+/** What the transcript shows besides its default single message. */
+let transcriptExtras: Partial<NativeAgentTranscriptView<TestMessage>> = {};
+let messagePages: Array<() => Promise<NativeAgentMessagePage<TestMessage>>> = [];
+let messagePageReads = 0;
 let discoveryAvailability: "ready" | "stale" = "ready";
 const getNativeAgentDiscoveryUpdate = mock(async (): Promise<NativeAgentDiscoveryUpdate> => ({
   viewVersion: 1,
@@ -104,23 +113,39 @@ mock.module("@/lib/backend", () => ({
     historyPagingVersions: [1],
     progressiveViewVersions: [1],
   }),
-  getNativeAgentTranscriptUpdate: async (): Promise<NativeAgentTranscriptUpdate<TestMessage>> => {
+  getNativeAgentTranscriptUpdate: async (input: {
+    knownToken?: string;
+    forceSnapshot?: boolean;
+  }): Promise<NativeAgentTranscriptUpdate<TestMessage>> => {
     transcriptReads++;
     // The answer describes the transcript when the read was sent.
     const version = transcriptVersion;
     if (transcriptGate) await transcriptGate;
+    const token = `transcript-${version}`;
+    if (answersUnchanged && input.knownToken === token && !input.forceSnapshot) {
+      lastTranscriptAnswer = "unchanged";
+      return { viewVersion: 1, status: "unchanged", token, identity: identity() };
+    }
+    lastTranscriptAnswer = "snapshot";
     return {
       viewVersion: 1,
       status: "snapshot",
-      token: `transcript-${version}`,
+      token,
       value: {
         identity: identity(),
         freshness: "current",
         messages: [{ id: "m1", text: "hello" + version }],
         historyEpoch: "epoch-1",
         historyComplete: true,
+        ...transcriptExtras,
       },
     };
+  },
+  getNativeAgentMessagePage: async () => {
+    messagePageReads++;
+    const next = messagePages.shift();
+    if (!next) throw new Error("No scripted message page remained");
+    return next();
   },
   getNativeAgentSessionStateUpdate: getNativeAgentSessionStateUpdateMock,
   getNativeAgentDiscoveryUpdate,
@@ -202,6 +227,11 @@ beforeEach(() => {
   transcriptVersion = 1;
   transcriptReads = 0;
   transcriptGate = null;
+  answersUnchanged = false;
+  lastTranscriptAnswer = null;
+  transcriptExtras = {};
+  messagePages = [];
+  messagePageReads = 0;
   handlers.clear();
   listenMock.mockImplementation((event, handler) => {
     handlers.set(event, handler);
@@ -548,8 +578,13 @@ describe("transcript deltas in push frames", () => {
   beforeEach(() => {
     seq = 0;
   });
-  /** A frame whose delta makes the message read "hello<to>" in the view of version `to`. */
-  const inlineFrame = (from: number, to: number, parts = ["transcript"]) =>
+  /** A frame carrying `delta`, from the view of version `from` to that of version `to`. */
+  const deltaFrame = (
+    from: number,
+    to: number,
+    delta: Record<string, unknown>,
+    parts = ["transcript"],
+  ) =>
     act(async () => {
       seq += 1;
       emit(PUSH_CHANGED_EVENT, {
@@ -566,10 +601,7 @@ describe("transcript deltas in push frames", () => {
               links: [
                 {
                   token: `transcript-${to}`,
-                  delta: {
-                    freshness: "current",
-                    messageUpserts: [{ id: "m1", text: `hello${to}` }],
-                  },
+                  delta: { freshness: "current", ...delta },
                 },
               ],
             },
@@ -577,6 +609,9 @@ describe("transcript deltas in push frames", () => {
         ],
       });
     });
+  /** A frame whose delta makes the message read "hello<to>" in the view of version `to`. */
+  const inlineFrame = (from: number, to: number, parts?: string[]) =>
+    deltaFrame(from, to, { messageUpserts: [{ id: "m1", text: `hello${to}` }] }, parts);
   async function openView() {
     const { clock } = installFakeReadCoordinator();
     const view = await settledSession();
@@ -620,6 +655,100 @@ describe("transcript deltas in push frames", () => {
     });
     expect(transcriptReads).toBe(before + 1);
     expect(pushDiagnostics()).toMatchObject({ inlineApplied: 0, inlineDiscarded: 1 });
+  });
+
+  test.each([
+    // 10,000 bytes in 5,000 characters.
+    ["the frame's own bound", "é".repeat(5_000)],
+    ["everything the view can queue", "x".repeat(200 * 1024)],
+  ])("over %s are an ordinary signal, read once", async (_name, text) => {
+    const { clock, shown } = await openView();
+    const before = transcriptReads;
+    transcriptVersion = 2;
+    await deltaFrame(1, 2, { messageUpserts: [{ id: "m1", text }] });
+    await act(() => clock.advance(1));
+    await waitFor(() => expect(shown()).toEqual(["hello2"]));
+    await act(() => clock.advance(PUSH_INLINE_ALIGN_MS * 2));
+    expect(transcriptReads).toBe(before + 1);
+    expect(pushDiagnostics()).toMatchObject({ inlineChanges: 0, inlineApplied: 0 });
+  });
+
+  test("never apply to a view restored from the cache, only to the one a read replaces it with", async () => {
+    const { clock, view: first } = await openView();
+    first.unmount();
+    answersUnchanged = true;
+    const view = await settledSession();
+    await waitFor(() => expect(pushClientFor().isHealthy("native-session", PUSH_KEY)).toBe(true));
+    await act(() => clock.advance(10));
+    await waitFor(() => expect(view.result.current.isRefreshing).toBe(false));
+    const shown = () => (view.result.current.projection?.messages ?? []).map(({ text }) => text);
+    // The backend confirmed the token, but its view was never sent to this mount.
+    expect(lastTranscriptAnswer).toBe("unchanged");
+    expect(shown()).toEqual(["hello1"]);
+
+    transcriptVersion = 3;
+    await inlineFrame(1, 2);
+    expect(shown()).not.toEqual(["hello2"]);
+    await act(() => clock.advance(1));
+    await waitFor(() => expect(shown()).toEqual(["hello3"]));
+    expect(lastTranscriptAnswer).toBe("snapshot");
+    expect(pushDiagnostics()).toMatchObject({ inlineChanges: 1, inlineApplied: 0 });
+
+    await inlineFrame(3, 4);
+    await waitFor(() => expect(shown()).toEqual(["hello4"]));
+    expect(pushDiagnostics()).toMatchObject({ inlineApplied: 1 });
+  });
+
+  test("revise the rows held with their view, but not a history page loaded since", async () => {
+    transcriptExtras = {
+      messages: [
+        { id: "m3", text: "running" },
+        { id: "m4", text: "body" },
+      ],
+      messageWindow: {
+        limit: 2,
+        truncated: true,
+        truncationReason: "count",
+        canLoadEarlier: true,
+      },
+      historyComplete: false,
+      historyCursor: "cursor-before-m3",
+    };
+    const { view } = await openView();
+    const page = (m1: string, ...more: TestMessage[]): NativeAgentMessagePage<TestMessage> => ({
+      syncVersion: 1,
+      messages: [{ id: "m1", text: m1 }, { id: "m2", text: "body" }, ...more],
+      historyEpoch: "epoch-1",
+      complete: true,
+      truncated: false,
+    });
+    const reread = Promise.withResolvers<NativeAgentMessagePage<TestMessage>>();
+    messagePages = [async () => page("completed"), () => reread.promise];
+    await act(async () => {
+      await view.result.current.loadEarlierMessages();
+    });
+    const rows = () =>
+      (view.result.current.projection?.messages ?? []).map(({ id, text }) => `${id} ${text}`);
+    expect(rows()).toEqual(["m1 completed", "m2 body", "m3 running", "m4 body"]);
+
+    // m3 leaves the live tail. The copy of m1 is older than the page's.
+    try {
+      await deltaFrame(1, 2, {
+        messageUpserts: [{ id: "m5", text: "body" }],
+        liveMessageIds: ["m4", "m5"],
+        revisedMessages: [
+          { id: "m1", text: "running" },
+          { id: "m3", text: "completed" },
+        ],
+      });
+      expect(rows()).toEqual(["m1 completed", "m2 body", "m3 completed", "m4 body", "m5 body"]);
+      expect(pushDiagnostics()).toMatchObject({ inlineApplied: 1, inlineDiscarded: 0 });
+      // The two copies conflict, so the history is read again.
+      await waitFor(() => expect(messagePageReads).toBe(2));
+    } finally {
+      await act(async () => reread.resolve(page("confirmed", { id: "m3", text: "completed" })));
+    }
+    await waitFor(() => expect(rows()[0]).toBe("m1 confirmed"));
   });
 
   test("wait for a read in flight, whose older answer never takes text back", async () => {

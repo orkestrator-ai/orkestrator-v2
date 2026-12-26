@@ -127,14 +127,15 @@ function harness(options: { maxSubscriptions?: number } = {}) {
 
   const open = () => {
     const written: Written[] = [];
+    const state = { backpressured: false };
     const streamId = hub.openConnection(OWNER, {
       write: (event, payload) => {
         written.push({ event, payload });
         return Buffer.byteLength(formatPushFrame(event, payload));
       },
-      backpressured: () => false,
+      backpressured: () => state.backpressured,
     });
-    return { streamId, written };
+    return { streamId, written, state };
   };
 
   const set = async (
@@ -635,6 +636,55 @@ describe("inline transcripts from a node", () => {
       expect(h.changes(window.written).at(-1)).toMatchObject({ nodeId: NODE, transcript });
     expect(h.changes(reader.written).at(-1)).toMatchObject({ parts: ["transcript"] });
     expect(h.changes(reader.written).at(-1)).not.toHaveProperty("transcript");
+    h.controller.stop();
+  });
+
+  test.each<[string, (h: ReturnType<typeof harness>, streamId: string) => unknown]>([
+    ["closes", (h, streamId) => h.hub.closeConnection(streamId)],
+    ["leaves the key", (h, streamId) => h.set(streamId, 2, [])],
+    ["stops asking", (h, streamId) => subscribe(h, streamId, 2, false)],
+  ])(
+    "the node stops sending deltas once the last window that takes them %s",
+    async (_name, stop) => {
+      const h = harness();
+      h.openUpstream([1, 2]);
+      const [first, second, reader] = [h.open(), h.open(), h.open()];
+      await subscribe(h, reader.streamId, 1, false);
+      await subscribe(h, first.streamId, 1, true);
+      await subscribe(h, second.streamId, 1, true);
+      const calls = h.leafCalls.length;
+      await stop(h, first.streamId);
+      await flushMicrotasks();
+      // Another window still takes them.
+      expect(h.leafCalls).toHaveLength(calls);
+      await stop(h, second.streamId);
+      await flushMicrotasks();
+      expect(h.leafCalls).toHaveLength(calls + 1);
+      expect(h.leafCalls.at(-1)!.subscriptions).toEqual([{ topic: TOPIC, key: "k1" }]);
+
+      h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+      await h.settle(200);
+      expect(h.leafHub.metrics().inlineSent).toBe(0);
+      expect(h.changes(reader.written).at(-1)).toMatchObject({ revision: 4 });
+      h.controller.stop();
+    },
+  );
+
+  test("a window that stops asking gets a signal for the delta already waiting", async () => {
+    const h = harness();
+    h.openUpstream([1, 2]);
+    const window = h.open();
+    await subscribe(h, window.streamId, 1, true);
+    window.state.backpressured = true;
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    await h.settle(200);
+    await subscribe(h, window.streamId, 2, false);
+    window.state.backpressured = false;
+    await h.settle(500);
+    expect(h.changes(window.written)).toHaveLength(1);
+    expect(h.changes(window.written)[0]).toMatchObject({ revision: 4, parts: ["transcript"] });
+    expect(h.changes(window.written)[0]).not.toHaveProperty("transcript");
+    expect(h.hub.metrics()).toMatchObject({ pendingBytes: 0, inlineDropped: 1 });
     h.controller.stop();
   });
 

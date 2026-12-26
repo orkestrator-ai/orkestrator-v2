@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   blockingChangeTestFailures,
+  handOverTests,
   isChangeTestState,
   newChangeTestState,
   unsettledChangeTests,

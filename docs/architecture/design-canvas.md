@@ -702,7 +702,7 @@ Vite; `design-canvas-packaged-electron.spec.ts`
 on macOS, an ad-hoc identity that is never signed with a Developer ID or
 notarised) runs the same journey against the packaged
 Linux or macOS app and its `file://` renderer, with hidden windows on macOS.
-No test pairs the renderer with a backend of another version, because
+No design canvas test pairs the renderer with a backend of another version, because
 [every machine and client updates together](version-compatibility.md#checking-a-pairing-live).
 The interrupted migration (record written, legacy file not yet moved) is not
 reachable from outside the process and is covered only by "an interrupted migration (record

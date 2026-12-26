@@ -711,6 +711,10 @@ written, legacy not retired) reads the record" in `records.test.ts`. The opt-in
 exports from a running container and interrupts it.
 `e2e/DesignAgentLinks.spec.ts` renders the Ask agent dialog's closed-link
 states, archived included, against fixed backend answers.
+`e2e/DesignAgentDraft.spec.ts` checks that an unsent follow-up survives hiding
+the agent panel, opening the agent in its own tab and **Show here**, and that
+none of these sends it. It uses the app's own panes and composer with a real
+design service and a fake agent backend.
 `scripts/benchmark-design.ts` measures transfer, commit and latency fixtures,
 and `e2e/perf/design-canvas-perf.ts` measures the client in a real browser.
 Its leak check compares the cycle halves' maximum for every signal except

@@ -271,6 +271,10 @@ const TranscriptPagingFixture = lazy(async () => ({
   default: (await import("./TranscriptPagingFixture")).TranscriptPagingFixture,
 }));
 
+const DesignAgentDraftFixture = lazy(async () => ({
+  default: (await import("./DesignAgentDraftFixture")).DesignAgentDraftFixture,
+}));
+
 const NativeHeldSendFixture = lazy(async () => ({
   default: (await import("./NativeHeldSendFixture")).NativeHeldSendFixture,
 }));
@@ -2461,6 +2465,13 @@ function fixtureForPath() {
     return <WorkerQuestionApprovalFixture />;
   if (window.location.pathname === "/agents-md-approval") return <AgentsMdApprovalFixture />;
   if (window.location.pathname === "/design-agent-dock") return <DesignAgentDockFixture />;
+  if (window.location.pathname === "/design-agent-draft") {
+    return (
+      <Suspense fallback={null}>
+        <DesignAgentDraftFixture />
+      </Suspense>
+    );
+  }
   if (window.location.pathname === "/design-canvas") {
     installDesignCanvasFixture();
     return <DesignCanvasFixture />;

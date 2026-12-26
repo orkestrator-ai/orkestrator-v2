@@ -2,7 +2,7 @@ import {
   piCompletionChunk,
   piProviderConfig,
   profilePiAgentDirectory,
-} from "./pi-fake-model-shared";
+} from "./pi-fake-model-shared.js";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -133,7 +133,11 @@ const CONSOLIDATED_CLEAN_REPORT = {
   },
 };
 
-/** The result each Multi Review tool submits: valid, and with no findings. */
+/**
+ * The result each workflow tool submits: valid, and with no findings. The
+ * backend's `workflows/recurring-live-ab-fake-model.test.ts` holds each one to
+ * its schema.
+ */
 export const FAKE_WORKFLOW_RESULTS: Readonly<Record<string, unknown>> = {
   submit_validation_plan: {
     headRef: "",
@@ -141,6 +145,7 @@ export const FAKE_WORKFLOW_RESULTS: Readonly<Record<string, unknown>> = {
       {
         id: "head",
         command: "git rev-parse HEAD",
+        scope: "general",
         cwd: ".",
         dependsOn: [],
         resources: [],
@@ -442,7 +447,7 @@ export function fakePiModelsConfig(baseUrl: string) {
   });
 }
 
-export { profilePiAgentDirectory } from "./pi-fake-model-shared";
+export { profilePiAgentDirectory } from "./pi-fake-model-shared.js";
 
 /**
  * Writes the fake provider into the profile's own Pi `models.json`. Refuses

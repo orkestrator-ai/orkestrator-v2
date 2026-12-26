@@ -341,8 +341,12 @@ history at `17d28238c`, and its evidence is summarised in
 [agent-accounts.md](../../architecture/agent-accounts.md#qualification).
 0036 was retired on 2026-11-13, once its macOS bundle run and v2.22.3
 renderer pairing were done and its other tasks were closed or moved; it is in
-Git history at `17d28238c`, and the 2026-11-13 runs that closed it are in
+Git history at `17d28238c`, and the macOS bundle run is in
 [`design-canvas.md` → Evidence of 2026-11-13](../../architecture/design-canvas.md#evidence-of-2026-11-13).
+The pairing check was retired on 2026-12-26, because older versions are no
+longer supported; its evidence is in Git history
+(`git show d3980183a:docs/architecture/design-canvas.md`, "Evidence of
+2026-11-13").
 4340 was retired on 2026-11-13, once its specs passed on scripted models and
 its Electron rerun was recorded; it is in Git history at `14d8ce8db`.
 0024, 1000 and 6940 were retired on 2026-11-13, once their live-suite

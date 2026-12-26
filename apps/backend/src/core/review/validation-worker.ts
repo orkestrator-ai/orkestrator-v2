@@ -519,7 +519,10 @@ async function execute(cmd, index, readyAt) {
       result.status = unavailable ? "incomplete" : code === 0 && !ranNoTests ? "passed" : "failed";
       delete result.queueReason;
       // A replaced on-demand suite keeps saying what ran in its place.
-      const missingTool = unavailable ? null : missingToolLimitation(code, cmd.command, outputTail.toString("utf8"));
+      // The shell above calls itself "review-validation", and macOS's bash 3.2
+      // adds no "line N", so its message would not read as a shell's.
+      const shellTail = outputTail.toString("utf8").replace(/^review-validation: (?=[^\s:]+: command not found)/gm, "bash: ");
+      const missingTool = unavailable ? null : missingToolLimitation(code, cmd.command, shellTail);
       // Other commands may have no tests to run, so only the record says so,
       // and an empty package of a longer run says nothing about the rest.
       const saidNoTests = !unavailable && !ranNoTests && counted?.testsRun === undefined && counted?.emptyRun ? NO_TESTS_LIMITATION : null;

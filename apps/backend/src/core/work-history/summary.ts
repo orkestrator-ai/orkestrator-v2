@@ -33,6 +33,7 @@ import {
   type WorkTestCommand,
   type WorkTestRun,
 } from "@orkestrator/protocol/work-history";
+import { keptAddressFindingsTurns } from "./address-findings-turns.js";
 import { safeCommand } from "./safe-command.js";
 import { safeText, safeUrl } from "./safe-text.js";
 
@@ -607,6 +608,7 @@ function testFailureKind(
 function stepWithoutRun(
   workflow: MultiReviewWorkflow,
   runs: readonly WorkTestRun[],
+  roundAt: (startedAt: string) => number,
 ): WorkStep | undefined {
   const testing = workflow.testing;
   const startedAt = time(testing?.startedAt);
@@ -617,7 +619,7 @@ function stepWithoutRun(
   const left = fixedAt !== UNKNOWN && fixedAt > startedAt;
   return step({
     step: "tests",
-    round: runs.at(-1)?.round ?? 1,
+    round: roundAt(startedAt),
     startedAt,
     endedAt: left ? UNKNOWN : time(testing.completedAt),
     result:
@@ -677,8 +679,55 @@ export function lastActivityAt(record: WorkRecord): string | undefined {
     .at(-1);
 }
 
+/**
+ * The turns of each step: every Address Findings turn, with the round noted for
+ * it if one was, and the newest of any other.
+ */
+function reviewTurns(record: unknown, workflow: MultiReviewWorkflow) {
+  const kept = keptAddressFindingsTurns(record).map((turn) => ({
+    kind: "address-findings",
+    startedAt: time(turn.startedAt),
+    endedAt: time(turn.completedAt),
+    round: turn.round,
+  }));
+  const runtimes = isRecord(workflow.stepRuntimes) ? workflow.stepRuntimes : {};
+  const newest = Object.entries(runtimes).flatMap(([kind, runtime]) => {
+    if (!isRecord(runtime)) return [];
+    const startedAt = time(runtime.startedAt);
+    const round = kept.find((turn) => turn.kind === kind && turn.startedAt === startedAt)?.round;
+    return [{ kind, startedAt, endedAt: time(runtime.completedAt), round }];
+  });
+  const current = newest.find((turn) => turn.kind === "address-findings")?.startedAt;
+  return [...kept.filter((turn) => turn.startedAt !== current), ...newest];
+}
+
+/**
+ * The round of what started at a time, as {@link multiReviewTestRound} counts
+ * them: an Address Findings turn after a test run opens the next one. A review
+ * that tests before its reviewers has one round. The test history is bounded, so
+ * for an old turn the round noted for it comes first ({@link reviewTurns}).
+ */
+function roundsOf(
+  workflow: MultiReviewWorkflow,
+  runs: readonly WorkTestRun[],
+  turns: ReturnType<typeof reviewTurns>,
+): (startedAt: string) => number {
+  return (startedAt) => {
+    if (!workflow.testing || startedAt === UNKNOWN) return 1;
+    const run = runs.findLast((entry) => entry.startedAt < startedAt);
+    if (!run) return 1;
+    const fixed = turns.some(
+      (turn) =>
+        turn.kind === "address-findings" &&
+        turn.startedAt > run.startedAt &&
+        turn.startedAt <= startedAt,
+    );
+    return (run.round === UNKNOWN ? 1 : run.round) + (fixed ? 1 : 0);
+  };
+}
+
 export function summarizeReview(
-  record: { id: string; environmentId: string },
+  record: { id: string; environmentId: string; addressFindingsTurns?: unknown },
   workflow: MultiReviewWorkflow,
   context: WorkContext,
 ): WorkRecord {
@@ -693,22 +742,19 @@ export function summarizeReview(
       ),
     ),
   );
-  const untested = stepWithoutRun(workflow, runs);
+  const turns = reviewTurns(record, workflow);
+  const roundAt = roundsOf(workflow, runs, turns);
+  const untested = stepWithoutRun(workflow, runs, roundAt);
   const review = reviewersStep(workflow);
   const ordered = inOrder([
-    ...Object.entries(isRecord(workflow.stepRuntimes) ? workflow.stepRuntimes : {}).flatMap(
-      ([kind, runtime]) =>
-        isRecord(runtime)
-          ? [
-              step({
-                step: REVIEW_STEPS[kind] ?? safeText(kind, 64),
-                round: 1,
-                startedAt: time(runtime.startedAt),
-                endedAt: time(runtime.completedAt),
-                result: runtime.completedAt ? "completed" : "unfinished",
-              }),
-            ]
-          : [],
+    ...turns.map(({ kind, startedAt, endedAt, round }) =>
+      step({
+        step: REVIEW_STEPS[kind] ?? safeText(kind, 64),
+        round: kind === "address-findings" ? (round ?? roundAt(startedAt)) : 1,
+        startedAt,
+        endedAt,
+        result: endedAt === UNKNOWN ? "unfinished" : "completed",
+      }),
     ),
     ...(review ? [review] : []),
     ...runs.map(runStep),
@@ -763,7 +809,7 @@ export function summarizeReview(
     outcome,
     reachedStep: reached,
     ...(failureKind ? { failureKind } : {}),
-    rounds: Math.max(1, ...runs.map((run) => (run.round === UNKNOWN ? 1 : run.round))),
+    rounds: Math.max(1, ...ordered.map((entry) => (entry.round === UNKNOWN ? 1 : entry.round))),
     testOrder: testing ? testing.order : "before-review",
     change: changeSize(context, workflow.reviewPackage),
     waitedMs: sum(runs.map((run) => run.waitedMs)),

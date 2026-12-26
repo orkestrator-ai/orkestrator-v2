@@ -65,6 +65,23 @@ host it no longer needed other suites. The part is now two: its last five checks
 run as `helper-recovery`. Side by side they took 46.5 s and 18.2 s under bash.
 The other parts and their limit are unchanged, so this entry stays open.
 
+## Recurrence (2026-12-26, macOS)
+
+macOS arm64, 18 cores, base `d3980183a`. The branch does not touch the test, its
+scripts or `worker.sh`. A build pipeline ran `mise run test:slow` three times on
+a host other workspaces were building on (load average 85 to 110 shortly after
+the third run). Each run had cases of this file stopped at the 60 s limit: 9, 13
+and 4. They cover the `setup`, `updates`, `failures`, `interruptions-*` and
+`helper*` parts, and the set differed each time. In the third run two
+`hang-stubborn` cases under dash also failed on their own time assertions
+(37.0 s and 43.3 s).
+
+The runner's rerun of the file alone never settled it: it stops a rerun after
+300 s (`RERUN_FILE_TIMEOUT_MS` in `scripts/test-all.ts`), and the complete owner
+took 516.9 s on the macOS host above. It printed "the rerun did not finish; no
+verdict" and the whole suite was reported incomplete, not failed. The owner has
+therefore not been seen to pass on this base.
+
 ## Hypothesis
 
 Load, not a hang. The part runs ten scenarios at once, each killing and

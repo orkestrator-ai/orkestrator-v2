@@ -822,6 +822,19 @@ describe("repository-declared on-demand suites", () => {
     expect(partly).toMatchObject({ status: "passed", limitation: null });
   }, 20000);
 
+  test("names a missing tool in the words of macOS's bash 3.2, on any host", async () => {
+    // Printed rather than provoked: newer versions of bash say "line 1:" too.
+    const { root, run: validation } = await onDemandFixture([
+      command(
+        "missing",
+        "echo 'review-validation: orkestrator-no-such-tool: command not found' >&2; exit 127",
+      ),
+    ]);
+    const [missing] = (await run(root, validation, "origin/main")).results;
+    expect(missing).toMatchObject({ status: "failed", exitCode: 127 });
+    expect(missing!.limitation).toContain("The tool `orkestrator-no-such-tool` is missing");
+  }, 20000);
+
   test("a scheduled substitute cannot certify the requested rerun", async () => {
     const { root, run: validation } = await onDemandFixture();
     const request = disputedCheckRerunRequest({

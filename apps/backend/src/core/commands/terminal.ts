@@ -152,13 +152,14 @@ export function conditionalSnapshot<T>(
 
 export type RendererWorkflowRecord = Omit<
   PersistedMultiReviewWorkflow,
-  "snapshot" | "controllerLease" | "addressFindingsRepair"
+  "snapshot" | "controllerLease" | "addressFindingsRepair" | "addressFindingsTurns"
 > & { snapshot?: unknown; testing?: unknown };
 
 /**
- * Project the renderer record without the controller lease, fence token
- * or Address Findings launch metadata. A Test step moves from the snapshot to
- * the record, where an older client ignores it (`splitMultiReviewTesting`).
+ * Project the renderer record without the controller lease, fence token,
+ * Address Findings launch metadata or the turns kept for the work history. A
+ * Test step moves from the snapshot to the record, where an older client
+ * ignores it (`splitMultiReviewTesting`).
  */
 export function stripWorkflowRendererSecrets(
   workflow: PersistedMultiReviewWorkflow,
@@ -166,6 +167,7 @@ export function stripWorkflowRendererSecrets(
   const {
     controllerLease: _controllerLease,
     addressFindingsRepair: _addressFindingsRepair,
+    addressFindingsTurns: _addressFindingsTurns,
     ...rendererWorkflow
   } = workflow;
   if (workflow.snapshot === undefined) return rendererWorkflow;

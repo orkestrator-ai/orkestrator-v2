@@ -696,6 +696,83 @@ describe("a Multi Review", () => {
       }
     });
 
+    describe("lists its Address Findings turns", () => {
+      const failed = (id: string, start: number, round: number) =>
+        summarizeValidationRun(
+          testRun(id, start, start + 2, [{ command: "mise run test", status: "failed" }]),
+          round,
+          false,
+        )!;
+      const turn = (start: number, end?: number) => ({
+        startedAt: minute(start),
+        ...(end === undefined ? {} : { completedAt: minute(end) }),
+        prompt: PRIVATE,
+        error: PRIVATE,
+      });
+      const turnsOf = (
+        addressFindingsTurns: unknown,
+        history: ReturnType<typeof failed>[],
+        workflow = testedReview({ history }),
+      ) => {
+        const record = summarizeReview({ ...RECORD_REVIEW, addressFindingsTurns }, workflow, {
+          now: NOW,
+          environment: ENVIRONMENT,
+          endedAt: minute(50),
+        });
+        expect(isWorkRecord(record)).toBe(true);
+        expect(JSON.stringify(record)).not.toContain(PRIVATE);
+        const turns = record.steps
+          .filter((entry) => entry.step === "address-findings")
+          .map(({ round, startedAt, endedAt, result }) => [round, startedAt, endedAt, result]);
+        return { record, turns };
+      };
+
+      test("every one, with its start, end and round", () => {
+        const { record, turns } = turnsOf(
+          [turn(4, 6), turn(10, 12), turn(16)],
+          [failed("a", 7, 0), failed("b", 13, 1), failed("c", 20, 2)],
+        );
+        expect(turns).toEqual([
+          [1, minute(4), minute(6), "completed"],
+          [2, minute(10), minute(12), "completed"],
+          [3, minute(16), "unknown", "unfinished"],
+          [4, minute(25), minute(30), "completed"],
+        ]);
+        expect(record).toMatchObject({ outcome: "completed", reachedStep: "tests" });
+      });
+
+      test("in the round noted for it, also when the run before it is gone", () => {
+        const { record, turns } = turnsOf(
+          [turn(4, 6), { ...turn(10, 12), round: 2 }, { ...turn(25), round: 5 }],
+          [failed("d", 20, 3)],
+        );
+        expect(turns).toEqual([
+          [1, minute(4), minute(6), "completed"],
+          [2, minute(10), minute(12), "completed"],
+          [5, minute(25), minute(30), "completed"],
+        ]);
+        expect(record.rounds).toBe(5);
+      });
+
+      test("a single one once, also when it was kept as well", () => {
+        const single = [[1, minute(25), minute(30), "completed"]];
+        for (const kept of [undefined, [], [turn(25, 30)], [turn(25)], PRIVATE, [PRIVATE, null]]) {
+          expect(turnsOf(kept, []).turns).toEqual(single);
+        }
+      });
+
+      test("in one round when it tests before its reviewers", () => {
+        const { "address-findings": fix } = testedReview().stepRuntimes!;
+        const workflow = review({
+          phase: "interactive",
+          stepRuntimes: { ...review().stepRuntimes, "address-findings": fix },
+        });
+        const { record, turns } = turnsOf([turn(21, 23)], [], workflow);
+        expect(turns.map(([round]) => round)).toEqual([1, 1]);
+        expect(record.rounds).toBe(1);
+      });
+    });
+
     test("says so when the step ran nothing", () => {
       const nothing = { validationRun: undefined };
       const passed = tested({ tests: undefined }, nothing).record;
@@ -712,6 +789,33 @@ describe("a Multi Review", () => {
       ).record;
       expect(unusable).toMatchObject({ outcome: "failed", failureKind: "test-list" });
       expect(unusable.steps.at(-1)).toMatchObject({ step: "tests", result: "incomplete" });
+    });
+
+    test("puts a step that ran nothing in the round of the repair it follows", () => {
+      const failedRun = (start: number) =>
+        summarizeValidationRun(
+          testRun("run-1", start, start + 1, [{ command: "mise run test", status: "failed" }]),
+          0,
+          false,
+        )!;
+      // Its Address Findings turn ran from 25 to 30, after the first run and before the second.
+      for (const [start, round] of [
+        [7, 2],
+        [27, 1],
+      ] as const) {
+        const { record } = tested(
+          { tests: undefined, history: [failedRun(start)] },
+          { validationRun: undefined },
+        );
+        expect(record.steps.at(-1)).toMatchObject({
+          step: "tests",
+          round,
+          startedAt: minute(30),
+          result: "passed",
+        });
+        expect(record.steps.at(-1)).not.toHaveProperty("runId");
+        expect(record.rounds).toBe(round);
+      }
     });
 
     test("has not ended before the step has, whatever its phase says", () => {

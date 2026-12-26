@@ -59,6 +59,9 @@ test.each(["custom", "restart", "reconsolidate", "automatic"] as const)(
         const record = await storage.getMultiReviewWorkflow(id);
         expect(record?.addressFindingsRepair?.policy).toBe("repair");
         expect(delivered.get(record!.addressFindingsRepair!.requestId)).toBe("repair");
+        // A second launch leaves the first turn's times beside the snapshot.
+        const relaunched = kind === "restart" || kind === "reconsolidate";
+        expect(record?.addressFindingsTurns ?? []).toHaveLength(relaunched ? 1 : 0);
 
         // Get and List are the two renderer hydration paths. Their snapshot
         // still passes the same strict shape as it did before the new setting.
@@ -68,6 +71,7 @@ test.each(["custom", "restart", "reconsolidate", "automatic"] as const)(
         const list = await registry.get("list_multi_review_workflows")!({ environmentId }, context);
         expect(list).toContainEqual(point);
         expect(point).not.toHaveProperty("addressFindingsRepair");
+        expect(point).not.toHaveProperty("addressFindingsTurns");
         const wireSnapshot = (point as { snapshot: unknown }).snapshot;
         expect(isMultiReviewWorkflow(wireSnapshot)).toBe(true);
         expect(wireSnapshot).not.toHaveProperty("addressFindingsPreExistingFailures");

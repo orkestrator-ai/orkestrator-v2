@@ -1314,29 +1314,33 @@ function ConnectedApp() {
             <AlertDialogContent {...noAiCliFocus}>
               <AlertDialogHeader>
                 <AlertDialogTitle>AI CLI required</AlertDialogTitle>
-                <AlertDialogDescription>
-                  No compatible AI CLI is installed on your system. Orkestrator AI requires Claude
-                  Code, Codex, or OpenCode to create and manage AI-powered development environments.
-                  <br />
-                  <br />
-                  <strong>Option 1: Install Claude Code (recommended)</strong>
-                  <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
-                    curl -fsSL https://claude.ai/install.sh | bash
-                  </pre>
-                  Then run <code className="rounded bg-muted px-1 font-mono">claude</code> to
-                  complete the setup.
-                  <br />
-                  <br />
-                  <strong>Option 2: Install Codex</strong>
-                  <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
-                    npm install -g @openai/codex
-                  </pre>
-                  <br />
-                  <br />
-                  <strong>Option 3: Install OpenCode</strong>
-                  <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
-                    curl -fsSL https://opencode.ai/install | bash
-                  </pre>
+                {/* A block of commands is not valid inside the description's own <p>. */}
+                <AlertDialogDescription asChild>
+                  <div>
+                    No compatible AI CLI is installed on your system. Orkestrator AI requires Claude
+                    Code, Codex, or OpenCode to create and manage AI-powered development
+                    environments.
+                    <br />
+                    <br />
+                    <strong>Option 1: Install Claude Code (recommended)</strong>
+                    <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
+                      curl -fsSL https://claude.ai/install.sh | bash
+                    </pre>
+                    Then run <code className="rounded bg-muted px-1 font-mono">claude</code> to
+                    complete the setup.
+                    <br />
+                    <br />
+                    <strong>Option 2: Install Codex</strong>
+                    <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
+                      npm install -g @openai/codex
+                    </pre>
+                    <br />
+                    <br />
+                    <strong>Option 3: Install OpenCode</strong>
+                    <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
+                      curl -fsSL https://opencode.ai/install | bash
+                    </pre>
+                  </div>
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1364,14 +1368,17 @@ function ConnectedApp() {
             <AlertDialogContent {...claudeLoginFocus}>
               <AlertDialogHeader>
                 <AlertDialogTitle>Claude Code is not logged in</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Claude Code is installed but you haven't logged in yet. Claude sessions will not
-                  start until you do; other agent platforms keep working.
-                  <br />
-                  <br />
-                  Run the following command in your terminal:
-                  <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">claude</pre>
-                  This will open a browser window to authenticate with your Anthropic account.
+                {/* A block of commands is not valid inside the description's own <p>. */}
+                <AlertDialogDescription asChild>
+                  <div>
+                    Claude Code is installed but you haven't logged in yet. Claude sessions will not
+                    start until you do; other agent platforms keep working.
+                    <br />
+                    <br />
+                    Run the following command in your terminal:
+                    <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">claude</pre>
+                    This will open a browser window to authenticate with your Anthropic account.
+                  </div>
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

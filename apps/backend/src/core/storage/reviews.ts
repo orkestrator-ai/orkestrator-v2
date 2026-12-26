@@ -3,6 +3,7 @@ import {
   multiReviewWorkers,
   type PipelineWorker,
 } from "@orkestrator/protocol/pipeline-worker-mail";
+import { nextAddressFindingsTurns } from "../work-history/index.js";
 import * as shared from "./shared.js";
 import {
   AGENT_INTERACTION_JOURNAL_VERSION,
@@ -315,6 +316,7 @@ export class ReviewsRepository {
           if (expectedRevision !== undefined && (previous?.revision ?? 0) !== expectedRevision) {
             throw new Error("Multi review workflow revision conflict");
           }
+          const addressFindingsTurns = nextAddressFindingsTurns(previous, snapshot);
           const next: PersistedMultiReviewWorkflow = {
             version,
             id: workflowId,
@@ -324,6 +326,7 @@ export class ReviewsRepository {
             revision: (previous?.revision ?? 0) + 1,
             ...(previous?.controllerLease ? { controllerLease: previous.controllerLease } : {}),
             ...(addressFindingsRepair ? { addressFindingsRepair } : {}),
+            ...(addressFindingsTurns ? { addressFindingsTurns } : {}),
           };
           return { result: next, value: next };
         },

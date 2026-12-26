@@ -2196,6 +2196,13 @@ Applying them here:
 - **Production state includes its instance descriptor.** Code that "reclaims" a
   stale instance from a data directory must never resolve to the real one in a
   test.
+- **Never pass your whole environment to a process under test.** An agent's
+  shell carries its Orkestrator's variables: `ORKESTRATOR_PORTABLE_WORKER=1`
+  points a backend at the worker's own gateway sign-in file. Give the CLI and
+  the launcher `childEnvironment()`, and a backend
+  `isolatedBackendEnvironment(home)`, both from
+  `tests/helpers/child-environment.ts`. Pass one even with nothing to override:
+  `Bun.spawn` without `env` hands over everything the test process inherited.
 - **Bound tree walks to the root you own.** Walk descendants from your own child,
   never upwards and never from a shared parent such as `systemd --user`.
   Orphans are re-parented there, not to PID 1, on this host.

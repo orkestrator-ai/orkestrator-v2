@@ -6,6 +6,7 @@ import {
   root,
   createTemporaryDirectory,
   startBackend,
+  standaloneBackendEnvironment,
   processes,
   registerStandaloneCleanup,
 } from "./standalone-test-support";
@@ -122,12 +123,11 @@ exit 1
       {
         stdout: "pipe",
         stderr: "pipe",
-        env: {
-          ...process.env,
+        env: await standaloneBackendEnvironment({
           ORKESTRATOR_TAILSCALE_SERVE: "1",
           ORKESTRATOR_TAILSCALE_BIN: executable,
           TAILSCALE_TEST_LOG: logFile,
-        },
+        }),
       },
     );
     processes.push(child);
@@ -201,7 +201,7 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
       {
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, TAILSCALE_TEST_LOG: logFile },
+        env: await standaloneBackendEnvironment({ TAILSCALE_TEST_LOG: logFile }),
       },
     );
     processes.push(child);
@@ -229,7 +229,7 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
         "--data-dir",
         dataDir,
       ],
-      { stdout: "pipe", stderr: "pipe", env: process.env },
+      { stdout: "pipe", stderr: "pipe", env: await standaloneBackendEnvironment() },
     );
     processes.push(child);
 

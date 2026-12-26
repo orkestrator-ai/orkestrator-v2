@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { childEnvironment } from "../../../tests/helpers/child-environment";
 
 /**
  * Runs the real launcher (`bin/orkestrator-launcher.js`) against fake
@@ -129,14 +130,13 @@ async function setup(options: {
     : [process.execPath, [LAUNCHER, dataDir]];
   launcher = spawn(command[0] as string, command[1] as string[], {
     stdio: "ignore",
-    env: {
-      ...process.env,
+    env: childEnvironment({
       ORKESTRATOR_LAUNCHER_RETRY_DELAY_MS: "20",
       ORKESTRATOR_LAUNCHER_CRASH_DELAY_MS: "20",
       ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS: "1000",
       ORKESTRATOR_LAUNCHER_READY_POLL_MS: "20",
       ORKESTRATOR_LAUNCHER_STOP_TIMEOUT_MS: "50",
-    },
+    }),
   });
 }
 
@@ -305,7 +305,10 @@ describe("orkestrator-launcher", () => {
       ["serve", "--standalone-updater", root],
       ["toolchain", "install", "--data-dir", dataDir],
     ]) {
-      const child = Bun.spawn([process.execPath, entry, ...args], { stdout: "pipe" });
+      const child = Bun.spawn([process.execPath, entry, ...args], {
+        env: childEnvironment(),
+        stdout: "pipe",
+      });
       expect(await child.exited).toBe(0);
       expect((await new Response(child.stdout).text()).trim()).toBe(`${child.pid} ${args[0]}`);
     }
@@ -319,6 +322,7 @@ describe("orkestrator-launcher", () => {
       JSON.stringify({ bun: process.execPath, bunVersion: Bun.version, rollbackTarget }),
     );
     const restored = Bun.spawn([process.execPath, entry, "serve", "--standalone-updater", root], {
+      env: childEnvironment(),
       stdout: "pipe",
     });
     expect(await restored.exited).toBe(0);
@@ -443,6 +447,7 @@ export const runClientProcess = async (argv) => { console.log("bundle " + argv[0
         ["toolchain", "install", "--data-dir", dataDir],
       ]) {
         const child = Bun.spawn([process.execPath, entry, ...args], {
+          env: childEnvironment(),
           stdout: "pipe",
           stderr: "pipe",
         });
@@ -513,9 +518,9 @@ test("the ready-poll override only shortens the 500 ms poll and ignores anything
   // release and exits, so no backend is started.
   dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-poll-"));
   const run = (value: string | undefined) => {
-    const env: Record<string, string | undefined> = { ...process.env };
-    delete env.ORKESTRATOR_LAUNCHER_READY_POLL_MS;
-    if (value !== undefined) env.ORKESTRATOR_LAUNCHER_READY_POLL_MS = value;
+    const env = childEnvironment(
+      value === undefined ? {} : { ORKESTRATOR_LAUNCHER_READY_POLL_MS: value },
+    );
     const result = Bun.spawnSync([process.execPath, LAUNCHER, dataDir], {
       env,
       stdout: "ignore",

@@ -6,6 +6,7 @@ import { cp, mkdir, readFile, realpath, writeFile, symlink } from "node:fs/promi
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseBackendUpgradeLine } from "@orkestrator/protocol/backend-startup";
+import { fakePortableWorker } from "../../../tests/helpers/child-environment";
 import { createEnvironment } from "../src/core/storage/service";
 import { CHANGE_LEDGER_DATABASE_FILE, StorageDatabase } from "../src/core/storage/database";
 import { STORAGE_MIGRATIONS, storeLayout } from "../src/core/storage/stores";
@@ -108,6 +109,29 @@ describe("standalone backend service", () => {
     const webResponse = await Bun.fetch(url, { headers: authorization });
     expect(webResponse.status).toBe(200);
     expect(webResponse.headers.get("content-type")).toContain("text/html");
+  });
+
+  test("started from a portable worker's shell, uses its own sign-in file and not the worker's", async () => {
+    const worker = fakePortableWorker(
+      await createTemporaryDirectory("orkestrator-standalone-worktree-"),
+    );
+    const before = worker.state();
+    const saved = Object.keys(worker.env).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, worker.env);
+    try {
+      const { child, dataDir, readyMessage } = await startBackend([], {}, undefined, {
+        entry: path.join(root, "apps/backend/src/main.ts"),
+      });
+      expect(readyMessage.authFile).toBe(path.join(dataDir, "gateway-auth.json"));
+      child.kill("SIGTERM");
+      await expect(child.exited).resolves.toBe(0);
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    expect(worker.state()).toEqual(before);
   });
 
   test("reports the upgrade of both databases before it is ready, and nothing without one", async () => {

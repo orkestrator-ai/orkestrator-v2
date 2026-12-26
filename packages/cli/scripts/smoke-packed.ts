@@ -2,6 +2,7 @@ import { chmod, cp, mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { RELEASE_RUNTIME_PATH } from "@orkestrator/protocol/node/standalone-service";
+import { childEnvironment } from "../../../tests/helpers/child-environment";
 import { CLAUDE_AGENT_SDK, ON_DEMAND_BRIDGES, RUNTIME_SUBDIRECTORY } from "./bridges.js";
 
 const packageRoot = path.resolve(import.meta.dir, "..");
@@ -387,7 +388,7 @@ try {
   const lockedEntry = path.join(lockedPackage, "bin", "orkestrator.js");
   const lockedVersion = Bun.spawnSync([process.execPath, lockedEntry, "version"], {
     cwd: lockedRelease,
-    env: { ...process.env, ORKESTRATOR_CLI_CONFIG_DIR: path.join(temporaryRoot, "cli-config") },
+    env: childEnvironment({ ORKESTRATOR_CLI_CONFIG_DIR: path.join(temporaryRoot, "cli-config") }),
   });
   if (!lockedVersion.stdout.toString().includes(manifest.version)) {
     throw new Error("The release installed from its lockfile did not report its version");
@@ -396,11 +397,10 @@ try {
 
   const dataDir = path.join(temporaryRoot, "data");
   const executable = path.join(temporaryRoot, "node_modules", ".bin", "orkestrator");
-  const clientEnv = {
-    ...process.env,
+  const clientEnv = childEnvironment({
     ORKESTRATOR_CLI_CONFIG_DIR: path.join(temporaryRoot, "cli-config"),
     ORKESTRATOR_CONTROL_MCP_DISABLED: "1",
-  };
+  });
   const client = async (
     argv: string[],
     expected = 0,
@@ -457,7 +457,7 @@ try {
       cwd: temporaryRoot,
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, ORKESTRATOR_CONTROL_MCP_DISABLED: "1" },
+      env: childEnvironment({ ORKESTRATOR_CONTROL_MCP_DISABLED: "1" }),
     },
   );
   backend = child;

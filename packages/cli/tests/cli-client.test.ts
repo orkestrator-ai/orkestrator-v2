@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isPublicActionResponse } from "@orkestrator/protocol/public-api";
+import { childEnvironment } from "../../../tests/helpers/child-environment";
 import { SCENARIOS } from "../scenarios/cases.js";
 import {
   CliDriver,
@@ -52,7 +53,7 @@ async function scratch(): Promise<string> {
 
 async function runBin(argv: string[], env: Record<string, string>, timeoutMs = 20_000) {
   const child = Bun.spawn([process.execPath, bin, ...argv], {
-    env: { ...process.env, ...env },
+    env: childEnvironment(env),
     stdout: "pipe",
     stderr: "pipe",
     stdin: "ignore",

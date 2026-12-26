@@ -1,6 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { childEnvironment } from "../../../tests/helpers/child-environment.js";
 
 // Each real subprocess has a 15 s bound; allow it to report before the test budget.
 setDefaultTimeout(30_000);
@@ -12,7 +13,7 @@ function run(scenario: string): string[] {
     {
       encoding: "utf8",
       timeout: 15_000,
-      env: { ...process.env, NODE_ENV: "test" },
+      env: childEnvironment({ NODE_ENV: "test" }),
     },
   );
   expect(result.error).toBeUndefined();

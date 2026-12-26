@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { childEnvironment } from "../../tests/helpers/child-environment";
 
 import { reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
 
@@ -14,7 +15,7 @@ type Environment = { id: string; name: string; status?: string; worktreePath?: s
 /** Nothing of the host's identity, and no probe that adds a Docker network. */
 function leafEnvironment(dir: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...childEnvironment(),
     HOME: dir,
     XDG_CONFIG_HOME: path.join(dir, "xdg-config"),
     GH_CONFIG_DIR: path.join(dir, "github-disabled"),

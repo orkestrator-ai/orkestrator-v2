@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { childEnvironment } from "../../../tests/helpers/child-environment";
 import { FAKE_BRIDGE_STARTUP } from "./fake-bridge-startup.js";
 
 // Exercise the actual main.ts startup call and a real catalogue subprocess.
@@ -77,15 +78,14 @@ printf '%s' "$PATH"
         path.join(root, "data"),
       ],
       {
-        env: {
-          ...process.env,
+        env: childEnvironment({
           NODE_ENV: "test",
           SHELL: shell,
           ORKESTRATOR_AGENT_MCP_URL: "http://127.0.0.1:9/mcp",
           ORKESTRATOR_AGENT_MCP_TOKEN: "test-decoy",
           ORKESTRATOR_STARTUP_SHELL_CAPTURE: shellCapture,
           ORKESTRATOR_STARTUP_PROBE_CAPTURE: probeCapture,
-        },
+        }),
         stdout: "pipe",
         stderr: "pipe",
       },

@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { childEnvironment } from "../../../tests/helpers/child-environment";
 import { terminalQuestions } from "../src/client/questions.js";
 import { createSandbox } from "./support/client-harness.js";
 
@@ -77,7 +78,7 @@ test.each(["SIGINT", "SIGTERM"])(
     const script = `import { runClientProcess } from ${JSON.stringify(entry)}; process.stdin.isTTY = true; process.exitCode = await runClientProcess(["service", "install", "--data-dir", ${JSON.stringify(dataDir)}], "9.9.9");`;
     const child = spawn(process.execPath, ["-e", script], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, HOME: box.root },
+      env: childEnvironment({ HOME: box.root }),
     });
     let stderr = "";
     let stdout = "";

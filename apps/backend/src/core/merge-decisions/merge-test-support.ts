@@ -252,6 +252,7 @@ export class MergeHarness {
           await input.beforePush(this.merged);
           this.calls.push(`push ${this.merged.slice(0, 1)}`);
           this.repo.head = this.merged;
+          this.branchTip = this.merged;
           return this.merged;
         },
       },

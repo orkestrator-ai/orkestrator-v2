@@ -47,12 +47,13 @@ test("a turn leased to another machine holds the repository until it is given ba
     const order: string[] = [];
     const turn = (await lanes.lease("acme/repo", "env-1"))!;
     const own = lanes.run("Acme/Repo", async () => void order.push("own"));
-    await Bun.sleep(5);
-    expect(order).toEqual([]);
+    // Queued after it, a free repository's turn runs through: this one is held.
+    await lanes.run("acme/other", async () => void order.push("other"));
+    expect(order).toEqual(["other"]);
     expect(lanes.endLease("env-1", "another")).toBe(false);
     expect(lanes.endLease("env-1", turn)).toBe(true);
     await own;
-    expect(order).toEqual(["own"]);
+    expect(order).toEqual(["other", "own"]);
     expect(lanes.endLease("env-1", turn)).toBe(false);
 
     expect(await lanes.lease("acme/repo", "env-1", { heldMs: 5 })).toBeString();

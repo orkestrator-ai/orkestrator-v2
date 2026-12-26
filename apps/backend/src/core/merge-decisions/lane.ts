@@ -94,6 +94,6 @@ export class MergeLanes {
 
   /** Ends every leased turn and its timer. */
   stop(): void {
-    for (const lease of [...this.leases.values()]) lease.end();
+    for (const lease of this.leases.values()) lease.end();
   }
 }

@@ -1468,7 +1468,7 @@ async function verifyNoRequestedChanges(prUrl: string, runGh: GhCliRunner): Prom
         return null; // Counts as a review nobody can read.
       }
     });
-  assertNoRequestedChanges(pr, reviews);
+  assertNoRequestedChanges({ ...pr, number: Number(pr.number) }, reviews);
 }
 
 /**

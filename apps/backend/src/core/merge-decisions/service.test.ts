@@ -638,7 +638,7 @@ describe("a target branch that moved", () => {
     await harness.decide();
     await harness.finishCheck();
     // GitHub lags: the branch itself has the merge.
-    harness.branchTip = sha("c");
+    expect(harness.branchTip).toBe(sha("c"));
     expect(await harness.decide()).toMatchObject({
       kind: "testing",
       reason: expect.stringContaining("GitHub does not show that commit yet"),

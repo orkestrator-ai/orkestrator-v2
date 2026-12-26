@@ -165,6 +165,18 @@ A Multi Review in the default order ends with its
 - **A step that ran nothing** (no test was needed, the list could not be used, or
   it ended before its first run) is a `tests` step without a `runId`.
 
-Two things are not in it. Only the newest Address Findings turn has times,
-because `stepRuntimes` keeps one turn per step. And restarting preparation
-starts the review over, on its live record and so in this one.
+- **Its Address Findings turns.** Each is an `address-findings` step with its
+  start, end and round. A turn after a test run belongs to the next round, like
+  the run that follows it. A turn sent again to a replaced session counts as
+  another turn, and one nobody saw end is `unfinished`.
+
+`stepRuntimes` keeps one turn per step, so each save that replaces an Address
+Findings turn notes the one it replaces in `addressFindingsTurns`
+(`work-history/address-findings-turns.ts`): its start and end only, for the
+newest 20 earlier turns. The list is a field of the stored record, beside the
+snapshot and never sent to an app, because an older version refuses a snapshot
+with an unknown field. An older backend ignores the list and drops it at its
+next save, which loses those earlier times and nothing else.
+
+One thing is not in it: restarting preparation starts the review over, on its
+live record and so in this one.

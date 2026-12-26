@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { WorkRecord } from "@orkestrator/protocol/work-history";
+import { MAX_KEPT_ADDRESS_FINDINGS_TURNS } from "../work-history/address-findings-turns.js";
 import {
   build,
   minute,
@@ -271,6 +272,47 @@ describe("the work history", () => {
         await store(storage, { outcome: "blocked" }, { phase: "cancelled" });
         await storage.deleteMultiReviewWorkflow("review-1");
         expect(await list(storage)).toEqual(before);
+      });
+    });
+
+    test("lists every Address Findings turn, up to a fixed number", async () => {
+      await withProject(async (storage) => {
+        const turnsOf = async () =>
+          (await list(storage))[0]!.steps
+            .filter((entry) => entry.step === "address-findings")
+            .map(({ startedAt, endedAt }) => [startedAt, endedAt]);
+        /** One repair turn, saved as it starts and as it ends. */
+        const repair = async (start: number) => {
+          const startedAt = minute(start);
+          const running = { ...waiting, startedAt: minute(start - 1), active: true };
+          for (const [testing, runtime] of [
+            [running, { startedAt }],
+            [{}, { startedAt, completedAt: minute(start + 1) }],
+          ] as const) {
+            await store(storage, testing, {
+              stepRuntimes: { ...review().stepRuntimes, "address-findings": runtime },
+            });
+          }
+          return [startedAt, minute(start + 1)];
+        };
+        const first = await repair(25);
+        expect(await turnsOf()).toEqual([first]);
+        const second = await repair(45);
+        expect(await turnsOf()).toEqual([first, second]);
+
+        // A lease change writes the record without a save of the review.
+        await storage.claimMultiReviewController("review-1", "owner-1", 2_000);
+        let last = second;
+        for (let turn = 0; turn < MAX_KEPT_ADDRESS_FINDINGS_TURNS + 5; turn += 1) {
+          last = await repair(50 + turn * 3);
+        }
+        const stored = (await storage.getMultiReviewWorkflow("review-1"))!;
+        expect(stored.addressFindingsTurns).toHaveLength(MAX_KEPT_ADDRESS_FINDINGS_TURNS);
+        const listed = await turnsOf();
+        expect(listed).toHaveLength(MAX_KEPT_ADDRESS_FINDINGS_TURNS + 1);
+        expect(listed.at(-1)).toEqual(last);
+        // The snapshot an older version checks has gained no field.
+        expect(JSON.stringify(stored.snapshot)).not.toContain("addressFindingsTurns");
       });
     });
 

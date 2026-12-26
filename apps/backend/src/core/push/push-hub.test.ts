@@ -575,3 +575,102 @@ describe("PushHub budgets", () => {
     expect(h.topic.released.sort()).toEqual([...h.topic.retained].sort());
   });
 });
+
+describe("PushHub inline transcripts", () => {
+  const stamp = (revision: number) => ({ generation: "g", revision });
+  const inline = (base: string, token: string, size = 10) => ({
+    base,
+    links: [{ token, delta: { title: "x".repeat(size) } }],
+  });
+  async function subscribed(limits?: PushHubOptions["limits"]) {
+    const h = harness({ limits });
+    const reader = h.open();
+    const viewer = h.open();
+    await h.set("owner", reader.streamId, 1, ["k1"]);
+    await h.hub.setSubscriptions("owner", {
+      streamId: viewer.streamId,
+      setRevision: 1,
+      subscriptions: ["k1", "k2"].map((key) => ({ topic: TOPIC, key, inline: true })),
+    });
+    const tokens = (written: Written[]) =>
+      h
+        .changes(written)
+        .map(({ transcript }) =>
+          transcript ? [transcript.base, ...transcript.links.map(({ token }) => token)] : null,
+        );
+    return { ...h, reader, viewer, tokens };
+  }
+
+  test("only a subscription that asked for the delta gets it", async () => {
+    const h = await subscribed();
+    expect(h.hub.wantsInline(TOPIC, "k1")).toBe(true);
+    h.hub.publish(TOPIC, "k1", stamp(1), ["transcript"], inline("a", "b"));
+    h.clock.advance(50);
+    expect(h.tokens(h.viewer.written)).toEqual([["a", "b"]]);
+    expect(h.tokens(h.reader.written)).toEqual([null]);
+    expect(h.hub.metrics()).toMatchObject({ inlineSent: 1, inlineDropped: 0 });
+    // The last such view lets go: nothing asks the observer for deltas any more.
+    await h.set("owner", h.viewer.streamId, 2, ["k1"]);
+    expect(h.hub.wantsInline(TOPIC, "k1")).toBe(false);
+  });
+
+  test("changes behind a slow socket become one frame with every delta in order", async () => {
+    const h = await subscribed();
+    h.viewer.state.backpressured = true;
+    h.hub.publish(TOPIC, "k1", stamp(1), ["transcript"], inline("a", "b"));
+    h.clock.advance(60);
+    h.hub.publish(TOPIC, "k1", stamp(2), ["state"]);
+    h.hub.publish(TOPIC, "k1", stamp(3), ["transcript"], inline("b", "c"));
+    h.viewer.state.backpressured = false;
+    h.clock.advance(300);
+    expect(h.changes(h.viewer.written)).toHaveLength(1);
+    expect(h.changes(h.viewer.written)[0]).toMatchObject({
+      revision: 3,
+      parts: ["transcript", "state"],
+    });
+    expect(h.tokens(h.viewer.written)).toEqual([["a", "b", "c"]]);
+  });
+
+  test("a move without data, or a gap, leaves a signal until the frame has gone", async () => {
+    const h = await subscribed();
+    h.hub.publish(TOPIC, "k1", stamp(1), ["transcript"], inline("a", "b"));
+    h.hub.publish(TOPIC, "k1", stamp(2), ["transcript"]);
+    h.hub.publish(TOPIC, "k1", stamp(3), ["transcript"], inline("c", "d"));
+    h.hub.publish(TOPIC, "k2", stamp(1), ["transcript"], inline("a", "b"));
+    h.hub.publish(TOPIC, "k2", stamp(2), ["transcript"], inline("x", "y"));
+    h.clock.advance(50);
+    expect(h.tokens(h.viewer.written)).toEqual([null, null]);
+    h.hub.publish(TOPIC, "k1", stamp(4), ["transcript"], inline("d", "e"));
+    h.clock.advance(PUSH_KEY_THROTTLE_MS);
+    expect(h.tokens(h.viewer.written)).toEqual([null, null, ["d", "e"]]);
+  });
+
+  test.each([
+    ["links per change", { maxInlineLinks: 2 }],
+    ["bytes per change", { maxInlineBytes: 500 }],
+    ["bytes per connection", { maxPendingInlineBytes: 500 }],
+    ["the frame itself", { maxFrameBytes: 600 }],
+  ])(
+    "past the bound on %s the change goes out as a signal, never a resync",
+    async (_name, limits) => {
+      const h = await subscribed(limits);
+      for (let index = 0; index < 4; index += 1)
+        h.hub.publish(
+          TOPIC,
+          "k1",
+          stamp(index + 1),
+          ["transcript"],
+          inline(`t${index}`, `t${index + 1}`, 120),
+        );
+      h.clock.advance(50);
+      expect(h.tokens(h.viewer.written)).toEqual([null]);
+      expect(h.viewer.written.map(({ event }) => event)).toEqual([PUSH_CHANGED_EVENT]);
+      expect(h.hub.metrics()).toMatchObject({ pendingBytes: 0, pendingEntries: 0, inlineSent: 0 });
+      expect(h.hub.metrics().inlineDropped).toBeGreaterThan(0);
+      // The connection's budget is whole again.
+      h.hub.publish(TOPIC, "k1", stamp(9), ["transcript"], inline("t4", "t5"));
+      h.clock.advance(PUSH_KEY_THROTTLE_MS);
+      expect(h.tokens(h.viewer.written)).toEqual([null, ["t4", "t5"]]);
+    },
+  );
+});

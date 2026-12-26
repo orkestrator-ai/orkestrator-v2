@@ -1895,10 +1895,12 @@ export class NativeAgentProgressiveTranscript {
         };
       }
       // The push observer compares tokens only and drops the body, so its
-      // read skips computing a delta nobody reads (efficiency 2005, T-8).
-      const delta = input.pushObservation
-        ? null
-        : this.transcriptDeltaForReader(input, key, value, entry.bytes, previous);
+      // read skips computing a delta nobody reads (efficiency 2005, T-8). It
+      // asks for patches when a subscriber takes the delta in its push frame.
+      const delta =
+        input.pushObservation && input.patchVersion === undefined
+          ? null
+          : this.transcriptDeltaForReader(input, key, value, entry.bytes, previous);
       if (delta) {
         this.context.reads.recordProgressiveMetric(
           "transcript",

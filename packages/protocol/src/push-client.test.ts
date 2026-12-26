@@ -531,3 +531,80 @@ describe("PushSubscriptionClient", () => {
     expect(h.client.accept(PUSH_CHANGED_EVENT, { seq: 1, changes: [] })).toBe(true);
   });
 });
+
+describe("inline transcripts", () => {
+  const INLINE_OFFER = { versions: [1, 2], streamId: STREAM_A };
+  const transcript = { base: "t1", links: [{ token: "t2", delta: { freshness: "current" } }] };
+  const requests = (h: ReturnType<typeof harness>) => h.calls.at(-1)!.args.subscriptions;
+
+  test("asks only a backend that offers them, and hands the delta to the view", async () => {
+    const h = harness();
+    h.client.subscribe(TOPIC, "k1", (change) => h.changes.push(change), { inline: true });
+    h.listen("k2");
+    h.client.streamConnected(INLINE_OFFER);
+    await h.tick();
+    expect(requests(h)).toEqual([
+      { topic: TOPIC, key: "k1", inline: true },
+      { topic: TOPIC, key: "k2" },
+    ]);
+    await h.applyLast({});
+    h.changes.length = 0;
+    h.client.accept(PUSH_CHANGED_EVENT, {
+      seq: 1,
+      changes: [
+        {
+          topic: TOPIC,
+          key: "k1",
+          generation: "g1",
+          revision: 1,
+          parts: ["transcript"],
+          transcript,
+        },
+      ],
+    });
+    expect(h.changes).toEqual([
+      { topic: TOPIC, key: "k1", parts: ["transcript"], reason: "frame", transcript },
+    ]);
+    h.client.noteInlineTranscript("applied");
+    h.client.noteInlineTranscript("discarded");
+    expect(h.client.diagnostics()).toMatchObject({
+      inlineChanges: 1,
+      inlineApplied: 1,
+      inlineDiscarded: 1,
+    });
+
+    // The same view against an older backend, after a reconnect.
+    h.client.streamDisconnected();
+    h.client.streamConnected({ versions: [1], streamId: STREAM_B });
+    await h.tick();
+    expect(requests(h)).toEqual([
+      { topic: TOPIC, key: "k1" },
+      { topic: TOPIC, key: "k2" },
+    ]);
+    h.client.dispose();
+  });
+
+  test("the set is sent again only when a key starts or stops wanting them", async () => {
+    const h = harness();
+    const stopPlain = h.listen("k1");
+    h.client.streamConnected(INLINE_OFFER);
+    await h.tick();
+    await h.applyLast({});
+    const subscribe = () => h.client.subscribe(TOPIC, "k1", () => undefined, { inline: true });
+    const stopFirst = subscribe();
+    await h.tick();
+    expect(h.calls).toHaveLength(2);
+    expect(requests(h)).toEqual([{ topic: TOPIC, key: "k1", inline: true }]);
+    await h.applyLast({});
+    const stopSecond = subscribe();
+    stopFirst();
+    await h.tick();
+    expect(h.calls).toHaveLength(2);
+    stopSecond();
+    await h.tick();
+    expect(h.calls).toHaveLength(3);
+    expect(requests(h)).toEqual([{ topic: TOPIC, key: "k1" }]);
+    stopPlain();
+    h.client.dispose();
+  });
+});

@@ -178,12 +178,12 @@ async function settledSession() {
   return view;
 }
 
-async function connectPush(): Promise<void> {
+async function connectPush(versions = [1]): Promise<void> {
   await waitFor(() => expect(handlers.has(PUSH_STREAM_STATE_EVENT)).toBe(true));
   await act(async () => {
     emit(PUSH_STREAM_STATE_EVENT, {
       state: "connected",
-      offer: { versions: [1], streamId: STREAM },
+      offer: { versions, streamId: STREAM },
     });
   });
   await waitFor(() => expect(pushClientFor().isHealthy("native-session", PUSH_KEY)).toBe(true));
@@ -539,5 +539,117 @@ describe("useNativeAgentSession over push", () => {
     await waitFor(() =>
       expect(setPushSubscriptionsMock.mock.calls.at(-1)?.[0].subscriptions).toEqual([]),
     );
+  });
+});
+
+describe("transcript deltas in push frames", () => {
+  let seq = 0;
+  beforeEach(() => {
+    seq = 0;
+  });
+  /** A frame whose delta makes the message read "hello<to>" in the view of version `to`. */
+  const inlineFrame = (from: number, to: number, parts = ["transcript"]) =>
+    act(async () => {
+      seq += 1;
+      emit(PUSH_CHANGED_EVENT, {
+        seq,
+        changes: [
+          {
+            topic: "native-session",
+            key: PUSH_KEY,
+            generation: "g1",
+            revision: seq,
+            parts,
+            transcript: {
+              base: `transcript-${from}`,
+              links: [
+                {
+                  token: `transcript-${to}`,
+                  delta: {
+                    freshness: "current",
+                    messageUpserts: [{ id: "m1", text: `hello${to}` }],
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    });
+  async function openView() {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    await connectPush([1, 2]);
+    await act(() => clock.advance(10));
+    await waitFor(() => expect(view.result.current.isRefreshing).toBe(false));
+    const shown = () => (view.result.current.projection?.messages ?? []).map(({ text }) => text);
+    return { clock, view, shown };
+  }
+
+  test("are applied to the view without a read, and the next read starts from them", async () => {
+    const { clock, shown } = await openView();
+    expect(setPushSubscriptionsMock.mock.calls.at(-1)?.[0].subscriptions).toEqual([
+      { topic: "native-session", key: PUSH_KEY, inline: true },
+    ]);
+    const before = { transcript: transcriptReads, state: stateReads() };
+    await inlineFrame(1, 2);
+    expect(shown()).toEqual(["hello2"]);
+    await inlineFrame(2, 3);
+    expect(shown()).toEqual(["hello3"]);
+    await act(() => clock.advance(5_000));
+    expect({ transcript: transcriptReads, state: stateReads() }).toEqual(before);
+    expect(pushDiagnostics()).toMatchObject({ inlineApplied: 2, inlineDiscarded: 0 });
+    // A state change is still read.
+    transcriptVersion = 3;
+    await inlineFrame(3, 4, ["transcript", "state"]);
+    transcriptVersion = 4;
+    await act(() => clock.advance(1));
+    await waitFor(() => expect(stateReads()).toBe(before.state + 1));
+  });
+
+  test("for another view are discarded, and a read brings the authoritative transcript", async () => {
+    const { clock, shown } = await openView();
+    const before = transcriptReads;
+    transcriptVersion = 9;
+    await inlineFrame(8, 9);
+    await act(() => clock.advance(1));
+    await waitFor(() => expect(shown()).toEqual(["hello9"]));
+    expect(transcriptReads).toBe(before + 1);
+    expect(pushDiagnostics()).toMatchObject({ inlineApplied: 0, inlineDiscarded: 1 });
+  });
+
+  test("wait for a read in flight, whose older answer never takes text back", async () => {
+    const { clock, view, shown } = await openView();
+    let release!: () => void;
+    transcriptGate = new Promise((resolve) => (release = resolve));
+    transcriptVersion = 2;
+    const seen: string[][] = [];
+    const note = () => {
+      if (JSON.stringify(seen.at(-1)) !== JSON.stringify(shown())) seen.push(shown());
+    };
+    note();
+    const readsBefore = transcriptReads;
+    await act(async () => {
+      void view.result.current.refresh();
+    });
+    await waitFor(() => expect(transcriptReads).toBe(readsBefore + 1));
+    await inlineFrame(1, 2);
+    await inlineFrame(2, 3);
+    await inlineFrame(3, 4);
+    note();
+    expect(shown()).toEqual(["hello1"]);
+    transcriptGate = null;
+    await act(async () => release());
+    await waitFor(() => {
+      note();
+      expect(shown()).toEqual(["hello4"]);
+    });
+    await act(() => clock.advance(2_000));
+    note();
+    expect(seen.map(([text]) => Number(text!.slice(5)))).toEqual(
+      seen.map(([text]) => Number(text!.slice(5))).sort((a, b) => a - b),
+    );
+    expect(shown()).toEqual(["hello4"]);
+    expect(transcriptReads).toBe(readsBefore + 1);
   });
 });

@@ -6,8 +6,9 @@
  * A running session streams all the way through while 192 KiB/s of other
  * authoritative events share each viewer's event stream. The slow viewer
  * stops reading its socket for 40 s of every minute, so the kernel buffers
- * fill and the gateway's own queue for it passes the 1 MiB soft limit, where
- * push changes wait in the hub's coalescing map. Every five minutes the slow
+ * fill and the gateway's own queue for it grows past 1 MiB; push changes wait in
+ * the hub's coalescing map long before that, at about a second of what the
+ * viewer drains (gateway-drain-rate.ts). Every five minutes the slow
  * view closes and another opens. A fast viewer reads throughout.
  *
  * Measured: the slow socket's peak queued bytes at the gateway, the hub's peak
@@ -95,7 +96,7 @@ test("a slow real-socket consumer over thirty noisy minutes keeps every queue bo
     resyncs: metrics.resyncsByReason,
     fastFramesWhilePaused,
   };
-  // The slow socket really backed up past the soft limit, and push held its
+  // The slow socket really backed up past the largest limit, and push held its
   // changes in the map instead of queueing frames behind the noise.
   expect(peakQueued).toBeGreaterThan(SOFT_LIMIT);
   expect(peakQueued).toBeLessThan(HARD_LIMIT);

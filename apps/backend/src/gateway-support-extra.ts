@@ -1,5 +1,6 @@
 import { portableWorker, PORTABLE_RUNTIME, workerSession } from "./core/portable-worker.js";
 import * as support from "./gateway-support-core.js";
+import { DrainRateEstimator } from "./gateway-drain-rate.js";
 import { GATEWAY_LOGIN_CONTENT_SECURITY_POLICY } from "@orkestrator/protocol/renderer-content-security-policy";
 import { MAX_CODED_INVOKE_BODY_RATIO } from "@orkestrator/protocol/backend-profile";
 import {
@@ -601,6 +602,11 @@ export interface EventClientWriter {
    * reaches; only short fixed strings such as keepalives leave it out.
    */
   write(chunk: string | Buffer, byteLength?: number): boolean;
+  /**
+   * Bytes a second the connection drained while it had a backlog, measured up
+   * to now; `null` until it has fallen behind for long enough to tell.
+   */
+  drainRate?(): number | null;
   destroy(): void;
 }
 
@@ -616,6 +622,9 @@ export type EventClientWriterMetrics = {
 };
 
 export class IdentityEventClientWriter implements DrainAwareEventClientWriter {
+  private readonly drain = new DrainRateEstimator();
+  private written = 0;
+
   constructor(
     readonly response: ServerResponse,
     private readonly metrics?: EventClientWriterMetrics,
@@ -629,7 +638,14 @@ export class IdentityEventClientWriter implements DrainAwareEventClientWriter {
     const bytes = byteLength ?? Buffer.byteLength(chunk);
     this.metrics?.sourceBytes(bytes);
     this.metrics?.encodedBytes(bytes);
+    this.drainRate();
+    this.written += bytes;
     return this.response.write(chunk);
+  }
+
+  drainRate(): number | null {
+    const queued = this.response.writableLength;
+    return this.drain.sample(queued > 0, this.written - queued);
   }
 
   destroy(): void {
@@ -644,6 +660,9 @@ export class IdentityEventClientWriter implements DrainAwareEventClientWriter {
 export class GzipEventClientWriter implements DrainAwareEventClientWriter {
   private readonly compressor = createStreamingGzip({ syncFinishFlush: true });
   private readonly drainListeners = new Set<() => void>();
+  private readonly drain = new DrainRateEstimator();
+  /** Compressed bytes handed to the response. */
+  private written = 0;
   private pendingBytes = 0;
   private closed = false;
 
@@ -652,7 +671,10 @@ export class GzipEventClientWriter implements DrainAwareEventClientWriter {
     private readonly metrics?: EventClientWriterMetrics,
   ) {
     this.compressor.pipe(response);
-    this.compressor.on("data", (chunk: Buffer) => this.metrics?.encodedBytes(chunk.byteLength));
+    this.compressor.on("data", (chunk: Buffer) => {
+      this.written += chunk.byteLength;
+      this.metrics?.encodedBytes(chunk.byteLength);
+    });
     this.compressor.once("error", (error) => {
       this.metrics?.compressionFailure?.();
       if (!this.closed) response.destroy(error);
@@ -670,6 +692,7 @@ export class GzipEventClientWriter implements DrainAwareEventClientWriter {
     if (this.closed) return false;
     const bytes = byteLength ?? Buffer.byteLength(chunk);
     this.metrics?.sourceBytes(bytes);
+    this.drainRate();
     this.pendingBytes += bytes;
     return this.compressor.write(chunk, (error) => {
       this.pendingBytes = Math.max(0, this.pendingBytes - bytes);
@@ -678,6 +701,14 @@ export class GzipEventClientWriter implements DrainAwareEventClientWriter {
         this.destroy();
       }
     });
+  }
+
+  drainRate(): number | null {
+    // Bytes on the wire, so compressing a backlog does not count as draining it.
+    return this.drain.sample(
+      this.writableLength > 0,
+      Math.max(0, this.written - this.response.writableLength),
+    );
   }
 
   destroy(): void {

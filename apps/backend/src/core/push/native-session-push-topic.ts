@@ -8,7 +8,10 @@ import {
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
   type NativeAgentLiveUpdate,
   type NativeAgentPendingUpdate,
+  type NativeAgentTranscriptDelta,
 } from "@orkestrator/protocol/native-agent";
+import type { NativeAgentLeanTranscriptDelta } from "@orkestrator/protocol/native-agent-lean-update";
+import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
 import {
   NATIVE_AGENT_ACTIVITY_EVENT,
   NATIVE_QUIET_BACKOFF_CONTENT_REVISION_PLATFORMS,
@@ -18,10 +21,13 @@ import {
 import {
   NATIVE_SESSION_PUSH_TOPIC,
   PUSH_KEY_THROTTLE_MS,
+  PUSH_LIMITS,
   formatNativeSessionPushKey,
   parseNativeSessionPushKey,
+  pushUtf8Bytes,
   type NativeSessionPushKey,
   type NativeSessionPushPart,
+  type PushInlineTranscript,
   type PushStamp,
 } from "@orkestrator/protocol/push-events";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -85,6 +91,8 @@ export interface NativeSessionLiveRead {
    * naming them (efficiency report T-4). Absent: read both.
    */
   parts?: readonly BridgeHintPart[];
+  /** A subscriber takes transcript deltas in its frames: answer one, with patches. */
+  delta?: boolean;
 }
 
 /** A part a revision-carrying bridge hint names as moved. */
@@ -95,8 +103,20 @@ export interface NativeSessionPushTopicOptions {
   readLiveUpdate(input: NativeSessionLiveRead): Promise<NativeAgentLiveUpdate>;
   /** Whether the session exists: the same lookup `get_native_agent_session` uses. */
   sessionExists(key: NativeSessionPushKey): Promise<boolean>;
-  /** Announce a key's change to its subscribers. */
-  publish(key: string, stamp: PushStamp, parts: readonly NativeSessionPushPart[]): void;
+  /**
+   * Announce a key's change to its subscribers, with the transcript part's
+   * delta when there is one small enough to travel in the frame (design D4).
+   */
+  publish(
+    key: string,
+    stamp: PushStamp,
+    parts: readonly NativeSessionPushPart[],
+    transcript?: PushInlineTranscript,
+  ): void;
+  /** Whether a subscriber of the key applies transcript deltas from its frames. */
+  wantsInline?(key: string): boolean;
+  /** A delta without what its base already says; `undefined` when the base is unknown. */
+  leanDelta?(delta: NativeAgentTranscriptDelta): NativeAgentLeanTranscriptDelta | undefined;
   /**
    * Something outside the observer says the session moved. Shared settled
    * reads of it must not answer the next read.
@@ -185,6 +205,9 @@ export interface NativeSessionPushTopicMetrics {
   bridgeObservers: number;
   /** Reads that covered only the parts a bridge hint named (efficiency report T-4). */
   narrowedReads: number;
+  /** Transcript changes published with their delta, and ones too large for a frame. */
+  inlineDeltas: number;
+  inlineOversize: number;
 }
 
 const defaultTimers: PushHubTimers = {
@@ -226,6 +249,8 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     wakes: 0,
     bridgeWakes: 0,
     narrowedReads: 0,
+    inlineDeltas: 0,
+    inlineOversize: 0,
   };
   private readonly now: () => number;
 
@@ -569,6 +594,8 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     observer.owed = new Set();
     this.counters.reads += 1;
     if (narrowed) this.counters.narrowedReads += 1;
+    const transcriptBefore = observer.transcriptToken;
+    const delta = transcriptBefore !== undefined && this.options.wantsInline?.(observer.key);
     let update: NativeAgentLiveUpdate | null = null;
     try {
       update = await this.options.readLiveUpdate({
@@ -576,6 +603,7 @@ export class NativeSessionPushTopic implements PushTopicProvider {
         ...(observer.transcriptToken ? { transcriptToken: observer.transcriptToken } : {}),
         ...(observer.stateToken ? { stateToken: observer.stateToken } : {}),
         ...(narrowed ? { parts: narrowed } : {}),
+        ...(delta ? { delta: true } : {}),
       });
     } catch (error) {
       this.counters.readFailures += 1;
@@ -603,6 +631,9 @@ export class NativeSessionPushTopic implements PushTopicProvider {
         observer.key,
         { generation: observer.generation, revision: observer.revision },
         parts,
+        delta && parts.includes("transcript")
+          ? this.inlineTranscript(update.transcript, transcriptBefore)
+          : undefined,
       );
       for (const listener of Array.from(observer.listeners)) {
         try {
@@ -638,6 +669,30 @@ export class NativeSessionPushTopic implements PushTopicProvider {
         : delay;
     // Only a read a hint made due may narrow; the cadence reads both.
     this.schedule(observer, next, !observer.wakeAgain && bridgeAgain && next < delay);
+  }
+
+  /**
+   * The transcript answer as a frame can carry it: one delta from the view the
+   * observer last announced. A snapshot (a new history, a base too old) and a
+   * delta over the inline bound go out as a signal, which the viewers read.
+   */
+  private inlineTranscript(
+    transcript: NativeAgentLiveUpdate["transcript"],
+    announced: string | undefined,
+  ): PushInlineTranscript | undefined {
+    if (transcript.status !== "delta" || transcript.baseToken !== announced) return undefined;
+    const lean = this.options.leanDelta?.(transcript.delta);
+    if (!lean) return undefined;
+    // A viewer may hold the base view as a cached copy, whose freshness is not
+    // the base's own, so this one field is always said.
+    const delta: Record<string, unknown> = { ...lean, freshness: transcript.delta.freshness };
+    const inline = { base: transcript.baseToken, links: [{ token: transcript.token, delta }] };
+    if (pushUtf8Bytes(JSON.stringify(inline)) > PUSH_LIMITS.maxInlineBytes) {
+      this.counters.inlineOversize += 1;
+      return undefined;
+    }
+    this.counters.inlineDeltas += 1;
+    return inline;
   }
 
   /** Applies one answer to the observer and returns the parts that moved. */
@@ -753,5 +808,6 @@ export function nativeSessionLiveReadInput(input: NativeSessionLiveRead) {
     ...(input.transcriptToken === undefined ? {} : { transcriptToken: input.transcriptToken }),
     ...(input.stateToken === undefined ? {} : { stateToken: input.stateToken }),
     ...(input.parts?.length ? { parts: input.parts } : {}),
+    ...(input.delta ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } : {}),
   };
 }

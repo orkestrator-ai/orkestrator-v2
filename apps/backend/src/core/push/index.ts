@@ -1,11 +1,13 @@
 import type { NativeAgentLiveUpdate } from "@orkestrator/protocol/native-agent";
 import {
   PUSH_PROTOCOL_VERSIONS,
+  PUSH_SIGNAL_ONLY_VERSIONS,
   PUSH_LIMITS,
   pushUtf8Bytes,
   type PushSetSubscriptionsArgs,
   type PushSetSubscriptionsResult,
 } from "@orkestrator/protocol/push-events";
+import { leanTranscriptDelta } from "../native-agent/lean-live-update.js";
 import {
   PushHub,
   type PushConnectionSink,
@@ -138,12 +140,26 @@ export interface BackendPushOptions {
     "readTarget" | "bridgeAnnounces" | "probeTranscript"
   >;
   hub?: PushHubOptions;
+  /**
+   * Offer transcript deltas inside push frames (design D4; default on). Off,
+   * the offer is version 1 only and every change is a signal, as before.
+   */
+  inlineChanges?: boolean;
+}
+
+/**
+ * The operator's switch for inline changes, `ORKESTRATOR_PUSH_INLINE_CHANGES`:
+ * `off`, `0` or `false` turns them off; anything else leaves them on.
+ */
+export function pushInlineChangesEnabled(env: Record<string, string | undefined>): boolean {
+  const value = env.ORKESTRATOR_PUSH_INLINE_CHANGES?.trim().toLowerCase();
+  return value !== "off" && value !== "0" && value !== "false";
 }
 
 /** Thrown into the subscribe answer for arguments no client of this protocol sends. */
 class PushArgumentError extends Error {}
 
-function parseArgs(args: Record<string, unknown>): PushSetSubscriptionsArgs {
+function parseArgs(args: Record<string, unknown>, inline: boolean): PushSetSubscriptionsArgs {
   const { streamId, setRevision, subscriptions } = args;
   // `null` means absent (the command's schema accepts it; see push-subscriptions.ts).
   const nodeId = args.nodeId === null ? undefined : args.nodeId;
@@ -175,7 +191,7 @@ function parseArgs(args: Record<string, unknown>): PushSetSubscriptionsArgs {
       ) {
         throw new PushArgumentError("Push subscription entry exceeds the string budget");
       }
-      return { topic, key };
+      return { topic, key, ...(inline && record.inline === true ? { inline: true } : {}) };
     }),
   };
 }
@@ -185,7 +201,7 @@ function parseArgs(args: Record<string, unknown>): PushSetSubscriptionsArgs {
  * backend; the gateway reaches it through {@link PushGatewayPort}.
  */
 export class BackendPush implements PushGatewayPort {
-  readonly versions = PUSH_PROTOCOL_VERSIONS;
+  readonly versions: readonly number[];
   readonly hub: PushHub;
   readonly nativeSessions: NativeSessionPushTopic;
   readonly toolOutputs: ToolOutputPushTopic;
@@ -193,7 +209,11 @@ export class BackendPush implements PushGatewayPort {
   readonly workflows: WorkflowPushTopic | null;
   readonly reviewTranscripts: ReviewTranscriptPushTopic | null;
 
+  private readonly inlineChanges: boolean;
+
   constructor(options: BackendPushOptions) {
+    this.inlineChanges = options.inlineChanges ?? true;
+    this.versions = this.inlineChanges ? PUSH_PROTOCOL_VERSIONS : PUSH_SIGNAL_ONLY_VERSIONS;
     this.hub = new PushHub(options.hub);
     this.nativeSessions = new NativeSessionPushTopic({
       readLiveUpdate: async (input) => {
@@ -203,8 +223,10 @@ export class BackendPush implements PushGatewayPort {
       },
       sessionExists: (key) =>
         options.sessionExists(key.environmentId, key.agent, key.logicalSessionKey),
-      publish: (key, stamp, parts) =>
-        this.hub.publish(NATIVE_SESSION_PUSH_TOPIC, key, stamp, parts),
+      publish: (key, stamp, parts, transcript) =>
+        this.hub.publish(NATIVE_SESSION_PUSH_TOPIC, key, stamp, parts, transcript),
+      wantsInline: (key) => this.hub.wantsInline(NATIVE_SESSION_PUSH_TOPIC, key),
+      leanDelta: leanTranscriptDelta,
       onWake: (key) =>
         options
           .nativeAgents()
@@ -307,7 +329,7 @@ export class BackendPush implements PushGatewayPort {
     owner: string,
     args: Record<string, unknown>,
   ): Promise<PushSetSubscriptionsResult> {
-    return this.hub.setSubscriptions(owner, parseArgs(args));
+    return this.hub.setSubscriptions(owner, parseArgs(args, this.inlineChanges));
   }
 
   /** Every backend event, so topics can wake on the ones that name their keys. */

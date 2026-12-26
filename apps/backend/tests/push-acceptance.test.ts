@@ -10,10 +10,7 @@
  * restart (a new push layer behind a new gateway, so a new generation).
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import type { BackendId } from "@orkestrator/protocol/federation";
 import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
-import { NodeEventStream } from "../src/core/nodes/node-event-stream.js";
-import { NodePushSubscriptionController } from "../src/core/nodes/node-push-subscriptions.js";
 import { DEFAULT_NATIVE_AGENT_LIVE_WINDOW } from "@orkestrator/protocol/native-agent";
 import { PUSH_KEY_THROTTLE_MS } from "@orkestrator/protocol/push-events";
 import {
@@ -25,6 +22,7 @@ import {
   type ScenarioResult,
   type Viewer,
 } from "./push-acceptance-fixture.js";
+import { startPushRelay } from "./push-relay-fixture.js";
 
 import { HttpBridgeProvider } from "../src/core/http-bridge/provider.js";
 import { readReviewerTranscript } from "../src/core/review/reviewer-transcript.js";
@@ -90,101 +88,10 @@ async function streamFor(stack: AcceptanceStack, ms: number) {
 
 describe("push acceptance budgets", () => {
   test("two relayed nodes share bridge reads across windows and meet the latency budget", async () => {
-    const clock = new ManualClock();
-    const command = await AcceptanceStack.start({ clock, push: true, bridge: "revisions" });
-    stacks.push(command);
-    const leaves = new Map<BackendId, AcceptanceStack>();
-    for (const id of ["bk_acceptance_a", "bk_acceptance_b"] as BackendId[]) {
-      const leaf = await AcceptanceStack.start({ clock, push: true, bridge: "revisions" });
-      stacks.push(leaf);
-      leaf.bridge.startTurn();
-      leaves.set(id, leaf);
-    }
-
-    const upstreams = new Map<AcceptanceStack, { connected: boolean; bytesRead: number }>();
-    let relayInvocations = 0;
-    const relay = new NodePushSubscriptionController({
-      timers: clock,
-      leaf: {
-        holdForPush: (nodeId) => {
-          const leaf = leaves.get(nodeId)!;
-          const upstream = { connected: false, bytesRead: leaf.eventBytesWritten() };
-          upstreams.set(leaf, upstream);
-          const fetchImpl: typeof fetch = Object.assign(
-            async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-              const headers = new Headers(init?.headers);
-              headers.set("accept-encoding", "identity");
-              const response = await fetch(input, { ...init, headers });
-              const body = response.body?.pipeThrough(
-                new TransformStream<Uint8Array, Uint8Array>({
-                  transform(chunk, controller) {
-                    upstream.bytesRead += chunk.byteLength;
-                    controller.enqueue(chunk);
-                  },
-                }),
-              );
-              return new Response(body, response);
-            },
-            { preconnect: fetch.preconnect },
-          );
-          const stream = new NodeEventStream({
-            fetchImpl,
-            transport: () => ({
-              baseUrl: leaf.info.url,
-              headers: { authorization: `Bearer ${leaf.info.token}` },
-            }),
-            prefixes: ["native-agent-session-activity"],
-            onConnected: (info) => {
-              upstream.connected = true;
-              relay.upstreamConnected(nodeId, info.push);
-            },
-            onClosed: () => {
-              upstream.connected = false;
-              relay.upstreamClosed(nodeId);
-            },
-            onEvent: (event, payload) => relay.upstreamFrame(nodeId, event, payload),
-          });
-          stream.start();
-          return () => {
-            upstreams.delete(leaf);
-            stream.stop();
-          };
-        },
-        link: (nodeId) => {
-          const leaf = leaves.get(nodeId);
-          if (!leaf) return null;
-          return {
-            invoke: async <T>(command: string, args?: Record<string, unknown>) => {
-              relayInvocations += 1;
-              try {
-                return await leaf.invoke<T>(command, args ?? {});
-              } finally {
-                relayInvocations -= 1;
-              }
-            },
-          };
-        },
-      },
-    });
-    relay.attachDownstream(command.push!.hub);
-    command.push!.attachNodeSubscriptions(relay);
-    const advance = (ms: number) =>
-      clock.advanceAsync(ms, () =>
-        command.settle(
-          () =>
-            relayInvocations > 0 ||
-            [...leaves.values()].some((leaf) => {
-              const upstream = upstreams.get(leaf);
-              // These leaves serve only the command node's SSE client. Wait
-              // for its socket before charging the next virtual millisecond.
-              return (
-                leaf.hasPendingWork() ||
-                (upstream !== undefined &&
-                  (!upstream.connected || upstream.bytesRead < leaf.eventBytesWritten()))
-              );
-            }),
-        ),
-      );
+    const { command, leaves, relay, advance } = await startPushRelay(
+      ["bk_acceptance_a", "bk_acceptance_b"],
+      stacks,
+    );
 
     try {
       for (const [nodeId, leaf] of leaves) {

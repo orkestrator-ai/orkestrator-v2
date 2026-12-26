@@ -113,7 +113,7 @@ function harness(options: { maxSubscriptions?: number } = {}) {
   hub.attachNodeSubscriptions(controller);
   controller.attachDownstream(hub);
 
-  const openUpstream = () => {
+  const openUpstream = (versions = [1]) => {
     const streamId = leafHub.openConnection("command-node", {
       write: (event, payload) => {
         controller.upstreamFrame(NODE, event, payload);
@@ -121,7 +121,7 @@ function harness(options: { maxSubscriptions?: number } = {}) {
       },
       backpressured: () => false,
     });
-    controller.upstreamConnected(NODE, { versions: [1], streamId });
+    controller.upstreamConnected(NODE, { versions, streamId });
     return streamId;
   };
 
@@ -594,5 +594,60 @@ describe("node push subscription controller", () => {
       status: "refused",
       reason: "unavailable",
     });
+  });
+});
+
+describe("inline transcripts from a node", () => {
+  const transcript = { base: "a", links: [{ token: "b", delta: { freshness: "current" } }] };
+  const subscribe = async (
+    h: ReturnType<typeof harness>,
+    streamId: string,
+    setRevision: number,
+    inline: boolean,
+  ) => {
+    const answer = h.hub.setSubscriptions(OWNER, {
+      streamId,
+      setRevision,
+      nodeId: NODE,
+      subscriptions: [{ topic: TOPIC, key: "k1", ...(inline ? { inline: true } : {}) }],
+    });
+    await flushMicrotasks();
+    await answer;
+  };
+
+  test("the node is asked once, sends one delta, and every window that takes it gets it", async () => {
+    const h = harness();
+    h.openUpstream([1, 2]);
+    const [first, second, reader] = [h.open(), h.open(), h.open()];
+    await subscribe(h, reader.streamId, 1, false);
+    expect(h.leafCalls.at(-1)!.subscriptions).toEqual([{ topic: TOPIC, key: "k1" }]);
+    await subscribe(h, first.streamId, 1, true);
+    expect(h.leafCalls.at(-1)!.subscriptions).toEqual([{ topic: TOPIC, key: "k1", inline: true }]);
+    const calls = h.leafCalls.length;
+    await subscribe(h, second.streamId, 1, true);
+    expect(h.leafCalls).toHaveLength(calls);
+
+    const framesBefore = h.leafHub.metrics().framesSent;
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    await h.settle(200);
+    expect(h.leafHub.metrics().framesSent).toBe(framesBefore + 1);
+    for (const window of [first, second])
+      expect(h.changes(window.written).at(-1)).toMatchObject({ nodeId: NODE, transcript });
+    expect(h.changes(reader.written).at(-1)).toMatchObject({ parts: ["transcript"] });
+    expect(h.changes(reader.written).at(-1)).not.toHaveProperty("transcript");
+    h.controller.stop();
+  });
+
+  test("a node that does not offer them is never asked, and its signals still arrive", async () => {
+    const h = harness();
+    h.openUpstream([1]);
+    const window = h.open();
+    await subscribe(h, window.streamId, 1, true);
+    expect(h.leafCalls.at(-1)!.subscriptions).toEqual([{ topic: TOPIC, key: "k1" }]);
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    await h.settle(200);
+    expect(h.changes(window.written).at(-1)).toMatchObject({ parts: ["transcript"] });
+    expect(h.changes(window.written).at(-1)).not.toHaveProperty("transcript");
+    h.controller.stop();
   });
 });

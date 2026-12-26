@@ -260,6 +260,7 @@
     "./push-events": "./src/push-events.ts",
     "./bridge-state-revision": "./src/bridge-state-revision.ts",
     "./push-client": "./src/push-client.ts",
+    "./push-inline-transcript": "./src/push-inline-transcript.ts",
     "./native-agent-tool-output": "./src/native-agent-tool-output.ts",
     "./host-maintenance": "./src/host-maintenance.ts",
     "./gateway-event-stream-contract-fixtures": "./src/gateway-event-stream-contract-fixtures.ts",

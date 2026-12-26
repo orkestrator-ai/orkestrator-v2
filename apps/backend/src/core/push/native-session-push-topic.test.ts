@@ -3,6 +3,8 @@ import type { NativeAgentLiveUpdate } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_ACTIVITY_EVENT } from "@orkestrator/protocol/native-agent-observation";
 import {
   formatNativeSessionPushKey,
+  PUSH_LIMITS,
+  type PushInlineTranscript,
   type PushStamp,
   formatPushFrame,
 } from "@orkestrator/protocol/push-events";
@@ -16,7 +18,7 @@ import {
   NativeSessionPushTopic,
   type NativeSessionLiveRead,
 } from "./native-session-push-topic.js";
-import { BackendPush } from "./index.js";
+import { BackendPush, pushInlineChangesEnabled } from "./index.js";
 
 const KEY = { environmentId: "env-1", agent: "claude", logicalSessionKey: "tab-1" };
 const PUSH_KEY = formatNativeSessionPushKey(KEY);
@@ -758,5 +760,108 @@ describe("BackendPush end to end", () => {
     });
     expect(nulled).toEqual({ ...absent, setRevision: 2 } as typeof nulled);
     push.dispose();
+  });
+});
+
+describe("inline transcript deltas", () => {
+  function inlineHarness(text = "new text") {
+    const clock = new ManualClock();
+    const state = { wants: true, token: 1, text, base: null as string | null };
+    const reads: NativeSessionLiveRead[] = [];
+    const published: Array<PushInlineTranscript | undefined> = [];
+    const topic = new NativeSessionPushTopic({
+      timers: clock,
+      sessionExists: async () => true,
+      wantsInline: () => state.wants,
+      leanDelta: (delta) => ({ messageUpserts: delta.messageUpserts }),
+      publish: (_key, _stamp, _parts, transcript) => published.push(transcript),
+      readLiveUpdate: async (input) => {
+        reads.push(input);
+        const update = liveUpdate({ transcript: state.token, state: 1, phase: "idle" }, input);
+        if (!input.delta || !input.transcriptToken || update.transcript.status !== "snapshot")
+          return update;
+        return {
+          ...update,
+          transcript: {
+            viewVersion: 1,
+            status: "delta",
+            baseToken: state.base ?? input.transcriptToken,
+            token: `t${state.token}`,
+            identity: {} as never,
+            delta: { messageUpserts: [{ text: state.text }], freshness: "current" } as never,
+          },
+        };
+      },
+    });
+    const move = async () => {
+      state.token += 1;
+      await clock.advanceAsync(NATIVE_SESSION_OBSERVE_IDLE_MS);
+    };
+    return { clock, state, reads, published, topic, move };
+  }
+
+  test("a change is published with the delta from the view announced before it", async () => {
+    const h = inlineHarness();
+    h.topic.retain(PUSH_KEY);
+    await h.clock.advanceAsync(0);
+    // The first answer has no base: a signal.
+    expect(h.published).toEqual([undefined]);
+    await h.move();
+    expect(h.published[1]).toEqual({
+      base: "t1",
+      links: [
+        { token: "t2", delta: { messageUpserts: [{ text: "new text" }], freshness: "current" } },
+      ],
+    });
+    expect(h.topic.metrics()).toMatchObject({ inlineDeltas: 1, inlineOversize: 0 });
+    h.topic.dispose();
+  });
+
+  test("no delta is asked for while no subscriber takes one", async () => {
+    const h = inlineHarness();
+    h.state.wants = false;
+    h.topic.retain(PUSH_KEY);
+    await h.clock.advanceAsync(0);
+    await h.move();
+    expect(h.reads.some((read) => read.delta)).toBe(false);
+    expect(h.published).toEqual([undefined, undefined]);
+    h.topic.dispose();
+  });
+
+  test("one too large for a frame, or from another view, is a signal", async () => {
+    const h = inlineHarness("x".repeat(PUSH_LIMITS.maxInlineBytes));
+    h.topic.retain(PUSH_KEY);
+    await h.clock.advanceAsync(0);
+    await h.move();
+    expect(h.topic.metrics()).toMatchObject({ inlineDeltas: 0, inlineOversize: 1 });
+    h.state.text = "small";
+    h.state.base = "another-view";
+    await h.move();
+    expect(h.published).toEqual([undefined, undefined, undefined]);
+    h.topic.dispose();
+  });
+
+  test("the operator's switch withdraws the offer and ignores a request for it", async () => {
+    expect(pushInlineChangesEnabled({})).toBe(true);
+    expect(pushInlineChangesEnabled({ ORKESTRATOR_PUSH_INLINE_CHANGES: "on" })).toBe(true);
+    for (const value of ["off", "0", " FALSE "])
+      expect(pushInlineChangesEnabled({ ORKESTRATOR_PUSH_INLINE_CHANGES: value })).toBe(false);
+
+    for (const inlineChanges of [true, false]) {
+      const push = new BackendPush({
+        inlineChanges,
+        sessionExists: async () => true,
+        nativeAgents: () => undefined,
+      });
+      expect(push.versions).toEqual(inlineChanges ? [1, 2] : [1]);
+      const streamId = push.openConnection("o", { write: () => 1, backpressured: () => false });
+      await push.setSubscriptions("o", {
+        streamId,
+        setRevision: 1,
+        subscriptions: [{ topic: "native-session", key: PUSH_KEY, inline: true }],
+      });
+      expect(push.hub.wantsInline("native-session", PUSH_KEY)).toBe(inlineChanges);
+      push.dispose();
+    }
   });
 });

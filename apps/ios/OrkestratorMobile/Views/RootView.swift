@@ -22,7 +22,7 @@ struct RootView: View {
 
                     switch webState {
                     case .loading, .retrying:
-                        SecureLoadingView(host: connection.name)
+                        SecureLoadingView(host: connection.hostname)
                     case .failed(let message, let title):
                         ConnectionFailureView(
                             title: title,
@@ -197,7 +197,7 @@ private struct LaunchConnectionPickerView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(connection.name)
+                    Text(connection.hostname)
                         .font(.system(.headline, design: .rounded, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -265,6 +265,16 @@ private struct SecureLoadingView: View {
     }
 }
 
+/// One server in the failure screen's switch menu. The full address goes with the
+/// hostname, because two saved servers can share a hostname on different ports.
+struct SwitchMenuEntry: Identifiable {
+    let connection: RemoteConnection
+
+    var id: UUID { connection.id }
+    var title: String { connection.hostname }
+    var subtitle: String { connection.address.absoluteString }
+}
+
 private struct ConnectionFailureView: View {
     let title: String
     let message: String
@@ -294,8 +304,12 @@ private struct ConnectionFailureView: View {
             }
             if !alternatives.isEmpty {
                 Menu {
-                    ForEach(alternatives) { connection in
-                        Button(connection.name) { switchConnection(connection) }
+                    ForEach(alternatives.map(SwitchMenuEntry.init)) { entry in
+                        Button { switchConnection(entry.connection) } label: {
+                            // A menu shows a second text as the item's subtitle.
+                            Text(entry.title)
+                            Text(entry.subtitle)
+                        }
                     }
                 } label: {
                     Label("Switch saved server", systemImage: "server.rack")

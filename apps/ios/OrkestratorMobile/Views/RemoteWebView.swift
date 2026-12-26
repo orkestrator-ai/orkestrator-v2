@@ -161,9 +161,9 @@ struct RemoteWebView: UIViewRepresentable {
             // one; resolves with the saved list once the user saves there.
             connectInNativeEditor: (input) => call("connect-in-editor", {
               address: input && input.address,
-              nickname: input && input.nickname,
             }),
-            rename: (connectionId, nickname) => call("rename", { connectionId, nickname }),
+            // Kept for pages from older backends; the app changes nothing.
+            rename: () => call("rename"),
             use: (connectionId) => call("use", { connectionId }),
             forget: (connectionId) => call("forget", { connectionId }),
           };
@@ -267,7 +267,7 @@ struct RemoteWebView: UIViewRepresentable {
         /// `state` has already been rebound by the caller.
         func synchronizeAuthentication(with connection: RemoteConnection) {
             // Saving the active connection is an explicit recovery action. A
-            // nickname-only update must still preserve the current WebView.
+            // metadata-only update must still preserve the current WebView.
             let previousConnection = requestedConnection ?? authenticatedConnection
             let wasReconnected = previousConnection.map {
                 connection.hasSameAuthenticationIdentity(as: $0)
@@ -819,18 +819,15 @@ struct RemoteWebView: UIViewRepresentable {
                           let token = body["token"] as? String else {
                         throw ConnectionBridgeError.invalidInput
                     }
-                    let nickname = body["nickname"]
                     let select = body["select"]
-                    guard nickname == nil || nickname is String,
-                          select == nil || select is Bool else {
+                    guard select == nil || select is Bool else {
                         throw ConnectionBridgeError.invalidInput
                     }
                     // `select: false` saves the machine without switching the command node.
                     let selects = (select as? Bool) ?? true
                     let normalizedAddress = try model.normalizedConnectAddress(
                         address: address,
-                        token: token,
-                        nickname: nickname as? String
+                        token: token
                     )
                     if let saved = model.vault.connections.first(where: { $0.address == normalizedAddress }) {
                         try await requireConsent(.replaceToken(saved, switches: selects))
@@ -841,7 +838,6 @@ struct RemoteWebView: UIViewRepresentable {
                     let result = try await model.connect(
                         address: address,
                         token: token,
-                        nickname: nickname as? String,
                         select: selects
                     )
                     defer { if selects { finishBridgeSwitch() } }
@@ -866,31 +862,23 @@ struct RemoteWebView: UIViewRepresentable {
                     defer { finishBridgeSwitch() }
                     try await reply(id: requestID, result: result)
                 case "rename":
-                    // JSON null arrives as NSNull; both it and a missing key clear the nickname.
-                    let nickname = body["nickname"]
-                    guard let connectionID = body["connectionId"] as? String,
-                          nickname == nil || nickname is NSNull || nickname is String else {
-                        throw ConnectionBridgeError.invalidInput
-                    }
-                    let result = try model.rename(
-                        connectionID: connectionID,
-                        nickname: nickname as? String
-                    )
-                    try await reply(id: requestID, result: result)
+                    // A machine has only its own name, stored on the machine.
+                    // Pages from older backends may still ask to rename a saved
+                    // server or send a `nickname` with `connect` and
+                    // `connect-in-editor`: the nickname is ignored, never an error.
+                    try await reply(id: requestID, result: model.connectionListPayload())
                 case "open-editor":
                     // The user types the address and token into the native editor,
                     // which saves and opens the server itself; the page only asks.
                     if !model.isShowingConnectionEditor { model.showConnectionEditor() }
                     try await reply(id: requestID, result: true)
                 case "connect-in-editor":
-                    // The page names the address and nickname; the user types
-                    // the token natively and the app saves it, keeping this
-                    // server open. Saving there is the user's answer, so no
-                    // separate question is asked.
+                    // The page names the address; the user types the token
+                    // natively and the app saves it, keeping this server open.
+                    // Saving there is the user's answer, so no separate
+                    // question is asked.
                     let address = body["address"]
-                    let nickname = body["nickname"]
-                    guard address == nil || address is NSNull || address is String,
-                          nickname == nil || nickname is NSNull || nickname is String else {
+                    guard address == nil || address is NSNull || address is String else {
                         throw ConnectionBridgeError.invalidInput
                     }
                     guard !consentGate.isAsking else { throw ConnectionBridgeError.consentBusy }
@@ -899,8 +887,7 @@ struct RemoteWebView: UIViewRepresentable {
                     do {
                         outcome = .success(try await model.requestConnectionInEditor(
                             address: (address as? String).flatMap { $0.isEmpty ? nil : $0 },
-                            nickname: nickname as? String,
-                            requestedBy: requestedConnection?.name ?? "",
+                            requestedBy: requestedConnection?.hostname ?? "",
                             onShow: { [weak self] id in
                                 shownID = id
                                 self?.editorRequestID = id

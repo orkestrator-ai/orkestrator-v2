@@ -275,15 +275,16 @@ backend serves in a `WKWebView`. What it guarantees, and must keep:
   server other than the one open, and `forget` wait for a native alert
   (`BridgeConsentGate`, `BridgeConsent.swift`) before anything is saved,
   switched, removed or contacted. The alert shows only native data: the saved
-  server's nickname and address, or the normalised address `connect` would
-  save; the page's own wording never appears. Input `connect` would refuse is
-  refused before asking. One question is shown at a time and a second is
-  refused, not queued, so a page cannot stack alerts. Cancel, no answer within
-  60 seconds, a committed navigation, the web view's teardown and an alert
-  that cannot be shown all refuse; nothing approves by default. `list`,
-  `probe`, `rename`, `open-editor`, `connect-in-editor` and `set-inspectable`
-  do not ask; the two editor actions leave the save to the user in the
-  native editor.
+  server's address, or the normalised address `connect` would save; the page's
+  own wording never appears. Input `connect` would refuse is refused before
+  asking. One question is shown at a time and a second is refused, not queued,
+  so a page cannot stack alerts. Cancel, no answer within 60 seconds, a
+  committed navigation, the web view's teardown and an alert that cannot be
+  shown all refuse; nothing approves by default. `list`, `probe`, `rename`,
+  `open-editor`, `connect-in-editor` and `set-inspectable` do not ask; the two
+  editor actions leave the save to the user in the native editor. `rename` is
+  kept for pages from older backends: it changes nothing and answers with the
+  saved list.
 - **Tokens for another server are typed natively.** The mobile sidebar's
   New connection calls the bridge's `addInNativeEditor` (action
   `open-editor`), which opens the app's own editor; the app saves and opens
@@ -292,7 +293,7 @@ backend serves in a `WKWebView`. What it guarantees, and must keep:
   this device only over HTTPS, Save on this device, Add an HTTPS address and
   the saved server's Replace token) call `connectInNativeEditor` (action
   `connect-in-editor`) instead of showing a token field. The page sends
-  only an address (the app also accepts a nickname from older pages). It opens
+  only an address (the app ignores a nickname sent by older pages). It opens
   the editor with that address and an empty token, names the server whose page
   asked, and saves without leaving the current server
   (`ConnectionModel.requestConnectionInEditor`). It answers

@@ -186,7 +186,7 @@ struct ConnectionEditorView: View {
             Label(Self.requestTitle(request), systemImage: "arrow.down.left.circle")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.white)
-            Text(Self.requestDetail(request))
+            Text(Self.requestDetail)
                 .font(.footnote)
                 .foregroundStyle(Color(white: 0.68))
                 .fixedSize(horizontal: false, vertical: true)
@@ -201,11 +201,7 @@ struct ConnectionEditorView: View {
         request.requestedBy.isEmpty ? "Requested by the page you are viewing" : "Requested by \(request.requestedBy)"
     }
 
-    static func requestDetail(_ request: ConnectionModel.EditorRequest) -> String {
-        var detail = "Check the address before you enter its token. The token is checked with that address and saved on this device; the page does not see it, and the server you are viewing stays open."
-        if let nickname = request.nickname { detail += " Saved as “\(nickname)”." }
-        return detail
-    }
+    static let requestDetail = "Check the address before you enter its token. The token is checked with that address and saved on this device; the page does not see it, and the server you are viewing stays open."
 
     static func submitTitle(isConnecting: Bool, request: ConnectionModel.EditorRequest?) -> String {
         if isConnecting { return "Checking private route…" }

@@ -265,6 +265,30 @@ final class ConnectionModelTests: XCTestCase {
         XCTAssertEqual(rootDestination(requiresLaunchSelection: false, activeConnection: nil), .connectionEditor)
     }
 
+    func testSwitchMenuTellsServersOnOneHostApart() async throws {
+        let failed = connection(address: "https://other.example")
+        let desk = connection(address: "https://desk.example")
+        let deskOnOtherPort = connection(address: "https://desk.example:8443")
+        let entries = [desk, deskOnOtherPort].map(SwitchMenuEntry.init)
+
+        XCTAssertEqual(entries.map(\.title), ["desk.example", "desk.example"])
+        XCTAssertEqual(entries.map(\.subtitle), ["https://desk.example", "https://desk.example:8443"])
+        XCTAssertEqual(entries.map(\.id), [desk.id, deskOnOtherPort.id])
+
+        // Choosing an entry opens the server at the address that entry shows.
+        for entry in entries {
+            let model = ConnectionModel(
+                credentialStore: MemoryCredentialStore(
+                    vault: ConnectionVault(activeConnectionID: failed.id, connections: [failed, desk, deskOnOtherPort])
+                ),
+                validator: MockValidator()
+            )
+            _ = try await model.use(connectionID: entry.connection.id.uuidString)
+            XCTAssertEqual(model.activeConnection?.id, entry.id)
+            XCTAssertEqual(model.activeConnection?.address.absoluteString, entry.subtitle)
+        }
+    }
+
     func testUseValidatesBeforeChangingActiveConnection() async throws {
         let first = connection(address: "https://one.example")
         let second = connection(address: "https://two.example")
@@ -339,39 +363,28 @@ final class ConnectionModelTests: XCTestCase {
         XCTAssertEqual(model.vault.connections.first(where: { $0.id == second.id })?.token, "gateway-token-replaced")
     }
 
-    func testUsePreservesMetadataChangedDuringValidation() async throws {
-        for update in ["rename", "clear", "reconnect"] {
-            let first = connection(address: "https://one.example")
-            var second = connection(address: "https://two.example")
-            second.nickname = "Before"
-            let store = MemoryCredentialStore(
-                vault: ConnectionVault(activeConnectionID: first.id, connections: [first, second])
-            )
-            let validator = MockValidator()
-            let model = ConnectionModel(credentialStore: store, validator: validator)
-            var continuation: CheckedContinuation<Void, Never>?
-            validator.checkHandler = { _, _ in
-                await withCheckedContinuation { continuation = $0 }
-            }
-            let switching = Task { try await model.use(connectionID: second.id.uuidString) }
-            while continuation == nil { await Task.yield() }
-            switch update {
-            case "rename":
-                _ = try model.rename(connectionID: second.id.uuidString, nickname: "Studio")
-            case "clear":
-                _ = try model.rename(connectionID: second.id.uuidString, nickname: nil)
-            default:
-                _ = try await model.connect(address: second.address.absoluteString, token: second.token)
-                _ = try await model.use(connectionID: first.id.uuidString)
-            }
-            continuation?.resume()
-            let result = try await switching.value
-            XCTAssertEqual(result.activeConnectionId, second.id.uuidString)
-            XCTAssertEqual(model.activeConnection?.nickname, update == "rename" ? "Studio" : update == "clear" ? nil : "Before")
-            XCTAssertEqual(model.activeConnection?.token, second.token)
-            XCTAssertGreaterThan(try XCTUnwrap(model.activeConnection?.lastConnectedAt), second.lastConnectedAt)
-            XCTAssertEqual(store.vault, model.vault)
+    func testUsePreservesAReconnectMadeDuringValidation() async throws {
+        let first = connection(address: "https://one.example")
+        let second = connection(address: "https://two.example")
+        let store = MemoryCredentialStore(
+            vault: ConnectionVault(activeConnectionID: first.id, connections: [first, second])
+        )
+        let validator = MockValidator()
+        let model = ConnectionModel(credentialStore: store, validator: validator)
+        var continuation: CheckedContinuation<Void, Never>?
+        validator.checkHandler = { _, _ in
+            await withCheckedContinuation { continuation = $0 }
         }
+        let switching = Task { try await model.use(connectionID: second.id.uuidString) }
+        while continuation == nil { await Task.yield() }
+        _ = try await model.connect(address: second.address.absoluteString, token: second.token)
+        _ = try await model.use(connectionID: first.id.uuidString)
+        continuation?.resume()
+        let result = try await switching.value
+        XCTAssertEqual(result.activeConnectionId, second.id.uuidString)
+        XCTAssertEqual(model.activeConnection?.token, second.token)
+        XCTAssertGreaterThan(try XCTUnwrap(model.activeConnection?.lastConnectedAt), second.lastConnectedAt)
+        XCTAssertEqual(store.vault, model.vault)
     }
 
     func testForgetUpdatesActiveConnectionAndDeletesLastVault() throws {
@@ -390,46 +403,45 @@ final class ConnectionModelTests: XCTestCase {
         XCTAssertThrowsError(try model.forget(connectionID: "invalid"))
     }
 
-    func testRenameSetsClearsAndPreservesNicknames() async throws {
-        let saved = connection(address: "https://desk.example")
-        let store = MemoryCredentialStore(
-            vault: ConnectionVault(activeConnectionID: saved.id, connections: [saved])
-        )
-        let validator = MockValidator()
-        let model = ConnectionModel(credentialStore: store, validator: validator)
-
-        let renamed = try model.rename(connectionID: saved.id.uuidString, nickname: "  Studio\n Mac ")
-        XCTAssertEqual(renamed.connections.first?.name, "Studio Mac")
-        XCTAssertEqual(renamed.connections.first?.nickname, "Studio Mac")
-        XCTAssertEqual(store.vault.connections.first?.nickname, "Studio Mac")
-        XCTAssertEqual(store.vault.connections.first?.token, saved.token)
-        XCTAssertTrue(validator.checks.isEmpty)
-
-        _ = try await model.connect(address: "https://desk.example", token: "gateway-token-654321")
-        XCTAssertEqual(model.activeConnection?.name, "Studio Mac")
-        _ = try await model.connect(
-            address: "https://desk.example",
-            token: "gateway-token-654321",
-            nickname: "Desk"
-        )
-        XCTAssertEqual(model.activeConnection?.name, "Desk")
-
-        let cleared = try model.rename(connectionID: saved.id.uuidString, nickname: "   ")
-        XCTAssertEqual(cleared.connections.first?.name, "desk.example")
-        XCTAssertNil(cleared.connections.first?.nickname)
-        XCTAssertThrowsError(try model.rename(connectionID: "invalid", nickname: "Desk"))
-        XCTAssertThrowsError(
-            try model.rename(
-                connectionID: saved.id.uuidString,
-                nickname: String(repeating: "x", count: RemoteConnection.maxNicknameLength + 1)
-            )
-        ) { error in
-            XCTAssertEqual(error as? RemoteConnectionError, .nicknameTooLong)
+    func testAVaultSavedWithNicknamesKeepsEveryConnectionAndDropsTheNicknames() async throws {
+        // What an earlier version wrote to the Keychain.
+        let deskID = UUID()
+        let labID = UUID()
+        let legacy = """
+        {
+          "activeConnectionID": "\(labID.uuidString)",
+          "connections": [
+            {"id": "\(deskID.uuidString)", "address": "https://desk.example",
+             "token": "gateway-token-desk-1", "lastConnectedAt": 700000000, "nickname": "Studio"},
+            {"id": "\(labID.uuidString)", "address": "https://lab.example:8443",
+             "token": "gateway-token-lab-2", "lastConnectedAt": 600000000}
+          ]
         }
+        """
+        let stored = try JSONDecoder().decode(ConnectionVault.self, from: Data(legacy.utf8))
+        let store = MemoryCredentialStore(vault: stored)
+        let model = ConnectionModel(credentialStore: store, validator: MockValidator())
 
-        store.saveError = TestFailure.expected
-        XCTAssertThrowsError(try model.rename(connectionID: saved.id.uuidString, nickname: "Lab"))
-        XCTAssertEqual(model.activeConnection?.name, "desk.example")
+        XCTAssertEqual(model.vault.connections.map(\.id), [deskID, labID])
+        XCTAssertEqual(model.vault.connections.map(\.token), ["gateway-token-desk-1", "gateway-token-lab-2"])
+        XCTAssertEqual(
+            model.vault.connections.map(\.lastConnectedAt),
+            [700_000_000, 600_000_000].map(Date.init(timeIntervalSinceReferenceDate:))
+        )
+        XCTAssertEqual(model.activeConnection?.id, labID)
+        XCTAssertTrue(store.savedVaults.isEmpty)
+
+        let list = model.connectionListPayload()
+        XCTAssertEqual(list.connections.map(\.name), ["desk.example", "lab.example"])
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(list), as: UTF8.self).contains("Studio"))
+
+        // Opening a server saves the vault, which leaves the nickname behind.
+        _ = try await model.use(connectionID: deskID.uuidString)
+        let rewritten = String(decoding: try JSONEncoder().encode(XCTUnwrap(store.savedVaults.last)), as: UTF8.self)
+        XCTAssertTrue(rewritten.contains("gateway-token-desk-1"))
+        XCTAssertTrue(rewritten.contains("gateway-token-lab-2"))
+        XCTAssertFalse(rewritten.contains("nickname"))
+        XCTAssertFalse(rewritten.contains("Studio"))
     }
 
     func testStorageFailuresDoNotPublishUnpersistedState() async {
@@ -462,23 +474,10 @@ final class ConnectionModelTests: XCTestCase {
 }
 
 final class RemoteConnectionTests: XCTestCase {
-    func testNicknameNormalizationMatchesProtocolUnicodeVectors() throws {
-        for value in ["👨‍👩‍👧‍👦", "👩‍💻", "🖥️", "\u{200d}\u{200e}\u{202e}", "\u{0085}"] {
-            XCTAssertEqual(try RemoteConnection.normalizedNickname(value), value)
-        }
-        XCTAssertEqual(try RemoteConnection.normalizedNickname("Desk\u{0000}\u{001f}\u{007f}Mac"), "Desk Mac")
-        XCTAssertNil(try RemoteConnection.normalizedNickname(" \t\n "))
-        XCTAssertNil(try RemoteConnection.normalizedNickname("\u{feff}\u{00a0}\u{2028}"))
-        XCTAssertEqual(try RemoteConnection.normalizedNickname(" \u{200d} "), "\u{200d}")
-        XCTAssertNil(try RemoteConnection.normalizedNickname(nil))
-        XCTAssertEqual(try RemoteConnection.normalizedNickname(String(repeating: "🖥️", count: 32)), String(repeating: "🖥️", count: 32))
-        XCTAssertThrowsError(try RemoteConnection.normalizedNickname(String(repeating: "x", count: 65)))
-    }
-
-    func testDerivedNameActiveLookupAndPayloadEncoding() throws {
+    func testHostnameActiveLookupAndPayloadEncoding() throws {
         let saved = connection(address: "https://Desk.Example:8443")
         let vault = ConnectionVault(activeConnectionID: saved.id, connections: [saved])
-        XCTAssertEqual(saved.name.lowercased(), "desk.example")
+        XCTAssertEqual(saved.hostname.lowercased(), "desk.example")
         XCTAssertEqual(vault.activeConnection, saved)
         XCTAssertNil(ConnectionVault(activeConnectionID: UUID(), connections: [saved]).activeConnection)
 
@@ -487,7 +486,7 @@ final class RemoteConnectionTests: XCTestCase {
             connections: [
                 .init(
                     id: saved.id.uuidString,
-                    name: saved.name,
+                    name: saved.hostname,
                     address: saved.address.absoluteString,
                     active: true,
                     lastConnectedAt: "2024-01-01T00:00:00Z"
@@ -501,18 +500,9 @@ final class RemoteConnectionTests: XCTestCase {
         XCTAssertEqual(summary?["requiresToken"] as? Bool, false)
         XCTAssertNil(summary?["nickname"])
 
-        var nicknamed = saved
-        nicknamed.nickname = "Desk"
-        XCTAssertEqual(nicknamed.name, "Desk")
-        XCTAssertEqual(nicknamed.hostname.lowercased(), "desk.example")
-        let decoded = try JSONDecoder().decode(
-            RemoteConnection.self,
-            from: JSONEncoder().encode(saved)
-        )
-        XCTAssertNil(decoded.nickname)
         XCTAssertEqual(
-            try JSONDecoder().decode(RemoteConnection.self, from: JSONEncoder().encode(nicknamed)),
-            nicknamed
+            try JSONDecoder().decode(RemoteConnection.self, from: JSONEncoder().encode(saved)),
+            saved
         )
     }
 }
@@ -1444,25 +1434,9 @@ final class RemoteWebViewPolicyTests: XCTestCase {
             action: "rename",
             body: ["connectionId": second.id.uuidString, "nickname": "Studio"]
         )
-        XCTAssertEqual(model.vault.connections.first { $0.id == second.id }?.name, "Studio")
         XCTAssertTrue(try XCTUnwrap(scripts.last).contains(#""rename-id", true"#))
-        XCTAssertTrue(try XCTUnwrap(scripts.last).contains(#""nickname":"Studio""#))
+        XCTAssertFalse(try XCTUnwrap(scripts.last).contains("Studio"))
         assertRedactsTokens(try XCTUnwrap(scripts.last), [first.token, second.token])
-
-        await coordinator.handleBridgeRequest(
-            id: "clear-id",
-            action: "rename",
-            body: ["connectionId": second.id.uuidString, "nickname": NSNull()]
-        )
-        XCTAssertNil(model.vault.connections.first { $0.id == second.id }?.nickname)
-        XCTAssertTrue(try XCTUnwrap(scripts.last).contains(#""clear-id", true"#))
-
-        await coordinator.handleBridgeRequest(
-            id: "bad-rename-id",
-            action: "rename",
-            body: ["connectionId": second.id.uuidString, "nickname": 7]
-        )
-        XCTAssertTrue(try XCTUnwrap(scripts.last).contains(#""bad-rename-id", false"#))
 
         await coordinator.handleBridgeRequest(
             id: "forget-id",
@@ -1916,22 +1890,18 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         XCTAssertEqual(loginRequests, 1)
 
         coordinator.synchronizeAuthentication(with: saved)
-        var renamed = saved
-        renamed.nickname = "Studio"
-        coordinator.synchronizeAuthentication(with: renamed)
         await coordinator.authenticationTask?.value
         XCTAssertEqual(loginRequests, 1)
         XCTAssertEqual(state.value, failure)
-        XCTAssertEqual(coordinator.requestedConnection, renamed)
 
         state.value = .retrying(UUID())
-        coordinator.synchronizeAuthentication(with: renamed)
-        coordinator.synchronizeAuthentication(with: renamed)
+        coordinator.synchronizeAuthentication(with: saved)
+        coordinator.synchronizeAuthentication(with: saved)
         await coordinator.authenticationTask?.value
         XCTAssertEqual(loginRequests, 2)
         XCTAssertEqual(state.value, failure)
 
-        var reconnected = renamed
+        var reconnected = saved
         reconnected.lastConnectedAt = saved.lastConnectedAt.addingTimeInterval(1)
         coordinator.synchronizeAuthentication(with: reconnected)
         await coordinator.authenticationTask?.value
@@ -1966,7 +1936,7 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         withExtendedLifetime(webView) {}
     }
 
-    func testNicknameUpdatesPreserveReadyAndInFlightAuthentication() async throws {
+    func testMetadataUpdatesPreserveReadyAndInFlightAuthentication() async throws {
         let (coordinator, state) = makeCoordinator(initialState: .ready)
         coordinator.beginAuthenticationState(for: saved)
         coordinator.authenticatedConnection = saved
@@ -1974,30 +1944,29 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         let attempt = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
         coordinator.authenticationTask = attempt
         defer { coordinator.teardown() }
-        var renamed = saved
-        renamed.nickname = "Studio"
-        renamed.lastConnectedAt = .now
-        coordinator.synchronizeAuthentication(with: renamed)
+        var refreshed = saved
+        refreshed.lastConnectedAt = .now
+        coordinator.synchronizeAuthentication(with: refreshed)
         XCTAssertEqual(state.value, .ready)
         XCTAssertFalse(attempt.isCancelled)
-        XCTAssertEqual(coordinator.authenticatedConnection, renamed)
-        XCTAssertEqual(coordinator.requestedConnection, renamed)
+        XCTAssertEqual(coordinator.authenticatedConnection, refreshed)
+        XCTAssertEqual(coordinator.requestedConnection, refreshed)
 
         // Metadata updates while login is pending must not cancel that attempt.
         coordinator.beginAuthenticationState(for: saved)
-        coordinator.synchronizeAuthentication(with: renamed)
+        coordinator.synchronizeAuthentication(with: refreshed)
         XCTAssertEqual(state.value, .loading)
         XCTAssertFalse(attempt.isCancelled)
-        XCTAssertEqual(coordinator.requestedConnection, renamed)
+        XCTAssertEqual(coordinator.requestedConnection, refreshed)
 
         // Changing any authentication field still starts a new attempt.
         for changed in [
-            connection(id: renamed.id, address: renamed.address.absoluteString, token: "replacement-token-123456"),
-            connection(id: renamed.id, address: "https://other.example", token: renamed.token),
-            connection(address: renamed.address.absoluteString, token: renamed.token),
+            connection(id: refreshed.id, address: refreshed.address.absoluteString, token: "replacement-token-123456"),
+            connection(id: refreshed.id, address: "https://other.example", token: refreshed.token),
+            connection(address: refreshed.address.absoluteString, token: refreshed.token),
         ] {
-            coordinator.beginAuthenticationState(for: renamed)
-            coordinator.authenticatedConnection = renamed
+            coordinator.beginAuthenticationState(for: refreshed)
+            coordinator.authenticatedConnection = refreshed
             state.value = .ready
             coordinator.synchronizeAuthentication(with: changed)
             XCTAssertEqual(coordinator.requestedConnection, changed)
@@ -2017,9 +1986,8 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         coordinator.handleNavigationError(URLError(.cannotConnectToHost))
         let failure = state.value
 
-        // Ordinary view updates and nickname changes must not retry a failure.
+        // Ordinary view updates must not retry a failure.
         coordinator.synchronizeAuthentication(with: saved)
-        _ = try model.rename(connectionID: saved.id.uuidString, nickname: "Studio")
         coordinator.synchronizeAuthentication(with: try XCTUnwrap(model.activeConnection))
         XCTAssertEqual(state.value, failure)
         XCTAssertNil(coordinator.authenticationTask)
@@ -2036,44 +2004,38 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         await coordinator.authenticationTask?.value
     }
 
-    func testRenameAndClearPreserveSuspendedReadinessPoll() async throws {
-        for nickname in ["Studio", nil] as [String?] {
-            var original = saved
-            original.nickname = "Before"
-            let store = MemoryCredentialStore(vault: ConnectionVault(activeConnectionID: original.id, connections: [original]))
-            let model = ConnectionModel(credentialStore: store, validator: MockValidator())
-            let (coordinator, state) = makeCoordinator(model: model)
-            defer { coordinator.teardown() }
-            coordinator.beginAuthenticationState(for: original)
-            coordinator.readinessCheckDelay = .zero
-            var continuation: CheckedContinuation<Any?, Error>?
-            var checks = 0
-            coordinator.javaScriptEvaluator = { _ in
-                checks += 1
-                if checks == 1 {
-                    return try await withCheckedThrowingContinuation { continuation = $0 }
-                }
-                return true
+    func testMetadataUpdatesPreserveASuspendedReadinessPoll() async throws {
+        let (coordinator, state) = makeCoordinator()
+        defer { coordinator.teardown() }
+        coordinator.beginAuthenticationState(for: saved)
+        coordinator.readinessCheckDelay = .zero
+        var continuation: CheckedContinuation<Any?, Error>?
+        var checks = 0
+        coordinator.javaScriptEvaluator = { _ in
+            checks += 1
+            if checks == 1 {
+                return try await withCheckedThrowingContinuation { continuation = $0 }
             }
-            coordinator.navigationDidFinish(at: original.address)
-            while continuation == nil { await Task.yield() }
-            let poll = try XCTUnwrap(coordinator.readinessTask)
-            _ = try model.rename(connectionID: original.id.uuidString, nickname: nickname)
-            let updated = try XCTUnwrap(model.activeConnection)
-            coordinator.synchronizeAuthentication(with: updated)
-            XCTAssertFalse(poll.isCancelled)
-            XCTAssertNil(coordinator.authenticationTask)
-            XCTAssertEqual(state.value, .loading)
-            XCTAssertEqual(coordinator.requestedConnection, updated)
-            continuation?.resume(returning: true)
-            await poll.value
-            XCTAssertEqual(checks, 2)
-            XCTAssertEqual(state.value, .ready)
-            XCTAssertEqual(coordinator.authenticatedConnection, updated)
+            return true
         }
+        coordinator.navigationDidFinish(at: saved.address)
+        while continuation == nil { await Task.yield() }
+        let poll = try XCTUnwrap(coordinator.readinessTask)
+        var updated = saved
+        updated.lastConnectedAt = .now
+        coordinator.synchronizeAuthentication(with: updated)
+        XCTAssertFalse(poll.isCancelled)
+        XCTAssertNil(coordinator.authenticationTask)
+        XCTAssertEqual(state.value, .loading)
+        XCTAssertEqual(coordinator.requestedConnection, updated)
+        continuation?.resume(returning: true)
+        await poll.value
+        XCTAssertEqual(checks, 2)
+        XCTAssertEqual(state.value, .ready)
+        XCTAssertEqual(coordinator.authenticatedConnection, updated)
     }
 
-    func testBridgeRenameSetsAndClearsMetadataWithoutReloading() async throws {
+    func testBridgeRenameAnswersWithTheUnchangedListWithoutReloading() async throws {
         let store = MemoryCredentialStore(vault: ConnectionVault(activeConnectionID: saved.id, connections: [saved]))
         let validator = MockValidator()
         let model = ConnectionModel(credentialStore: store, validator: validator)
@@ -2081,56 +2043,44 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         coordinator.beginAuthenticationState(for: saved)
         coordinator.authenticatedConnection = saved
         state.value = .ready
-        let webView = WKWebView()
-        coordinator.webView = webView
-        // A real WKWebView draft must survive the native metadata update.
-        webView.loadHTMLString("<textarea id='draft'>Unsent draft</textarea>", baseURL: nil)
-        var draftLoaded = false
-        for _ in 0..<100 {
-            if let value = try? await webView.evaluateJavaScript("document.getElementById('draft')?.value"),
-               value as? String == "Unsent draft" {
-                draftLoaded = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertTrue(draftLoaded)
         var loads = 0
         coordinator.requestLoader = { _, _ in loads += 1 }
         var scripts: [String] = []
         coordinator.javaScriptEvaluator = { scripts.append($0); return nil }
         defer { coordinator.teardown() }
 
-        for (index, nickname) in ["Studio" as Any?, NSNull(), nil].enumerated() {
-            // Restore a nickname so both null and missing test a real clear.
-            _ = try model.rename(connectionID: saved.id.uuidString, nickname: "Before")
-            var body: [String: Any] = ["connectionId": saved.id.uuidString]
-            if let nickname { body["nickname"] = nickname }
-            await coordinator.handleBridgeRequest(id: "rename-\(index)", action: "rename", body: body)
-            let active = try XCTUnwrap(model.activeConnection)
-            coordinator.synchronizeAuthentication(with: active)
-            XCTAssertEqual(active.nickname, index == 0 ? "Studio" : nil)
-            XCTAssertEqual(store.vault.activeConnection?.nickname, active.nickname)
-            XCTAssertTrue(try XCTUnwrap(scripts.last).contains("\"rename-\(index)\", true"))
-            XCTAssertFalse(try XCTUnwrap(scripts.last).contains(saved.token))
-            XCTAssertEqual(state.value, .ready)
-            XCTAssertEqual(coordinator.authenticatedConnection, active)
-            XCTAssertNil(coordinator.authenticationTask)
-            XCTAssertEqual(loads, 0)
-            let draft = try await webView.evaluateJavaScript("document.getElementById('draft')?.value")
-            XCTAssertEqual(draft as? String, "Unsent draft")
+        // Parsed, because the encoder does not promise an order for the keys.
+        func lastList() throws -> NSDictionary {
+            let script = try XCTUnwrap(scripts.last)
+            let prefix = #"window.__orkestratorNativeConnectionReply("same-id", true, "#
+            XCTAssertTrue(script.hasPrefix(prefix))
+            let json = Data(script.dropFirst(prefix.count).dropLast().utf8)
+            return try XCTUnwrap(try JSONSerialization.jsonObject(with: json) as? NSDictionary)
         }
+
+        await coordinator.handleBridgeRequest(id: "same-id", action: "list", body: [:])
+        let list = try lastList()
+        let id = saved.id.uuidString
         for body in [
-            ["nickname": "Desk"],
-            ["connectionId": saved.id.uuidString, "nickname": 7],
-            ["connectionId": "invalid", "nickname": "Desk"],
+            ["connectionId": id, "nickname": "Studio"],
+            ["connectionId": id, "nickname": NSNull()],
+            ["connectionId": id],
+            // Longer than the 64 characters earlier versions of the app accepted.
+            ["connectionId": id, "nickname": String(repeating: "x", count: 200)],
+            [:],
         ] as [[String: Any]] {
-            await coordinator.handleBridgeRequest(id: "bad-rename", action: "rename", body: body)
-            XCTAssertTrue(try XCTUnwrap(scripts.last).contains(#""bad-rename", false"#))
+            await coordinator.handleBridgeRequest(id: "same-id", action: "rename", body: body)
+            coordinator.synchronizeAuthentication(with: try XCTUnwrap(model.activeConnection))
+            XCTAssertEqual(try lastList(), list)
+            XCTAssertFalse(try XCTUnwrap(scripts.last).contains("nickname"))
         }
+        XCTAssertEqual(scripts.count, 6)
+        XCTAssertTrue(store.savedVaults.isEmpty)
         XCTAssertTrue(validator.checks.isEmpty)
-        XCTAssertEqual(model.activeConnection?.token, saved.token)
-        withExtendedLifetime(webView) {}
+        XCTAssertEqual(model.activeConnection, saved)
+        XCTAssertEqual(state.value, .ready)
+        XCTAssertNil(coordinator.authenticationTask)
+        XCTAssertEqual(loads, 0)
     }
 
     func testViewUpdatesRetryEagerlyAndYieldToBridgeSwitches() async {

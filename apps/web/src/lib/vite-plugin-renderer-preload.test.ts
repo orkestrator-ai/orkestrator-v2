@@ -5,10 +5,10 @@ import {
   rendererPreloadTags,
 } from "../../vite-plugin-renderer-preload";
 
-const chunk = (fileName: string, imports: string[], facadeModuleId: string | null = null) => ({
+const chunk = (fileName: string, imports: string[], ...moduleIds: string[]) => ({
   type: "chunk" as const,
   fileName,
-  facadeModuleId,
+  moduleIds,
   imports,
 });
 
@@ -19,6 +19,8 @@ const bundle = {
   "assets/renderer-entry-c.js": chunk(
     "assets/renderer-entry-c.js",
     ["assets/react-d.js", "assets/logger-b.js", "assets/app-e.js"],
+    // A chunk group may hold the entry among other modules.
+    "/w/apps/web/src/App.tsx",
     "/w/apps/web/src/renderer-entry.tsx",
   ),
   "assets/react-d.js": chunk("assets/react-d.js", []),

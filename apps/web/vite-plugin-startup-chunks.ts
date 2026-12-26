@@ -27,7 +27,9 @@ import { RENDERER_ENTRY_MODULE } from "./vite-plugin-renderer-preload";
  *   imports these two chunks, so they hold nothing only the renderer needs:
  *   App's modules and stores still evaluate after the connection is ready);
  * - `startup-vendor`: renderer-only modules under `node_modules`;
- * - `startup-app`: the other renderer-only modules.
+ * - `startup-app`: the other renderer-only modules, `renderer-entry.tsx`
+ *   included: on its own it was a one-kilobyte round trip, and Rolldown lets
+ *   `import()` load the group's chunk in its place.
  *
  * The shared modules are split by origin so that no third-party chunk
  * imports a first-party one (network-bytes ticket 3006). Rolldown writes the
@@ -36,7 +38,7 @@ import { RENDERER_ENTRY_MODULE } from "./vite-plugin-renderer-preload";
  * renamed by every first-party change, and with it Monaco and every other
  * library chunk that imports it.
  *
- * Entry modules stay out of the groups, including the module scripts an
+ * Build entries stay out of the groups, including the module scripts an
  * HTML entry loads (`main.tsx`), so the document keeps starting from its own
  * entry chunk. Vite may still replace an HTML entry chunk that Rolldown
  * empties with module scripts, and the guard follows those. A module that tree-shaking leaves solely
@@ -57,18 +59,23 @@ export const STARTUP_GROUPS = [
 export type StartupGroup = (typeof STARTUP_GROUPS)[number];
 
 /**
- * The most chunks the startup closure may ship as: the HTML entry, the
- * renderer entry, the four groups and Rolldown's runtime helper (which
- * Rolldown 1.2 always emits as a chunk of its own; no group can capture it).
- * A new chunk here is a new round trip on every cold load. It was six until
- * `startup-shared-vendor` (network-bytes ticket 3006) traded one round trip
- * for vendor chunk names that survive a release.
+ * The most chunks the startup closure may ship as: the HTML entry, the four
+ * groups and Rolldown's runtime helper (which Rolldown always emits as a chunk
+ * of its own; no group can capture it). A new chunk here is a new round trip on
+ * every cold load.
  */
-export const STARTUP_CHUNK_LIMIT = 7;
+export const STARTUP_CHUNK_LIMIT = 6;
+
+/**
+ * The same limit for a wide window, which also fetches the workspace shell's
+ * one chunk before its first render (`vite-plugin-renderer-preload.ts`). It is
+ * the limit every window had while startup held the toolbar and workspace.
+ */
+export const WIDE_STARTUP_CHUNK_LIMIT = 7;
 
 /**
  * The most JavaScript the startup closure may ship, in bytes before
- * compression. Measured at 2,315,210 bytes once the toolbar and workspace left
+ * compression. Measured at 2,314,758 bytes once the toolbar and workspace left
  * it (network-bytes ticket 3005); like the source budget in
  * `src/startup-closure.test.ts`, it only goes down.
  */
@@ -77,7 +84,7 @@ export const STARTUP_OUTPUT_BUDGET = 2_400_000;
 /**
  * The same limit for a wide window, which also preloads the toolbar and
  * workspace (`vite-plugin-renderer-preload.ts`). It is the budget the startup
- * closure had while it held them; measured at 2,581,765 bytes.
+ * closure had while it held them; measured at 2,580,869 bytes.
  */
 export const WIDE_STARTUP_OUTPUT_BUDGET = 2_700_000;
 
@@ -95,8 +102,8 @@ export interface StartupClosures {
   /** Static closure of the renderer entry. */
   renderer: ReadonlySet<string>;
   /**
-   * The entry modules themselves, which keep their own chunks: each build
-   * entry, the module scripts an HTML entry loads, and the renderer entry.
+   * The modules that keep the entry chunk: each build entry and the module
+   * scripts an HTML entry loads.
    */
   entries: ReadonlySet<string>;
 }
@@ -149,7 +156,7 @@ export function startupClosures(
   return {
     boot: staticClosure(bootEntries, getModuleInfo),
     renderer: staticClosure([rendererEntry], getModuleInfo),
-    entries: new Set([...bootEntries, ...htmlScripts, rendererEntry]),
+    entries: new Set([...bootEntries, ...htmlScripts]),
   };
 }
 
@@ -232,7 +239,9 @@ export function inspectStartupBundle(
     if (item.type !== "chunk") continue;
     chunks.set(item.fileName, item);
     if (item.isEntry) bootRoots.push(item.fileName);
-    if (normalize(item.facadeModuleId ?? "").endsWith(suffix)) rendererRoots.push(item.fileName);
+    if (item.moduleIds.some((id) => normalize(id).endsWith(suffix))) {
+      rendererRoots.push(item.fileName);
+    }
     const group = STARTUP_GROUPS.find((name) => name === item.name);
     if (!group) continue;
     (groups[group] ??= []).push(item.fileName);

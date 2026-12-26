@@ -8,7 +8,7 @@ import Foundation
 /// cache is deleted, and inside it every record that is not a hashed interface
 /// file. WebKit does not document this layout, so whatever is not recognised is
 /// deleted, and a store that cannot be cleaned is not used.
-struct InterfaceStoreFiles {
+struct InterfaceStoreFiles: Sendable {
     /// About four complete interface builds.
     static let sizeLimit = 96 * 1024 * 1024
     private static let cacheDirectory = "NetworkCache"
@@ -18,6 +18,13 @@ struct InterfaceStoreFiles {
     /// omits the bundle identifier that the simulator's path has.
     let storeRoots: [URL]
     var sizeLimit = Self.sizeLimit
+    /// Replaced only by tests, to make it fail.
+    var setExcludedFromBackup: @Sendable (URL) throws -> Void = { directory in
+        var directory = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+    }
 
     static func production(identifier: UUID) -> InterfaceStoreFiles {
         let webKit = URL.libraryDirectory.appending(path: "WebKit")
@@ -40,8 +47,10 @@ struct InterfaceStoreFiles {
     }
 
     /// Leaves only hashed interface files of `origins` (of any HTTPS origin when
-    /// nil, because the saved servers could not be read). Call it only while no
-    /// web view uses the store. False when private data may be left behind.
+    /// nil: the saved servers could not be read, so the store must not be used
+    /// until a clean with their list), the most recently used ones up to the
+    /// limit. Call it only while no web view uses the store. False when private
+    /// data may be left behind.
     func clean(keeping origins: Set<String>?) -> Bool {
         directories.allSatisfy { directory in
             do {
@@ -50,9 +59,8 @@ struct InterfaceStoreFiles {
                     try fileManager.removeItem(at: child)
                 }
                 try cleanCache(in: directory) { origins?.contains($0) ?? true }
-                let cache = directory.appending(path: Self.cacheDirectory)
-                if size(of: cache) > sizeLimit { try fileManager.removeItem(at: cache) }
-                excludeFromBackup(directory)
+                try trim(directory)
+                try excludeFromBackup(directory)
                 return true
             } catch {
                 try? fileManager.removeItem(at: directory)
@@ -69,17 +77,56 @@ struct InterfaceStoreFiles {
         }
     }
 
-    /// The store holds page storage while the app runs, which must not reach a
-    /// device backup.
-    func excludeFromBackup() {
-        directories.forEach(excludeFromBackup)
+    /// Deletes the least recently used files until the rest fit the limit. Safe
+    /// while WebKit is running, like `remove(origin:)`.
+    func trim() {
+        for directory in directories { try? trim(directory) }
     }
 
-    private func excludeFromBackup(_ directory: URL) {
-        var directory = directory
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? directory.setResourceValues(values)
+    /// The store holds page storage while the app runs, which must not reach a
+    /// device backup. False unless the store was found and says it is left out.
+    func excludeFromBackup() -> Bool {
+        let directories = directories
+        return !directories.isEmpty && directories.allSatisfy { (try? excludeFromBackup($0)) != nil }
+    }
+
+    private func excludeFromBackup(_ directory: URL) throws {
+        try setExcludedFromBackup(directory)
+        // A new URL, because one caches the values it was given.
+        let written = try URL(filePath: directory.path, directoryHint: .isDirectory)
+            .resourceValues(forKeys: [.isExcludedFromBackupKey])
+        guard written.isExcludedFromBackup == true else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    /// WebKit sets a record's modification date when it uses the record, at most
+    /// once an hour.
+    private func trim(_ directory: URL) throws {
+        let cache = directory.appending(path: Self.cacheDirectory)
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        var records: [(file: URL, body: URL, size: Int, used: Date)] = []
+        for version in try children(of: cache) {
+            let files = fileManager.enumerator(
+                at: version.appending(path: "Records"), includingPropertiesForKeys: Array(keys)
+            )
+            while let file = files?.nextObject() as? URL {
+                guard !file.lastPathComponent.hasSuffix("-blob"),
+                      let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true
+                else { continue }
+                let body = file.deletingLastPathComponent().appending(path: file.lastPathComponent + "-blob")
+                let bodySize = (try? body.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                records.append((
+                    file, body, (values.fileSize ?? 0) + bodySize, values.contentModificationDate ?? .distantPast
+                ))
+            }
+        }
+        var total = records.reduce(0) { $0 + $1.size }
+        guard total > sizeLimit else { return }
+        for record in records.sorted(by: { $0.used < $1.used }) where total > sizeLimit {
+            try removeIfPresent(record.file)
+            try removeIfPresent(record.body)
+            total -= record.size
+        }
+        for version in try children(of: cache) { try removeOrphanedBodies(in: version) }
     }
 
     /// `NetworkCache/Version N/{Records/<partition>/<type>/<hash>[-blob], Blobs, salt}`.
@@ -98,12 +145,14 @@ struct InterfaceStoreFiles {
                 default: try removeIfPresent(item)
                 }
             }
-            // A blob's body is linked from its record; one link left is an orphan.
-            let blobs = version.appending(path: "Blobs")
-            guard fileManager.fileExists(atPath: blobs.path) else { continue }
-            for blob in try children(of: blobs) where linkCount(of: blob) < 2 {
-                try removeIfPresent(blob)
-            }
+            try removeOrphanedBodies(in: version)
+        }
+    }
+
+    /// A blob's body is linked from its record; one link left is an orphan.
+    private func removeOrphanedBodies(in version: URL) throws {
+        for blob in try children(of: version.appending(path: "Blobs")) where linkCount(of: blob) < 2 {
+            try removeIfPresent(blob)
         }
     }
 
@@ -167,7 +216,7 @@ struct InterfaceStoreFiles {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
     }
 
-    /// WebKit may delete a file itself while `remove(origin:)` runs.
+    /// WebKit may delete a file itself while `remove(origin:)` or `trim` runs.
     private func removeIfPresent(_ url: URL) throws {
         do {
             try fileManager.removeItem(at: url)
@@ -177,16 +226,5 @@ struct InterfaceStoreFiles {
     private func linkCount(of url: URL) -> Int {
         let attributes = try? fileManager.attributesOfItem(atPath: url.path)
         return (attributes?[.referenceCount] as? NSNumber)?.intValue ?? 0
-    }
-
-    /// Bytes on disk; a blob and its record are two links to one file.
-    private func size(of directory: URL) -> Int {
-        let enumerator = fileManager.enumerator(at: directory, includingPropertiesForKeys: nil)
-        var total = 0
-        while let file = enumerator?.nextObject() as? URL {
-            guard !file.lastPathComponent.hasSuffix("-blob") else { continue }
-            total += (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        }
-        return total
     }
 }

@@ -13,14 +13,15 @@ type BundleEntry =
   | {
       type: "chunk";
       fileName: string;
-      facadeModuleId: string | null;
+      moduleIds: readonly string[];
       imports: readonly string[];
     }
   | { type: "asset"; fileName: string };
 
 /**
- * The renderer entry's chunk and every chunk it imports statically, entry
- * first. Dynamic imports are left out: they load on demand, after the first
+ * The chunk holding the renderer entry and every chunk it imports statically,
+ * that chunk first. A chunk group may hold the entry with other modules, so it
+ * is found by what it contains. Dynamic imports are left out: they load on demand, after the first
  * render. Throws when the bundle has no renderer entry chunk, so a rename
  * cannot silently drop the preload.
  */
@@ -34,7 +35,7 @@ export function rendererPreloadFiles(
   for (const item of Object.values(bundle)) {
     if (item.type !== "chunk") continue;
     chunks.set(item.fileName, item);
-    if (item.facadeModuleId?.replaceAll("\\", "/").endsWith(suffix)) entry = item;
+    if (item.moduleIds.some((id) => id.replaceAll("\\", "/").endsWith(suffix))) entry = item;
   }
   if (!entry) throw new Error(`The build has no chunk for ${entryModule} to preload`);
   const closure: string[] = [];

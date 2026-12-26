@@ -377,7 +377,9 @@ ephemeral. The ephemeral session is a recorded decision in the iOS README, so
 this needs a security review, and whether WebKit lets the two be separated
 was not verified.
 
-**Done 2026-12-26** ([3005](../../plans/network-bytes/3005-ios-persistent-asset-cache.md)).
+**Built 2026-12-26** ([3005](../../plans/network-bytes/3005-ios-persistent-asset-cache.md)),
+except that an app ended within a second or two of loading its files requests
+them again.
 WebKit does not separate them well enough alone; see
 [renderer security](../architecture/renderer-security.md#what-the-ios-app-keeps-between-launches).
 

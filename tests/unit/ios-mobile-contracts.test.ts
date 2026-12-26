@@ -249,10 +249,19 @@ describe("iOS UI and WebKit security contracts", () => {
     const view = read("apps/ios/OrkestratorMobile/Views/RemoteWebView.swift");
     const cache = read("apps/ios/OrkestratorMobile/Storage/InterfaceCache.swift");
     const app = read("apps/ios/OrkestratorMobile/OrkestratorMobileApp.swift");
-    expect(view).toContain("interfaceCache.configure(configuration)");
+    expect(view).toContain(
+      "interfaceCache.configure(configuration, savedAddresses: model.readSavedAddresses)",
+    );
     expect(view).not.toContain("websiteDataStore =");
     expect(cache).toContain("configuration.websiteDataStore = .nonPersistent()");
     expect(app).toContain("InterfaceCache.shared.cleanForLaunch(");
+  });
+
+  test("the app and the page name the limited-connection flag alike", () => {
+    const flag = "window.__orkestratorReducedDataUse";
+    const view = read("apps/ios/OrkestratorMobile/Views/RemoteWebView.swift");
+    expect(view).toContain(`"${flag} = \\(isLimited);"`);
+    expect(read("apps/web/src/lib/idle-preload.ts")).toContain(`${flag} === true`);
   });
 
   test("WebKit bridge is origin-scoped and torn down authoritatively", () => {

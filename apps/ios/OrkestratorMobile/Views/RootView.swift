@@ -4,7 +4,7 @@ struct RootView: View {
     @EnvironmentObject private var model: ConnectionModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var webState: WebViewState = .loading
-    @ObservedObject private var interfaceCache = InterfaceCache.shared
+    @ObservedObject var interfaceCache = InterfaceCache.shared
     var configureWebView: ((RemoteWebView.Coordinator) -> Void)?
 
     var body: some View {
@@ -17,9 +17,14 @@ struct RootView: View {
                 LaunchConnectionPickerView()
             case .remote(let connection):
                 ZStack {
-                    RemoteWebView(connection: connection, state: $webState, configureCoordinator: configureWebView)
+                    RemoteWebView(
+                        connection: connection,
+                        state: $webState,
+                        interfaceCache: interfaceCache,
+                        configureCoordinator: configureWebView
+                    )
                         // A web view keeps the store it was made with.
-                        .id(interfaceCache.isUsable)
+                        .id(interfaceCache.webViewID)
                         .environmentObject(model)
                         .ignoresSafeArea(.container, edges: .bottom)
 
@@ -56,6 +61,7 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.retryVaultReadIfFailed() }
+            if phase != .inactive { interfaceCache.appMoved(toBackground: phase == .background) }
         }
         .modifier(PrivacyCover())
     }

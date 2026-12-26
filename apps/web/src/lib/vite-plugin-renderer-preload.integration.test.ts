@@ -3,7 +3,16 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Manifest } from "vite";
-import { WIDE_STARTUP_OUTPUT_BUDGET } from "../../vite-plugin-startup-chunks";
+import {
+  rendererEntryKey,
+  startupKeys,
+  staticClosure,
+  wideStartupKeys,
+} from "../../scripts/build-size-report";
+import {
+  WIDE_STARTUP_CHUNK_LIMIT,
+  WIDE_STARTUP_OUTPUT_BUDGET,
+} from "../../vite-plugin-startup-chunks";
 
 test("the built startup document preloads the renderer's static closure after its CSP", async () => {
   const web = resolve(import.meta.dir, "../..");
@@ -40,15 +49,8 @@ test("the built startup document preloads the renderer's static closure after it
       readFile(join(out, ".vite/manifest.json"), "utf8"),
     ]);
     const manifest = JSON.parse(manifestJson) as Manifest;
-    const closure = new Set<string>();
-    const visit = (key: string) => {
-      const entry = manifest[key];
-      if (!entry) throw new Error(`Production manifest has no entry for ${key}`);
-      if (closure.has(entry.file)) return;
-      closure.add(entry.file);
-      for (const dependency of entry.imports ?? []) visit(dependency);
-    };
-    visit("src/renderer-entry.tsx");
+    const files = (keys: Iterable<string>) => new Set([...keys].map((key) => manifest[key]!.file));
+    const closure = files(staticClosure(manifest, [rendererEntryKey(manifest)]));
     expect(closure.size).toBeGreaterThan(1);
 
     const page = new DOMParser().parseFromString(html, "text/html");
@@ -84,14 +86,23 @@ test("the built startup document preloads the renderer's static closure after it
       if (href !== startupScript) expect(hrefs).toContain(href);
     }
 
-    // Everything the document names is what a wide window downloads to start.
+    // The links a phone skips are the workspace's own files, all of them and
+    // no other: a phone fetches every link that has no condition.
+    const startup = files(startupKeys(manifest));
+    const wideStartup = files(wideStartupKeys(manifest));
     const wideOnly = preloads.filter((link) => link.hasAttribute("media"));
+    expect(wideOnly.map((link) => link.getAttribute("href")).sort()).toEqual(
+      [...wideStartup.difference(startup)].map((file) => `./${file}`).sort(),
+    );
     expect(wideOnly.length).toBeGreaterThan(0);
     for (const link of wideOnly) {
       expect(link.getAttribute("media")).toBe("not all and (max-width: 767px)");
-      expect(closure.has(link.getAttribute("href")!.slice(2))).toBe(false);
     }
-    const sizes = [startupScript, ...hrefs].map((href) => Bun.file(join(out, href!)).size);
+    // Everything the document names is what a wide window downloads to start.
+    const named = [startupScript, ...hrefs];
+    expect(new Set(named)).toEqual(new Set([...wideStartup].map((file) => `./${file}`)));
+    expect(named.length).toBeLessThanOrEqual(WIDE_STARTUP_CHUNK_LIMIT);
+    const sizes = named.map((href) => Bun.file(join(out, href!)).size);
     expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(
       WIDE_STARTUP_OUTPUT_BUDGET,
     );

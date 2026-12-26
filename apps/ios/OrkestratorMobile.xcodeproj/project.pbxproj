@@ -35,6 +35,7 @@
 		A1000000000000000000001D /* InterfaceCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001D /* InterfaceCache.swift */; };
 		A1000000000000000000001E /* NetworkPathMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001E /* NetworkPathMonitor.swift */; };
 		A1000000000000000000001F /* InterfaceCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001F /* InterfaceCacheTests.swift */; };
+		A10000000000000000000020 /* CacheableServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000020 /* CacheableServer.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -79,6 +80,7 @@
 		A2000000000000000000001D /* InterfaceCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceCache.swift; sourceTree = "<group>"; };
 		A2000000000000000000001E /* NetworkPathMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkPathMonitor.swift; sourceTree = "<group>"; };
 		A2000000000000000000001F /* InterfaceCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceCacheTests.swift; sourceTree = "<group>"; };
+		A20000000000000000000020 /* CacheableServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CacheableServer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -196,6 +198,7 @@
 				A20000000000000000000016 /* index.css */,
 				A20000000000000000000015 /* TerminalFontTests.swift */,
 				A2000000000000000000001F /* InterfaceCacheTests.swift */,
+				A20000000000000000000020 /* CacheableServer.swift */,
 			);
 			path = OrkestratorMobileTests;
 			sourceTree = "<group>";
@@ -329,6 +332,7 @@
 				A10000000000000000000011 /* BridgeConsentTests.swift in Sources */,
 				A10000000000000000000015 /* TerminalFontTests.swift in Sources */,
 				A1000000000000000000001F /* InterfaceCacheTests.swift in Sources */,
+				A10000000000000000000020 /* CacheableServer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

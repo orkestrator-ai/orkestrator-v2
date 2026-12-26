@@ -335,28 +335,49 @@ keep it to that promise:
   to a request that carries `Cache-Control: no-store`. `InterfaceCacheRules`
   loads declarative rules, as a `WKWebExtension` the app writes itself and that
   has no script, which set that header on every request except a
-  `/assets/<name>-<hash>.<ext>` file of a saved HTTPS origin. That covers
-  documents, preview frames, redirects, API calls, media and dedicated workers.
+  `/assets/<name>-<hash>.<ext>` file of the one HTTPS server being opened. That
+  covers documents, preview frames, redirects, API calls, media and dedicated
+  workers. Other saved servers get no exception, because a service preview may
+  answer at their address by now. Opening another server replaces the rules, and
+  forgetting this one withdraws them.
   Shared workers bypass the rules, so a user script removes `SharedWorker` in
   every frame.
 - **Nothing loads before the rules apply.** WebKit compiles them after `load`
   returns and does not say when it is done, so the app asks for a `.invalid`
-  address they block and waits for that refusal.
+  address they block and waits for that refusal, at most five seconds in all.
+  This comes before the login, so a page that falls back to the ephemeral store
+  signs in once.
 - **Every launch cleans the store before WebKit opens it.**
   `InterfaceStoreFiles` works from an allowlist: it deletes everything outside
   the HTTP cache, and in it every record that is not a hashed file of a saved
-  server. The store is emptied above 96 MB and is left out of backups. A new web
-  view in the same process also clears every other data type first.
+  server. If the saved servers cannot be read, the store stays closed until they
+  can be and it has been cleaned with them. A new web view in the same process
+  waits for the one before it to be gone and clears every other data type first.
 - **It fails closed.** WebKit does not document the store's layout. A store
-  that cannot be found or cleaned, or rules that cannot be confirmed, give the
-  ephemeral store for that process. So does iOS before 18.4, which has no
-  extension API.
+  that cannot be found, cleaned or marked as left out of backups (the mark is
+  read back), or rules that cannot be confirmed, give the ephemeral store for
+  that process. The next launch tries again. iOS before 18.4 has no extension
+  API and always uses the ephemeral store.
+
+The files take at most 96 MB. At each launch and every minute while the app
+runs, the least recently used ones above that are deleted.
 
 Forgetting a server removes its files at once and six more times, three seconds
 apart: WebKit writes what the closing page loaded some seconds late. The next
-launch removes anything still left.
+launch removes anything still left. If the server is open, its web view is
+replaced, which ends the page and clears its page storage. If another server's
+page is open, that page stays, and the web view is replaced only if the
+forgotten server is opened again.
 
-**Known limits.** Between closing the app and its next launch, the last
+**Known limits.** WebKit writes a file about a second after loading it
+(measured on simulators), and offers no way to hurry it. The app asks iOS for
+five more seconds when it leaves the screen, so a short visit normally keeps its
+files; that has not been checked on a device. An app that is ended within a
+second or two of loading them, by a crash or a force quit, requests the missing
+ones again at the next launch. A cache the app writes itself would avoid that
+but cannot serve the page (scheme handler, below).
+
+Between closing the app and its next launch, the last
 session's page storage is still in the app's private container; the launch
 deletes it before any page can read it. The gateway's cookie is a session
 cookie, which WebKit never writes to disk.

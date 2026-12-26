@@ -11,11 +11,13 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  * - `monaco-languages`: Monaco's tokenizer definitions, about eighty grammars
  *   of 1 to 10 KB each, become one chunk that the first file editor loads.
  * - `image-viewer`: the gallery and the shared image controls ship together.
- * - `workspace-vendor` and `workspace-app`: everything the workspace shell loads
- *   beyond the startup chunks ({@link workspaceChunkFiles}). A wide window fetches
- *   it at startup, so it must not share a chunk with code that window may
- *   never use. `lazy-small-workspace` merges the small chunks that import it,
- *   which would otherwise make every view that loads `lazy-small-app` load it.
+ * - `workspace-shell`: the workspace shell and everything it loads beyond the
+ *   startup chunks ({@link workspaceChunkFiles}). A wide window fetches it at
+ *   startup, so it must not share a chunk with code that window may never use,
+ *   and it is one file, its few libraries included, because the limit on
+ *   startup scripts has room for one (`WIDE_STARTUP_CHUNK_LIMIT`).
+ *   `lazy-small-workspace` merges the small chunks that import it, which would
+ *   otherwise make every view that loads `lazy-small-app` load it.
  * - `lazy-small-vendor` and `lazy-small-app`: the on-demand shared chunks the
  *   default split makes under {@link LAZY_CHUNK_FLOOR}, third-party and
  *   first-party apart, each merged into one chunk. A small chunk joins only
@@ -39,7 +41,8 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  * (`vite-plugin-startup-chunks.ts`), which already holds every chunk the
  * default split makes, tree-shaken. Startup modules never join: they belong to
  * the startup groups, which also have a higher priority. Entry chunks (every
- * `import()` target and worker) are never merged except the Monaco grammars,
+ * `import()` target and worker) are never merged except the Monaco grammars
+ * and the workspace shell,
  * so every other lazy boundary is still a chunk of its own.
  *
  * Set `ORKESTRATOR_LAZY_CHUNK_GROUPS=off` to build without them (for
@@ -63,8 +66,7 @@ export const LAZY_CHUNK_GROUPS_ENV = "ORKESTRATOR_LAZY_CHUNK_GROUPS";
 export const LAZY_CHUNK_GROUPS = [
   "monaco-languages",
   "image-viewer",
-  "workspace-vendor",
-  "workspace-app",
+  "workspace-shell",
   "lazy-small-vendor",
   "lazy-small-app",
   "lazy-small-workspace",
@@ -130,7 +132,7 @@ export function mergeableSmallModules(
 
 /** The modules of the workspace groups; empty when the build has no workspace shell. */
 export interface WorkspaceModules {
-  /** `workspace-vendor` and `workspace-app`. */
+  /** `workspace-shell`. */
   shell: ReadonlySet<string>;
   /** `lazy-small-workspace`. */
   users: ReadonlySet<string>;
@@ -144,7 +146,7 @@ function mergedGroup(
   viewer: ReadonlySet<string>,
   workspace: WorkspaceModules,
 ): (typeof LAZY_CHUNK_GROUPS)[number] {
-  if (workspace.shell.has(id)) return thirdParty(id) ? "workspace-vendor" : "workspace-app";
+  if (workspace.shell.has(id)) return "workspace-shell";
   if (viewer.has(id)) return "image-viewer";
   if (workspace.users.has(id)) return "lazy-small-workspace";
   return NODE_MODULES.test(id) ? "lazy-small-vendor" : "lazy-small-app";
@@ -385,7 +387,7 @@ export function lazyChunksPlugin(options: {
           workspace = new Set(
             reference.chunks
               .filter((chunk) => workspaceFiles.has(chunk.fileName))
-              .flatMap((chunk) => chunk.moduleIds.filter((id) => id !== chunk.facadeModuleId)),
+              .flatMap((chunk) => chunk.moduleIds),
           );
           small = mergeableSmallModules(reference);
           usesWorkspace = mergeableSmallModules({
@@ -429,16 +431,10 @@ export function lazyChunksPlugin(options: {
               test: (id: string) => !!plan() && viewer.has(id),
             },
             {
-              name: "workspace-vendor",
-              priority: 5,
-              includeDependenciesRecursively: false,
-              test: (id: string) => !!plan() && workspace.has(id) && thirdParty(id),
-            },
-            {
-              name: "workspace-app",
+              name: "workspace-shell",
               priority: 4,
               includeDependenciesRecursively: false,
-              test: (id: string) => !!plan() && workspace.has(id) && !thirdParty(id),
+              test: (id: string) => !!plan() && workspace.has(id),
             },
             {
               name: "lazy-small-vendor",

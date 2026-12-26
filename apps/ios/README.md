@@ -14,7 +14,7 @@ The workspace hides WebKit’s Previous, Next and Done toolbar above the keyboar
 
 ## What stays on the device
 
-Over a slow link the interface's own scripts, styles and fonts are most of a cold launch, about 4.7 MB before compression. On iOS 18.4 and later the app keeps them, so a relaunch against an unchanged server downloads none of them again, and an updated server sends only the files that changed.
+Over a slow link the interface's own scripts, styles and fonts are most of a cold launch, about 4.7 MB before compression. On iOS 18.4 and later the app keeps them, so a relaunch against an unchanged server normally downloads none of them again, and an updated server sends only the files that changed.
 
 | Kept between launches | Not kept |
 | --- | --- |
@@ -26,11 +26,13 @@ Over a slow link the interface's own scripts, styles and fonts are most of a col
 
 Why only those files: they are the same for every user of a release, hold no user data, and carry their content hash in the name, so a kept one is never out of date. Everything else can hold private data or act as a credential.
 
+- Only the server you open may add files. A service preview or another saved server's address may not.
 - WebKit keeps its files by server address and full URL. Files of one server are never used for another, not even on another port of the same host.
-- Forgetting a server deletes its kept files at once, and again over the next seconds, because WebKit writes some of a closing page's files late.
+- Forgetting a server deletes its kept files at once, and again over the next seconds, because WebKit writes some of a closing page's files late. It also ends that server's page and clears its page storage.
+- Above 96 MB the least recently used files are deleted, at launch and while the app runs.
 - Each launch deletes everything else from the store before WebKit opens it. Page storage of the last session is therefore in the app's private container until the app is next opened, but no page ever sees it, and it is left out of backups.
-- WebKit writes files some seconds after it downloads them. An app closed within a few seconds may download some of them once more.
-- When the app cannot confirm any of this, and on iOS before 18.4, it uses an ephemeral session, which keeps nothing.
+- WebKit writes files about a second after it downloads them. The app asks iOS for five more seconds when it leaves the screen, but one that is ended within a second or two of loading them downloads the missing ones once more.
+- When the app cannot confirm any of this, including that the files are left out of backups, and on iOS before 18.4, it uses an ephemeral session, which keeps nothing.
 
 How it works and why it was built this way is in [renderer security, What the iOS app keeps](../../docs/architecture/renderer-security.md#what-the-ios-app-keeps-between-launches).
 
@@ -92,6 +94,8 @@ This runs the repository's shared `OrkestratorMobile` scheme, including its app 
 
 The 2026-11-16 review follow-up adds a controlled validation race: withdraw the page's editor request while validation is suspended, then let validation succeed. It checks that the credential is persisted once, the active server stays selected, the editor closes, and the page receives only one refusal. The complete scheme built for testing with this case included. A fresh `mise run test:ios` attempt did not reach XCTest: Xcode's `simctl` wrapper found CoreSimulator 1051.55 instead of its required 1174.21 and entered first-launch setup; the logged runner stopped it after five minutes without output. This is still an unexecuted native test, covered by the existing 8000 simulator item in the manual-test checklist above.
 
-On 2026-12-26 the scheme built with `xcodebuild build-for-testing`, and all 165 tests ran on simulators with iOS 27.0 and iOS 26.5: 164 passed on each. `RemoteWebViewPolicyTests.testWorkspaceKeyboardDismissalWithoutFormToolbar` failed on both, as it already did on `main`. `InterfaceCacheTests` covers what is kept: the file cleaning, the rules, and a real WebKit session closed and opened again.
+On 2026-12-26 the scheme built with `xcodebuild build-for-testing`, and all 165 tests of that build ran on simulators with iOS 27.0 and iOS 26.5: 164 passed on each. `RemoteWebViewPolicyTests.testWorkspaceKeyboardDismissalWithoutFormToolbar` failed on both, as it already did on `main`. After the review of that change, the classes it touches ran again on both through a stand-in runner, because `xcrun simctl` on that Mac waited for a newer CoreSimulator; the same single test failed. That runner cannot record attachments, so `PrivacyCoverTests` did not run again.
+
+`InterfaceCacheTests` covers what is kept: the file cleaning, the rules, forgetting a server, the fallbacks, and a real WebKit session over HTTPS closed and opened again. `CacheableServer.swift` is its loopback server; the certificate and key in it are for these tests only.
 
 Plain HTTP and invalid TLS certificates are intentionally rejected. Use Tailscale Serve HTTPS as described in the repository root README.

@@ -439,7 +439,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     codeSplitting: { groups: [startup] },
   }).codeSplitting.groups;
   expect(preserved).toBe(startup);
-  expect(groups.map((group) => group.priority)).toEqual([3, 3, 5, 4, 2, 1, 1, 1, 0]);
+  expect(groups.map((group) => group.priority)).toEqual([3, 3, 4, 2, 1, 1, 1, 0]);
   expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
 
   const matches = (id: string) =>
@@ -474,11 +474,12 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     chunk("app.js", { moduleIds: ["/m/app.js"] }),
     chunk("uses-tabs.js", { imports: ["tabs.js", "helper.js"], moduleIds: ["/m/uses-tabs.ts"] }),
   ]);
-  expect(matches(workspaceEntry)).toEqual([]);
-  expect(matches("/m/toolbar.tsx")).toEqual(["workspace-app"]);
+  // One file, its entry and libraries included: startup has room for one.
+  expect(matches(workspaceEntry)).toEqual(["workspace-shell"]);
+  expect(matches("/m/toolbar.tsx")).toEqual(["workspace-shell"]);
   // Small enough to merge, but a wide window's startup must not load the rest.
-  expect(matches("/m/tabs.tsx")).toEqual(["workspace-app"]);
-  expect(matches("/n/node_modules/dnd/index.js")).toEqual(["workspace-vendor"]);
+  expect(matches("/m/tabs.tsx")).toEqual(["workspace-shell"]);
+  expect(matches("/n/node_modules/dnd/index.js")).toEqual(["workspace-shell"]);
   // Merged apart, so `lazy-small-app` never brings the workspace with it.
   expect(matches("/m/uses-tabs.ts")).toEqual(["lazy-small-workspace"]);
   expect(matches("/m/message.tsx")).toEqual(["message"]);

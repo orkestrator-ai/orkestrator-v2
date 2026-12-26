@@ -3,7 +3,7 @@ id: 3005
 title: "iOS: keep static assets between launches"
 phase: 3
 plan: "A-1"
-status: done
+status: in-progress
 depends_on: []
 blocked_by: ""
 owner: "pipeline environment d650b666 (slow links: iOS files and startup split)"
@@ -42,7 +42,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Tests
 
-- [x] A second launch issues no request for an unchanged hashed asset.
+- [ ] A second launch issues no request for an unchanged hashed asset. Holds once WebKit has written the files, about a second after they load; not when the app is ended before that (Notes, *Quick close*).
 - [x] No cookie, token or storage entry survives a relaunch.
 - [x] Idle preloads do not run when the shell reports a constrained path.
 
@@ -108,9 +108,30 @@ gateway's `immutable` header, because a test profile sends `no-cache`.
 These runs used a build made before the last six on-demand chunks were merged, so
 a first launch now makes slightly fewer requests.
 
-The update refetched two unchanged fonts that WebKit had not yet written when
-the session before it closed. A service preview was not opened in the real app;
-`InterfaceCacheTests` does that against a local server in a real WebKit session.
+They also predate the review fixes below; those were tested in
+`InterfaceCacheTests` on both versions, not again through the real app.
+
+A service preview was not opened in the real app; `InterfaceCacheTests` does
+that against local HTTPS servers in a real WebKit session.
+
+**Quick close: not fully met.** The update refetched two unchanged fonts that
+WebKit had not yet written when the session before it closed. On both simulators
+WebKit began writing 55 files about 0.8 seconds after the page finished and was
+done within 0.2 seconds more. WebKit has no public way to write sooner, and the
+fallback this ticket names, a scheme handler, cannot serve the page. So the app
+asks iOS for five more seconds when it leaves the screen
+(`InterfaceCache.appMoved`). An app ended within a second or two of loading
+still requests the missing files again. The ticket stays `in-progress` until the
+[manual-test checklist](../../docs/todo/manual-test/7568-manual-test-checklist.md)
+item shows on a device that a quick close keeps the files; the user may then
+accept the rest as a known limit.
+
+**Review fixes.** Only the server being opened may add files, not every saved
+one. Forgetting a server withdraws its rules and replaces its web view. A store
+that cannot be marked as left out of backups is not used. Above 96 MB the least
+recently used files go, also while the app runs. An unreadable server list keeps
+the store closed. The rules get five seconds in all, before the login. The
+marker that could switch the cache off for good is gone.
 
 **Limited connections.** The app sets `window.__orkestratorReducedDataUse` when
 the network path is expensive or constrained, and the idle list checks it before
@@ -119,6 +140,7 @@ such a connection.
 
 **Added scope: the startup split.** The pipeline ticket also asked for a smaller
 first download. The toolbar and the environment workspace left startup on
-phones: 681,606 to 617,458 bytes with brotli (9.4% less). The table and what
+phones: 681,606 to 617,095 bytes with brotli (9.5% less). A wide window still
+starts with seven files. The table and what
 moved are in
 [narrow-layout.md](../../docs/architecture/narrow-layout.md#what-a-phone-loads-first).

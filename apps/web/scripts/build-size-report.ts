@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { brotliCompressSync, constants as zlib } from "node:zlib";
 import type { Manifest } from "vite";
-import { WORKSPACE_SHELL_MODULE } from "../vite-plugin-renderer-preload";
+import { RENDERER_ENTRY_MODULE, WORKSPACE_SHELL_MODULE } from "../vite-plugin-renderer-preload";
 
 export const WEB_ROOT = resolve(import.meta.dir, "..");
 
@@ -141,9 +141,30 @@ export function staticClosure(manifest: Manifest, roots: readonly string[]): Set
   return closure;
 }
 
+/**
+ * Manifest key of the chunk that holds an `import()` target: the module's own,
+ * or that of the chunk group it ships in, which leaves the module no key.
+ */
+function chunkKeyOf(manifest: Manifest, module: string, group: string): string {
+  if (manifest[module]) return module;
+  const key = Object.keys(manifest).find((candidate) => manifest[candidate]?.name === group);
+  if (!key) throw new Error(`The manifest has no chunk for ${module}`);
+  return key;
+}
+
+export const rendererEntryKey = (manifest: Manifest) =>
+  chunkKeyOf(manifest, RENDERER_ENTRY_MODULE, "startup-app");
+export const workspaceShellKey = (manifest: Manifest) =>
+  chunkKeyOf(manifest, WORKSPACE_SHELL_MODULE, "workspace-shell");
+
 /** Manifest keys a launch loads: the HTML entry, the renderer entry and their static imports. */
 export function startupKeys(manifest: Manifest): Set<string> {
-  return staticClosure(manifest, ["index.html", "src/renderer-entry.tsx"]);
+  return staticClosure(manifest, ["index.html", rendererEntryKey(manifest)]);
+}
+
+/** What a wide window loads before its first render: the workspace shell as well. */
+export function wideStartupKeys(manifest: Manifest): Set<string> {
+  return startupKeys(manifest).union(staticClosure(manifest, [workspaceShellKey(manifest)]));
 }
 
 export interface FileFigures {
@@ -206,11 +227,7 @@ export async function settingsPreloadFigures(
   outDir: string,
   manifest: Manifest,
 ): Promise<FileFigures> {
-  const loaded = staticClosure(manifest, [
-    "index.html",
-    "src/renderer-entry.tsx",
-    WORKSPACE_SHELL_MODULE,
-  ]);
+  const loaded = wideStartupKeys(manifest);
   const keys = [...staticClosure(manifest, [SETTINGS_PAGE])].filter((key) => !loaded.has(key));
   return keyFigures(outDir, manifest, keys);
 }
@@ -288,6 +305,7 @@ export async function sizeReport(outDir: string) {
   const manifest = await readManifest(outDir);
   return {
     startup: await keyFigures(outDir, manifest, startupKeys(manifest)),
+    wideStartup: await keyFigures(outDir, manifest, wideStartupKeys(manifest)),
     counts: await chunkCounts(outDir, manifest),
     // 2020: the terminal font files.
     fonts: await assetFiles(outDir, /^FiraCode.*\.woff2$/),

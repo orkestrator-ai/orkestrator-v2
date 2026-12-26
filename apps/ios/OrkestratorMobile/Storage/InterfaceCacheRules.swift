@@ -7,16 +7,25 @@ import WebKit
 /// `Cache-Control: no-store`. Declarative rules, loaded as an extension this app
 /// writes itself, set that header on every request the web view's pages make
 /// (documents, preview frames, API calls, media, workers), except one for a
-/// hashed file of a saved server. The extension has no script.
+/// hashed file of the server being opened. The extension has no script.
 @available(iOS 18.4, *)
 @MainActor
 final class InterfaceCacheRules {
     enum Failure: Error { case notActive }
 
     let controller = WKWebExtensionController(configuration: .nonPersistent())
-    private(set) var origins: Set<String> = []
+    /// The servers whose hashed files may be stored. Nil until rules are loaded.
+    private(set) var origins: Set<String>?
     private var context: WKWebExtensionContext?
     private var generation = 0
+    /// Rules take well under a second. A probe that hangs, as on a network with
+    /// stalled DNS, must not hold up the first page.
+    var activationLimit = Duration.seconds(5)
+    /// Loads an address that active rules refuse, for at most the given time.
+    /// Replaced only by tests.
+    var isBlocked: (URLRequest, WKWebView, Duration) async -> Bool = { request, webView, limit in
+        await BlockedLoadProbe().isBlocked(request, in: webView, limit: limit)
+    }
 
     static let manifest: [String: Any] = [
         "manifest_version": 3,
@@ -100,12 +109,13 @@ final class InterfaceCacheRules {
         configuration.websiteDataStore = .nonPersistent()
         configuration.webExtensionController = controller
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        let probe = BlockedLoadProbe()
-        webView.navigationDelegate = probe
         let request = URLRequest(url: URL(string: "https://\(checkHost)/")!)
-        for _ in 0..<60 {
+        let clock = ContinuousClock()
+        let deadline = clock.now + activationLimit
+        while clock.now < deadline {
             try Task.checkCancellation()
-            if await probe.isBlocked(request, in: webView) { return }
+            let limit = min(.seconds(1), clock.now.duration(to: deadline))
+            if await isBlocked(request, webView, limit) { return }
             try await Task.sleep(for: .milliseconds(50))
         }
         throw Failure.notActive
@@ -117,11 +127,12 @@ final class InterfaceCacheRules {
 private final class BlockedLoadProbe: NSObject, WKNavigationDelegate {
     private var continuation: CheckedContinuation<Bool, Never>?
 
-    func isBlocked(_ request: URLRequest, in webView: WKWebView) async -> Bool {
+    func isBlocked(_ request: URLRequest, in webView: WKWebView, limit: Duration) async -> Bool {
+        webView.navigationDelegate = self
         let timeout = Task { [weak self, weak webView] in
-            try await Task.sleep(for: .seconds(1))
-            webView?.stopLoading()
+            try await Task.sleep(for: limit)
             self?.finish(false)
+            webView?.stopLoading()
         }
         defer { timeout.cancel() }
         return await withCheckedContinuation { continuation in

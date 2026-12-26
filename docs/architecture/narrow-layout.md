@@ -84,17 +84,20 @@ without the change (network-bytes ticket 3005; bytes, gzip 9 and brotli 9):
 | | Files | Raw | gzip | brotli |
 | --- | --- | --- | --- | --- |
 | Before, any window | 7 | 2,570,519 | 772,262 | 681,606 |
-| After, narrow window | 7 | 2,315,210 | 692,871 | 617,458 |
-| After, wide window | 10 | 2,581,765 | 778,802 | 696,960 |
+| After, narrow window | 6 | 2,314,758 | 692,566 | 617,095 |
+| After, wide window | 7 | 2,580,869 | 777,851 | 695,612 |
 | `startup-app` before | 1 | 1,864,701 | 551,959 | 476,544 |
-| `startup-app` after | 1 | 1,633,135 | 479,229 | 417,367 |
+| `startup-app` after | 1 | 1,633,772 | 479,507 | 417,526 |
 
-A phone downloads 9.4% less startup code with brotli. A wide window downloads
-2.3% more, because the same code compresses less well in more files. Views that
+A phone downloads 9.5% less startup code with brotli, in one file fewer. A wide
+window downloads 2.1% more, because the same code compresses less well when it
+is split, and still in seven files: the workspace and everything only it loads
+at startup are one chunk, and the renderer entry ships inside `startup-app`
+(`vite-plugin-lazy-chunks.ts`, `vite-plugin-startup-chunks.ts`). Views that
 share modules with the workspace, Settings among them, load it too when it has
 not arrived yet.
-`STARTUP_OUTPUT_BUDGET` holds the narrow total and
-`WIDE_STARTUP_OUTPUT_BUDGET` the wide one
+`STARTUP_OUTPUT_BUDGET` and `STARTUP_CHUNK_LIMIT` hold the narrow total and file
+count, `WIDE_STARTUP_OUTPUT_BUDGET` and `WIDE_STARTUP_CHUNK_LIMIT` the wide ones
 (`apps/web/vite-plugin-startup-chunks.ts`). A static import that pulls the
 toolbar or workspace back into startup fails `startup-closure.test.ts`.
 

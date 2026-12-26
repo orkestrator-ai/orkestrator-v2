@@ -91,10 +91,7 @@
       "reason": "every test in them skips itself unless an environment variable turns on its live, Docker or benchmark run"
     },
     {
-      "files": [
-        "apps/backend/tests/standalone.test.ts",
-        "apps/backend/tests/standalone.tailscale.test.ts"
-      ],
+      "files": ["apps/backend/tests/standalone.*.test.ts", "apps/backend/tests/standalone.test.ts"],
       "command": "mise run build:backend && mise run test:files -- {files}"
     },
     {

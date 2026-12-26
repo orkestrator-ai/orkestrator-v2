@@ -131,9 +131,9 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   provider, Docker and benchmark files) are never run by file either, and are
   reported as not covered. A listed file that skips every test blocks the
   build, so add a new file of this kind to that `runners` entry.
-- `apps/backend/tests/standalone.test.ts` and `standalone.tailscale.test.ts`
-  start the built backend, so their rule runs `mise run build:backend` first:
-  `test:files` builds nothing.
+- `apps/backend/tests/standalone.test.ts` and `standalone.*.test.ts` start the
+  built backend, so their rule runs `mise run build:backend` first:
+  `test:files` builds nothing for a backend test.
 
 A Build or Fix step lists the tests that own its change, and the browser specs
 of a screen it changed, because those cannot be traced from the code.

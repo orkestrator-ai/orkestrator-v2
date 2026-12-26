@@ -64,7 +64,7 @@ describe("Settings (ticket 2021)", () => {
    * because the merged chunks carry modules other views share. The toolbar and
    * workspace are left out: they were startup code until ticket 3005, and every
    * window fetches them before Settings (`STARTUP_IDLE_PRELOADS`). Counting
-   * them it would be about 270,000 B; without them it is 197,505 B.
+   * them it would be about 270,000 B; without them it is 197,104 B.
    */
   const SETTINGS_PRELOAD_BROTLI_BUDGET = 235_000;
 
@@ -90,7 +90,8 @@ describe("on-demand chunks (ticket 2022)", () => {
    * The toolbar and workspace moving out of startup (ticket 3005) added six;
    * the window's observers now share one chunk (`window-observers.ts`) and
    * three small workspace modules load with the workspace: 169 and 47.
-   * The workspace and the renderer entry in one chunk each: 166 and 45.
+   * The workspace and the renderer entry in one chunk each, and the Settings
+   * libraries back in its page: 165 and 45.
    */
   const CHUNK_BUDGET = 170;
   const SMALL_CHUNK_BUDGET = 60;

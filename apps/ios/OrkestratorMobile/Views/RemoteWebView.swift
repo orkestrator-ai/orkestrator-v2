@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import WebKit
@@ -11,6 +12,7 @@ struct RemoteWebView: UIViewRepresentable {
     @EnvironmentObject private var model: ConnectionModel
     let connection: RemoteConnection
     @Binding var state: WebViewState
+    var interfaceCache: InterfaceCache = .shared
     var configureCoordinator: ((Coordinator) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -21,7 +23,9 @@ struct RemoteWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        if interfaceCache.configure(configuration) {
+            context.coordinator.interfaceCache = interfaceCache
+        }
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.add(context.coordinator, name: Coordinator.messageHandlerName)
         for script in Coordinator.userScripts(for: UIDevice.current.userInterfaceIdiom) {
@@ -229,7 +233,13 @@ struct RemoteWebView: UIViewRepresentable {
         static let memoryWarningScript =
             #"window.dispatchEvent(new Event("orkestrator:memory-warning"));"#
 
+        /// Set when the web view has the persistent store, which may load a page
+        /// only once the cache is prepared for it.
+        var interfaceCache: InterfaceCache?
+        private var hasPreparedInterfaceCache = false
+
         private var memoryWarningObserver: NSObjectProtocol?
+        private var networkPathObserver: AnyCancellable?
         /// The editor request this page is waiting on (`connect-in-editor`).
         private var editorRequestID: UUID?
 
@@ -251,6 +261,22 @@ struct RemoteWebView: UIViewRepresentable {
             ) { [weak self] _ in
                 Task { @MainActor in self?.forwardMemoryWarning() }
             }
+            networkPathObserver = NetworkPathMonitor.shared.$isLimited.dropFirst().removeDuplicates()
+                .sink { [weak self] isLimited in self?.reportNetworkPath(isLimited: isLimited) }
+        }
+
+        /// Tells the page to leave code it may never need unfetched
+        /// (`prefersReducedDataUse`, `apps/web/src/lib/idle-preload.ts`): WebKit
+        /// has no `navigator.connection` to ask.
+        func reportNetworkPath(isLimited: Bool) {
+            guard javaScriptEvaluator != nil || webView != nil else { return }
+            Task { @MainActor [weak self] in
+                _ = try? await self?.evaluateJavaScript(Self.networkPathScript(isLimited: isLimited))
+            }
+        }
+
+        static func networkPathScript(isLimited: Bool) -> String {
+            "window.__orkestratorReducedDataUse = \(isLimited);"
         }
 
         /// Tells the page the app received a memory warning. Content free: the
@@ -310,22 +336,21 @@ struct RemoteWebView: UIViewRepresentable {
             invalidateReadiness()
             beginAuthenticationState(for: connection)
             let generation = authenticationGeneration
+            // Runs beside the login, so it normally adds no wait.
+            let isInterfaceCacheReady = prepareInterfaceCache(for: connection)
             authenticationTask = Task { [weak self, weak webView] in
                 guard let self, let webView else { return }
                 do {
                     let cookie = try await self.loginCookie(for: connection)
+                    // When false, `RootView` is replacing this web view.
+                    guard await isInterfaceCacheReady?.value ?? true else { return }
                     try Task.checkCancellation()
                     guard connection.hasSameAuthenticationIdentity(as: self.requestedConnection) else { return }
                     await self.installLoginCookie(cookie, for: connection, in: webView, generation: generation)
                     try Task.checkCancellation()
                     guard connection.hasSameAuthenticationIdentity(as: self.requestedConnection) else { return }
 
-                    var request = URLRequest(
-                        url: connection.address,
-                        cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-                        timeoutInterval: 20
-                    )
-                    request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+                    let request = Self.pageRequest(for: connection.address, usesCache: self.interfaceCache != nil)
                     if let requestLoader = self.requestLoader {
                         requestLoader(webView, request)
                     } else {
@@ -338,6 +363,32 @@ struct RemoteWebView: UIViewRepresentable {
                     self.state.wrappedValue = Self.loginFailureState(for: error)
                 }
             }
+        }
+
+        private func prepareInterfaceCache(for connection: RemoteConnection) -> Task<Bool, Never>? {
+            guard let interfaceCache else { return nil }
+            let isNewWebView = !hasPreparedInterfaceCache
+            hasPreparedInterfaceCache = true
+            let savedAddresses = model.vault.connections.map(\.address)
+            return Task {
+                await interfaceCache.prepare(
+                    address: connection.address,
+                    savedAddresses: savedAddresses,
+                    isNewWebView: isNewWebView
+                )
+            }
+        }
+
+        /// The page itself is always fetched and never stored (`no-store`). A
+        /// policy that ignores the cache would pass on to the page's own files.
+        static func pageRequest(for address: URL, usesCache: Bool) -> URLRequest {
+            var request = URLRequest(
+                url: address,
+                cachePolicy: usesCache ? .useProtocolCachePolicy : .reloadIgnoringLocalAndRemoteCacheData,
+                timeoutInterval: 20
+            )
+            request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            return request
         }
 
         /// A login error's failure screen. One the app itself is likely too old
@@ -372,6 +423,7 @@ struct RemoteWebView: UIViewRepresentable {
                 NotificationCenter.default.removeObserver(memoryWarningObserver)
             }
             memoryWarningObserver = nil
+            networkPathObserver = nil
             consentGate.cancelPending()
             withdrawEditorRequest()
             authenticationGeneration = UUID()
@@ -520,6 +572,8 @@ struct RemoteWebView: UIViewRepresentable {
         /// A new document has not asked for inspection, whatever the last one did.
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             navigationDidCommit()
+            // A new document starts unlimited, so only the other case is news to it.
+            if NetworkPathMonitor.shared.isLimited { reportNetworkPath(isLimited: true) }
         }
 
         func navigationDidCommit() {

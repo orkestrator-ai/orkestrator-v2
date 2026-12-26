@@ -93,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   scheduler?.restore();
   scheduler = null;
+  delete window.__orkestratorReducedDataUse;
   if (navigatorConnection) Object.defineProperty(navigator, "connection", navigatorConnection);
   else delete (navigator as { connection?: unknown }).connection;
 });
@@ -195,6 +196,25 @@ describe("runIdlePreloads", () => {
       value: { saveData: false, effectiveType: "4g" },
     });
     expect(prefersReducedDataUse()).toBe(false);
+  });
+
+  test("ends when the iOS app reports that the connection became limited", async () => {
+    scheduler = installFakeScheduler({ idle: true });
+    const first = heldPreload();
+    const second = heldPreload();
+    window.__orkestratorReducedDataUse = false;
+    runIdlePreloads([first.preload, second.preload]);
+    scheduler.paint();
+    scheduler.runTimers();
+    scheduler.runIdle();
+    expect(first.preload).toHaveBeenCalledTimes(1);
+
+    window.__orkestratorReducedDataUse = true;
+    first.settle();
+    await flushAll();
+    scheduler.runIdle();
+    expect(second.preload).not.toHaveBeenCalled();
+    expect(prefersReducedDataUse()).toBe(true);
   });
 });
 

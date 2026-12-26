@@ -4,6 +4,7 @@ struct RootView: View {
     @EnvironmentObject private var model: ConnectionModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var webState: WebViewState = .loading
+    @ObservedObject private var interfaceCache = InterfaceCache.shared
     var configureWebView: ((RemoteWebView.Coordinator) -> Void)?
 
     var body: some View {
@@ -17,6 +18,8 @@ struct RootView: View {
             case .remote(let connection):
                 ZStack {
                     RemoteWebView(connection: connection, state: $webState, configureCoordinator: configureWebView)
+                        // A web view keeps the store it was made with.
+                        .id(interfaceCache.isUsable)
                         .environmentObject(model)
                         .ignoresSafeArea(.container, edges: .bottom)
 

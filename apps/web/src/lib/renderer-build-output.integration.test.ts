@@ -9,6 +9,8 @@ import {
   lazyClosureFigures,
   readManifest,
   releaseComparison,
+  SETTINGS_PAGE,
+  settingsPreloadFigures,
   startupKeys,
   staticClosure,
   workerFigures,
@@ -38,7 +40,6 @@ afterAll(async () => {
 });
 
 const web = resolve(import.meta.dir, "../..");
-const SETTINGS_PAGE = "src/components/settings/SettingsPage.tsx";
 
 /** The modules `lazy-settings-sections.tsx` imports on demand, as manifest keys. */
 async function lazySettingsSectionModules(): Promise<string[]> {
@@ -59,14 +60,17 @@ describe("Settings (ticket 2021)", () => {
   /**
    * 498,633 B brotli in 81 requests before the split; 177,662 B in 43 after
    * it; 216,639 B in 10 once ticket 2022 merged the small on-demand chunks,
-   * because the merged chunks carry modules other views share.
+   * because the merged chunks carry modules other views share. The toolbar and
+   * workspace are left out: they were startup code until ticket 3005, and every
+   * window fetches them before Settings (`STARTUP_IDLE_PRELOADS`). Counting
+   * them it would be 271,165 B; without them it is 198,138 B.
    */
   const SETTINGS_PRELOAD_BROTLI_BUDGET = 235_000;
 
   test("the idle Settings preload is the shell and the default section only", async () => {
-    const preload = await lazyClosureFigures(build, manifest, SETTINGS_PAGE);
-    expect(preload.brotli).toBeLessThan(SETTINGS_PRELOAD_BROTLI_BUDGET);
     const shell = staticClosure(manifest, [SETTINGS_PAGE]);
+    const preload = await settingsPreloadFigures(build, manifest);
+    expect(preload.brotli).toBeLessThan(SETTINGS_PRELOAD_BROTLI_BUDGET);
     for (const section of await lazySettingsSectionModules()) {
       expect(manifest[section]?.isDynamicEntry, section).toBe(true);
       expect(shell.has(section), section).toBe(false);
@@ -82,6 +86,9 @@ describe("on-demand chunks (ticket 2022)", () => {
    * Features took that to 170 and 55; small dialogs that open from one place
    * now share a chunk (`action-request-editors.ts`, `sidebar-dialogs.ts`,
    * `text-comparisons.ts`) or join the view that opens them: 165 and 49.
+   * The toolbar and workspace moving out of startup (ticket 3005) added six;
+   * the window's observers now share one chunk (`window-observers.ts`) and
+   * three small workspace modules load with the workspace: 169 and 47.
    */
   const CHUNK_BUDGET = 170;
   const SMALL_CHUNK_BUDGET = 60;

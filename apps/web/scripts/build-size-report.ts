@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { brotliCompressSync, constants as zlib } from "node:zlib";
 import type { Manifest } from "vite";
+import { WORKSPACE_SHELL_MODULE } from "../vite-plugin-renderer-preload";
 
 export const WEB_ROOT = resolve(import.meta.dir, "..");
 
@@ -195,6 +196,25 @@ export async function lazyClosureFigures(
   return keyFigures(outDir, manifest, keys);
 }
 
+export const SETTINGS_PAGE = "src/components/settings/SettingsPage.tsx";
+
+/**
+ * What the idle Settings preload downloads. The toolbar and workspace are left
+ * out: every window fetches them first (`STARTUP_IDLE_PRELOADS`).
+ */
+export async function settingsPreloadFigures(
+  outDir: string,
+  manifest: Manifest,
+): Promise<FileFigures> {
+  const loaded = staticClosure(manifest, [
+    "index.html",
+    "src/renderer-entry.tsx",
+    WORKSPACE_SHELL_MODULE,
+  ]);
+  const keys = [...staticClosure(manifest, [SETTINGS_PAGE])].filter((key) => !loaded.has(key));
+  return keyFigures(outDir, manifest, keys);
+}
+
 /** Manifest key of the chunk a dynamic `import()` of `source` loads. */
 export function keyForSource(manifest: Manifest, source: string): string {
   const key = Object.keys(manifest).find((candidate) => candidate === source);
@@ -272,11 +292,7 @@ export async function sizeReport(outDir: string) {
     // 2020: the terminal font files.
     fonts: await assetFiles(outDir, /^FiraCode.*\.woff2$/),
     // 2021: what the idle Settings preload downloads.
-    settingsPreload: await lazyClosureFigures(
-      outDir,
-      manifest,
-      "src/components/settings/SettingsPage.tsx",
-    ),
+    settingsPreload: await settingsPreloadFigures(outDir, manifest),
     // 2022: the first project screen after startup.
     projectWorkspace: await lazyClosureFigures(
       outDir,

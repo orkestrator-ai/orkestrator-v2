@@ -2,7 +2,7 @@
 
 This board turns [`docs/reports/2026-12-11-network-bytes-review.md`](../../docs/reports/2026-12-11-network-bytes-review.md) into tickets. The report holds the analysis, the sizes and the evidence for each finding. Each file here is one change: its goal, the finding it covers, a checklist, tests, the invariants it must keep, its decisions and a record of the work.
 
-- **Status:** in progress. Written 2026-12-11. On 2026-12-12 batches 7 and 8 (without 2037) set five tickets `done` and three `blocked` on the user's decision (3001, 3002, 3011). On 2026-12-22 the user approved 3001 and 3002, which are now `in-progress`; every other ticket is not started.
+- **Status:** in progress. Written 2026-12-11. On 2026-12-12 batches 7 and 8 (without 2037) set five tickets `done` and three `blocked` on the user's decision (3001, 3002, 3011). On 2026-12-22 the user approved 3001 and 3002, which are now `in-progress`; every other ticket is not started. On 2026-12-26 batch 12 set 3005 `done`.
 - **Written against:** `main` at `69d101351`. File and line citations are the report's. Findings marked *reported* were read by one sub-review only, so every ticket's first box is to re-open its sites.
 - **Ticket count:** 63 tickets in 3 phases. Each of the report's 63 findings has a ticket: see [Finding to ticket](#finding-to-ticket). Two pairs of findings share a ticket because they are one change (T-4 with W-5 in [2006](2006-lean-live-update-envelope.md), W-4 with T-9 in [2017](2017-compressed-or-binary-request-bodies.md)), and two findings are split because half is plain and half is not (F-2 into [1002](1002-node-summary-rows-without-opening-prompts.md) and [2003](2003-conditional-node-summaries.md), M-2 into [1007](1007-lean-tool-schemas.md) and [3008](3008-deferred-tool-groups-for-up-front-providers.md)). The hosted landing page note is A-9 ([2025](2025-hosted-landing-page-assets.md)).
 - **No saving is promised.** Sizes are the report's and carry its labels (*measured*, *computed*, *estimate*). Nothing was measured between two real machines.
@@ -51,7 +51,7 @@ A batch is one pipeline and one pull request. The 63 tickets make 13 batches. Or
 | 9 | renderer build | [2020](2020-split-terminal-font-text-and-icons.md), [2021](2021-settings-page-split-by-section.md), [2022](2022-merge-micro-chunks.md), [2023](2023-highlight-worker-es-format.md), [3006](3006-stable-chunk-names-across-releases.md), [3012](3012-monaco-typescript-worker-on-demand.md) | 2 S, 4 M | All change `vite.config.ts` or the build output, so one build baseline serves them. 3012 joins only with the user's decision. |
 | 10 | host downloads | [2026](2026-container-image-layer-order.md), [2027](2027-compressed-grok-download.md), [2028](2028-generate-precompressed-siblings-on-host.md) | 1 S, 2 M | What a host downloads to run: the desktop package, the container image and a toolchain. |
 | 11 | CLI follow | [2024](2024-cli-transcript-follow-after-cursor.md) | 1 M | On its own: the published CLI and the public contract. |
-| 12 | iOS asset cache | [3005](3005-ios-persistent-asset-cache.md) | 1 M | On its own: the iOS shell. Needs the user's approval. |
+| 12 | iOS asset cache | [3005](3005-ios-persistent-asset-cache.md) | 1 M | On its own: the iOS shell, and the startup split added by its pipeline ticket. The user approved it on 2026-12-24. |
 | 13 | model requests | [2030](2030-artifact-guidance-in-one-place.md), [2031](2031-shared-sub-schemas-published-once.md), [2032](2032-goal-carrier-sends-changes.md), [3007](3007-coordinator-rules-sent-once.md), [3008](3008-deferred-tool-groups-for-up-front-providers.md), [3009](3009-cursor-instructions-once-per-agent.md) | 3 S, 2 M, 1 L | Text and schemas repeated in model requests. 1007 lands first, in small backend fixes. 3007 is the largest and goes last: it is the only one that needs the live coordinator suite, which the user approves. |
 
 ### Do not run these in parallel
@@ -150,7 +150,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | in-progress | — | F-1 | L | gateway transport and compression |
 | 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | done | — | W-2 | M | gateway transport and compression |
 | 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | blocked | — | P-3 | S | transcript and session reads |
-| 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | not-started | — | A-1 | M | iOS asset cache |
+| 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | done | — | A-1 | M | iOS asset cache |
 | 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | done | — | R-2 | M | renderer build |
 | 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | done | — | M-1 | L | model requests |
 | 3008 | [Tool lists: rarely used groups behind find, describe and run](3008-deferred-tool-groups-for-up-front-providers.md) | blocked | [1007](1007-lean-tool-schemas.md) | M-2 (provider half) | M | model requests |
@@ -236,7 +236,6 @@ These can be prepared by an agent, but a step in each is the user's.
 | Ticket | What the user decides or approves |
 | --- | --- |
 | [3004](3004-push-read-floor-under-data-saving.md) | Whether the data saving preference should slow streaming text to one read a second. |
-| [3005](3005-ios-persistent-asset-cache.md) | Persisting static assets in the iOS web view, against the recorded ephemeral-session decision. |
 | [3011](3011-macos-preview-port-reuse.md) | Reusing a preview origin on macOS, which keeps the previewed site's storage between opens. |
 | [3012](3012-monaco-typescript-worker-on-demand.md) | Whether the file editor needs TypeScript completions. |
 | [3007](3007-coordinator-rules-sent-once.md) | A run of the live coordinator suite, which makes paid provider calls. |
@@ -256,7 +255,7 @@ Two real machines are needed to confirm [3001](3001-terminal-websocket-compressi
 | [3002](3002-tailnet-leaf-hop-compression.md) | The relay asks a LAN or tailnet leaf for `identity` ([remote-gateway.md](../../docs/architecture/remote-gateway.md#compression-and-terminal-transport)). |
 | [3004](3004-push-read-floor-under-data-saving.md) | Push frames are change signals and a viewer reads up to once per frame; data saving "is kept as it is" ([push-events.md](../../docs/architecture/push-events.md)). |
 | [2006](2006-lean-live-update-envelope.md) | The same push design, for the shape of a live-update answer. |
-| [3005](3005-ios-persistent-asset-cache.md) | The iOS web session is ephemeral ([apps/ios/README.md](../../apps/ios/README.md)). |
+| [3005](3005-ios-persistent-asset-cache.md) | The iOS web session was ephemeral. The user approved keeping the app's own static files, and nothing else, on 2026-12-24 ([apps/ios/README.md](../../apps/ios/README.md#what-stays-on-the-device)). |
 | [2021](2021-settings-page-split-by-section.md) | Settings is preloaded because its shortcuts give no warning (`startup-preloads.ts`). The ticket keeps a preload. |
 | [2024](2024-cli-transcript-follow-after-cursor.md) | CLI follow polling is within budget, so no push follow ([public-cli.md](../../docs/architecture/public-cli.md)). The ticket keeps polling. |
 | [3011](3011-macos-preview-port-reuse.md) | macOS always uses an OS-assigned port ([browser-previews.md](../../docs/architecture/browser-previews.md)). |

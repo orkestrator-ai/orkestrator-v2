@@ -28,7 +28,7 @@ import { useBugReportStore } from "@/stores/bugReportStore";
 import { useGlobalSettingsStore } from "@/stores/globalSettingsStore";
 import { onDrawerNavigation } from "@/lib/mobile-shell";
 import { pinnedScroll } from "@/lib/pinned-scroll";
-import { CloseMobileToolsContext } from "./mobile-tools-context";
+import { CloseMobileToolsContext, MobileToolsOpenContext } from "./mobile-tools-context";
 
 /**
  * Accessible name of the collapsed tools trigger.
@@ -500,7 +500,9 @@ export function MobileAppShellLayout({
           ref={attachTools}
         >
           {actionBar && (
-            <MobileToolsContent closeTools={closeTools}>{actionBar}</MobileToolsContent>
+            <MobileToolsOpenContext.Provider value={toolsOpen}>
+              <MobileToolsContent closeTools={closeTools}>{actionBar}</MobileToolsContent>
+            </MobileToolsOpenContext.Provider>
           )}
         </div>
       </div>

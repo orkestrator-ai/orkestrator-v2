@@ -10,6 +10,7 @@ import {
   lazyChunksPlugin,
   lazyLibraryChunks,
   mergeableSmallModules,
+  workspaceChunkFiles,
 } from "../../vite-plugin-lazy-chunks";
 import type { ReferenceChunk, StartupReference } from "../../vite-plugin-startup-chunks";
 
@@ -186,6 +187,22 @@ describe("foldedSmallChunks", () => {
         "question.js": "message.js",
       });
     });
+  });
+
+  test("counts the workspace's modules as the chunks they are merged into", () => {
+    const chunks = [
+      chunk("bar.js", { size: 200_000 }),
+      chunk("panes.js", { size: 200_000 }),
+      chunk("host.js", { size: 50_000, imports: ["bar.js"] }),
+      chunk("small.js", { imports: ["host.js", "panes.js"] }),
+    ];
+    expect(folds(chunks)).toEqual({});
+    const shell = new Set(["/m/bar.js", "/m/panes.js"]);
+    const grouped = foldedSmallChunks(reference(chunks), LAZY_CHUNK_FLOOR, {
+      shell,
+      users: new Set(),
+    });
+    expect(Object.fromEntries(grouped)).toEqual({ "small.js": "host.js" });
   });
 
   test("follows a host that folds itself", () => {
@@ -374,6 +391,21 @@ describe("imageViewerModules", () => {
   });
 });
 
+test("the workspace's chunks stop at startup code, and are none without its module", () => {
+  const facadeModuleId = "C:\\w\\src\\components\\layout\\workspace-shell.ts";
+  const chunks = [
+    chunk("app.js", { moduleIds: ["/m/app.js"], imports: ["behind-app.js"] }),
+    chunk("behind-app.js"),
+    chunk("tabs.js", { imports: ["app.js"] }),
+  ];
+  const shell = chunk("shell.js", { facadeModuleId, isDynamicEntry: true, imports: ["tabs.js"] });
+  expect([...workspaceChunkFiles(reference([...chunks, shell]))].sort()).toEqual([
+    "shell.js",
+    "tabs.js",
+  ]);
+  expect(workspaceChunkFiles(reference(chunks)).size).toBe(0);
+});
+
 test("the groups are on unless the environment turns them off", () => {
   expect(lazyChunkGroupsEnabled({})).toBe(true);
   expect(lazyChunkGroupsEnabled({ ORKESTRATOR_LAZY_CHUNK_GROUPS: " OFF " })).toBe(false);
@@ -384,6 +416,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
   const library = "/n/node_modules/editor/index.js";
   const grammar = "/n/node_modules/monaco-editor/esm/vs/languages/definitions/yaml/yaml.js";
   const app = "/m/helper.js";
+  const workspaceEntry = "/w/apps/web/src/components/layout/workspace-shell.ts";
   let split: StartupReference | undefined;
   const plugin = lazyChunksPlugin({ enabled: true, reference: () => split });
   const outputOptions = plugin.outputOptions as (output: object) => {
@@ -406,7 +439,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     codeSplitting: { groups: [startup] },
   }).codeSplitting.groups;
   expect(preserved).toBe(startup);
-  expect(groups.map((group) => group.priority)).toEqual([3, 3, 2, 1, 1, 0]);
+  expect(groups.map((group) => group.priority)).toEqual([3, 3, 5, 4, 2, 1, 1, 1, 0]);
   expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
 
   const matches = (id: string) =>
@@ -431,7 +464,23 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     chunk("message-AbCd1234.js", { moduleIds: ["/m/message.tsx"], size: 50_000 }),
     chunk("question.js", { imports: ["message-AbCd1234.js"], moduleIds: ["/m/question.tsx"] }),
     chunk("video.js", { imports: ["viewer.js"], moduleIds: ["/m/video.ts"] }),
+    chunk("workspace-shell.js", {
+      isDynamicEntry: true,
+      facadeModuleId: workspaceEntry,
+      moduleIds: [workspaceEntry, "/m/toolbar.tsx"],
+      imports: ["tabs.js", "app.js"],
+    }),
+    chunk("tabs.js", { moduleIds: ["/m/tabs.tsx", "/n/node_modules/dnd/index.js"] }),
+    chunk("app.js", { moduleIds: ["/m/app.js"] }),
+    chunk("uses-tabs.js", { imports: ["tabs.js", "helper.js"], moduleIds: ["/m/uses-tabs.ts"] }),
   ]);
+  expect(matches(workspaceEntry)).toEqual([]);
+  expect(matches("/m/toolbar.tsx")).toEqual(["workspace-app"]);
+  // Small enough to merge, but a wide window's startup must not load the rest.
+  expect(matches("/m/tabs.tsx")).toEqual(["workspace-app"]);
+  expect(matches("/n/node_modules/dnd/index.js")).toEqual(["workspace-vendor"]);
+  // Merged apart, so `lazy-small-app` never brings the workspace with it.
+  expect(matches("/m/uses-tabs.ts")).toEqual(["lazy-small-workspace"]);
   expect(matches("/m/message.tsx")).toEqual(["message"]);
   expect(matches("/m/question.tsx")).toEqual(["message"]);
   // What folds into the viewer joins its group rather than a second chunk.

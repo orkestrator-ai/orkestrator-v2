@@ -9,6 +9,8 @@ import { primeCommandScopeSnapshot } from "./lib/node-snapshots";
 import { primeStartupHandoff } from "./lib/startup-handoff";
 import { startRendererLogVocabulary } from "./lib/logger";
 import { createReactRootErrorOptions } from "./lib/react-root-errors";
+import { MOBILE_SHELL_MEDIA_QUERY } from "./lib/mobile-shell";
+import { preloadWorkspaceShell } from "./components/layout/LazyWorkspaceShell";
 const runtimeProfile = import.meta.env.VITE_ORKESTRATOR_PROFILE?.trim();
 if (runtimeProfile) {
   document.body.dataset.orkestratorDevProfile = runtimeProfile;
@@ -79,11 +81,16 @@ export async function startRenderer({
   // frame shows the shell rather than a full-window check (UI-performance
   // item 2002). Read alongside the snapshot, inside the same budget.
   const handoff = primeStartupHandoff();
+  // A wide window's first frame has the toolbar and often a workspace, so it
+  // waits for their code (`index.html` preloads it). A phone's shows neither.
+  const workspaceShell = window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
+    ? undefined
+    : preloadWorkspaceShell().catch(() => undefined);
   await startApp({
     render: () => {
       openInitialCleanupCoordinator();
       renderApp(reportStartupError);
     },
-    ready: Promise.all([snapshotRead, handoff]),
+    ready: Promise.all([snapshotRead, handoff, workspaceShell]),
   });
 }

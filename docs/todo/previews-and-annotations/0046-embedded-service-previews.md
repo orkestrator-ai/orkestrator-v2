@@ -371,8 +371,10 @@ browser privacy tests.
 - Privacy policy can block an embedded tailnet origin's cookies even when TLS
   and CORS are correct. Treat partition and third-party-cookie APIs as optional
   capabilities, advertised only on evidence.
-- Keep the iOS control WebView's nonpersistent store and privileged handlers
-  separate from preview content.
+- Keep the iOS control WebView's store and privileged handlers separate from
+  preview content. The store keeps only the interface's hashed files between
+  launches ([renderer security](../../architecture/renderer-security.md#what-the-ios-app-keeps-between-launches));
+  no preview content may join them.
 - The threat boundaries in
   [browser-previews.md](../../architecture/browser-previews.md) §"Security
   boundaries" apply unchanged: application code gets no control authority and

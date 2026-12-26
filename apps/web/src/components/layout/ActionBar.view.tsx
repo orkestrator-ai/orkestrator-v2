@@ -18,7 +18,6 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Button } from "@/components/ui/button";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
 import {
@@ -93,6 +92,7 @@ import { resolveDefaultReviewTabType } from "@/lib/review-launch-options";
 import { MOBILE_SHELL_MEDIA_QUERY, MOBILE_TOOLS_TRIGGER_SELECTOR } from "./MobileAppShellLayout";
 import { isEditableShortcutTarget, useActionBarController } from "./useActionBarController";
 import { prMergeability, pullRequestLabel } from "@/lib/pr-target-mismatch";
+import { ACTION_BAR_DIALOGS } from "./action-bar-dialogs";
 import { ProjectMachineSwitcher } from "./ProjectMachineSwitcher";
 import { AutoMergeErrorAnnouncement, AutoMergeErrorButton } from "./AutoMergeErrorButton";
 import { ToolbarTooltipsEnabledContext, ToolbarTooltipTrigger } from "./ToolbarTooltip";
@@ -118,26 +118,12 @@ import {
 import { FreshnessIndicator } from "@/components/freshness/FreshnessIndicator";
 import { formatObservedAt, hydrationFreshnessNotice } from "@/lib/view-freshness";
 
-// Plan item 2003: the launch dialogs (and the model picker they share) load
-// on first open, not with the shell.
-const ReviewLaunchDialog = lazyWithPreload(
-  async () => (await import("@/components/review/ReviewLaunchDialog")).ReviewLaunchDialog,
-);
-const MultiReviewLaunchDialog = lazyWithPreload(
-  async () => (await import("@/components/review/MultiReviewLaunchDialog")).MultiReviewLaunchDialog,
-);
-const AgentLaunchDialog = lazyWithPreload(
-  async () => (await import("@/components/launch/AgentLaunchDialog")).AgentLaunchDialog,
-);
-
-const MergePrDialog = lazyWithPreload(async () => (await import("./MergePrDialog")).MergePrDialog);
-
-export const ACTION_BAR_DIALOGS = {
+const {
   review: ReviewLaunchDialog,
   multiReview: MultiReviewLaunchDialog,
   agent: AgentLaunchDialog,
   merge: MergePrDialog,
-};
+} = ACTION_BAR_DIALOGS;
 
 function launchIntent(preload: () => Promise<unknown>) {
   const intent = intentPreloadHandlers(preload);

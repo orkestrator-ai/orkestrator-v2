@@ -1,7 +1,12 @@
 import type { HtmlTagDescriptor, IndexHtmlTransformContext, Plugin } from "vite";
+import { MOBILE_SHELL_MEDIA_QUERY } from "./src/lib/mobile-shell";
 
 /** The module `renderer-bootstrap.ts` imports once the connection is reachable. */
 export const RENDERER_ENTRY_MODULE = "src/renderer-entry.tsx";
+/** The module a wide window's first render also waits for (`LazyWorkspaceShell.ts`). */
+export const WORKSPACE_SHELL_MODULE = "src/components/layout/workspace-shell.ts";
+
+const WIDE_LAYOUT_MEDIA = `not all and ${MOBILE_SHELL_MEDIA_QUERY}`;
 
 /** The parts of a bundle entry this plugin reads (a Rolldown output chunk or asset). */
 type BundleEntry =
@@ -46,22 +51,35 @@ export function rendererPreloadFiles(
 
 /**
  * The `modulepreload` links for the renderer entry's closure that the document
- * does not already reference (Vite links the startup entry's own imports).
+ * does not already reference (Vite links the startup entry's own imports), then
+ * those for the workspace shell. The latter carry the wide layout's media
+ * query, so a phone does not download code its first screen does not show.
  */
 export function rendererPreloadTags(
   html: string,
   bundle: Readonly<Record<string, BundleEntry>>,
   base: string,
 ): HtmlTagDescriptor[] {
-  return rendererPreloadFiles(bundle)
-    .filter((fileName) => !html.includes(`${base}${fileName}"`))
-    .map((fileName) => ({
-      tag: "link",
-      // `crossorigin` as on Vite's own module script and preloads, so the
-      // later `import()` reuses the preloaded module rather than fetching again.
-      attrs: { rel: "modulepreload", crossorigin: true, href: `${base}${fileName}` },
-      injectTo: "head",
-    }));
+  const renderer = rendererPreloadFiles(bundle);
+  const link = (fileName: string, media?: string): HtmlTagDescriptor => ({
+    tag: "link",
+    // `crossorigin` as on Vite's own module script and preloads, so the
+    // later `import()` reuses the preloaded module rather than fetching again.
+    attrs: {
+      rel: "modulepreload",
+      crossorigin: true,
+      href: `${base}${fileName}`,
+      ...(media ? { media } : {}),
+    },
+    injectTo: "head",
+  });
+  const isMissing = (fileName: string) => !html.includes(`${base}${fileName}"`);
+  return [
+    ...renderer.filter(isMissing).map((fileName) => link(fileName)),
+    ...rendererPreloadFiles(bundle, WORKSPACE_SHELL_MODULE)
+      .filter((fileName) => !renderer.includes(fileName) && isMissing(fileName))
+      .map((fileName) => link(fileName, WIDE_LAYOUT_MEDIA)),
+  ];
 }
 
 /**

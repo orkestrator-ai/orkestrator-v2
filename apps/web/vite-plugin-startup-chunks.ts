@@ -68,10 +68,18 @@ export const STARTUP_CHUNK_LIMIT = 7;
 
 /**
  * The most JavaScript the startup closure may ship, in bytes before
- * compression. Measured at 2,668,570 bytes when the groups shipped (3003);
- * like the source budget in `src/startup-closure.test.ts`, it only goes down.
+ * compression. Measured at 2,315,210 bytes once the toolbar and workspace left
+ * it (network-bytes ticket 3005); like the source budget in
+ * `src/startup-closure.test.ts`, it only goes down.
  */
-export const STARTUP_OUTPUT_BUDGET = 2_700_000;
+export const STARTUP_OUTPUT_BUDGET = 2_400_000;
+
+/**
+ * The same limit for a wide window, which also preloads the toolbar and
+ * workspace (`vite-plugin-renderer-preload.ts`). It is the budget the startup
+ * closure had while it held them; measured at 2,581,765 bytes.
+ */
+export const WIDE_STARTUP_OUTPUT_BUDGET = 2_700_000;
 
 export const STARTUP_CHUNK_GROUPS_ENV = "ORKESTRATOR_STARTUP_CHUNK_GROUPS";
 

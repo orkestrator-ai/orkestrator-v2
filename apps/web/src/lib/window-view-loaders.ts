@@ -7,24 +7,23 @@ import { approvalRequestsUnavailable } from "@/lib/portal/approval-requests-unav
 // Window-level observers that first paint does not wait for. Each reads its state
 // again when it mounts, and until then the alerts pane reads as still loading.
 export async function loadAlertObserver() {
-  return { default: (await import("@/components/layout/AlertObserver")).AlertObserver };
+  return { default: (await import("@/components/layout/window-observers")).AlertObserver };
 }
 
 export async function loadContainerHostReachabilityNotice() {
   return {
-    default: (await import("@/components/docker/ContainerHostReachabilityNotice"))
-      .ContainerHostReachabilityNotice,
+    default: (await import("@/components/layout/window-observers")).ContainerHostReachabilityNotice,
   };
 }
 
 export async function loadHostUpdateBanner() {
-  return { default: (await import("@/components/HostUpdateBanner")).HostUpdateBanner };
+  return { default: (await import("@/components/layout/window-observers")).HostUpdateBanner };
 }
 
 // Checks the versions when it mounts and on every reconnect; it renders nothing itself.
 export async function loadBackendVersionReminder() {
   return {
-    default: (await import("@/components/BackendVersionReminder")).BackendVersionReminder,
+    default: (await import("@/components/layout/window-observers")).BackendVersionReminder,
   };
 }
 

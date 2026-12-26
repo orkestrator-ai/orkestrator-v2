@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Manifest } from "vite";
+import { WIDE_STARTUP_OUTPUT_BUDGET } from "../../vite-plugin-startup-chunks";
 
 test("the built startup document preloads the renderer's static closure after its CSP", async () => {
   const web = resolve(import.meta.dir, "../..");
@@ -82,6 +83,18 @@ test("the built startup document preloads the renderer's static closure after it
       const href = `./${file}`;
       if (href !== startupScript) expect(hrefs).toContain(href);
     }
+
+    // Everything the document names is what a wide window downloads to start.
+    const wideOnly = preloads.filter((link) => link.hasAttribute("media"));
+    expect(wideOnly.length).toBeGreaterThan(0);
+    for (const link of wideOnly) {
+      expect(link.getAttribute("media")).toBe("not all and (max-width: 767px)");
+      expect(closure.has(link.getAttribute("href")!.slice(2))).toBe(false);
+    }
+    const sizes = [startupScript, ...hrefs].map((href) => Bun.file(join(out, href!)).size);
+    expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(
+      WIDE_STARTUP_OUTPUT_BUDGET,
+    );
   } finally {
     await rm(out, { recursive: true, force: true });
   }

@@ -53,7 +53,9 @@ What to keep in mind when changing it:
   UI-performance item 1003), so the startup round trips overlap the download
   and compile. They are links to `'self'` files governed by `script-src`, not
   scripts: the document still has no inline script, and nothing in the entry
-  runs before `main.tsx` imports it once the preload is ready.
+  runs before `main.tsx` imports it once the preload is ready. The links for
+  the toolbar and workspace carry a `media` query, so a phone skips them
+  ([narrow-layout.md](narrow-layout.md#what-a-phone-loads-first)).
 - **`index.html` paints a static startup frame with CSS only.** The title
   bar, sidebar column and main area, with a muted "Starting…", are markup
   and one `<style>` element in `#root` (UI-performance item 2002). The policy
@@ -318,6 +320,56 @@ backend serves in a `WKWebView`. What it guarantees, and must keep:
 - **Checks.** Device and release checks run the gateway side on an isolated
   `dev:test` profile, never a production instance, and their screenshots and
   notes must not contain the gateway token.
+
+### What the iOS app keeps between launches
+
+Only the interface's own hashed files stay on the device
+(`apps/ios/OrkestratorMobile/Storage/`). No cookie, token, page storage, API
+answer or service preview content may survive a relaunch. The user approved
+keeping the static files, and nothing else, on 2026-12-24.
+
+The web view uses a persistent `WKWebsiteDataStore`, and four things together
+keep it to that promise:
+
+- **Only those files enter the HTTP cache.** WebKit does not store the answer
+  to a request that carries `Cache-Control: no-store`. `InterfaceCacheRules`
+  loads declarative rules, as a `WKWebExtension` the app writes itself and that
+  has no script, which set that header on every request except a
+  `/assets/<name>-<hash>.<ext>` file of a saved HTTPS origin. That covers
+  documents, preview frames, redirects, API calls, media and dedicated workers.
+  Shared workers bypass the rules, so a user script removes `SharedWorker` in
+  every frame.
+- **Nothing loads before the rules apply.** WebKit compiles them after `load`
+  returns and does not say when it is done, so the app asks for a `.invalid`
+  address they block and waits for that refusal.
+- **Every launch cleans the store before WebKit opens it.**
+  `InterfaceStoreFiles` works from an allowlist: it deletes everything outside
+  the HTTP cache, and in it every record that is not a hashed file of a saved
+  server. The store is emptied above 96 MB and is left out of backups. A new web
+  view in the same process also clears every other data type first.
+- **It fails closed.** WebKit does not document the store's layout. A store
+  that cannot be found or cleaned, or rules that cannot be confirmed, give the
+  ephemeral store for that process. So does iOS before 18.4, which has no
+  extension API.
+
+Forgetting a server removes its files at once and six more times, three seconds
+apart: WebKit writes what the closing page loaded some seconds late. The next
+launch removes anything still left.
+
+**Known limits.** Between closing the app and its next launch, the last
+session's page storage is still in the app's private container; the launch
+deletes it before any page can read it. The gateway's cookie is a session
+cookie, which WebKit never writes to disk.
+
+Other ways to keep the files were tried on iOS 27.0 and 26.5 simulators and
+did not meet the rules:
+
+| Option | Result |
+| --- | --- |
+| Persistent store, clear every other data type | A service preview page and a cacheable API answer came back from disk. WebKit's own removal works per registrable domain, so it cannot tell a preview from the interface. |
+| Native cache behind `WKURLSchemeHandler` | WebKit blocks scripts and styles from a custom scheme on an HTTPS page. |
+| Loading the page as a web archive with its files | WebKit withholds all cookies from it, so the page cannot sign in to the gateway. |
+| Filling the memory cache from an archive first | The real page requested every file again. |
 
 ## Decisions
 

@@ -12,7 +12,7 @@ import { appCommandStore } from "@/test/app-command-store";
 import { environmentStore, projectStore, uiStore } from "@/stores";
 import type { Environment, Project } from "@/types";
 import { TerminalProvider } from "@/contexts";
-import { ActionBar } from "./ActionBar";
+import { ActionBar } from "./ActionBar.view";
 
 const initialUI = appCommandStore(uiStore).getState();
 const initialProjects = appCommandStore(projectStore).getState();

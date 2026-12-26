@@ -17,6 +17,9 @@ const SOURCE_EXTENSIONS = [".ts", ".tsx"];
 /** Each must load on demand; one static import from the startup graph puts it back in the bundle. */
 const ON_DEMAND_MODULES = [
   "components/chat/AgentModelPicker.tsx",
+  // The toolbar and workspace, which a phone's first screen does not show.
+  "components/layout/ActionBar.view.tsx",
+  "components/terminal/TerminalContainer.view.tsx",
   // Window-level observers that load just after first paint.
   "components/layout/AlertObserver.tsx",
   "components/docker/ContainerHostReachabilityNotice.tsx",
@@ -295,8 +298,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * action requests and remote shells, about 40 KB together) just after first
  * paint left 881 modules and 7,613,971 bytes, under the unchanged budget: each
  * reads its state when it mounts and shows nothing until that read answers.
+ * Loading the toolbar and workspace on demand (network-bytes ticket 3005) left
+ * 796 modules and 6,877,308 bytes, so both budgets went down.
  */
-const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
+const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

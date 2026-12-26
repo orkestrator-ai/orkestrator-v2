@@ -33,7 +33,6 @@ final class ConnectionModel: ObservableObject {
         let id: UUID
         /// The saved server whose page asked, shown so the user knows who asked.
         let requestedBy: String
-        let nickname: String?
     }
 
     init(
@@ -100,7 +99,6 @@ final class ConnectionModel: ObservableObject {
             let result = try await connect(
                 address: draftAddress,
                 token: draftToken,
-                nickname: request?.nickname,
                 // A page's request keeps the server it is shown in open.
                 select: request == nil
             )
@@ -128,16 +126,14 @@ final class ConnectionModel: ObservableObject {
     /// `cancelEditorRequest`, throws instead; it answers exactly once.
     func requestConnectionInEditor(
         address: String?,
-        nickname nicknameValue: String?,
         requestedBy: String,
         onShow: (UUID) -> Void = { _ in }
     ) async throws -> ConnectionListPayload {
         guard !isShowingConnectionEditor, editorRequest == nil, !isConnecting else {
             throw EditorRequestError.busy
         }
-        let nickname = try RemoteConnection.normalizedNickname(nicknameValue)
         let prefill = try address.map { try validator.normalizedAddress($0).absoluteString } ?? ""
-        let request = EditorRequest(id: UUID(), requestedBy: requestedBy, nickname: nickname)
+        let request = EditorRequest(id: UUID(), requestedBy: requestedBy)
         return try await withCheckedThrowingContinuation { continuation in
             editorContinuation = continuation
             editorRequest = request
@@ -187,12 +183,10 @@ final class ConnectionModel: ObservableObject {
     func connect(
         address addressValue: String,
         token tokenValue: String,
-        nickname nicknameValue: String? = nil,
         select: Bool = true
     ) async throws -> ConnectionListPayload {
         let address = try validator.normalizedAddress(addressValue)
         let token = try validator.normalizedToken(tokenValue)
-        let nickname = try RemoteConnection.normalizedNickname(nicknameValue)
         try await validator.check(address: address, token: token)
         try rereadVaultBeforeWrite()
 
@@ -200,15 +194,13 @@ final class ConnectionModel: ObservableObject {
         if let index = nextVault.connections.firstIndex(where: { $0.address == address }) {
             nextVault.connections[index].token = token
             nextVault.connections[index].lastConnectedAt = Date()
-            if let nickname { nextVault.connections[index].nickname = nickname }
             if select { nextVault.activeConnectionID = nextVault.connections[index].id }
         } else {
             let connection = RemoteConnection(
                 id: UUID(),
                 address: address,
                 token: token,
-                lastConnectedAt: Date(),
-                nickname: nickname
+                lastConnectedAt: Date()
             )
             nextVault.connections.insert(connection, at: 0)
             if select || nextVault.activeConnectionID == nil {
@@ -224,10 +216,9 @@ final class ConnectionModel: ObservableObject {
     /// Checks `connect`'s input the way `connect` does, without saving or
     /// contacting anything, so a request that would be refused is refused
     /// before the user is asked about it. Returns the address it would save.
-    func normalizedConnectAddress(address: String, token: String, nickname: String?) throws -> URL {
+    func normalizedConnectAddress(address: String, token: String) throws -> URL {
         let normalized = try validator.normalizedAddress(address)
         _ = try validator.normalizedToken(token)
-        _ = try RemoteConnection.normalizedNickname(nickname)
         return normalized
     }
 
@@ -264,22 +255,6 @@ final class ConnectionModel: ObservableObject {
         return true
     }
 
-    /// Sets or clears (`nil`/blank) a saved connection's display nickname.
-    @discardableResult
-    func rename(connectionID: String, nickname nicknameValue: String?) throws -> ConnectionListPayload {
-        try rereadVaultBeforeWrite()
-        let connection = try savedConnection(connectionID: connectionID)
-        let nickname = try RemoteConnection.normalizedNickname(nicknameValue)
-        var nextVault = vault
-        guard let index = nextVault.connections.firstIndex(where: { $0.id == connection.id }) else {
-            throw ConnectionModelError.missingConnection
-        }
-        nextVault.connections[index].nickname = nickname
-        try credentialStore.save(nextVault)
-        vault = nextVault
-        return connectionListPayload()
-    }
-
     @discardableResult
     func forget(connectionID: String) throws -> ConnectionListPayload {
         guard let id = UUID(uuidString: connectionID) else { throw ConnectionModelError.missingConnection }
@@ -306,8 +281,7 @@ final class ConnectionModel: ObservableObject {
             connections: vault.connections.map { connection in
                 ConnectionListPayload.Summary(
                     id: connection.id.uuidString,
-                    name: connection.name,
-                    nickname: connection.nickname,
+                    name: connection.hostname,
                     address: connection.address.absoluteString,
                     active: connection.id == vault.activeConnectionID,
                     lastConnectedAt: formatter.string(from: connection.lastConnectedAt)

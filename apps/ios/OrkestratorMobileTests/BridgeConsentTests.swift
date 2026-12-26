@@ -173,10 +173,8 @@ final class BridgeConsentTests: XCTestCase {
     }
 
     func testThePromptNamesTheAddressAndMarksOnlyForgetAsDestructive() {
-        var named = second
-        named.nickname = "Studio"
-        let forget = BridgeConsentRequest.forget(named)
-        XCTAssertTrue(forget.message.contains("Studio (https://studio.example)"))
+        let forget = BridgeConsentRequest.forget(second)
+        XCTAssertTrue(forget.message.contains("remove https://studio.example and its token"))
         XCTAssertEqual(forget.confirmTitle, "Forget")
         XCTAssertTrue(forget.isDestructive)
 
@@ -383,6 +381,29 @@ final class BridgeConsentTests: XCTestCase {
         XCTAssertEqual(harness.scripts().filter { $0.contains(", true, ") }.count, 3)
     }
 
+    func testAnOlderPagesNicknameIsIgnoredByConnect() async throws {
+        let harness = makeHarness(.approve)
+        for (id, nickname) in [("short-id", "Workbench"), ("long-id", String(repeating: "x", count: 200))] {
+            await harness.coordinator.handleBridgeRequest(
+                id: id,
+                action: "connect",
+                body: [
+                    "address": "https://lab.example",
+                    "token": "gateway-token-lab-3",
+                    "nickname": nickname,
+                    "select": false,
+                ]
+            )
+            let reply = try XCTUnwrap(harness.scripts().last)
+            XCTAssertTrue(reply.contains("\"\(id)\", true"))
+            XCTAssertTrue(reply.contains(#""name":"lab.example""#))
+            XCTAssertFalse(reply.contains(nickname))
+            XCTAssertFalse(try XCTUnwrap(harness.presenter.requests.last).message.contains(nickname))
+        }
+        XCTAssertEqual(harness.presenter.requests.count, 2)
+        XCTAssertEqual(harness.model.vault.connections.count, 3)
+    }
+
     func testANavigationWithdrawsTheQuestionAndRefusesTheRequest() async {
         let harness = makeHarness(.wait)
         let request = Task {
@@ -497,8 +518,7 @@ final class BridgeConsentTests: XCTestCase {
         XCTAssertTrue(harness.model.isShowingConnectionEditor)
         XCTAssertEqual(harness.model.draftAddress, "https://lab.example")
         XCTAssertEqual(harness.model.draftToken, "")
-        XCTAssertEqual(harness.model.editorRequest?.nickname, "Lab")
-        XCTAssertEqual(harness.model.editorRequest?.requestedBy, first.name)
+        XCTAssertEqual(harness.model.editorRequest?.requestedBy, "desk.example")
         XCTAssertTrue(harness.scripts().isEmpty, "the page is answered only once the user saves")
 
         harness.model.draftToken = "gateway-token-lab-3"
@@ -507,7 +527,6 @@ final class BridgeConsentTests: XCTestCase {
 
         let saved = try XCTUnwrap(harness.model.vault.connections.first { $0.address.host == "lab.example" })
         XCTAssertEqual(saved.token, "gateway-token-lab-3")
-        XCTAssertEqual(saved.nickname, "Lab")
         // The server being shown stays open.
         XCTAssertEqual(harness.model.activeConnection?.id, first.id)
         XCTAssertFalse(harness.model.isShowingConnectionEditor)
@@ -517,6 +536,9 @@ final class BridgeConsentTests: XCTestCase {
         let reply = try XCTUnwrap(harness.scripts().last)
         XCTAssertTrue(reply.hasPrefix(#"window.__orkestratorNativeConnectionReply("save-id", true, {"#))
         XCTAssertTrue(reply.contains("lab.example"))
+        // An older page's nickname is accepted, and neither stored nor repeated.
+        XCTAssertFalse(reply.contains("nickname"))
+        XCTAssertFalse(reply.contains("Lab"))
         XCTAssertFalse(reply.contains("gateway-token-lab-3"))
         XCTAssertEqual(harness.scripts().count, 1)
     }
@@ -637,7 +659,6 @@ final class BridgeConsentTests: XCTestCase {
         let saved = try XCTUnwrap(persisted.connections.first { $0.address.host == "lab.example" })
         XCTAssertEqual(harness.store.savedVaults.count, 1)
         XCTAssertEqual(saved.token, "gateway-token-lab-3")
-        XCTAssertEqual(saved.nickname, "Lab")
         XCTAssertEqual(persisted.activeConnectionID, first.id)
         XCTAssertEqual(harness.model.activeConnection?.id, first.id)
         XCTAssertEqual(harness.model.vault.connections, persisted.connections)
@@ -688,12 +709,6 @@ final class BridgeConsentTests: XCTestCase {
         )
         XCTAssertEqual(harness.scripts().last, refusal("bad-address", .invalidInput))
         await harness.coordinator.handleBridgeRequest(
-            id: "bad-nickname",
-            action: "connect-in-editor",
-            body: ["nickname": ["Lab"]]
-        )
-        XCTAssertEqual(harness.scripts().last, refusal("bad-nickname", .invalidInput))
-        await harness.coordinator.handleBridgeRequest(
             id: "not-an-address",
             action: "connect-in-editor",
             body: ["address": "ftp://lab.example"]
@@ -706,15 +721,14 @@ final class BridgeConsentTests: XCTestCase {
         let harness = makeHarness(.decline)
         let request = await openEditorRequest(harness, body: [:])
         XCTAssertEqual(harness.model.draftAddress, "")
-        XCTAssertNil(harness.model.editorRequest?.nickname)
         harness.model.dismissConnectionEditor()
         await request.value
     }
 
     func testTheEditorNamesWhoAskedAndWhatTheSaveDoes() {
-        let request = ConnectionModel.EditorRequest(id: UUID(), requestedBy: "desk.example", nickname: "Lab")
+        let request = ConnectionModel.EditorRequest(id: UUID(), requestedBy: "desk.example")
         XCTAssertEqual(ConnectionEditorView.requestTitle(request), "Requested by desk.example")
-        XCTAssertTrue(ConnectionEditorView.requestDetail(request).contains("Saved as “Lab”."))
+        XCTAssertTrue(ConnectionEditorView.requestDetail.contains("the server you are viewing stays open."))
         XCTAssertEqual(ConnectionEditorView.submitTitle(isConnecting: false, request: request), "Save securely")
         XCTAssertEqual(ConnectionEditorView.submitTitle(isConnecting: false, request: nil), "Connect securely")
     }

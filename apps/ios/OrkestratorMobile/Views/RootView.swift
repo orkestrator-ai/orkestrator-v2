@@ -22,7 +22,7 @@ struct RootView: View {
 
                     switch webState {
                     case .loading, .retrying:
-                        SecureLoadingView(host: connection.name)
+                        SecureLoadingView(host: connection.hostname)
                     case .failed(let message, let title):
                         ConnectionFailureView(
                             title: title,
@@ -197,7 +197,7 @@ private struct LaunchConnectionPickerView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(connection.name)
+                    Text(connection.hostname)
                         .font(.system(.headline, design: .rounded, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -295,7 +295,7 @@ private struct ConnectionFailureView: View {
             if !alternatives.isEmpty {
                 Menu {
                     ForEach(alternatives) { connection in
-                        Button(connection.name) { switchConnection(connection) }
+                        Button(connection.hostname) { switchConnection(connection) }
                     }
                 } label: {
                     Label("Switch saved server", systemImage: "server.rack")

@@ -141,6 +141,7 @@ import {
   SETUP_APPROVAL_MESSAGE,
 } from "../setup-approval.js";
 import { readSeedManifest, seedFilesDir } from "../nodes/index.js";
+import { recordSetupFiles } from "../setup-files.js";
 import {
   isProjectHomeEnvironment,
   reconcileProjectHomeEnvironment,
@@ -2678,12 +2679,12 @@ export async function createLocalWorktree(
       log.warn("project-seed.refused", { worktree: true, file: name, reason });
     }
 
-    await copyConfiguredProjectFilesToDirectory(
-      projectPath,
-      worktreePath,
-      filesLeftForConfiguredCopy(allFiles, envFiles, seedOptions),
-      seedRoot,
-    );
+    const copiedFiles = filesLeftForConfiguredCopy(allFiles, envFiles, seedOptions);
+    await copyConfiguredProjectFilesToDirectory(projectPath, worktreePath, copiedFiles, seedRoot);
+    await recordSetupFiles(worktreePath, [
+      ...envFiles.accepted.map(({ name }) => name),
+      ...copiedFiles,
+    ]);
 
     return {
       path: worktreePath,

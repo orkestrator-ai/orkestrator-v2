@@ -5,7 +5,9 @@ import {
   createGitEnvironmentCommandRunner,
   writeEnvironmentReviewArtifact,
 } from "../commands/review.js";
-import type { CommandContext } from "../commands/index.js";
+import { type CommandContext, normalizeConfiguredProjectFiles } from "../commands/index.js";
+import { type SetupProject, unchangedSetupFiles } from "../setup-files.js";
+import type { Environment } from "../models.js";
 import type { WorkspaceWriters } from "../workspace-writers.js";
 import { MergeDecisionService, type MergeDecisionDependencies } from "./service.js";
 import { readTargetChanges } from "./target-changes.js";
@@ -25,6 +27,13 @@ export function createMergeDecisionService(
   },
 ): MergeDecisionService {
   const { prMonitor } = context.runtime;
+  const setupProject = async (environment: Environment): Promise<SetupProject | null> => {
+    const { projectId } = environment;
+    const localPath = (await context.storage.getProject(projectId))?.localPath;
+    if (!localPath) return null;
+    const { filesToCopy } = await context.storage.getRepositoryConfig(projectId);
+    return { localPath, filesToCopy: normalizeConfiguredProjectFiles(filesToCopy) };
+  };
   return new MergeDecisionService({
     storage: context.storage,
     invoke: options.invoke,
@@ -38,7 +47,12 @@ export function createMergeDecisionService(
         contents,
       );
     },
-    workspace: new MergeWorkspace(options.shell),
+    workspace: new MergeWorkspace(options.shell, (environment) =>
+      unchangedSetupFiles(environment, {
+        git: (target, args) => options.shell.git(target, args),
+        project: setupProject,
+      }),
+    ),
     targetChanges: (environment, input) => readTargetChanges(environment, input, context),
     // Fail closed: an unread projection counts as busy, and the check waits.
     workspaceBusy: async (environmentId) =>

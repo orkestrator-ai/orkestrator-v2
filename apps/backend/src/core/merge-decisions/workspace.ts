@@ -6,6 +6,10 @@
  * merge that conflicts is aborted, so the existing conflict step finds the
  * branch as it was. The only commit it pushes, or takes back, is the merge its
  * caller recorded.
+ *
+ * A file that is still as the environment's setup left it (`setup-files.ts`)
+ * is nobody's work, so it stops nothing. It is not committed either, and stays
+ * in the workspace as it is when a commit that changed it comes in.
  */
 import type { Environment } from "../models.js";
 import type { GraphEnvironmentShell } from "../graph/index.js";
@@ -35,19 +39,28 @@ const COMMIT = /^[a-f0-9]{40}$/;
 const SOURCE_CODE =
   /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|kts|swift|m|mm|c|cc|cpp|h|hpp|cs|php|scala|ex|exs|dart|lua|sh|sql|vue|svelte)$/;
 
-/** The first change in `git status --porcelain -z --no-renames` that no commit has, or null. */
-function uncommittedPath(status: string): string | null {
-  for (const entry of status.split("\0")) {
+/**
+ * The changes in `git status --porcelain -z --no-renames` that no commit has.
+ * `edited` is a change of a file's contents only, not staged, or a new file:
+ * all that a copy by setup can look like.
+ */
+function uncommittedChanges(status: string): { file: string; edited: boolean }[] {
+  return status.split("\0").flatMap((entry) => {
     const file = entry.slice(3);
-    if (!file) continue;
-    if (!entry.startsWith("??")) return file;
-    if (!file.startsWith(".orkestrator/") && SOURCE_CODE.test(file)) return file;
-  }
-  return null;
+    if (!file) return [];
+    if (!entry.startsWith("??")) return [{ file, edited: entry.startsWith(" M") }];
+    return !file.startsWith(".orkestrator/") && SOURCE_CODE.test(file)
+      ? [{ file, edited: true }]
+      : [];
+  });
 }
 
 export class MergeWorkspace {
-  constructor(private readonly shell: MergeWorkspaceShell) {}
+  constructor(
+    private readonly shell: MergeWorkspaceShell,
+    /** The files that still are as the environment's setup left them. */
+    private readonly readSetupFiles: (environment: Environment) => Promise<ReadonlySet<string>>,
+  ) {}
 
   private async git(environment: Environment, ...args: string[]): Promise<string> {
     return (await this.shell.git(environment, args)).trim();
@@ -112,7 +125,7 @@ export class MergeWorkspace {
       );
     if (!(await this.contains(environment, headSha, head)))
       throw new MergeWorkspaceError("The workspace is not on the pull request's branch.");
-    await this.git(environment, "merge", "--ff-only", headSha);
+    await this.move(environment, head, headSha, ["merge", "--ff-only", "--no-autostash", headSha]);
   }
 
   /** Throws unless the workspace still is exactly at this commit, as it was when tests began. */
@@ -138,8 +151,136 @@ export class MergeWorkspace {
       "--no-renames",
       "--untracked-files=all",
     ]);
-    if (uncommittedPath(status) !== null)
+    const changes = uncommittedChanges(status);
+    if (changes.length === 0) return;
+    const setup = changes.every((change) => change.edited)
+      ? await this.setupFiles(environment)
+      : new Set<string>();
+    if (changes.some((change) => !setup.has(change.file)))
       throw new MergeWorkspaceError("The workspace has changes that are not committed.");
+  }
+
+  private async setupFiles(environment: Environment): Promise<ReadonlySet<string>> {
+    try {
+      return await this.readSetupFiles(environment);
+    } catch {
+      throw new MergeWorkspaceError(
+        "The files that setup copied into the workspace could not be compared.",
+      );
+    }
+  }
+
+  /** Setup's files that differ between two commits, or a commit and a tree. */
+  private async setupFilesBetween(
+    environment: Environment,
+    from: string,
+    to: string,
+  ): Promise<string[]> {
+    const setup = await this.setupFiles(environment);
+    if (setup.size === 0) return [];
+    const changed = await this.shell.git(environment, [
+      "diff",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      from,
+      to,
+    ]);
+    return changed.split("\0").filter((file) => setup.has(file));
+  }
+
+  /**
+   * Takes the checkout from one commit to another with the given command. Git
+   * refuses that when it changes a file with a local change, and overwrites the
+   * file when it is ignored. When it would change one of setup's own files, the
+   * index gets the new commit's version of those first and the checkout follows
+   * the index: Git then takes the files as done, and never touches the ones in
+   * the workspace. Any other local change still makes it refuse.
+   */
+  private async move(
+    environment: Environment,
+    from: string,
+    to: string,
+    command: string[],
+  ): Promise<void> {
+    const kept = await this.setupFilesBetween(environment, from, to);
+    if (kept.length === 0) {
+      await this.git(environment, ...command);
+      return;
+    }
+    const index = (...args: string[]) =>
+      this.git(environment, "--literal-pathspecs", "update-index", ...args);
+    try {
+      for (const file of kept) {
+        const entry = await this.git(
+          environment,
+          "--literal-pathspecs",
+          "ls-tree",
+          "-z",
+          to,
+          "--",
+          file,
+        );
+        const [mode, type, blob] = entry.split(/\s/);
+        if (!entry) await index("--force-remove", "--", file);
+        else if (type === "blob") await index("--add", "--cacheinfo", `${mode},${blob},${file}`);
+        else
+          throw new MergeWorkspaceError(
+            `${file}, which setup copied into the workspace, is a folder in the new commit.`,
+          );
+      }
+      // Compares files whose times alone changed; status 1 names the edited ones.
+      await this.succeeds(environment, "update-index", "-q", "--refresh");
+      await this.git(environment, "read-tree", "-m", "-u", to);
+    } catch (error) {
+      await this.succeeds(environment, "--literal-pathspecs", "reset", "-q", "--", ...kept);
+      throw error;
+    }
+    await this.git(environment, "reset", "--soft", to);
+  }
+
+  /**
+   * Merges the target when that changes a file setup left its own version of,
+   * where `git merge` would refuse: the merge is made beside the checkout,
+   * which then moves to it. `none` leaves the merge to `git merge`.
+   */
+  private async mergeAroundSetupFiles(
+    environment: Environment,
+    headSha: string,
+    targetSha: string,
+    message: string,
+  ): Promise<"merged" | "conflict" | "none"> {
+    if ((await this.setupFiles(environment)).size === 0) return "none";
+    // Exit status 1 is a conflict, which adds the files in question to the output.
+    const tree = await this.git(
+      environment,
+      "-c",
+      `alias.orkestrator-merge-tree=!merge() { git merge-tree --write-tree --no-messages "$1" "$2" || test $? -eq 1; }; merge`,
+      "orkestrator-merge-tree",
+      headSha,
+      targetSha,
+    ).catch(() => null);
+    // Git before 2.38 cannot do this. `git merge` still refuses what it would lose.
+    if (tree === null) return "none";
+    if (!COMMIT.test(tree)) return "conflict";
+    if ((await this.setupFilesBetween(environment, headSha, tree)).length === 0) return "none";
+    const signs = await this.git(environment, "config", "--type=bool", "commit.gpgsign").catch(
+      () => "",
+    );
+    const merged = await this.git(
+      environment,
+      "commit-tree",
+      ...(signs === "true" ? ["-S"] : []),
+      "-p",
+      headSha,
+      "-p",
+      targetSha,
+      "-m",
+      message,
+      tree,
+    );
+    await this.move(environment, headSha, merged, ["merge", "--ff-only", "--no-autostash", merged]);
+    return "merged";
   }
 
   /**
@@ -157,27 +298,11 @@ export class MergeWorkspace {
     if (createdMerge === undefined || merged !== createdMerge) {
       await this.checkoutHead(environment, headSha);
       if (await this.contains(environment, headSha, targetSha)) return headSha;
-      try {
-        await this.git(
-          environment,
-          "merge",
-          "--no-ff",
-          "--no-edit",
-          "-m",
-          `Merge branch '${targetBranch}' before merging the pull request`,
-          targetSha,
-        );
-      } catch (error) {
-        const conflicts = await this.git(
-          environment,
-          "diff",
-          "--name-only",
-          "--diff-filter=U",
-        ).catch(() => "");
-        await this.succeeds(environment, "merge", "--abort");
-        if (conflicts) return null;
-        throw error;
-      }
+      const message = `Merge branch '${targetBranch}' before merging the pull request`;
+      const around = await this.mergeAroundSetupFiles(environment, headSha, targetSha, message);
+      if (around === "conflict") return null;
+      if (around === "none" && !(await this.mergeInCheckout(environment, targetSha, message)))
+        return null;
       merged = await this.head(environment);
     }
     await input.beforePush(merged);
@@ -200,6 +325,34 @@ export class MergeWorkspace {
     return merged;
   }
 
+  /** `git merge` of the target; false when the two conflict, with the branch as it was. */
+  private async mergeInCheckout(
+    environment: Environment,
+    targetSha: string,
+    message: string,
+  ): Promise<boolean> {
+    try {
+      await this.git(
+        environment,
+        "merge",
+        "--no-ff",
+        "--no-edit",
+        "--no-autostash",
+        "-m",
+        message,
+        targetSha,
+      );
+      return true;
+    } catch (error) {
+      const conflicts = await this.git(environment, "diff", "--name-only", "--diff-filter=U").catch(
+        () => "",
+      );
+      await this.succeeds(environment, "merge", "--abort");
+      if (conflicts) return false;
+      throw error;
+    }
+  }
+
   /**
    * Takes back a merge commit that was made here and never pushed. Does
    * nothing when the branch moved on since, and keeps uncommitted changes.
@@ -207,6 +360,6 @@ export class MergeWorkspace {
   async undoMerge(environment: Environment, merged: string, headSha: string): Promise<void> {
     if ((await this.git(environment, "branch", "--show-current")) !== environment.branch) return;
     if ((await this.head(environment)) !== merged) return;
-    await this.git(environment, "reset", "--keep", headSha);
+    await this.move(environment, merged, headSha, ["reset", "--keep", headSha]);
   }
 }

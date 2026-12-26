@@ -18,6 +18,11 @@ export class TemporaryRepositories {
 }
 
 export function git(root: string, ...args: string[]): string {
+  return rawGit(root, ...args).trim();
+}
+
+/** Git's output as the backend's shell gives it: a status can start with a space. */
+export function rawGit(root: string, ...args: string[]): string {
   const result = Bun.spawnSync(["git", ...args], {
     cwd: root,
     env: {
@@ -30,7 +35,7 @@ export function git(root: string, ...args: string[]): string {
     },
   });
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-  return result.stdout.toString().trim();
+  return result.stdout.toString();
 }
 
 export function commit(root: string, files: Record<string, string>): string {

@@ -85,7 +85,8 @@ record.
 
 1. It waits while an agent or a workflow uses the workspace.
 2. It brings the workspace to the pull request's commit (`workspace.ts`), which
-   needs the pull request's branch checked out and nothing uncommitted. With a
+   needs the pull request's branch checked out and nothing uncommitted but
+   [what setup copied](#files-that-setup-copied). With a
    relevant target change it merges the target branch in and pushes that commit,
    only onto the commit the pull request had. A conflict ends the check, and the
    existing Resolve step takes over.
@@ -98,8 +99,8 @@ record.
    runs and what the list lacks is a test gap. The check carries what the
    build's ticket asks to run (`ticketChecks`), so a command the build refused
    to run is refused here too. The results count only when the workspace is
-   still clean and on the commit afterwards; otherwise they are dropped and run
-   again.
+   still that clean and on the commit afterwards; otherwise they are dropped and
+   run again.
 4. It settles each failure with evidence, one after another:
 
 | The failing test, run again alone | Counts as |
@@ -126,6 +127,41 @@ names the reason, and tries again by itself after 5 minutes, doubling up to an
 hour, also across a restart. Nobody is told that the pull request is ready
 meanwhile. After three holds in a row it reads as `failed` with the reason, so a
 person or a coordinator hears of it, and it keeps trying. A new commit ends it.
+
+### Files that setup copied
+
+An environment's setup copies project files into its workspace: the project's
+files to copy, the Environment Files matches and a container's `opencode.json`.
+When the branch has committed such a file with other contents, the workspace
+starts with a change nobody made there. That change holds no merge check while
+the file is exactly as setup left it, contents and executable bit
+(`apps/backend/src/core/setup-files.ts`):
+
+| Workspace | What setup wrote is known from |
+| --- | --- |
+| Local | A hash of each copied file that differs from the commit, recorded at creation in the worktree's Git folder (`orkestrator-setup-files.json`) |
+| Local, from before that record | The project folder's copies of the files to copy, `.env` and `.env.local`, as they are now |
+| Container, old or new | The copies its setup read, which stay in the container (`/project-files`, `/project-env`, `/opencode-project-json`) |
+
+Setup's version is never committed or pushed. When a commit that comes in
+changed, added or deleted the same file, the branch gets the commit's version
+and the workspace keeps setup's: Orkestrator makes that merge beside the
+checkout (`git merge-tree`, Git 2.38 or newer, without the repository's commit
+hooks) and moves the checkout around the file. A real conflict still ends the
+check.
+
+**When it cannot be told, the check holds**, as for any uncommitted work:
+
+- The file was edited, staged, deleted, or replaced by a link.
+- An environment from before the record, whose project folder's copy changed
+  since, or whose project no longer lists the file.
+- A tracked file that a setup *command* changed (`setupLocal`,
+  `setupContainer`). Nothing shows whether the command or somebody after it did.
+- The project's own checkout, which has no setup.
+
+If the backend dies in the moment the checkout moves around such a file, the new
+commit's changes can be left staged and uncommitted. The check then holds until
+a person resets them.
 
 **The request behind it.** A check stores who asked (`origin`: this Auto-merge
 switch, a coordinator and its mode, or a coordinator on another machine).
@@ -213,6 +249,8 @@ woken when the pull request can merge. A merge attempt names them too.
 | Only direct use makes a target change relevant | Any import distance; always update | Any distance reruns tests for nearly every commit on the target. A break through a longer chain can slip through, which the target branch's own checks show |
 | A repeated new failure without evidence from the target branch holds the merge | Merge and report it as a gap | Nothing shows that the change is innocent, and no Fix looked at it. One the workflow already recorded as a gap had its Fix |
 | A check that cannot run holds and tries again by itself | End it as `untested`; refuse until a new commit | `untested` reads as ready to merge, so a coordinator was woken for a merge that could only hold again. Most causes go away by themselves |
+| A file setup copied is recognised by its contents | Ignore the paths setup may write; the pipeline's record of changed paths (`prTrackedBaseline`) | Both know only names, so an agent's edit of the same file would pass |
+| The merge keeps setup's version in the workspace by never touching the file | Set it aside and put it back; stash it | A crash in between would lose it, or leave it for somebody else to find |
 | A failed comparison merges the target in and tests | Merge and report it | The tests answer the question the comparison could not |
 | The comparison reads a temporary copy of the commit when the checkout differs | `git worktree add`; the checkout as it is | A worktree leaves metadata in the user's repository; an agent can have the checkout on other content |
 | Another machine's merge takes a turn that lapses | One lane per machine; no order | Two merges at once would each decide on a target branch the other one changes. The lapse keeps a lost coordinator from stopping the lane |

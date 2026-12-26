@@ -137,6 +137,15 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   one goes in `NOT_SEARCHING` there, with the reason. The guard follows the test
   helpers a test imports, and also fails when the rule watches no file in the
   folders the test searches.
+- **`when` names everything the test reads**, not only the folder it lists: the
+  files it opens by a path it builds, the ones it follows from there, and those
+  the scan cannot match by name (`docker/Dockerfile`, a name that starts with a
+  dot, a `turbo.json` of which there are several). The guard does not check
+  this. `tests/unit/change-test-rules.test.ts` does for the CI shard check, which
+  follows the imports of every package and so runs for nearly every code change.
+- **A fixture project written as text uses made-up packages and paths.** The
+  tests that search this repository's sources read that text like code, so a
+  real dependency or file name in it counts as one.
 - A change to the command contract adds `contract:check` and `contract:ci`.
 - The suites with an `onDemand.when` rule in
   `.orkestrator-test-scheduler.json` apply as they do for review. One that the

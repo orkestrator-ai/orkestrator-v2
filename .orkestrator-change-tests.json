@@ -124,12 +124,17 @@
       "reason": "It searches the interface's source files"
     },
     {
-      "when": ["apps/web/src/components/settings/**"],
-      "files": [
-        "apps/web/src/components/settings/SettingsPageLayout.test.tsx",
-        "apps/web/src/components/settings/search/catalog-coverage.test.ts"
+      "when": [
+        "apps/web/src/components/settings/**",
+        "apps/web/src/components/docker/DockerSettings.tsx"
       ],
+      "files": ["apps/web/src/components/settings/search/catalog-coverage.test.ts"],
       "reason": "It searches the settings pages"
+    },
+    {
+      "when": ["apps/web/src/components/**/*.tsx"],
+      "files": ["apps/web/src/components/settings/SettingsPageLayout.test.tsx"],
+      "reason": "It searches the settings pages and every component they import"
     },
     {
       "when": ["apps/web/src/lib/backend/*.ts"],
@@ -142,12 +147,22 @@
       "reason": "It searches end-to-end code and scripts for removed store calls"
     },
     {
-      "when": ["apps/web/src/**/*.{ts,tsx}", "packages/protocol/src/**/*.ts"],
+      "when": [
+        "apps/web/src/**/*.{ts,tsx}",
+        "packages/protocol/src/**/*.ts",
+        "packages/protocol/package.json"
+      ],
       "files": ["apps/web/src/startup-closure.test.ts"],
       "reason": "It follows everything the interface loads at startup"
     },
     {
-      "when": ["packages/cli/src/**/*.ts", "packages/protocol/src/**/*.ts"],
+      "when": [
+        "packages/cli/src/**/*.ts",
+        "packages/protocol/src/**/*.ts",
+        "packages/protocol/package.json",
+        "apps/backend/src/*.ts",
+        "apps/backend/src/core/constants.ts"
+      ],
       "files": ["packages/cli/tests/client-imports.test.ts"],
       "reason": "It follows everything the command-line client loads"
     },
@@ -161,7 +176,11 @@
       "reason": "It searches the change-tracking code of every layer"
     },
     {
-      "when": ["{apps,packages}/*/src/**/*.{ts,tsx}", "apps/desktop/electron/**/*.ts"],
+      "when": [
+        "{apps,packages}/*/src/**/*.{ts,tsx}",
+        "apps/desktop/electron/**/*.ts",
+        "packages/protocol/contracts/adapters.json"
+      ],
       "files": ["packages/protocol/src/contract/client-adapters.test.ts"],
       "reason": "It searches apps and packages for contract clients"
     },
@@ -190,9 +209,9 @@
       "reason": "It searches the backend's source files"
     },
     {
-      "when": ["apps/backend/src/**/*.ts"],
+      "when": ["apps/backend/src/**/*.ts", "docker/Dockerfile"],
       "files": ["tests/unit/container-root-boundary.test.ts"],
-      "reason": "It searches the backend for Docker calls as root"
+      "reason": "It searches the backend and the image for commands run as root"
     },
     {
       "when": ["apps/backend/src/**/*.ts"],
@@ -208,41 +227,75 @@
       "reason": "It searches the backend's tests for a dropped cleanup"
     },
     {
-      "when": ["apps/backend/src/core/{opencode2,native-agent}/*.ts"],
+      "when": [
+        "apps/backend/src/core/{opencode2,native-agent}/*.ts",
+        "apps/backend/src/core/agent-provider-{contract,runtime}.ts",
+        "apps/backend/src/core/http-bridge/{interactions,provider,runtime-health,transport}.ts",
+        "apps/backend/src/core/build-pipeline/provider.ts"
+      ],
       "files": ["apps/backend/src/core/agent-provider-boundaries.test.ts"],
-      "reason": "It searches these folders for provider code"
+      "reason": "It searches these files for provider code"
     },
     {
       "when": ["apps/desktop/electron/**/*.ts"],
-      "files": [
-        "apps/desktop/scripts/electron-bundle.test.ts",
-        "apps/desktop/tests/main-startup-switches.test.ts",
-        "apps/desktop/tests/native-dialogs.test.ts"
-      ],
+      "files": ["apps/desktop/tests/native-dialogs.test.ts"],
       "reason": "It searches the desktop app's main process"
     },
     {
-      "when": ["bridges/*/src/**/*.{ts,tsx}"],
-      "files": ["tests/unit/auth-secret-guards.test.ts"],
-      "reason": "It searches the bridges' source files"
-    },
-    {
-      "when": ["bridges/*/package.json"],
-      "files": [
-        "packages/cli/tests/cli.test.ts",
-        "tests/unit/bridge-contract-conformance.test.ts",
-        "tests/unit/bridge-packaging.test.ts",
-        "tests/unit/provider-replay-conformance.test.ts"
+      "when": [
+        "apps/desktop/electron/**/*.ts",
+        "packages/{protocol,toolchain}/src/**/*.ts",
+        "packages/{protocol,toolchain}/package.json"
       ],
-      "reason": "It lists the bridge packages"
+      "files": [
+        "apps/desktop/scripts/electron-bundle.test.ts",
+        "apps/desktop/tests/main-startup-switches.test.ts"
+      ],
+      "reason": "It bundles or starts the desktop app's main process with everything it loads"
     },
     {
-      "when": ["bridges/*/src/conformance-bridge-contract.test.ts"],
+      "when": ["bridges/*/src/**/*.{ts,tsx}", "apps/backend/src/core/{http-bridge,opencode2}/*.ts"],
+      "files": ["tests/unit/auth-secret-guards.test.ts"],
+      "reason": "It searches the bridges and the backend's sign-in code for their secret checks"
+    },
+    {
+      "when": [
+        "package.json",
+        "{apps,bridges,packages}/*/package.json",
+        "packages/cli/{bin,bridge-runtimes,release-runtime}/**",
+        "mise.toml",
+        "tests/fixtures/bun-release/**"
+      ],
+      "files": ["packages/cli/tests/cli.test.ts"],
+      "reason": "It checks the published CLI against the packages and pins it is built from"
+    },
+    {
+      "when": [
+        "package.json",
+        "turbo.json",
+        "{apps,bridges}/*/package.json",
+        "bridges/*/turbo.json",
+        "docker/Dockerfile",
+        "mise.toml"
+      ],
+      "files": ["tests/unit/bridge-packaging.test.ts"],
+      "reason": "It checks that every bridge reaches each place that runs one"
+    },
+    {
+      "when": [
+        "bridges/*/package.json",
+        "turbo.json",
+        "bridges/*/src/conformance-bridge-contract.test.ts"
+      ],
       "files": ["tests/unit/bridge-contract-conformance.test.ts"],
       "reason": "It checks each bridge's part of the shared contract suite"
     },
     {
-      "when": ["bridges/*/src/testing/provider-replay/**"],
+      "when": [
+        "bridges/*/package.json",
+        "bridges/*/src/conformance-provider-replay.test.ts",
+        "bridges/*/src/testing/provider-replay/**"
+      ],
       "files": ["tests/unit/provider-replay-conformance.test.ts"],
       "reason": "It checks every recorded provider session"
     },
@@ -257,7 +310,10 @@
       "reason": "It searches the Claude bridge's routes"
     },
     {
-      "when": ["bridges/codex-bridge/src/testing/fixtures/**"],
+      "when": [
+        "bridges/codex-bridge/src/testing/fixtures/**",
+        "bridges/codex-bridge/src/app-server/__snapshots__/notification-replay.test.ts.snap"
+      ],
       "files": [
         "bridges/codex-bridge/src/app-server/notification-replay.test.ts",
         "tests/unit/scrub-codex-recording.test.ts"
@@ -270,23 +326,64 @@
       "reason": "It lists the log vocabulary's modules"
     },
     {
-      "when": ["packages/protocol/src/contract/domains/**/*.ts"],
+      "when": ["packages/protocol/src/contract/domains/**/*.ts", "apps/web/src/types/*.ts"],
       "files": ["tests/unit/model-type-convergence.test.ts"],
-      "reason": "It searches the contract's modules"
+      "reason": "It searches the contract's modules and the interface's types"
     },
     {
       "when": ["e2e/agent-testing/*.ts"],
       "files": [
-        "apps/desktop/scripts/dev/isolated-browser.test.ts",
         "e2e/agent-testing/terminal-visible-text.test.ts",
         "tests/unit/electron-spec-environment.test.ts"
       ],
       "reason": "It searches the specs that need a running app"
     },
     {
-      "when": ["e2e/fixture/**"],
+      "when": [
+        "e2e/agent-testing/*.ts",
+        "apps/desktop/scripts/test-agent-browser-isolated.ts",
+        "apps/desktop/scripts/dev/owner-supervisor.ts",
+        ".orkestrator-test-scheduler.json"
+      ],
+      "files": ["apps/desktop/scripts/dev/isolated-browser.test.ts"],
+      "reason": "It starts the isolated browser run and searches its specs"
+    },
+    {
+      "when": [
+        "e2e/*.ts",
+        "e2e/{fixture,fixtures}/**",
+        "apps/web/{vite.fixture.config,react-compiler-experiment}.ts",
+        "tests/playwright-*.ts"
+      ],
       "files": ["tests/unit/component-fixture-server.test.ts"],
-      "reason": "It searches the component fixtures"
+      "reason": "It searches the component fixtures and specs and loads their server's settings"
+    },
+    {
+      "when": [
+        ".github/workflows/**",
+        "*.{json,toml,ts}",
+        ".orkestrator-test-scheduler.json",
+        "{apps,bridges,docker,e2e,packages,scripts,test-fixtures,tests}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json,toml}"
+      ],
+      "files": [
+        "tests/unit/ci-workflows.test.ts",
+        "tests/unit/ci-shard-inputs.test.ts",
+        "tests/unit/change-test-rules.test.ts"
+      ],
+      "reason": "It follows what each CI shard's sources import or name"
+    },
+    {
+      "when": [
+        ".github/workflows/**",
+        "mise.toml",
+        "turbo.json",
+        "package.json",
+        "{apps,bridges,packages}/*/package.json",
+        ".orkestrator-test-scheduler.json",
+        "**/*.md"
+      ],
+      "files": ["tests/unit/mise-tasks.test.ts"],
+      "reason": "It checks the tasks that documents and workflows name"
     },
     {
       "when": [
@@ -294,19 +391,13 @@
         "mise.toml",
         "**/turbo.json",
         "package.json",
-        "{apps,bridges,packages}/*/package.json"
+        "{apps,bridges,packages}/*/package.json",
+        "bun.lock",
+        "bunfig.toml",
+        "docker/Dockerfile"
       ],
-      "files": [
-        "tests/unit/ci-workflows.test.ts",
-        "tests/unit/mise-tasks.test.ts",
-        "tests/unit/monorepo-scripts.test.ts"
-      ],
+      "files": ["tests/unit/monorepo-scripts.test.ts"],
       "reason": "It checks workflows, tasks and the package graph against each other"
-    },
-    {
-      "when": ["apps/backend/tests/container-live-*.test.ts"],
-      "files": ["tests/unit/ci-workflows.test.ts"],
-      "reason": "It checks that CI runs every live container suite"
     },
     {
       "when": [
@@ -315,7 +406,12 @@
         "bun.lock",
         "**/bun.lock",
         "patches/**",
-        "mise.toml"
+        "mise.toml",
+        "docker/**",
+        ".github/workflows/**",
+        "README.md",
+        "tests/fixtures/bun-release/**",
+        "bridges/codex-bridge/src/app-server/generated/protocol-manifest.json"
       ],
       "files": ["tests/unit/version-drift.test.ts"],
       "reason": "It checks versions, lockfiles and patches against each other"
@@ -325,7 +421,9 @@
         "package.json",
         "{apps,bridges,packages}/*/package.json",
         "mise.toml",
-        "scripts/{test-all,test-tiers,bun-test-tier}.ts"
+        "turbo.json",
+        ".github/workflows/ci.yml",
+        "scripts/{test-all,test-tiers,bun-test-tier,test-progress-dots,test-report-dir}.ts"
       ],
       "files": [
         "tests/unit/test-all.test.ts",
@@ -340,14 +438,6 @@
       "reason": "It checks the lists of test files against the files that exist"
     },
     {
-      "when": [
-        "apps/web/src/lib/{data-saving-policy,native-session-read-policy}.ts",
-        ".github/workflows/ci.yml"
-      ],
-      "files": ["tests/unit/ci-shard-inputs.test.ts"],
-      "reason": "It checks which files outside a CI shard its tests read"
-    },
-    {
       "when": ["**/bunfig.toml", "tests/*.ts", "bridges/pi-bridge/src/testing/test-isolation.ts"],
       "files": [
         "tests/unit/preload-hook-budget.test.ts",
@@ -357,9 +447,10 @@
     },
     {
       "when": [
+        ".orkestrator-change-tests.json",
         ".orkestrator-test-scheduler.json",
-        "scripts/test-tiers.ts",
-        "apps/backend/tests/standalone*.test.ts"
+        "mise.toml",
+        "scripts/test-tiers.ts"
       ],
       "files": ["tests/unit/change-test-rules.test.ts"],
       "reason": "It checks these rules"

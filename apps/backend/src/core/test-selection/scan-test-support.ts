@@ -32,7 +32,11 @@ export function commit(root: string, files: Record<string, string>): string {
   return git(root, "rev-parse", "HEAD");
 }
 
-/** These files on `main`, checked out on a branch without commits. */
+/**
+ * These files on `main`, checked out on a branch without commits. Give them
+ * made-up packages and paths: tests that search this repository's sources read
+ * the text of a fixture like code (`no-zod.test.ts`, `ci-shard-inputs.ts`).
+ */
 export function repositoryOf(files: Record<string, string>): { root: string; base: string } {
   const root = mkdtempSync(path.join(tmpdir(), "orkestrator-test-scan-"));
   roots.push(root);

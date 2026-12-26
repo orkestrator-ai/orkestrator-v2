@@ -6,7 +6,7 @@ afterAll(removeRepositories);
 
 const manifest = (fields: object = {}): string => JSON.stringify({ name: "app", ...fields });
 const PLAIN = 'test("plain", () => {});\n';
-const USES_ZOD = 'import { z } from "zod";\ntest("zod", () => z);\n';
+const USES_PACKAGE = 'import { shape } from "shape-kit";\ntest("shape", () => shape);\n';
 
 describe("a changed package.json", () => {
   test("puts earlier results aside for the tests of its changed scripts and entry points", () => {
@@ -51,7 +51,7 @@ describe("a changed package.json", () => {
   });
 
   test("that is new or gone concerns the tests in its folder", () => {
-    const own = { "tools/package.json": manifest({ dependencies: { zod: "^3" } }) };
+    const own = { "tools/package.json": manifest({ dependencies: { "shape-kit": "^3" } }) };
     const files = { "package.json": manifest(), "a.test.ts": PLAIN, "tools/a.test.ts": PLAIN };
     const added = repositoryOf(files).root;
     commit(added, own);
@@ -65,37 +65,37 @@ describe("a changed package.json", () => {
 
   test("concerns no Python test in the same folder", () => {
     const { root } = repositoryOf({
-      "app/package.json": manifest({ dependencies: { zod: "^3" } }),
+      "app/package.json": manifest({ dependencies: { "shape-kit": "^3" } }),
       "app/pyproject.toml": '[project]\nname = "app"\nversion = "1"\n',
-      "app/a.test.ts": USES_ZOD,
+      "app/a.test.ts": USES_PACKAGE,
       "app/tests/test_a.py": "def test_a():\n    pass\n",
     });
-    commit(root, { "app/package.json": manifest({ dependencies: { zod: "^4" } }) });
+    commit(root, { "app/package.json": manifest({ dependencies: { "shape-kit": "^4" } }) });
     expect(found(scan(root))).toEqual(["app/a.test.ts: dependency app/package.json"]);
   });
 });
 
 describe("a changed lock file", () => {
   test.each([
-    ["yarn.lock", (at: string) => `zod@^3.0.0:\n  version "${at}"\n  integrity sha512-a\n`],
+    ["yarn.lock", (at: string) => `shape-kit@^3.0.0:\n  version "${at}"\n  integrity sha512-a\n`],
     [
       "yarn.lock",
       (at: string) =>
-        `__metadata:\n  version: 8\n\n"zod@npm:^3.0.0":\n  version: ${at}\n  linkType: hard\n`,
+        `__metadata:\n  version: 8\n\n"shape-kit@npm:^3.0.0":\n  version: ${at}\n  linkType: hard\n`,
     ],
     [
       "package-lock.json",
-      (at: string) => JSON.stringify({ packages: { "node_modules/zod": { version: at } } }),
+      (at: string) => JSON.stringify({ packages: { "node_modules/shape-kit": { version: at } } }),
     ],
     [
       "pnpm-lock.yaml",
-      (at: string) => `packages:\n\n  /zod/${at}:\n    resolution: {integrity: sha512-a}\n`,
+      (at: string) => `packages:\n\n  /shape-kit/${at}:\n    resolution: {integrity: sha512-a}\n`,
     ],
   ])("%s names the package that moved", (file, lock) => {
     const { root } = repositoryOf({
-      "package.json": manifest({ dependencies: { zod: "^3.0.0" } }),
+      "package.json": manifest({ dependencies: { "shape-kit": "^3.0.0" } }),
       [file]: lock("3.1.0"),
-      "a.test.ts": USES_ZOD,
+      "a.test.ts": USES_PACKAGE,
     });
     commit(root, { [file]: lock("3.2.0") });
     const result = scan(root);
@@ -105,11 +105,11 @@ describe("a changed lock file", () => {
 
   test("that cannot be read is named as not covered", () => {
     const { root } = repositoryOf({
-      "package.json": manifest({ dependencies: { zod: "^3" } }),
-      "pnpm-lock.yaml": "zod ~> 3.1\n",
-      "a.test.ts": USES_ZOD,
+      "package.json": manifest({ dependencies: { "shape-kit": "^3" } }),
+      "pnpm-lock.yaml": "shape-kit ~> 3.1\n",
+      "a.test.ts": USES_PACKAGE,
     });
-    commit(root, { "pnpm-lock.yaml": "zod ~> 3.2\n" });
+    commit(root, { "pnpm-lock.yaml": "shape-kit ~> 3.2\n" });
     expect(scan(root).unread!.join()).toContain(
       "pnpm-lock.yaml changed in a way Orkestrator could not read",
     );
@@ -119,20 +119,20 @@ describe("a changed lock file", () => {
 describe("changed test setup", () => {
   test("a module the preload imports is setup as well", () => {
     const { root } = repositoryOf({
-      "bunfig.toml": '[test]\npreload = ["./tests/setup.ts"]\n',
-      "tests/setup.ts": 'import "./clock";\n',
-      "tests/clock.ts": "export const clock = 1;\n",
+      "bunfig.toml": '[test]\npreload = ["./tests/made-up-preload.ts"]\n',
+      "tests/made-up-preload.ts": 'import "./made-up-clock";\n',
+      "tests/made-up-clock.ts": "export const clock = 1;\n",
       "a/package.json": manifest({ name: "a" }),
       "a/a.test.ts": PLAIN,
       "b/package.json": manifest({ name: "b" }),
       "b/b.test.ts": PLAIN,
     });
-    commit(root, { "tests/clock.ts": "export const clock = 2;\n" });
+    commit(root, { "tests/made-up-clock.ts": "export const clock = 2;\n" });
     const result = scan(root);
-    expect(result.setup).toEqual([{ file: "tests/clock.ts", packages: 2, tests: 2 }]);
+    expect(result.setup).toEqual([{ file: "tests/made-up-clock.ts", packages: 2, tests: 2 }]);
     expect(found(result)).toEqual([
-      "a/a.test.ts: setup tests/clock.ts",
-      "b/b.test.ts: setup tests/clock.ts",
+      "a/a.test.ts: setup tests/made-up-clock.ts",
+      "b/b.test.ts: setup tests/made-up-clock.ts",
     ]);
   });
 
@@ -141,26 +141,31 @@ describe("changed test setup", () => {
       ".orkestrator-change-tests.json": JSON.stringify(rules),
       "app/package.json": manifest(),
       "app/a.test.ts": PLAIN,
-      "e2e/package.json": manifest({ name: "e2e" }),
-      "e2e/playwright.config.ts": "export default {};\n",
-      "e2e/a.spec.ts": 'import { test } from "@playwright/test";\ntest("a", () => {});\n',
+      "made-up-browser/package.json": manifest({ name: "made-up-browser" }),
+      "made-up-browser/playwright.config.ts": "export default {};\n",
+      "made-up-browser/a.spec.ts":
+        'import { test } from "@playwright/test";\ntest("a", () => {});\n',
     });
 
   test("a browser runner's settings are checked by a browser spec", () => {
     const { root } = browserProject({});
-    commit(root, { "e2e/playwright.config.ts": "export default { retries: 1 };\n" });
+    commit(root, { "made-up-browser/playwright.config.ts": "export default { retries: 1 };\n" });
     const result = scan(root);
-    expect(found(result)).toEqual(["e2e/a.spec.ts: setup e2e/playwright.config.ts"]);
+    expect(found(result)).toEqual([
+      "made-up-browser/a.spec.ts: setup made-up-browser/playwright.config.ts",
+    ]);
     expect(result.unread).toBeUndefined();
   });
 
   test("a package whose specs cannot run here is named as not covered", () => {
-    const { root } = browserProject({ runners: [{ files: ["e2e/**"], command: null }] });
-    commit(root, { "e2e/playwright.config.ts": "export default { retries: 1 };\n" });
+    const { root } = browserProject({
+      runners: [{ files: ["made-up-browser/**"], command: null }],
+    });
+    commit(root, { "made-up-browser/playwright.config.ts": "export default { retries: 1 };\n" });
     expect(scan(root)).toMatchObject({
       direct: [],
       unread: [
-        "No test of e2e can run here to stand for it, so nothing there checks the change to e2e/playwright.config.ts.",
+        "No test of made-up-browser can run here to stand for it, so nothing there checks the change to made-up-browser/playwright.config.ts.",
       ],
     });
   });

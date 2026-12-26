@@ -361,14 +361,14 @@ describe("shared files of a JavaScript project", () => {
     repositoryOf({
       "package.json": manifest({ name: "root", workspaces: ["app", "web"], version: "1.0.0" }),
       "bun.lock":
-        '{\n  "packages": {\n    "zod": ["zod@3.0.0", ""],\n    "deep": ["deep@1.0.0", ""],\n  }\n}\n',
+        '{\n  "packages": {\n    "shape-kit": ["shape-kit@3.0.0", ""],\n    "deep": ["deep@1.0.0", ""],\n  }\n}\n',
       "app/package.json": manifest({
         version: "1.0.0",
         scripts: { "build:app": "one" },
-        dependencies: { zod: "^3" },
+        dependencies: { "shape-kit": "^3" },
         exports: { "./core": "./src/core.ts" },
       }),
-      "app/src/core.ts": 'import { z } from "zod";\nexport const core = z;\n',
+      "app/src/core.ts": 'import { shape } from "shape-kit";\nexport const core = shape;\n',
       "app/src/core.test.ts": 'import { core } from "./core";\ntest("core", () => core);\n',
       "app/src/plain.test.ts": 'test("plain", () => {});\n',
       "app/src/tasks.test.ts": 'test("tasks", () => run("build:app"));\n',
@@ -380,7 +380,7 @@ describe("shared files of a JavaScript project", () => {
     manifest({
       version: "1.0.0",
       scripts: { "build:app": "one" },
-      dependencies: { zod: "^3" },
+      dependencies: { "shape-kit": "^3" },
       exports: { "./core": "./src/core.ts" },
       ...fields,
     });
@@ -409,7 +409,7 @@ describe("shared files of a JavaScript project", () => {
     const { root } = project();
     commit(root, {
       "bun.lock":
-        '{\n  "packages": {\n    "zod": ["zod@3.0.1", ""],\n    "deep": ["deep@1.0.0", ""],\n  }\n}\n',
+        '{\n  "packages": {\n    "shape-kit": ["shape-kit@3.0.1", ""],\n    "deep": ["deep@1.0.0", ""],\n  }\n}\n',
     });
     const result = scan(root);
     const order = result.direct
@@ -425,7 +425,7 @@ describe("shared files of a JavaScript project", () => {
     const { root } = project();
     commit(root, {
       "bun.lock":
-        '{\n  "packages": {\n    "zod": ["zod@3.0.0", ""],\n    "deep": ["deep@1.1.0", ""],\n  }\n}\n',
+        '{\n  "packages": {\n    "shape-kit": ["shape-kit@3.0.0", ""],\n    "deep": ["deep@1.1.0", ""],\n  }\n}\n',
     });
     expect(scan(root)).toMatchObject({
       direct: [],

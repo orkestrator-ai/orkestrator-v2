@@ -66,7 +66,8 @@ export interface ShardSourceTree {
   read(file: string): string | undefined;
 }
 
-function checkoutTree(): ShardSourceTree {
+/** The tracked files of this checkout. */
+export function checkoutTree(): ShardSourceTree {
   const listed = spawnSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" });
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
   return {

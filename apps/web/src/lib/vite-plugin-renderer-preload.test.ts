@@ -5,10 +5,10 @@ import {
   rendererPreloadTags,
 } from "../../vite-plugin-renderer-preload";
 
-const chunk = (fileName: string, imports: string[], facadeModuleId: string | null = null) => ({
+const chunk = (fileName: string, imports: string[], ...moduleIds: string[]) => ({
   type: "chunk" as const,
   fileName,
-  facadeModuleId,
+  moduleIds,
   imports,
 });
 
@@ -19,6 +19,8 @@ const bundle = {
   "assets/renderer-entry-c.js": chunk(
     "assets/renderer-entry-c.js",
     ["assets/react-d.js", "assets/logger-b.js", "assets/app-e.js"],
+    // A chunk group may hold the entry among other modules.
+    "/w/apps/web/src/App.tsx",
     "/w/apps/web/src/renderer-entry.tsx",
   ),
   "assets/react-d.js": chunk("assets/react-d.js", []),
@@ -26,6 +28,12 @@ const bundle = {
   "assets/stores-f.js": chunk("assets/stores-f.js", []),
   // Loaded on demand from App: not part of the closure.
   "assets/settings-g.js": chunk("assets/settings-g.js", ["assets/react-d.js"]),
+  "assets/workspace-shell-h.js": chunk(
+    "assets/workspace-shell-h.js",
+    ["assets/react-d.js", "assets/dnd-i.js"],
+    "/w/apps/web/src/components/layout/workspace-shell.ts",
+  ),
+  "assets/dnd-i.js": chunk("assets/dnd-i.js", []),
   "assets/index.css": { type: "asset" as const, fileName: "assets/index.css" },
 };
 
@@ -58,6 +66,8 @@ describe("renderer entry preload", () => {
       "./assets/react-d.js",
       "./assets/app-e.js",
       "./assets/stores-f.js",
+      "./assets/workspace-shell-h.js",
+      "./assets/dnd-i.js",
     ]);
     for (const tag of tags) {
       expect(tag.tag).toBe("link");
@@ -65,6 +75,14 @@ describe("renderer entry preload", () => {
       expect(tag.injectTo).toBe("head");
       expect(tag.children).toBeUndefined();
     }
+  });
+
+  test("only a wide window preloads the workspace code", () => {
+    const tags = rendererPreloadTags(builtHtml, bundle, "./");
+    const media = Object.fromEntries(tags.map((tag) => [tag.attrs?.href, tag.attrs?.media]));
+    expect(media["./assets/app-e.js"]).toBeUndefined();
+    expect(media["./assets/workspace-shell-h.js"]).toBe("not all and (max-width: 767px)");
+    expect(media["./assets/dnd-i.js"]).toBe("not all and (max-width: 767px)");
   });
 
   test("uses the configured base and runs only in production builds, after Vite's own tags", () => {

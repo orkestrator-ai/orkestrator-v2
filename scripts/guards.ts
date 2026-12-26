@@ -129,7 +129,7 @@ function sourceGuardProblems({ index }: GuardContext): string[] {
   for (const root of WORKSPACE_ROOT_MODULES)
     if (!unexempted.has(root)) problems.push(`the workspace graph lost its root ${root}`);
   for (const reached of [
-    "apps/web/src/components/terminal/TerminalContainer",
+    "apps/web/src/components/terminal/TerminalContainer.view",
     "apps/web/src/components/projects/ProjectWorkspace",
   ])
     if (!unexempted.has(reached)) problems.push(`the workspace graph no longer reaches ${reached}`);

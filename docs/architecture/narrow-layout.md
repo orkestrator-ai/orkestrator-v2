@@ -60,6 +60,47 @@ before the move.
   (`apps/web/src/components/projects/CoordinatorPaneTree.tsx`) uses the same
   hosts.
 
+## What a phone loads first
+
+A phone starts on the projects drawer, so it does not download the toolbar or
+the environment workspace to get there. Both are in one on-demand module,
+`apps/web/src/components/layout/workspace-shell.ts`: the toolbar with its
+controller and dialog wrappers, the machine switcher, the pane layout and tab
+bar with drag and drop, and the setup log overlays.
+
+- **A narrow window** fetches it when an environment or project is selected,
+  when the tools open, or while idle. It skips the idle fetch on a limited
+  connection (`prefersReducedDataUse`; the iOS app reports cellular, hotspot
+  and Low Data Mode). Until it arrives the tools show placeholders; a failed
+  download shows the usual reload notice (`LazyWorkspaceShell.ts`).
+- **A wide window** preloads it with the renderer. Its `modulepreload` links
+  carry the media query `not all and (max-width: 767px)`, and
+  `renderer-entry.tsx` waits for it within the existing first-render limit, so
+  the first frame is complete as before.
+
+Sizes of the JavaScript needed to start, both built from `0a2ffb764` with and
+without the change (network-bytes ticket 3005; bytes, gzip 9 and brotli 9):
+
+| | Files | Raw | gzip | brotli |
+| --- | --- | --- | --- | --- |
+| Before, any window | 7 | 2,570,519 | 772,262 | 681,606 |
+| After, narrow window | 6 | 2,314,758 | 692,566 | 617,095 |
+| After, wide window | 7 | 2,580,869 | 777,851 | 695,612 |
+| `startup-app` before | 1 | 1,864,701 | 551,959 | 476,544 |
+| `startup-app` after | 1 | 1,633,772 | 479,507 | 417,526 |
+
+A phone downloads 9.5% less startup code with brotli, in one file fewer. A wide
+window downloads 2.1% more, because the same code compresses less well when it
+is split, and still in seven files: the workspace and everything only it loads
+at startup are one chunk, and the renderer entry ships inside `startup-app`
+(`vite-plugin-lazy-chunks.ts`, `vite-plugin-startup-chunks.ts`). Views that
+share modules with the workspace, Settings among them, load it too when it has
+not arrived yet.
+`STARTUP_OUTPUT_BUDGET` and `STARTUP_CHUNK_LIMIT` hold the narrow total and file
+count, `WIDE_STARTUP_OUTPUT_BUDGET` and `WIDE_STARTUP_CHUNK_LIMIT` the wide ones
+(`apps/web/vite-plugin-startup-chunks.ts`). A static import that pulls the
+toolbar or workspace back into startup fails `startup-closure.test.ts`.
+
 ## Panes the switcher hides
 
 `MobilePaneSwitcher` keeps every pane mounted and stacks them at full size

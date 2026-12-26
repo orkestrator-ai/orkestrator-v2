@@ -5,30 +5,16 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-
-interface ManifestChunk {
-  file: string;
-  isEntry?: boolean;
-  imports?: string[];
-}
+import type { Manifest } from "vite";
+import { startupKeys } from "./build-size-report";
 
 const outDir = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
 const rows = Number(process.argv[3] ?? 15);
 const manifest = JSON.parse(
   readFileSync(path.join(outDir, ".vite/manifest.json"), "utf8"),
-) as Record<string, ManifestChunk>;
+) as Manifest;
 
-const closure = new Set<string>();
-function visit(key: string): void {
-  if (closure.has(key)) return;
-  closure.add(key);
-  for (const imported of manifest[key]?.imports ?? []) visit(imported);
-}
-for (const [key, chunk] of Object.entries(manifest)) {
-  if (chunk.isEntry || key === "src/renderer-entry.tsx") visit(key);
-}
-
-const chunks = [...closure]
+const chunks = [...startupKeys(manifest)]
   .map((key) => {
     const file = manifest[key]!.file;
     const bytes = readFileSync(path.join(outDir, file));

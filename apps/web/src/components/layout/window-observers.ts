@@ -1,0 +1,8 @@
+/**
+ * Window-level observers and notices the App mounts just after first paint.
+ * They always load together, so they are one module and one request.
+ */
+export { BackendVersionReminder } from "@/components/BackendVersionReminder";
+export { ContainerHostReachabilityNotice } from "@/components/docker/ContainerHostReachabilityNotice";
+export { HostUpdateBanner } from "@/components/HostUpdateBanner";
+export { AlertObserver } from "./AlertObserver";

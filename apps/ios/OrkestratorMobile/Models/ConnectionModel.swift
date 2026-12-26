@@ -26,6 +26,8 @@ final class ConnectionModel: ObservableObject {
     /// UI shows, never a basis for what to write: a save replaces the whole item.
     private var unreadVaultMessage: String?
     private var editorContinuation: CheckedContinuation<ConnectionListPayload, Error>?
+    /// Deletes the interface files kept for a server once it is forgotten.
+    private let forgetInterfaceFiles: @MainActor (URL) -> Void
 
     /// A page's request to save a server through the native editor. Only what
     /// the editor shows besides the fields: the token is never part of it.
@@ -37,10 +39,12 @@ final class ConnectionModel: ObservableObject {
 
     init(
         credentialStore: any ConnectionCredentialStoring = KeychainCredentialStore(),
-        validator: any GatewayConnectionValidating = GatewayConnectionValidator()
+        validator: any GatewayConnectionValidating = GatewayConnectionValidator(),
+        forgetInterfaceFiles: @escaping @MainActor (URL) -> Void = { InterfaceCache.shared.forget(address: $0) }
     ) {
         self.credentialStore = credentialStore
         self.validator = validator
+        self.forgetInterfaceFiles = forgetInterfaceFiles
         do {
             vault = try credentialStore.load()
             requiresLaunchSelection = !vault.connections.isEmpty
@@ -53,6 +57,11 @@ final class ConnectionModel: ObservableObject {
     }
 
     var activeConnection: RemoteConnection? { vault.activeConnection }
+
+    /// Nil while the saved servers have not been read, which is not "none".
+    var readSavedAddresses: [URL]? {
+        unreadVaultMessage == nil ? vault.connections.map(\.address) : nil
+    }
 
     /// Called when the app returns to the foreground, so a list that could not be
     /// read while the device was locked reappears without a restart.
@@ -260,6 +269,7 @@ final class ConnectionModel: ObservableObject {
         guard let id = UUID(uuidString: connectionID) else { throw ConnectionModelError.missingConnection }
         try rereadVaultBeforeWrite()
         var nextVault = vault
+        let forgotten = nextVault.connections.first { $0.id == id }
         nextVault.connections.removeAll { $0.id == id }
         if nextVault.activeConnectionID == id {
             nextVault.activeConnectionID = nextVault.connections.first?.id
@@ -270,6 +280,7 @@ final class ConnectionModel: ObservableObject {
             try credentialStore.save(nextVault)
         }
         vault = nextVault
+        if let forgotten { forgetInterfaceFiles(forgotten.address) }
         return connectionListPayload()
     }
 

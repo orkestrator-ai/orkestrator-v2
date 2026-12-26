@@ -47,6 +47,7 @@ import {
   GzipEventClientWriter,
   parseEventSubscriptionFilter,
 } from "./gateway-internals.js";
+import { pushBacklogLimit } from "./gateway-drain-rate.js";
 import type {
   GatewayRequestMetrics,
   DrainAwareEventClientWriter,
@@ -458,10 +459,12 @@ export class GatewayHandlers {
     if (push && !isTerminalOnly && !state.relayedStream) {
       state.pushStreamId = push.openConnection(pushOwner, {
         write: (event, payload) => this.events.writePushFrame(client, state, event, payload),
-        // While replay drains, and over the soft limit, frames wait in the
-        // connection's coalescing map.
+        // While replay drains, and while more than about a second of data is
+        // queued ahead of them, frames wait in the connection's coalescing map.
         backpressured: () =>
-          Boolean(state.handshake) || client.writableLength > SSE_CLIENT_SOFT_BUFFER_BYTES,
+          Boolean(state.handshake) ||
+          client.writableLength >
+            pushBacklogLimit(client.drainRate?.() ?? null, SSE_CLIENT_SOFT_BUFFER_BYTES),
       });
     }
     const closePush = () => {

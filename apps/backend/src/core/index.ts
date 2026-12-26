@@ -155,7 +155,11 @@ import {
   nativeAgentSessionActivityEvent,
 } from "@orkestrator/protocol/contract/domains/events";
 import { createBackendEmit, type BackendEventSink } from "./backend-emit.js";
-import { BackendPush, createWorkflowSummaryReader } from "./push/index.js";
+import {
+  BackendPush,
+  createWorkflowSummaryReader,
+  pushInlineChangesEnabled,
+} from "./push/index.js";
 import { pickInheritedGlobalSettings } from "@orkestrator/protocol/controller-settings";
 import type { NodeMode } from "@orkestrator/protocol/command-nodes";
 import { stoppedWorkerMailHook } from "./agent-mail-stopped-worker.js";
@@ -714,6 +718,7 @@ export class OrkestratorBackend {
     this.activityJobClock = options.activityJobClock;
     const storage = new StorageService(options.dataDir, { onUpgrade: options.onDatabaseUpgrade });
     this.push = new BackendPush({
+      inlineChanges: pushInlineChangesEnabled(process.env),
       nativeAgents: () => this.nativeAgents,
       sessionExists: async (environmentId, agent, logicalSessionKey) => {
         const session = await storage.getNativeAgentSession(

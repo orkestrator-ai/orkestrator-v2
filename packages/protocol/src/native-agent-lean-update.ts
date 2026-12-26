@@ -637,6 +637,32 @@ function isLeanDelta(value: unknown): value is NativeAgentLeanTranscriptDelta {
   });
 }
 
+/**
+ * The whole-form update a delta from a push frame stands for, against the view
+ * the client holds under `baseToken`, or `null` when it is malformed or does
+ * not line up with that view (the client then reads).
+ */
+export function expandPushedTranscriptDelta<TMessage>(
+  view: NativeAgentTranscriptView<TMessage>,
+  baseToken: string,
+  link: { token: string; delta: unknown },
+): Extract<NativeAgentTranscriptUpdate<TMessage>, { status: "delta" }> | null {
+  if (!isLeanDelta(link.delta)) return null;
+  const delta = expandNativeAgentLeanTranscriptDelta(
+    view,
+    link.delta as NativeAgentLeanTranscriptDelta<TMessage>,
+  );
+  if (!delta) return null;
+  return {
+    viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+    status: "delta",
+    baseToken,
+    token: link.token,
+    identity: view.identity,
+    delta,
+  };
+}
+
 function isLeanTranscriptPart(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;

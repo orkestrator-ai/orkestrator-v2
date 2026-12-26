@@ -32,6 +32,7 @@ const REGISTER = "the guard stage runs it for every change (`doc-registers`)";
 export const NOT_SEARCHING: Readonly<Record<string, string>> = {
   "apps/backend/src/core/capabilities/scoped-delivery.test.ts": FIXTURE_FOLDER,
   "apps/backend/src/core/environments/agent-skills.test.ts": FIXTURE_FOLDER,
+  "apps/backend/src/core/merge-decisions/target-changes.test.ts": FIXTURE_FOLDER,
   "apps/backend/src/core/portable-worker.test.ts": FIXTURE_FOLDER,
   "apps/backend/src/core/self-improvement/diagnostics-ticket.test.ts": TEXT_ONLY,
   "apps/backend/src/core/storage/environment-row-writes.test.ts": FIXTURE_FOLDER,

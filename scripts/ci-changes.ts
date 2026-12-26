@@ -112,6 +112,7 @@ export const SHARD_IGNORED_PATHS = {
     ],
     except: [
       "apps/web/src/components/settings/mcp-servers/mcp-live-join.ts",
+      "apps/web/src/hooks/native-inline-transcript.ts",
       "apps/web/src/lib/backend.ts",
       "apps/web/src/lib/backend/**",
       "apps/web/src/lib/data-saving-policy.ts",

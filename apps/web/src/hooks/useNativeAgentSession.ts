@@ -1,4 +1,5 @@
 import { inheritAnswerSize, visit, updateCounter } from "@/lib/open-timing";
+import { NativeInlineTranscript } from "./native-inline-transcript";
 import { NativeReadBackoff } from "./native-read-backoff";
 import type { EstablishedNativeAgentSession } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
@@ -42,6 +43,7 @@ import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/nat
 import {
   expandNativeAgentLeanStatePart,
   expandNativeAgentLeanTranscriptPart,
+  expandPushedTranscriptDelta,
   NATIVE_AGENT_LEAN_UPDATE_VERSION,
   type NativeAgentLeanBase,
   type NativeAgentLeanLiveUpdate,
@@ -118,6 +120,7 @@ import type { PushKeyChange } from "@orkestrator/protocol/push-client";
 import {
   NATIVE_SESSION_PUSH_TOPIC,
   formatNativeSessionPushKey,
+  type PushInlineLink,
 } from "@orkestrator/protocol/push-events";
 import type { StoreApi } from "zustand/vanilla";
 import type { ToolOutputTailSource } from "@/lib/chat/tool-output-tail";
@@ -980,6 +983,8 @@ export function useNativeAgentSession<TMessage = unknown>({
   // Restored projections can carry a client-side history window. Lean omission
   // requires the backend view that goes with the token.
   const transcriptViewRestoredRef = useRef(matchingTranscriptView !== null);
+  /** The rows on screen when the held view was applied; see `applyPushedTranscript`. */
+  const messagesAtTranscriptRef = useRef<TMessage[] | undefined>(undefined);
   /**
    * The history epoch of the last transcript view this session installed,
    * including the one a previous mount installed.
@@ -1924,6 +1929,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       progressiveTranscriptTokenRef.current = token;
       lastTranscriptViewRef.current = value;
       transcriptViewRestoredRef.current = false;
+      messagesAtTranscriptRef.current = messages;
       // The provider's transcript replaces any saved preview still held.
       cancelPreview.current?.();
       progressiveHistoryEpochRef.current = value.historyEpoch;
@@ -1996,6 +2002,75 @@ export function useNativeAgentSession<TMessage = unknown>({
       updateProgressiveCache,
     ],
   );
+
+  /** Applies a delta to the held view, or answers `false` when it is not the delta's base. */
+  const applyHeldTranscriptDelta = useCallback(
+    (
+      update: Extract<NativeAgentTranscriptUpdate<TMessage>, { status: "delta" }>,
+      messagesAtRequest: TMessage[] | undefined,
+    ): boolean => {
+      const current = lastTranscriptViewRef.current;
+      if (
+        !current ||
+        progressiveTranscriptTokenRef.current !== update.baseToken ||
+        !sameProgressiveIdentity(current.identity, update.identity)
+      ) {
+        return false;
+      }
+      const merged = applyNativeAgentTranscriptDelta(current, update.delta);
+      if (!merged) return false;
+      applyProgressiveTranscript(merged, update.token, messagesAtRequest, {
+        deletedMessageIds: update.delta.deletedMessageIds,
+        deliveredIds: new Set(
+          [
+            ...update.delta.messageUpserts.map((message) => (message as { id?: unknown })?.id),
+            ...(update.delta.messagePatches ?? []).map((patch) => patch.id),
+          ].filter((id): id is string => typeof id === "string"),
+        ),
+      });
+      return true;
+    },
+    [applyProgressiveTranscript],
+  );
+
+  /**
+   * One transcript delta from a push frame (push-events.md, design D4). Its
+   * base is the held view, so rows that joined the screen after that view was
+   * applied (a history page) count as newer than any copy the delta revises.
+   */
+  const applyPushedTranscript = useCallback(
+    (baseToken: string, link: PushInlineLink): boolean => {
+      const view = lastTranscriptViewRef.current;
+      const update = view && expandPushedTranscriptDelta(view, baseToken, link);
+      return (
+        !!update &&
+        applyHeldTranscriptDelta(update, messagesAtTranscriptRef.current) &&
+        progressiveTranscriptTokenRef.current === link.token
+      );
+    },
+    [applyHeldTranscriptDelta],
+  );
+  const [inlineTranscript] = useState(() => new NativeInlineTranscript());
+  useLayoutEffect(() => {
+    inlineTranscript.attach({
+      // A restored view can carry more rows than the backend's, as for lean reads.
+      heldToken: () =>
+        lastTranscriptViewRef.current && !transcriptViewRestoredRef.current
+          ? progressiveTranscriptTokenRef.current
+          : undefined,
+      busy: () => refreshesInFlightRef.current > 0 || establishingSessionRef.current > 0,
+      apply: applyPushedTranscript,
+      read: () => coordinatedInvalidateRef.current(),
+      applied: (elapsedMs) => {
+        const push = pushClientFor(scope);
+        push.noteInlineTranscript("applied");
+        push.noteTranscriptChange("push");
+        push.noteObservationApplied(elapsedMs);
+        changes.current?.change("push");
+      },
+      discarded: () => pushClientFor(scope).noteInlineTranscript("discarded"),
+    });
+  }, [applyPushedTranscript, inlineTranscript, scope]);
 
   /** Install action-critical state while preserving the transcript array. */
   const applyProgressiveState = useCallback(
@@ -2261,14 +2336,16 @@ export function useNativeAgentSession<TMessage = unknown>({
    * nothing is left that would make its read stale or premature.
    */
   const flushPendingReconcile = useCallback(() => {
-    if (!reconcileAfterInFlightRef.current) return;
     if (refreshesInFlightRef.current > 0 || establishingSessionRef.current > 0) return;
+    // Text that arrived in push frames meanwhile, now that the read has landed.
+    if (backgroundRefreshEnabledRef.current) inlineTranscript.readSettled();
+    if (!reconcileAfterInFlightRef.current) return;
     reconcileAfterInFlightRef.current = false;
     if (!backgroundRefreshEnabledRef.current) return;
     // Through the read coordinator, so the trailing read joins/defers like
     // every other background read (e.g. waits for a hidden document).
     queueMicrotask(() => coordinatedInvalidateRef.current());
-  }, []);
+  }, [inlineTranscript]);
 
   const refresh = useCallback(
     async (options?: {
@@ -2344,6 +2421,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       }
       for (const supersede of Array.from(supersedeRefreshesRef.current)) supersede();
       refreshesInFlightRef.current += 1;
+      inlineTranscript.readStarted();
       let holdsGate = true;
       const releaseGate = () => {
         if (!holdsGate) return;
@@ -2560,30 +2638,11 @@ export function useNativeAgentSession<TMessage = unknown>({
             return "applied";
           }
           if (update.status === "delta") {
-            const current = lastTranscriptViewRef.current;
-            if (
-              current &&
-              progressiveTranscriptTokenRef.current === update.baseToken &&
-              sameProgressiveIdentity(current.identity, update.identity)
-            ) {
-              const merged = applyNativeAgentTranscriptDelta(current, update.delta);
-              if (merged) {
-                if (readUnread && update.delta.freshness !== "cached") {
-                  unreadTranscriptIdentity = update.identity;
-                }
-                applyProgressiveTranscript(merged, update.token, messagesAtRequest, {
-                  deletedMessageIds: update.delta.deletedMessageIds,
-                  deliveredIds: new Set(
-                    [
-                      ...update.delta.messageUpserts.map(
-                        (message) => (message as { id?: unknown })?.id,
-                      ),
-                      ...(update.delta.messagePatches ?? []).map((patch) => patch.id),
-                    ].filter((id): id is string => typeof id === "string"),
-                  ),
-                });
-                return "applied";
+            if (applyHeldTranscriptDelta(update, messagesAtRequest)) {
+              if (readUnread && update.delta.freshness !== "cached") {
+                unreadTranscriptIdentity = update.identity;
               }
+              return "applied";
             }
             progressiveTranscriptTokenRef.current = undefined;
             lastTranscriptViewRef.current = null;
@@ -3099,6 +3158,8 @@ export function useNativeAgentSession<TMessage = unknown>({
     },
     [
       scope,
+      applyHeldTranscriptDelta,
+      inlineTranscript,
       applyProjection,
       applyProgressiveDiscovery,
       applyProgressiveState,
@@ -3734,13 +3795,14 @@ export function useNativeAgentSession<TMessage = unknown>({
   const pushFrameReceivedAt = useRef<number | null>(null);
   const onPushChange = useCallback(
     (change: PushKeyChange) => {
+      if (inlineTranscript.accept(change)) return;
       if (change.reason === "frame") pushFrameReceivedAt.current ??= performance.now();
       if (change.parts === null || change.parts.includes("discovery")) {
         discoverySchedule.markDue();
       }
       coordinatedInvalidateRef.current();
     },
-    [discoverySchedule],
+    [discoverySchedule, inlineTranscript],
   );
   const pushSubscriptionState = usePushSubscription(
     scope,
@@ -3748,6 +3810,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     pushKey,
     enabled && isActive,
     onPushChange,
+    { inline: true },
   );
   const pushHealthy = pushSubscriptionState === "healthy";
   useEffect(() => {
@@ -3762,8 +3825,9 @@ export function useNativeAgentSession<TMessage = unknown>({
     () => () => {
       pushFrameReceivedAt.current = null;
       deferredPushAtRef.current = null;
+      inlineTranscript.reset();
     },
-    [scope, pushKey, isActive],
+    [inlineTranscript, scope, pushKey, isActive],
   );
 
   const pushHealthyRef = useRef(pushHealthy);

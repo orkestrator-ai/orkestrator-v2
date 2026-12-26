@@ -2,6 +2,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   PUSH_CHANGED_EVENT,
+  PUSH_INLINE_VERSION,
   PUSH_LIMITS,
   PUSH_RESYNC_EVENT,
   PUSH_SET_SUBSCRIPTIONS_COMMAND,
@@ -9,6 +10,7 @@ import {
   parsePushResyncPayload,
   parsePushSetSubscriptionsResult,
   pushSubscriptionId,
+  type PushInlineTranscript,
   type PushSetSubscriptionsResult,
   type PushStamp,
   type PushStreamOffer,
@@ -43,6 +45,10 @@ const log = createLogger("push");
  *   subscribed to that key (`publishToNode`, which coalesces and numbers it
  *   in that connection's own `seq`). Downstream clients never see the node's
  *   `seq`; this checks it;
+ * - asks the node for inline transcripts (design D4) on a key while a
+ *   downstream connection takes them and the node offers them, and hands each
+ *   delta to those connections, so it crosses the link once for every window.
+ *   When the last of them stops, the union goes out again without `inline`;
  * - on a node `seq` gap, a node `push.resync`, a new upstream `streamId` or
  *   the relay's resync hint, sends the union again and gives every affected
  *   downstream connection a `push.resync` for that node, so each window
@@ -82,6 +88,7 @@ export interface NodePushDownstream {
     key: string,
     stamp: PushStamp,
     parts: readonly string[] | null,
+    transcript?: PushInlineTranscript,
   ): void;
   resyncNode(streamId: string, nodeId: string): void;
 }
@@ -133,12 +140,16 @@ interface HeldKey {
   key: string;
   /** Downstream connections holding the key. */
   streams: Set<string>;
+  /** The ones among them that apply inline transcripts. */
+  inline: Set<string>;
   /** The node's newest answer for it, stamps advanced by its frames. */
   answer: PushSubscriptionAnswer | null;
 }
 
 interface Upstream {
   streamId: string;
+  /** The node puts transcript deltas in the frames of a key that asks for them. */
+  offersInline: boolean;
   /** The node's last `seq` on this connection. */
   seq: number;
   /** This controller's set counter for the connection: its only writer. */
@@ -232,6 +243,7 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     this.cancelCleanupRetry(node);
     // Each apply owns a distinct set, even when the union did not change.
     const previous = new Set(node.sets.get(streamId));
+    const offersInline = this.offersInline(nodeId);
     let unionChanged = false;
 
     // Removals first, so a key let go frees room for one added in the same set.
@@ -266,11 +278,22 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
         topic: request.topic,
         key: request.key,
         streams: new Set([streamId]),
+        inline: new Set(),
         answer: null,
       });
       node.topics.set(request.topic, (node.topics.get(request.topic) ?? 0) + 1);
       previous.add(id);
       unionChanged = true;
+    }
+    for (const [id, request] of requested) {
+      const held = node.keys.get(id);
+      if (!held?.streams.has(streamId)) continue;
+      const wanted = held.inline.size > 0;
+      if (request.inline) held.inline.add(streamId);
+      else held.inline.delete(streamId);
+      // The node is told once per key: by the first window that takes deltas,
+      // and by the last one that stops.
+      if (offersInline && wanted !== held.inline.size > 0) unionChanged = true;
     }
     if (previous.size > 0) {
       node.sets.set(streamId, previous);
@@ -377,6 +400,7 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     // A new connection: a new `seq` space and an empty set at the node.
     this.upstreams.set(nodeId, {
       streamId: offer.streamId,
+      offersInline: offer.versions.includes(PUSH_INLINE_VERSION),
       seq: 0,
       setRevision: 0,
       answered: false,
@@ -430,7 +454,15 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
         const parts = change.parts.length > 0 ? change.parts : null;
         for (const streamId of held.streams) {
           this.counters.changesFannedOut += 1;
-          this.downstream?.publishToNode(streamId, nodeId, held.topic, held.key, stamp, parts);
+          this.downstream?.publishToNode(
+            streamId,
+            nodeId,
+            held.topic,
+            held.key,
+            stamp,
+            parts,
+            held.inline.has(streamId) ? change.transcript : undefined,
+          );
         }
       }
     }
@@ -504,12 +536,20 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     return node;
   }
 
-  /** Drops one downstream reference; true when the key left the union. */
+  private offersInline(nodeId: string): boolean {
+    return this.upstreams.get(nodeId)?.offersInline === true;
+  }
+
+  /**
+   * Drops one downstream reference; true when the node has to be told: the key
+   * left the union, or nothing that still holds it takes inline transcripts.
+   */
   private unref(node: NodeState, id: string, streamId: string): boolean {
     const held = node.keys.get(id);
     if (!held) return false;
     held.streams.delete(streamId);
-    if (held.streams.size > 0) return false;
+    const lastInline = held.inline.delete(streamId) && held.inline.size === 0;
+    if (held.streams.size > 0) return lastInline && this.offersInline(node.nodeId);
     node.keys.delete(id);
     const count = (node.topics.get(held.topic) ?? 1) - 1;
     if (count > 0) node.topics.set(held.topic, count);
@@ -597,7 +637,11 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
       const generation = node.generation;
       upstream.setRevision += 1;
       const setRevision = upstream.setRevision;
-      const subscriptions = Array.from(node.keys.values(), ({ topic, key }) => ({ topic, key }));
+      const subscriptions = Array.from(node.keys.values(), ({ topic, key, inline }) => ({
+        topic,
+        key,
+        ...(upstream.offersInline && inline.size > 0 ? { inline: true } : {}),
+      }));
       this.counters.leafSetCalls += 1;
       let result: PushSetSubscriptionsResult | null = null;
       try {

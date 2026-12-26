@@ -79,6 +79,7 @@ export {
 } from "./execution-policy.js";
 export { GoalCommandError, goalIdForRequest } from "./goal-service.js";
 export { inlineFileContentLabel, inlineFileUrlDisposition } from "./inline-files.js";
+export { leanTranscriptDelta } from "./lean-live-update.js";
 export { openCodeWorkflowDependencies } from "./opencode-server.js";
 export {
   isSpliceableResult,

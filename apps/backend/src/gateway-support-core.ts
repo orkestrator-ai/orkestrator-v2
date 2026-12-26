@@ -436,6 +436,12 @@ export const DROPPABLE_EVENT_PREFIX = "terminal-output-";
  * terminal output. Node buffers everything `write()` cannot flush, so without
  * this a laptop terminal flooding output would grow backend heap for as long as
  * a slow remote browser stayed connected.
+ *
+ * Push frames wait sooner, at about a second of the client's own drain rate
+ * (`gateway-drain-rate.ts`), and never later than this. Terminal output keeps
+ * this one limit: a desync reloads the whole terminal, up to 500 Ki characters, so
+ * dropping a backlog smaller than that would cost a slow client more than
+ * sending it (docs/architecture/remote-gateway.md, "Slow clients").
  */
 export const SSE_CLIENT_SOFT_BUFFER_BYTES = 1024 * 1024;
 /**

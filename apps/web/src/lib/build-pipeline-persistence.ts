@@ -452,6 +452,12 @@ export interface HydrateBuildPipelineOptions {
    * body-free record per change rather than transcript windows.
    */
   transcripts?: boolean;
+  /**
+   * Also read when a completed build finished, if the window does not hold it
+   * (`buildPipelineFinishedAt`): the record is then asked for whole. Other
+   * readers do not show that time, so they keep naming the revision they hold.
+   */
+  finishTime?: boolean;
 }
 
 /**
@@ -497,6 +503,7 @@ function mergeHydrationOptions(
   return {
     ...(prioritySessionKey ? { prioritySessionKey } : {}),
     ...(queued.transcripts || next.transcripts ? { transcripts: true } : {}),
+    ...(queued.finishTime || next.finishTime ? { finishTime: true } : {}),
   };
 }
 
@@ -595,10 +602,12 @@ async function hydrateBuildPipelineOnce(
   );
   // A list row held without its detail is not "the record at that revision":
   // naming its revision would answer `unchanged` and leave the detail out. The
-  // same goes for a completed build held without its finish time.
+  // same goes for a finish time the caller needs and the window does not hold.
   const knownRevision =
     isBuildPipelineDetailOmitted(localBefore) ||
-    (localBefore?.phase === "complete" && buildPipelineFinishedAt(localBefore) === undefined)
+    (options.finishTime &&
+      localBefore?.phase === "complete" &&
+      buildPipelineFinishedAt(localBefore) === undefined)
       ? undefined
       : localBefore?.backendRevision;
   // A control read names the control fingerprint it holds while the store

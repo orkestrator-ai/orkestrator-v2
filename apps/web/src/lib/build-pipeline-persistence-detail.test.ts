@@ -484,13 +484,19 @@ describe("build pipeline control reads and live answers (network-bytes 2001)", (
     appCommandStore(buildPipelineStore)
       .getState()
       .replacePipeline({ ...complete, backendRevision: 1 });
+    // A reader that does not need the time still names the revision it holds.
+    invokeMock.mockResolvedValueOnce({ unchanged: true, revision: 1 });
+    await hydrateBuildPipeline(id);
+    expect(lastArgs()).toMatchObject({ knownRevision: 1 });
+    expect(buildPipelineFinishedAt(stored(id))).toBeUndefined();
+
     const whole = answer(wire(complete), id, 1, { fingerprint: "d1-a" });
     invokeMock.mockResolvedValueOnce({
       ...whole,
       record: { ...whole.record, activityEndedAt: finishedAt },
       controlFingerprint: "cf1:a",
     });
-    await hydrateBuildPipeline(id);
+    await hydrateBuildPipeline(id, undefined, { finishTime: true });
     expect(lastArgs()).not.toHaveProperty("knownRevision");
     expect(buildPipelineFinishedAt(stored(id))).toBe(finishedAt);
 

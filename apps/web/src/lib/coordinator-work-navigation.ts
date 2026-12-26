@@ -241,7 +241,7 @@ function unreadResultTab(
       pending.buildRead = read;
       // A build that cannot be read does not hold back the unread result.
       void Promise.allSettled(
-        unloaded.map((id) => hydrateBuildPipeline(id, undefined, undefined, scope)),
+        unloaded.map((id) => hydrateBuildPipeline(id, undefined, { finishTime: true }, scope)),
       ).then(() => {
         read.settled = true;
         if (state.pendingTabs.get(environmentId) === pending) reconcileTabs(state);

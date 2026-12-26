@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope } from "@/lib/node-scope-slots";
-import { getWindowScope } from "@/lib/node-scope/app-window-scope";
+import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { clientEnvironmentFixture } from "@/test/environments-results";
@@ -739,10 +739,9 @@ describe("an unread result beside a finished build", () => {
   }
 
   afterEach(() => {
-    const scope = appCommandScope();
-    scope.store(uiStore).getState().selectProject(null);
-    scope.store(environmentStore).setState({ environments: [] });
-    scope.store(buildPipelineStore).setState({ pipelines: new Map() });
+    // Each case starts in a new scope: one remembers the Notes it has shown,
+    // and these cases reuse the same environment and build completion.
+    resetWindowScopeForTests();
     nativeInvoke.mockReset();
   });
 

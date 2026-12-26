@@ -4,7 +4,9 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { createSignal, type WritableSignal } from "@/lib/node-scope/signal";
 import { createSessionKey } from "@/lib/utils";
+import type { BuildPipeline } from "@/stores/buildPipelineStore";
 import type { Environment } from "@/types";
+import type { TabInfo } from "@/types/paneLayout";
 
 export interface UnreadResultRead {
   activityAt: string;
@@ -34,6 +36,71 @@ export function finishedUnreadTabId(
     const tabId = tabIds.get(keys[i]!);
     if (tabId) return tabId;
   }
+}
+
+type NotesTab = Pick<TabInfo, "id" | "type" | "keyInformationTabData">;
+
+function notesTabData(tab: NotesTab) {
+  const data = tab.type === "key-information" ? tab.keyInformationTabData : undefined;
+  return data?.view === "notes" ? data : undefined;
+}
+
+/**
+ * When a completed build finished. Its record has no finish time, so this is
+ * the latest time it does carry: the end of its last stage, or its Kanban
+ * ticket's update, which follows the completion at once. (A Linear or GitHub
+ * comment may be posted long afterwards, so those do not count.)
+ */
+function buildFinishedAt(pipeline: BuildPipeline): number {
+  const times = pipeline.sessions.map((session) => session.completedAt);
+  if (pipeline.source?.type === "kanban") times.push(pipeline.completionCommentPostedAt);
+  return Math.max(...times.map((at) => Date.parse(at ?? "")).filter(Number.isFinite));
+}
+
+/**
+ * The open Notes tab of the last build that finished after `resultTabId`'s
+ * unread result, if any: the build is then the newer result.
+ */
+export function newerBuildNotesTabId(
+  environment: Environment,
+  resultTabId: string,
+  tabs: readonly NotesTab[],
+  pipelines: ReadonlyMap<string, BuildPipeline>,
+): string | undefined {
+  const resultAt = unreadResultActivityAt(
+    environment,
+    createSessionKey(environment.id, resultTabId),
+  );
+  let newestAt = Date.parse(resultAt ?? "");
+  let newest: string | undefined;
+  for (const tab of tabs) {
+    const pipeline = pipelines.get(notesTabData(tab)?.pipelineId ?? "");
+    if (pipeline?.phase !== "complete" || pipeline.environmentId !== environment.id) continue;
+    const finishedAt = buildFinishedAt(pipeline);
+    if (finishedAt > newestAt) {
+      newestAt = finishedAt;
+      newest = tab.id;
+    }
+  }
+  return newest;
+}
+
+/**
+ * Builds with an open Notes tab whose record is not held here, or is older than
+ * the completion that published the tab, as just after a reload or a reconnect.
+ */
+export function notesPipelinesToRead(
+  tabs: readonly NotesTab[],
+  pipelines: ReadonlyMap<string, BuildPipeline>,
+): string[] {
+  const ids = new Set<string>();
+  for (const tab of tabs) {
+    const data = notesTabData(tab);
+    if (!data) continue;
+    const held = pipelines.get(data.pipelineId);
+    if (!held || held.backendRevision < (data.completionRevision ?? 0)) ids.add(data.pipelineId);
+  }
+  return Array.from(ids);
 }
 
 export function renderedUnreadResults(scope: NodeScope) {

@@ -1335,7 +1335,9 @@ button):
   the summary's `unreadReason`). A plain unread finish (`agent_finished`,
   `terminal_finished`) has no line: the amber bell beside the name marks it,
   and activating the row or clicking its bell opens the newest matching unread
-  tab still in the owning machine's restored layout. A session's bell clears
+  tab still in the owning machine's restored layout, or the open Notes tab of
+  a build that finished after that result (`newerBuildNotesTabId`). A build not
+  yet loaded in the window is read first. A session's bell clears
   after its result renders. If the finish only identifies the environment,
   as current terminal completions do, the row opens the environment on its
   restored tab. A waiting

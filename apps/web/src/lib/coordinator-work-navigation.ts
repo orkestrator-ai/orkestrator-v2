@@ -23,7 +23,13 @@ import { openPullRequestUrl } from "@/lib/pull-request-opener";
 import { requestComposerFocus, requestInteractionFocus } from "./native-interaction-navigation";
 import { getAllLeaves, paneLayoutStore, type PaneLayoutState } from "@/stores/paneLayoutStore";
 import { environmentStore } from "@/stores/environmentStore";
-import { finishedUnreadTabId } from "./unread-result-view";
+import { buildPipelineStore } from "@/stores/buildPipelineStore";
+import { hydrateBuildPipeline } from "./build-pipeline-persistence";
+import {
+  finishedUnreadTabId,
+  newerBuildNotesTabId,
+  notesPipelinesToRead,
+} from "./unread-result-view";
 import type { StoreApi } from "zustand/vanilla";
 import { uiStore, type SelectEnvironmentOptions } from "@/stores/uiStore";
 import type { CoordinatorWorkTarget } from "./coordinator-work-items";
@@ -94,7 +100,16 @@ function focusTab(scope: NodeScope, environmentId: string, tabId: string): void 
 }
 
 type ReviewTarget = Extract<CoordinatorWorkTarget, { type: "review" }>;
-type PendingTab = { kind: "named"; tabId: string; link?: PendingLink } | { kind: "unread-result" };
+type PendingTab =
+  | { kind: "named"; tabId: string; link?: PendingLink }
+  | { kind: "unread-result"; buildRead?: PendingBuildRead };
+
+/** A read of the builds an unread result is compared with, before a tab is chosen. */
+interface PendingBuildRead {
+  /** The tab shown when the read began: choosing another meanwhile ends the request. */
+  readonly shownTabId: string | null;
+  settled: boolean;
+}
 
 /** A tab a transcript link named: it lasts as long as the navigation that asked for it. */
 interface PendingLink {
@@ -150,24 +165,66 @@ const navigationState = defineScopedSlot<CoordinatorNavigationState>(
   },
 );
 
+function shownTabId(state: CoordinatorNavigationState, environmentId: string): string | null {
+  const layout = state.layouts.getState().environments.get(environmentId);
+  if (!layout) return null;
+  return (
+    getAllLeaves(layout.root).find(({ id }) => id === layout.activePaneId)?.activeTabId ?? null
+  );
+}
+
+/**
+ * The tab with the environment's newest result: the unread one, or the Notes of
+ * a build that finished after it. `null` while a build is still being read.
+ */
+function unreadResultTab(
+  state: CoordinatorNavigationState,
+  environmentId: string,
+  pending: Extract<PendingTab, { kind: "unread-result" }>,
+): string | null | undefined {
+  const { scope } = state;
+  if (scope.store(uiStore).getState().selectedEnvironmentId !== environmentId) return;
+  const { buildRead } = pending;
+  if (buildRead && buildRead.shownTabId !== shownTabId(state, environmentId)) return;
+  const environment = scope.store(environmentStore).getState().getEnvironmentById(environmentId);
+  if (!environment) return;
+  const tabs = state.layouts.getState().getAllTabs(environmentId);
+  const resultTabId = finishedUnreadTabId(environment, tabs);
+  if (!resultTabId) return;
+  const { pipelines } = scope.store(buildPipelineStore).getState();
+  if (!buildRead) {
+    const unread = notesPipelinesToRead(tabs, pipelines);
+    if (unread.length) {
+      const read = { shownTabId: shownTabId(state, environmentId), settled: false };
+      pending.buildRead = read;
+      // A build that cannot be read does not hold back the unread result.
+      void Promise.allSettled(
+        unread.map((id) => hydrateBuildPipeline(id, undefined, undefined, scope)),
+      ).then(() => {
+        read.settled = true;
+        if (state.pendingTabs.get(environmentId) === pending) reconcileTabs(state);
+      });
+      return null;
+    }
+  } else if (!buildRead.settled) return null;
+  return newerBuildNotesTabId(environment, resultTabId, tabs, pipelines) ?? resultTabId;
+}
+
 function reconcileTabs(state: CoordinatorNavigationState): void {
   const { pendingTabs } = state;
   for (const [environmentId, pending] of Array.from(pendingTabs)) {
     const store = state.layouts.getState();
     if (store.hydration.get(environmentId) !== "done") continue;
     if (pending.kind === "named" && !store.findPaneWithTab(pending.tabId, environmentId)) continue;
-    pendingTabs.delete(environmentId);
     if (pending.kind === "named") {
+      pendingTabs.delete(environmentId);
       focusTab(state.scope, environmentId, pending.tabId);
-    } else if (state.scope.store(uiStore).getState().selectedEnvironmentId === environmentId) {
-      const environment = state.scope
-        .store(environmentStore)
-        .getState()
-        .getEnvironmentById(environmentId);
-      const tabId =
-        environment && finishedUnreadTabId(environment, store.getAllTabs(environmentId));
-      if (tabId) focusTab(state.scope, environmentId, tabId);
+      continue;
     }
+    const tabId = unreadResultTab(state, environmentId, pending);
+    if (tabId === null) continue;
+    pendingTabs.delete(environmentId);
+    if (tabId) focusTab(state.scope, environmentId, tabId);
   }
   releaseTabs(state);
 }

@@ -33,6 +33,32 @@ export type {
   ResumableBuildPhase,
 };
 
+/**
+ * Renderer-only: when a completed build finished, copied from its stored
+ * envelope (`activityEndedAt`), which the snapshot itself does not carry.
+ * `null` when the envelope was read and has no time, as for a build finished
+ * under an older version; absent when only a snapshot has been seen, as in the
+ * answer to a control action.
+ */
+interface FinishTimeMarker {
+  finishedAt?: string | null;
+}
+
+export function buildPipelineFinishedAt(
+  pipeline: BuildPipeline | undefined,
+): string | null | undefined {
+  return (pipeline as (BuildPipeline & FinishTimeMarker) | undefined)?.finishedAt;
+}
+
+/** `pipeline` with its finish time, kept only while the build is complete. */
+export function withBuildPipelineFinishedAt(
+  pipeline: BuildPipeline,
+  finishedAt: string | null | undefined,
+): BuildPipeline {
+  if (pipeline.phase !== "complete" || finishedAt === undefined) return pipeline;
+  return { ...pipeline, finishedAt } as BuildPipeline & FinishTimeMarker;
+}
+
 export interface BuildPipelineState {
   /** Backend snapshots cached for rendering; never authored by this store. */
   pipelines: Map<string, BuildPipeline>;
@@ -168,7 +194,16 @@ export const buildPipelineStore = defineScopedStore<BuildPipelineState>(
             0;
           return { ...session, messages: previous.messages, loadedMessageRevision };
         });
-        const merged = carried ? { ...pipeline, sessions } : pipeline;
+        // A control action's answer has no envelope: keep the finish time
+        // already read for the same completion.
+        const merged = withBuildPipelineFinishedAt(
+          carried ? { ...pipeline, sessions } : pipeline,
+          buildPipelineFinishedAt(pipeline) === undefined &&
+            current?.phase === "complete" &&
+            current.completionRevision === pipeline.completionRevision
+            ? buildPipelineFinishedAt(current)
+            : undefined,
+        );
         pipelines.set(pipeline.id, merged);
         return pipelineProjection(pipelines, state);
       });

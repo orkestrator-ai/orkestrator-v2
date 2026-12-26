@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { appCommandStore } from "@/test/app-command-store";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
-import { buildPipelineStore } from "./buildPipelineStore";
+import {
+  buildPipelineFinishedAt,
+  buildPipelineStore,
+  withBuildPipelineFinishedAt,
+  type BuildPipeline,
+} from "./buildPipelineStore";
 
 describe("buildPipelineStore derived environment-id Sets", () => {
   beforeEach(() => {
@@ -45,5 +50,30 @@ describe("buildPipelineStore derived environment-id Sets", () => {
     store.getState().removePipeline("pipeline-1");
     expect(store.getState().buildEnvironmentIds).not.toBe(buildEnvironmentIds);
     expect(store.getState().buildEnvironmentIds.size).toBe(0);
+  });
+});
+
+describe("a completed build's finish time", () => {
+  const FINISHED_AT = "2026-12-26T10:00:00.000Z";
+  const complete = { phase: "complete", completionRevision: 3 } as const;
+
+  test.each<[string, Partial<BuildPipeline>, string | undefined]>([
+    ["kept by a later write of the same completion", { ...complete }, FINISHED_AT],
+    ["dropped by a new completion", { ...complete, completionRevision: 4 }, undefined],
+    ["dropped when the build runs again", { phase: "building" }, undefined],
+  ])("is %s", (_name, next, expected) => {
+    const store = appCommandStore(buildPipelineStore);
+    store.setState({ pipelines: new Map() });
+    store
+      .getState()
+      .replacePipeline(
+        withBuildPipelineFinishedAt(
+          buildPipelineFixture({ ...complete, backendRevision: 3 }),
+          FINISHED_AT,
+        ),
+      );
+    // A control action answers with the snapshot alone.
+    store.getState().replacePipeline(buildPipelineFixture({ ...next, backendRevision: 5 }));
+    expect(buildPipelineFinishedAt(store.getState().pipelines.get("pipeline-1"))).toBe(expected);
   });
 });

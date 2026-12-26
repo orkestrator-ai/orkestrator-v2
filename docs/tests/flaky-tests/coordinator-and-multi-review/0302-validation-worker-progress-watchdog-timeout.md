@@ -1,7 +1,7 @@
 # Validation worker progress-watchdog case exceeds the aggregate deadline
 
 - **ID:** 0302
-- **Status:** resolved
+- **Status:** open
 
 Observed: 2026-10-17
 
@@ -105,3 +105,18 @@ watchdog tests passed three times on one core alongside six burners (9/9).
 ```sh
 mise run test:logged -- --name watchdog-final-load --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/review/validation-worker.lifecycle.test.ts --parallel=1 -t 'ready foreground|stdout and stderr progress|busy worker' --isolate --rerun-each=3
 ```
+
+## Recurrence (2026-12-26, macOS)
+
+macOS arm64, 18 cores, base `d3980183a`, which contains the fix above. The
+branch does not change the worker or this test. The second of three
+`mise run test:slow` runs, started by a build pipeline on a host other
+workspaces were building on, reported two cases incomplete instead of passed:
+
+- `stdout and stderr progress reset the ordinary command watchdog` (5,146 ms)
+- `the watchdog drains pending progress after a busy worker misses a silence
+  window` (5,559 ms)
+
+The runner then ran the owning file alone and it passed in 24.1 s. The other two
+runs passed both cases. The load average during the run was not recorded; it was
+85 to 110 less than an hour later. The cause was not investigated.

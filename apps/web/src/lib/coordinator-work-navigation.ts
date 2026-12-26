@@ -26,9 +26,11 @@ import { environmentStore } from "@/stores/environmentStore";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { hydrateBuildPipeline } from "./build-pipeline-persistence";
 import {
-  finishedUnreadTabId,
-  newerBuildNotesTabId,
+  finishedUnreadTab,
+  newerBuildNotesTab,
   notesPipelinesToRead,
+  unreadResultTime,
+  type UnreadResultTab,
 } from "./unread-result-view";
 import type { StoreApi } from "zustand/vanilla";
 import { uiStore, type SelectEnvironmentOptions } from "@/stores/uiStore";
@@ -108,8 +110,20 @@ type PendingTab =
 interface PendingBuildRead {
   /** The tab shown when the read began: choosing another meanwhile ends the request. */
   readonly shownTabId: string | null;
+  /** The result the click was for: its tab may be on screen and clear it meanwhile. */
+  readonly result: UnreadResultTab;
   settled: boolean;
 }
+
+/** A build's Notes an unread result gave way to. */
+interface ShownNotes {
+  /** `UnreadResultTab.token` */
+  readonly result: string;
+  /** `BuildNotesTab.completion` */
+  readonly completion: string;
+}
+
+const MAX_SHOWN_NOTES = 256;
 
 /** A tab a transcript link named: it lasts as long as the navigation that asked for it. */
 interface PendingLink {
@@ -129,6 +143,12 @@ interface CoordinatorNavigationState {
   readonly scope: NodeScope;
   readonly layouts: StoreApi<PaneLayoutState>;
   readonly pendingTabs: Map<string, PendingTab>;
+  /**
+   * The Notes last opened over an unread result, by environment. Showing them
+   * does not clear that result, so without this every later click would pull
+   * the user back to them.
+   */
+  readonly shownNotes: Map<string, ShownNotes>;
   offTabs: (() => void) | undefined;
   /** What ends or rechecks a pending link: the node's selection and environments. */
   offLinks: (() => void) | undefined;
@@ -146,6 +166,7 @@ const navigationState = defineScopedSlot<CoordinatorNavigationState>(
       scope,
       layouts: scope.store(paneLayoutStore),
       pendingTabs: new Map(),
+      shownNotes: new Map(),
       offTabs: undefined,
       offLinks: undefined,
       pendingReviews: new Map(),
@@ -159,6 +180,7 @@ const navigationState = defineScopedSlot<CoordinatorNavigationState>(
       state.offReviews?.();
       state.offReviews = undefined;
       state.pendingTabs.clear();
+      state.shownNotes.clear();
       state.pendingReviews.clear();
     });
     return state;
@@ -174,8 +196,25 @@ function shownTabId(state: CoordinatorNavigationState, environmentId: string): s
 }
 
 /**
+ * `clicked` once its own tab, on screen during the build read, has shown and
+ * cleared it. One cleared while hidden was read elsewhere and is not compared.
+ */
+function seenDuringRead(
+  state: CoordinatorNavigationState,
+  environment: Environment,
+  clicked: UnreadResultTab | undefined,
+): UnreadResultTab | undefined {
+  if (!clicked || environment.unreadSessionKeys?.includes(clicked.sessionKey)) return;
+  if (environment.unreadSessionEntries?.some((entry) => entry.sessionKey === clicked.sessionKey))
+    return;
+  const pane = state.layouts.getState().findPaneWithTab(clicked.tabId, environment.id);
+  return pane?.activeTabId === clicked.tabId ? clicked : undefined;
+}
+
+/**
  * The tab with the environment's newest result: the unread one, or the Notes of
- * a build that finished after it. `null` while a build is still being read.
+ * a build that finished after it. `null` while a build is still being read, and
+ * `undefined` when the shown tab should stay.
  */
 function unreadResultTab(
   state: CoordinatorNavigationState,
@@ -189,17 +228,20 @@ function unreadResultTab(
   const environment = scope.store(environmentStore).getState().getEnvironmentById(environmentId);
   if (!environment) return;
   const tabs = state.layouts.getState().getAllTabs(environmentId);
-  const resultTabId = finishedUnreadTabId(environment, tabs);
-  if (!resultTabId) return;
+  const unread = finishedUnreadTab(environment, tabs);
+  const seen = seenDuringRead(state, environment, buildRead?.result);
+  const result =
+    seen && !(unread && unreadResultTime(unread) > unreadResultTime(seen)) ? seen : unread;
+  if (!result) return;
   const { pipelines } = scope.store(buildPipelineStore).getState();
   if (!buildRead) {
-    const unread = notesPipelinesToRead(tabs, pipelines);
-    if (unread.length) {
-      const read = { shownTabId: shownTabId(state, environmentId), settled: false };
+    const unloaded = notesPipelinesToRead(tabs, pipelines);
+    if (unloaded.length) {
+      const read = { shownTabId: shownTabId(state, environmentId), result, settled: false };
       pending.buildRead = read;
       // A build that cannot be read does not hold back the unread result.
       void Promise.allSettled(
-        unread.map((id) => hydrateBuildPipeline(id, undefined, undefined, scope)),
+        unloaded.map((id) => hydrateBuildPipeline(id, undefined, undefined, scope)),
       ).then(() => {
         read.settled = true;
         if (state.pendingTabs.get(environmentId) === pending) reconcileTabs(state);
@@ -207,7 +249,20 @@ function unreadResultTab(
       return null;
     }
   } else if (!buildRead.settled) return null;
-  return newerBuildNotesTabId(environment, resultTabId, tabs, pipelines) ?? resultTabId;
+  const notes = newerBuildNotesTab(environmentId, result, tabs, pipelines);
+  // A result already seen is on screen, so there is nothing to open for it.
+  const resultTabId = result === seen ? undefined : result.tabId;
+  if (!notes) return resultTabId;
+  const { shownNotes } = state;
+  const shown = shownNotes.get(environmentId);
+  // One jump per completion: after it, the same result leaves the user's tab
+  // alone, and another result opens its own.
+  if (shown?.completion === notes.completion)
+    return shown.result === result.token ? undefined : resultTabId;
+  shownNotes.delete(environmentId);
+  shownNotes.set(environmentId, { result: result.token, completion: notes.completion });
+  while (shownNotes.size > MAX_SHOWN_NOTES) shownNotes.delete(shownNotes.keys().next().value!);
+  return notes.tabId;
 }
 
 function reconcileTabs(state: CoordinatorNavigationState): void {

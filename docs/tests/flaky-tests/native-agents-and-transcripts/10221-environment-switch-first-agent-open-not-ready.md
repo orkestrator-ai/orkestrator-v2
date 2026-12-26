@@ -209,7 +209,7 @@ marker through a rejected seed, so that fix does not explain this wait.
   shown again` in `apps/web/src/hooks/useUnreadEnvironmentSync.test.tsx`. It
   pins the current contract: the user read the reply on screen, but the
   finish that lights the badge arrives after they left. The badge stays, the
-  next plain open goes to that session's tab (`finishedUnreadTabId`), and
+  next plain open goes to that session's tab (`finishedUnreadTab`), and
   showing that tab's finished result clears the badge. Whether such a finish
   should count as already seen is a product question. Neither this case nor
   this test changes the behaviour.

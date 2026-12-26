@@ -23,8 +23,10 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
 import {
   BUILD_PIPELINE_VERSION,
+  buildPipelineFinishedAt,
   buildPipelineStore,
   isBuildPipeline,
+  withBuildPipelineFinishedAt,
   type BuildPipeline,
   type BuildPipelineState,
 } from "@/stores/buildPipelineStore";
@@ -199,11 +201,10 @@ function toSnapshot(persisted: PersistedBuildPipeline<BuildPipeline>): BuildPipe
   ) {
     return null;
   }
-  return {
-    ...snapshot,
-    backendRevision: persisted.revision,
-    controller: "backend",
-  };
+  return withBuildPipelineFinishedAt(
+    { ...snapshot, backendRevision: persisted.revision, controller: "backend" },
+    persisted.activityEndedAt ?? null,
+  );
 }
 
 /**
@@ -593,10 +594,13 @@ async function hydrateBuildPipelineOnce(
     localBefore?.sessions.map((session) => [session.sessionKey, session]) ?? [],
   );
   // A list row held without its detail is not "the record at that revision":
-  // naming its revision would answer `unchanged` and leave the detail out.
-  const knownRevision = isBuildPipelineDetailOmitted(localBefore)
-    ? undefined
-    : localBefore?.backendRevision;
+  // naming its revision would answer `unchanged` and leave the detail out. The
+  // same goes for a completed build held without its finish time.
+  const knownRevision =
+    isBuildPipelineDetailOmitted(localBefore) ||
+    (localBefore?.phase === "complete" && buildPipelineFinishedAt(localBefore) === undefined)
+      ? undefined
+      : localBefore?.backendRevision;
   // A control read names the control fingerprint it holds while the store
   // still holds the record that fingerprint describes (network-bytes 2001).
   const heldControl = state.heldControls.get(pipelineId);
@@ -660,6 +664,7 @@ async function hydrateBuildPipelineOnce(
         environmentId: local.environmentId,
         // Not kept by the store (`toSnapshot` checks only that it parses).
         updatedAt: new Date(0).toISOString(),
+        activityEndedAt: buildPipelineFinishedAt(local) ?? undefined,
         revision: answer.revision,
         snapshot: { ...snapshot, backendRevision: answer.revision },
       },

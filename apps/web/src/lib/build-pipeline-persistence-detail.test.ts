@@ -13,6 +13,7 @@ import {
 import {
   BUILD_PIPELINE_VERSION,
   type BuildPipeline,
+  buildPipelineFinishedAt,
   buildPipelineStore,
 } from "@/stores/buildPipelineStore";
 import type { PersistedBuildPipeline } from "@/types";
@@ -473,6 +474,31 @@ describe("build pipeline control reads and live answers (network-bytes 2001)", (
     await hydrateBuildPipeline(id);
 
     expect(lastArgs()).toMatchObject({ knownRevision: 5, knownControlFingerprint: "" });
+  });
+
+  test("a completed build keeps its record's finish time across a live answer", async () => {
+    const id = "live-finished";
+    const complete = pipeline(id, { phase: "complete" });
+    const finishedAt = "2026-11-14T01:00:00.000Z";
+    // Held from a control action's answer, so without its finish time.
+    appCommandStore(buildPipelineStore)
+      .getState()
+      .replacePipeline({ ...complete, backendRevision: 1 });
+    const whole = answer(wire(complete), id, 1, { fingerprint: "d1-a" });
+    invokeMock.mockResolvedValueOnce({
+      ...whole,
+      record: { ...whole.record, activityEndedAt: finishedAt },
+      controlFingerprint: "cf1:a",
+    });
+    await hydrateBuildPipeline(id);
+    expect(lastArgs()).not.toHaveProperty("knownRevision");
+    expect(buildPipelineFinishedAt(stored(id))).toBe(finishedAt);
+
+    invokeMock.mockResolvedValueOnce(liveAnswer(complete, 2));
+    await hydrateBuildPipeline(id);
+    expect(lastArgs()).toMatchObject({ knownRevision: 1 });
+    expect(stored(id)?.backendRevision).toBe(2);
+    expect(buildPipelineFinishedAt(stored(id))).toBe(finishedAt);
   });
 
   test("a transcript read never names the control fingerprint", async () => {

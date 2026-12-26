@@ -387,3 +387,20 @@ describe("the kept test results", () => {
     });
   });
 });
+
+test("a kept command that ran no tests says so, and only then", async () => {
+  await withProject(async (storage) => {
+    const pipeline = tested();
+    pipeline.validationRun!.results[0]!.testSummary = {
+      passed: 0,
+      failed: 0,
+      skipped: 0,
+      source: "output",
+    };
+    await save(storage, pipeline);
+    await storage.deleteBuildPipeline(pipeline.id);
+    const commands = (await list(storage))[0]!.runs[0]!.commands;
+    expect(commands.map((command) => command.ranNone)).toEqual([true, undefined]);
+    expect(commands[0]!.tests).toBe("No tests ran");
+  });
+});

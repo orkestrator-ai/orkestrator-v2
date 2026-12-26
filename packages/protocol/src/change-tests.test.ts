@@ -1,12 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import {
+  blockingChangeTestFailures,
   changeTestSizeText,
   countChangeTests,
   handOverTests,
   isChangeTestState,
+  isRefusedTicketCheck,
+  needsChangeTestPass,
   newChangeTestState,
+  openChangeTests,
   parseSubmittedTestList,
+  requiresChangeTests,
+  splitSuiteDetail,
+  suitePassedWhole,
   unsettledChangeTests,
+  type ChangeTestItem,
+  type ChangeTestState,
   type SubmittedTestList,
 } from "./change-tests.js";
 import { parseImplementationHandover } from "./implementation-handover.js";
@@ -104,6 +113,147 @@ describe("a change's test state", () => {
     const state = { ...newChangeTestState(), items: [item("a", "file"), item("b", "command")] };
     expect(unsettledChangeTests(state).map(({ id }) => id)).toEqual(["a"]);
     expect(countChangeTests(state)).toMatchObject({ skipped: 1, unsettled: 1 });
+  });
+
+  describe("with required checks", () => {
+    const COMMIT = "a".repeat(40);
+    const failed: ChangeTestItem = {
+      id: "t1",
+      kind: "command",
+      target: "npm run e2e",
+      addedBy: "orkestrator",
+      reason: "The ticket asks for it.",
+      status: "failed",
+      verdict: "undetermined",
+      headRef: COMMIT,
+      ticket: true,
+    };
+    const state = (item: Partial<ChangeTestItem> = {}): ChangeTestState => ({
+      ...newChangeTestState("required"),
+      status: "finished",
+      headRef: COMMIT,
+      items: [{ ...failed, ...item }],
+    });
+    test("a record holds the ticket's mark, what was tried, and a gap", () => {
+      expect(
+        isChangeTestState(
+          state({
+            machineProblem: "No tool.",
+            machineRetried: true,
+            caused: true,
+            fixAsked: true,
+            waived: true,
+          }),
+        ),
+      ).toBe(true);
+      expect(isChangeTestState(state({ failedFiles: ["a.test.ts"] }))).toBe(true);
+      expect(isChangeTestState(state({ failedFiles: [""] }))).toBe(false);
+      expect(isChangeTestState({ ...state(), gapIterations: [-1] })).toBe(false);
+      expect(isChangeTestState(state({ gap: "The cause is unclear." }))).toBe(true);
+      expect(isChangeTestState(state({ gap: "" }))).toBe(false);
+      expect(isChangeTestState({ ...state(), rules: "lenient" })).toBe(false);
+      expect(
+        isChangeTestState({
+          ...state(),
+          noTestsReason: "Only a rename.",
+          listAsked: true,
+          listGap: "No step named a test.",
+          gapRounds: 1,
+          gapIterations: [1],
+        }),
+      ).toBe(true);
+      expect(requiresChangeTests(state())).toBe(true);
+      expect(requiresChangeTests(newChangeTestState())).toBe(false);
+    });
+
+    test("a gap is no longer open, and still did not pass", () => {
+      expect(blockingChangeTestFailures(state())).toHaveLength(1);
+      for (const status of ["failed", "unfinished", "skipped"] as const) {
+        const after = state({ status, kind: "file", gap: "The cause is unclear." });
+        expect(openChangeTests(after)).toEqual([]);
+        expect(countChangeTests(after)).toMatchObject({ passed: 0, failed: 0, gaps: 1 });
+      }
+    });
+
+    test.each([
+      ["a failure the change caused", { verdict: "related" }, true],
+      ["an unclear failure", {}, false],
+      ["a failure on the target branch", { verdict: "unrelated" }, false],
+      ["no result", { status: "unfinished" }, false],
+      ["a caused failure that no longer runs", { status: "unfinished", caused: true }, true],
+      [
+        "a caused failure whose file now skips itself",
+        { status: "skipped", kind: "file", caused: true },
+        true,
+      ],
+      [
+        "a caused failure the machine keeps from running",
+        { status: "unfinished", caused: true, machineProblem: "No tool." },
+        false,
+      ],
+      ["a caused failure whose next cause is unclear", { caused: true }, true],
+      [
+        "a caused failure that now fails for another reason",
+        { caused: true, verdict: "unrelated" },
+        false,
+      ],
+      ["a gap", { verdict: "related", gap: "Known." }, false],
+    ] as Array<[string, Partial<ChangeTestItem>, boolean]>)("%s", (_name, item, expected) => {
+      expect(needsChangeTestPass({ ...failed, ...item })).toBe(expected);
+    });
+  });
+
+  test("a split suite waits for its own files and for no other", () => {
+    const entry = (
+      kind: "file" | "command",
+      target: string,
+      extra: Partial<ChangeTestItem> = {},
+    ): ChangeTestItem => ({
+      id: target,
+      kind,
+      target,
+      addedBy: "build",
+      reason: "",
+      status: "passed",
+      ...extra,
+    });
+    const split = (target: string, ...failedFiles: string[]) =>
+      entry("command", target, { detail: splitSuiteDetail(failedFiles.length), failedFiles });
+    const first = split("suite a", "a.test.ts");
+    const second = split("suite b", "b.test.ts");
+    const skips = entry("file", "c.test.ts", { status: "skipped", gap: "It skipped itself." });
+    const state = (a: ChangeTestItem["status"]): ChangeTestState => ({
+      ...newChangeTestState("required"),
+      items: [
+        first,
+        second,
+        entry("file", "a.test.ts", { status: a }),
+        entry("file", "b.test.ts", { status: "failed", verdict: "undetermined" }),
+        skips,
+      ],
+    });
+    expect(suitePassedWhole(state("failed"), first)).toBe(false);
+    expect(suitePassedWhole(state("passed"), first)).toBe(true);
+    expect(suitePassedWhole(state("passed"), second)).toBe(false);
+    expect(countChangeTests(state("passed"))).toMatchObject({ passed: 2, failed: 1, gaps: 1 });
+    // A record that does not name its files waits for all of them.
+    const { failedFiles: _files, ...older } = first;
+    expect(suitePassedWhole(state("passed"), older)).toBe(false);
+  });
+
+  test("a ticket's command without any run is refused, one that ran is not", () => {
+    const item: ChangeTestItem = {
+      id: "t1",
+      kind: "command",
+      target: "npm test -- <path>",
+      addedBy: "orkestrator",
+      reason: "The ticket asks for it.",
+      status: "unfinished",
+      ticket: true,
+    };
+    expect(isRefusedTicketCheck(item)).toBe(true);
+    expect(isRefusedTicketCheck({ ...item, runId: "run-1" })).toBe(false);
+    expect(isRefusedTicketCheck({ ...item, ticket: undefined })).toBe(false);
   });
 
   test("states its size against the whole suite", () => {

@@ -14,9 +14,11 @@ import type { PipelineValidationSummary } from "./build-pipeline-validation-summ
 import {
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
+  suitePassedWhole,
   type ChangeTestItem,
   type ChangeTestState,
 } from "./change-tests.js";
+import { testGapCount } from "./test-gaps.js";
 import type { ReviewValidationTestSummary } from "./review-validation-tests.js";
 import type { ReviewValidationResult, ReviewValidationRun } from "./review-validation.js";
 
@@ -45,7 +47,7 @@ export function testCommandCount(result: TestCommandResult): TestCommandCount {
     const atLeast =
       summary.partial === true || summary.lowerBound === true || result.status === "incomplete";
     if (passed + failed + skipped > 0) return { kind: "counted", passed, failed, skipped, atLeast };
-    return atLeast ? { kind: "unknown" } : { kind: "none" };
+    return atLeast && result.testsRun !== 0 ? { kind: "unknown" } : { kind: "none" };
   }
   if (result.testsRun !== undefined) {
     if (result.testsRun === 0) return { kind: "none" };
@@ -63,6 +65,25 @@ export function testCommandCount(result: TestCommandResult): TestCommandCount {
   return result.status === "passed" || result.status === "failed" || result.status === "incomplete"
     ? { kind: "unknown" }
     : { kind: "not-run" };
+}
+
+/**
+ * Whether a command is known to have executed no test, one that skipped every
+ * test included; undefined when nothing says. The Test step judges by this and
+ * every surface words its result by it, so none calls such a command a pass.
+ */
+export function ranWithoutTests(result: TestCommandResult): boolean | undefined {
+  if (result.testsRun) return false;
+  const counted = testCommandCount(result);
+  if (counted.kind === "none") return true;
+  if (counted.kind !== "counted") return undefined;
+  if (counted.passed + counted.failed > 0) return false;
+  return counted.atLeast && result.testsRun !== 0 ? undefined : true;
+}
+
+/** Whether to say that a command ran no tests where its status alone reads "passed". */
+export function passedWithoutTests(result: TestCommandResult): boolean {
+  return result.status === "passed" && ranWithoutTests(result) === true;
 }
 
 const count = (value: number, one: string, many = `${one}s`): string =>
@@ -149,8 +170,14 @@ export interface TestResults {
   checks: { passed: number; failed: number };
   /** Failures the evidence says the change did not cause. */
   preExisting: number;
-  /** Entries without a result. */
+  /** Entries without a result, the ones below included. */
   unfinished: number;
+  /** Entries a problem on the machine kept from giving a result, before they are a gap. */
+  machineProblems: number;
+  /** Test gaps (`test-gaps.ts`): none of them passed. */
+  gaps: number;
+  /** Suites that exited 0 without running a test, in a workflow that does not call it a gap. */
+  emptySuites: number;
   /** Files whose every test skipped itself. */
   skippedFiles: number;
   /** Results this version has no word of its own for, by status. */
@@ -256,6 +283,9 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
     checks: { passed: 0, failed: 0 },
     preExisting: 0,
     unfinished: 0,
+    machineProblems: 0,
+    gaps: testGapCount(state),
+    emptySuites: 0,
     skippedFiles: 0,
     other: {},
     durationMs: 0,
@@ -266,7 +296,7 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
   const files: { target: string; runIndex: number }[] = [];
   let ranWithoutRecord = 0;
   for (const item of state.items) {
-    tally(results, item);
+    tally(results, state, item, commandOf(item));
     if (!item.runId || !item.commandId) {
       if (item.kind !== "check" && (item.status === "passed" || item.status === "failed"))
         ranWithoutRecord++;
@@ -315,17 +345,31 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
   return results;
 }
 
-function tally(results: TestResults, item: ChangeTestItem): void {
+function tally(
+  results: TestResults,
+  state: ChangeTestState,
+  item: ChangeTestItem,
+  result: TestCommandResult | undefined,
+): void {
+  // Neither a pass nor something still open, whatever its status.
+  if (item.gap) return;
   if (item.kind !== "check" && isPreExistingChangeTestFailure(item)) results.preExisting++;
   switch (item.status) {
     case "passed":
     case "failed":
+      // The files that failed in a suite answer for it while one of them is open.
+      if (item.status === "passed" && !suitePassedWhole(state, item)) return;
+      if (item.kind === "command" && result && passedWithoutTests(result)) {
+        results.emptySuites++;
+        return;
+      }
       if (item.kind === "command") results.suites[item.status]++;
       if (item.kind === "check") results.checks[item.status]++;
       return;
     case "pending":
     case "unfinished":
       results.unfinished++;
+      if (item.machineProblem) results.machineProblems++;
       return;
     case "skipped":
       if (isSkippedTestFile(item)) results.skippedFiles++;
@@ -429,6 +473,8 @@ export function testResultsFacts(results: TestResults): string[] {
     ]);
   const passed = group("passed");
   const failed = group("failed");
+  const { gaps, emptySuites, machineProblems } = results;
+  const unexplained = results.unfinished - machineProblems;
   return [
     passed ? `${passed} passed.` : "",
     failed ? `${failed} failed.` : "",
@@ -439,7 +485,10 @@ export function testResultsFacts(results: TestResults): string[] {
     results.skippedFiles
       ? `${count(results.skippedFiles, "test file")} skipped ${results.skippedFiles === 1 ? "itself" : "themselves"}.`
       : "",
-    results.unfinished ? `${results.unfinished} without a result.` : "",
+    unexplained ? `${unexplained} without a result.` : "",
+    machineProblems ? `${machineProblems} stopped by a problem on this machine.` : "",
+    emptySuites ? `${count(emptySuites, "suite")} ran no tests.` : "",
+    gaps ? `${gaps} without a pass ${gaps === 1 ? "needs" : "need"} a look.` : "",
     ...Object.entries(results.other).map(([status, value]) => `${value} ${status}.`),
     results.durationMs > 0 ? `${sentence(testDurationText(results.durationMs))}.` : "",
   ].filter(Boolean);
@@ -458,7 +507,10 @@ export function testResultsText(results: TestResults): string {
  * without a test. Ask only when {@link ranNoTests}.
  */
 export function noTestsReason(state: ChangeTestState | undefined): string | undefined {
-  if (!state) return undefined;
+  // A gap of the list gives the reason itself (`test-gaps.ts`).
+  if (!state || state.listGap) return undefined;
+  // What the check of the list recorded, for a change that goes on without a test.
+  if (state.noTestsReason) return state.noTestsReason;
   const tests = state.items.filter((item) => item.kind !== "check");
   if (tests.some((item) => item.status === "passed" || item.status === "failed"))
     return "The tests that were chosen ran, and their commands found no test.";
@@ -468,6 +520,12 @@ export function noTestsReason(state: ChangeTestState | undefined): string | unde
     leftOut?.detail ??
     (tests.length === 0 ? state.notes[0] : undefined)
   );
+}
+
+/** The results in one line, with the reason when no test ran. `testGapLine` names the gaps. */
+export function testResultsLine(state: ChangeTestState, results: TestResults): string {
+  const reason = ranNoTests(results) ? noTestsReason(state) : undefined;
+  return `${testResultsText(results)}${reason ? ` Why no test ran: ${reason}` : ""}`;
 }
 
 /**
@@ -481,7 +539,9 @@ export function pullRequestResultRule(state: ChangeTestState, results: TestResul
     reason
       ? ` Give the reason no test ran, and do not call it a pass: ${JSON.stringify(reason)}.`
       : ""
-  } State the final result only there and only once: do not repeat it elsewhere, do not report an earlier run's failures or missing tests as if they still stood, and do not write that these tests were not run. A warning listed under \`Needs a look\` is still true, so keep it.`;
+  } State the final result only there and only once: do not repeat it elsewhere, do not report an earlier run's failures or missing tests as if they still stood, and do not write that these tests were not run.${
+    results.gaps ? " What needs a look did not pass: never count it as passed." : ""
+  } A warning listed under \`Needs a look\` is still true, so keep it.`;
 }
 
 /** Whether the step ended without running a single test, which is no pass. */

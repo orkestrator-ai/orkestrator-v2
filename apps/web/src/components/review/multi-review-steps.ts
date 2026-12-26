@@ -16,7 +16,10 @@ import {
   MULTI_REVIEW_ADDRESS_FINDINGS_TAB_TITLE,
   MULTI_REVIEW_REVIEW_TAB_TITLE,
   multiReviewSharedSessionStep,
+  multiReviewTestsEnded,
 } from "@orkestrator/protocol/multi-review";
+import { TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
+import { passedWithoutTests } from "@orkestrator/protocol/test-results";
 import type { NativeAgentTurnPhase } from "@orkestrator/protocol/native-agent";
 import { AGENT_PLATFORM_LABELS, isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { reviewerBlockedReason, reviewerCouldNotStart } from "@orkestrator/protocol/review-fanout";
@@ -273,7 +276,7 @@ export function multiReviewTestStep(workflow: MultiReviewWorkflow): MultiReviewS
     if (cancelled) return cancelled;
     return step(workflow.validationRun ? "Testing" : "Choosing tests", "running");
   }
-  if (testing.outcome === "passed") return step("Tests passed", "complete");
+  if (testing.outcome === "passed") return step(multiReviewTestsEnded(workflow), "complete");
   if (testing.outcome === "blocked") return step("Tests not passing", "failed");
   const cancelled = cancellationStep(workflow.phase);
   if (cancelled) return cancelled;
@@ -342,14 +345,18 @@ export function autoPrLaunchNotice(
   launch: NonNullable<MultiReviewWorkflow["autoPrLaunch"]>,
   /** A graph-engine review (item 301): a system step, not an agent tab, opens it. */
   graphEngine = false,
-  /** The review tests after its fixes, so passed tests authorized the launch. */
-  tested = false,
+  /** The review tests after its fixes, so how its tests ended authorized the launch. */
+  tested?: ReturnType<typeof multiReviewTestsEnded>,
 ): {
   text: string;
   tone: "muted" | "success" | "warning";
 } {
   const reason = tested
-    ? "The tests passed"
+    ? {
+        "Tests passed": "The tests passed",
+        [TESTS_NEED_A_LOOK]: "The tests ended, and some need a look",
+        "No tests ran": "The Test step ended without a test to run",
+      }[tested]
     : launch.basis === "clean-review"
       ? "The review found nothing to fix"
       : "The fix completed";
@@ -848,7 +855,7 @@ export function validationChips(
   return run.results.map((result) => ({
     id: result.id,
     label: validationCommandName(result),
-    status: result.status,
+    status: passedWithoutTests(result) ? ("no-tests" as const) : result.status,
   }));
 }
 

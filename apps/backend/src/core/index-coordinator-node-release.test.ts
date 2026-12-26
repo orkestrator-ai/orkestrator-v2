@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,6 +7,13 @@ import { OrkestratorBackend } from "./index.js";
 import { CoordinatorService } from "./coordinator/service.js";
 import { hasStore, seedStore } from "./storage/test-support.js";
 import { NodeService } from "./nodes/node-service.js";
+import { leavePortableWorker } from "./portable-worker-test-support.js";
+
+let restorePortableWorker = () => {};
+beforeEach(() => {
+  restorePortableWorker = leavePortableWorker();
+});
+afterEach(() => restorePortableWorker());
 
 function createBackend(dataDir: string) {
   return new OrkestratorBackend({

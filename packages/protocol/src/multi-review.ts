@@ -54,6 +54,7 @@ export {
   multiReviewTestRound,
   multiReviewTestStepEnded,
   multiReviewTestStepText,
+  multiReviewTestsEnded,
   multiReviewTestsRunAfterFixes,
   omitMultiReviewTestDetail,
   splitMultiReviewTesting,

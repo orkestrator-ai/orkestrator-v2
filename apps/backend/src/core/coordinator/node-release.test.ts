@@ -3,12 +3,13 @@
  * over) or stays unreachable for a day, on the real mail world. Only the leaf
  * is simulated (`FakeRemote`).
  */
-import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { resetLogger } from "@orkestrator/protocol/logger";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
 
 import { MailWorld } from "../agent-mail-world-test-support.js";
+import { leavePortableWorker } from "../portable-worker-test-support.js";
 import type { CoordinatorRemoteAccess, RemoteWorkerState } from "./remote.js";
 import { selectCoordinatorWorkflowsToClear } from "./workflow-retention.js";
 import { hasStore, seedStore, seedUnreadableStore } from "../storage/test-support.js";
@@ -59,9 +60,17 @@ class FakeRemote implements CoordinatorRemoteAccess {
 }
 
 const worlds: MailWorld[] = [];
+let restorePortableWorker = () => {};
+beforeEach(() => {
+  restorePortableWorker = leavePortableWorker();
+});
 afterEach(async () => {
-  for (const world of worlds.splice(0)) await world.close();
-  setSystemTime();
+  try {
+    for (const world of worlds.splice(0)) await world.close();
+  } finally {
+    setSystemTime();
+    restorePortableWorker();
+  }
 });
 
 async function remoteWorld() {

@@ -202,6 +202,7 @@ function selectedTests(state: unknown): WorkRecord["tests"]["selected"] {
       alreadyBroken: counts.preExisting,
       skipped: counts.skipped,
       noResult: counts.unsettled,
+      ...(counts.gaps > 0 ? { gaps: counts.gaps } : {}),
       suiteFiles: count(state.suiteFiles),
     };
   } catch {

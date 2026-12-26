@@ -65,6 +65,8 @@ export interface FlowNodeModel {
    * test. Drawn grey; its state stays `complete`, so the work still flowed on.
    */
   neutral?: boolean;
+  /** The step is over, and its result needs a reader: the status pill is amber. */
+  needsALook?: boolean;
   stalled: boolean;
   /** The full status, for the inspector pill and the node's accessible name. */
   statusLabel: string;
@@ -84,7 +86,7 @@ export interface FlowNodeModel {
   severity?: Record<ReviewSeverity, number>;
   /** Finding totals in words, so the chips are not the only place they exist. */
   findingsLabel?: string;
-  validation?: { id: string; label: string; status: ReviewValidationResult["status"] }[];
+  validation?: { id: string; label: string; status: FlowCheckStatus }[];
   /**
    * Why a failed node failed. The node shows it on one line in place of the
    * model (see {@link FlowErrorFace}), and its tooltip and accessible
@@ -238,7 +240,11 @@ export function SeverityChips({
   );
 }
 
-const VALIDATION_CHIP_CLASS: Record<ReviewValidationResult["status"], string> = {
+/** A command's status, or that it exited 0 without running a test. */
+type FlowCheckStatus = ReviewValidationResult["status"] | "no-tests";
+
+const VALIDATION_CHIP_CLASS: Record<FlowCheckStatus, string> = {
+  "no-tests": "bg-elevated text-muted-foreground",
   passed: "bg-success/10 text-success",
   skipped: "bg-elevated text-muted-foreground",
   failed: "bg-failure/12 text-failure",
@@ -258,7 +264,7 @@ function ValidationChips({ checks }: { checks: NonNullable<FlowNodeModel["valida
       {shown.map((check) => (
         <span
           key={check.id}
-          title={`${check.label}: ${check.status}`}
+          title={`${check.label}: ${check.status === "no-tests" ? "ran no tests" : check.status}`}
           data-validation-status={check.status}
           className={cn(
             "max-w-32 shrink-0 truncate rounded-[5px] px-1 text-[10.5px] leading-4",
@@ -267,6 +273,7 @@ function ValidationChips({ checks }: { checks: NonNullable<FlowNodeModel["valida
         >
           {check.label}
           {check.status === "skipped" ? " skipped" : ""}
+          {check.status === "no-tests" ? " ran no tests" : ""}
         </span>
       ))}
       {hidden > 0 ? (

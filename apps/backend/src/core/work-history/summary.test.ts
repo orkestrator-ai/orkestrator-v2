@@ -662,6 +662,17 @@ describe("a Multi Review", () => {
       expect(record.steps.at(-1)).toMatchObject({ step: "tests", result });
     });
 
+    test("counts a gap apart from what passed", () => {
+      const tests = testItem("failed");
+      tests.items[0]!.gap = "It failed, and the cause is unclear.";
+      expect(tested({ tests }).record.tests.selected).toMatchObject({
+        passed: 0,
+        failed: 0,
+        noResult: 0,
+        gaps: 1,
+      });
+    });
+
     test("keeps the runs its repairs replaced, each in its round", () => {
       const first = summarizeValidationRun(
         testRun("run-1", 6, 9, [

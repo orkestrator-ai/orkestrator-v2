@@ -57,6 +57,29 @@ test("a test file that skipped itself is shown as open, apart from a suite not n
   await shot(page, "skipped", testInfo.project.name);
 });
 
+test("checks without a pass are named in Notes and in the Test step, and ask for nothing", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-gaps&view=build");
+  await expect(node(page, "Test")).toHaveAttribute("aria-label", /Tests need a look/);
+  const recorded = page.getByTestId("pipeline-recorded-tests");
+  const noted = recorded.getByRole("region", { name: "Tests need a look" });
+  await expect(noted).toContainText("The program docker is not installed on this machine.");
+  await expect(noted).toContainText("and 1 more with the same reason");
+  await expect(page.getByText(/Nothing (was )?flagged/)).toHaveCount(0);
+  await noted.scrollIntoViewIfNeeded();
+  await shot(page, "gaps-notes", testInfo.project.name);
+  await recorded.getByRole("button", { name: "Open the Test step" }).click();
+  const list = page.getByTestId("pipeline-test-list");
+  const gaps = list.getByRole("region", { name: "Tests need a look" });
+  await expect(gaps.getByText("no pass", { exact: true })).toHaveCount(6);
+  await expect(gaps).toContainText("tests/live/transfer.test.ts");
+  await expect(list.getByRole("button")).toHaveCount(0);
+  const width = await list.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(width).toBeLessThanOrEqual(0);
+  await shot(page, "gaps", testInfo.project.name);
+});
+
 test("a finished build opens on Notes, whose results lead to the Test step", async ({
   page,
 }, testInfo) => {

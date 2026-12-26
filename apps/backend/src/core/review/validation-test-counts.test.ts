@@ -68,7 +68,51 @@ describe("counting the tests a validation command ran", () => {
       scan("bun test ./apps/x.test.ts", [
         [1, "The following filters did not match any test files in --cwd=/repo:\n"],
       ]),
-    ).toEqual({ testsRun: undefined, missingFiles: ["./apps/x.test.ts"], sawNoTests: true });
+    ).toEqual({
+      testsRun: undefined,
+      missingFiles: ["./apps/x.test.ts"],
+      sawNoTests: true,
+      emptyRun: true,
+    });
+  });
+
+  test("tells an empty run from one empty package beside others", () => {
+    const empty = (command: string, output: string) => scan(command, [[0, output]]).emptyRun;
+    expect(empty("npx vitest run", "No test files found, exiting with code 0\n")).toBe(true);
+    expect(empty("cd web && npx jest", "No tests found, exiting with code 0\n")).toBe(true);
+    expect(empty("npm run build && npm test", "No tests found\n")).toBe(true);
+    // Joined commands speak for the whole once each of them said it.
+    const both = "No tests found\nNo test files found, exiting with code 0\n";
+    expect(empty("npm test && npx vitest run", both)).toBe(true);
+    expect(scan("npm test; npx vitest run", [[0, both]]).mayBePartial).toBeUndefined();
+    expect(empty("npm test && npx vitest run && npm run e2e:test", both)).toBeUndefined();
+    expect(empty("npm test && npx vitest run", `${both}Tests  3 passed (3)\n`)).toBeUndefined();
+    expect(empty("npm test --workspaces && npx vitest run", both)).toBeUndefined();
+    for (const [command, output] of [
+      ["npm test", "No tests found\n\nTests:       12 passed, 12 total\n"],
+      ["npm test", "collected 0 items\n===== 3 passed in 0.1s =====\n"],
+      ["npm test --workspaces", "No tests found\n"],
+      ["pnpm -r test", "packages/a test: collected 0 items\n"],
+      ["turbo run test", "@app/web:test: No tests found\n"],
+      ["npm test && npm run e2e:test", "No tests found\n"],
+    ] as const) {
+      const counts = scan(command, [[0, output]]);
+      expect(counts.sawNoTests).toBe(true);
+      expect(counts.emptyRun).toBeUndefined();
+    }
+  });
+
+  test("says when an empty result may be only a part of the command", () => {
+    const partial = (command: string, output = "") => scan(command, [[0, output]]).mayBePartial;
+    // These end every test program with its totals, so an empty total is the whole answer.
+    expect(partial("cargo test --workspace")).toBeUndefined();
+    expect(partial("cargo test -p a && python3 -m unittest")).toBeUndefined();
+    expect(partial("python3 -m unittest && npm test")).toBe(true);
+    expect(partial("npm test --workspaces")).toBe(true);
+    expect(partial("go test ./...", "ok  \texample.com/a\t0.01s\n")).toBe(true);
+    expect(partial("go test ./...", "ok  \texample.com/a\t0.01s [no tests to run]\n")).toBe(
+      undefined,
+    );
   });
 
   test("recognizes Bun's quiet empty-filter result", () => {

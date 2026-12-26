@@ -61,6 +61,8 @@ export interface ChangeTestScan {
   }>;
   /** The project's own rule files (`config.ts`), each null when it has none. */
   config: { rules: string | null; scheduler: string | null };
+  /** The same files at the merge base, only when the change edits one of them. */
+  baseConfig?: { rules: string | null; scheduler: string | null };
   /** Set when the scan stopped at its time limit, so tests may be missing. */
   incomplete: boolean;
 }
@@ -305,10 +307,19 @@ export function scanChangeTests(
       return null; // The project has no such file.
     }
   };
-  const config = {
-    rules: settings(".orkestrator-change-tests.json"),
-    scheduler: settings(".orkestrator-test-scheduler.json"),
+  const rulesFile = ".orkestrator-change-tests.json";
+  const schedulerFile = ".orkestrator-test-scheduler.json";
+  const config = { rules: settings(rulesFile), scheduler: settings(schedulerFile) };
+  const settingsAtBase = (name: string): string | null => {
+    // Nothing is printed for a file the merge base does not have.
+    if (git(["ls-tree", "--name-only", mergeBase, "--", name]).trim() === "") return null;
+    const text = git(["show", `${mergeBase}:${name}`]);
+    return Buffer.byteLength(text) <= 262_144 ? text : null;
   };
+  const baseConfig =
+    changedSet.has(rulesFile) || changedSet.has(schedulerFile)
+      ? { rules: settingsAtBase(rulesFile), scheduler: settingsAtBase(schedulerFile) }
+      : undefined;
   return {
     head,
     mergeBase,
@@ -328,6 +339,7 @@ export function scanChangeTests(
     directories,
     since,
     config,
+    ...(baseConfig ? { baseConfig } : {}),
     incomplete,
   };
 }

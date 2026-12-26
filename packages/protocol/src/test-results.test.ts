@@ -1,15 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import type { PipelineValidationSummary } from "./build-pipeline-validation-summary.js";
-import { newChangeTestState, type ChangeTestItem, type ChangeTestState } from "./change-tests.js";
+import {
+  newChangeTestState,
+  splitSuiteDetail,
+  type ChangeTestItem,
+  type ChangeTestState,
+} from "./change-tests.js";
 import {
   countText,
   noTestsReason,
+  passedWithoutTests,
+  pullRequestResultRule,
   ranNoTests,
+  ranWithoutTests,
   recordedTestRuns,
   testCommandCount,
   testCommandCountText,
   testDurationText,
   testResults,
+  testResultsLine,
   testResultsText,
   testRunCount,
   type TestCommandResult,
@@ -345,5 +354,102 @@ describe("one earlier run", () => {
     ["ran no tests when it ran only checks", [command("lint")], "No tests ran"],
   ] as const)("%s", (_name, commands, expected) => {
     expect(countText(testRunCount(run("r1", [...commands]), list))).toBe(expected);
+  });
+});
+
+describe("results that are not a pass", () => {
+  const gap = "It failed, and the cause is unclear.";
+
+  test("a gap counts neither as passed nor as open", () => {
+    const list = state([
+      item("command", "suite", ["r1", "test-01"], { status: "failed", gap }),
+      item("check", "lint", ["r1", "c1"], { status: "unfinished", gap }),
+      item("check", "types", ["r1", "c2"]),
+    ]);
+    const results = testResults(list, [
+      run("r1", [
+        command("test-01", { status: "failed", ...counted(3, 1) }),
+        command("c1", { status: "incomplete" }),
+        command("c2"),
+      ]),
+    ]);
+    expect(results).toMatchObject({
+      gaps: 2,
+      suites: { passed: 0, failed: 0 },
+      checks: { passed: 1, failed: 0 },
+      unfinished: 0,
+    });
+    expect(testResultsText(results)).toContain("2 without a pass need a look.");
+    expect(pullRequestResultRule(list, results)).toContain("never count it as passed");
+  });
+
+  test("a machine problem that is no gap yet is named, not only counted", () => {
+    const results = testResults(
+      state([
+        item("command", "cargo test", ["r1", "test-01"], {
+          status: "unfinished",
+          machineProblem: "The tool `cargo` is missing on this machine.",
+        }),
+        item("file", "a.test.ts", undefined, { status: "unfinished" }),
+      ]),
+      [run("r1", [command("test-01", { status: "failed", exitCode: 127 })])],
+    );
+    const text = testResultsText(results);
+    expect(text).toContain("1 stopped by a problem on this machine.");
+    expect(text).toContain("1 without a result.");
+    expect(ranNoTests(results)).toBe(false);
+  });
+
+  test("a suite that ran no tests is not a passed suite, whichever rules judged it", () => {
+    const results = testResults(state([item("command", "suite", ["r1", "test-01"])]), [
+      run("r1", [command("test-01", counted(0, 0, 4))]),
+    ]);
+    expect(results).toMatchObject({ emptySuites: 1, suites: { passed: 0 } });
+    expect(testResultsText(results)).toContain("1 suite ran no tests.");
+  });
+
+  test("a gap of the list gives its own reason, which is not repeated", () => {
+    const list = state([], { listGap: "No step named a test.", notes: ["A note."] });
+    expect(noTestsReason(list)).toBeUndefined();
+  });
+
+  test("a suite whose failed file is still open is not counted as passed", () => {
+    const suite = item("command", "suite", ["r1", "test-01"], { detail: splitSuiteDetail(1) });
+    const runs = [run("r1", [command("test-01", { status: "failed", ...counted(3, 1) })])];
+    const file = (status: ChangeTestItem["status"]) =>
+      item("file", "a.test.ts", ["r1", "test-01"], { status });
+    expect(testResults(state([suite, file("failed")]), runs).suites.passed).toBe(0);
+    expect(testResults(state([suite, file("passed")]), runs).suites.passed).toBe(1);
+  });
+
+  test("the reason the list was checked with comes before every other", () => {
+    const list = state([], { noTestsReason: "Only a rename.", notes: ["A note."] });
+    expect(noTestsReason(list)).toBe("Only a rename.");
+    expect(testResultsLine(list, testResults(list, []))).toBe(
+      "No tests ran. Why no test ran: Only a rename.",
+    );
+  });
+
+  test.each([
+    ["counted none", { testsRun: 0 }, true],
+    ["a zero summary", counted(0), true],
+    ["every test skipped", counted(0, 0, 4), true],
+    ["a failure", counted(0, 1), false],
+    ["a pass", counted(1), false],
+    ["no count", {}, undefined],
+    [
+      "nothing in the part that was read",
+      { testSummary: { ...counted(0).testSummary, partial: true as const } },
+      undefined,
+    ],
+    [
+      "nothing in the part that was read, but the runner counted none",
+      { testsRun: 0, testSummary: { ...counted(0).testSummary, partial: true as const } },
+      true,
+    ],
+  ])("ran without tests: %s", (_name, extra, expected) => {
+    expect(ranWithoutTests(command("x", extra))).toBe(expected as boolean);
+    expect(passedWithoutTests(command("x", extra))).toBe(expected === true);
+    expect(passedWithoutTests(command("x", { ...extra, status: "failed" }))).toBe(false);
   });
 });

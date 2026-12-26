@@ -421,6 +421,10 @@ describe("collectValidationTests", () => {
       collectValidationTests({ ...options, consoleCases: [consoleCase] }, require)?.summary,
     ).toMatchObject({ passed: 1, failed: 0, skipped: 0, source: "output" });
     expect(collectValidationTests({ ...options, consoleCases: [] }, require)).toBeNull();
+    const none = { passed: 0, failed: 0, skipped: 0, source: "output" };
+    expect(
+      collectValidationTests({ ...options, consoleCases: [], emptyRun: true }, require)?.summary,
+    ).toEqual(none as never);
   });
 
   test("keeps package-relative paths distinct and ignores immediately preceding default reports", () => {

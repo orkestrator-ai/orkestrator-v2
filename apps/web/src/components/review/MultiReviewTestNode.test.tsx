@@ -21,6 +21,7 @@ import {
   multiReviewTestStep,
   pullRequestStep,
   reviewPackageGenerationStep,
+  validationChips,
 } from "./multi-review-steps";
 import { multiReviewFlowEdges, multiReviewFlowLayout } from "./multi-review-flow";
 import { MultiReviewTab } from "./MultiReviewTab";
@@ -164,8 +165,12 @@ describe("step states", () => {
     });
     expect(waiting.label).toBe("The PR agent starts once the tests pass");
     expect(
-      autoPrLaunchNotice({ state: "launched", requestId: "pr" }, false, true).text,
+      autoPrLaunchNotice({ state: "launched", requestId: "pr" }, false, "Tests passed").text,
     ).toStartWith("The tests passed");
+    for (const ended of ["Tests need a look", "No tests ran"] as const)
+      expect(
+        autoPrLaunchNotice({ state: "launched", requestId: "pr" }, false, ended).text,
+      ).not.toContain("passed");
   });
 });
 
@@ -187,6 +192,29 @@ describe("the review tab", () => {
     expect(inspector().getByRole("region", { name: "Not covered" }).textContent).toContain(
       "Browser tests cannot be traced",
     );
+  });
+
+  test("a review that goes on with a check without a pass does not say its tests passed", async () => {
+    const tests = changeTests({ rules: "required" });
+    const gap = "It failed, and the cause stays unclear after one fix.";
+    tests.items[0] = { ...tests.items[0]!, status: "failed", gap };
+    const workflow = review(
+      { outcome: "passed", tests },
+      { ...addressed, validationRun: testedRun() },
+    );
+    expect(multiReviewTestStep(workflow)?.label).toBe("Tests need a look");
+    mount(workflow);
+    const node = await screen.findByRole("tab", { name: /Test, Tests need a look/ });
+    expect(node.textContent).toContain("1 without a pass");
+    fireEvent.click(node);
+    const region = inspector().getByRole("region", { name: "Tests need a look" });
+    expect(region.textContent).toContain(gap);
+  });
+
+  test("a chip for a command that ran no tests is not a passed one", () => {
+    const run = testedRun();
+    run.results[0] = { ...run.results[0]!, status: "passed", testsRun: 0, testSummary: undefined };
+    expect(validationChips(run)?.[0]?.status).toBe("no-tests");
   });
 
   test("a review whose change needs no test does not look passed", async () => {

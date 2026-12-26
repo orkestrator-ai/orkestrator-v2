@@ -681,6 +681,7 @@ describe("repository-declared on-demand suites", () => {
       command("docker", "printf docker"),
       command("browser", "printf browser"),
     ],
+    profiles: Record<string, unknown> = {},
   ) {
     const context = await fixture(commands);
     context.git("update-ref", "refs/remotes/origin/main", "HEAD");
@@ -695,6 +696,7 @@ describe("repository-declared on-demand suites", () => {
           },
           "printf docker": { onDemand: { when: ["docker/**"] } },
           "printf browser": { onDemand: { when: ["src/**"] } },
+          ...profiles,
         },
       }),
     );
@@ -758,6 +760,66 @@ describe("repository-declared on-demand suites", () => {
     expect(final.results[0]!.limitation).toStartWith("On demand, not run:");
     expect(final.results[1]!.limitation).toBe("A prerequisite did not pass");
     expect(existsSync(path.join(root, ".orkestrator", "changed-ran"))).toBe(false);
+  }, 20000);
+
+  test("a suite that was asked for runs whatever the project's rule says", async () => {
+    const { root, run: validation } = await onDemandFixture([
+      command("full", "printf full", { always: true }),
+      command("docker", "printf docker", { always: true }),
+    ]);
+    const final = await run(root, validation, "origin/main");
+    expect(final.results.map((result) => result.status)).toEqual(["passed", "passed"]);
+    expect(final.results[0]!.executedCommand ?? "printf full").toBe("printf full");
+    expect(await output(root, final.results[1]!)).toBe("docker");
+  }, 20000);
+
+  test("a suite that was asked for runs itself beside a wider one that covers it", async () => {
+    const wide = { "printf wide": { covers: ["printf named", "printf other"] } };
+    const { root, run: validation } = await onDemandFixture(
+      [
+        command("wide", "printf wide"),
+        command("other", "printf other"),
+        command("named", "printf named", { always: true }),
+      ],
+      wide,
+    );
+    const final = await run(root, validation, "origin/main");
+    const [, other, named] = final.results;
+    expect(other).toMatchObject({ status: "skipped" });
+    expect(other!.limitation).toStartWith("Covered by wide");
+    expect(named).toMatchObject({ status: "passed", limitation: null });
+    expect(await output(root, named!)).toBe("named");
+  }, 20000);
+
+  test("nor does a copy of it that a wider suite covers stand for it", async () => {
+    const { root, run: validation } = await onDemandFixture(
+      [
+        command("wide", "printf wide"),
+        command("copy", "printf named"),
+        command("named", "printf named", { always: true }),
+      ],
+      { "printf wide": { covers: ["printf named"] } },
+    );
+    const final = await run(root, validation, "origin/main");
+    expect(final.results.map((result) => result.status)).toEqual(["passed", "skipped", "passed"]);
+  }, 20000);
+
+  test("names a missing tool, and says when a command that exits 0 ran no tests", async () => {
+    const { root, run: validation } = await onDemandFixture([
+      command("missing", "orkestrator-no-such-tool --version"),
+      command("empty", "true test:files && echo 'FAIL: no test file to run, so no tests ran.'"),
+      command("tested", "echo ok"),
+      command("partly", "printf 'No tests found\\n4 passed\\n'"),
+    ]);
+    const final = await run(root, validation, "origin/main");
+    const [missing, empty, tested, partly] = final.results;
+    expect(missing).toMatchObject({ status: "failed", exitCode: 127 });
+    expect(missing!.limitation).toContain("`orkestrator-no-such-tool` is missing");
+    expect(empty).toMatchObject({ status: "passed", exitCode: 0 });
+    expect(empty!.limitation).toContain("no tests ran");
+    expect(tested!.limitation).toBeNull();
+    // One empty package says nothing about the tests beside it.
+    expect(partly).toMatchObject({ status: "passed", limitation: null });
   }, 20000);
 
   test("a scheduled substitute cannot certify the requested rerun", async () => {

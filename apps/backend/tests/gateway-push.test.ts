@@ -98,7 +98,7 @@ describe("gateway push", () => {
     const stream = await openEventStream(gateway, info, "?excludeEvents=terminal-output-");
     await waitUntil(() => stream.received().includes("gateway.connected"), "no connected frame");
     const offer = connectedOffer(stream.received());
-    expect(offer?.versions).toEqual([1]);
+    expect(offer?.versions).toEqual([1, 2]);
 
     const result = await setSubscriptions(info, {
       streamId: offer!.streamId,

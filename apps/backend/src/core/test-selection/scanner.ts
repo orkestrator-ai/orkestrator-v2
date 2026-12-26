@@ -101,8 +101,18 @@ export interface ChangeTestScan {
   unread?: string[];
   /** Changed packages no manifest of the repository names, by lock file. */
   indirect?: Array<{ file: string; names: string[] }>;
-  /** Quoted sentences found word for word in the project's instructions, with the file. */
-  quotes?: Array<{ text: string; file: string | null }>;
+  /** Changed files in which a dependency changed. */
+  dependencyFiles?: string[];
+  /**
+   * Quoted sentences found word for word in the project's instructions, with
+   * the file and each paragraph or list item there that holds one. A list item
+   * comes with the line that introduces its list.
+   */
+  quotes?: Array<{
+    text: string;
+    file: string | null;
+    passages?: Array<{ text: string; intro?: string }>;
+  }>;
   /** Changed code files no scanned test uses directly. */
   untested: string[];
   /** The owning package and runner of every direct and listed test file. */
@@ -908,6 +918,11 @@ export function scanChangeTests(
     changedSet.has(rulesFile) || changedSet.has(schedulerFile)
       ? { rules: ruleTextAtBase(rulesFile), scheduler: ruleTextAtBase(schedulerFile) }
       : undefined;
+  const dependencyFiles = settingsChanges
+    .filter((change) =>
+      [change.dependencies, change.indirect, change.rustPackages].some((part) => part.length > 0),
+    )
+    .map((change) => change.file);
   /** Formatting is not part of a sentence, and a line may end anywhere in it. */
   const plain = (text: string): string =>
     text
@@ -916,6 +931,23 @@ export function scanChangeTests(
       .replace(/\s+/g, " ")
       .trim()
       .toLowerCase();
+  /** The paragraphs, list items and table rows that hold a sentence. */
+  const passagesWith = (
+    sentence: string,
+    source: string,
+  ): Array<{ text: string; intro?: string }> => {
+    const found: Array<{ text: string; intro?: string }> = [];
+    const isItem = (block: string): boolean => /^\s*(?:[-*+]|\d+[.)])\s/.test(block);
+    let intro: string | undefined;
+    for (const block of source.split(/\n\s*\n|\n(?=\s*(?:[-*+]|\d+[.)])\s|\s*\||#)|(?<=^#.*)\n/m)) {
+      if (!block.trim()) continue;
+      if (!isItem(block)) intro = /:[*_\s]*$/.test(block) ? block.trim().slice(-600) : undefined;
+      if (!plain(block).includes(sentence) || found.length >= 10) continue;
+      const introduced = isItem(block) && intro !== undefined;
+      found.push({ text: block.trim().slice(0, 4_000), ...(introduced ? { intro } : {}) });
+    }
+    return found;
+  };
   const instructions = tracer.repositoryFiles.filter((file) =>
     /(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|CONTRIBUTING|COPILOT|README)[^/]*\.md$|(?:^|\/)copilot-instructions\.md$|test[^/]*\.(?:md|rst|txt)$|(?:^|\/)\.cursor\/rules\//i.test(
       file,
@@ -930,7 +962,11 @@ export function scanChangeTests(
         : [...new Set([...instructions, ...prose.slice(0, 5_000)])].find(
             (candidate) => !outOfTime() && plain(textOf(candidate)).includes(sentence),
           );
-    return { text, file: file ?? null };
+    return {
+      text,
+      file: file ?? null,
+      ...(file ? { passages: passagesWith(sentence, textOf(file)) } : {}),
+    };
   });
 
   // Tests in languages the scan does not follow still count towards the suite.
@@ -961,6 +997,7 @@ export function scanChangeTests(
     ...(setup.length > 0 ? { setup } : {}),
     ...(indirect.length > 0 ? { indirect } : {}),
     ...(problems.length > 0 ? { unread: problems } : {}),
+    ...(dependencyFiles.length > 0 ? { dependencyFiles } : {}),
     ...(quotes.length > 0 ? { quotes } : {}),
     browserTestCount: allTests.filter(isBrowserTest).length,
     bunProject: tracer.repositoryFiles.some((file) =>

@@ -8,7 +8,9 @@
  *
  * The full suite is only ever on the list because somebody asked for it: the
  * project's instructions, which a step quotes, the ticket, or the project's
- * rules file. A long list or a change to shared settings never adds it.
+ * rules file. A quoted sentence about certain changes only counts when the
+ * changed files show that this is one of them (`suite-request.ts`). A long list
+ * or a change to shared settings never adds it.
  *
  * A later list (after a repair) extends the earlier one. Results that still
  * hold at the new commit stay; only the rest is marked to run again, each with
@@ -46,6 +48,7 @@ import { commandCovers, filesCommandFits, fullSuiteCovers } from "./command-cove
 import type { ChangeTestScan } from "./scanner.js";
 import { howChosen, RUST_PACKAGES, selectTests, type SelectedTest } from "./selection.js";
 import { leftOutSuiteNote, suiteFailureReason } from "./settle.js";
+import { asksForThisChange, sentenceAround, type SuiteRequestChange } from "./suite-request.js";
 import { isCheckCommand, type TicketCheckNote, type TicketChecks } from "./ticket-checks.js";
 import { isRoutineTestCommand } from "./ticket-trust.js";
 
@@ -519,18 +522,22 @@ export function checkTestList(input: {
     commands.find((command) => command && !(strict && (isCheck(command) || isDenied(command)))) ??
     null;
   const suiteCommand = suiteOf(config.fullSuite?.command, submission.fullSuiteCommand);
-  const fullSuites = new Set(
-    [
-      config.fullSuite?.command,
-      submission.fullSuiteCommand,
-      ...handovers.map(({ list }) => list.fullSuiteCommand),
-    ].flatMap((command) => (command ? [commandKey(command)] : [])),
-  );
+  const suiteCommands = [
+    config.fullSuite?.command,
+    submission.fullSuiteCommand,
+    ...handovers.map(({ list }) => list.fullSuiteCommand),
+  ].flatMap((command) => (command ? [command] : []));
+  const fullSuites = new Set(suiteCommands.map(commandKey));
   /** Also as `test:logged -- … -- <command>`, which runs the same suite. */
   const isFullSuite = (command: string): boolean =>
     [...fullSuites].some(
       (full) => commandKey(command) === full || commandKey(command).endsWith(` -- ${full}`),
     );
+  const suiteChange: SuiteRequestChange = {
+    files: changed,
+    dependencies: scan.dependencyFiles ?? [],
+    isDocumentation: (file) => isDocumentationFile(file, config),
+  };
   let namedChecks = 0;
   /** Listed files the project has no known way to run. */
   const needsFilesCommand = new Set<string>();
@@ -581,7 +588,7 @@ export function checkTestList(input: {
    * The sentence that does is shown with it.
    */
   function addRequestedSuite(): void {
-    const request = submission.fullSuiteRequest;
+    const requests = quotedRequests(input.state);
     const listed = items.filter((item) => item.kind === "command" && isFullSuite(item.target));
     if (ticket?.fullSuite) {
       const why = `The ticket asks for the full suite: “${ticket.fullSuite}”`;
@@ -594,7 +601,7 @@ export function checkTestList(input: {
         notCovered.push(`${why}. It did not run, because no command for it is known.`);
       }
     }
-    if (!request) {
+    if (requests.length === 0) {
       const by = listed.find((item) => isChangeTestHandoverStep(item.addedBy) && !item.ticket);
       if (by && !ticket?.fullSuite) {
         notes.push(
@@ -603,7 +610,25 @@ export function checkTestList(input: {
       }
       return;
     }
-    const file = scan.quotes?.find((quote) => quote.text === request)?.file;
+    const judged = requests.map((text) => {
+      const found = scan.quotes?.find((quote) => quote.text === text);
+      const sentences = found?.passages?.length
+        ? found.passages.map((passage) => sentenceAround(text, passage))
+        : [text];
+      const asking = sentences.some((sentence) =>
+        asksForThisChange(sentence, suiteChange, suiteCommands),
+      );
+      return { text, file: found?.file, sentence: sentences[0]!, asking };
+    });
+    // The newest sentence that holds for this change is the one to show.
+    const holding = judged.findLast((entry) => entry.asking);
+    if (!holding) {
+      refuseSuite(judged.at(-1)!, listed);
+      return;
+    }
+    const { text: request, file } = holding;
+    // The one the later checks go by, whatever a newer step quoted beside it.
+    submission.fullSuiteRequest = request;
     const why = file
       ? `${file} asks for the full suite: “${request}”`
       : `A step quotes this request for the full suite: “${request}” Orkestrator did not find the sentence in the project's instructions, so it may come from the ticket.`;
@@ -611,10 +636,55 @@ export function checkTestList(input: {
       notCovered.push(`${why} It did not run, because no command for it is known.`);
       return;
     }
-    const by = handovers.find(({ list }) => list.fullSuiteRequest)?.by ?? submittedBy;
+    const by = handovers.find(({ list }) => list.fullSuiteRequest === request)?.by ?? submittedBy;
     const item = listed[0] ?? add("command", suiteCommand!, by, why);
     if (!item.ticket) item.reason = clip(why, limits.reason);
     notes.push(clip(why, limits.note));
+  }
+
+  /**
+   * Takes the full suite off the list again when the quoted sentence asks for
+   * it for other changes only. The project's rules may still add it. A project
+   * that cannot run less keeps it, because nothing else would test the change.
+   */
+  function refuseSuite(
+    quoted: { file?: string | null; sentence: string },
+    listed: readonly ChangeTestItem[],
+  ): void {
+    if (ticket?.fullSuite) return;
+    const quote = `“${clip(quoted.sentence, 250)}”`;
+    const where = quoted.file ? `${quoted.file} says ${quote}` : `A step quotes ${quote}`;
+    const unasked = `${where} Nothing in the changed files shows that this asks for the full suite for this change`;
+    const runsLess =
+      submission.testFilesCommand !== null ||
+      scan.bunProject ||
+      [...described.keys()].some(runnable) ||
+      (scan.rust ?? []).some((entry) => entry.hasTests) ||
+      items.some(
+        (item) => item.kind !== "check" && !isRefusedTicketCheck(item) && !listed.includes(item),
+      );
+    if (!runsLess) {
+      if (listed.length > 0) {
+        notes.push(
+          clip(
+            `${unasked}. It runs all the same, because the project has no way to run fewer tests.`,
+            limits.note,
+          ),
+        );
+      }
+      return;
+    }
+    for (const item of listed) {
+      if (item.ticket || item.status !== "pending") continue;
+      items.splice(items.indexOf(item), 1);
+      known.delete(`${item.kind}\0${item.target}`);
+    }
+    notes.push(
+      clip(
+        `${unasked}, so it was not added. A \`suites\` rule in ${CHANGE_TEST_RULES_FILE} can say exactly which files need it.`,
+        limits.note,
+      ),
+    );
   }
 
   /** Tests the project's rules tie to the changed files. */

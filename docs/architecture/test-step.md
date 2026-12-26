@@ -302,16 +302,36 @@ of these asks for it:
 
 | Who asks | How it gets on the list |
 | --- | --- |
-| The project's instructions: `AGENTS.md`, `CLAUDE.md` or a guide they point to | Build, Fix or Prepare lists it and copies the sentence into `fullSuiteRequest`. The scan looks the sentence up, and the result shows it with its file |
+| The project's instructions: `AGENTS.md`, `CLAUDE.md` or a guide they point to | Build, Fix or Prepare lists it and copies the sentence into `fullSuiteRequest`. The scan looks the sentence up, a condition in it is compared with the changed files, and the result shows it with its file |
 | The ticket | Its Checks section names the command, or asks for the full suite in plain words without a condition |
 | The project's rules file | A `suites` rule with that command |
 
 The project's instructions win over Orkestrator's wish for a small list, and the
 agents are told so in one rule for builds and reviews (`TEST_LIST_RULES`). A
-sentence that only says which command runs the full suite asks for nothing. A
-hand-over that names the full suite with `fullSuiteRequest: null` is sent back
+sentence that only says which command runs the full suite asks for nothing.
+
+Instructions often ask for the full suite for some changes only. A quote is
+therefore checked against the change before it counts (`suite-request.ts`):
+
+- The scan returns the paragraph, table row or list item around the quote, a list
+  item with the line that introduces its list. The whole sentence is judged, so a
+  step cannot leave the condition out.
+- A sentence without a condition, or about every pull request, counts. "For
+  scheduler changes", "if you touch `src/scheduler`" and the like count when a
+  changed file's path has those words or lies there. Documentation, a language and
+  changed dependencies are recognised as well. "Except" and "unless" work the
+  other way round.
+- A condition that paths cannot show, such as "for risky changes", does not count.
+  Neither does a sentence about nightly runs or releases, or one that says no.
+- When no quoted sentence counts, the full suite comes off the list and the result
+  shows the sentence. A project that can only run everything keeps it. A `suites`
+  rule or the ticket still adds it, and a rule is the way to state an exact
+  condition. A heading above the sentence is not read.
+
+A hand-over that names the full suite with `fullSuiteRequest: null` is sent back
 (`namesFullSuite`), except in a project that can only run everything. A quoted
-sentence the scan does not find is shown with that remark and the suite still runs.
+sentence the scan does not find is judged by its own words. When it counts, the
+suite runs and the result says that the sentence was not found.
 
 What an agent, the ticket or the project's rules ask for is never cut. The tests
 Orkestrator finds are limited (`selection.ts`), nearest first:

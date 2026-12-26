@@ -73,6 +73,97 @@ describe("the full suite", () => {
     expect(state.notes.join()).toContain("did not find the sentence in the project's instructions");
   });
 
+  describe("asked for certain changes only", () => {
+    const CONDITIONAL = "Run the full suite when the scheduler changes.";
+    const check = (
+      file: string,
+      quoted: NonNullable<ChangeTestScan["quotes"]>[number],
+      overrides: Partial<ChangeTestScan> = {},
+      submitted: Partial<SubmittedTestList> = {},
+    ) =>
+      checkTestList({
+        state: required(
+          list([], {
+            tests: [...list(["src/app.test.ts"]).tests, command("all")],
+            fullSuiteRequest: quoted.text,
+            ...submitted,
+          }),
+        ),
+        scan: scanOf(
+          { changedFiles: [{ path: file, deleted: false }], quotes: [quoted], ...overrides },
+          ["src/app.test.ts"],
+        ),
+      }).state;
+
+    test("does not run for another change, and the result shows the sentence", () => {
+      const state = check("src/button.ts", { text: CONDITIONAL, file: "AGENTS.md" });
+      expect(targets(state, "command")).toEqual([]);
+      expect(targets(state)).toEqual(["src/app.test.ts"]);
+      expect(state.notes.join()).toContain(`AGENTS.md says “${CONDITIONAL}”`);
+      // Nor does a later check bring it back.
+      const again = checkTestList({
+        state: handOverTests(state, "fix", list(["src/app.test.ts"], { fullSuiteRequest: null })),
+        scan: scanOf({ quotes: [{ text: CONDITIONAL, file: "AGENTS.md" }] }, ["src/app.test.ts"]),
+      });
+      expect(targets(again.state, "command")).toEqual([]);
+    });
+
+    test("runs for a change it names", () => {
+      const state = check("src/scheduler/queue.ts", { text: CONDITIONAL, file: "AGENTS.md" });
+      expect(entry(state, "all").reason).toBe(
+        `AGENTS.md asks for the full suite: “${CONDITIONAL}”`,
+      );
+    });
+
+    test("a condition the step left out of its quote still counts", () => {
+      const quoted = {
+        text: "Run the full suite.",
+        file: "AGENTS.md",
+        passages: [{ text: "- Run the full suite.", intro: "For scheduler changes:" }],
+      };
+      expect(targets(check("src/button.ts", quoted), "command")).toEqual([]);
+      expect(targets(check("src/scheduler.ts", quoted), "command")).toEqual(["all"]);
+    });
+
+    test("the project's rules and the ticket still add it", () => {
+      const quoted = { text: CONDITIONAL, file: "AGENTS.md" };
+      const rules = JSON.stringify({ suites: [{ when: ["src/**"], command: "all" }] });
+      const ruled = check("src/button.ts", quoted, { config: { rules, scheduler: null } });
+      expect(entry(ruled, "all").addedBy).toBe("project-rule");
+      const { state } = checkTestList({
+        state: required(list(["src/app.test.ts"], { fullSuiteRequest: CONDITIONAL })),
+        scan: scanOf({ quotes: [quoted] }, ["src/app.test.ts"]),
+        ticket: ticketNamedChecks({ description: "## Checks\n- Run the full test suite" }),
+      });
+      expect(entry(state, "all").ticket).toBe(true);
+    });
+
+    test("a project that can only run everything keeps it", () => {
+      const state = check(
+        "src/button.go",
+        { text: CONDITIONAL, file: "AGENTS.md" },
+        { bunProject: false, files: [] },
+        { tests: [command("all")] },
+      );
+      expect(targets(state, "command")).toEqual(["all"]);
+      expect(state.notes.join()).toContain("no way to run fewer tests");
+    });
+
+    test("a sentence about every change wins over a newer one about some, also later", () => {
+      const quotes = [FULL, CONDITIONAL].map((text) => ({ text, file: "AGENTS.md" }));
+      const scan = scanOf({ quotes }, ["src/app.test.ts"]);
+      const first = required(list(["src/app.test.ts"], { fullSuiteRequest: FULL }));
+      const both = handOverTests(
+        first,
+        "fix",
+        list(["src/app.test.ts"], { fullSuiteRequest: CONDITIONAL }),
+      );
+      const { state } = checkTestList({ state: both, scan });
+      expect(entry(state, "all").reason).toContain(FULL);
+      expect(targets(checkTestList({ state, scan }).state, "command")).toEqual(["all"]);
+    });
+  });
+
   test("listed without a sentence stays, and the result says nobody quoted one", () => {
     const { state } = checkTestList({
       state: required(list([], { tests: [command("all")] })),

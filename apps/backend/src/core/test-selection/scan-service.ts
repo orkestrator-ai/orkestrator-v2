@@ -52,6 +52,7 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
     (value.setup === undefined || entries(value.setup, "file")) &&
     (value.indirect === undefined || entries(value.indirect, "file")) &&
     (value.quotes === undefined || entries(value.quotes, "text")) &&
+    (value.dependencyFiles === undefined || strings(value.dependencyFiles)) &&
     (value.unread === undefined || strings(value.unread)) &&
     (value.traced === undefined || strings(value.traced)) &&
     ruleSources(value.config) &&

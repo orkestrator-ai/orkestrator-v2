@@ -497,7 +497,52 @@ test("a quoted sentence is found through its formatting and line breaks", () => 
   commit(root, { "a.ts": "export {};\n" });
   const quotes = ["Run the full suite on every pull request.", "Run everything twice."];
   expect(scan(root, { quotes }).quotes).toEqual([
-    { text: quotes[0]!, file: "AGENTS.md" },
+    {
+      text: quotes[0]!,
+      file: "AGENTS.md",
+      passages: [{ text: "- Run the **full\n  suite** on every pull request." }],
+    },
     { text: quotes[1]!, file: null },
   ]);
+});
+
+test("a quote comes back with the text around it, which may hold its condition", () => {
+  const { root } = repositoryOf({
+    "AGENTS.md": [
+      "# Tests",
+      "",
+      "Keep it small. When the scheduler changes,",
+      "run the full suite.",
+      "",
+      "For scheduler changes:",
+      "",
+      "- Lint.",
+      "- Run the full suite.",
+      "",
+      "| Scheduler | Run the full suite |",
+      "| Docs | Nothing |",
+      "",
+    ].join("\n"),
+  });
+  commit(root, { "a.ts": "export {};\n" });
+  expect(scan(root, { quotes: ["Run the full suite"] }).quotes![0]!.passages).toEqual([
+    { text: "Keep it small. When the scheduler changes,\nrun the full suite." },
+    { text: "- Run the full suite.", intro: "For scheduler changes:" },
+    { text: "| Scheduler | Run the full suite |" },
+  ]);
+});
+
+test("only a manifest whose dependencies changed counts as a dependency change", () => {
+  const manifest = (fields: object) => JSON.stringify({ name: "a", ...fields });
+  const { root } = repositoryOf({
+    "package.json": manifest({ scripts: { build: "x" }, dependencies: { left: "1.0.0" } }),
+  });
+  commit(root, {
+    "package.json": manifest({ scripts: { build: "y" }, dependencies: { left: "1.0.0" } }),
+  });
+  expect(scan(root).dependencyFiles).toBeUndefined();
+  commit(root, {
+    "package.json": manifest({ scripts: { build: "y" }, dependencies: { left: "2.0.0" } }),
+  });
+  expect(scan(root).dependencyFiles).toEqual(["package.json"]);
 });

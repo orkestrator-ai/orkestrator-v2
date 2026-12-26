@@ -141,6 +141,23 @@ describe("a failure the step did not clear up", () => {
     expect(isSettledByTestStep(left, state([suite, item("file", "a.test.ts")]))).toBe(true);
   });
 
+  test("clears only the warning of the suite whose files passed", () => {
+    const own = { ...suite, failedFiles: ["a.test.ts"] };
+    const other = {
+      ...item("command", "mise run test:slow"),
+      detail: splitSuiteDetail(1),
+      failedFiles: ["b.test.ts"],
+    };
+    const list = state([
+      own,
+      other,
+      item("file", "a.test.ts"),
+      item("file", "b.test.ts", "failed"),
+    ]);
+    expect(isSettledByTestStep(left, list)).toBe(true);
+    expect(isSettledByTestStep({ ...left, text: "`mise run test:slow`" }, list)).toBe(false);
+  });
+
   test("keeps the warning when the build went on with a gap", () => {
     const gap = {
       ...item("command", "mise run test", "failed"),

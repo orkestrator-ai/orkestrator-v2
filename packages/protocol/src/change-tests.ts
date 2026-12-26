@@ -27,6 +27,8 @@ export const CHANGE_TEST_LIMITS = Object.freeze({
   checks: 12,
   notes: 20,
   note: 600,
+  /** Files a split suite names; one with more waits for every file on the list. */
+  splitFiles: 200,
   runs: 20,
 });
 
@@ -264,6 +266,8 @@ export interface ChangeTestItem {
   detail?: string;
   /** The suite entry whose run includes this file, so it is not run on its own. */
   coveredBy?: string;
+  /** The files that failed in this suite and are entries of their own (`splitSuiteDetail`). */
+  failedFiles?: string[];
   /** Every failure in it also happens without the change, on the target branch. */
   alreadyBroken?: true;
   /**
@@ -276,8 +280,9 @@ export interface ChangeTestItem {
   /** It already ran a second time because of a machine problem. */
   machineRetried?: true;
   /**
-   * The change caused a failure of it, and it has not passed since. It cannot
-   * become a gap by not running any more.
+   * The change caused a failure of it, and it has not passed since, nor failed
+   * for a reason that is not the change's. It cannot become a gap by not
+   * running any more, or by failing in a way the evidence cannot place.
    */
   caused?: true;
   /** A Fix was asked for it once, which is all a gap gets. */
@@ -349,6 +354,8 @@ export interface ChangeTestState {
   listGap?: string;
   /** Fix rounds asked for gaps alone, which do not count towards the round limit. */
   gapRounds?: number;
+  /** The build rounds those were, so a rewind drops the ones it takes back. */
+  gapIterations?: number[];
 }
 
 /** Keeps a newly handed-over list until it is checked; a step's newer list replaces its older one. */
@@ -398,6 +405,13 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
     ) &&
     optional(value.detail, (entry) => text(entry, limits.note)) &&
     optional(value.coveredBy, (entry) => filled(entry, 64)) &&
+    optional(
+      value.failedFiles,
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length <= limits.splitFiles &&
+        entry.every((file) => filled(file, limits.command)),
+    ) &&
     optional(value.alreadyBroken, (entry) => entry === true) &&
     optional(value.ticket, (entry) => entry === true) &&
     optional(value.machineProblem, (entry) => filled(entry, limits.note)) &&
@@ -475,7 +489,11 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
     optional(value.noTestsReason, (entry) => filled(entry, limits.note)) &&
     optional(value.listAsked, (entry) => entry === true) &&
     optional(value.listGap, (entry) => filled(entry, limits.note)) &&
-    optional(value.gapRounds, uint)
+    optional(value.gapRounds, uint) &&
+    optional(
+      value.gapIterations,
+      (entry) => Array.isArray(entry) && entry.length <= 100 && entry.every(uint),
+    )
   );
 }
 
@@ -494,13 +512,16 @@ export function splitSuiteDetail(files: number): string {
 /**
  * Whether a suite marked as passed really passed as a whole: the files that
  * failed in it are listed on their own, and one of them may still be open.
+ * Other files say nothing about it. A record that does not name its files, one
+ * of an older version or with too many, waits for every file on the list.
  */
 export function suitePassedWhole(state: ChangeTestState, item: ChangeTestItem): boolean {
-  return (
-    item.status === "passed" &&
-    (item.kind !== "command" ||
-      !item.detail?.startsWith(SPLIT_SUITE) ||
-      state.items.every((entry) => entry.kind !== "file" || entry.status === "passed"))
+  if (item.status !== "passed") return false;
+  if (item.kind !== "command" || !item.detail?.startsWith(SPLIT_SUITE)) return true;
+  const own = item.failedFiles && new Set(item.failedFiles);
+  return state.items.every(
+    (entry) =>
+      entry.kind !== "file" || entry.status === "passed" || own?.has(entry.target) === false,
   );
 }
 
@@ -546,12 +567,15 @@ export function openChangeTests(state: ChangeTestState): ChangeTestItem[] {
 /**
  * Whether the change has to answer for an entry without a pass, so it goes to
  * Fix until it passes or the rounds are used up. Everything else that is open
- * becomes a gap. A caused failure that no longer runs is still one, unless a
- * problem of the machine keeps it from running.
+ * becomes a gap. A caused failure that no longer runs, or whose next failure
+ * the evidence cannot place, is still one, unless a problem of the machine
+ * keeps it from running.
  */
 export function needsChangeTestPass(item: ChangeTestItem): boolean {
   if (item.gap) return false;
-  if (item.status === "failed") return item.verdict === "related";
+  if (item.status === "failed") {
+    return item.verdict === "related" || (item.caused === true && item.verdict !== "unrelated");
+  }
   return (
     item.caused === true &&
     item.machineProblem === undefined &&
@@ -563,6 +587,7 @@ export interface ChangeTestCounts {
   files: number;
   commands: number;
   checks: number;
+  /** Without a suite one of whose files is still open: that file is counted. */
   passed: number;
   failed: number;
   preExisting: number;
@@ -581,7 +606,7 @@ export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
     files: count((item) => item.kind === "file"),
     commands: count((item) => item.kind === "command"),
     checks: count((item) => item.kind === "check"),
-    passed: count((item) => item.status === "passed"),
+    passed: count((item) => suitePassedWhole(state, item)),
     failed: blockingChangeTestFailures(state).length,
     preExisting: count(isPreExistingChangeTestFailure),
     skipped: count((item) => item.status === "skipped" && !isSkippedTestFile(item)),

@@ -21,12 +21,15 @@ const OUTWARD_SCRIPT =
 const PLAIN_OPTION =
   /^(?:-[aiqsvVx]|-vv+|-race|-short|-count=\d+|-j\d*|--(?:all|all-features|all-targets|bail|cached|check|ci|color|colors|coverage|continue|fail-fast|frozen|info|list-different|locked|no-cache|no-color|no-coverage|no-daemon|no-fail-fast|noEmit|offline|only-failures|parallel(?:=\d+)?|pretty|quiet|release|run|runInBand|silent|stacktrace|staged|strict|verbose|watch=false|watchAll=false|workspace|workspaces|max-warnings(?:=\d+)?|maxfail=\d+|tb=[a-z]+|reporter=(?:basic|default|dot|json|junit|line|list|min|spec|verbose)))$/;
 
+/** One word of a tox environment's or nox session's name: what it tests, or a Python version. */
+const SESSION_WORD = /^(?:(?:py|pypy|python)?\d*(?:\.\d+)*)$/;
+
 const JS_TOOLS =
   "ava biome cypress eslint jest mocha oxfmt oxlint playwright prettier stylelint tsc vitest vue-tsc";
 const PYTHON_TOOLS = "black flake8 isort mypy pylint pyright pytest ruff";
 const RUBY_TOOLS = "rspec rubocop standardrb";
 const OTHER_TOOLS =
-  "actionlint ctest gofmt hadolint markdownlint nox phpstan phpunit pre-commit shellcheck tox yamllint";
+  "actionlint ctest gofmt hadolint markdownlint phpstan phpunit pre-commit shellcheck yamllint";
 const words = (list: string): Set<string> => new Set(list.split(" "));
 const JS = words(JS_TOOLS);
 const PYTHON = words(PYTHON_TOOLS);
@@ -127,11 +130,46 @@ function isScriptRun(program: string, args: string[]): boolean {
   });
 }
 
+/**
+ * "tox -e py312,lint", "nox -s tests-3.12". Their sessions are the project's
+ * own programs, and one may publish or deploy. So each has to be named, in
+ * words that all say test, check, build or a Python version: any other session,
+ * and a bare `nox`, which runs every one, takes a project declaration.
+ */
+function isSessionRun(program: string, args: string[]): boolean {
+  const split = args.indexOf("--");
+  const own = split < 0 ? args : args.slice(0, split);
+  const passed = split < 0 ? [] : args.slice(split + 1);
+  if (!passed.every((word) => option(word) || namesPath(word))) return false;
+  const isSession = (name: string): boolean =>
+    name.split(/[-_]/).every((part) => TEST_SCRIPT.test(part) || SESSION_WORD.test(part)) &&
+    /\w/.test(name);
+  const selector = program === "tox" ? /^-e$/ : /^-[es]$/;
+  let sessions = 0;
+  for (let index = 0; index < own.length; index += 1) {
+    if (!selector.test(own[index]!)) {
+      if (option(own[index]!) || (program === "tox" && index === 0 && own[0] === "run")) continue;
+      return false;
+    }
+    const start = index + 1;
+    while (index + 1 < own.length && !own[index + 1]!.startsWith("-")) {
+      index += 1;
+      if (!own[index]!.split(",").every(isSession)) return false;
+      // tox takes one list; what follows it is no session.
+      if (program === "tox") break;
+    }
+    if (index < start) return false;
+    sessions += 1;
+  }
+  return sessions > 0 || program === "tox";
+}
+
 function isToolRun(given: string[]): boolean {
   let [program = "", ...args] = given;
   program = program.replace(/^\.\/(?=(?:gradlew|mvnw)$)/, "");
   if (program === "gradlew" || program === "mvnw") program = program === "mvnw" ? "mvn" : "gradle";
   if (program === "git") return args.join(" ") === "diff --check";
+  if (program === "tox" || program === "nox") return isSessionRun(program, args);
   const tasks = Object.hasOwn(TASKS, program) ? TASKS[program] : undefined;
   if (tasks) {
     const named = args.filter((word) => !option(word));
@@ -143,12 +181,7 @@ function isToolRun(given: string[]): boolean {
   } else if (!TOOLS.has(program)) {
     return false;
   }
-  const valued =
-    program === "tsc" || program === "vue-tsc"
-      ? /^(?:-p|--project)$/
-      : program === "tox" || program === "nox"
-        ? /^-[es]$/
-        : undefined;
+  const valued = program === "tsc" || program === "vue-tsc" ? /^(?:-p|--project)$/ : undefined;
   for (let index = 0; index < args.length; index += 1) {
     const word = args[index]!;
     if (valued?.test(word)) {

@@ -138,6 +138,13 @@ describe("the checks a ticket names", () => {
     expect(many.refused).toHaveLength(3);
   });
 
+  test("marks round nothing name no command, and the line is kept as a note", () => {
+    const { commands, refused, notRunnable } = checks("- ` `\n- `npm test` and ` `");
+    expect(commands).toEqual(["npm test"]);
+    expect(refused).toEqual([]);
+    expect(notRunnable.map(({ text }) => text)).toEqual(["` `"]);
+  });
+
   test("reads code blocks, nested lists and several commands in one line", () => {
     expect(
       checks("Run these:\n\n```sh\n# all\n$ npm ci\nnpm test -- \\\n  --ci\n```").commands,

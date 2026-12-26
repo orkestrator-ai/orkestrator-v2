@@ -11,6 +11,8 @@ import {
   openChangeTests,
   parseSubmittedTestList,
   requiresChangeTests,
+  splitSuiteDetail,
+  suitePassedWhole,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
@@ -144,6 +146,9 @@ describe("a change's test state", () => {
           }),
         ),
       ).toBe(true);
+      expect(isChangeTestState(state({ failedFiles: ["a.test.ts"] }))).toBe(true);
+      expect(isChangeTestState(state({ failedFiles: [""] }))).toBe(false);
+      expect(isChangeTestState({ ...state(), gapIterations: [-1] })).toBe(false);
       expect(isChangeTestState(state({ gap: "The cause is unclear." }))).toBe(true);
       expect(isChangeTestState(state({ gap: "" }))).toBe(false);
       expect(isChangeTestState({ ...state(), rules: "lenient" })).toBe(false);
@@ -154,6 +159,7 @@ describe("a change's test state", () => {
           listAsked: true,
           listGap: "No step named a test.",
           gapRounds: 1,
+          gapIterations: [1],
         }),
       ).toBe(true);
       expect(requiresChangeTests(state())).toBe(true);
@@ -185,10 +191,54 @@ describe("a change's test state", () => {
         { status: "unfinished", caused: true, machineProblem: "No tool." },
         false,
       ],
+      ["a caused failure whose next cause is unclear", { caused: true }, true],
+      [
+        "a caused failure that now fails for another reason",
+        { caused: true, verdict: "unrelated" },
+        false,
+      ],
       ["a gap", { verdict: "related", gap: "Known." }, false],
     ] as Array<[string, Partial<ChangeTestItem>, boolean]>)("%s", (_name, item, expected) => {
       expect(needsChangeTestPass({ ...failed, ...item })).toBe(expected);
     });
+  });
+
+  test("a split suite waits for its own files and for no other", () => {
+    const entry = (
+      kind: "file" | "command",
+      target: string,
+      extra: Partial<ChangeTestItem> = {},
+    ): ChangeTestItem => ({
+      id: target,
+      kind,
+      target,
+      addedBy: "build",
+      reason: "",
+      status: "passed",
+      ...extra,
+    });
+    const split = (target: string, ...failedFiles: string[]) =>
+      entry("command", target, { detail: splitSuiteDetail(failedFiles.length), failedFiles });
+    const first = split("suite a", "a.test.ts");
+    const second = split("suite b", "b.test.ts");
+    const skips = entry("file", "c.test.ts", { status: "skipped", gap: "It skipped itself." });
+    const state = (a: ChangeTestItem["status"]): ChangeTestState => ({
+      ...newChangeTestState("required"),
+      items: [
+        first,
+        second,
+        entry("file", "a.test.ts", { status: a }),
+        entry("file", "b.test.ts", { status: "failed", verdict: "undetermined" }),
+        skips,
+      ],
+    });
+    expect(suitePassedWhole(state("failed"), first)).toBe(false);
+    expect(suitePassedWhole(state("passed"), first)).toBe(true);
+    expect(suitePassedWhole(state("passed"), second)).toBe(false);
+    expect(countChangeTests(state("passed"))).toMatchObject({ passed: 2, failed: 1, gaps: 1 });
+    // A record that does not name its files waits for all of them.
+    const { failedFiles: _files, ...older } = first;
+    expect(suitePassedWhole(state("passed"), older)).toBe(false);
   });
 
   test("a ticket's command without any run is refused, one that ran is not", () => {

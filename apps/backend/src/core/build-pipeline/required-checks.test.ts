@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { BuildPipeline, TaskSnapshot } from "@orkestrator/protocol/build-pipeline";
 import { isBuildPipeline, pipelineRoundsUsed } from "@orkestrator/protocol/build-pipeline";
+import { newChangeTestState, type ChangeTestState } from "@orkestrator/protocol/change-tests";
 import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
+import { buildPipelineStatus } from "../coordinator/build-pipeline-status.js";
 import { decideAutoMerge } from "../git/pr-auto-merge.js";
 import { mutateStored } from "./service-test-support.js";
 import {
@@ -11,7 +13,7 @@ import {
   withNewOrderBuild,
   type NewOrderBuild,
 } from "./test-step-test-support.js";
-import { FIX_CHANGED_NOTHING_MESSAGE } from "./test-step.js";
+import { FIX_CHANGED_NOTHING_MESSAGE, rewindGapRounds } from "./test-step.js";
 
 const complete = (value: BuildPipeline) => value.phase === "complete";
 const paused = (value: BuildPipeline) => value.phase === "paused";
@@ -154,6 +156,51 @@ describe("a build with required checks", () => {
       },
       { maxIterations: 1 },
     );
+  });
+
+  test("restarting an earlier round takes back its gap rounds, and the limit holds", async () => {
+    const other = "src/other.test.ts";
+    const repo = repository([FILE, other]);
+    repo.handovers = ["a", "b", "d", "e"].map((name) => ({
+      list: testList([FILE, other]),
+      commit: commit(name),
+    }));
+    repo.affected = ["a", "b", "c", "d"].flatMap((name) =>
+      [FILE, other].map((file) => ({ from: commit(name), file, via: "src/app.ts" })),
+    );
+    repo.outcomes.set(FILE, "unclear");
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        const verifying = await build.until((value) => value.phase === "verifying");
+        expect(verifying.changeTests).toMatchObject({ gapRounds: 1, gapIterations: [1] });
+        const review = verifying.sessions.find((session) => session.phase === "review")!;
+        // From here on every round is for a failure the change caused.
+        repo.head = commit("c");
+        repo.outcomes.delete(FILE);
+        repo.outcomes.set(other, "failed");
+        await build.service.restartStep(build.id, review.sessionKey);
+        const rewound = await build.read();
+        expect(rewound.iteration).toBe(0);
+        expect(rewound.changeTests!.gapRounds).toBeUndefined();
+        const fixing = await build.until((value) => value.phase === "reworking");
+        expect(pipelineRoundsUsed(fixing)).toBe(1);
+        const failed = await build.until((value) => value.phase === "failed");
+        expect(failed.error).toContain("after 1 fix rounds");
+        expect(failed.iteration).toBe(1);
+      },
+      { maxIterations: 1 },
+    );
+  });
+
+  test("a rewind keeps the gap rounds up to the round it goes back to", () => {
+    const state = { ...newChangeTestState("required"), gapRounds: 2, gapIterations: [1, 3] };
+    rewindGapRounds(state, 2);
+    expect(state).toMatchObject({ gapRounds: 1, gapIterations: [1] });
+    // A record that does not say which rounds they were keeps none.
+    const older: ChangeTestState = { ...newChangeTestState("required"), gapRounds: 2 };
+    rewindGapRounds(older, 2);
+    expect(older.gapRounds).toBeUndefined();
   });
 
   test("Verify cannot pass over a required failure, and no PR opens without its result", async () => {
@@ -450,30 +497,51 @@ describe("every kind of result", () => {
   });
 
   test("a pull request that merged while a resolved conflict was tested ends the build", async () => {
-    const repo = repository([FILE]);
+    const skips = "src/skips.test.ts";
+    const tool = "python3 -m pytest";
+    const repo = repository([FILE, skips]);
     const url = "https://github.com/acme/repo/pull/42";
     const open = { url, state: "open" as const, baseBranch: "main" };
     repo.pullRequest = { ...open, hasMergeConflicts: true };
-    await withNewOrderBuild(repo, async (build) => {
-      await build.until((value) => value.phase === "resolving-conflicts");
-      repo.head = commit("c");
-      repo.affected = [{ from: commit("a"), file: FILE, via: "src/app.ts" }];
-      repo.pullRequest = { ...open, hasMergeConflicts: false };
-      await build.until((value) => value.phase === "preparing-package");
-      // Auto-merge took it, and the repeated test then fails.
-      repo.outcomes.set(FILE, "failed");
-      repo.pullRequest = {
-        url,
-        state: "merged",
-        baseBranch: "main",
-        hasMergeConflicts: false,
-        headSha: commit("c"),
-      };
-      const done = await build.until((value) => complete(value) || paused(value));
-      expect(done.phase).toBe("complete");
-      expect(stages(done)).not.toContain("rework");
-      expect(stages(done).at(-1)).toBe("resolve-conflicts");
-      expect(done.shippedPullRequestUrl).toBe(url);
-    });
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        await build.until((value) => value.phase === "resolving-conflicts");
+        repo.head = commit("c");
+        repo.affected = [FILE, skips].map((file) => ({
+          from: commit("a"),
+          file,
+          via: "src/app.ts",
+        }));
+        repo.pullRequest = { ...open, hasMergeConflicts: false };
+        await build.until((value) => value.phase === "preparing-package");
+        // Auto-merge took it, and the repeated tests then have no pass.
+        repo.outcomes.set(FILE, "failed");
+        repo.outcomes.set(skips, "skips-itself");
+        repo.outcomes.set(tool, "missing-tool");
+        repo.pullRequest = {
+          url,
+          state: "merged",
+          baseBranch: "main",
+          hasMergeConflicts: false,
+          headSha: commit("c"),
+        };
+        const done = await build.until((value) => complete(value) || paused(value));
+        expect(done.phase).toBe("complete");
+        expect(stages(done)).not.toContain("rework");
+        expect(stages(done).at(-1)).toBe("resolve-conflicts");
+        expect(done.shippedPullRequestUrl).toBe(url);
+        // Nothing is left to deliver, and what has no pass is still reported.
+        expect(item(done, skips).gap).toContain("skipped itself");
+        expect(item(done, tool).gap).toContain("is missing on this machine");
+        expect(item(done, FILE)).toMatchObject({ status: "failed", verdict: "related" });
+        expect(item(done, FILE).gap).toBeUndefined();
+        const notice = buildPipelineStatus(done, build.id)!.details.join("\n");
+        expect(notice).toContain(TESTS_NEED_A_LOOK);
+        expect(notice).toContain(skips);
+        expect(notice).toContain(tool);
+      },
+      ticket(tool),
+    );
   });
 });

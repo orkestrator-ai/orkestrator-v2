@@ -117,8 +117,8 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
 
 - Every change to code runs `format:check`, `lint`, `typecheck` and `guards`
   once. A documentation-only change runs `format:check`, `guards` and
-  `tests/unit/docs/instruction-links.test.ts`, and every test its ticket or an
-  agent asks for.
+  `tests/unit/docs/instruction-links.test.ts`, and every test and check its
+  ticket or an agent asks for.
 - Dependencies, lockfiles, `mise.toml`, Turbo, the root `tsconfig.json`, the
   test runner and test setup add `mise run test`.
 - A change to the command contract adds `contract:check` and `contract:ci`.

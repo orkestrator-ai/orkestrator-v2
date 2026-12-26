@@ -101,12 +101,12 @@ export function planTestRun(input: {
   const commands: ReviewValidationPlan["commands"] = [];
   const itemsByCommand = new Map<string, string[]>();
   const listFiles: PlannedTestRun["listFiles"] = [];
-  // The project's on-demand rules do not overrule the ticket, nor a suite a
-  // step asked for by name.
+  // The project's on-demand rules do not overrule the ticket, nor a suite or a
+  // check a step asked for by name.
   const strict = requiresChangeTests(state);
   const always = (item: ChangeTestItem): boolean =>
     item.ticket === true ||
-    (strict && item.kind === "command" && isChangeTestHandoverStep(item.addedBy));
+    (strict && item.kind !== "file" && isChangeTestHandoverStep(item.addedBy));
   let deferred = 0;
   let bytes = 0;
   const push = (

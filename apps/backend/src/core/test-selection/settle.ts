@@ -77,6 +77,7 @@ function settle(
   delete item.verdict;
   delete item.alreadyBroken;
   delete item.detail;
+  delete item.failedFiles;
   item.status = outcome.status;
   item.headRef = run.plan.headRef;
   item.runId = run.id;
@@ -84,7 +85,13 @@ function settle(
   item.durationMs = Math.round(outcome.durationMs ?? result.durationMs);
   if (outcome.verdict) item.verdict = outcome.verdict;
   if (outcome.status === "failed" && outcome.verdict === "related") item.caused = true;
-  else if (outcome.status === "passed" || outcome.status === "failed") delete item.caused;
+  // An empty or unclear rerun does not show that the change no longer breaks it.
+  else if (
+    outcome.status === "passed" ||
+    (outcome.status === "failed" && outcome.verdict === "unrelated")
+  ) {
+    delete item.caused;
+  }
   // A pass ends what was tried for an earlier problem of the machine.
   if (outcome.status === "passed") delete item.machineRetried;
   if (outcome.alreadyBroken) item.alreadyBroken = true;
@@ -420,6 +427,7 @@ function splitSuiteFailure(
   const failures = suiteFailures(report);
   if (!failures) return;
   let nextId = Math.max(0, ...state.items.map((item) => Number(item.id.slice(1)) || 0));
+  const files: ChangeTestItem[] = [];
   for (const [file, { verdicts, names }] of failures) {
     let item = state.items.find((entry) => entry.kind === "file" && entry.target === file);
     if (!item) {
@@ -440,11 +448,20 @@ function splitSuiteFailure(
       ...judged(verdicts),
       detail: failingNames(names),
     });
+    files.push(item);
+  }
+  // The suite failed because of the change before, and nothing shows that these
+  // are other failures: they answer for it now, unless one of them already does.
+  if (suite.caused && !files.some((item) => item.verdict === "related")) {
+    for (const item of files) if (item.verdict === "undetermined") item.caused = true;
   }
   settle(suite, result, run, {
     status: "passed",
     detail: splitSuiteDetail(failures.size),
   });
+  if (files.length <= CHANGE_TEST_LIMITS.splitFiles) {
+    suite.failedFiles = files.map((item) => item.target);
+  }
 }
 
 /** Finds a file's cases in a suite's report, which may hold thousands of files. */

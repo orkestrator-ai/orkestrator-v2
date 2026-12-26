@@ -6,6 +6,7 @@ import {
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   requiresChangeTests,
+  suitePassedWhole,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
@@ -77,6 +78,8 @@ export interface TestResultSummary {
   noTestsReason?: string;
   ranMoreThanOnce: string[];
   passed: string[];
+  /** Suites that did not pass: files failed in them, and one of those is still without a pass. */
+  suitesWithFailedFiles?: string[];
   omitted?: number;
   whyThisSize: string[];
   notCovered: string[];
@@ -96,7 +99,7 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
   const tests = state.items.filter((item) => item.kind !== "check");
   // Suites and checks first: the named files are often many and alike.
   const passed = state.items
-    .filter((item) => item.status === "passed")
+    .filter((item) => suitePassedWhole(state, item))
     .sort((left, right) => Number(left.kind === "file") - Number(right.kind === "file"));
   const summary: TestResultSummary = {
     outcome:
@@ -142,6 +145,12 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
     whyThisSize: state.notes,
     notCovered: state.notCovered,
   };
+  const split = state.items.filter(
+    (item) => item.status === "passed" && !suitePassedWhole(state, item),
+  );
+  if (split.length > 0) {
+    summary.suitesWithFailedFiles = list(split, (item) => `${where(item)}: ${item.detail}`);
+  }
   const gaps = testGapGroups(state).flatMap(({ reason, targets }) =>
     targets.length > 0 ? targets.map((target) => `${target}: ${reason}`) : [reason],
   );

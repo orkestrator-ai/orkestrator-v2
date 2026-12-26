@@ -149,6 +149,17 @@ export function restartTestStep(pipeline: BuildPipeline): void {
   requeueEveryTest(pipeline.changeTests);
 }
 
+/** A rewind to an earlier round takes back the later gap rounds, spent ones included. */
+export function rewindGapRounds(state: ChangeTestState | undefined, iteration: number): void {
+  if (!state) return;
+  const kept = (state.gapIterations ?? []).filter((round) => round <= iteration);
+  delete state.gapRounds;
+  delete state.gapIterations;
+  if (kept.length === 0) return;
+  state.gapRounds = kept.length;
+  state.gapIterations = kept;
+}
+
 export class BuildPipelineTestStep {
   constructor(
     private readonly ctx: BuildPipelineContext,
@@ -475,7 +486,10 @@ export class BuildPipelineTestStep {
         `Tests still fail or give no result after ${pipeline.maxIterations} fix rounds: ${nameItems(required)}.`,
       );
     }
-    if (forGaps) state.gapRounds = (state.gapRounds ?? 0) + 1;
+    if (forGaps) {
+      state.gapRounds = (state.gapRounds ?? 0) + 1;
+      state.gapIterations = [...(state.gapIterations ?? []), pipeline.iteration + 1];
+    }
     await this.returnToFix(pipeline, state, [...required, ...once]);
   }
 

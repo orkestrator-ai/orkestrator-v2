@@ -68,6 +68,9 @@ const EXTERNAL_COMMAND =
   "it comes from an outside issue, and is neither a command the project declares nor plainly a test";
 /** Refused commands of one ticket that get an entry of their own. */
 const MAX_REFUSED = 20;
+const NO_FILE_COMMAND = "Not run: the project does not say how to run this file on its own.";
+const REMOVED_FAILURE =
+  "It failed in code this change touches, and its file was then removed or renamed instead of passing.";
 
 export interface CheckedTestList {
   state: ChangeTestState;
@@ -80,6 +83,9 @@ export interface CheckedTestList {
 
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+/** One spelling per command, as a hand-over trims it, so a copy is still recognised. */
+const commandKey = (command: string): string =>
+  command.replace(/\s+/g, " ").trim().replace(/^\.\//, "");
 const short = (sha: string | undefined): string => (sha ?? "an earlier commit").slice(0, 9);
 
 function names(files: readonly string[], shown = 5): string {
@@ -107,6 +113,7 @@ function runAgain(item: ChangeTestItem, rerunReason: string): ChangeTestItem {
     commandId: _command,
     gap: _gap,
     machineProblem: _machine,
+    failedFiles: _files,
     ...rest
   } = item;
   return { ...rest, status: "pending", rerunReason: clip(rerunReason, CHANGE_TEST_LIMITS.reason) };
@@ -274,10 +281,6 @@ export function checkTestList(input: {
   const handovers = input.state.handovers ?? [];
   const newest = handovers.at(-1);
   const submittedBy = newest?.by ?? "fix";
-  const submission = handovers.reduce(
-    (merged, { list }) => mergeSubmissions(merged, list),
-    input.state.submission ?? NO_LIST,
-  );
   const config = parseChangeTestConfig(scan.config);
   const limits = CHANGE_TEST_LIMITS;
   const changed = scan.changedFiles.map((file) => file.path);
@@ -302,6 +305,47 @@ export function checkTestList(input: {
       `The change edits the project's own test rules (${names(editedRules)}), and this list follows the edited rules.`,
     );
   }
+
+  // The project's word counts for an outside issue only where this change did
+  // not write it.
+  const declaredCommands = new Set(
+    editsRules
+      ? []
+      : [
+          ...config.checks,
+          ...(config.documentation?.checks ?? []),
+          ...[...config.suites, ...config.onDemand].map((rule) => rule.command),
+          ...(config.fullSuite ? [config.fullSuite.command] : []),
+        ],
+  );
+  const outside = (command: string): boolean =>
+    ticket?.external === true && !declaredCommands.has(command) && !isRoutineTestCommand(command);
+  const refusedChecks: TicketCheckNote[] = [
+    ...(ticket?.refused ?? []),
+    ...(ticket?.commands ?? [])
+      .filter(outside)
+      .map((command) => ({ text: command, why: EXTERNAL_COMMAND })),
+  ];
+  // All of them, also those the list names together. A refused command stays
+  // refused, whoever else names it and as what, unless the project declares it.
+  const denied = new Set(refusedChecks.map(({ text, command }) => commandKey(command ?? text)));
+  const isDenied = (command: string): boolean =>
+    denied.has(commandKey(command)) && !declaredCommands.has(command);
+
+  const handedOver = handovers.reduce(
+    (merged, { list }) => mergeSubmissions(merged, list),
+    input.state.submission ?? NO_LIST,
+  );
+  // The command for test files is a template, which reads as a placeholder in a
+  // ticket. One an outside issue wrote has to be plainly a test all the same.
+  const template = handedOver.testFilesCommand;
+  const submission: SubmittedTestList =
+    template &&
+    ticket?.external &&
+    isDenied(template) &&
+    !isRoutineTestCommand(template.replaceAll("{files}", "a.test.ts"))
+      ? { ...handedOver, testFilesCommand: null }
+      : handedOver;
 
   // A listed file that is not there cannot pass by being absent.
   const missing = new Set(scan.missing);
@@ -398,7 +442,7 @@ export function checkTestList(input: {
     (highest, item) => Math.max(highest, Number(item.id.slice(1)) || 0),
     0,
   );
-  // A refused command stays refused, whoever else names it and as what.
+  /** The entry that reports each refused command. */
   const refused = new Map<string, ChangeTestItem>();
   const add = (
     kind: ChangeTestItem["kind"],
@@ -407,8 +451,22 @@ export function checkTestList(input: {
     reason: string,
   ): ChangeTestItem => {
     const key = `${kind}\0${target}`;
-    const existing = (kind === "file" ? undefined : refused.get(target)) ?? known.get(key);
-    if (existing) return existing;
+    const existing =
+      (kind !== "file" && isDenied(target) ? refused.get(commandKey(target)) : undefined) ??
+      known.get(key);
+    if (existing) {
+      // Asked for by name it is a requested entry, whatever listed it first, and
+      // the project's on-demand rules no longer leave it out.
+      if (strict && kind !== "file" && isChangeTestHandoverStep(addedBy) && !requested(existing)) {
+        existing.addedBy = addedBy;
+        if (existing.status === "skipped") {
+          existing.status = "pending";
+          existing.rerunReason = "A step asked for it by name.";
+          delete existing.detail;
+        }
+      }
+      return existing;
+    }
     nextId += 1;
     const item: ChangeTestItem = {
       id: `t${nextId}`,
@@ -430,63 +488,53 @@ export function checkTestList(input: {
     config.checks.includes(command) || isCheckCommand(command);
   // A static check cannot stand for the full suite either.
   const suiteOf = (...commands: Array<string | null | undefined>): string | null =>
-    commands.find((command) => command && !(strict && isCheck(command))) ?? null;
+    commands.find((command) => command && !(strict && (isCheck(command) || isDenied(command)))) ??
+    null;
   const suiteCommand = suiteOf(config.fullSuite?.command, submission.fullSuiteCommand);
   const testSuites = config.suites.filter((rule) => !(strict && isCheck(rule.command)));
   let namedChecks = 0;
   /** Listed files the project has no known way to run. */
   const needsFilesCommand = new Set<string>();
   const leftOut: string[] = [];
+  const runnable = (file: string): boolean =>
+    commandRunnerFor(file, config) !== undefined ||
+    submission.testFilesCommand !== null ||
+    (scan.bunProject && described.get(file)?.runner === "bun");
   const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
     const forbidden = unrunnableReason(file);
     if (forbidden) {
       cannotRun(file, forbidden);
       return;
     }
-    const runner = commandRunnerFor(file, config);
-    const kind = described.get(file)?.runner;
-    if (!runner && !submission.testFilesCommand && (kind !== "bun" || !scan.bunProject)) {
-      if (addedBy === "orkestrator") {
+    if (!runnable(file)) {
+      if (addedBy !== "orkestrator") needsFilesCommand.add(file);
+      // One whose runner the change itself took away stays, as a gap below.
+      else if (!ownWaivers.has(file)) {
         cannotRun(file, "the project does not say how to run them on their own");
         return;
       }
-      needsFilesCommand.add(file);
     }
     add("file", file, addedBy, reason);
   };
 
-  // The ticket's own checks come first, whatever else decides the list. The
-  // project's word counts for an outside issue only where this change did not
-  // write it.
-  const declaredCommands = new Set(
-    editsRules
-      ? []
-      : [
-          ...config.checks,
-          ...(config.documentation?.checks ?? []),
-          ...[...config.suites, ...config.onDemand].map((rule) => rule.command),
-          ...(config.fullSuite ? [config.fullSuite.command] : []),
-        ],
-  );
-  const outside = (command: string): boolean =>
-    ticket?.external === true && !declaredCommands.has(command) && !isRoutineTestCommand(command);
-  const refusedChecks: TicketCheckNote[] = [
-    ...(ticket?.refused ?? []),
-    ...(ticket?.commands ?? [])
-      .filter(outside)
-      .map((command) => ({ text: command, why: EXTERNAL_COMMAND })),
-  ];
-  if (refusedChecks.length > MAX_REFUSED) {
-    const rest = refusedChecks.splice(MAX_REFUSED - 1);
-    refusedChecks.push({
+  // The ticket's own checks come first, whatever else decides the list.
+  const refusals = refusedChecks.map(({ text, why, command }) => ({
+    text,
+    why,
+    commands: [command ?? text],
+  }));
+  if (refusals.length > MAX_REFUSED) {
+    const rest = refusals.splice(MAX_REFUSED - 1);
+    refusals.push({
       text: `${rest.length} more commands the ticket names: ${rest.map(({ text }) => clip(text, 100)).join("; ")}`,
       why: "the ticket names too many commands that cannot run as written",
+      commands: rest.flatMap(({ commands }) => commands),
     });
   }
-  for (const { text, why } of refusedChecks) {
+  for (const { text, why, commands } of refusals) {
     const target = clip(text, limits.command);
     const item = add("command", target, "orkestrator", TICKET_REASON);
-    refused.set(target, item);
+    for (const command of commands) refused.set(commandKey(command), item);
     item.ticket = true;
     delete item.rerunReason;
     delete item.runId;
@@ -637,19 +685,22 @@ export function checkTestList(input: {
   }
 
   // Format, lint and type checks run once per code state.
-  // Where the project names none, those every step handed over are requested
-  // checks; the earlier ones are on the list already.
+  // Those every step handed over are requested checks, beside the project's
+  // own; the earlier ones are on the list already.
   const handedChecks = strict
     ? [...new Set([...handovers.flatMap(({ list }) => list.checks), ...submission.checks])]
     : submission.checks;
-  const checks = documentationOnly
+  const projectChecks = documentationOnly
     ? (config.documentation?.checks ??
-      (config.checks.length > 0
-        ? config.checks.filter((check) => DOCUMENTATION_CHECK.test(check))
-        : handedChecks.filter((check) => strict || DOCUMENTATION_CHECK.test(check))))
-    : config.checks.length > 0
-      ? config.checks
-      : handedChecks;
+      config.checks.filter((check) => DOCUMENTATION_CHECK.test(check)))
+    : config.checks;
+  const projectDecides =
+    config.checks.length > 0 || (documentationOnly && config.documentation !== undefined);
+  const checks = strict
+    ? [...new Set([...projectChecks, ...handedChecks])]
+    : projectDecides
+      ? projectChecks
+      : handedChecks.filter((check) => !documentationOnly || DOCUMENTATION_CHECK.test(check));
   const wanted = new Set(checks);
   // A rule may name a static check for the files it watches.
   if (strict && !documentationOnly) {
@@ -674,12 +725,19 @@ export function checkTestList(input: {
     if (!strict || !(requested(item) || ruledOut)) items.splice(index, 1);
   }
   for (const check of checks) {
+    const by = strict
+      ? handovers.findLast(({ list }) => list.checks.includes(check))?.by
+      : undefined;
     // Listed as a test already, so it does not run twice.
-    if (strict && (refused.has(check) || known.has(`command\0${check}`))) continue;
+    if (strict && (isDenied(check) || known.has(`command\0${check}`))) {
+      if (by) add("command", check, by, "");
+      continue;
+    }
+    const ruled = config.declared && (!strict || projectChecks.includes(check));
     add(
       "check",
       check,
-      config.declared ? "project-rule" : submittedBy,
+      by ?? (ruled ? "project-rule" : submittedBy),
       "The project's own check of the finished change.",
     );
   }
@@ -688,7 +746,23 @@ export function checkTestList(input: {
   }
 
   // Entries of earlier lists are not looked up again above.
-  if (baseConfig) for (const item of items) if (item.kind === "file") unrunnableReason(item.target);
+  if (baseConfig) {
+    for (const item of items) {
+      if (item.kind !== "file") continue;
+      unrunnableReason(item.target);
+      // A newer list may say how to run one that had no command.
+      if (
+        item.gap &&
+        item.runId === undefined &&
+        ownWaivers.has(item.target) &&
+        !missing.has(item.target)
+      ) {
+        item.status = "pending";
+        delete item.gap;
+        delete item.detail;
+      }
+    }
+  }
   if (ownWaivers.size > 0) {
     notes.push(
       clip(
@@ -710,6 +784,28 @@ export function checkTestList(input: {
     item.status = "unfinished";
     item.headRef = scan.head;
     item.detail = "There is no such file in the repository.";
+    // A Fix took the failing file away and names it no more. No other Fix can
+    // make it pass, so it is reported instead of going round again.
+    if (
+      strict &&
+      item.caused &&
+      (newest !== undefined || item.fixAsked) &&
+      !relisted.has(`file\0${item.target}`)
+    ) {
+      item.detail = REMOVED_FAILURE;
+      item.gap = item.detail;
+    }
+  }
+  // Without a runner of its own, only a suite can still run a waived test.
+  for (const item of items) {
+    if (item.kind !== "file" || item.status !== "pending" || item.coveredBy) continue;
+    if (!ownWaivers.has(item.target) || needsFilesCommand.has(item.target)) continue;
+    if (runnable(item.target)) continue;
+    item.waived = true;
+    item.status = "unfinished";
+    item.headRef = scan.head;
+    item.detail = NO_FILE_COMMAND;
+    recordGap(item);
   }
 
   notCovered.unshift(
@@ -824,7 +920,7 @@ export function checkTestList(input: {
       if (!needsFilesCommand.has(item.target)) continue;
       item.status = "unfinished";
       item.headRef = scan.head;
-      item.detail = "Not run: the project does not say how to run this file on its own.";
+      item.detail = NO_FILE_COMMAND;
       item.gap = item.detail;
     }
   }

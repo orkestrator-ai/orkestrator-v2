@@ -22,6 +22,10 @@ describe("a command an outside issue may have run", () => {
     "cargo clippy",
     "./gradlew test",
     "git diff --check",
+    "tox",
+    "tox -e py312,lint",
+    "nox -s tests-3.12",
+    "nox -s lint tests -- src/a.py",
   ])("%s", (command) => {
     expect(isRoutineTestCommand(command)).toBe(true);
   });
@@ -56,6 +60,15 @@ describe("a command an outside issue may have run", () => {
     "gradle test publish",
     "mvn test exec:java",
     "git push",
+    "nox",
+    "nox -s publish",
+    "nox -s tests publish",
+    "nox -s release-check",
+    "nox -s docs",
+    "nox -s tests -- rm",
+    "tox -e deploy",
+    "tox -e py312,publish",
+    "tox exec -e tests -- rm src/a.py",
   ])("not %s", (command) => {
     expect(isRoutineTestCommand(command)).toBe(false);
   });

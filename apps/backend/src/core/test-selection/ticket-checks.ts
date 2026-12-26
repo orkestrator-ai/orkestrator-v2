@@ -16,6 +16,8 @@ import {
 export interface TicketCheckNote {
   text: string;
   why: string;
+  /** The whole command, where `text` shows only a part of it. */
+  command?: string;
 }
 
 export interface TicketChecks {
@@ -273,6 +275,11 @@ function readLine(line: string): LineChecks {
     const before = line.slice(end, span.index);
     const listed = between(before, false);
     const text = span[2]!.trim().replace(/^\$\s+/, "");
+    // Marks round nothing name nothing. The line itself is kept as a note.
+    if (!text) {
+      end = span.index + span[0].length;
+      continue;
+    }
     // `cmd`, "Run `cmd`" and "Unit tests: `cmd`" name a command outright, and so
     // does the next one of a list; a span inside a sentence may be a file or a button.
     const leads =
@@ -350,10 +357,10 @@ export function ticketNamedChecks(
     now: "1970-01-01T00:00:00.000Z",
   }).checks;
   const commands = new Set<string>();
-  const refused = new Map<string, string>();
+  const refused = new Map<string, Omit<TicketCheckNote, "text">>();
   const notRunnable: TicketCheckNote[] = [];
-  const refuse = (text: string, why: string): void => {
-    if (!refused.has(text)) refused.set(text, why);
+  const refuse = (text: string, why: string, command?: string): void => {
+    if (!refused.has(text)) refused.set(text, { why, ...(command ? { command } : {}) });
   };
   const leave = (text: string): void => {
     if (notRunnable.length < MAX_CHECKS) notRunnable.push({ text, why: NO_COMMAND });
@@ -361,7 +368,7 @@ export function ticketNamedChecks(
   const take = (command: string): void => {
     if (PLACEHOLDER.test(command)) refuse(command, "it holds a placeholder to fill in");
     else if (command.length > MAX_COMMAND)
-      refuse(`${shown(command)} (${command.length} characters)`, "it is too long to run");
+      refuse(`${shown(command)} (${command.length} characters)`, "it is too long to run", command);
     else if (commands.size >= MAX_CHECKS && !commands.has(command)) {
       refuse(command, `Orkestrator runs at most ${MAX_CHECKS} of a ticket's checks`);
     } else commands.add(command);
@@ -395,7 +402,7 @@ export function ticketNamedChecks(
   }
   return {
     commands: [...commands],
-    refused: [...refused].map(([text, why]) => ({ text, why })),
+    refused: [...refused].map(([text, note]) => ({ text, ...note })),
     notRunnable,
     ...(options.external ? { external: true as const } : {}),
   };

@@ -135,7 +135,7 @@ import {
 } from "./restart-targets.js";
 import { retainWaitingUserSteers, settleWaitingUserSteers } from "./user-steers.js";
 import { holdsReviewPackage } from "@orkestrator/protocol/pipeline-test-order";
-import { forgetTestRun, restartTestStep } from "./test-step.js";
+import { forgetTestRun, restartTestStep, rewindGapRounds } from "./test-step.js";
 import { resumeHandoverPrompt } from "./test-step-prompts.js";
 
 const log = createLogger("build-pipeline");
@@ -1429,6 +1429,7 @@ export class BuildPipelineLifecycle {
         // Later rounds derived these from their own code. The rewound round
         // runs on the code as it is now, so it prepares, reviews and verifies
         // again rather than reusing another round's evidence.
+        rewindGapRounds(candidate.changeTests, iteration);
         delete candidate.reviewPackage;
         delete candidate.validationRun;
         discardSessionReviewReports(candidate);

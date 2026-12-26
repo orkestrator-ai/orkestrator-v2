@@ -142,8 +142,12 @@ its commands are data. One runs only when the project's rules declare it, and
 this change did not edit them, or when it is plainly a test, check or build of
 this repository (`ticket-trust.ts`): a known tool or a project script with a
 testing name, without shell syntax, paths outside the repository or options that
-name code to load. Anything else is refused as above, also when an agent hands
-the same command over.
+name code to load. A tox or nox session is the project's own program, so it has
+to be named in words that all say test, check, build or a Python version
+(`tox -e py312,lint`); any other session, and a bare `nox`, needs a project rule.
+Anything else is refused as above, also when an agent hands the same command
+over: as a test, a check, the full suite or the command for test files, and also
+when the list has only one entry for many refused commands.
 
 **A problem on this machine** is told apart from a failing product: a missing
 tool (`missing-tool.ts`), a runner that was killed, a run that
@@ -169,12 +173,15 @@ never as passed.
 
 - **A failure the change caused is never a gap** (`needsChangeTestPass`). It goes
   to Fix until it passes or the rounds are used up, as before these rules. The
-  entry remembers it (`caused`), so a file that failed because of the change
-  does not become a gap by skipping itself afterwards. A problem of the machine
-  that then keeps it from running does make it one, and the reason says that it
-  failed before.
+  entry remembers it (`caused`) until it passes or fails for a reason that is not
+  the change's. So a file that failed because of the change does not become a gap
+  by skipping itself afterwards, nor a command by running no tests or by failing
+  without naming one. Two things do make it one, and the reason says that it
+  failed before: a problem of the machine that then keeps it from running, and a
+  test file of this branch that Fix removed or renamed and names no more.
 - **Gaps use up no fix rounds.** A Fix that is asked for gaps alone is counted in
-  `gapRounds` and left out of the round limit (`pipelineRoundsUsed`). There can
+  `gapRounds` and left out of the round limit (`pipelineRoundsUsed`). Restarting
+  an earlier round takes back the gap rounds after it (`gapIterations`). There can
   be no more such rounds than the limit allows, and each entry gets one
   (`fixAsked`). An unclear failure beside a caused one goes along in its Fix.
 - **A gap holds for its run.** When a later commit affects the entry it runs
@@ -218,7 +225,10 @@ plan and a record to save.
 - **A failed suite** is replaced by its failing files, so a repair repeats them
   and not the suite, only when those files explain the whole failure: a
   complete JUnit report, a file for every failure, and none the triage could
-  not attribute. Otherwise the suite stays failed and runs again after Fix.
+  not attribute. Otherwise the suite stays failed and runs again after Fix. A
+  suite replaced by its files counts as passed once those files have
+  (`failedFiles`, `suitePassedWhole`), whatever else on the list is open. Until
+  then the prompts name it under `suitesWithFailedFiles`.
 - **A file a suite runs in its place** takes its result from the suite's
   report. A failed suite's report that does not show the file leaves it without
   a result.
@@ -227,6 +237,7 @@ plan and a record to save.
   itself: no wider suite and no replacement stands for it.
 - **A suite the project runs on demand only**, for paths the change does not
   touch, is recorded as not needed when only a project rule put it on the list.
+  The same goes for a check, and naming either in a later list makes it run.
   It is no gap and is listed under `notCovered`.
 - **A file whose every test skipped itself** tested nothing, so it is a
   [gap](#test-gaps). Fix is not asked about it. A `runners` rule with
@@ -235,7 +246,8 @@ plan and a record to save.
   `command: null` runner counts only for files the merge base's rules leave out
   as well (`baseConfig` in the scan). Any other file stays on the list, whether
   it ran before or not, the notes name it, and without a pass it is a gap that
-  says why it is still listed (`waived`). A project check without a pass also
+  says why it is still listed (`waived`). Where the edit takes away the only
+  way to run it, it is that gap at once. A project check without a pass also
   stays when the edit removes it. Nor does such a change count as documentation
   only.
 - **A command known to have run no tests** does not pass, also when it exits 0.
@@ -256,7 +268,7 @@ Each list records why it has its size (`notes`) and what it does not cover
   rules. A project without suite rules gets the full suite its agent named, or
   a note that none is known.
 - **Documentation-only changes** run the project's documentation checks and
-  every test the ticket or an agent asked for. Orkestrator adds no code test of
+  every test and check the ticket or an agent asked for. Orkestrator adds no code test of
   its own, but a file that failed inside a requested suite stays until it passes.
 - **What cannot be traced** is stated: browser tests, other languages, tests
   the project's rules say cannot run here, a scan that ran out of time, and
@@ -290,7 +302,7 @@ that cannot be read is reported in the notes.
 | Key | Meaning |
 | --- | --- |
 | `runners[]` | `files` globs and the `command` that runs them, with `{files}`; the first match wins. `command: null` with a `reason` for tests that cannot run here |
-| `checks[]` | Format, lint and type checks, run once per code state |
+| `checks[]` | Format, lint and type checks, run once per code state, beside those the agents hand over |
 | `documentation` | `files` globs that count as documentation and the `checks` they need |
 | `suites[]` | `when` globs and the `command` to add when a changed file matches |
 | `fullSuite` | The whole suite's `command`, the test files a run of it `covers`, and those it leaves out (`except`) |
@@ -352,7 +364,8 @@ there, a skipped Verify included. So does one whose conflict was resolved on an
 open pull request: the new commit is tested and verified before the build
 completes, and the pull request keeps its target branch. That does not hold its
 merge. When it merged with the commit the tests just ran on, the build completes
-(`finishMergedPullRequest`).
+(`finishMergedPullRequest`), and what has no pass is recorded as a gap first, so
+Notes and the coordinator still name it.
 
 Verify judges results for the commit it reads. When the branch moved after the
 tests ran, for example before a restarted Verify, the build goes back to Test,

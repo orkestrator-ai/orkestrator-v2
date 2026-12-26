@@ -69,6 +69,7 @@ lock and resume with data saving on.
 | `e2e/agent-testing/remote-bandwidth-meter.ts` | The per-client loopback link the spec uses: exact wire bytes per request class and per invoke command, with optional rate and latency shaping in both directions (kbit/s of 1,000 bits, as the baseline's limiter). Requests are parsed incrementally, so TCP splits do not change attribution; a peer's end of stream waits behind its queued bytes; a destination that stops reading gets nothing more until it drains, and its buffered bytes count against the queue bound. |
 | `e2e/agent-testing/remote-bandwidth-qualification.ts` | The spec's arithmetic (completion from the model's last delta, last stream byte) and its pass rule: expected sample counts, finished and settled terminal bursts, p95 budgets. |
 | `apps/backend/scripts/remote-bandwidth-baseline.ts` | The real gateway in process against synthetic workloads (temporary data directory, ephemeral port, random token never printed): aggregate bytes, latency, CPU, heap and gauges, with one slow client that never reads. `--rate-kbps`/`--latency-ms` put each client behind a userspace limiter. |
+| `apps/backend/scripts/push-wire.ts` | Bytes at the client's sockets per streamed transcript update, for a viewer that is told to read and for one that takes the change in its push frame. In process, with a fake bridge. Results: [push-events.md](../architecture/push-events.md#bytes-per-streamed-update). |
 | `apps/backend/scripts/sse-route-probe.ts` | Whether a route holds or re-encodes a gzip event stream (timestamped ticks, client against gateway bytes). |
 | `e2e/SseGzipStreaming.spec.ts`, `apps/backend/tests/gateway-sse-gzip-routes.test.ts` | Incremental gzip SSE directly, through HTTP/1.1 and HTTP/2 test proxies, and in Chromium, Firefox and WebKit. |
 | `e2e/DataSavingGateway.spec.ts` | Two isolated browser clients with different data-saving preferences against a disposable gateway: reload, hidden and resume, a dropped stream, response bytes and approval and completion latency. |
@@ -98,9 +99,10 @@ nothing in the window (keepalives are 25 s apart). One cell (`body`, SSE,
 loopback) read 52 KiB a minute because of extra backstop reads in its window.
 
 A streamed agent turn (200 lines, one every 25 ms, sent by client 1, watched by
-all three; three rounds). The transcript reaches a client through invoke reads
-of its live update, which are compressed in both modes; the event stream only
-invalidates. Latency is from the model's first delta to the first line in each
+all three; three rounds). At the time the transcript reached a client through
+invoke reads of its live update, compressed in both modes, and the event stream
+only invalidated; since 2026-12-26 small changes arrive in the event stream
+([push-events.md](../architecture/push-events.md#inline-transcripts)). Latency is from the model's first delta to the first line in each
 client, and from the model's last delta to the last line:
 
 | Mode | Transport | Link | KiB per client per turn (sender / watchers) | Of which events | First update p50 / p95 ms | Completion p50 / p95 ms |
@@ -318,8 +320,8 @@ Findings:
   a bandwidth target on its own.
 - Every `on` case ran the compressor pool full: three healthy browsers plus
   the slow one hold eight streams. A fifth browser would get identity.
-- A slow SSE client is desynced at the soft limit (the expected recovery
-  path); with `on`, compression keeps it under the limit for redundant output.
+- A slow SSE client's terminals are desynced at the soft limit (the expected
+  recovery path); with `on`, compression keeps it under the limit for redundant output.
 
 ### In-process constrained link, macOS, 2026-10-27
 

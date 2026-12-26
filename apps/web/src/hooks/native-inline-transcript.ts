@@ -46,18 +46,21 @@ export class NativeInlineTranscript {
   private readonly queue: InlineTranscriptQueue;
   private receivedAt: number | null = null;
   private timer: unknown = null;
+  private host: NativeInlineTranscriptHost | null = null;
 
-  constructor(
-    private readonly host: NativeInlineTranscriptHost,
-    private readonly timers: NativeInlineTranscriptTimers = realTimers,
-  ) {
+  constructor(private readonly timers: NativeInlineTranscriptTimers = realTimers) {
     this.queue = new InlineTranscriptQueue(() => timers.now());
+  }
+
+  /** The view this works for, as its newest render sees it. Until then it applies nothing. */
+  attach(host: NativeInlineTranscriptHost): void {
+    this.host = host;
   }
 
   /** Whether this change is dealt with; `false` means read, as for any signal. */
   accept(change: PushKeyChange): boolean {
     if (change.parts !== null && !change.parts.includes(TRANSCRIPT_PART)) return false;
-    if (change.parts === null || !change.transcript) {
+    if (!this.host || change.parts === null || !change.transcript) {
       this.reset();
       return false;
     }
@@ -76,6 +79,7 @@ export class NativeInlineTranscript {
 
   /** No read is in flight any more; the view holds whatever they left. */
   readSettled(): void {
+    if (!this.host) return;
     this.queue.readSettled(this.host.heldToken());
     if (this.queue.size === 0) this.receivedAt = null;
     else if (!this.drain()) this.host.read();
@@ -91,33 +95,35 @@ export class NativeInlineTranscript {
   /** Applies what lines up with the held view; `false` means read instead. */
   private drain(): boolean {
     this.cancelWait();
-    const held = this.host.heldToken();
+    const { host } = this;
+    if (!host) return false;
+    const held = host.heldToken();
     const step = this.queue.next(held);
     if (step.kind === "wait") {
       this.timer = this.timers.set(() => {
         this.timer = null;
-        if (!this.host.busy() && !this.drain()) this.host.read();
+        if (this.host && !this.host.busy() && !this.drain()) this.host.read();
       }, step.ms);
       return true;
     }
     const receivedAt = this.receivedAt;
     this.receivedAt = null;
     if (step.kind === "read") {
-      if (held !== undefined) this.host.discarded();
+      if (held !== undefined) host.discarded();
       return false;
     }
     if (step.kind !== "apply") return true;
     let base = step.base;
     for (const link of step.links) {
-      if (!this.host.apply(base, link)) {
+      if (!host.apply(base, link)) {
         // The held view and its token still stand; the read starts from them.
         this.queue.clear();
-        this.host.discarded();
+        host.discarded();
         return false;
       }
       base = link.token;
     }
-    this.host.applied(receivedAt === null ? 0 : this.timers.now() - receivedAt);
+    host.applied(receivedAt === null ? 0 : this.timers.now() - receivedAt);
     return true;
   }
 

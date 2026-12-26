@@ -112,8 +112,8 @@ export async function startPushRelay(
   });
   relay.attachDownstream(command.push!.hub);
   command.push!.attachNodeSubscriptions(relay);
-  const advance = (ms: number) =>
-    clock.advanceAsync(ms, () =>
+  const advance = async (ms: number) => {
+    await clock.advanceAsync(ms, () =>
       command.settle(
         () =>
           relayInvocations > 0 ||
@@ -129,5 +129,6 @@ export async function startPushRelay(
           }),
       ),
     );
+  };
   return { command, leaves, relay, crossed, advance };
 }

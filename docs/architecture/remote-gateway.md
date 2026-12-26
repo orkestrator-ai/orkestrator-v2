@@ -182,6 +182,7 @@ equivalent environment variable unless noted.
 | `--tailscale-serve-port` | `ORKESTRATOR_TAILSCALE_SERVE_PORT` | Serve HTTPS port. Default `443`. |
 | `--tailscale-bin` | `ORKESTRATOR_TAILSCALE_BIN` | Tailscale CLI path. |
 | `--compression` | `ORKESTRATOR_GATEWAY_COMPRESSION` | `off`, `body` or `on` (default; adds SSE gzip). See [Compression and terminal transport](#compression-and-terminal-transport). |
+| — | `ORKESTRATOR_PUSH_INLINE_CHANGES` | `off`, `0` or `false` stops the backend sending transcript changes inside the event stream; clients then read them. Default on. See [push-events.md](push-events.md#inline-transcripts). |
 | `--data-dir` | `ORKESTRATOR_DATA_DIR` | Application data directory. |
 | `--docker-image` | `ORKESTRATOR_DOCKER_IMAGE` | Image tag. Default `orkestrator-v2:latest`. |
 | `--control-host` / `--control-port` | | Loopback Control MCP listener. |
@@ -986,6 +987,42 @@ they finish (`MAX_APPROVALS`, `apps/web/src/lib/portal/deletion-requests.ts`). U
 frontend) for multiple watching tabs. HTTPS alone does not imply HTTP/2.
 Cross-tab stream sharing is not implemented; a multi-tab plain-HTTP qualification
 is still required before claiming that configuration avoids starvation.
+
+## Slow clients
+
+A client that reads more slowly than the gateway writes builds a queue in the
+gateway. What happens to each kind of event:
+
+| Event | Past which queue | What the gateway does |
+| --- | --- | --- |
+| Push frames ([push-events.md](push-events.md)) | About a second of what this client drains: 16 KiB to 1 MiB | Holds the changes, merged per key, and tries again after 250 ms. Nothing is dropped. |
+| Terminal output on an event stream | 1 MiB (`SSE_CLIENT_SOFT_BUFFER_BYTES`) | Drops it, tells the terminal it is out of step, and the terminal reloads its snapshot. |
+| Every other event | 8 MiB (`SSE_CLIENT_HARD_BUFFER_BYTES`) | Closes the stream. The client reconnects and resumes from its cursor. |
+
+**The drain rate** (`apps/backend/src/gateway-drain-rate.ts`) is measured per
+stream from bytes on the wire, only over spans of 200 ms or more in which
+something stayed queued: a client that keeps up says nothing about its link.
+Until there is a measurement the limit is 64 KiB. The figures are in
+[push-events.md](push-events.md#bytes-per-streamed-update).
+
+**What it cannot see.** Bytes the kernel, a proxy or a tunnel has taken count
+as drained, so a backlog shows only once those are full. A client on loopback
+that stopped reading altogether took 4.1 MiB before the gateway's own queue
+grew (Linux, default buffer sizes, 2026-12-26). That is the worst case: the
+kernel grows a connection's send buffer with what the link has proved to carry,
+so a slow link should hold much less, but that was not measured. The time limit
+is therefore a limit on the gateway's own queue. A client acknowledgement would
+close the gap and was not added
+([D6](push-events.md#d6-a-frame-waits-by-time-not-by-size)).
+
+**Why terminals keep 1 MiB.** Dropping terminal output saves time only if the
+reload is smaller than what was dropped. A terminal snapshot holds up to 500 Ki
+characters, so a limit of one second on a 400 kbit/s link (50 KB) could throw
+away 50 KB to send ten times that (both before compression), during which more
+output arrives and is dropped again. A 1 MiB queue is about twice a full
+snapshot of plain text, so dropping it is worth the reload. This is worked out
+from the sizes, not measured on a slow link. The size of the queue does not delay push frames: web and desktop
+clients receive terminal output on a stream of its own.
 
 ## Event stream reconnects
 

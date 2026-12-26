@@ -22,6 +22,7 @@ import type { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 
 /** `NativeInlineTranscript` (apps/web/src/hooks/native-inline-transcript.ts). */
 export interface InlineController {
+  attach(host: InlineHost): void;
   accept(change: PushKeyChange): boolean;
   readStarted(): void;
   readSettled(): void;
@@ -35,14 +36,11 @@ interface InlineHost {
   applied(elapsedMs: number): void;
   discarded(): void;
 }
-type InlineControllerClass = new (
-  host: InlineHost,
-  timers: {
-    now(): number;
-    set(run: () => void, ms: number): unknown;
-    clear(handle: unknown): void;
-  },
-) => InlineController;
+type InlineControllerClass = new (timers: {
+  now(): number;
+  set(run: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}) => InlineController;
 
 let controllerClass: InlineControllerClass | null = null;
 export async function loadInlineController(): Promise<InlineControllerClass> {
@@ -78,24 +76,22 @@ export class InlineTranscriptHolder {
     clock: ManualClock,
     events: InlineTranscriptEvents,
   ) {
-    this.controller = new Controller(
-      {
-        heldToken: () => (this.view ? this.token : undefined),
-        busy: () => events.busy(),
-        apply: (baseToken, link) => {
-          const update = this.view && expandPushedTranscriptDelta(this.view, baseToken, link);
-          return update !== null && this.applyDelta(update);
-        },
-        read: () => events.read(),
-        applied: () => events.applied(),
-        discarded: () => events.discarded(),
+    this.controller = new Controller({
+      now: () => clock.now(),
+      set: (run, ms) => clock.setTimeout(run, ms),
+      clear: (handle) => clock.clearTimeout(handle),
+    });
+    this.controller.attach({
+      heldToken: () => (this.view ? this.token : undefined),
+      busy: () => events.busy(),
+      apply: (baseToken, link) => {
+        const update = this.view && expandPushedTranscriptDelta(this.view, baseToken, link);
+        return update !== null && this.applyDelta(update);
       },
-      {
-        now: () => clock.now(),
-        set: (run, ms) => clock.setTimeout(run, ms),
-        clear: (handle) => clock.clearTimeout(handle),
-      },
-    );
+      read: () => events.read(),
+      applied: () => events.applied(),
+      discarded: () => events.discarded(),
+    });
   }
 
   /** A read's transcript part, asked for with `requested` as the held token. */

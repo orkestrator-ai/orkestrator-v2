@@ -25,6 +25,7 @@ import {
   type PushSetSubscriptionsArgs,
   type PushSetSubscriptionsResult,
 } from "@orkestrator/protocol/push-events";
+import { PUSH_INLINE_ALIGN_MS } from "@orkestrator/protocol/push-inline-transcript";
 import { NATIVE_AGENT_ACTIVITY_EVENT } from "@orkestrator/protocol/native-agent-observation";
 import * as realBackend from "@/lib/backend";
 import * as events from "@/lib/native/events";
@@ -613,7 +614,10 @@ describe("transcript deltas in push frames", () => {
     transcriptVersion = 9;
     await inlineFrame(8, 9);
     await act(() => clock.advance(1));
-    await waitFor(() => expect(shown()).toEqual(["hello9"]));
+    // Just after a read the view first waits for a frame that names what it holds.
+    await waitFor(() => expect(shown()).toEqual(["hello9"]), {
+      timeout: PUSH_INLINE_ALIGN_MS * 4,
+    });
     expect(transcriptReads).toBe(before + 1);
     expect(pushDiagnostics()).toMatchObject({ inlineApplied: 0, inlineDiscarded: 1 });
   });

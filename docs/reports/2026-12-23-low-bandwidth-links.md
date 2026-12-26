@@ -83,7 +83,7 @@ of it. The boot then makes 65 API requests: 35 KB down, 49 KB up.
 ### 1. Send changes inside the event stream
 
 Today a frame says "something moved" and the client asks what (push design
-decision [D4](../architecture/push-events.md#d4-a-frame-is-a-change-signal-not-data)).
+decision [D4](../architecture/push-events.md#d4-a-frame-may-carry-a-bounded-transcript-delta)).
 That was right on a LAN: one source of truth and no second wire format. Two
 things have changed since. The lean delta now exists, so the format is already
 written, and asking (the frame, the request and the headers) now costs about

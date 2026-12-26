@@ -2050,33 +2050,27 @@ export function useNativeAgentSession<TMessage = unknown>({
     },
     [applyHeldTranscriptDelta],
   );
-  const applyPushedTranscriptRef = useRef(applyPushedTranscript);
-  const pushScopeRef = useRef(scope);
+  const [inlineTranscript] = useState(() => new NativeInlineTranscript());
   useLayoutEffect(() => {
-    applyPushedTranscriptRef.current = applyPushedTranscript;
-    pushScopeRef.current = scope;
-  }, [applyPushedTranscript, scope]);
-  const [inlineTranscript] = useState(
-    () =>
-      new NativeInlineTranscript({
-        // A restored view can carry more rows than the backend's, as for lean reads.
-        heldToken: () =>
-          lastTranscriptViewRef.current && !transcriptViewRestoredRef.current
-            ? progressiveTranscriptTokenRef.current
-            : undefined,
-        busy: () => refreshesInFlightRef.current > 0 || establishingSessionRef.current > 0,
-        apply: (baseToken, link) => applyPushedTranscriptRef.current(baseToken, link),
-        read: () => coordinatedInvalidateRef.current(),
-        applied: (elapsedMs) => {
-          const push = pushClientFor(pushScopeRef.current);
-          push.noteInlineTranscript("applied");
-          push.noteTranscriptChange("push");
-          push.noteObservationApplied(elapsedMs);
-          changes.current?.change("push");
-        },
-        discarded: () => pushClientFor(pushScopeRef.current).noteInlineTranscript("discarded"),
-      }),
-  );
+    inlineTranscript.attach({
+      // A restored view can carry more rows than the backend's, as for lean reads.
+      heldToken: () =>
+        lastTranscriptViewRef.current && !transcriptViewRestoredRef.current
+          ? progressiveTranscriptTokenRef.current
+          : undefined,
+      busy: () => refreshesInFlightRef.current > 0 || establishingSessionRef.current > 0,
+      apply: applyPushedTranscript,
+      read: () => coordinatedInvalidateRef.current(),
+      applied: (elapsedMs) => {
+        const push = pushClientFor(scope);
+        push.noteInlineTranscript("applied");
+        push.noteTranscriptChange("push");
+        push.noteObservationApplied(elapsedMs);
+        changes.current?.change("push");
+      },
+      discarded: () => pushClientFor(scope).noteInlineTranscript("discarded"),
+    });
+  }, [applyPushedTranscript, inlineTranscript, scope]);
 
   /** Install action-critical state while preserving the transcript array. */
   const applyProgressiveState = useCallback(

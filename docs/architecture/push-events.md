@@ -7,7 +7,9 @@ environment lifecycle and attention (`environment`), workflow run status and
 the Auto-pipeline offer and drafts (`workflow`), the opt-in output tail of an
 expanded running tool row (`tool-output`) and a Multi Review reviewer's or
 step's transcript (`review-transcript`). A later surface adds a topic rather
-than a poller. Windows
+than a poller. A change is normally a signal to read; a streaming
+transcript's small changes travel in the frame itself
+([D4](#d4-a-frame-may-carry-a-bounded-transcript-delta)). Windows
 reach other machines' topics through their command node (see
 [Relayed nodes](#relayed-nodes)). This file describes what is built; why it
 is built this way, with the alternatives and the open questions, is under
@@ -18,14 +20,16 @@ against is under [Measured result](#measured-result).
 
 Every authoritative event stream (`GET /__orkestrator/events`) gets a push
 connection, advertised in its `gateway.connected` frame as
-`push: { versions: [1], streamId }`. A client sends its whole subscription
+`push: { versions: [1, 2], streamId }`. A client sends its whole subscription
 set for that stream with `push_set_subscriptions`. For each subscribed
 `native-session` key one backend observer reads the session's live update
 with tokens of its own, woken by the bridge's state and transcript revisions
 (or, for a bridge without them, at the cadence a single viewer used to poll
 at), and when a token moves the gateway writes `push.changed` to the
-connections subscribed to that key. The view then reads through the
-conditional read it already had. While its subscription is healthy the view's
+connections subscribed to that key. A frame that moved only the transcript
+usually carries the change, which an up-to-date view applies without a
+request; for anything else the view reads through the conditional read it
+already had. While its subscription is healthy the view's
 own poll falls to a 30 s recovery poll; while it is not, the view keeps its
 old cadence.
 
@@ -35,6 +39,7 @@ old cadence.
 | --- | --- |
 | Wire contract: events, envelopes, bounds, key format, parsers | `packages/protocol/src/push-events.ts` |
 | Client controller (set, `seq`, health states), shared by every client | `packages/protocol/src/push-client.ts` |
+| Inline transcripts: lining a frame's deltas up with the held view | `packages/protocol/src/push-inline-transcript.ts`, `apps/web/src/hooks/native-inline-transcript.ts` |
 | Command definitions (`push_set_subscriptions`, `get_push_metrics`) | `packages/protocol/src/contract/domains/system/push-subscriptions.ts` |
 | Hub: per-connection sets, coalescing map, throttle, bounds, metrics | `apps/backend/src/core/push/push-hub.ts` |
 | `native-session` topic: one observer per subscribed session | `apps/backend/src/core/push/native-session-push-topic.ts` |
@@ -48,6 +53,7 @@ old cadence.
 | Relayed nodes: the command node's subscription controller (D10) | `apps/backend/src/core/nodes/node-push-subscriptions.ts` |
 | Relayed nodes: the shared leaf stream, its push hold and frame routing | `apps/backend/src/core/nodes/node-event-relay.ts`, `node-event-stream.ts` |
 | Gateway: connection per stream, offer, frames, subscribe command, `/metrics` | `apps/backend/src/gateway-handlers.ts`, `gateway-events.ts` |
+| Gateway: each client's drain rate and the backlog a push frame may wait behind | `apps/backend/src/gateway-drain-rate.ts` |
 | Settled-read share between the observer and the viewers | `NativeAgentProgressiveReads.observeSession` (`native-agent/progressive-reads.ts`) |
 | Transport: `push-stream-state` from each `gateway.connected` | `apps/web/src/lib/native/node-transport.ts` |
 | Per-node client slot, routing (`pushRouteFor`) and `usePushSubscription` | `apps/web/src/lib/push/push-subscriptions.ts` |
@@ -60,7 +66,9 @@ old cadence.
 `gateway.connected` carries `push: { versions, streamId }` on an
 authoritative main stream of a backend that has the layer, with
 `nodes: true` when it also takes sets for the nodes it relays
-([Relayed nodes](#relayed-nodes)). A terminal-only
+([Relayed nodes](#relayed-nodes)). Version 1 is the layer itself; version 2
+beside it says a subscription may ask for transcript deltas in its frames
+([Inline transcripts](#inline-transcripts)). A terminal-only
 stream and a per-node relayed stream get none, and neither does any stream of
 an older backend. The client transport turns every `gateway.connected` into a
 synthesized `push-stream-state` event, `{ state: "connected", offer }` with
@@ -76,8 +84,8 @@ subscription on it, when the stream closes.
 
 ### `push_set_subscriptions`
 
-`{ streamId, setRevision, subscriptions: [{ topic, key }] }` replaces the
-stream's whole set. It is answered by the gateway that holds the stream (the
+`{ streamId, setRevision, subscriptions: [{ topic, key, inline? }] }` replaces
+the stream's whole set. It is answered by the gateway that holds the stream (the
 registry handler answers `refused` / `unavailable` to an in-process caller,
 which has no stream), and only for a call made with the credential that
 opened the stream; anything else is `refused` / `stream-unknown`.
@@ -123,9 +131,10 @@ and the ordinary shared relay carries the rest of its events.
 - Frames are per connection: written with no `id`, never in the replay ring,
   so they take no ring space from the events every client needs.
 - `seq` is contiguous for the life of the connection, across set changes.
-- A change names only ids, a stamp and part names (`transcript`, `state`,
-  `discovery`; empty means "read everything"), nothing the read would not
-  show (invariant 12).
+- A change names ids, a stamp and part names (`transcript`, `state`,
+  `discovery`; empty means "read everything"). It carries content in one case
+  only, an inline transcript, and only what the subscriber's own read would
+  answer. Logs and metrics carry none of it (invariant 12).
 - `push.resync` (`{ seq, reason, topics }`) replaces changes the backend could
   not hold, and consumes a `seq` like any frame.
 - A relayed node's change carries `nodeId`; its resync is
@@ -134,6 +143,38 @@ and the ordinary shared relay carries the rest of its events.
   of the connection. `seq` is the connection's, shared by every namespace, so
   each client on the stream checks every frame's `seq`.
 - A change frame holds at most 64 changes and 16 KiB, including the serialized SSE envelope.
+
+### Inline transcripts
+
+A `native-session` change that names `transcript` may carry it:
+
+```json
+{ "topic": "native-session", "key": "…", "generation": "…", "revision": 18,
+  "parts": ["transcript"],
+  "transcript": { "base": "<token>", "links": [ { "token": "<token>", "delta": { } } ] } }
+```
+
+- **Asked for.** Only a subscription with `inline: true` gets it, and a client
+  sends that only to a stream offering version 2.
+- **The delta** is the lean transcript delta the conditional read answers
+  (`native-agent-lean-update.ts`), with `freshness` always said. `base` and
+  `token` are the read's own transcript tokens, which are digests of the view,
+  so a view from a read and a view built from frames compare equal.
+- **`links` apply in order**, the first to `base`, each later one to the view
+  before it. Changes merged while a frame waited are one chain.
+- **A client that holds another view applies nothing.** It reads.
+- **Bounds** (`PUSH_LIMITS`): 8 KiB and 16 links per change, 64 KiB per
+  connection. Past any of them, or when the transcript moved in a way the
+  chain cannot say (a new history, a move with no delta), the change goes out
+  as a plain signal. Inline data never causes a resync.
+- A malformed `transcript` is dropped by the parser and the change stays a
+  signal.
+
+`ORKESTRATOR_PUSH_INLINE_CHANGES=off` (also `0` or `false`) in the backend's
+environment turns it off: the backend offers version 1 only, ignores `inline`,
+and every client uses the signal and the read. It takes effect when the
+backend restarts. On a command node it applies to the windows of that node; on
+a leaf, to everything that subscribes to that leaf.
 
 ### Stamps
 
@@ -170,9 +211,13 @@ does not start the throttle. Every other change of such a topic is
 throttled per key as above. Throttles are per key, so one session's flood
 never delays another key's first change.
 
-While a connection's socket is over the gateway's 1 MiB soft write limit (or
-its replay handshake is still draining) changes wait in the map and the hub
-retries every 250 ms. A write the gateway refuses (the hard limit dropped the
+While a connection has more than about a second of data queued ahead (or its
+replay handshake is still draining) changes wait in the map and the hub
+retries every 250 ms. The gateway measures that second from what the client
+drains: at least 16 KiB, at most 1 MiB, and 64 KiB until there is a
+measurement
+([Slow clients](remote-gateway.md#slow-clients)). Changes that wait merge:
+stamps and parts as above, and transcript deltas into one chain. A write the gateway refuses (the hard limit dropped the
 client) closes the push connection; the client's reconnect re-subscribes.
 
 A publish for a key nobody subscribes to costs one map lookup.
@@ -194,6 +239,13 @@ stops it. The observer:
   passes every event to the push layer): the backend's own changes (queue,
   dispatch, title, discovery renewals) arrive this way on every provider;
 - otherwise reads by the bridge wake rules below, or on the cadence.
+
+While a subscriber takes [inline transcripts](#inline-transcripts), the
+observer's read also asks for message patches, and a delta answer from the
+view it last announced is published with the change. A snapshot, or a delta
+over 8 KiB, is published as a signal (`inlineOversize` counts the latter).
+Making the delta costs no provider read: the observer's read already had both
+views.
 
 **Bridge wake rules** ([design D7](#d7-bridge-revisions-are-the-change-signal)). Every HTTP bridge
 (Claude, Codex, Cursor, Pi, ACP/Grok) serves the content-free observe stream
@@ -611,6 +663,10 @@ window:
   each change is published to every downstream connection holding its key,
   through the hub's per-connection path: coalesced, throttled and numbered in
   that connection's own `seq`, with `nodeId` on the change.
+- **Inline transcripts.** The controller asks the node for `inline` on a key
+  while any downstream connection takes it and the node offers version 2. The
+  delta crosses the link once and is handed to each connection that asked;
+  the others get the signal.
 - **Resync.** A node `seq` gap, a node `push.resync`, a new upstream
   `streamId` (the relay replaced or reopened its stream) or the relay's
   resync hint once the node has answered the current stream makes it send the
@@ -664,6 +720,24 @@ closed stream makes its keys unhealthy and cancels its set request. Each set
 request has a 10 s deadline. Missing keys are retried while subscribed, with
 backoff from 1 s to 30 s, so establishment can complete after the first set.
 
+**Inline transcripts** (`NativeInlineTranscript`). The live view subscribes
+with `inline`. Reads and frames travel on different connections, so either can
+overtake the other, and one rule keeps them apart: nothing is applied while a
+read is in flight. Deltas queue (64 links, 128 Ki characters) and are lined up
+with the view the read leaves:
+
+| The held view is | The view |
+| --- | --- |
+| in the queued chain | applies what follows it |
+| the newest one announced | has nothing to do |
+| from a read, and no frame has named it yet | waits up to 1 s for that frame (`PUSH_INLINE_ALIGN_MS`), then reads |
+| anything else | discards the deltas and reads |
+
+The wait exists because a read during streaming usually answers with a view
+newer than the last frame; reading again at once would only get ahead again,
+for as long as text streams. A change that also names another part applies its
+text at once and still reads.
+
 Another node's scope (`role: "leaf"`) is routed through the window's command
 scope (`pushRouteFor`): its client is built with `nodeId`, listens to the
 command scope's stream, sends its set there with `nodeId`, and acts only on
@@ -674,7 +748,8 @@ changes and resyncs naming its node (or resyncs naming none). It is
 while the command node answers them.
 
 The live view (`useNativeAgentSession`) subscribes while it is enabled and
-active. A change invalidates its coordinated read (and marks discovery due
+active. A change that its inline transcript does not cover invalidates its
+coordinated read (and marks discovery due
 when it names `discovery` or everything). While healthy, its demand is the
 30 s recovery poll with no quiet backoff, and an activity announcement for
 its own session does not read: the same announcement wakes the session's
@@ -690,7 +765,8 @@ Content-free (no keys, ids or revisions), in the gateway's
 `/__orkestrator/metrics` under `push` and from `get_push_metrics`:
 connections, connections with subscriptions, subscriptions and observed keys
 by topic, frames, changes and frame bytes sent, changes published and
-coalesced, back-pressure holds, resyncs by reason, denials by reason, set
+coalesced, changes sent with their transcript (`inlineSent`), its bytes, and
+the ones that fell back to a signal (`inlineDropped`), back-pressure holds, resyncs by reason, denials by reason, set
 calls, refusals and superseded calls, pending entries and bytes, relayed-node
 sets held (`nodeSets`), and per
 topic the observers, reads, failed reads, changes and wakes. On a command
@@ -702,7 +778,9 @@ stamps without a node call, changes fanned out, resyncs, node `seq` gaps and
 themselves are counted with every other event in the stream metrics
 (`push.changed`, `push.resync`). The client keeps its own counters
 (`pushDiagnostics()`): frames, ignored changes, duplicates, `seq` gaps,
-resyncs, set calls, failures, refusals and recovery reads that found a change.
+resyncs, set calls, failures, refusals, recovery reads that found a change,
+and inline changes received, applied and discarded (`inlineDiscarded` is a
+view that had to read instead).
 It also records time spent processing push frames and elapsed time from a
 local invalidation to projection application.
 
@@ -939,6 +1017,46 @@ tokens, with a healthy subscription:
   in the old layer. Run against both bridges. With a revisions bridge, the
   new observer reads on hints again.
 
+### Bytes per streamed update
+
+Measured on 2026-12-26 on Linux with `apps/backend/scripts/push-wire.ts`: the
+fixture with a revisions bridge, gateway compression on, 60 s of pseudo-prose
+(written English's repetition, so compression is not flattered) and one lean
+viewer that is up to date. Bytes are at the client's sockets, HTTP/1.1, all
+framing and headers included.
+
+| Per streamed update (165 B of new text) | Signal and read | Inline |
+| --- | --- | --- |
+| Event stream | 20 B | 196 B |
+| Read request | 567 B | 0 |
+| Read answer | 772 B | 0 |
+| **Total** | **1,360 B** | **196 B** |
+| Updates; reads | 401; 401 | 401; 0 |
+
+- **86% fewer bytes and no request.** The text reaches the view in one trip
+  instead of three. The acceptance limit is 400 B.
+- The fixture's client sends minimal headers. A browser's are larger: the
+  [low-bandwidth review](../reports/2026-12-23-low-bandwidth-links.md) measured
+  1,991 B per update for the signal and read over HTTP/1.1 with them, and the
+  inline form has no request to add them to.
+- `apps/backend/tests/push-acceptance-inline.test.ts` keeps the limit, the
+  absence of reads, and the repairs below under test.
+
+**A client behind on a 400 kbit/s link.** The same test puts a simulated link
+of 50,000 B/s behind the real gateway, on the manual clock, and sends 128 KiB
+of other events at once every 5 s while text streams:
+
+| Measure | Result |
+| --- | --- |
+| Longest a push frame waited, itself included | 922 ms |
+| Largest backlog a push frame was written behind | 41 KB |
+| Changes published; frames sent; merged while waiting | 135; 87; 48 |
+| Changes that fell back to a signal; resyncs; reads | 0; 0; 0 |
+| The same bursts, 512 KiB each, at 100 Mbit/s: longest wait; resyncs | 0.1 ms; 0 |
+
+Neither burst reaches the earlier fixed 1 MiB limit, so under it no frame
+would have been held. A full 1 MiB at 400 kbit/s is 21 s.
+
 ### Slow consumer, thirty minutes
 
 `apps/backend/tests/gateway-push-slow-consumer.integration.test.ts` (slow
@@ -952,7 +1070,7 @@ tier) runs 30 virtual minutes:
 
 | Measure | Result |
 | --- | --- |
-| Peak gateway queue for the slow socket | 4.3 MB (1 MiB soft limit, 8 MiB hard limit) |
+| Peak gateway queue for the slow socket | 4.3 MB (1 MiB soft limit at the time, 8 MiB hard limit) |
 | Peak hub pending | 2 entries, 342 bytes |
 | Back-pressure holds; resyncs | 502–532; 0 |
 | Fast viewer frames while the slow one stalled | 2,394 |
@@ -1149,6 +1267,10 @@ How the case is built:
   real-Claude push rerun only on beelink; the baseline's 2.2 requests a
   second agrees with 1202's 2.1, but the old commit was not rerun on
   beelink.
+- **A real slow link.** The 400 kbit/s figures use a simulated queue in place
+  of the socket's. How much a phone's kernel, Tailscale or a proxy holds beyond
+  what the gateway sees was not measured
+  ([Slow clients](remote-gateway.md#slow-clients)).
 - **A link between two machines.** The two-profile case runs both backends
   on one host and loopback, so a slow or lossy link is not exercised, and
   the leaf's `seq` gap path (a frame the command node lost) is covered only
@@ -1160,9 +1282,12 @@ How the case is built:
 # The table (about 10 s): before; push on a cadence and a revisions bridge; one and two viewers
 mise exec -- bun apps/backend/scripts/push-acceptance.ts \
   [--quiet-minutes 10] [--streaming-seconds 20] [--announced 20] [--out result.json]
+# Bytes per streamed update, signal and read against inline
+mise exec -- bun apps/backend/scripts/push-wire.ts [--seconds 60]
 # Budgets and faults (default tier)
 mise run test:logged -- --name push-acceptance -- bun --cwd=apps/backend test \
-  --preload ../../tests/setup-node.ts tests/push-acceptance.test.ts
+  --preload ../../tests/setup-node.ts tests/push-acceptance.test.ts \
+  tests/push-acceptance-inline.test.ts
 # Slow consumer (slow tier); the file receives the figures above
 PUSH_ACCEPTANCE_REPORT=/tmp/slow.json mise run test:logged -- --name push-slow-consumer -- \
   bun --cwd=apps/backend test --preload ../../tests/setup-node.ts \
@@ -1179,6 +1304,15 @@ client sends `nodeId` only to a stream whose offer says `nodes: true`, so an
 older command node is never sent one and its window's leaf scopes keep
 polling. An older node behind a current command node offers no push on the
 relay's stream, and its keys are answered `unavailable`.
+
+Inline transcripts are version 2, always offered beside version 1:
+
+| Older side | What happens |
+| --- | --- |
+| Client | Never sends `inline`, so it gets signals and reads. |
+| Backend | Offers version 1; the client sends the set it always sent. |
+| Leaf behind a current command node | The command node never asks it for `inline`; windows get signals. |
+| Command node in front of a current leaf | Offers its windows version 1 and never asks the leaf. |
 
 ## Design record
 
@@ -1212,7 +1346,8 @@ Goals:
 
 Non-goals:
 
-- Carrying data in frames (D4).
+- Carrying every surface's data in frames. Only a session's transcript
+  deltas travel in them ([D4](#d4-a-frame-may-carry-a-bounded-transcript-delta)).
 - Replacing terminal output streams, the transcript window contract or the
   bridges' own protocols.
 - Shims for older peers (the user's decision). The offer alone decides
@@ -1252,18 +1387,53 @@ domain client know it), but the gateway answers it, because only the gateway
 knows which credential opened the stream; the registry handler refuses an
 in-process caller.
 
-### D4. A frame is a change signal, not data
+### D4. A frame may carry a bounded transcript delta
 
-A change names a topic, a key, a stamp and the parts that moved; the client
-then reads through the conditional read it already has.
+A change names a topic, a key, a stamp and the parts that moved. A session's
+transcript change may also carry the delta, for a subscriber that asked for it
+([Inline transcripts](#inline-transcripts)). Everything else is read.
 
-- **A change signal (chosen).** Pros: payloads keep one source of truth and
-  one size bound; a dropped frame costs one read; works for every data type
-  without a per-type wire format. Cons: one read per change, so a streaming
-  turn still makes reads, though only when something moved.
-- **The changed data in the frame (deltas or snapshots).** Pros: fewest
-  round trips. Cons: a second encoding of every surface, bigger frames to
-  bound, and a delta protocol per type.
+The first version of this decision (2026-11-15) was that a frame is a change
+signal and never data: payloads keep one source of truth and one size bound, a
+dropped frame costs one read, and no type needs its own wire format. On a slow
+link that cost three trips and about 2 KB for 170 B of text, and by then the
+lean delta existed, so the format was already written. The user reopened it on
+2026-12-24 on the
+[low-bandwidth review](../reports/2026-12-23-low-bandwidth-links.md).
+
+- **Bounded deltas with a base token, negotiated by push version (chosen).**
+  Pros: one trip and 196 B per update instead of three and 1,360 B
+  ([measured](#bytes-per-streamed-update)); between nodes it crosses the link
+  once for every window; a delta whose base is not held is refused, so a
+  missed, repeated or reordered frame costs a read and never text. Cons: a
+  second delivery path that has to be lined up with reads, hence the queue and
+  the off switch.
+- **Signals only, with fewer headers and requests.** Pros: one path. Cons:
+  three trips per update remain, and the trip is what limits a phone.
+- **Snapshots in frames.** Pros: no base to match. Cons: a transcript window
+  is far past any frame bound.
+
+What the chosen option left open, and how it was settled:
+
+- **Asked for per subscription, not per stream.** A window may hold one session
+  in a view that applies deltas and another in one that only watches state;
+  the second would receive text it cannot use.
+- **The read's own delta and tokens, not a compact form.** The review measured
+  390 B for the lean delta and 202 B for a compact form with a new token
+  scheme. As built, the lean delta with message patches and the read's own
+  tokens measures 196 B, so a second token space was not needed.
+- **Merged as a chain, not recomputed.** While a frame waits the hub appends
+  deltas; it holds no transcript and cannot merge their contents. Pros: the
+  hub stays free of transcript logic. Cons: a chain grows until its bound,
+  after which the client reads once.
+- **8 KiB per change.** Half a frame, so a delta never crowds out other
+  sessions' signals, and about 50 times the measured update. Something larger
+  is a new row or a tool result, where one read costs little next to the data.
+- **On by default, with an operator switch.** The signal path stays in use for
+  every other change, so turning deltas off runs well-used code.
+
+Session state and discovery stay reads. State carries approvals and
+completions, so its wire form needs its own look.
 
 ### D5. One `seq` per connection, never reset
 
@@ -1298,6 +1468,29 @@ Pending changes per connection are a map keyed by subscription holding the
 latest stamp and the union of parts, so their size follows the subscription
 count, not the change rate; every drop becomes a `seq` gap or a
 `push.resync`, never silence ([The hub](#the-hub)).
+
+#### D6. A frame waits by time, not by size
+
+Changes first waited only past the gateway's 1 MiB soft limit, which is 21 s
+on a 400 kbit/s link, approvals included.
+
+- **About a second of the client's own drain rate, from 16 KiB to 1 MiB
+  (chosen).** Pros: the same delay for every client; measured without the
+  client's help. Cons: the rate is an estimate, and it sees only the gateway's
+  own queue. Holding a frame is a 250 ms retry and a merge, never a desync, so
+  a wrong estimate costs a fast client a short wait and nothing else.
+- **A smaller fixed limit.** Pros: simple. Cons: any size that is a second on a
+  phone is a few milliseconds on a LAN, so bursts would hold fast clients.
+- **A client acknowledgement.** Not added, for now. Pros: it would also count
+  bytes in the kernel, a proxy or a tunnel. Cons: each one is a request, about
+  1 KB of upload on the link's weaker direction, which is what inline
+  transcripts removed. Streamed text needs about 1.3 KB/s (6.7 updates of
+  196 B), far under a 50 KB/s link, so it does not build that backlog itself; a burst of other events can.
+  Reconsider it if a real phone shows stale text while the gateway's queue is
+  empty.
+
+Terminal output keeps the 1 MiB limit, for the reason in
+[Slow clients](remote-gateway.md#slow-clients).
 
 #### D6. The throttle is 150 ms, not 500 ms
 
@@ -1460,15 +1653,21 @@ the same lookup, and a key the caller could not read answers `denied` or
 
 ### How it is tested
 
-- **Protocol:** `push-events.test.ts`, `push-client.test.ts` and
-  `push-client-nodes.test.ts` in `packages/protocol/src` (set order, `seq`
-  gaps, resyncs, frames that overtake their answer, node routing).
+- **Protocol:** `push-events.test.ts`, `push-client.test.ts`,
+  `push-client-nodes.test.ts` and `push-inline-transcript.test.ts` in
+  `packages/protocol/src` (set order, `seq` gaps, resyncs, frames that
+  overtake their answer, node routing, lining deltas up with a view).
 - **Backend:** `push-hub.test.ts` and a test per topic in
   `apps/backend/src/core/push/` (throttle, coalescing bounds, limits,
   per-connection cleanup, unsubscribed keys costing nothing), the per-bridge
   revision harnesses (D7), and the acceptance fixture and slow-consumer run
   under [Measured result](#measured-result).
+- **Inline transcripts and backlog, end to end:**
+  `apps/backend/tests/push-acceptance-inline.test.ts`, with the renderer's own
+  controller, two windows behind a relay, older peers, the off switch and a
+  simulated slow link.
 - **Web:** `useNativeAgentSession.push.test.tsx`,
+  `native-inline-transcript.test.ts`,
   `push-subscriptions.test.ts`, `web-gateway-push.test.ts` and a
   `*.push.test.tsx` per subscribing view (frame-driven reads, the 30 s
   recovery poll, the fallback cadence while unhealthy).

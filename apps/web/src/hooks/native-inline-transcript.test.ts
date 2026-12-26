@@ -13,26 +13,24 @@ beforeEach(() => {
   clock = new ManualClock();
   view = { held: "a", busy: false, refuse: null };
   log = [];
-  controller = new NativeInlineTranscript(
-    {
-      heldToken: () => view.held,
-      busy: () => view.busy,
-      apply: (base, link) => {
-        if (base !== view.held || link.token === view.refuse) return false;
-        view.held = link.token;
-        log.push(link.token);
-        return true;
-      },
-      read: () => log.push("read"),
-      applied: (elapsedMs) => log.push(`applied ${elapsedMs}`),
-      discarded: () => log.push("discarded"),
+  controller = new NativeInlineTranscript({
+    now: () => clock.now(),
+    set: (run, ms) => clock.setTimeout(run, ms),
+    clear: (handle) => clock.clearTimeout(handle),
+  });
+  controller.attach({
+    heldToken: () => view.held,
+    busy: () => view.busy,
+    apply: (base, link) => {
+      if (base !== view.held || link.token === view.refuse) return false;
+      view.held = link.token;
+      log.push(link.token);
+      return true;
     },
-    {
-      now: () => clock.now(),
-      set: (run, ms) => clock.setTimeout(run, ms),
-      clear: (handle) => clock.clearTimeout(handle),
-    },
-  );
+    read: () => log.push("read"),
+    applied: (elapsedMs) => log.push(`applied ${elapsedMs}`),
+    discarded: () => log.push("discarded"),
+  });
 });
 afterEach(() => {
   controller.reset();

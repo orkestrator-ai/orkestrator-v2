@@ -7,7 +7,7 @@ import {
   type PushSetSubscriptionsArgs,
   type PushSetSubscriptionsResult,
 } from "@orkestrator/protocol/push-events";
-import { leanTranscriptDelta } from "../native-agent/lean-live-update.js";
+import { leanTranscriptDelta } from "../native-agent/index.js";
 import {
   PushHub,
   type PushConnectionSink,

@@ -48,6 +48,8 @@ const quote = (value: string): string =>
 interface FileGroup {
   template: string;
   cwd: string;
+  /** The command runs a whole package, however many of its files are listed. */
+  whole: boolean;
   /** The words that name a file to the command. */
   words: (file: string) => string[];
   items: ChangeTestItem[];
@@ -60,6 +62,18 @@ function groupFiles(
   testFilesCommand: string | null,
 ): FileGroup[] {
   const described = new Map(scan.files.map((file) => [file.file, file]));
+  // A unit test names no target, so its package runs as a whole. That runs the
+  // package's integration tests too, but a command for one of those would leave
+  // the unit tests out.
+  const packageOf = (file: string): string | undefined => {
+    const { runner, run } = described.get(file) ?? {};
+    return runner === "cargo" && run ? `${run.command}\0${run.cwd}` : undefined;
+  };
+  const wholePackages = new Set(
+    items.flatMap(({ target }) =>
+      described.get(target)?.run?.args.length === 0 ? (packageOf(target) ?? []) : [],
+    ),
+  );
   const groups = new Map<string, FileGroup>();
   for (const item of items) {
     const file = described.get(item.target);
@@ -73,18 +87,23 @@ function groupFiles(
     // package's settings apply.
     const cwd = template ? "." : (run?.cwd ?? file?.package ?? ".");
     const command = template ?? run?.command ?? "bun test {files}";
-    const key = `${command}\0${cwd}`;
+    const whole =
+      run !== undefined && run.byDefault && wholePackages.has(packageOf(item.target) ?? "");
+    const key = `${command}\0${cwd}\0${whole}`;
     let group = groups.get(key);
     if (!group) {
       group = {
         template: command,
         cwd,
-        words: template
-          ? (target) => [target]
-          : (target) =>
-              described.get(target)?.run?.args ?? [
-                `./${cwd === "." ? target : path.posix.relative(cwd, target)}`,
-              ],
+        whole,
+        words: whole
+          ? () => []
+          : template
+            ? (target) => [target]
+            : (target) =>
+                described.get(target)?.run?.args ?? [
+                  `./${cwd === "." ? target : path.posix.relative(cwd, target)}`,
+                ],
         items: [],
       };
       groups.set(key, group);
@@ -170,9 +189,17 @@ export function planTestRun(input: {
   const room = Math.max(1, MAX_PLAN_COMMANDS - commands.length - groups.length);
   const size = Math.max(FILES_PER_COMMAND, Math.ceil(files.length / room));
   for (const group of groups) {
-    for (let start = 0; start < group.items.length; start += size) {
-      const batch = group.items.slice(start, start + size);
-      const paths = batch.flatMap((item) => group.words(item.target));
+    const step = group.whole ? group.items.length : size;
+    for (let start = 0; start < group.items.length; start += step) {
+      const batch = group.items.slice(start, start + step);
+      // Files of one integration test name the same target.
+      const named = new Map(
+        batch.map((item) => {
+          const words = group.words(item.target);
+          return [words.join("\0"), words];
+        }),
+      );
+      const paths = [...named.values()].flat();
       let listFile: PlannedTestRun["listFiles"][number] | undefined;
       let command = group.template.replaceAll("{files}", () => paths.map(quote).join(" ")).trim();
       if (command.length > MAX_INLINE_COMMAND_LENGTH && paths.every((file) => !/\s/.test(file))) {

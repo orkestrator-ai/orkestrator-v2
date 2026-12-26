@@ -25,6 +25,12 @@ function check(
   );
 }
 
+const HELPED = {
+  "tests/tidy.test.ts": 'import { sources } from "./source-list";\ntest("tidy", () => sources());',
+  "tests/source-list.ts":
+    'import { readdirSync } from "node:fs";\nexport const sources = () => readdirSync("src");\n',
+};
+
 const rule = (file: string) => ({
   when: ["src/**"],
   files: [file],
@@ -42,6 +48,40 @@ describe("a test that searches source files", () => {
     const files = { "tests/tidy.test.ts": SEARCHING };
     expect(check(files, [rule("tests/tidy.test.ts")])).toEqual([]);
     expect(check(files, [], { "tests/tidy.test.ts": "it lists a fixture it made" })).toEqual([]);
+  });
+
+  test("a search in a helper it imports counts as its own", () => {
+    const problem = `tests/tidy.test.ts searches src, and no rule in ${RULES} runs it when a file there changes`;
+    expect(check(HELPED, [])).toEqual([problem]);
+    expect(check(HELPED, [rule("tests/tidy.test.ts")])).toEqual([]);
+    // Through a second helper, and a package's export of one.
+    const deeper = {
+      "tests/tidy.test.ts": 'import { all } from "@x/tools/testing/all";',
+      "packages/tools/package.json":
+        '{"name":"@x/tools","exports":{"./testing/*":{"import":"./src/testing/*.ts"}}}',
+      "packages/tools/src/testing/all.ts": 'export { sources as all } from "./list.js";',
+      "packages/tools/src/testing/list.ts": HELPED["tests/source-list.ts"],
+    };
+    expect(check(deeper, [])[0]).toContain("tests/tidy.test.ts searches ");
+  });
+
+  test.each(['readdirSync("src")', 'new Glob("src/**/*.ts").scanSync(".")'])(
+    "a folder a listing call names itself counts: %s",
+    (call) => {
+      expect(check({ "tests/tidy.test.ts": `for (const f of ${call}) use(f);` }, [])).toHaveLength(
+        1,
+      );
+    },
+  );
+
+  test("a rule that watches nothing the test searches fails the check", () => {
+    const files = { "tests/tidy.test.ts": SEARCHING, "docs/a.md": "" };
+    const named = rule("tests/tidy.test.ts");
+    expect(check(files, [{ ...named, when: ["docs/**"] }])).toEqual([
+      `tests/tidy.test.ts searches src, and its rule in ${RULES} watches no file there`,
+    ]);
+    expect(check(files, [{ ...named, when: [] }])[0]).toContain("tests[0].when must name");
+    expect(check(files, [{ files: named.files }])[0]).toContain("tests[0].when must name");
   });
 
   test("a test that searches nothing needs no rule", () => {

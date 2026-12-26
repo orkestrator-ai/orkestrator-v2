@@ -1,4 +1,4 @@
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync } from "node:zlib";
 import { createImportTracer } from "../import-tracing.js";
 import { createPythonTracer, type TestFileRun } from "./python-tracing.js";
 import { createRustTracer } from "./rust-tracing.js";
@@ -60,6 +60,10 @@ export interface TestUse {
 /** The tests of one Rust package a change reaches. Cargo runs them, not a file. */
 export interface ChangedRustPackage {
   name: string;
+  /** Its folder, which tells it from a package of the same name in another project. */
+  directory: string;
+  /** The folder its command runs in. */
+  workspace: string;
   command: string;
   via: string;
   /** The dependency that changed, when `via` is a shared manifest or lock file. */
@@ -67,8 +71,10 @@ export interface ChangedRustPackage {
   /** It only stands for its workspace, whose settings changed. */
   sample?: true;
   hasTests: boolean;
+  /** It has documentation examples, which `cargo nextest` leaves out. */
+  doctests?: true;
   /** Packages of the repository that depend on it. */
-  dependents: string[];
+  dependents: Array<{ name: string; directory: string }>;
 }
 
 export interface ChangeTestScan {
@@ -91,6 +97,8 @@ export interface ChangeTestScan {
   rust?: ChangedRustPackage[];
   /** Test setup the change edits, with how many packages and tests start with it. */
   setup?: Array<{ file: string; packages: number; tests: number }>;
+  /** What the scan could not read or place, in sentences for the result. */
+  unread?: string[];
   /** Changed packages no manifest of the repository names, by lock file. */
   indirect?: Array<{ file: string; names: string[] }>;
   /** Quoted sentences found word for word in the project's instructions, with the file. */
@@ -171,9 +179,26 @@ export function scanChangeTests(
   const head = git(["rev-parse", "--verify", "HEAD^{commit}"]).trim();
   const mergeBase = git(["merge-base", input.baseRef, head]).trim();
   const changedFiles = changesBetween(mergeBase, head);
+  /** What changed since each earlier result; null when its commit is no longer an ancestor. */
+  const laterChanges = new Map(
+    input.since.map(({ headRef }) => {
+      const ancestor =
+        childProcess.spawnSync("git", ["merge-base", "--is-ancestor", headRef, head], {
+          cwd: root,
+          timeout: 30_000,
+        }).status === 0;
+      return [
+        headRef,
+        !ancestor ? null : headRef === head ? [] : changesBetween(headRef, head),
+      ] as const;
+    }),
+  );
   const tracer = importTracer(root, req, outOfTime);
   const { isHelperFile, isRepositoryFile } = tracer;
-  const python = pythonTracer(root, req, tracer);
+  const removed = [changedFiles, ...laterChanges.values()].flatMap((changes) =>
+    (changes ?? []).filter(({ deleted }) => deleted).map((change) => change.path),
+  );
+  const python = pythonTracer(root, req, tracer, removed);
   const rust = rustTracer(req, tracer);
   const settings = settingsReader(req, tracer, python, rust);
   const isPython = python.isPythonFile;
@@ -267,14 +292,19 @@ export function scanChangeTests(
       return [{ group: "changed", via: test, reason: "changed", distance: 0 }];
     }
     const uses = new Map<string, TestUse>();
+    // Kept by reason: a test that names a file always runs, one that imports it may not.
     const use = (via: string, reason: DirectTestReason, distance: number): void => {
-      const known = uses.get(via);
+      const known = uses.get(`${reason}\0${via}`);
       if (known && known.distance <= distance) return;
-      uses.set(via, { group: via, via, reason, distance });
+      uses.set(`${reason}\0${via}`, { group: via, via, reason, distance });
     };
     for (const file of ownFilesOf(test)) {
       const helper = file !== test;
-      if (helper && changed.has(file)) use(file, "imports", distanceTo(test, file, false));
+      // pytest loads a conftest for every test under it: that is test setup,
+      // unless a test imports it, which the loop below sees.
+      const implicit = path.posix.basename(file) === "conftest.py";
+      if (helper && !implicit && changed.has(file))
+        use(file, "imports", distanceTo(test, file, false));
       for (const dependency of dependenciesOf(file).deps) {
         if (changed.has(dependency)) {
           use(dependency, "imports", distanceTo(test, dependency, helper));
@@ -325,7 +355,7 @@ export function scanChangeTests(
       change.rustPackages,
       change.scripts,
       change.entryPoints,
-    ].some((part) => part.length > 0);
+    ].some((part) => part.length > 0) || change.unread === true;
 
   const manifestDirectories = new Set<string>(
     tracer.repositoryFiles
@@ -349,16 +379,28 @@ export function scanChangeTests(
   const uses = new Map<string, TestUse[]>();
   const addUse = (test: string, use: TestUse): void => {
     const known = uses.get(test);
-    if (known?.some((entry) => entry.group === use.group && entry.distance <= use.distance)) return;
+    if (
+      known?.some(
+        (entry) =>
+          entry.group === use.group &&
+          entry.reason === use.reason &&
+          entry.distance <= use.distance,
+      )
+    ) {
+      return;
+    }
     uses.set(test, [...(known ?? []), use]);
   };
 
   // A changed entry point concerns the tests of the file behind it.
-  const entryPoints = new Map<string, string>();
-  for (const change of settingsChanges) {
-    for (const file of change.entryPoints)
-      if (!changedSet.has(file)) entryPoints.set(file, change.file);
+  function entryPointsOf(changes: typeof settingsChanges, changed: Set<string>) {
+    const found = new Map<string, string>();
+    for (const change of changes) {
+      for (const file of change.entryPoints) if (!changed.has(file)) found.set(file, change.file);
+    }
+    return found;
   }
+  const entryPoints = entryPointsOf(settingsChanges, changedSet);
   const wanted = new Set([...changedSet, ...entryPoints.keys()]);
   // Only files are searched for; settings and prose say nothing about source code.
   const searchable = [...changedSet].filter(
@@ -405,23 +447,49 @@ export function scanChangeTests(
     }
   }
 
+  type Language = (typeof settingsChanges)[number]["language"];
+  const languageOf = (test: string): Language => (isPython(test) ? "python" : "javascript");
+  /**
+   * Whether a test takes its dependencies from the package in this folder, or
+   * did so before the change removed that package's manifest.
+   */
+  function dependsOn(test: string, directory: string, language: Language): boolean {
+    if (languageOf(test) !== language) return false;
+    const own = packageOf(test);
+    if (own === directory) return true;
+    const gone =
+      language === "python"
+        ? python.projectOf(`${directory}/x.py`) !== directory
+        : !manifestDirectories.has(directory);
+    return gone && test.startsWith(`${directory}/`) && `${directory}/`.startsWith(prefixOf(own));
+  }
+  const prefixOf = (directory: string): string => (directory === "." ? "" : `${directory}/`);
+
   // What a shared file changes decides which tests it concerns.
-  const dependencies = new Map<string, Map<string, string>>();
+  const dependencies = new Map<
+    string,
+    { directory: string; language: Language; names: Map<string, string> }
+  >();
   for (const change of settingsChanges) {
     for (const { name, directories } of change.dependencies) {
       for (const directory of directories) {
-        const known = dependencies.get(directory) ?? new Map<string, string>();
+        const key = `${change.language}\0${directory}`;
+        const known = dependencies.get(key) ?? {
+          directory,
+          language: change.language,
+          names: new Map<string, string>(),
+        };
         // The manifest that names it says more than the lock file.
-        if (!known.has(name) || path.posix.basename(change.file) === "package.json") {
-          known.set(name, change.file);
+        if (!known.names.has(name) || path.posix.basename(change.file) === "package.json") {
+          known.names.set(name, change.file);
         }
-        dependencies.set(directory, known);
+        dependencies.set(key, known);
       }
     }
   }
   /** Python packages are often imported under a name close to the one they install by. */
   const importName = (name: string): string => name.toLowerCase().replace(/[._]/g, "-");
-  for (const [directory, names] of dependencies) {
+  for (const { directory, language, names } of dependencies.values()) {
     const byImport = new Map([...names.keys()].map((name) => [importName(name), name]));
     const importedBy = (file: string): string | undefined =>
       dependenciesOf(file)
@@ -429,7 +497,7 @@ export function scanChangeTests(
         .find((name) => name !== undefined);
     for (const test of traced) {
       if (outOfTime()) break;
-      if (packageOf(test) !== directory) continue;
+      if (!dependsOn(test, directory, language)) continue;
       const own = ownFilesOf(test);
       let name = importedBy(test);
       let distance = 0;
@@ -449,7 +517,7 @@ export function scanChangeTests(
         distance = 3;
       }
       addUse(test, {
-        group: `dependency:${directory}`,
+        group: `dependency:${language}:${directory}`,
         via: names.get(name) ?? [...names.values()][0]!,
         reason: "dependency",
         distance: distance + Math.min(0.99, dependenciesOf(test).deps.length / 100),
@@ -457,25 +525,48 @@ export function scanChangeTests(
       });
     }
   }
+  const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Between the words of a command, or of a list of its words.
+  const GAP = "(?:[\"'`]?\\s*,\\s*\\[?\\s*[\"'`]|\\s+)";
+  /** Finds the first of these scripts or tasks a test names. */
+  function scriptFinder(scripts: string[]): (test: string) => string | undefined {
+    const plain = scripts.filter((name) => !/[:_-]/.test(name)).map(escape);
+    // `test` or `build` is in half of all files, so it counts only where a
+    // command runs it. A longer name says enough on its own.
+    const invoked =
+      plain.length > 0
+        ? new RegExp(
+            `\\b(?:(?:npm|pnpm|yarn|mise|turbo|nx|just|make|task)(?:${GAP}-[\\w=./@-]+(?:${GAP}[\\w./@-]+)?)*?|run(?:-script)?(?:${GAP}-[\\w=./@-]+)*)${GAP}(${plain.join("|")})(?![\\w:/-]|\\.\\w)`,
+          )
+        : null;
+    const long = scripts
+      .filter((name) => /[:_-]/.test(name))
+      .map((name) => ({
+        name,
+        pattern: new RegExp(`(?:["'\`\\s])${escape(name)}(?:["'\`\\s]|$)`),
+      }));
+    return (test) => {
+      const text = textOf(test);
+      return (
+        long.find(({ name, pattern }) => text.includes(name) && pattern.test(text))?.name ??
+        (invoked ? invoked.exec(text)?.[1] : undefined)
+      );
+    };
+  }
   for (const change of settingsChanges) {
-    // `test` or `build` is in half of all files, whatever it means there.
-    for (const script of change.scripts.filter((name) => /[:_-]/.test(name)).slice(0, 50)) {
-      for (const test of traced) {
-        const text = textOf(test);
-        const at = text.indexOf(script);
-        if (at < 0) continue;
-        const named = new RegExp(
-          `(?:["'\`\\s])${script.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:["'\`\\s]|$)`,
-        );
-        if (!named.test(text)) continue;
-        addUse(test, {
-          group: `script:${change.file}`,
-          via: change.file,
-          reason: "script",
-          distance: distanceTo(test, change.file, false),
-          name: script,
-        });
-      }
+    if (change.scripts.length === 0) continue;
+    const scriptIn = scriptFinder(change.scripts);
+    for (const test of traced) {
+      if (outOfTime()) break;
+      const name = scriptIn(test);
+      if (name === undefined) continue;
+      addUse(test, {
+        group: `script:${change.file}`,
+        via: change.file,
+        reason: "script",
+        distance: distanceTo(test, change.file, false),
+        name,
+      });
     }
   }
   const setup: NonNullable<ChangeTestScan["setup"]> = [];
@@ -488,6 +579,13 @@ export function scanChangeTests(
     (/(?:^|\/)\.?mise\.toml$/.test(file) || PYTHON_SETTING.test(file) === isPython(test)) &&
     directories.some((directory) => directory === "." || test.startsWith(`${directory}/`));
 
+  const unread: string[] = [];
+  /** Whether the project's rules let a test run on this machine: the first rule for it decides. */
+  function canRun(test: string): boolean {
+    const rule = runnerRules.find(({ globs }) => globs.some((glob: any) => glob.match(test)));
+    return rule?.command !== null;
+  }
+
   function addSamples(): void {
     for (const change of settingsChanges) {
       if (change.setup.length === 0) continue;
@@ -499,7 +597,8 @@ export function scanChangeTests(
               (folder) => folder === "." || `${entry.directory}/`.startsWith(`${folder}/`),
             ),
         );
-        for (const entry of reached.slice(0, 3)) changedPackage(entry.name, change.file, "sample");
+        // The list takes as many as it has places for and names the others.
+        for (const entry of reached) changedPackage(entry, change.file, "sample");
         const tests = rust.tests.filter((test) =>
           rust.packagesOf(test).some((entry) => reached.includes(entry)),
         );
@@ -513,17 +612,35 @@ export function scanChangeTests(
         byPackage.set(directory, [...(byPackage.get(directory) ?? []), test]);
       }
       let tests = 0;
-      for (const [directory, all] of byPackage) {
+      const browserSetup = /(?:^|\/)(?:playwright|cypress)[^/]*\.config\.[cm]?[jt]s$/.test(
+        change.file,
+      );
+      for (const [directory, every] of byPackage) {
+        const specs = every.filter(isBrowserSpec);
+        const others = every.filter((test) => !specs.includes(test));
+        // A browser test needs far more than another, so it stands for a
+        // package only when it is all there is or the setup is its own.
+        const all = browserSetup ? specs : every;
+        if (all.length === 0) {
+          byPackage.delete(directory);
+          continue;
+        }
         tests += all.length;
+        const candidates = (browserSetup || others.length === 0 ? specs : others).filter(canRun);
+        if (candidates.length === 0) {
+          unread.push(
+            `No test of ${directory === "." ? "the root package" : directory} can run here to stand for it, so nothing there checks the change to ${change.file}.`,
+          );
+          continue;
+        }
         // Spread over the package, so one folder does not stand for all of it.
-        const step = Math.max(1, Math.floor(all.length / 12));
-        all
+        const step = Math.max(1, Math.floor(candidates.length / 12));
+        candidates
           .filter((_, index) => index % step === 0)
           .slice(0, 12)
-          .filter((test) => !isBrowserSpec(test))
           .forEach((test, index) =>
             addUse(test, {
-              group: `setup:${directory}`,
+              group: `setup:${isPython(test) ? "python:" : ""}${directory}`,
               via: change.file,
               reason: "setup",
               distance: index,
@@ -537,16 +654,22 @@ export function scanChangeTests(
 
   // Cargo builds and runs tests by package.
   const rustPackages = new Map<string, ChangedRustPackage>();
-  const changedPackage = (name: string, via: string, kind?: "dependency" | "sample"): void => {
-    const target = rust.packages.find((entry) => entry.name === name);
-    if (!target || rustPackages.has(name)) return;
-    rustPackages.set(name, {
-      name,
+  const changedPackage = (
+    target: (typeof rust.packages)[number],
+    via: string,
+    kind?: "dependency" | "sample",
+  ): void => {
+    if (rustPackages.has(target.directory)) return;
+    rustPackages.set(target.directory, {
+      name: target.name,
+      directory: target.directory,
+      workspace: target.workspace,
       command: rust.commandOf(target),
       via,
       ...(kind ? { [kind]: true as const } : {}),
       hasTests: rust.hasTests(target),
-      dependents: rust.dependentsOf(target).map((entry) => entry.name),
+      ...(rust.hasDocumentationTests(target) ? { doctests: true as const } : {}),
+      dependents: rust.dependentsOf(target).map(({ name, directory }) => ({ name, directory })),
     });
   };
   for (const { path: file, deleted } of changedFiles) {
@@ -558,12 +681,16 @@ export function scanChangeTests(
       continue;
     }
     for (const target of rust.packagesOf(file)) {
-      changedPackage(target.name, file);
+      changedPackage(target, file);
       if (rust.hasTests(target)) used.add(file);
     }
   }
   for (const change of settingsChanges) {
-    for (const name of change.rustPackages) changedPackage(name, change.file, "dependency");
+    for (const target of rust.packages) {
+      if (change.rustPackages.includes(target.directory)) {
+        changedPackage(target, change.file, "dependency");
+      }
+    }
   }
 
   const untested = changedFiles
@@ -595,19 +722,24 @@ export function scanChangeTests(
   }
 
   const since = input.since.map(({ headRef, tests }) => {
-    const ancestor =
-      childProcess.spawnSync("git", ["merge-base", "--is-ancestor", headRef, head], {
-        cwd: root,
-        timeout: 30_000,
-      }).status === 0;
-    if (!ancestor) {
-      return { headRef, ancestor, changedFiles: [], globalChanges: [], affected: [] };
+    const changes = laterChanges.get(headRef);
+    if (!changes) {
+      return { headRef, ancestor: false, changedFiles: [], globalChanges: [], affected: [] };
     }
-    const later = headRef === head ? [] : changesBetween(headRef, head).map((file) => file.path);
+    const ancestor = true;
+    const later = changes.map((file) => file.path);
     const laterSet = new Set(later);
-    // A new version number or script changes no result.
-    const laterSettings = settingsBetween(headRef, later).filter(
+    const everySetting = settingsBetween(headRef, later);
+    // A script or an entry point concerns the tests that use it, below. A new
+    // version number changes no result.
+    const scripts = everySetting
+      .filter((change) => change.scripts.length > 0)
+      .map((change) => ({ file: change.file, nameIn: scriptFinder(change.scripts) }));
+    const laterEntries = entryPointsOf(everySetting, laterSet);
+    const laterUsed = new Set([...laterSet, ...laterEntries.keys()]);
+    const laterSettings = everySetting.filter(
       (change) =>
+        change.unread === true ||
         change.setup.length + change.dependencies.length + change.indirect.length > 0 ||
         change.rustPackages.length > 0,
     );
@@ -625,16 +757,28 @@ export function scanChangeTests(
           (change) =>
             startsWith(test, change.file, change.setup) ||
             // A package nobody names may be under any of those the tests use.
-            change.indirect.length > 0 ||
-            change.dependencies.some((entry) => entry.directories.includes(packageOf(test))),
+            (change.language === languageOf(test) &&
+              (change.unread === true || change.indirect.length > 0)) ||
+            change.dependencies.some((entry) =>
+              entry.directories.some((directory) => dependsOn(test, directory, change.language)),
+            ),
         );
         if (shared) {
           affected.push({ file: test, via: shared.file, reason: "shared-settings" });
           continue;
         }
-        const [use] = usesOf(test, laterSet);
+        const [use] = usesOf(test, laterUsed);
         if (use) {
-          affected.push({ file: test, via: use.via, reason: use.reason });
+          affected.push({
+            file: test,
+            via: laterEntries.get(use.via) ?? use.via,
+            reason: use.reason,
+          });
+          continue;
+        }
+        const script = scripts.find(({ nameIn }) => nameIn(test) !== undefined);
+        if (script) {
+          affected.push({ file: test, via: script.file, reason: "script" });
           continue;
         }
         const searched = ownFilesOf(test).flatMap(foldersSearchedBy);
@@ -643,9 +787,13 @@ export function scanChangeTests(
           affected.push({ file: test, via, reason: "searches" });
           continue;
         }
-        const reached = reaches(test, laterSet);
+        const reached = reaches(test, laterUsed);
         if (reached !== null) {
-          affected.push({ file: test, via: reached || null, reason: "reaches" });
+          affected.push({
+            file: test,
+            via: laterEntries.get(reached) ?? (reached || null),
+            reason: "reaches",
+          });
           continue;
         }
         // The test starts other programs or loads code by a computed name, so
@@ -684,6 +832,26 @@ export function scanChangeTests(
     const runner = !isTestFile(file) ? "other" : drivesBrowser(file) ? "browser" : "bun";
     return { file, package: directory, runner };
   }
+  const ruleText = (name: string): string | null => {
+    try {
+      const file = path.join(root, name);
+      return fs.statSync(file).size <= 262_144 ? fs.readFileSync(file, "utf8") : null;
+    } catch {
+      return null; // The project has no such file.
+    }
+  };
+  const rulesFile = ".orkestrator-change-tests.json";
+  const schedulerFile = ".orkestrator-test-scheduler.json";
+  const config = { rules: ruleText(rulesFile), scheduler: ruleText(schedulerFile) };
+  const runnerRules: Array<{ globs: any[]; command: unknown }> = [];
+  try {
+    for (const rule of JSON.parse(config.rules ?? "{}").runners ?? []) {
+      const globs = rule.files.map((pattern: string) => new (globalThis as any).Bun.Glob(pattern));
+      runnerRules.push({ globs, command: rule.command });
+    }
+  } catch {
+    // The list says that the rules could not be read.
+  }
   addSamples();
   const direct: ChangeTestScan["direct"] = [...uses].map(([file, all]) => {
     const sorted = [...all].sort((left, right) => left.distance - right.distance);
@@ -707,17 +875,6 @@ export function scanChangeTests(
       listed.push(target);
     }
   }
-  const ruleText = (name: string): string | null => {
-    try {
-      const file = path.join(root, name);
-      return fs.statSync(file).size <= 262_144 ? fs.readFileSync(file, "utf8") : null;
-    } catch {
-      return null; // The project has no such file.
-    }
-  };
-  const rulesFile = ".orkestrator-change-tests.json";
-  const schedulerFile = ".orkestrator-test-scheduler.json";
-  const config = { rules: ruleText(rulesFile), scheduler: ruleText(schedulerFile) };
   /** Tests the project's rules name, looked up so the list knows how to run them. */
   const ruled: string[] = [];
   try {
@@ -783,6 +940,12 @@ export function scanChangeTests(
     ...(tracer.repositoryFiles.some(isPython) ? (["python"] as const) : []),
     ...(rust.packages.length > 0 ? (["rust"] as const) : []),
   ];
+  for (const change of settingsChanges.filter((entry) => entry.unread === true)) {
+    unread.push(
+      `${change.file} changed in a way Orkestrator could not read, so nothing says which tests use what changed.`,
+    );
+  }
+  const problems = [...new Set([...unread, ...python.problems()])];
   const indirect = settingsChanges
     .filter((change) => change.indirect.length > 0)
     .map((change) => ({ file: change.file, names: change.indirect }));
@@ -797,6 +960,7 @@ export function scanChangeTests(
     ...(rustPackages.size > 0 ? { rust: [...rustPackages.values()] } : {}),
     ...(setup.length > 0 ? { setup } : {}),
     ...(indirect.length > 0 ? { indirect } : {}),
+    ...(problems.length > 0 ? { unread: problems } : {}),
     ...(quotes.length > 0 ? { quotes } : {}),
     browserTestCount: allTests.filter(isBrowserTest).length,
     bunProject: tracer.repositoryFiles.some((file) =>
@@ -825,10 +989,11 @@ const scanSource = `(input, req) => (${scanChangeTests.toString()})(input, req, 
   .join(", ")})`;
 
 /**
- * `bun -e` source: reads the gzipped base64 JSON input in argv[1] and prints
+ * `bun -e` source: reads the compressed base64 JSON input in argv[1] and prints
  * the scan. Script and input are compressed because both must fit in one shell
- * argument of 128 KiB inside a container.
+ * argument of 128 KiB inside a container. Brotli's window holds a whole list,
+ * so a path that is in it twice costs next to nothing.
  */
-export const CHANGE_TEST_SCAN_SCRIPT = `const unpack = (text) => require("node:zlib").gunzipSync(Buffer.from(text, "base64")).toString();
-const scan = (0, eval)(unpack("${gzipSync(scanSource).toString("base64")}"));
+export const CHANGE_TEST_SCAN_SCRIPT = `const unpack = (text) => require("node:zlib").brotliDecompressSync(Buffer.from(text, "base64")).toString();
+const scan = (0, eval)(unpack("${brotliCompressSync(scanSource).toString("base64")}"));
 process.stdout.write(JSON.stringify(scan(JSON.parse(unpack(process.argv[1])), require)));`;

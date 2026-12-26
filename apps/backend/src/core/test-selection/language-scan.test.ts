@@ -1,6 +1,7 @@
 /** The scan of Rust and Python projects. Neither tool has to be installed. */
 import { afterAll, describe, expect, test } from "bun:test";
-import { commit, found, removeRepositories, repositoryOf, scan } from "./scan-test-support.js";
+import { commit, found, git, removeRepositories, repositoryOf, scan } from "./scan-test-support.js";
+import { selectTests } from "./selection.js";
 
 afterAll(removeRepositories);
 
@@ -37,10 +38,12 @@ describe("a Rust workspace", () => {
     expect(result.rust).toEqual([
       {
         name: "core",
+        directory: "rust/core",
+        workspace: "rust",
         command: "cd rust && cargo test -p core",
         via: "rust/core/src/parse.rs",
         hasTests: true,
-        dependents: ["api"],
+        dependents: [{ name: "api", directory: "rust/api" }],
       },
     ]);
     expect(result).toMatchObject({ traced: ["rust"], untested: [], direct: [], testFileCount: 4 });
@@ -113,6 +116,88 @@ describe("a Rust workspace", () => {
       { file: "rust/core/tests/roundtrip.rs", via: "rust/core/src/parse.rs" },
     ]);
   });
+
+  test("an integration test with a harness of its own is a test", () => {
+    const { root } = repositoryOf({
+      "Cargo.toml": crate("solo", '[[test]]\nname = "golden"\nharness = false\n'),
+      "src/lib.rs": "pub fn solo() {}\n",
+      "tests/golden.rs": "fn main() {}\n",
+    });
+    commit(root, { "src/lib.rs": "pub fn solo() { }\n" });
+    expect(scan(root).rust).toMatchObject([{ name: "solo", hasTests: true }]);
+    commit(root, { "tests/golden.rs": "fn main() { }\n" });
+    expect(scan(root).files).toMatchObject([
+      { file: "tests/golden.rs", run: { args: ["--test", "golden"] } },
+    ]);
+  });
+
+  test("packages of one name in two projects are kept apart", () => {
+    const { root } = repositoryOf({
+      "a/Cargo.toml": crate("core"),
+      "a/src/lib.rs": UNIT,
+      "b/Cargo.toml": '[workspace]\nmembers = ["core", "api"]\n',
+      "b/core/Cargo.toml": crate("core"),
+      "b/core/src/lib.rs": UNIT,
+      "b/api/Cargo.toml": crate("api", '[dependencies]\ncore = { path = "../core" }\n'),
+      "b/api/src/lib.rs": UNIT,
+    });
+    commit(root, { "a/src/lib.rs": `${UNIT}// a\n`, "b/core/src/lib.rs": `${UNIT}// b\n` });
+    expect(
+      scan(root).rust!.map(({ command, dependents }) => [
+        command,
+        dependents.map(({ directory }) => directory),
+      ]),
+    ).toEqual([
+      ["cd a && cargo test -p core", []],
+      ["cd b && cargo test -p core", ["b/api"]],
+    ]);
+  });
+
+  test("a changed toolchain reaches every package it builds", () => {
+    const crates = ["one", "two", "three", "four", "five"];
+    const { root } = repositoryOf({
+      "Cargo.toml": `[workspace]\nmembers = ${JSON.stringify(crates)}\n`,
+      "rust-toolchain.toml": '[toolchain]\nchannel = "1.80"\n',
+      ...Object.fromEntries(
+        crates.flatMap((name) => [
+          [`${name}/Cargo.toml`, crate(name)],
+          [`${name}/src/lib.rs`, UNIT],
+        ]),
+      ),
+    });
+    commit(root, { "rust-toolchain.toml": '[toolchain]\nchannel = "1.81"\n' });
+    const result = scan(root);
+    expect(result.rust!.map(({ name, sample }) => [name, sample]).sort()).toEqual(
+      crates.map((name) => [name, true] as [string, true]).sort(),
+    );
+    expect(result.setup).toEqual([{ file: "rust-toolchain.toml", packages: 5, tests: 5 }]);
+  });
+
+  test("a test target that starts at src/main.rs does not take in the sources beside it", () => {
+    const { root } = repositoryOf({
+      "Cargo.toml": crate("tool", '[[test]]\nname = "cli"\npath = "src/main.rs"\n'),
+      "src/main.rs": `mod util;\n${UNIT}`,
+      "src/util.rs": UNIT,
+    });
+    commit(root, { "src/util.rs": `${UNIT}// changed\n` });
+    const result = scan(root, { listed: ["src/util.rs"] });
+    expect(result.direct).toEqual([]);
+    expect(result.rust).toMatchObject([{ command: "cargo test -p tool", via: "src/util.rs" }]);
+    expect(result.files).toMatchObject([{ file: "src/util.rs", run: { args: [] } }]);
+  });
+
+  test("documentation examples count only where Cargo runs them", () => {
+    const example = "//! ```\n//! assert!(true);\n//! ```\npub fn a() {}\n";
+    for (const [lib, runs] of [
+      ["", true],
+      ["[lib]\ndoctest = false\n", false],
+    ] as const) {
+      const { root } = repositoryOf({ "Cargo.toml": crate("doc", lib), "src/lib.rs": example });
+      commit(root, { "src/lib.rs": `${example}// changed\n` });
+      const [reached] = scan(root).rust!;
+      expect([reached!.hasTests, reached!.doctests === true]).toEqual([runs, runs]);
+    }
+  });
 });
 
 /** A package in `src/`, with a helper, a conftest and pytest set up in pyproject. */
@@ -161,6 +246,79 @@ describe("a Python project", () => {
       "svc/tests/test_other.py",
     ]);
     expect(result.untested).toEqual(["svc/src/svc/lonely.py"]);
+  });
+
+  test("a changed conftest is setup: many tests under it are sampled, not all listed", () => {
+    const many = Array.from({ length: 40 }, (_, index) => [
+      `svc/tests/test_many${index}.py`,
+      "def test_many():\n    pass\n",
+    ]);
+    const { root } = pythonProject(Object.fromEntries(many));
+    commit(root, { "svc/tests/conftest.py": "import os\n" });
+    const result = scan(root);
+    expect(new Set(result.direct.map(({ reason }) => reason))).toEqual(new Set(["setup"]));
+    expect(result.setup).toEqual([{ file: "svc/tests/conftest.py", packages: 1, tests: 43 }]);
+    expect(selectTests(result).tests).toHaveLength(3);
+  });
+
+  test("a deleted module lists the tests that still import it", () => {
+    const { root } = pythonProject();
+    git(root, "rm", "-q", "svc/src/svc/core.py");
+    commit(root, {});
+    expect(found(scan(root))).toEqual(["svc/tests/test_core.py: imports svc/src/svc/core.py"]);
+  });
+
+  test("a file the project's own pattern leaves out runs only when it is named", () => {
+    const { root } = pythonProject({
+      "svc/pyproject.toml":
+        '[project]\nname = "svc"\nversion = "1"\n[tool.pytest.ini_options]\npython_files = ["check_*.py"]\n',
+      "svc/tests/check_core.py": "from svc.core import core\n\ndef test_it():\n    core()\n",
+    });
+    commit(root, { "svc/src/svc/core.py": "def core():\n    return 2\n" });
+    const runs = new Map(scan(root).files.map(({ file, run }) => [file, run!]));
+    expect(runs.get("svc/tests/check_core.py")!.byDefault).toBe(true);
+    expect(runs.get("svc/tests/test_core.py")).toMatchObject({
+      byDefault: false,
+      uncollected: true,
+    });
+  });
+
+  test("a dependency group whose name uv refuses never reaches the command", () => {
+    const run = (group: string) => {
+      const { root } = pythonProject({
+        "svc/uv.lock": "version = 1\n",
+        "svc/pyproject.toml": `[project]\nname = "svc"\nversion = "1"\n[dependency-groups]\n"${group}" = ["pytest"]\n`,
+      });
+      commit(root, { "svc/src/svc/core.py": "def core():\n    return 2\n" });
+      const { files, unread } = scan(root);
+      return { command: files[0]!.run!.command, unread: unread?.join() ?? "" };
+    };
+    expect(run("test.all")).toEqual({
+      command: "uv run --group test.all pytest {files}",
+      unread: "",
+    });
+    const refused = run("x; touch owned #");
+    expect(refused.command).toBe("uv run pytest {files}");
+    expect(refused.unread).toContain("a group whose name uv does not accept");
+  });
+
+  test("a changed lock file reaches the members of its workspace that name the package", () => {
+    const lock = (httpx: string, deep: string) =>
+      `[[package]]\nname = "httpx"\nversion = "${httpx}"\n\n[[package]]\nname = "deep"\nversion = "${deep}"\n`;
+    const member = (name: string, dependency: string) =>
+      `[project]\nname = "${name}"\nversion = "1"\ndependencies = ["${dependency}"]\n`;
+    const { root } = repositoryOf({
+      "pyproject.toml": '[tool.uv.workspace]\nmembers = ["a", "b"]\n',
+      "uv.lock": lock("1.0", "1.0"),
+      "a/pyproject.toml": member("a", "httpx"),
+      "a/tests/test_a.py": "import httpx\n\ndef test_a():\n    pass\n",
+      "b/pyproject.toml": member("b", "attrs"),
+      "b/tests/test_b.py": "def test_b():\n    pass\n",
+    });
+    commit(root, { "uv.lock": lock("1.1", "1.1") });
+    const result = scan(root);
+    expect(found(result)).toEqual(["a/tests/test_a.py: dependency uv.lock"]);
+    expect(result.indirect).toEqual([{ file: "uv.lock", names: ["deep"] }]);
   });
 
   test("a project without pytest runs with unittest", () => {

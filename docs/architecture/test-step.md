@@ -220,7 +220,9 @@ plan and a record to save.
    validation worker, at most 30 commands a run. The rest waits for another run.
    A file runs with the project's `runners` rule, else the `testFilesCommand` an
    agent gave when it is for the file's language, else what the scan read from
-   the project (Cargo, pytest, unittest), else `bun test`.
+   the project (Cargo, pytest, unittest), else `bun test`. Cargo takes a package
+   or a target and no file, so a handed-over `cargo test {files}` is never used,
+   and a listed file with unit tests runs its whole package once.
 4. **Settle** (`settle.ts`). Writes results onto the entries. The exit status
    decides whether a command passed; the per-test results say which file a
    failure belongs to.
@@ -269,21 +271,29 @@ runs nothing of the project and needs no Rust or Python installed.
 
 | Change | Tests found |
 | --- | --- |
-| JavaScript or TypeScript file | Tests that are changed, import it or name its path |
-| Rust file (`rust-tracing.ts`) | The tests of its Cargo package, as one `cargo test -p <package>`, and a changed integration test by file. Packages that only depend on it are named as not covered |
-| Python module (`python-tracing.ts`) | Changed test files and those that import it, run with the project's own framework: pytest, or unittest when nothing points to pytest |
-| Any file in a folder a test searches (`source-search.ts`) | That test. It lists the folder's files and imports none of them |
-| `package.json` (`settings-change.ts`) | What changed in it decides. A version or description adds nothing. A script adds tests that name it. A dependency adds the nearest tests of the packages that use it |
-| `bun.lock`, `package-lock.json`, `Cargo.lock` and the like | The tests of the packages that use a dependency whose entry changed |
-| Test setup, runner or compiler settings | Tests that check the file itself, and up to 3 for each package it is setup for. The result says that a full run covers the rest |
+| JavaScript or TypeScript file | Tests that are changed, import it or name its path. A test that does both counts as naming it, so no limit cuts it |
+| Rust file (`rust-tracing.ts`) | The tests of its Cargo package, as one `cargo test -p <package>`, and a changed integration test by file. Packages that only depend on it are named as not covered. Packages are told apart by folder, since two projects may use one name |
+| Python module (`python-tracing.ts`) | Changed test files and those that import it, also when the change deletes it, run with the project's own framework: pytest, or unittest when nothing points to pytest |
+| Any file in a folder a test searches (`source-search.ts`) | That test. It lists the folder's files and imports none of them. The folder may be found from the test's own place or be named in the listing call, as in `readdirSync("src")` |
+| `package.json` (`settings-change.ts`) | What changed in it decides. A version or description adds nothing. A script adds tests that name it; one with a plain name such as `build` counts only where a command runs it (`npm run build`). An entry point adds the tests of the file behind it. A dependency adds the nearest tests of the packages that use it, in the same language. A new or deleted manifest counts as all its dependencies |
+| `bun.lock`, `package-lock.json`, `yarn.lock`, `uv.lock`, `Cargo.lock` and the like | The tests of the packages that use a dependency whose entry changed. A change to a lock file that cannot be read is named as not covered |
+| Test setup, runner or compiler settings, `conftest.py`, and what a test preload imports | Tests that check the file itself, and up to 3 for each package it is setup for. For Rust settings every package they reach, up to the limit below. The result says that a full run covers the rest, and names a package where no test can run to stand for it |
 
 Other languages are not traced; a changed file in one is named as not covered.
 So is any changed code file for which no test was found.
 
 A found test that a command on the list already runs is not run again
 (`command-coverage.ts`). That is read from the command's text, for Cargo, pytest,
-unittest, Bun, Vitest, Jest and a `test:files` task. A command with a name filter
-or a shell operator is unclear, and then the test runs as well.
+unittest, Bun, Vitest, Jest and a `test:files` task. A command with a name filter,
+an option the reader does not know or a shell operator is unclear, and then the
+test runs as well. The full suite stands for a test of another language only when
+its command names that language's tool or the project's `fullSuite` rule covers the
+file: `npm test` stands for no pytest file and no crate. `cargo nextest` leaves
+documentation examples out, so those run as `cargo test -p <package> --doc`.
+
+An earlier pass is run again when a later commit changes a file, script, entry
+point, dependency or setting the test uses, a folder it searches or a file its
+project rule watches.
 
 ### How long the list gets
 
@@ -311,13 +321,17 @@ Orkestrator finds are limited (`selection.ts`), nearest first:
 | Uses one changed file, or names a changed script | 25 for each file or script |
 | Uses a changed dependency | 25 for each package, 100 together |
 | Sample for changed test setup | 3 for each package, 100 together |
-| Rust packages that use a changed dependency | 20 |
+| Rust packages that use a changed dependency or setting | 20 together; the others are named |
+| Rust packages the change edits | None |
 | Changed by the branch, names a changed file's path, or searches its folder | None |
 
 Nearest means a test named after the file first, then by how many folders lie
 between the two; between equals the test that uses the fewest other files wins.
 Where a limit leaves tests out, the result says how many
-were left to a full run. A list over 1,500 entries keeps the nearest and says so.
+were left to a full run. Orkestrator's own finds stop where the list holds 1,500
+test files. Those asked for by name, also as a folder, and those with a result
+stay up to 6,000 (`CHANGE_TEST_LIMITS`); what is past that did not run and is a
+[gap](#test-gaps).
 
 Each list records how its tests came onto it (`notes`, "Where the tests came
 from") and what it does not cover (`notCovered`): browser tests, files whose
@@ -331,7 +345,8 @@ requested suite stays until it passes.
 Measured on 2026-12-26 with the 16 pull requests merged before this change
 (#3026 to #3041), each checked with an empty handed-over list, so only what
 Orkestrator adds is counted. "Before" is the check without these limits, on the
-same commits:
+same commits. The code review of this change then altered how several kinds of
+file are matched, and the counts were not taken again:
 
 | Pull request | Changed files | Test files before | Test files now | Whole project |
 | --- | --- | --- | --- | --- |
@@ -376,7 +391,7 @@ that cannot be read is reported in the notes.
 | `runners[]` | `files` globs and the `command` that runs them, with `{files}`; the first match wins. `command: null` with a `reason` for tests that cannot run here |
 | `checks[]` | Format, lint and type checks, run once per code state, beside those the agents hand over |
 | `documentation` | `files` globs that count as documentation and the `checks` they need |
-| `tests[]` | `when` globs, the test `files` to add when a changed file matches, and a `reason`. For tests that no import connects to the files they check. A test named here follows its rules alone and is not added for searching a folder |
+| `tests[]` | `when` globs, the test `files` to add when a changed file matches, and a `reason`. For tests that no import connects to the files they check. Both lists need an entry: a rule without `when` would watch nothing, so the file is refused. A test named here follows its rules alone and is not added for searching a folder |
 | `suites[]` | `when` globs and the `command` to add when a changed file matches |
 | `fullSuite` | The whole suite's `command`, the test files a run of it `covers`, and those it leaves out (`except`) |
 

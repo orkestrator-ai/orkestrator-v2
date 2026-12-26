@@ -15,7 +15,7 @@ export const NEAREST_TESTS = 25;
 export const SETUP_SAMPLE = 3;
 /** Tests a changed dependency or a changed setup adds at most, over all packages. */
 export const SHARED_TESTS = 100;
-/** Rust packages a shared manifest or lock file adds at most. */
+/** Rust packages a shared manifest, lock file or setting adds at most, beside the edited ones. */
 export const RUST_PACKAGES = 20;
 
 export interface SelectedTest {
@@ -71,15 +71,34 @@ export function selectTests(
   scan: Pick<ChangeTestScan, "direct" | "setup">,
   /** Tests a rule of the project decides about, so searching a folder adds none of them. */
   ruled: ReadonlySet<string> = new Set(),
+  /** Whether a test can run on its own here. One that cannot stands for no other. */
+  canRun: (file: string) => boolean = () => true,
 ): Selection {
+  // By reason as well: a test that names a changed file always runs, and one
+  // that imports it competes with the others that do.
   const groups = new Map<string, Array<{ file: string; use: TestUse }>>();
+  /** Setup and the packages it reaches, with whether a test there can stand for them. */
+  const sampled = new Map<string, { via: string; name: string; runs: boolean }>();
   for (const entry of scan.direct) {
     const uses = entry.uses ?? [
       { group: entry.via, via: entry.via, reason: entry.reason, distance: 0 },
     ];
     for (const use of uses) {
       if (use.reason === "searches" && ruled.has(entry.file)) continue;
-      groups.set(use.group, [...(groups.get(use.group) ?? []), { file: entry.file, use }]);
+      if (use.reason === "setup") {
+        const runs = canRun(entry.file);
+        const known = sampled.get(use.group);
+        sampled.set(use.group, {
+          via: use.via,
+          name: use.name ?? ".",
+          runs: runs || known?.runs === true,
+        });
+        if (!runs) continue;
+      }
+      const key = `${use.group}\0${use.reason}`;
+      const known = groups.get(key);
+      if (known) known.push({ file: entry.file, use });
+      else groups.set(key, [{ file: entry.file, use }]);
     }
   }
   const chosen = new Map<string, TestUse>();
@@ -151,6 +170,12 @@ export function selectTests(
   for (const setup of (scan.setup ?? []).filter(({ tests }) => tests > 0).slice(0, 3)) {
     left.push(
       `${setup.file} is setup for ${count(setup.tests, "test file")} in ${count(setup.packages, "package")}. The tests that check it and a small sample of the others run; a full run covers the rest.`,
+    );
+  }
+  const without = [...sampled.values()].filter(({ runs }) => !runs);
+  if (without.length > 0) {
+    left.push(
+      `No test of ${names(without.map(({ name }) => (name === "." ? "the root package" : name)))} can run on its own here, so none stands for the change to ${names([...new Set(without.map(({ via }) => via))])}.`,
     );
   }
   return {

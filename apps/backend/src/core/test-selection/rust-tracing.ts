@@ -19,6 +19,11 @@ export interface RustPackage {
   dependencies: string[];
   /** Those it takes from its workspace's own list. */
   inherited: string[];
+  /**
+   * The packages of this repository among its dependencies. Two projects may
+   * hold packages of one name, so a name alone does not say which.
+   */
+  local: RustPackage[];
 }
 
 export interface RustTracer {
@@ -31,6 +36,8 @@ export interface RustTracer {
   /** Whether a file is the root of an integration test, or a module only that test uses. */
   isIntegrationTest(file: string): boolean;
   hasTests(target: RustPackage): boolean;
+  /** Whether it has documentation examples, which `cargo nextest` leaves out. */
+  hasDocumentationTests(target: RustPackage): boolean;
   /** Runs every test of a package, from the repository root. */
   commandOf(target: RustPackage): string;
   /** Packages of the repository that depend on this one, at any distance. */
@@ -69,6 +76,10 @@ export function createRustTracer(
     targets: Map<string, { name: string; features: string[] }>;
     /** Folders outside its directory that it is built from. */
     outside: string[];
+    /** Whether Cargo runs its documentation examples: only a library's, unless turned off. */
+    documented: boolean;
+    /** Where a dependency given by path is, by its package name. */
+    paths: Map<string, string>;
   }
   const manifests = new Map<string, any>();
   for (const file of tracer.repositoryFiles) {
@@ -97,19 +108,31 @@ export function createRustTracer(
       if (above === ".") return directory;
     }
   }
-  function dependenciesIn(manifest: any): { all: string[]; inherited: string[] } {
+  function dependenciesIn(
+    manifest: any,
+    directory: string,
+    workspace: string,
+  ): { all: string[]; inherited: string[]; paths: Map<string, string> } {
     const all = new Set<string>();
     const inherited = new Set<string>();
+    const paths = new Map<string, string>();
+    const shared = manifests.get(workspace)?.workspace?.dependencies ?? {};
     const tables = [manifest, ...Object.values(manifest.target ?? {})] as any[];
     for (const table of tables) {
       for (const kind of ["dependencies", "dev-dependencies", "build-dependencies"]) {
         for (const [key, value] of Object.entries(table?.[kind] ?? {}) as [string, any][]) {
-          all.add(typeof value?.package === "string" ? value.package : key);
-          if (value?.workspace === true) inherited.add(key);
+          const own = value?.workspace !== true;
+          const entry = own ? value : shared[key];
+          const name = typeof entry?.package === "string" ? entry.package : key;
+          all.add(name);
+          if (!own) inherited.add(key);
+          if (typeof entry?.path === "string") {
+            paths.set(name, join(own ? directory : workspace, entry.path));
+          }
         }
       }
     }
-    return { all: [...all], inherited: [...inherited] };
+    return { all: [...all], inherited: [...inherited], paths };
   }
   const packages: Known[] = [];
   for (const [directory, manifest] of manifests) {
@@ -144,13 +167,19 @@ export function createRustTracer(
         list(manifest[kind]).map((entry) => entry?.path),
       ),
     ].filter((entry): entry is string => typeof entry === "string");
-    const { all, inherited } = dependenciesIn(manifest);
+    const workspace = workspaceOf(directory, manifest);
+    const { all, inherited, paths: localPaths } = dependenciesIn(manifest, directory, workspace);
     packages.push({
       name,
       directory,
-      workspace: workspaceOf(directory, manifest),
+      workspace,
       dependencies: all,
       inherited,
+      local: [],
+      paths: localPaths,
+      documented:
+        manifest.lib?.doctest !== false &&
+        (manifest.lib !== undefined || isRepositoryFile(join(directory, "src/lib.rs"))),
       targets,
       outside: [
         ...new Set(
@@ -161,6 +190,18 @@ export function createRustTracer(
         ),
       ],
     });
+  }
+
+  for (const entry of packages) {
+    for (const name of entry.dependencies) {
+      const named = packages.filter((other) => other !== entry && other.name === name);
+      const at = entry.paths.get(name);
+      const found =
+        named.find((other) => other.directory === at) ??
+        named.find((other) => other.workspace === entry.workspace) ??
+        (named.length === 1 ? named[0] : undefined);
+      if (found) entry.local.push(found);
+    }
   }
 
   const nearestCache = new Map<string, Known | null>();
@@ -188,6 +229,7 @@ export function createRustTracer(
   // its build script watches.
   const taken = new Map<string, Set<Known>>();
   const hasTest = new Set<string>();
+  const documentationTests = new Set<string>();
   const TEST =
     /#\[\s*(?:\w+\s*::\s*)*(?:test|rstest|test_case|quickcheck|wasm_bindgen_test|proptest)\b/;
   /** Whether a documentation comment holds an example Cargo runs. */
@@ -206,9 +248,17 @@ export function createRustTracer(
   }
   for (const file of rustFiles) {
     const text = read(file);
-    if (TEST.test(text) || (text.includes("```") && hasDocumentationTest(text))) hasTest.add(file);
-    if (!/#\[path|include|rerun-if-changed/.test(text)) continue;
     const owners = builtFrom(file);
+    if (TEST.test(text)) hasTest.add(file);
+    if (
+      text.includes("```") &&
+      owners.some((owner) => owner.documented) &&
+      hasDocumentationTest(text)
+    ) {
+      hasTest.add(file);
+      documentationTests.add(file);
+    }
+    if (!/#\[path|include|rerun-if-changed/.test(text)) continue;
     if (owners.length === 0) continue;
     const take = (directory: string, relative: string): void => {
       const target = join(directory, relative);
@@ -256,9 +306,16 @@ export function createRustTracer(
     for (const owner of packages) {
       const target = owner.targets.get(file);
       if (target) return { owner, ...target };
-      // `tests/api/users.rs` is a module of `tests/api/main.rs`.
+      // `tests/api/users.rs` is a module of `tests/api/main.rs`. Beside a root
+      // anywhere else, such as `src/main.rs`, lies code other targets share.
+      const dedicated = `${join(owner.directory, "tests")}/`;
       for (const [start, entry] of owner.targets) {
-        if (posix.basename(start) === "main.rs" && within(file, posix.dirname(start))) {
+        const folder = posix.dirname(start);
+        if (
+          posix.basename(start) === "main.rs" &&
+          folder.startsWith(dedicated) &&
+          within(file, folder)
+        ) {
           return file.endsWith(".rs") ? { owner, ...entry } : null;
         }
       }
@@ -269,9 +326,15 @@ export function createRustTracer(
   const quote = (value: string): string =>
     /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
   const testCommand = (target: RustPackage): string => `cargo test -p ${quote(target.name)}`;
-  const files = new Map<Known, string[]>();
+  // An integration test with a harness of its own has no `#[test]` in it.
+  for (const owner of packages) for (const file of owner.targets.keys()) hasTest.add(file);
+  const tested = new Set<Known>(packages.filter((owner) => owner.targets.size > 0));
+  const documented = new Set<Known>();
   for (const file of hasTest) {
-    for (const owner of builtFrom(file)) files.set(owner, [...(files.get(owner) ?? []), file]);
+    for (const owner of builtFrom(file)) {
+      tested.add(owner);
+      if (owner.documented && documentationTests.has(file)) documented.add(owner);
+    }
   }
 
   return {
@@ -279,8 +342,13 @@ export function createRustTracer(
     tests: [...hasTest].sort(),
     isTestFile: (file) => hasTest.has(file),
     packagesOf,
-    isIntegrationTest: (file) => targetOf(file) !== null,
-    hasTests: (target) => (files.get(target as Known)?.length ?? 0) > 0,
+    isIntegrationTest(file) {
+      const target = targetOf(file);
+      // A root among the sources may be a program of the package as well.
+      return target !== null && !within(file, join(target.owner.directory, "src"));
+    },
+    hasTests: (target) => tested.has(target as Known),
+    hasDocumentationTests: (target) => documented.has(target as Known),
     // The folder decides the toolchain and Cargo settings in force.
     commandOf: (target) =>
       `${target.workspace === "." ? "" : `cd ${quote(target.workspace)} && `}${testCommand(target)}`,
@@ -290,7 +358,7 @@ export function createRustTracer(
       for (let next = 0; next < queue.length; next += 1) {
         for (const entry of packages) {
           if (entry === target || found.has(entry)) continue;
-          if (!entry.dependencies.includes(queue[next]!.name)) continue;
+          if (!entry.local.includes(queue[next]!)) continue;
           found.add(entry);
           queue.push(entry);
         }
@@ -298,20 +366,15 @@ export function createRustTracer(
       return [...found];
     },
     reaches(target, file) {
-      const changed = new Set(packagesOf(file).map((entry) => entry.name));
       if (/(?:^|\/)(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?|\.cargo\/.*)$/.test(file)) {
         return true;
       }
-      const seen = new Set<string>([target.name]);
-      const queue: string[] = [target.name];
-      for (let next = 0; next < queue.length; next += 1) {
-        if (changed.has(queue[next]!)) return true;
-        for (const name of packages.find((entry) => entry.name === queue[next])?.dependencies ??
-          []) {
-          if (seen.has(name)) continue;
-          seen.add(name);
-          queue.push(name);
-        }
+      const changed = new Set<RustPackage>(packagesOf(file));
+      const seen = new Set<RustPackage>([target]);
+      // A set grows while it is walked, so this follows every dependency.
+      for (const entry of seen) {
+        if (changed.has(entry)) return true;
+        for (const dependency of entry.local) seen.add(dependency);
       }
       return false;
     },
@@ -331,6 +394,7 @@ export function createRustTracer(
             ]
           : [],
         byDefault: target === null || target.features.length === 0,
+        ...(target === null && documentationTests.has(file) ? { doctests: true as const } : {}),
       };
     },
   };

@@ -13,7 +13,14 @@ export type SourceSearch = (text: string, file: string) => string[];
 
 export function createSourceSearch(repositoryFiles: readonly string[]): SourceSearch {
   const directories = new Set<string>();
+  /** Folders a test may run from: a package's own, besides the repository's. */
+  const packages = new Set<string>();
   for (const file of repositoryFiles) {
+    const manifest =
+      /^(.+)\/(?:package\.json|pyproject\.toml|setup\.py|setup\.cfg|Pipfile|Cargo\.toml)$/.exec(
+        file,
+      );
+    if (manifest) packages.add(manifest[1]!);
     for (let end = file.lastIndexOf("/"); end > 0; end = file.lastIndexOf("/", end - 1)) {
       const directory = file.slice(0, end);
       if (directories.has(directory)) break;
@@ -22,7 +29,7 @@ export function createSourceSearch(repositoryFiles: readonly string[]): SourceSe
   }
   // Something that lists files, not only opens one it names.
   const LISTS =
-    /\b(?:readdir|readdirSync|opendir|opendirSync|globSync|scanSync|fast-?glob|globby|walkSync|rglob|iterdir|listdir|scandir)\b|\bnew\s+(?:Bun\.)?Glob\(|\bglob(?:\.glob)?\(|\.glob\(|\bos\.walk\(|["'`]ls-files["'`]|\bgit\s+(?:ls-files|grep)\b/;
+    /\b(?:readdir|readdirSync|opendir|opendirSync|globSync|scanSync|fast-?glob|globby|walkSync|rglob|iterdir|listdir|scandir)\b|\bnew\s+(?:Bun\.)?Glob\(|\bglob(?:\.i?glob)?\(|\.glob\(|\bos\.walk\(|["'`]ls-files["'`]|\bgit\s+(?:ls-files|grep)\b/;
   // Most tests name none of these, and a plain search is far quicker.
   const HINTS = [
     "readdir",
@@ -36,7 +43,8 @@ export function createSourceSearch(repositoryFiles: readonly string[]): SourceSe
     "ls-files",
     "git grep",
   ];
-  // It starts at the repository or at itself. A folder it made is not the source.
+  // It starts at the repository or at itself. A folder it made is not the
+  // source. A listing call given a folder's name needs none of these.
   const ANCHORED =
     /\bimport\.meta\.(?:dir|dirname|url|path)\b|\b__dirname\b|\b__file__\b|\bprocess\.cwd\(\)|\bos\.getcwd\(\)|\bPath\.cwd\(\)|["'`]ls-files["'`]|\bgit\s+(?:ls-files|grep)\b/;
   const LITERAL = /(["'`])((?:\.{1,2}\/)*[\w@.*{[-][^"'`\n\\$]*)\1/g;
@@ -119,17 +127,55 @@ export function createSourceSearch(repositoryFiles: readonly string[]): SourceSe
     return found.filter((folder) => directories.has(folder));
   }
 
+  const PLACE = "[\"'`]((?:\\.{1,2}\\/)*[\\w@.*{-][^\"'`\\n\\\\$]*)[\"'`]";
+  // Listing calls whose own argument is the folder, or a pattern that starts
+  // with it. A pattern searched for in a named folder says nothing alone.
+  const GIVEN = [
+    `\\b(?:readdir|readdirSync|opendir|opendirSync|walk|walkSync|listFiles)\\(\\s*${PLACE}`,
+    `\\bos\\.(?:walk|listdir|scandir)\\(\\s*${PLACE}`,
+    `\\bPath\\(\\s*${PLACE}\\s*\\)\\.(?:rglob|glob|iterdir|walk)\\(`,
+    `\\b(?:globSync|globby|fast-?[gG]lob|fg|glob|glob\\.i?glob)\\(\\s*\\[?\\s*${PLACE}(?![^;]{0,200}\\b(?:cwd|root_dir)\\b)`,
+    `\\bnew\\s+(?:Bun\\.)?Glob\\(\\s*${PLACE}\\s*\\)\\.scan(?:Sync)?\\(\\s*(?:\\)|["'\`]\\.["'\`]|\\{\\s*cwd:\\s*["'\`]\\.["'\`])`,
+  ].map((source) => new RegExp(source, "g"));
+
+  /** The folders a listing call names itself, from the repository or the test's own package. */
+  function given(text: string, file: string): string[] {
+    const from = [""];
+    for (let end = file.lastIndexOf("/"); end > 0; end = file.lastIndexOf("/", end - 1)) {
+      if (!packages.has(file.slice(0, end))) continue;
+      from.push(`${file.slice(0, end)}/`);
+      break;
+    }
+    const found: string[] = [];
+    for (const pattern of GIVEN) {
+      for (const match of text.matchAll(pattern)) {
+        const parts = match[1]!.split("/");
+        const glob = parts.findIndex((part) => /[*?{}[\]!]/.test(part));
+        const named = (glob < 0 ? parts : parts.slice(0, glob)).join("/");
+        for (const base of from) {
+          const folder = normalize(`${base}${named}`);
+          // The whole repository or package is no folder of its sources.
+          if (folder && `${folder}/` !== base && directories.has(folder)) found.push(folder);
+        }
+      }
+    }
+    return found;
+  }
+
   return (text, file) => {
     if (!HINTS.some((hint) => text.includes(hint))) return [];
-    if (!LISTS.test(text) || !ANCHORED.test(text)) return [];
-    const found = new Set<string>(listed(text, file));
-    for (const match of text.matchAll(LITERAL)) {
-      const folder = folderOf(match[2]!);
-      if (folder) found.add(folder);
-    }
-    for (const match of text.matchAll(JOINED)) {
-      const folder = folderOf(match[0].replace(/["'\s]/g, "").replaceAll(",", "/"));
-      if (folder) found.add(folder);
+    if (!LISTS.test(text)) return [];
+    const found = new Set<string>(given(text, file));
+    if (ANCHORED.test(text)) {
+      for (const folder of listed(text, file)) found.add(folder);
+      for (const match of text.matchAll(LITERAL)) {
+        const folder = folderOf(match[2]!);
+        if (folder) found.add(folder);
+      }
+      for (const match of text.matchAll(JOINED)) {
+        const folder = folderOf(match[0].replace(/["'\s]/g, "").replaceAll(",", "/"));
+        if (folder) found.add(folder);
+      }
     }
     // A folder inside another one that is searched adds nothing.
     return [...found].filter(

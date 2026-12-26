@@ -195,6 +195,14 @@
       "reason": "It searches the backend for Docker calls as root"
     },
     {
+      "when": ["apps/backend/src/**/*.ts"],
+      "files": [
+        "apps/backend/src/core/storage/writer-guards-raw.test.ts",
+        "apps/backend/src/core/storage/writer-guards.test.ts"
+      ],
+      "reason": "It searches the backend for writes to stored state"
+    },
+    {
       "when": ["apps/backend/src/core/**/*.test.ts"],
       "files": ["tests/unit/mcp-fixture-cleanup.test.ts"],
       "reason": "It searches the backend's tests for a dropped cleanup"
@@ -325,6 +333,19 @@
         "tests/unit/test-tiers.test.ts"
       ],
       "reason": "It checks which tests each tier and task runs"
+    },
+    {
+      "when": ["{apps,bridges,packages,tests,e2e}/**/*.test.{ts,tsx}"],
+      "files": ["tests/unit/root-test-sets.test.ts", "tests/unit/test-contention-classes.test.ts"],
+      "reason": "It checks the lists of test files against the files that exist"
+    },
+    {
+      "when": [
+        "apps/web/src/lib/{data-saving-policy,native-session-read-policy}.ts",
+        ".github/workflows/ci.yml"
+      ],
+      "files": ["tests/unit/ci-shard-inputs.test.ts"],
+      "reason": "It checks which files outside a CI shard its tests read"
     },
     {
       "when": ["**/bunfig.toml", "tests/*.ts", "bridges/pi-bridge/src/testing/test-isolation.ts"],

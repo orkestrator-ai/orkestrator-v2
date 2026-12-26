@@ -42,7 +42,7 @@ import {
   SCHEDULER_RULES_FILE,
   type ChangeTestConfig,
 } from "./config.js";
-import { commandCovers, filesCommandFits } from "./command-coverage.js";
+import { commandCovers, filesCommandFits, fullSuiteCovers } from "./command-coverage.js";
 import type { ChangeTestScan } from "./scanner.js";
 import { howChosen, RUST_PACKAGES, selectTests, type SelectedTest } from "./selection.js";
 import { leftOutSuiteNote, suiteFailureReason } from "./settle.js";
@@ -87,9 +87,10 @@ export interface CheckedTestList {
 
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
-/** One spelling per command, as a hand-over trims it, so a copy is still recognised. */
-const commandKey = (command: string): string =>
-  command.replace(/\s+/g, " ").trim().replace(/^\.\//, "");
+/** One spelling per command. `./gradlew` and `gradlew` are two programs. */
+const commandKey = (command: string): string => command.replace(/\s+/g, " ").trim();
+/** What a refusal goes by: another spelling of a refused command stays refused. */
+const refusalKey = (command: string): string => commandKey(command).replace(/^\.\//, "");
 const short = (sha: string | undefined): string => (sha ?? "an earlier commit").slice(0, 9);
 
 function names(files: readonly string[], shown = 5): string {
@@ -349,9 +350,9 @@ export function checkTestList(input: {
   ];
   // All of them, also those the list names together. A refused command stays
   // refused, whoever else names it and as what, unless the project declares it.
-  const denied = new Set(refusedChecks.map(({ text, command }) => commandKey(command ?? text)));
+  const denied = new Set(refusedChecks.map(({ text, command }) => refusalKey(command ?? text)));
   const isDenied = (command: string): boolean =>
-    denied.has(commandKey(command)) && !declaredCommands.has(command);
+    denied.has(refusalKey(command)) && !declaredCommands.has(command);
 
   const handedOver = handovers.reduce(
     (merged, { list }) => mergeSubmissions(merged, list),
@@ -473,7 +474,7 @@ export function checkTestList(input: {
   ): ChangeTestItem => {
     const key = `${kind}\0${target}`;
     const existing =
-      (kind !== "file" && isDenied(target) ? refused.get(commandKey(target)) : undefined) ??
+      (kind !== "file" && isDenied(target) ? refused.get(refusalKey(target)) : undefined) ??
       known.get(key);
     if (existing) {
       // Asked for by name it is a requested entry, whatever listed it first, and
@@ -538,8 +539,19 @@ export function checkTestList(input: {
     commandRunnerFor(file, config) !== undefined ||
     (submission.testFilesCommand !== null &&
       filesCommandFits(submission.testFilesCommand, described.get(file))) ||
+    // One that does not exist is reported as missing. The scan reads how to run
+    // it once it is there.
+    (missing.has(file) &&
+      ((file.endsWith(".py") && scan.traced?.includes("python") === true) ||
+        (file.endsWith(".rs") && scan.traced?.includes("rust") === true))) ||
     described.get(file)?.run !== undefined ||
     (scan.bunProject && described.get(file)?.runner === "bun");
+  /** Whether a found test would run, without putting it on the list. */
+  const canRun = (file: string): boolean => {
+    const waived = runnerFor(file, config)?.command === null;
+    const waivedBefore = !baseConfig || runnerFor(file, baseConfig)?.command === null;
+    return runnable(file) && !(waived && waivedBefore);
+  };
   const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
     const forbidden = unrunnableReason(file);
     if (forbidden) {
@@ -636,20 +648,38 @@ export function checkTestList(input: {
   function addRustPackages(): void {
     const reached = scan.rust ?? [];
     const withTests = reached.filter((entry) => entry.hasTests);
-    const running = withTests.slice(0, RUST_PACKAGES);
+    // An edited package always runs. The limit is for those a shared file reaches.
+    const edited = withTests.filter((entry) => !entry.dependency && !entry.sample);
+    const shared = [
+      ...withTests.filter((entry) => entry.dependency),
+      ...withTests.filter((entry) => entry.sample),
+    ];
+    const running = [...edited, ...shared.slice(0, RUST_PACKAGES)];
     for (const entry of running) {
-      const file: ChangeTestScan["files"][number] = {
+      const file = (doctests: boolean): ChangeTestScan["files"][number] => ({
         file: entry.via,
         package: entry.name,
         runner: "cargo",
         run: {
-          command: entry.command.replace(/^cd \S+ && /, ""),
-          cwd: /^cd (\S+) && /.exec(entry.command)?.[1] ?? ".",
+          command: entry.command.replace(/^cd .+? && (?=cargo )/, ""),
+          cwd: entry.workspace,
           args: [],
           byDefault: true,
+          ...(doctests ? { doctests: true } : {}),
         },
-      };
-      if (coveringCommand(file, items, config, isFullSuite)) continue;
+      });
+      const covered = (doctests: boolean): boolean =>
+        coveringCommand(file(doctests), items, config, isFullSuite) !== undefined;
+      if (covered(entry.doctests === true)) continue;
+      if (entry.doctests && covered(false)) {
+        add(
+          "command",
+          `${entry.command} --doc`,
+          "orkestrator",
+          `A listed command runs the tests of the Rust package ${entry.name}, but not its documentation examples.`,
+        );
+        continue;
+      }
       add(
         "command",
         entry.command,
@@ -661,21 +691,26 @@ export function checkTestList(input: {
             : `The change edits the Rust package ${entry.name} (${entry.via}).`,
       );
     }
-    if (withTests.length > running.length) {
+    const rest = shared.slice(RUST_PACKAGES);
+    if (rest.length > 0) {
       notCovered.push(
-        `${withTests.length - running.length} more Rust packages use a dependency the change moves. They are left to a full run.`,
+        `${rest.length} more Rust ${rest.length === 1 ? "package uses" : "packages use"} a dependency or a setting the change moves: ${names(
+          rest.map((entry) => entry.name),
+          20,
+        )}. They are left to a full run.`,
       );
     }
-    const runningNames = new Set(running.map((entry) => entry.name));
-    const dependents = new Set(
+    const runs = new Set(running.map((entry) => entry.directory));
+    const dependents = new Map(
       reached
         .filter((entry) => !entry.dependency && !entry.sample)
         .flatMap((entry) => entry.dependents)
-        .filter((name) => !runningNames.has(name)),
+        .filter(({ directory }) => !runs.has(directory))
+        .map(({ directory, name }) => [directory, name] as const),
     );
     if (dependents.size > 0 && !fullSuiteRuns()) {
       notCovered.push(
-        `Rust packages that only depend on the changed ones were not tested: ${names([...dependents])}.`,
+        `Rust packages that only depend on the changed ones were not tested: ${names([...dependents.values()])}.`,
       );
     }
   }
@@ -697,7 +732,7 @@ export function checkTestList(input: {
   for (const { text, why, commands } of refusals) {
     const target = clip(text, limits.command);
     const item = add("command", target, "orkestrator", TICKET_REASON);
-    for (const command of commands) refused.set(commandKey(command), item);
+    for (const command of commands) refused.set(refusalKey(command), item);
     item.ticket = true;
     delete item.rerunReason;
     delete item.runId;
@@ -759,7 +794,7 @@ export function checkTestList(input: {
   if (!documentationOnly || strict) addRequestedSuite();
   const selected = documentationOnly
     ? { tests: [], left: [] }
-    : selectTests(scan, new Set(config.tests.flatMap((rule) => rule.files)));
+    : selectTests(scan, new Set(config.tests.flatMap((rule) => rule.files)), canRun);
   if (!documentationOnly) {
     for (const test of selected.tests) addFile(test.file, "orkestrator", test.reason);
     addRuledTests();
@@ -783,6 +818,7 @@ export function checkTestList(input: {
     }
     addRustPackages();
     if (!fullSuiteRuns()) notCovered.push(...selected.left);
+    notCovered.push(...(scan.unread ?? []));
     for (const { file, names: changedNames } of scan.indirect ?? []) {
       notCovered.push(
         `${file} changes packages that no package of this project names (${names(changedNames)}), so nothing says which tests use them.`,
@@ -884,7 +920,7 @@ export function checkTestList(input: {
     );
   }
 
-  shortenLongList(items, notCovered);
+  const unlisted = shortenLongList(items, notCovered);
   coverByCommands(items, described, config, isFullSuite);
 
   for (const item of items) {
@@ -1036,6 +1072,11 @@ export function checkTestList(input: {
       item.gap = item.detail;
     }
   }
+  if (unlisted > 0) {
+    const why = `The list names ${unlisted.toLocaleString("en-US")} more test files than a record holds, and those did not run. Name a command that runs them instead.`;
+    notCovered.unshift(why);
+    if (strict) listGap ??= why;
+  }
   if (strict) {
     for (const item of items) {
       if (item.kind === "file" && ownWaivers.has(item.target)) item.waived = true;
@@ -1105,24 +1146,40 @@ function howListed(items: ChangeTestItem[], found: readonly SelectedTest[]): str
   return parts.length > 0 ? `Where the tests came from: ${parts.join(", ")}.` : undefined;
 }
 
-/** A list past the record's bound keeps the nearest tests, and says so. */
-function shortenLongList(items: ChangeTestItem[], notCovered: string[]): void {
+/**
+ * A long list keeps the nearest of the tests Orkestrator found. What was asked
+ * for by name and what has a result stays, up to what a record can hold at all.
+ * Returns how many requested tests are past that, which is a gap.
+ */
+function shortenLongList(items: ChangeTestItem[], notCovered: string[]): number {
+  const { items: found, requestedItems } = CHANGE_TEST_LIMITS;
   const files = items.filter((item) => item.kind === "file");
-  const over = files.length - CHANGE_TEST_LIMITS.items;
-  if (over <= 0) return;
-  // Tests the agent named, those a rule asks for and results already recorded
-  // stay. The rest was added nearest first.
-  const rank = (item: ChangeTestItem): number =>
-    item.status !== "pending" ? 0 : item.addedBy !== "orkestrator" ? 1 : 2;
-  const dropped = new Set(
-    [...files].sort((left, right) => rank(left) - rank(right)).slice(CHANGE_TEST_LIMITS.items),
-  );
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (dropped.has(items[index]!)) items.splice(index, 1);
+  // Found and not run yet, nearest first.
+  const isOwn = (item: ChangeTestItem): boolean =>
+    item.addedBy === "orkestrator" &&
+    item.ticket !== true &&
+    item.status === "pending" &&
+    item.headRef === undefined;
+  const own = files.filter(isOwn);
+  const nearest = own.splice(0, Math.max(0, found - (files.length - own.length)));
+  // Results first, so a repair never loses the failure it has to answer for.
+  const rank = (item: ChangeTestItem): number => (item.headRef === undefined ? 1 : 0);
+  const over = files
+    .filter((item) => !isOwn(item))
+    .sort((left, right) => rank(left) - rank(right))
+    .slice(requestedItems);
+  if (own.length > 0) {
+    notCovered.push(
+      `The change needs more tests than a list holds, so the ${nearest.length.toLocaleString("en-US")} nearest that Orkestrator found run and ${own.length.toLocaleString("en-US")} are left to a full run.`,
+    );
   }
-  notCovered.push(
-    `The change needs more tests than a list holds, so the ${CHANGE_TEST_LIMITS.items.toLocaleString("en-US")} nearest run and ${over} are left to a full run.`,
-  );
+  const dropped = new Set([...own, ...over]);
+  if (dropped.size > 0) {
+    const kept = items.filter((item) => !dropped.has(item));
+    items.length = 0;
+    for (const item of kept) items.push(item);
+  }
+  return over.length;
 }
 
 /** The waiting command that runs this file anyway. */
@@ -1140,11 +1197,9 @@ function coveringCommand(
         !matchesAny(file.file, config.fullSuite.except)
       );
     }
-    const covers = commandCovers(item.target, file);
-    // A full suite whose text says nothing runs every test, except in a browser.
     return isFullSuite(item.target)
-      ? (covers ?? ["bun", "python", "cargo"].includes(file.runner))
-      : covers === true;
+      ? fullSuiteCovers(item.target, file)
+      : commandCovers(item.target, file) === true;
   });
 }
 

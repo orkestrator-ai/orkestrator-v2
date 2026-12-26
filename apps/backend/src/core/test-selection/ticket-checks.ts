@@ -343,18 +343,36 @@ function looseChecks(text: string): string[] {
   return body ? [body] : [];
 }
 
+const SUITE =
+  "(?:(?:the|our)\\s+)?(?:project['’]s\\s+)?(?:(?:full|whole|entire|complete)\\s+(?:(?:project|repository|automated|regression)\\s+)?(?:tests?[- ]?)?suite|all\\s+(?:of\\s+)?(?:(?:the|our)\\s+)?(?:project['’]s\\s+)?(?:automated\\s+)?tests|every\\s+(?:automated\\s+)?test)\\b";
+/** "Run the full suite", as a sentence of its own. */
+const RUN_SUITE = new RegExp(
+  `(?:^|[.;]\\s+)(?:(?:please|then|and|also|finally|lastly|now)[,:]?\\s+)*(?:re-?run|run|execute)\\s+${SUITE}(.*)$`,
+  "i",
+);
+/** "The full suite passes", or the suite by its name alone. */
+const SUITE_PASSES = new RegExp(
+  `^(?:(?:confirm|check|verify|ensure|make\\s+sure)\\s+(?:that\\s+)?)?${SUITE}(?:\\s+(?:(?:still|must|should|has\\s+to|have\\s+to|needs?\\s+to|will|all|is|are|be)\\s+)*(?:pass(?:es|ing)?|green|succeeds?|runs?)\\b(.*)|\\s*[.!]?)$`,
+  "i",
+);
+/** What follows holds the request to a part: a folder, a file, a topic. */
+const SCOPED =
+  /^\s+(?:that|which|whose|with|about|using|touching|covering|related|named|matching)\b|\b(?:in|for|of|under|from|inside|within|covering|matching|against)\s+(?!(?:this|the)\s+(?:change|branch|commit|ticket|pull\s+request|pr|repository|repo|project)\b)|[\w-]\/[\w-]|\.(?:[cm]?[jt]sx?|py|rs|go|rb)\b/i;
+
 /**
  * Whether a line asks for the whole test suite in words: "Run the full test
- * suite". One with a condition or a "not" in it is left for the agent, who
- * knows whether it applies.
+ * suite", "All tests pass". One with a condition or a "not" in it, one about a
+ * part of the tests and one that only speaks of the suite is left for the
+ * agent, who knows whether it applies.
  */
 function asksForFullSuite(line: string): boolean {
+  const text = line.replace(/[*_`]/g, "").trim();
+  const found = RUN_SUITE.exec(text) ?? SUITE_PASSES.exec(text);
   return (
-    /\b(?:full|whole|entire|complete)\s+(?:[\w-]+\s+){0,2}(?:test[- ]?)?suite\b|\ball\s+(?:of\s+)?(?:the\s+)?(?:project's\s+)?tests\b|\bevery\s+test\b/i.test(
-      line,
-    ) &&
+    found !== null &&
+    !SCOPED.test(found[1] ?? "") &&
     !/\b(?:no|not|never|without|cannot|if|when|unless|only|except|instead|rather|avoid|skip|nightly)\b|n['’]t\b/i.test(
-      line,
+      text,
     )
   );
 }

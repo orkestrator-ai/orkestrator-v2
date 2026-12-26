@@ -189,8 +189,45 @@ describe("checking a handed-over list", () => {
     expect(targets(state)).toContain("src/app.test.ts");
     expect(targets(state)).toHaveLength(1_500);
     expect(state.notCovered.join()).toContain(
-      "the 1,500 nearest run and 101 are left to a full run",
+      "the 1,499 nearest that Orkestrator found run and 101 are left to a full run",
     );
+    expect(isChangeTestState(state)).toBe(true);
+  });
+
+  test("a folder a step names keeps every test in it, however many there are", () => {
+    const files = Array.from({ length: 1_501 }, (_, index) => `src/t${index}.test.ts`);
+    const { state } = checkTestList({
+      state: handed(list(["src"])),
+      scan: scanOf(
+        {
+          directories: [{ path: "src", files }],
+          direct: [{ file: "lib/found.test.ts", via: "src/app.ts", reason: "imports" }],
+        },
+        [...files, "lib/found.test.ts"],
+      ),
+    });
+    expect(targets(state)).toEqual(files);
+    expect(state.notCovered.join()).toContain("1 are left to a full run");
+    expect(isChangeTestState(state)).toBe(true);
+    const planned = planTestRun({
+      state,
+      scan: scanOf({}, files),
+      config: parseChangeTestConfig(NO_RULES),
+      listDirectory: "lists",
+    })!;
+    const scheduled = [...planned.itemsByCommand.values()].flat();
+    const ids = state.items.filter(({ kind }) => kind === "file").map(({ id }) => id);
+    expect(ids.every((id) => scheduled.includes(id))).toBe(true);
+  });
+
+  test("tests past what a record can hold are a gap, never left out in silence", () => {
+    const files = Array.from({ length: 6_002 }, (_, index) => `src/t${index}.test.ts`);
+    const { state } = checkTestList({
+      state: handOverTests(newChangeTestState("required"), "build", list(["src"])),
+      scan: scanOf({ directories: [{ path: "src", files }] }, files),
+    });
+    expect(targets(state)).toHaveLength(6_000);
+    expect(state.listGap).toContain("names 2 more test files than a record holds");
     expect(isChangeTestState(state)).toBe(true);
   });
 

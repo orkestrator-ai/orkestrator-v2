@@ -19,8 +19,10 @@ import {
 export const CHANGE_TEST_LIMITS = Object.freeze({
   /** Entries an agent may submit. */
   submitted: 400,
-  /** Entries a checked list keeps; a longer one keeps the nearest tests. */
+  /** Test files a checked list grows to with those Orkestrator finds; the nearest stay. */
   items: 1_500,
+  /** Test files it keeps when they were asked for by name, as a folder may hold very many. */
+  requestedItems: 6_000,
   target: 1_024,
   command: 4_096,
   reason: 300,
@@ -464,8 +466,8 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
     (value.status === "listed" || value.status === "running" || value.status === "finished") &&
     optional(value.headRef, sha) &&
     Array.isArray(value.items) &&
-    // Suites and checks come on top of the bounded file list.
-    value.items.length <= limits.items + 100 &&
+    // Suites, checks and Rust packages come on top of the bounded file list.
+    value.items.length <= limits.requestedItems + limits.items &&
     value.items.every(isChangeTestItem) &&
     new Set(value.items.map((item) => item.id)).size === value.items.length &&
     optional(value.suiteFiles, uint) &&
@@ -501,7 +503,7 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
         record(entry) &&
         sha(entry.headRef) &&
         Array.isArray(entry.targets) &&
-        entry.targets.length <= limits.items + 100 &&
+        entry.targets.length <= limits.requestedItems + limits.items &&
         entry.targets.every((target) => filled(target, limits.command)),
     ) &&
     optional(value.listProblem, (entry) => text(entry, limits.note)) &&

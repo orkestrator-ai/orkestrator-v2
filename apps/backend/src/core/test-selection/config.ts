@@ -146,8 +146,11 @@ export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeT
       const name = `tests[${index}]`;
       const files = words(entry.files, `${name}.files`);
       if (files.length === 0) throw new Error(`${name}.files must name a test file`);
+      const when = words(entry.when, `${name}.when`);
+      // It would add nothing, and keep the tests it names from being found.
+      if (when.length === 0) throw new Error(`${name}.when must name the files it watches`);
       return {
-        when: words(entry.when, `${name}.when`),
+        when,
         files,
         ...(word(entry.reason) ? { reason: entry.reason } : {}),
       };

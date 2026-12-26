@@ -19,6 +19,10 @@ export interface TestFileRun {
   args: string[];
   /** Whether the command runs this file without naming any. */
   byDefault: boolean;
+  /** Set when a run of the folder it is in leaves it out, or may do so. */
+  uncollected?: true;
+  /** Set for a Rust file with documentation examples, which not every runner runs. */
+  doctests?: true;
 }
 
 export interface PythonTracer {
@@ -32,12 +36,16 @@ export interface PythonTracer {
   /** The directory of the project a file belongs to. */
   projectOf(file: string): string;
   runOf(test: string): TestFileRun;
+  /** What a project's settings hold that could not be used, in sentences. */
+  problems(): string[];
 }
 
 export function createPythonTracer(
   root: string,
   req: any,
   tracer: Pick<ImportTracer, "repositoryFiles" | "isRepositoryFile" | "readRepositoryText">,
+  /** Files the change removed. A test that still imports one of them has to run. */
+  removed: readonly string[] = [],
 ): PythonTracer {
   const fs = req("node:fs");
   const path = req("node:path");
@@ -65,7 +73,8 @@ export function createPythonTracer(
   const pythonFiles = tracer.repositoryFiles.filter(isPythonFile);
   /** Every directory with Python code under it. */
   const directories = new Set<string>();
-  for (const file of pythonFiles) {
+  const removedModules = new Set(removed.filter(isPythonFile));
+  for (const file of [...pythonFiles, ...removedModules]) {
     for (const directory of upwards(posix.dirname(file))) {
       if (directories.has(directory)) break;
       directories.add(directory);
@@ -80,6 +89,8 @@ export function createPythonTracer(
     sources: string[];
     testPaths: string[];
     testPatterns: string[];
+    /** Whether its settings leave out tests that lie in its test folders. */
+    narrowed: boolean;
     runner?: "pytest" | "unittest" | "django";
   }
   const projects = new Map<string, Project>();
@@ -157,6 +168,11 @@ export function createPythonTracer(
       ),
       testPaths: configured("testpaths").map((entry) => join(directory, entry)),
       testPatterns: configured("python_files"),
+      narrowed:
+        configured("norecursedirs").length > 0 ||
+        configured("addopts").some((option) =>
+          /^["']?(?:-[km]|--(?:ignore|ignore-glob|deselect|lf|last-failed)\b)/.test(option),
+        ),
     };
     projects.set(directory, project);
     return project;
@@ -261,10 +277,12 @@ export function createPythonTracer(
   }
   /** The file a module path names under a folder; a folder without one is a namespace. */
   function moduleAt(base: string): string | null {
-    for (const file of [`${base}.py`, join(base, "__init__.py")]) {
-      if (isRepositoryFile(file)) return file;
-    }
-    return null;
+    const files = [`${base}.py`, join(base, "__init__.py")];
+    return (
+      files.find((file) => isRepositoryFile(file)) ??
+      files.find((file) => removedModules.has(file)) ??
+      null
+    );
   }
   /** The path of a module without its extension, or null for one from outside. */
   function locate(statement: Statement, file: string): string | null {
@@ -276,7 +294,12 @@ export function createPythonTracer(
       return base.startsWith("..") ? null : base;
     }
     const bases = rootsFor(directory).map((entry) => join(entry, parts));
+    const present = (base: string): boolean => {
+      const file = moduleAt(base);
+      return file !== null && isRepositoryFile(file);
+    };
     return (
+      bases.find(present) ??
       bases.find((base) => moduleAt(base) !== null) ??
       bases.find((base) => base !== "." && directories.has(base)) ??
       null
@@ -389,16 +412,25 @@ export function createPythonTracer(
     return project.runner;
   }
   /** Where pytest is declared when the tool that runs it does not install it by default. */
-  function uvOptions(manifest: any): string {
+  const problems = new Set<string>();
+  function uvOptions({ manifest, directory }: Project): string {
+    // The name comes from the project's file and goes into a command.
+    const option = (kind: "group" | "extra", name: string): string => {
+      if (/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i.test(name)) return `--${kind} ${name} `;
+      problems.add(
+        `${join(directory, "pyproject.toml")} declares pytest under a ${kind} whose name uv does not accept, so its tests run without that ${kind}.`,
+      );
+      return "";
+    };
     const named = (groups: any): string | undefined =>
       Object.keys(groups ?? {}).find((group) =>
         words(groups[group]).some((entry) => /^pytest\b/.test(entry)),
       );
     if (words(manifest.project?.dependencies).some((entry) => /^pytest\b/.test(entry))) return "";
     const group = named(manifest["dependency-groups"]);
-    if (group) return group === "dev" ? "" : `--group ${group} `;
+    if (group !== undefined) return group === "dev" ? "" : option("group", group);
     const extra = named(manifest.project?.["optional-dependencies"]);
-    return extra ? `--extra ${extra} ` : "";
+    return extra === undefined ? "" : option("extra", extra);
   }
   const commands = new Map<string, string>();
   function commandOf(project: Project): string {
@@ -409,7 +441,7 @@ export function createPythonTracer(
     const holds = (name: string): boolean =>
       above.some((directory) => isRepositoryFile(join(directory, name)));
     const wrapper = holds("uv.lock")
-      ? `uv run ${runner === "pytest" ? uvOptions(project.manifest) : ""}`
+      ? `uv run ${runner === "pytest" ? uvOptions(project) : ""}`
       : holds("poetry.lock")
         ? "poetry run "
         : holds("pdm.lock")
@@ -443,6 +475,10 @@ export function createPythonTracer(
     const project = projectAt(projectOf(test));
     const command = commandOf(project);
     const relative = posix.relative(project.directory, test);
+    const patterns =
+      project.testPatterns.length > 0 ? project.testPatterns : ["test_*.py", "*_test.py"];
+    const collected =
+      !project.narrowed && patterns.some((pattern) => matches(posix.basename(test), pattern));
     return {
       command,
       cwd: project.directory,
@@ -451,8 +487,10 @@ export function createPythonTracer(
       ],
       byDefault:
         project.runner === "pytest" &&
+        collected &&
         (project.testPaths.length === 0 ||
           project.testPaths.some((entry) => test === entry || test.startsWith(`${entry}/`))),
+      ...(collected ? {} : { uncollected: true as const }),
     };
   }
 
@@ -464,5 +502,6 @@ export function createPythonTracer(
     conftestsOf,
     projectOf,
     runOf,
+    problems: () => [...problems],
   };
 }

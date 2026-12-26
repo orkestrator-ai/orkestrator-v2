@@ -104,10 +104,68 @@ describe("the full suite", () => {
     "Do not run the full suite",
     "Run the full suite only if a dependency changed",
     "The full suite runs nightly",
+    "Document how to run the full suite",
+    "All the tests in tests/unit/foo.test.ts pass",
+    "All tests for the sidebar pass",
+    "Run every test that imports the changed file",
   ])("a ticket line that sets a condition or says no does not ask: %s", (line) => {
     const ticket = ticketNamedChecks({ description: `## Checks\n- ${line}` });
     expect(ticket.fullSuite).toBeUndefined();
     expect(ticket.notRunnable.map(({ text }) => text)).toEqual([line]);
+  });
+
+  test.each(["All tests pass", "The whole suite must pass.", "Run all tests before the merge"])(
+    "a ticket line that asks in other words counts: %s",
+    (line) => {
+      expect(ticketNamedChecks({ description: `## Checks\n- ${line}` }).fullSuite).toBe(line);
+    },
+  );
+
+  test("a suite of one language stands for no test of another", () => {
+    const files = [bun("src/a.test.ts"), python("svc/test_a.py"), cargo("r/t.rs", "r", "t")];
+    const { state } = checkTestList({
+      state: required(
+        list([], {
+          tests: [command("npm test")],
+          fullSuiteCommand: "npm test",
+          fullSuiteRequest: FULL,
+        }),
+      ),
+      scan: scanOf({
+        files,
+        direct: files.map(({ file }) => ({ file, via: "src/app.ts", reason: "imports" as const })),
+        rust: [
+          {
+            name: "core",
+            directory: "core",
+            workspace: ".",
+            command: "cargo test -p core",
+            via: "core/src/lib.rs",
+            hasTests: true,
+            dependents: [],
+          },
+        ],
+      }),
+    });
+    expect(entry(state, "src/a.test.ts").coveredBy).toBe(entry(state, "npm test").id);
+    expect(entry(state, "svc/test_a.py").coveredBy).toBeUndefined();
+    expect(entry(state, "r/t.rs").coveredBy).toBeUndefined();
+    expect(targets(state, "command")).toEqual(["npm test", "cargo test -p core"]);
+  });
+
+  test("a command of another spelling is not taken for the suite", () => {
+    const { state } = checkTestList({
+      state: required(
+        list([], {
+          tests: [command("gradlew test")],
+          fullSuiteCommand: "./gradlew test",
+          fullSuiteRequest: FULL,
+        }),
+      ),
+      scan: scanOf(),
+    });
+    expect(targets(state, "command")).toEqual(["gradlew test", "./gradlew test"]);
+    expect(entry(state, "gradlew test").reason).toBe("Covers it.");
   });
 
   test("a test Build named still runs when Fix leaves it out", () => {
@@ -150,6 +208,36 @@ describe("choosing among the tests found", () => {
       ]),
     );
     expect(selectTests({ direct }).tests).toHaveLength(40);
+  });
+
+  test.each([0, 100])(
+    "a test that names the file runs beside the nearest that import it, at distance %d",
+    (distance) => {
+      const direct = [
+        ...Array.from({ length: 60 }, (_, index) =>
+          use(`src/t${index}.test.ts`, [{ distance: index + 1 }]),
+        ),
+        use("src/reads.test.ts", [{ reason: "names-path", distance }]),
+      ];
+      const { tests, left } = selectTests({ direct });
+      expect(tests).toHaveLength(26);
+      expect(tests.map(({ file }) => file)).toContain("src/reads.test.ts");
+      expect(left.join()).toContain("35 are left to a full run");
+    },
+  );
+
+  test("a test that cannot run here stands for no package, and the result says so", () => {
+    const direct = [
+      use("e2e/a.spec.ts", [
+        { group: "setup:e2e", via: "playwright.config.ts", reason: "setup", name: "e2e" },
+      ]),
+    ];
+    expect(selectTests({ direct }).tests).toHaveLength(1);
+    const { tests, left } = selectTests({ direct }, new Set(), () => false);
+    expect(tests).toEqual([]);
+    expect(left).toEqual([
+      "No test of e2e can run on its own here, so none stands for the change to playwright.config.ts.",
+    ]);
   });
 
   test("a rule of the project replaces the search for that test", () => {
@@ -249,6 +337,12 @@ describe("rules that tie tests to files", () => {
       scheduler: null,
     });
     expect(config.problem).toContain("tests[0].files must name a test file");
+    for (const when of [undefined, []]) {
+      const rules = JSON.stringify({ tests: [{ when, files: ["a.test.ts"] }] });
+      expect(parseChangeTestConfig({ rules, scheduler: null }).problem).toContain(
+        "tests[0].when must name the files it watches",
+      );
+    }
   });
 });
 
@@ -256,10 +350,12 @@ describe("Rust packages", () => {
   const rust = [
     {
       name: "core",
+      directory: "rust/core",
+      workspace: "rust",
       command: "cd rust && cargo test -p core",
       via: "rust/core/src/lib.rs",
       hasTests: true,
-      dependents: ["api"],
+      dependents: [{ name: "api", directory: "rust/api" }],
     },
   ];
   const changedFiles = [{ path: "rust/core/src/lib.rs", deleted: false }];
@@ -306,6 +402,146 @@ describe("Rust packages", () => {
       { command: "lint", cwd: "." },
       { command: "cargo test -p core --test api", cwd: "rust" },
     ]);
+  });
+});
+
+describe("many Rust packages, and what covers them", () => {
+  const entryOf = (index: number, fields: object = {}) => ({
+    name: `p${index}`,
+    directory: `p${index}`,
+    workspace: ".",
+    command: `cargo test -p p${index}`,
+    via: `p${index}/src/lib.rs`,
+    hasTests: true,
+    dependents: [],
+    ...fields,
+  });
+  const check = (rust: ChangeTestScan["rust"], tests: SubmittedTestList["tests"] = []) =>
+    checkTestList({
+      state: required(list([], { tests })),
+      scan: scanOf({ rust, traced: ["rust"], bunProject: false }),
+    }).state;
+
+  test("every edited package runs, and the limit names the others it leaves out", () => {
+    const edited = Array.from({ length: 21 }, (_, index) => entryOf(index));
+    expect(targets(check(edited), "command")).toHaveLength(21);
+    expect(check(edited).notCovered.join()).not.toContain("more Rust");
+    const shared = Array.from({ length: 22 }, (_, index) =>
+      entryOf(index + 21, index % 2 ? { dependency: true } : { sample: true }),
+    );
+    const state = check([...edited, ...shared]);
+    expect(targets(state, "command")).toHaveLength(41);
+    expect(state.notCovered.join()).toContain(
+      "2 more Rust packages use a dependency or a setting the change moves: p39, p41.",
+    );
+  });
+
+  test("a dependent of the same name in another project is still named", () => {
+    const rust = [
+      entryOf(1, { name: "api", directory: "a/api", workspace: "a" }),
+      entryOf(2, { dependents: [{ name: "api", directory: "b/api" }] }),
+    ];
+    expect(check(rust).notCovered.join()).toContain("not tested: api.");
+  });
+
+  test("nextest leaves the documentation examples, which then run on their own", () => {
+    const nextest = [command("cargo nextest run --workspace")];
+    expect(targets(check([entryOf(1)], nextest), "command")).toEqual([nextest[0]!.target]);
+    expect(targets(check([entryOf(1, { doctests: true })], nextest), "command")).toEqual([
+      nextest[0]!.target,
+      "cargo test -p p1 --doc",
+    ]);
+    const cargoTest = [command("cargo test --workspace")];
+    expect(targets(check([entryOf(1, { doctests: true })], cargoTest), "command")).toEqual([
+      cargoTest[0]!.target,
+    ]);
+  });
+
+  test("a workspace run of a project further down does not stand for the outer one", () => {
+    const tools = [command("cd tools && cargo test --workspace")];
+    expect(targets(check([entryOf(1)], tools), "command")).toEqual([
+      tools[0]!.target,
+      "cargo test -p p1",
+    ]);
+  });
+});
+
+describe("running Rust files", () => {
+  const unit = (file: string): Described => ({
+    file,
+    package: "rust",
+    runner: "cargo",
+    run: { command: "cargo test -p core {files}", cwd: "rust", args: [], byDefault: true },
+  });
+  const plan = (files: Described[], overrides: Partial<SubmittedTestList> = {}) => {
+    const { state } = checkTestList({
+      state: handed(
+        list(
+          files.map(({ file }) => file),
+          overrides,
+        ),
+      ),
+      scan: scanOf({ files, bunProject: false, traced: ["rust"] }),
+    });
+    const planned = planTestRun({
+      state,
+      scan: { head: "a".repeat(40), files },
+      config: parseChangeTestConfig(NO_RULES),
+      listDirectory: "lists",
+    })!;
+    return planned.plan.commands.slice(1).map(({ id, command, cwd }) => ({
+      command,
+      cwd,
+      settles: planned.itemsByCommand
+        .get(id)!
+        .map((item) => state.items.find((entry) => entry.id === item)!.target),
+    }));
+  };
+
+  test("a unit test runs its whole package, and the integration tests with it", () => {
+    const files = [
+      cargo("rust/core/tests/api.rs", "core", "api", "rust"),
+      ...Array.from({ length: 14 }, (_, index) => unit(`rust/core/src/m${index}.rs`)),
+    ];
+    expect(plan(files)).toEqual([
+      { command: "cargo test -p core", cwd: "rust", settles: files.map(({ file }) => file) },
+    ]);
+  });
+
+  test("a target that needs a feature keeps its own command", () => {
+    const gated = cargo("rust/core/tests/gated.rs", "core", "gated", "rust");
+    gated.run = { ...gated.run!, byDefault: false };
+    expect(plan([unit("rust/core/src/lib.rs"), gated]).map(({ command }) => command)).toEqual([
+      "cargo test -p core",
+      "cargo test -p core --test gated",
+    ]);
+  });
+
+  test("files of one integration test name its target once", () => {
+    const files = ["main", "users"].map((name) =>
+      cargo(`rust/core/tests/api/${name}.rs`, "core", "api", "rust"),
+    );
+    expect(plan(files).map(({ command }) => command)).toEqual(["cargo test -p core --test api"]);
+  });
+
+  test("a handed-over cargo command does not get a file's path", () => {
+    const file = cargo("rust/core/tests/api.rs", "core", "api", "rust");
+    expect(plan([file], { testFilesCommand: "cargo test {files}" })).toEqual([
+      { command: "cargo test -p core --test api", cwd: "rust", settles: [file.file] },
+    ]);
+  });
+
+  test.each([
+    ["tests/test_gone.py", "pytest {files}"],
+    ["core/tests/gone.rs", "cargo test {files}"],
+    ["core/tests/gone.rs", null],
+  ])("a missing %s is reported as missing, not as a file nobody can run", (file, given) => {
+    const { state, problem } = checkTestList({
+      state: handed(list([file], { testFilesCommand: given })),
+      scan: scanOf({ missing: [file], files: [], bunProject: false, traced: ["python", "rust"] }),
+    });
+    expect(problem).toBeUndefined();
+    expect(entry(state, file).detail).toBe("There is no such file in the repository.");
   });
 });
 
@@ -370,6 +606,8 @@ describe("running Python files", () => {
 describe("whether a command runs a file", () => {
   const unit = python("svc/tests/test_a.py", "svc");
   const crate = cargo("rust/core/tests/api.rs", "core", "api", "rust");
+  const passedOver = python("svc/tests/test_old.py", "svc");
+  passedOver.run = { ...passedOver.run!, byDefault: false, uncollected: true };
   test.each([
     ["pytest svc/tests", unit, true],
     ["cd svc && uv run pytest", unit, true],
@@ -378,6 +616,13 @@ describe("whether a command runs a file", () => {
     ["pytest svc/tests -k slow", unit, undefined],
     ["pytest svc/tests/test_a.py::test_one", unit, false],
     ["pytest svc/tests | tee out", unit, undefined],
+    ["pytest -ksmoke svc/tests", unit, undefined],
+    ["pytest -mslow svc/tests", unit, undefined],
+    ["pytest --some-plugin-option svc/tests", unit, undefined],
+    ["pytest -n4 -q --maxfail 1 svc/tests", unit, true],
+    ["cd svc && pytest", passedOver, undefined],
+    ["pytest svc/tests", passedOver, undefined],
+    ["pytest svc/tests/test_old.py", passedOver, true],
     ["python3 -m unittest svc/tests/test_a.py", unit, true],
     ["cd rust && cargo test --workspace", crate, true],
     ["cd rust && cargo test -p core --test api", crate, true],
@@ -387,6 +632,7 @@ describe("whether a command runs a file", () => {
     ["cd rust && cargo test -p core --lib", crate, undefined],
     ["cd rust && cargo nextest run --workspace", crate, true],
     ["cargo test --workspace", crate, false],
+    ["cd rust/tools && cargo test --workspace", crate, false],
     ["bun test ./src/a.test.ts", bun("src/a.test.ts"), true],
     ["mise run test:files -- src/a.test.ts src/b.test.ts", bun("src/a.test.ts"), true],
     ["bun test src/a", bun("src/a.test.ts"), undefined],

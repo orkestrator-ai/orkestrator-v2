@@ -134,7 +134,9 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   `source-search-rules` guard (`tests/source-guards/source-search-rules.ts`)
   fails for one without a rule and says what to add: the test's path under
   `files`, and under `when` the files it searches. A test that only looks like
-  one goes in `NOT_SEARCHING` there, with the reason.
+  one goes in `NOT_SEARCHING` there, with the reason. The guard follows the test
+  helpers a test imports, and also fails when the rule watches no file in the
+  folders the test searches.
 - A change to the command contract adds `contract:check` and `contract:ci`.
 - The suites with an `onDemand.when` rule in
   `.orkestrator-test-scheduler.json` apply as they do for review. One that the

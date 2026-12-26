@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { childEnvironment } from "../../../tests/helpers/child-environment";
+import {
+  childEnvironment,
+  enterPortableWorkerShell,
+} from "../../../tests/helpers/child-environment";
 
 /**
  * Runs the real launcher (`bin/orkestrator-launcher.js`) against fake
@@ -19,6 +22,8 @@ const FAKE_ENTRY = `
 import { existsSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const args = process.argv.slice(2);
+// Set around these tests; no launcher may pass it on.
+if (process.env.ORKESTRATOR_PORTABLE_WORKER) process.exit(1);
 const packageRoot = path.resolve(import.meta.dir, "..");
 const release = path.resolve(packageRoot, "../..");
 const version = path.basename(release);
@@ -60,6 +65,14 @@ setInterval(() => {}, 1000);
 
 let dataDir: string;
 let launcher: ChildProcess | null = null;
+
+// As from a portable worker's shell, where the entry skips its Bun switch: a
+// spawn below that passes on `process.env` fails in CI too.
+let leaveWorkerShell: () => void;
+beforeAll(() => {
+  leaveWorkerShell = enterPortableWorkerShell();
+});
+afterAll(() => leaveWorkerShell());
 
 afterEach(async () => {
   if (launcher && launcher.exitCode === null) {
@@ -422,12 +435,14 @@ describe("orkestrator-launcher", () => {
     const entry = path.join(pkg, "bin/orkestrator.js");
     await copyFile(path.join(import.meta.dir, "../bin/orkestrator.js"), entry);
     await writeFile(path.join(pkg, "package.json"), JSON.stringify({ version: "2.0.0" }));
-    // A stand-in bundle: reaching it proves the entry did not throw first.
+    // A stand-in bundle: reaching it proves the entry did not throw first. It
+    // names a worker setting it was given, with which the entry never looks at
+    // the service record.
     await mkdir(path.join(pkg, "dist"));
     await writeFile(
       path.join(pkg, "dist/client.js"),
       `export const classifyInvocation = (argv) => ({ mode: "client", argv });
-export const runClientProcess = async (argv) => { console.log("bundle " + argv[0]); return 0; };
+export const runClientProcess = async (argv) => { console.log("bundle " + argv[0] + (process.env.ORKESTRATOR_PORTABLE_WORKER ? " in worker mode" : "")); return 0; };
 `,
     );
     await symlink(dir, path.join(root, "current"));

@@ -2201,8 +2201,10 @@ Applying them here:
   points a backend at the worker's own gateway sign-in file. Give the CLI and
   the launcher `childEnvironment()`, and a backend
   `isolatedBackendEnvironment(home)`, both from
-  `tests/helpers/child-environment.ts`. Pass one even with nothing to override:
-  `Bun.spawn` without `env` hands over everything the test process inherited.
+  `tests/helpers/child-environment.ts`. The second also turns off the boot
+  Docker probe and refuses a portable worker's environment. Pass one even with
+  nothing to override: `Bun.spawn` without `env` hands over everything the test
+  process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
 - **Bound tree walks to the root you own.** Walk descendants from your own child,
   never upwards and never from a shared parent such as `systemd --user`.
   Orphans are re-parented there, not to PID 1, on this host.

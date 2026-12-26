@@ -2,7 +2,10 @@ import { chmod, cp, mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { RELEASE_RUNTIME_PATH } from "@orkestrator/protocol/node/standalone-service";
-import { childEnvironment } from "../../../tests/helpers/child-environment";
+import {
+  childEnvironment,
+  isolatedBackendEnvironment,
+} from "../../../tests/helpers/child-environment";
 import { CLAUDE_AGENT_SDK, ON_DEMAND_BRIDGES, RUNTIME_SUBDIRECTORY } from "./bridges.js";
 
 const packageRoot = path.resolve(import.meta.dir, "..");
@@ -457,7 +460,11 @@ try {
       cwd: temporaryRoot,
       stdout: "pipe",
       stderr: "pipe",
-      env: childEnvironment({ ORKESTRATOR_CONTROL_MCP_DISABLED: "1" }),
+      // Its own home: a booting backend runs the agent CLIs, which write to the
+      // account of whoever runs this script.
+      env: isolatedBackendEnvironment(path.join(temporaryRoot, "backend-home"), {
+        ORKESTRATOR_CONTROL_MCP_DISABLED: "1",
+      }),
     },
   );
   backend = child;

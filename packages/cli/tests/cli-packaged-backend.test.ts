@@ -9,7 +9,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
-  fakePortableWorker,
+  assertNotPortableWorker,
+  enterPortableWorkerShell,
   isolatedBackendEnvironment,
 } from "../../../tests/helpers/child-environment";
 
@@ -49,7 +50,6 @@ async function stopPackagedBackend(child: Bun.Subprocess): Promise<number> {
 
 async function startPackagedBackend(
   environmentOverrides: Record<string, string> = {},
-  inherited: NodeJS.ProcessEnv = process.env,
 ): Promise<{ child: Bun.Subprocess; dataDir: string; ready: ReadyMessage; phases: string[] }> {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "orkestrator-cli-test-"));
   const home = await mkdtemp(path.join(os.tmpdir(), "orkestrator-cli-test-home-"));
@@ -70,13 +70,7 @@ async function startPackagedBackend(
       cwd: dataDir,
       stdout: "pipe",
       stderr: "pipe",
-      // Off: each run is a new Docker owner stopped right after ready, so a boot
-      // host-reachability probe would leave a network nothing reaps.
-      env: isolatedBackendEnvironment(
-        home,
-        { ORKESTRATOR_HOST_REACHABILITY_CHECK: "off", ...environmentOverrides },
-        inherited,
-      ),
+      env: assertNotPortableWorker(isolatedBackendEnvironment(home, environmentOverrides)),
     },
   );
   processes.push(child);
@@ -171,14 +165,10 @@ describe("orkestrator CLI package", () => {
     //
     // Always started as from a portable worker's shell, so a variable that
     // redirects the backend to the worker's sign-in file fails here in CI too.
-    const runtimeDir = await mkdtemp(path.join(os.tmpdir(), "orkestrator-cli-test-runtime-"));
-    temporaryDirectories.push(runtimeDir);
-    const worker = fakePortableWorker(runtimeDir);
-    const before = worker.state();
-    const { child, dataDir, ready, phases } = await startPackagedBackend(
-      { NODE_ENV: "development" },
-      { ...process.env, ...worker.env },
-    );
+    const leaveWorkerShell = enterPortableWorkerShell();
+    const { child, dataDir, ready, phases } = await startPackagedBackend({
+      NODE_ENV: "development",
+    }).finally(leaveWorkerShell);
     expect(ready.authFile).toBe(path.join(dataDir, "gateway-auth.json"));
     // Every phase was reported, in order, before the ready line.
     expect(phases.map((phase) => phase.split("@")[0])).toEqual([
@@ -197,6 +187,5 @@ describe("orkestrator CLI package", () => {
       "instance-descriptor",
     ]);
     await expect(stopPackagedBackend(child)).resolves.toBe(0);
-    expect(worker.state()).toEqual(before);
   });
 });

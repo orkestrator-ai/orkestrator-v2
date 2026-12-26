@@ -13,7 +13,7 @@
  * Pass the result as `env` even when nothing is overridden: `Bun.spawn`
  * without `env` hands over everything this process inherited.
  */
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -27,8 +27,8 @@ const KEPT = new Set([
 const KEPT_PREFIX = "ORKESTRATOR_TEST_";
 
 /**
- * A desktop session's or portable worker's private runtime directory. The
- * worker keeps `gateway-auth.json` there.
+ * A desktop session's or portable worker's private runtime directory. It does
+ * not choose the sign-in file: {@link assertNotPortableWorker}.
  */
 const RUNTIME_DIRECTORY = "XDG_RUNTIME_DIR";
 
@@ -58,6 +58,23 @@ export function childEnvironment(
 }
 
 /**
+ * Returns `env`, or throws when a backend given it would run as a portable
+ * worker. Such a backend signs in with the fixed
+ * `/dev/shm/ork-worker/gateway-auth.json`, chosen by
+ * `ORKESTRATOR_PORTABLE_WORKER` alone: no test can point it elsewhere, and
+ * reading it leaves no trace to check afterwards. So check before the spawn.
+ */
+export function assertNotPortableWorker(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (env.ORKESTRATOR_PORTABLE_WORKER === "1") {
+    throw new Error(
+      "Refusing to start a test backend with ORKESTRATOR_PORTABLE_WORKER=1: " +
+        "it would read the real worker's gateway sign-in file",
+    );
+  }
+  return env;
+}
+
+/**
  * {@link childEnvironment} for a backend, with every home it or the agent CLIs
  * it probes would use moved under `home`, a directory the test owns. A booting
  * backend runs `claude`, which rewrites the settings in `CLAUDE_CONFIG_DIR`:
@@ -66,6 +83,10 @@ export function childEnvironment(
  * Tool installs and caches stay shared. They hold no Orkestrator or sign-in
  * state, and a version manager's shim would otherwise download each tool again
  * into the new home.
+ *
+ * The boot host-reachability probe is off unless `overrides` sets it: a test
+ * backend is a new Docker owner each time, so nothing would reap the network
+ * the probe leaves.
  */
 export function isolatedBackendEnvironment(
   home: string,
@@ -82,8 +103,9 @@ export function isolatedBackendEnvironment(
   // first-run questions there.
   mkdirSync(home, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(home, ".zshrc"), "", { mode: 0o600 });
-  return childEnvironment(
+  const env = childEnvironment(
     {
+      ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
       HOME: home,
       ZDOTDIR: home,
       XDG_CONFIG_HOME: path.join(home, ".config"),
@@ -103,22 +125,26 @@ export function isolatedBackendEnvironment(
     },
     inherited,
   );
+  return assertNotPortableWorker(env);
 }
 
 /**
- * A portable worker's shell with a made-up sign-in file in `runtimeDir`, an
- * empty directory the test owns. Compare `state()` before and after a run to
- * show that nothing changed the file.
+ * Makes this process look like a portable worker's shell until the returned
+ * function is called, so a test whose child inherits `process.env` fails in CI
+ * too and not only inside a worker. `Bun.spawn` without `env` is not caught:
+ * it passes on the environment the process started with.
  */
-export function fakePortableWorker(runtimeDir: string) {
-  const signInFile = path.join(runtimeDir, "gateway-auth.json");
-  writeFileSync(signInFile, JSON.stringify({ token: "made-up-worker-sign-in" }), { mode: 0o600 });
-  return {
-    env: { ORKESTRATOR_PORTABLE_WORKER: "1", XDG_RUNTIME_DIR: runtimeDir },
-    state: () => ({
-      files: readdirSync(runtimeDir),
-      signIn: readFileSync(signInFile, "utf8"),
-      mtimeMs: statSync(signInFile).mtimeMs,
-    }),
+export function enterPortableWorkerShell(): () => void {
+  const shell = {
+    ORKESTRATOR_PORTABLE_WORKER: "1",
+    XDG_RUNTIME_DIR: "/nonexistent/portable-worker-runtime",
+  };
+  const saved = Object.keys(shell).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, shell);
+  return () => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   };
 }

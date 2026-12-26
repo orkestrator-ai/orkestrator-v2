@@ -1,7 +1,10 @@
 import { afterAll } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isolatedBackendEnvironment } from "../../../tests/helpers/child-environment";
+import {
+  assertNotPortableWorker,
+  isolatedBackendEnvironment,
+} from "../../../tests/helpers/child-environment";
 import { ownedTempDirPrefix, sweepStaleTempDirs } from "../../../tests/temp-sweep";
 import { waitForStandaloneBackendReady } from "./standalone-ready";
 
@@ -110,7 +113,7 @@ export async function startBackend(
     {
       stdout: "pipe",
       stderr: "pipe",
-      env,
+      env: assertNotPortableWorker(env),
       ...(launch?.cwd ? { cwd: launch.cwd } : {}),
     },
   );

@@ -272,8 +272,8 @@ export function registerEnvironmentCommands(
       pipelines.filter(isWorkingPipelineRecord).map((pipeline) => pipeline.environmentId),
     );
     // The row's agent-mail badge, counted as this machine's own sidebar counts it.
-    const mail = normalizeAgentMessagingSettings((await storage.loadConfig()).global.agentMessaging)
-      .enabled
+    const { global } = await storage.loadConfig();
+    const mail = normalizeAgentMessagingSettings(global.agentMessaging).enabled
       ? environmentMailMarkers(await storage.getAgentMailSummary())
       : new Map();
     // A machine-level fact, stamped on each row so a command node needs no
@@ -283,6 +283,7 @@ export function registerEnvironmentCommands(
       ...environment,
       ...(dockerAvailable === undefined ? {} : { dockerAvailable }),
       ...runtime.prMonitor.relayedHealth(environment, announced),
+      ...(environment.prUrl ? { prRequireChecks: global.autoMergeRequireChecks !== false } : {}),
       ...(buildEnvironmentIds.has(environment.id) ? { buildPipeline: true as const } : {}),
       ...(activeBuildEnvironmentIds.has(environment.id) ? { buildActive: true as const } : {}),
       ...mail.get(environment.id),
@@ -314,10 +315,17 @@ export function registerEnvironmentCommands(
         )
       : null;
     const announced = runtime.prMonitor.announcedStates();
-    const health: Record<string, ReturnType<typeof runtime.prMonitor.relayedHealth>> = {};
+    const prRequireChecks = (await storage.loadConfig()).global.autoMergeRequireChecks !== false;
+    const health: Record<
+      string,
+      ReturnType<typeof runtime.prMonitor.relayedHealth> & { prRequireChecks: boolean }
+    > = {};
     for (const environment of await storage.getEnvironmentsByProject(projectId)) {
       if (!environment.prUrl || (wanted && !wanted.has(environment.id))) continue;
-      health[environment.id] = runtime.prMonitor.relayedHealth(environment, announced);
+      health[environment.id] = {
+        ...runtime.prMonitor.relayedHealth(environment, announced),
+        prRequireChecks,
+      };
     }
     return health;
   });

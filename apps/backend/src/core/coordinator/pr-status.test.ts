@@ -22,6 +22,9 @@ function reading(change: Partial<CoordinatorPrReading> = {}): CoordinatorPrReadi
     viewerCanMerge: true,
     confirmed: true,
     recheckArmed: false,
+    requireChecks: true,
+    pipelineResult: null,
+    mergeReport: [],
     ...change,
   };
 }
@@ -224,5 +227,93 @@ describe("coordinator environment PR fields", () => {
     expect(ready({ available: true, freshness: "current" })).toBe(true);
     expect(ready({ available: false, freshness: "current" })).toBe(false);
     expect(ready({ available: true, freshness: "stale" })).toBe(false);
+  });
+});
+
+describe("a machine that does not require checks", () => {
+  const off = (change: Partial<CoordinatorPrReading> = {}) =>
+    reading({ requireChecks: false, ...change });
+  const result = (status: "passed" | "running" | "failed" | "untested", checkId?: string) => ({
+    status,
+    source: checkId ? ("merge-check" as const) : ("build-pipeline" as const),
+    ...(checkId ? { checkId } : {}),
+  });
+
+  test("is told ready while GitHub's checks fail, are pending or never ran", () => {
+    for (const checkSummary of [
+      { passed: 1, total: 3, pending: 0, requiredFailed: 0 },
+      { passed: 1, total: 3, pending: 2 },
+      null,
+    ]) {
+      const status = pullRequestStatus(
+        off({ mergeability: "unstable", checkSummary, pipelineResult: result("passed") }),
+        "env-1",
+        undefined,
+      )!;
+      expect(status).toMatchObject({ wake: true, status: { state: "pr-ready" } });
+      expect(status.status.details.join("\n")).toContain("pipeline's own results decide");
+    }
+    expect(run([reading({ mergeability: "unstable", checkSummary: null })])).toEqual(["pr-opened"]);
+  });
+
+  test("a merge check in between makes ready news again, and its failure is told once", () => {
+    const failed = off({
+      pipelineResult: { ...result("failed", "check-2"), reason: "A test fails each time." },
+    });
+    expect(
+      run([
+        off({ pipelineResult: result("untested") }),
+        off({ pipelineResult: result("running", "check-1") }),
+        off({ pipelineResult: result("passed", "check-1") }),
+        off({ pipelineResult: result("passed", "check-1") }),
+        failed,
+        failed,
+      ]),
+    ).toEqual(["pr-ready", "pr-ready", "pr-tests-failed"]);
+    expect(pullRequestStatus(failed, "env-1", undefined)!.status.details.join("\n")).toContain(
+      "A test fails each time.",
+    );
+  });
+
+  test("a pipeline's own failure or work is not ready, and the pipeline reports it", () => {
+    for (const status of ["failed", "running"] as const) {
+      const value = pullRequestStatus(off({ pipelineResult: result(status) }), "env-1", undefined)!;
+      expect(value.status.state).toBe("pr-opened");
+    }
+  });
+
+  test("names the required checks that block it, once they are known", () => {
+    const blocked = off({ mergeability: "blocked", pipelineResult: result("passed") });
+    const opened = pullRequestStatus(blocked, "env-1", undefined)!;
+    expect(opened.status.state).toBe("pr-opened");
+    const named = pullRequestStatus(
+      blocked,
+      "env-1",
+      opened.status.key,
+      false,
+      "“ci / lint” did not run.",
+    )!;
+    expect(named).toMatchObject({ wake: true, status: { state: "pr-required-checks" } });
+    expect(named.status.details.join("\n")).toContain("“ci / lint” did not run.");
+  });
+
+  test("the merged notice carries the merge report, and the fields say what decides", () => {
+    const merged = pullRequestStatus(
+      off({ prState: "merged", mergeReport: ["Test gap: The installer."] }),
+      "env-1",
+      undefined,
+    )!;
+    expect(merged.status.details.join("\n")).toContain("Merge report: Test gap: The installer.");
+    expect(coordinatorPrFields(off())).toMatchObject({
+      prChecksRequired: false,
+      prPipelineStatus: "none",
+    });
+    expect(coordinatorPrFields(reading())).not.toHaveProperty("prChecksRequired");
+  });
+
+  test("a machine that does not say keeps needing its checks", () => {
+    const environment = { prUrl: URL, prState: "open", hasMergeConflicts: false };
+    expect(prReadingFrom(environment).requireChecks).toBe(true);
+    expect(prReadingFrom(environment, { prRequireChecks: false }).requireChecks).toBe(false);
   });
 });

@@ -216,7 +216,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
       ? (delegation.authorizedMerge === "on-request"
           ? "Authorized merge is On request. Only merge the specific PR explicitly requested this turn (Merge PR #42). On readiness notify and wait. "
           : "Authorized merge is Autonomous. Merge ready PRs you or a pipeline raised here without asking. Follow through to completion. ") +
-        "Use only github_write kind merge. Report PR, method and commit or refusal.\n"
+        "Use only github_write kind merge. Report PR, method, commit, report or refusal.\n"
       : "Authorized merge is Off. Never merge a pull request. Explain the project disallows it.\n") +
     `${COORDINATOR_VALIDATION_RULE}\n` +
     `${COORDINATOR_AGENTS_MD_RULE}\n` +

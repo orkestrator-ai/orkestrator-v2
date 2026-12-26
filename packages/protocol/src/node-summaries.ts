@@ -26,7 +26,11 @@ import type { NodeView } from "./command-nodes.js";
 import { isFinishedAttentionReason } from "./environment-attention.js";
 import type { NegotiatedDomains } from "./node-client.js";
 import type { GitHubPullRequestMergeability } from "./github-pull-requests.js";
-import { isPrMergeability } from "./pr-merge-readiness.js";
+import {
+  isPrMergeability,
+  parsePrPipelineResult,
+  type PrPipelineResult,
+} from "./pr-merge-readiness.js";
 import { normalizeProjectIcon } from "./project-icon.js";
 import {
   copyPrCheckSummary,
@@ -240,7 +244,18 @@ export interface NodeEnvironmentSummary {
   prViewerCanMerge?: boolean;
   /** Bounded check counts from the leaf monitor; failing or pending checks veto readiness. */
   prCheckSummary?: PrCheckSummary;
+  /**
+   * The node's "Require checks to pass" setting, for each row with a pull
+   * request: it, not the reader's own, decides that machine's merges. Absent
+   * from nodes that predate it.
+   */
+  prRequireChecks?: boolean;
+  /** How the row's pipeline, Multi Review or merge check ended. States only. */
+  prPipelineResult?: NodePrPipelineResult;
 }
+
+/** `PrPipelineResult` without the pull request's URL and texts, which summaries never carry. */
+export type NodePrPipelineResult = Omit<PrPipelineResult, "prUrl" | "reason">;
 
 /** One node in the portal: registry view, availability and last-known summaries. */
 export interface NodeSummary {
@@ -605,6 +620,16 @@ function userRequestsFor(raw: Record<string, unknown>): UserRequestSummary[] {
   return requests;
 }
 
+/** The row's own result, only while it is for the pull request the row has now. */
+function nodePipelineResult(raw: Record<string, unknown>): {
+  prPipelineResult?: NodePrPipelineResult;
+} {
+  const result = parsePrPipelineResult(raw.prPipelineResult);
+  if (!result || result.prUrl !== raw.prUrl) return {};
+  const { prUrl: _prUrl, reason: _reason, ...rest } = result;
+  return { prPipelineResult: rest };
+}
+
 export function toNodeEnvironmentSummary(
   nodeId: BackendId,
   raw: Record<string, unknown>,
@@ -715,5 +740,7 @@ export function toNodeEnvironmentSummary(
     ...(typeof raw.prViewerCanMerge === "boolean"
       ? { prViewerCanMerge: raw.prViewerCanMerge }
       : {}),
+    ...(typeof raw.prRequireChecks === "boolean" ? { prRequireChecks: raw.prRequireChecks } : {}),
+    ...nodePipelineResult(raw),
   };
 }

@@ -11,6 +11,12 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "A coordinator merge whose answer was lost was read back from GitHub as merged; `pr.merged` follows.",
       "pr.review-watch-failed":
         "A followed PR's blocking review could not be read; the next pass asks again.",
+      "pr.required-checks-failed":
+        "Which required checks block a followed PR could not be read; a later pass asks again.",
+      "pr.merge-decision-unavailable":
+        "The machine a pull request's environment is on could not say what decides its merge, so GitHub's checks do.",
+      "pr.merge-held":
+        "A coordinator merge did not go through because the pipeline's results do not allow it yet (`decision`).",
       "receipt.complete-failed":
         "An action ran but its receipt could not be saved; this backend replays the result to a retry.",
       "delegation.open-failed": "A delegation could not be opened; `source` says for what.",

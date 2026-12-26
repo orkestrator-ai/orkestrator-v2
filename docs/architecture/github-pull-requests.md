@@ -446,8 +446,12 @@ Ready means all of:
   required reviews, required checks and an up-to-date base. `unstable` (a
   non-required check failing or still running) is not ready while
   Settings → Version control → Auto-merge → **Require checks to pass** is on
-  (the default). Off, it is ready: GitHub allows the merge, and the Merge PR
+  (the default). Off, GitHub's checks do not decide, and the Merge PR
   button and PR views show the failing check themselves.
+- While that setting is off, the environment's own build pipeline or Multi Review
+  is not still working and did not fail (`prPipelineResult`,
+  [merge decisions](merge-decisions.md)). A pull request none of them tested is
+  ready.
 - While that setting is on and the monitor has a check rollup, nothing in it is
   failing or pending.
 - The credential Orkestrator merges with is not known to lack push, maintain
@@ -723,18 +727,19 @@ iframe keeps its focus there. A hidden live region announces the error once. The
 ticket view's toggle shows it in its tooltip.
 
 Settings → Version control → Auto-merge → **Require checks to pass**
-(`global.autoMergeRequireChecks`, on when absent) decides whether checks
-GitHub does not require hold a merge back. Off, `decideAutoMerge` passes
-`requireChecks: false` to `evaluatePrMergeReadiness`, so an `unstable` PR and a
-failing or pending check rollup count as ready and the PR merges as soon as
-GitHub allows it. On, every check has to pass. Checks required by branch
+(`global.autoMergeRequireChecks`, on when absent) decides whether GitHub's
+checks or the pipeline's own results decide a merge, for auto-merge and
+coordinators alike ([merge decisions](merge-decisions.md)). On, every check has
+to pass. Off, an `unstable` PR and a failing or pending check rollup count as
+ready, and before the merge `PrAutoMergeController` asks the merge decision
+service, which may run affected tests first. Checks required by branch
 protection always block, because GitHub reports them as `blocked`. The
 setting is per machine and is read on every decision, so a change applies at
 the next monitor reading. The green shimmer follows the same setting, so a
-green name means auto-merge would merge it. The renderer reads this machine's
-setting for every row, another machine's included: node summaries do not relay
-a leaf's setting, so a leaf with a different setting can merge on a different
-rule than its row on a command node shows.
+green name means auto-merge would merge it, after those tests when some are
+needed. Another machine's row follows that machine's setting, relayed as
+`prRequireChecks`; for a machine that predates the field, this machine's
+setting stands in.
 
 A failed merge or launch is retried after 60 s, doubling up to 15 minutes. A
 successful attempt also holds the same PR for 60 s, because a merge GitHub has

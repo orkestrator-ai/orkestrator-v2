@@ -2,8 +2,10 @@
  * A worker's pull request as a coordinator sees it: the fields its
  * environment reads carry, and the statuses a followed PR wakes it for.
  *
- * Everything here is content-free: states, counts and the PR URL, never a
- * check's name, log or the PR's text. "Ready to merge" is decided by
+ * Everything here is states, counts and the PR URL, never a check's log or the
+ * PR's text. Two notices name what stands in the way, because nothing else
+ * would: the checks branch protection requires, and the tests that failed
+ * before a merge. "Ready to merge" is decided by
  * `@orkestrator/protocol/pr-merge-readiness`, the rule the sidebar shimmer
  * uses, with the monitor's confirmation as its freshness.
  */
@@ -12,7 +14,9 @@ import type { GitHubPullRequestMergeability } from "@orkestrator/protocol/github
 import {
   evaluatePrMergeReadiness,
   isPrMergeability,
+  parsePrPipelineResult,
   type PrMergeReadiness,
+  type PrPipelineResult,
 } from "@orkestrator/protocol/pr-merge-readiness";
 import {
   copyPrCheckSummary,
@@ -40,6 +44,15 @@ export interface CoordinatorPrReading {
   confirmed: boolean;
   /** A Resolve tab's automatic PR recheck is still armed on the environment. */
   recheckArmed: boolean;
+  /**
+   * The "Require checks to pass" setting of the worker's machine. A machine
+   * that does not say keeps the older behaviour: checks have to pass.
+   */
+  requireChecks: boolean;
+  /** How its pipeline, Multi Review or merge check ended; null when none tested it. */
+  pipelineResult: Omit<PrPipelineResult, "prUrl"> | null;
+  /** What an automatic merge had to say. */
+  mergeReport: string[];
   /** When this node's monitor last had an answer from GitHub (ms); unknown for other nodes. */
   lastCheckAt?: number;
 }
@@ -49,6 +62,7 @@ export interface CoordinatorPrHealth {
   prMonitorConfirmed?: boolean;
   prCheckSummary?: PrCheckSummary | null;
   prViewerCanMerge?: boolean | null;
+  prRequireChecks?: boolean;
   lastSuccessfulCheckAt?: string | null;
 }
 
@@ -83,6 +97,7 @@ export function prReadingFrom(environment: JsonRecord, health: CoordinatorPrHeal
     typeof health.lastSuccessfulCheckAt === "string"
       ? Date.parse(health.lastSuccessfulCheckAt)
       : Number.NaN;
+  const result = parsePrPipelineResult(environment.prPipelineResult);
   const reading: CoordinatorPrReading = {
     prUrl: typeof environment.prUrl === "string" && environment.prUrl ? environment.prUrl : null,
     prState: PR_STATES.has(environment.prState) ? (environment.prState as PrState) : null,
@@ -103,6 +118,11 @@ export function prReadingFrom(environment: JsonRecord, health: CoordinatorPrHeal
     recheckArmed:
       typeof environment.prRecheckAfterAgentCompletionArmedAt === "string" &&
       environment.prRecheckAfterAgentCompletionArmedAt.length > 0,
+    requireChecks: (health.prRequireChecks ?? environment.prRequireChecks) !== false,
+    pipelineResult: result && result.prUrl === environment.prUrl ? result : null,
+    mergeReport: Array.isArray(environment.prMergeReport)
+      ? environment.prMergeReport.filter((line): line is string => typeof line === "string")
+      : [],
     ...(Number.isFinite(lastCheck) ? { lastCheckAt: lastCheck } : {}),
   };
   return reading;
@@ -146,6 +166,8 @@ export function prReadiness(reading: CoordinatorPrReading): PrMergeReadiness {
     mergeability: reading.mergeability,
     checkSummary: reading.checkSummary,
     viewerCanMerge: reading.viewerCanMerge,
+    requireChecks: reading.requireChecks,
+    pipelineResult: reading.pipelineResult,
     fresh: reading.confirmed,
   });
 }
@@ -163,6 +185,9 @@ export function coordinatorPrFields(reading: CoordinatorPrReading): JsonRecord {
     prChecks: prChecks(reading.checkSummary),
     prReadyToMerge: readiness.ready,
     ...(readiness.ready ? {} : { prNotReadyReason: readiness.reason }),
+    ...(reading.requireChecks
+      ? {}
+      : { prChecksRequired: false, prPipelineStatus: reading.pipelineResult?.status ?? "none" }),
   };
 }
 
@@ -235,6 +260,7 @@ export function summaryPrHealth(node: JsonRecord, row: JsonRecord): CoordinatorP
       row.prMonitorConfirmed === true,
     prCheckSummary: checkSummaryFrom(row.prCheckSummary),
     prViewerCanMerge: typeof row.prViewerCanMerge === "boolean" ? row.prViewerCanMerge : null,
+    ...(typeof row.prRequireChecks === "boolean" ? { prRequireChecks: row.prRequireChecks } : {}),
   };
 }
 
@@ -264,6 +290,10 @@ export type PrCondition =
   | "closed"
   | "conflicts"
   | "checks-failed"
+  /** Checks do not decide here, but the branch's protection blocks the merge. */
+  | "blocked"
+  /** Checks do not decide here, and the tests before the merge failed. */
+  | "tests-failed"
   | "ready"
   /** Open, known, and nothing to act on (checks running, review required, behind). */
   | "quiet"
@@ -279,7 +309,14 @@ export function prCondition(reading: CoordinatorPrReading): PrCondition {
   if (reading.hasMergeConflicts === true || reading.mergeability === "dirty") return "conflicts";
   // A failing check GitHub does not require is not news: the PR stays quiet
   // (and not ready, the shimmer's rule) until a required one fails.
-  if (blockingCheckFailures(prChecks(reading.checkSummary)) > 0) return "checks-failed";
+  if (reading.requireChecks) {
+    if (blockingCheckFailures(prChecks(reading.checkSummary)) > 0) return "checks-failed";
+  } else {
+    if (reading.confirmed && reading.mergeability === "blocked") return "blocked";
+    // A pipeline's own failure is reported by the pipeline.
+    if (reading.pipelineResult?.status === "failed" && reading.pipelineResult.checkId)
+      return "tests-failed";
+  }
   const readiness = prReadiness(reading);
   if (readiness.ready) return "ready";
   if (
@@ -294,6 +331,9 @@ export function prCondition(reading: CoordinatorPrReading): PrCondition {
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
+
+/** Starts the status key of a pull request blocked by required checks. */
+export const REQUIRED_CHECKS_KEY = "required-checks";
 
 /** The suffix every status key of one pull request ends with. */
 export function prKeyTag(prUrl: string): string {
@@ -365,6 +405,8 @@ export function pullRequestStatus(
   previousKey: string | undefined,
   /** The worker is being deleted, or is gone: a merge or close says so. */
   deleting = false,
+  /** Names the required checks that block it (`requiredChecksMessage`), once known. */
+  requiredChecks: string | null = null,
 ): PullRequestStatus | null {
   const condition = prCondition(reading);
   if (condition === "none" || !reading.prUrl) return null;
@@ -390,6 +432,44 @@ export function pullRequestStatus(
     tools: tools(environmentId, key === "conflicts"),
     mode: "settled",
   });
+  const checkId = reading.requireChecks ? undefined : reading.pipelineResult?.checkId;
+  const readyKey = checkId ? `ready:${checkId}` : "ready";
+  const checksFailed = (): PullRequestStatus => {
+    const known = prChecks(reading.checkSummary)?.requiredFailed !== null;
+    return {
+      wake: true,
+      status: make(
+        "checks-failed",
+        "pr-checks-failed",
+        "failure",
+        known ? "has failing required checks" : "has failing checks",
+        [
+          state,
+          ...(known
+            ? []
+            : [
+                "A check failed (it may not be required): GitHub did not say which checks are required.",
+              ]),
+          "Read the failing checks in the pull request; a worker can fix them on its branch.",
+        ],
+      ),
+    };
+  };
+  /** Nothing to act on: it is open, or it says nothing new. */
+  const idle = (): PullRequestStatus | null => {
+    if (reading.prState !== "open") return null;
+    if (!told)
+      return {
+        wake: true,
+        status: make("opened", "pr-opened", "success", "is open", [
+          state,
+          `You will be woken when it conflicts, fails its ${reading.requireChecks ? "checks" : "tests"}, becomes ready to merge, or is merged or closed.`,
+        ]),
+      };
+    return condition === "quiet" || condition === "blocked"
+      ? { wake: false, status: make("open", "pr-open", "info", "is open", [state]) }
+      : null;
+  };
   switch (condition) {
     case "merged":
       return {
@@ -399,7 +479,13 @@ export function pullRequestStatus(
           "pr-merged",
           "success",
           `was merged${deleting ? " and its environment deleted" : ""}`,
-          [...gone, WORKER_OUTCOME_AWARENESS],
+          [
+            ...(reading.mergeReport.length > 0
+              ? [`Merge report: ${bounded(reading.mergeReport.join(" "), 1_200)}`]
+              : []),
+            ...gone,
+            WORKER_OUTCOME_AWARENESS,
+          ],
           true,
         ),
       };
@@ -427,48 +513,58 @@ export function pullRequestStatus(
           "Resolve them with resolve_conflicts (the worker's Resolve tab), or tell the user.",
         ]),
       };
-    case "checks-failed": {
-      const known = prChecks(reading.checkSummary)?.requiredFailed !== null;
+    case "tests-failed":
       return {
         wake: true,
         status: make(
-          "checks-failed",
-          "pr-checks-failed",
+          `tests-failed:${reading.pipelineResult!.checkId}`,
+          "pr-tests-failed",
           "failure",
-          known ? "has failing required checks" : "has failing checks",
+          "did not pass the check that runs before it merges",
           [
             state,
-            ...(known
-              ? []
-              : [
-                  "A check failed (it may not be required): GitHub did not say which checks are required.",
-                ]),
-            "Read the failing checks in the pull request; a worker can fix them on its branch.",
+            bounded(reading.pipelineResult!.reason ?? "The affected tests did not pass.", 1_000),
+            "It does not merge by itself. A worker can fix it on its branch; the next commit is tested again when you merge.",
           ],
         ),
       };
-    }
+    case "blocked":
+      if (requiredChecks)
+        return {
+          wake: true,
+          status: make(
+            REQUIRED_CHECKS_KEY,
+            "pr-required-checks",
+            "attention",
+            "is blocked by required checks on GitHub",
+            [
+              state,
+              bounded(requiredChecks, 1_000),
+              "Orkestrator does not wait for GitHub's checks here, but GitHub refuses this merge until these pass. Tell the user once and do not retry; you are woken when it can merge.",
+            ],
+          ),
+        };
+      return blockingCheckFailures(prChecks(reading.checkSummary)) > 0 ? checksFailed() : idle();
+    case "checks-failed":
+      return checksFailed();
     case "ready":
       return {
         wake: true,
-        status: make("ready", "pr-ready", "success", "is ready to merge", [
+        // A merge check in between makes it news again, even one too quick to observe.
+        status: make(readyKey, "pr-ready", "success", "is ready to merge", [
           state,
+          ...(reading.requireChecks
+            ? []
+            : [
+                reading.pipelineResult
+                  ? "The pipeline's own results decide here; GitHub's checks are only reported."
+                  : "No pipeline or Multi Review tested it, and GitHub's checks are not required here.",
+              ]),
           "Follow Authorized merge. When Off or On request, tell the user it is ready and wait.",
         ]),
       };
     default:
-      if (reading.prState !== "open") return null;
-      if (!told)
-        return {
-          wake: true,
-          status: make("opened", "pr-opened", "success", "is open", [
-            state,
-            "You will be woken when it conflicts, fails its checks, becomes ready to merge, or is merged or closed.",
-          ]),
-        };
-      return condition === "quiet"
-        ? { wake: false, status: make("open", "pr-open", "info", "is open", [state]) }
-        : null;
+      return idle();
   }
 }
 

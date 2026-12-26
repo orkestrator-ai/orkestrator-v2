@@ -21,7 +21,7 @@ import {
   resolveProjectArrangementIntent,
   type ProjectArrangementIntent,
 } from "@orkestrator/protocol/project-arrangement";
-import { isPrMergeability } from "@orkestrator/protocol/pr-merge-readiness";
+import { isPrMergeability, parsePrPipelineResult } from "@orkestrator/protocol/pr-merge-readiness";
 import { parseEnvironmentDiffBaseOverride } from "@orkestrator/protocol/diff-stats";
 import {
   isEnvironmentAttentionReason,
@@ -1552,6 +1552,9 @@ export class ProjectsRepository {
           environment.prOpenedByTab = undefined;
           // A merge state describes one PR; never carry it to a replacement.
           if (environment.prMergeability !== undefined) environment.prMergeability = null;
+          // Nor how a predecessor was tested, nor what its merge reported.
+          if (environment.prPipelineResult) environment.prPipelineResult = null;
+          if (environment.prMergeReport) environment.prMergeReport = null;
         }
         environment.prUrl = updates.prUrl ?? null;
       }
@@ -1597,6 +1600,18 @@ export class ProjectsRepository {
       if ("prMergeability" in updates) {
         environment.prMergeability = isPrMergeability(updates.prMergeability)
           ? updates.prMergeability
+          : null;
+      }
+      if ("prPipelineResult" in updates) {
+        const result = parsePrPipelineResult(updates.prPipelineResult);
+        environment.prPipelineResult = result?.prUrl === environment.prUrl ? result : null;
+      }
+      if ("prMergeReport" in updates) {
+        environment.prMergeReport = Array.isArray(updates.prMergeReport)
+          ? updates.prMergeReport
+              .filter((line): line is string => typeof line === "string")
+              .slice(0, 20)
+              .map((line) => line.slice(0, 500))
           : null;
       }
       if ("revokedInputProviders" in updates) {

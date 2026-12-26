@@ -390,6 +390,11 @@ import {
 import { parseGitHubPullRequestLink } from "@orkestrator/protocol/github-pull-requests";
 import { resolveTabsSettled } from "./git/pr-auto-merge-resolve-settled.js";
 import { PrAutoMergeController } from "./git/pr-auto-merge.js";
+import {
+  createMergeDecisionService,
+  unmetRequiredChecksMessage,
+  type MergeDecisionService,
+} from "./merge-decisions/index.js";
 import { autoPipelineToolHost, createAutoPipelineService } from "./auto-pipeline-wiring.js";
 import { AutoPipelineService, onAutoPipelineChange } from "./auto-pipeline.js";
 import {
@@ -434,6 +439,7 @@ export class OrkestratorBackend {
   private readonly graphSystemExecutor: GraphNodeSystemExecutor;
   /** Merges ready pull requests and resolves conflicts for `autoMerge` environments. */
   private readonly prAutoMerge: PrAutoMergeController;
+  private readonly mergeDecisions: MergeDecisionService;
   private readonly graphAgents: GraphAgentWiring;
   /** Launches saved templates from every surface (item 214). */
   private readonly graphLaunches: GraphRunLaunchService;
@@ -1124,6 +1130,12 @@ export class OrkestratorBackend {
           // Never log a GitHub error here: it can echo the credential.
           return pullRequestChangesRequested(token, ref, { cache: null }).catch(() => true);
         },
+        // Only for a pull request GitHub blocks while "Require checks to pass"
+        // is off, throttled by the status wakes.
+        unmetRequiredChecks: (prUrl) =>
+          unmetRequiredChecksMessage(prUrl, async () =>
+            resolveGitHubToken((await storage.loadConfig()).global, this.runtime.gitHubCli),
+          ),
         gitHubCli: this.runtime.gitHubCli,
       },
     );
@@ -2180,9 +2192,18 @@ export class OrkestratorBackend {
       branchWorktrees: graphBranchWorktrees,
     });
     this.graphRuns.executors.register(this.graphSystemExecutor);
+    this.mergeDecisions = createMergeDecisionService(context, {
+      invoke: invokeCommand,
+      shell: deliveryShell,
+      writers: workspaceWriters,
+      agentWorking: (environmentId) => this.nativeAgents.hasActiveCheckoutWork(environmentId),
+      onCheckEnded: (environmentId) => void this.prAutoMerge.evaluate(environmentId),
+    });
+    context.mergeDecisions = this.mergeDecisions;
     this.prAutoMerge = new PrAutoMergeController({
       storage,
       invoke: invokeCommand,
+      gate: this.mergeDecisions,
       resumeMonitoring: () => context.runtime.prMonitor.sync(context),
       subscribe: (listener) => context.runtime.prMonitor.onEvent(listener),
       monitorState: (environmentId) =>
@@ -3476,7 +3497,17 @@ export class OrkestratorBackend {
       this.runtime.diffStats.sync(this.context).catch((error: unknown) => {
         log.warn("startup.step-failed", { step: "diff-watchers", error: formatLogError(error) });
       }),
-      this.prAutoMerge.resume(),
+      // Before the monitor resumes, so stored results are current when
+      // Auto-merge and coordinators read them.
+      this.mergeDecisions
+        .start()
+        .catch((error: unknown) => {
+          log.warn("startup.step-failed", {
+            step: "merge-decisions",
+            error: formatLogError(error),
+          });
+        })
+        .then(() => this.prAutoMerge.resume()),
     ]);
     // Agent shell commands waiting on the user (sign-in links, codes, ENTER).
     this.agentHumanPrompts.start();
@@ -3897,6 +3928,8 @@ export class OrkestratorBackend {
     stopStepNow("web-annotation-reconciler", () => this.webAnnotations.stopReconciler());
     // Start no new merge or Resolve launch; the durable flag resumes it next start.
     stopStepNow("pr-auto-merge", () => this.prAutoMerge.dispose());
+    // A running check stays on its record and goes on after the next start.
+    stopStepNow("merge-decisions", () => this.mergeDecisions.stop());
     const shellsStopped = beginShutdownStep(async () => {
       await this.context.remoteAccess?.dispose();
     });

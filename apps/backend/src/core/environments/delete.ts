@@ -303,6 +303,7 @@ export async function deleteEnvironment(
       if (storage.suborks) await storage.suborks.deleteSuborkBatchesByEnvironment(environmentId);
       // Its "Describe a graph" job can never run again either (item 215).
       storage.graphDescribe?.deleteGraphDescribeJob(environmentId);
+      storage.mergeChecks?.deleteMergeCheck(environmentId);
       // Queued prompts for a deleted environment can never be dispatched.
       await storage.deletePromptQueuesByEnvironment(environmentId);
       // StorageService owns this in production. Keep the deletion seam tolerant

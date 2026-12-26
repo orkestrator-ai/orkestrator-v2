@@ -704,7 +704,13 @@ export const mergeCoordinatorPrCommand = defineCommand({
   access: "internal",
   read: false,
   args: Schema.Struct({ scope: optionalUnknown, number: Schema.Int }),
-  result: Schema.Struct({ url: Schema.String, method: Schema.String, sha: Schema.String }),
+  result: Schema.Struct({
+    url: Schema.String,
+    method: Schema.String,
+    sha: Schema.String,
+    /** What the merge left open: test gaps, unreliable tests, failed GitHub checks. */
+    report: Schema.optional(Schema.Array(Schema.String)),
+  }),
   critical: [],
 });
 

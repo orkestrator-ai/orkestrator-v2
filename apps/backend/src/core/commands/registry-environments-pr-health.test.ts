@@ -53,6 +53,7 @@ test("PR health filters by project and bounded allowlist and composes the monito
     const expected = {
       [worker.id]: {
         prMonitorConfirmed: true,
+        prRequireChecks: true,
         prViewerCanMerge: true,
         prCheckSummary: { passed: 2, total: 3, pending: 1 },
       },

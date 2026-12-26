@@ -272,6 +272,10 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
         prMonitorConfirmed: current && row?.prMonitorConfirmed === true,
         prCheckSummary: row?.prCheckSummary ?? null,
         prViewerCanMerge: row?.prViewerCanMerge ?? null,
+        // A node that does not say keeps requiring checks, as it always did.
+        ...(typeof row?.prRequireChecks === "boolean"
+          ? { prRequireChecks: row.prRequireChecks }
+          : {}),
       }),
       ...(typeof environment.name === "string" ? { name: environment.name } : {}),
       ...(environment.finalPrState === true ||

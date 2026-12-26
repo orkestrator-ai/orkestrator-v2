@@ -6,7 +6,12 @@ import {
   isPrReadingConfirmedByMonitor,
   type PrNotReadyReason,
 } from "@orkestrator/protocol/pr-merge-readiness";
-import type { PrMonitorEnvironmentState, PrMonitorEvent } from "@orkestrator/protocol/pr-monitor";
+import { parseGitHubPullRequestLink } from "@orkestrator/protocol/github-pull-requests";
+import {
+  prRequiredCheckFailures,
+  type PrMonitorEnvironmentState,
+  type PrMonitorEvent,
+} from "@orkestrator/protocol/pr-monitor";
 import { createResolveConflictsPrompt } from "@orkestrator/protocol/pr-prompt";
 import { resolveEnvironmentActionDefault } from "../action-default-selection.js";
 import type { CommandInvoker } from "../build-pipeline/index.js";
@@ -25,9 +30,9 @@ const AWAITING_PR_COMMITS =
   "Waiting for GitHub to report the pull request's head and base commits before retrying Resolve.";
 
 /**
- * Auto-merge: the backend merges an environment's open pull request as soon
- * as GitHub reports it ready, and launches the Resolve agent when it
- * conflicts.
+ * Auto-merge: the backend merges an environment's open pull request once it
+ * may merge (`docs/architecture/merge-decisions.md`), and launches the Resolve
+ * agent when it conflicts.
  *
  * The switch is the environment's durable `autoMerge` flag, so it keeps
  * working with no window open and across a backend restart. Decisions are
@@ -37,7 +42,8 @@ const AWAITING_PR_COMMITS =
  * waits rather than merging. Failing or pending checks GitHub does not
  * require hold a merge back only while the machine's `autoMergeRequireChecks`
  * setting is on, and the shimmer follows the same setting; required checks
- * always do.
+ * always do. While it is off the pipeline's own results decide instead
+ * (`merge-decisions/`), and a merge that needs tests first starts them.
  *
  * A Resolve, automatic or pressed by hand, holds the armed re-check token
  * while it works. Once every Resolve tab has settled, a conflict reading that
@@ -165,6 +171,10 @@ export function decideAutoMerge(
     viewerCanMerge: monitor?.viewerCanMerge ?? null,
     fresh: isPrReadingConfirmedByMonitor(environment, monitor),
     requireChecks: policy.requireChecks !== false,
+    pipelineResult:
+      environment.prPipelineResult?.prUrl === environment.prUrl
+        ? environment.prPipelineResult
+        : null,
   });
   if (readiness.ready)
     return isCommitSha(monitor?.headSha) ? { kind: "merge" } : { kind: "wait", reason: "stale" };
@@ -180,6 +190,22 @@ export function decideAutoMerge(
     : { kind: "resolve" };
 }
 
+/** What the pipeline's results say about merging one commit (`merge-decisions/`). */
+export interface PrMergeGate {
+  decide(input: {
+    environmentId: string;
+    prUrl: string;
+    headSha: string;
+    baseRef?: string;
+  }): Promise<
+    | { kind: "checks-required" }
+    | { kind: "ready"; report: string[] }
+    | { kind: "testing"; reason: string }
+    | { kind: "refused"; reason: string }
+  >;
+  lanes: { run<T>(repository: string, work: () => Promise<T>): Promise<T> };
+}
+
 export interface PrAutoMergeOptions {
   storage: Pick<
     StorageService,
@@ -190,6 +216,8 @@ export interface PrAutoMergeOptions {
     | "updateEnvironment"
   >;
   invoke: CommandInvoker;
+  /** Decides while "Require checks to pass" is off. Absent, GitHub's reading decides alone. */
+  gate?: PrMergeGate;
   resumeMonitoring?: () => Promise<void>;
   /** In-process PR monitor events; returns an unsubscribe function. */
   subscribe: (listener: (event: PrMonitorEvent) => void) => () => void;
@@ -630,9 +658,54 @@ export class PrAutoMergeController {
    * branch, and a cleanup the user already requested, through Merge &
    * Cleanup or by turning auto-merge on with cleanup, still runs.
    */
-  private async merge(environment: Environment, target: string): Promise<boolean> {
+  private merge(environment: Environment, target: string): Promise<boolean> {
+    const { gate } = this.options;
+    const link = environment.prUrl ? parseGitHubPullRequestLink(environment.prUrl) : null;
+    if (!gate || !link) return this.mergeNow(environment, target);
+    // One after another per repository, so each sees the target branch the
+    // merge before it left behind.
+    return gate.lanes.run(`${link.owner}/${link.repo}`, () => this.mergeNow(environment, target));
+  }
+
+  /**
+   * Asks the pipeline's results whether this commit may merge. False while its
+   * affected tests run: the end of that check evaluates the environment again.
+   */
+  private async passesGate(environment: Environment, headSha: string): Promise<boolean> {
+    const decision = await this.options.gate?.decide({
+      environmentId: environment.id,
+      prUrl: environment.prUrl!,
+      headSha,
+      ...(environment.prBaseBranch ? { baseRef: environment.prBaseBranch } : {}),
+    });
+    if (!decision || decision.kind === "checks-required") return true;
+    if (decision.kind !== "ready") {
+      if (decision.kind === "refused") throw new Error(decision.reason);
+      return false;
+    }
+    const checks = this.options.monitorState(environment.id)?.checkSummary;
+    const failed = checks ? prRequiredCheckFailures(checks).failed : 0;
+    await this.options.storage.updateEnvironment(
+      environment.id,
+      {
+        prMergeReport: [
+          ...decision.report,
+          ...(failed > 0
+            ? [
+                `${failed} GitHub ${failed === 1 ? "check" : "checks"} failed. ${failed === 1 ? "It" : "They"} did not hold the merge.`,
+              ]
+            : []),
+        ],
+      },
+      (current) => current.prUrl === environment.prUrl,
+    );
+    return true;
+  }
+
+  private async mergeNow(environment: Environment, target: string): Promise<boolean> {
     const headSha = this.options.monitorState(environment.id)?.headSha;
     if (!headSha) return false;
+    if (!(await this.passesGate(environment, headSha))) return false;
     const current = await this.authorized(environment, "merge", headSha);
     if (!current || this.closed) return false;
     await this.options.invoke("merge_environment_pr", {

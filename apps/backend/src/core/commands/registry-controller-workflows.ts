@@ -8,6 +8,7 @@ import {
   launchControllerTerminalCommand,
   launchMultiReviewCommand,
   openControllerBrowserCommand,
+  prepareControllerMergeCommand,
   resolveControllerConflictsCommand,
   startControllerBuildPipelineCommand,
   startControllerMultiReviewCommand,
@@ -188,6 +189,22 @@ export function registerControllerWorkflowCommands(
       environmentId: asNonBlankString(args.environmentId, "environmentId"),
       requestId: asNonBlankString(args.requestId, "requestId"),
       ...(typeof targetBranch === "string" ? { targetBranch: targetBranch.trim() } : {}),
+    });
+  });
+
+  // A command node's coordinator wants to merge a worker's pull request: this
+  // node's setting and pipeline results decide, and its workspace runs the tests.
+  register(prepareControllerMergeCommand, async (args, context) => {
+    const environment = await worker(args, context);
+    if (!context.mergeDecisions) throw new Error("Merge decisions are unavailable");
+    const headSha = asNonBlankString(args.headSha, "headSha");
+    if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error("Expected headSha to be a commit");
+    const baseRef = args.baseRef;
+    return context.mergeDecisions.decide({
+      environmentId: environment.id,
+      prUrl: asNonBlankString(args.prUrl, "prUrl"),
+      headSha,
+      ...(typeof baseRef === "string" && baseRef.trim() ? { baseRef: baseRef.trim() } : {}),
     });
   });
 

@@ -107,6 +107,8 @@ export type CommandContext = {
   deleteWorkflowResultsByEnvironment?: (environmentId: string) => Promise<unknown>;
   workflowResultRollout?: import("../workflows/index.js").WorkflowResultRollout;
   coordinators?: CoordinatorService;
+  /** Whether a pull request may merge while GitHub's checks are not required. */
+  mergeDecisions?: import("../merge-decisions/index.js").MergeDecisionService;
   /** Agent credentials: connections, requests, grants and their uses (credentials/). */
   credentials?: import("../credentials/index.js").CredentialService;
   /** User `!` commands run from agent composers (user-commands.ts). */

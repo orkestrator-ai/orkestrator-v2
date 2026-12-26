@@ -189,6 +189,9 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "graph-describe": { kind: "record", owner: ownerField("environmentId") },
   // One row per `ask_agents` call (`docs/architecture/suborks.md`).
   "native-agent-suborks": { kind: "record", owner: ownerField("environmentId") },
+  // The check before a merge while GitHub's checks do not decide: one row per
+  // environment, its newest (`merge-checks.ts`).
+  "merge-checks": { kind: "record", owner: ownerField("environmentId") },
   // Shared client presentation state (client-state.ts): one row per
   // project, and the notice dismissals and the sidebar's sort menu choices
   // as one row each.

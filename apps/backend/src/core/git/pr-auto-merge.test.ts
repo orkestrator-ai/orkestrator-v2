@@ -144,7 +144,7 @@ function harness(
   initial: Environment,
   defaultLogging = false,
   resolveSettled?: (environmentId: string) => boolean,
-  checks: Pick<PrAutoMergeOptions, "confirmConflict" | "resolveOutcome"> = {},
+  checks: Pick<PrAutoMergeOptions, "confirmConflict" | "resolveOutcome" | "gate"> = {},
 ) {
   let stored = initial;
   let monitorState: PrMonitorEnvironmentState | null = monitor(initial);
@@ -1326,4 +1326,100 @@ test("a reading with neither commit says why the retry waits instead of stalling
   } finally {
     h.controller.dispose();
   }
+});
+
+describe("a merge the pipeline's results decide", () => {
+  type Gate = NonNullable<PrAutoMergeOptions["gate"]>;
+  type Decision = Awaited<ReturnType<Gate["decide"]>>;
+  function gated(decision: Decision, env: Partial<Environment> = {}) {
+    const asked: unknown[] = [];
+    const lanes: string[] = [];
+    let current = decision;
+    const h = harness(
+      environment({ prMergeability: "unstable", prBaseBranch: "develop", ...env }),
+      false,
+      undefined,
+      {
+        gate: {
+          decide: async (input) => {
+            asked.push(input);
+            return current;
+          },
+          lanes: {
+            run: async (repository, work) => {
+              lanes.push(repository);
+              return work();
+            },
+          },
+        },
+      },
+    );
+    h.requireChecks(false);
+    h.setMonitor(
+      monitor(h.stored, { checkSummary: { passed: 1, total: 3, pending: 1, requiredFailed: 0 } }),
+    );
+    return { h, asked, lanes, decide: (next: Decision) => void (current = next) };
+  }
+
+  test("a ready one merges past failing and pending checks, in its repository's turn", async () => {
+    const { h, asked, lanes } = gated({ kind: "ready", report: ["Test gap: The installer."] });
+    await h.controller.evaluate("env-1");
+    expect(asked).toEqual([
+      {
+        environmentId: "env-1",
+        prUrl: PR_URL,
+        headSha: "a".repeat(40),
+        baseRef: "develop",
+      },
+    ]);
+    expect(lanes).toEqual(["acme/repo"]);
+    expect(h.invocations.map(({ command }) => command)).toEqual(["merge_environment_pr"]);
+    expect(h.stored.prMergeReport).toEqual([
+      "Test gap: The installer.",
+      "1 GitHub check failed. It did not hold the merge.",
+    ]);
+    h.controller.dispose();
+  });
+
+  test("tests that run first hold it without an error, and their end merges it", async () => {
+    const { h, decide } = gated({ kind: "testing", reason: "The tests are running." });
+    await h.controller.evaluate("env-1");
+    expect(h.invocations).toEqual([]);
+    expect(h.stored.autoMergeError ?? null).toBeNull();
+    decide({ kind: "ready", report: [] });
+    await h.controller.evaluate("env-1");
+    expect(h.invocations).toHaveLength(1);
+    h.controller.dispose();
+  });
+
+  test("a refusal is shown, and a failed or working pipeline is not even asked", async () => {
+    const { h } = gated({ kind: "refused", reason: "A test fails each time." });
+    await h.controller.evaluate("env-1");
+    expect(h.stored.autoMergeError).toBe("A test fails each time.");
+    expect(h.invocations).toEqual([]);
+    h.controller.dispose();
+    for (const [status, reason] of [
+      ["failed", "pipeline-failed"],
+      ["running", "pipeline-running"],
+    ] as const) {
+      const env = environment({
+        prPipelineResult: { status, prUrl: PR_URL, source: "build-pipeline" },
+      });
+      expect(decideAutoMerge(env, monitor(env), { requireChecks: false })).toEqual({
+        kind: "wait",
+        reason,
+      });
+      // While checks are required, they decide as before.
+      expect(decideAutoMerge(env, monitor(env))).toEqual({ kind: "merge" });
+    }
+  });
+
+  test("with checks required, a failing or pending check still holds it", async () => {
+    const { h, asked } = gated({ kind: "ready", report: [] });
+    h.requireChecks(true);
+    await h.controller.evaluate("env-1");
+    expect(asked).toEqual([]);
+    expect(h.invocations).toEqual([]);
+    h.controller.dispose();
+  });
 });

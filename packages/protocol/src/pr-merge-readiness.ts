@@ -19,8 +19,13 @@
  *   satisfied, the branch is not behind a base that must be up to date, and
  *   the pull request is not a draft. `unstable` (a non-required check failing
  *   or still running) is not ready unless the caller passes
- *   `requireChecks: false`. The shimmer and auto-merge both pass this
- *   machine's "Require checks to pass" setting; coordinator status does not.
+ *   `requireChecks: false`. The shimmer, auto-merge and coordinator status all
+ *   pass the "Require checks to pass" setting of the machine the environment
+ *   is on.
+ * - `pipelineResult`: how the environment's own build pipeline or Multi Review
+ *   ended. It counts only while `requireChecks` is `false`: then it, not
+ *   GitHub's checks, says whether the change is good
+ *   (`docs/architecture/merge-decisions.md`).
  * - `checkSummary`: the separately fetched check rollup, when the monitor has
  *   one. It can only veto: any failing or pending check means "not ready".
  * - `viewerCanMerge`: whether the credential Orkestrator merges with has push,
@@ -84,6 +89,63 @@ export function mergeabilityFromMergeStateStatus(
   }
 }
 
+/**
+ * How the newest work that tested an environment's pull request ended.
+ *
+ * - `passed`: it ended successfully and no failure the change caused is left.
+ * - `running`: a pipeline, a Multi Review or a merge check still works on it.
+ * - `failed`: it ended without success, or the change caused a failure.
+ * - `untested`: the pull request has commits none of them tested. It can still
+ *   be merged: the merge runs the affected tests first.
+ */
+export const PR_PIPELINE_STATUSES = ["passed", "running", "failed", "untested"] as const;
+export type PrPipelineStatus = (typeof PR_PIPELINE_STATUSES)[number];
+
+export interface PrPipelineResult {
+  status: PrPipelineStatus;
+  /** The pull request this describes; a result for another one is ignored. */
+  prUrl: string;
+  source: "build-pipeline" | "multi-review" | "merge-check";
+  /** The commit the result is for, when known. */
+  headSha?: string;
+  /** The newest merge check, so what follows it is news again. */
+  checkId?: string;
+  /** Why it failed, in one sentence. */
+  reason?: string;
+}
+
+const PIPELINE_STATUS_SET: ReadonlySet<unknown> = new Set(PR_PIPELINE_STATUSES);
+const PIPELINE_SOURCES: ReadonlySet<unknown> = new Set([
+  "build-pipeline",
+  "multi-review",
+  "merge-check",
+]);
+export const PR_PIPELINE_REASON_MAX = 1_000;
+
+/** Reads a stored or relayed result; anything malformed is null. */
+export function parsePrPipelineResult(value: unknown): PrPipelineResult | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { status, prUrl, source, headSha, checkId, reason } = value as Record<string, unknown>;
+  if (
+    !PIPELINE_STATUS_SET.has(status) ||
+    !PIPELINE_SOURCES.has(source) ||
+    typeof prUrl !== "string" ||
+    prUrl.length === 0 ||
+    prUrl.length > 2_048
+  )
+    return null;
+  return {
+    status: status as PrPipelineStatus,
+    prUrl,
+    source: source as PrPipelineResult["source"],
+    ...(typeof headSha === "string" && /^[a-f0-9]{40,64}$/.test(headSha) ? { headSha } : {}),
+    ...(typeof checkId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(checkId) ? { checkId } : {}),
+    ...(typeof reason === "string" && reason
+      ? { reason: reason.slice(0, PR_PIPELINE_REASON_MAX) }
+      : {}),
+  };
+}
+
 export interface PrMergeReadinessSignals {
   prState: PrState | null | undefined;
   hasMergeConflicts: boolean | null | undefined;
@@ -98,6 +160,8 @@ export interface PrMergeReadinessSignals {
    * checks still block, because GitHub reports them as `blocked`.
    */
   requireChecks?: boolean;
+  /** Read only while `requireChecks` is `false`; absent when nothing tested the PR. */
+  pipelineResult?: Pick<PrPipelineResult, "status"> | null;
   /** The caller's mirror of these signals is current. */
   fresh: boolean;
 }
@@ -115,6 +179,10 @@ export type PrNotReadyReason =
   | "checks-not-passing"
   | "checks-failing"
   | "checks-pending"
+  /** With checks not required: its pipeline or Multi Review has not ended. */
+  | "pipeline-running"
+  /** With checks not required: its pipeline or Multi Review did not end successfully. */
+  | "pipeline-failed"
   /** Everything else is ready, but the merging credential lacks push access. */
   | "no-merge-permission";
 
@@ -151,6 +219,11 @@ export function evaluatePrMergeReadiness(signals: PrMergeReadinessSignals): PrMe
       return { ready: false, reason: "checks-failing" };
     }
     if (checks.pending > 0) return { ready: false, reason: "checks-pending" };
+  }
+  if (signals.requireChecks === false) {
+    const status = signals.pipelineResult?.status;
+    if (status === "running") return { ready: false, reason: "pipeline-running" };
+    if (status === "failed") return { ready: false, reason: "pipeline-failed" };
   }
   // Last, so conflicts and failing checks still read as such for a viewer who
   // could not merge anyway.

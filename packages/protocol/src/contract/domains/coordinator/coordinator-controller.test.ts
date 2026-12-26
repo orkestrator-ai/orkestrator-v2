@@ -60,6 +60,7 @@ const CRITICAL: Record<string, readonly string[]> = {
   launch_controller_terminal: ["key"],
   open_controller_browser: ["key"],
   create_controller_pr: ["requestId", "targetBranch"],
+  prepare_controller_merge: ["prUrl", "headSha"],
   resolve_controller_conflicts: ["requestId", "targetBranch"],
   create_controller_environment: ["controlRequestId", "presentation"],
   start_controller_build_pipeline: ["coordinatorLaunchId"],
@@ -76,10 +77,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("coordinator controller definitions", () => {
-  it("defines 35 commands once each, at version 1, all in the domain's list", () => {
+  it("defines 36 commands once each, at version 1, all in the domain's list", () => {
     const names = COORDINATOR_CONTROLLER_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(35);
-    expect(new Set(names).size).toBe(35);
+    expect(names).toHaveLength(36);
+    expect(new Set(names).size).toBe(36);
     expect(coordinatorDomain).toMatchObject({ name: "coordinator", version: 1, min: 1 });
     for (const def of COORDINATOR_CONTROLLER_COMMANDS) {
       expect(def.domain).toBe(coordinatorDomain);

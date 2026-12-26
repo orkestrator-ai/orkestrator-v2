@@ -44,6 +44,10 @@ test("controller PR publication is node-link only, never workspace-grant access"
   expect(isNodeRoutingExcludedCommand("resolve_controller_conflicts")).toBe(false);
   expect(grantAdmits("resolve_controller_conflicts")).toBe(false);
   expect(isNodeRoutingExcludedCommand("resolve_coordinator_conflicts")).toBe(true);
+  // It can push the target branch into the pull request, so a grant never admits it.
+  expect(isNodeRoutingExcludedCommand("prepare_controller_merge")).toBe(false);
+  expect(grantAdmits("prepare_controller_merge")).toBe(false);
+  expect(isNodeRoutingExcludedCommand("merge_coordinator_pr")).toBe(true);
 });
 
 test("controller worker surfaces are node-link only, never workspace-grant access", () => {

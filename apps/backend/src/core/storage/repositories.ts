@@ -18,6 +18,7 @@ import { GraphRunsRepository } from "./graph-runs.js";
 import { GraphEffectsRepository } from "./graph-effects.js";
 import { GraphDescribeRepository } from "./graph-describe.js";
 import { SuborksRepository } from "./suborks.js";
+import { MergeChecksRepository } from "./merge-checks.js";
 import { ClientStateRepository } from "./client-state.js";
 import { SetupApprovalsRepository } from "./setup-approvals.js";
 import { EnvironmentIsolationRepository } from "./environment-isolation.js";
@@ -102,6 +103,7 @@ export class StorageRepositories {
   readonly graphEffects: GraphEffectsRepository;
   readonly graphDescribe: GraphDescribeRepository;
   readonly suborks: SuborksRepository;
+  readonly mergeChecks: MergeChecksRepository;
   readonly clientState: ClientStateRepository;
   readonly setupApprovals: SetupApprovalsRepository;
   readonly environmentIsolation: EnvironmentIsolationRepository;
@@ -160,6 +162,7 @@ export class StorageRepositories {
     this.graphEffects = new GraphEffectsRepository(context, this);
     this.graphDescribe = new GraphDescribeRepository(context);
     this.suborks = new SuborksRepository(context, this);
+    this.mergeChecks = new MergeChecksRepository(context);
     this.clientState = new ClientStateRepository(context);
     this.setupApprovals = new SetupApprovalsRepository(context);
     this.environmentIsolation = new EnvironmentIsolationRepository(context, this);

@@ -3,6 +3,7 @@ import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { buildCoordinatorRules } from "@orkestrator/protocol/coordinator-context";
 import type { CommandContext } from "../commands/index.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
+import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
 import { CoordinatorRequestFlights } from "./request-flights.js";
 import { requestedProjectMerge, turnMayRequestMerge } from "./merge-request.js";
 
@@ -137,6 +138,7 @@ function fixture() {
     pipelines,
     hooks,
     receiptState,
+    fetchImpl,
     merge: () => mergeCoordinatorPr(context, caller, 42, fetchImpl),
   };
 }
@@ -517,3 +519,183 @@ for (const [reason, message, route] of [
     await expect(f.merge()).rejects.toThrow(message);
     expect(f.writes).toHaveLength(0);
   });
+
+/** The setting is off on this machine, and its pipeline decided `decision`. */
+function withPipeline(decision: MergeDecision | (() => MergeDecision), requiresChecks = false) {
+  const f = fixture();
+  const decided: Record<string, unknown>[] = [];
+  const updates: Record<string, unknown>[] = [];
+  const environments = [{ id: "env-1", projectId: "project", prUrl: url }];
+  Object.assign(f.context, {
+    mergeDecisions: {
+      lanes: new MergeLanes(),
+      requiresChecks: async () => requiresChecks,
+      decide: async (input: Record<string, unknown>) => {
+        decided.push(input);
+        return typeof decision === "function" ? decision() : decision;
+      },
+    },
+  });
+  Object.assign(f.context.storage, {
+    loadEnvironments: async () => environments,
+    updateEnvironment: async (_id: string, change: Record<string, unknown>) =>
+      void updates.push(change),
+  });
+  f.config.authorizedMerge = "autonomous";
+  f.pipelines.push({
+    projectId: "project",
+    snapshot: { phase: "complete", shippedPullRequestUrl: url },
+  });
+  const merge = () => mergeCoordinatorPr(f.context, caller, 42, f.fetchImpl, async () => {});
+  return { ...f, merge, decided, updates, environments };
+}
+
+/** GitHub's answer while a check it does not require failed. */
+const failingChecks = (path: string) =>
+  path.endsWith("/check-runs")
+    ? Response.json({
+        check_runs: [{ id: 1, name: "ci / slow", status: "completed", conclusion: "failure" }],
+      })
+    : undefined;
+
+test("with checks not required, a passed pipeline merges past failing checks and reports them", async () => {
+  const f = withPipeline({ kind: "ready", report: ["Test gap: The installer."] });
+  f.pull.mergeable_state = "unstable";
+  f.hooks.route = (target) => failingChecks(target.pathname);
+  const report = [
+    "Test gap: The installer.",
+    "GitHub check “ci / slow” failed. It did not hold the merge.",
+  ];
+  expect(await f.merge()).toEqual({ url, method: "merge", sha: "b".repeat(40), report });
+  expect(f.decided).toEqual([
+    { environmentId: "env-1", prUrl: url, headSha: sha, baseRef: "main" },
+  ]);
+  expect(f.updates).toEqual([{ prMergeReport: report }]);
+  // A repeat reads the same answer from the receipt.
+  expect(await f.merge()).toMatchObject({ report });
+  expect(f.writes).toHaveLength(1);
+});
+
+test("with checks required, a failing or pending check refuses as before", async () => {
+  for (const f of [
+    withPipeline({ kind: "ready", report: [] }, true),
+    // The setting turned on between the two reads.
+    withPipeline({ kind: "checks-required" }),
+  ]) {
+    f.pull.mergeable_state = "unstable";
+    await expect(f.merge()).rejects.toThrow("GitHub checks are failing or pending");
+    expect(f.writes).toEqual([]);
+  }
+});
+
+test("a merge that needs tests first says they run by themselves, and a refusal says why", async () => {
+  const logs = captureLogs();
+  try {
+    const testing = withPipeline({ kind: "testing", reason: "The tests are running." });
+    await expect(testing.merge()).rejects.toThrow(
+      "Not merged yet: The tests are running. The affected tests run by themselves, so do not retry. You are woken when they end; merge it then.",
+    );
+    const failed = withPipeline({ kind: "refused", reason: "A test fails each time." });
+    await expect(failed.merge()).rejects.toThrow("does not merge by itself: A test fails");
+    expect([...testing.writes, ...failed.writes]).toEqual([]);
+  } finally {
+    logs.restore();
+  }
+});
+
+test("GitHub still decides drafts, conflicts, requested changes and the branch's commit", async () => {
+  const cases: Array<[string, (f: ReturnType<typeof withPipeline>) => void]> = [
+    ["draft", (f) => void (f.pull.draft = true)],
+    [
+      "conflicts",
+      (f) => void Object.assign(f.pull, { mergeable: false, mergeable_state: "dirty" }),
+    ],
+    [
+      "changes",
+      (f) =>
+        void f.reviews.push({
+          id: 1,
+          state: "CHANGES_REQUESTED",
+          user: { login: "reviewer" },
+          author_association: "MEMBER",
+          submitted_at: "2026-12-01T00:00:00Z",
+        }),
+    ],
+  ];
+  for (const [reason, change] of cases) {
+    const f = withPipeline({ kind: "ready", report: [] });
+    change(f);
+    await expect(f.merge()).rejects.toThrow(new RegExp(reason, "i"));
+    expect(f.writes).toEqual([]);
+  }
+  // A commit pushed after the decision is not the one that was decided on.
+  const moved = withPipeline(() => {
+    moved.pull.head.sha = "c".repeat(40);
+    return { kind: "ready", report: [] };
+  });
+  await expect(moved.merge()).rejects.toThrow();
+  expect(moved.writes).toEqual([]);
+});
+
+test("a merge blocked by branch protection names the required check", async () => {
+  const f = withPipeline({ kind: "ready", report: [] });
+  f.pull.mergeable_state = "blocked";
+  f.hooks.route = (target) => {
+    if (target.pathname.includes("/rules/branches/")) return Response.json([]);
+    if (target.pathname.endsWith("/branches/main"))
+      return Response.json({
+        protection: { required_status_checks: { contexts: ["ci / slow", "ci / lint"] } },
+      });
+    return failingChecks(target.pathname);
+  };
+  await expect(f.merge()).rejects.toThrow(
+    "“ci / slow” failed; “ci / lint” did not run. Tell the user which they are; trying again does not help.",
+  );
+  expect(f.writes).toEqual([]);
+});
+
+test("it waits a moment while GitHub recomputes the pull request after another merge", async () => {
+  const f = withPipeline({ kind: "ready", report: [] });
+  let reads = 0;
+  f.hooks.route = (target) => {
+    if (!target.pathname.endsWith("/pulls/42")) return undefined;
+    reads += 1;
+    return reads < 3
+      ? Response.json({ ...f.pull, mergeable: null, mergeable_state: "unknown" })
+      : undefined;
+  };
+  expect(await f.merge()).toMatchObject({ method: "merge" });
+  expect(f.writes).toHaveLength(1);
+});
+
+test("without its environment, the setting here decides alone and the report says so", async () => {
+  const f = withPipeline({ kind: "refused", reason: "never asked" });
+  f.environments.length = 0;
+  f.pull.mergeable_state = "unstable";
+  expect(await f.merge()).toMatchObject({
+    report: [expect.stringContaining("no pipeline or Multi Review results were found")],
+  });
+  expect(f.decided).toEqual([]);
+});
+
+test("a pull request on a machine that cannot answer keeps needing its checks", async () => {
+  const logs = captureLogs();
+  try {
+    const f = withPipeline({ kind: "ready", report: [] });
+    f.environments.length = 0;
+    f.follows.push({
+      id: "follow",
+      kind: "pull-request",
+      coordinatorId: "coord",
+      nodeId: "bk_other",
+      resourceId: "env-9",
+      pullRequest: { source: "build-pipeline", prUrl: url },
+    } as never);
+    f.pull.mergeable_state = "unstable";
+    await expect(f.merge()).rejects.toThrow("GitHub checks are failing or pending");
+    f.pull.mergeable_state = "clean";
+    expect(await f.merge()).not.toHaveProperty("report");
+  } finally {
+    logs.restore();
+  }
+});

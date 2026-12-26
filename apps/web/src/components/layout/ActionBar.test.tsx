@@ -8301,6 +8301,16 @@ describe("ActionBar auto-merge", () => {
     });
   }
 
+  test("a merged pull request's report shows in the grid, and an open one has none", () => {
+    const report = ["Test gap: The installer.", "1 GitHub check failed."];
+    currentEnvironment = { ...selectedEnvironment, prState: "merged", prMergeReport: report };
+    const view = renderInAppCommandScope(<ActionBar presentation="grid" />);
+    expect(screen.queryByText(report.join(" "))).not.toBeNull();
+    currentEnvironment = { ...selectedEnvironment, prState: "open", prMergeReport: report };
+    view.rerender(<ActionBar presentation="grid" />);
+    expect(screen.queryByText(report.join(" ")) === null).toBe(true);
+  });
+
   const failWith = (autoMergeError: string | null) => {
     currentEnvironment = {
       ...selectedEnvironment,

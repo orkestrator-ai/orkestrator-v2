@@ -224,6 +224,15 @@ Verify judges results for the commit it reads. When the branch moved after the
 tests ran, for example before a restarted Verify, the build goes back to Test,
 which runs what the new commits affect and returns.
 
+### Before an automatic merge
+
+While **Require checks to pass** is off, these results also decide whether the
+pull request merges by itself. When it got commits the step did not test, a
+failure is still open, or the target branch changed something the change uses, a
+merge check runs the affected entries again on a copy of the list, through the
+same `advanceChangeTests`. The finished step's own record does not change. See
+[merge decisions](merge-decisions.md).
+
 ## Controls
 
 - **Pause** stops the run and keeps finished results. **Resume** runs the rest.

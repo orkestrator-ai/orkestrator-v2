@@ -255,8 +255,11 @@ export type PersistedMultiReviewWorkflow = Omit<MultiReviewWorkflowRecord, "snap
   snapshot: unknown;
   /** The current Address Findings launch's recorded opt-in, kept off the wire. */
   addressFindingsRepair?: { requestId: string; policy: "repair" };
-  /** Earlier Address Findings turns, for the work history; kept off the wire. */
-  addressFindingsTurns?: Array<{ startedAt: string; completedAt?: string }>;
+  /**
+   * Earlier Address Findings turns, and the current one's round, for the work
+   * history; kept off the wire (`work-history/address-findings-turns.ts`).
+   */
+  addressFindingsTurns?: Array<{ startedAt: string; completedAt?: string; round?: number }>;
   controllerLease?: {
     ownerId: string;
     token: string;

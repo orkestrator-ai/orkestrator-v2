@@ -741,6 +741,19 @@ describe("a Multi Review", () => {
         expect(record).toMatchObject({ outcome: "completed", reachedStep: "tests" });
       });
 
+      test("in the round noted for it, also when the run before it is gone", () => {
+        const { record, turns } = turnsOf(
+          [turn(4, 6), { ...turn(10, 12), round: 2 }, { ...turn(25), round: 5 }],
+          [failed("d", 20, 3)],
+        );
+        expect(turns).toEqual([
+          [1, minute(4), minute(6), "completed"],
+          [2, minute(10), minute(12), "completed"],
+          [5, minute(25), minute(30), "completed"],
+        ]);
+        expect(record.rounds).toBe(5);
+      });
+
       test("a single one once, also when it was kept as well", () => {
         const single = [[1, minute(25), minute(30), "completed"]];
         for (const kept of [undefined, [], [turn(25, 30)], [turn(25)], PRIVATE, [PRIVATE, null]]) {
@@ -776,6 +789,33 @@ describe("a Multi Review", () => {
       ).record;
       expect(unusable).toMatchObject({ outcome: "failed", failureKind: "test-list" });
       expect(unusable.steps.at(-1)).toMatchObject({ step: "tests", result: "incomplete" });
+    });
+
+    test("puts a step that ran nothing in the round of the repair it follows", () => {
+      const failedRun = (start: number) =>
+        summarizeValidationRun(
+          testRun("run-1", start, start + 1, [{ command: "mise run test", status: "failed" }]),
+          0,
+          false,
+        )!;
+      // Its Address Findings turn ran from 25 to 30, after the first run and before the second.
+      for (const [start, round] of [
+        [7, 2],
+        [27, 1],
+      ] as const) {
+        const { record } = tested(
+          { tests: undefined, history: [failedRun(start)] },
+          { validationRun: undefined },
+        );
+        expect(record.steps.at(-1)).toMatchObject({
+          step: "tests",
+          round,
+          startedAt: minute(30),
+          result: "passed",
+        });
+        expect(record.steps.at(-1)).not.toHaveProperty("runId");
+        expect(record.rounds).toBe(round);
+      }
     });
 
     test("has not ended before the step has, whatever its phase says", () => {

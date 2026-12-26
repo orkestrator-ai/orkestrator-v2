@@ -1,7 +1,11 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import {
+  MAX_PIPELINE_VALIDATION_HISTORY,
+  type BuildPipeline,
+} from "@orkestrator/protocol/build-pipeline";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { WorkRecord } from "@orkestrator/protocol/work-history";
+import { summarizeValidationRun } from "../build-pipeline/validation-history.js";
 import { MAX_KEPT_ADDRESS_FINDINGS_TURNS } from "../work-history/address-findings-turns.js";
 import {
   build,
@@ -313,6 +317,55 @@ describe("the work history", () => {
         expect(listed.at(-1)).toEqual(last);
         // The snapshot an older version checks has gained no field.
         expect(JSON.stringify(stored.snapshot)).not.toContain("addressFindingsTurns");
+      });
+    });
+
+    test("keeps each repair's round when its test history drops the run before it", async () => {
+      await withProject(async (storage) => {
+        const roundsOf = async () =>
+          (await list(storage))[0]!.steps
+            .filter((entry) => entry.step === "address-findings")
+            .map((entry) => entry.round);
+        const commands = [{ command: "mise run test", status: "failed" }];
+        let history: NonNullable<ReturnType<typeof summarizeValidationRun>>[] = [];
+        let validationRun: ReturnType<typeof testRun> | undefined;
+        let fix: { startedAt: string; completedAt?: string } | undefined;
+        const save = (testing: object) =>
+          store(
+            storage,
+            { ...testing, history },
+            {
+              validationRun,
+              stepRuntimes: { ...review().stepRuntimes, "address-findings": fix },
+            },
+          );
+        /** One run of the step, kept in its history as `keepRun` (review/test-step.ts) does. */
+        const runTests = async (start: number, iteration: number) => {
+          validationRun = testRun(`run-${start}`, start, start + 2, commands);
+          history = [...history, summarizeValidationRun(validationRun, iteration, false)!].slice(
+            -MAX_PIPELINE_VALIDATION_HISTORY,
+          );
+          await save({ startedAt: minute(start - 1), completedAt: minute(start + 3) });
+        };
+
+        const repairs = MAX_KEPT_ADDRESS_FINDINGS_TURNS + 1;
+        for (let turn = 0; turn < repairs; turn += 1) {
+          const start = 30 + turn * 10;
+          fix = { startedAt: minute(start) };
+          await save(waiting);
+          fix = { ...fix, completedAt: minute(start + 2) };
+          await save(waiting);
+          await runTests(start + 4, turn);
+        }
+        const rounds = Array.from({ length: repairs }, (_, turn) => turn + 1);
+        expect(await roundsOf()).toEqual(rounds);
+
+        // Tests that only repeat stay in the last round, and push out every earlier run.
+        for (let retry = 0; retry <= MAX_PIPELINE_VALIDATION_HISTORY; retry += 1) {
+          await runTests(300 + retry * 10, repairs - 1);
+        }
+        expect(history.every((run) => run.iteration === repairs - 1)).toBe(true);
+        expect(await roundsOf()).toEqual(rounds);
       });
     });
 

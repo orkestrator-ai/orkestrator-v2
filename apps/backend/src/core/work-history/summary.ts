@@ -679,29 +679,33 @@ export function lastActivityAt(record: WorkRecord): string | undefined {
     .at(-1);
 }
 
-/** The turns of each step: every Address Findings turn, and the newest of any other. */
+/**
+ * The turns of each step: every Address Findings turn, with the round noted for
+ * it if one was, and the newest of any other.
+ */
 function reviewTurns(record: unknown, workflow: MultiReviewWorkflow) {
+  const kept = keptAddressFindingsTurns(record).map((turn) => ({
+    kind: "address-findings",
+    startedAt: time(turn.startedAt),
+    endedAt: time(turn.completedAt),
+    round: turn.round,
+  }));
   const runtimes = isRecord(workflow.stepRuntimes) ? workflow.stepRuntimes : {};
-  const newest = Object.entries(runtimes).flatMap(([kind, runtime]) =>
-    isRecord(runtime)
-      ? [{ kind, startedAt: time(runtime.startedAt), endedAt: time(runtime.completedAt) }]
-      : [],
-  );
+  const newest = Object.entries(runtimes).flatMap(([kind, runtime]) => {
+    if (!isRecord(runtime)) return [];
+    const startedAt = time(runtime.startedAt);
+    const round = kept.find((turn) => turn.kind === kind && turn.startedAt === startedAt)?.round;
+    return [{ kind, startedAt, endedAt: time(runtime.completedAt), round }];
+  });
   const current = newest.find((turn) => turn.kind === "address-findings")?.startedAt;
-  const earlier = keptAddressFindingsTurns(record)
-    .map((turn) => ({
-      kind: "address-findings",
-      startedAt: time(turn.startedAt),
-      endedAt: time(turn.completedAt),
-    }))
-    .filter((turn) => turn.startedAt !== current);
-  return [...earlier, ...newest];
+  return [...kept.filter((turn) => turn.startedAt !== current), ...newest];
 }
 
 /**
  * The round of what started at a time, as {@link multiReviewTestRound} counts
  * them: an Address Findings turn after a test run opens the next one. A review
- * that tests before its reviewers has one round.
+ * that tests before its reviewers has one round. The test history is bounded, so
+ * for an old turn the round noted for it comes first ({@link reviewTurns}).
  */
 function roundsOf(
   workflow: MultiReviewWorkflow,
@@ -743,10 +747,10 @@ export function summarizeReview(
   const untested = stepWithoutRun(workflow, runs, roundAt);
   const review = reviewersStep(workflow);
   const ordered = inOrder([
-    ...turns.map(({ kind, startedAt, endedAt }) =>
+    ...turns.map(({ kind, startedAt, endedAt, round }) =>
       step({
         step: REVIEW_STEPS[kind] ?? safeText(kind, 64),
-        round: kind === "address-findings" ? roundAt(startedAt) : 1,
+        round: kind === "address-findings" ? (round ?? roundAt(startedAt)) : 1,
         startedAt,
         endedAt,
         result: endedAt === UNKNOWN ? "unfinished" : "completed",

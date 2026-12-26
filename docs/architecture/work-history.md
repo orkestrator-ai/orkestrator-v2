@@ -22,7 +22,7 @@ What its tests printed and gave is kept beside it, in a store of its own: see
 | `startedAt`, `endedAt`, `elapsedMs` | A Multi Review ends with its [Test step](#a-multi-review-with-a-test-step). One that tests before its reviewers ends when its report is ready, and again when a step that ran after that ends |
 | `outcome` | `completed`, `failed`, `cancelled`, or `stopped` when its environment or record was deleted first |
 | `reachedStep`, `failureKind` | The step it was on when it ended, never a long check running beside it, and the kind of failure |
-| `rounds`, `testOrder`, `change` | Rounds (of a Multi Review, of its tests), when its tests ran, and files, additions and deletions |
+| `rounds`, `testOrder`, `change` | Rounds (of a Multi Review, of its tests and Address Findings turns), when its tests ran, and files, additions and deletions |
 | `steps` | Every step of every round with its start, end and result. Reviewers of one pass are one step with a count. A step a restart replaced is `superseded` |
 | `tests.runs` | Each test run with its commands: result, exit code, running time, waiting time, test counts |
 | `tests.selected` | In work that tests after the fixes, how many tests were chosen and how they ended |
@@ -172,11 +172,17 @@ A Multi Review in the default order ends with its
 
 `stepRuntimes` keeps one turn per step, so each save that replaces an Address
 Findings turn notes the one it replaces in `addressFindingsTurns`
-(`work-history/address-findings-turns.ts`): its start and end only, for the
-newest 20 earlier turns. The list is a field of the stored record, beside the
+(`work-history/address-findings-turns.ts`): its start, end and round only, for
+the newest 20 earlier turns. The list is a field of the stored record, beside the
 snapshot and never sent to an app, because an older version refuses a snapshot
 with an unknown field. An older backend ignores the list and drops it at its
-next save, which loses those earlier times and nothing else.
+next save, which loses those earlier times and rounds and nothing else.
+
+The round is noted while the test run before the turn is still in
+`testing.history`, which keeps only 20 runs, so it stays right once that run is
+dropped. For the same reason the turn the snapshot still holds is listed too,
+with its start and round, once it is past the first round. A turn without a noted
+round gets it from the runs that are left.
 
 One thing is not in it: restarting preparation starts the review over, on its
 live record and so in this one.

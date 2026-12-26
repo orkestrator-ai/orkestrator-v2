@@ -35,7 +35,9 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  *   chunk. Rolldown writes the hashed names a chunk imports into its own
  *   hash, so every release renamed the mixed chunk, and the library's bytes
  *   were downloaded again with it. A library chunk imports only other
- *   third-party chunks, so its name changes only when the library does.
+ *   third-party chunks, so its name changes only when the library does. One
+ *   that imports a library kept in a workspace chunk would not, so it stays
+ *   with its first-party code.
  *
  * The plan comes from the startup plugin's default-split reference build
  * (`vite-plugin-startup-chunks.ts`), which already holds every chunk the
@@ -272,26 +274,51 @@ function chunkName(fileName: string): string {
   return fileName.replace(/^.*\//, "").replace(/-[\w-]{8}\.js$/, "");
 }
 
+const renderedBytes = (chunk: ReferenceChunk, ids: readonly string[]) =>
+  ids.reduce((sum, id) => sum + (chunk.moduleSizes[id] ?? 0), 0);
+
 /**
  * Third-party modules the default split put in an on-demand chunk together
  * with first-party code, each mapped to the library chunk it moves to:
  * `<chunk>-vendor`, when that part reaches the floor. A chunk's own entry
  * module stays, so every `import()` boundary keeps its chunk.
+ *
+ * `firstParty` names the modules that ship in the workspace's chunks, which
+ * first-party changes rename. A library that imports one of them, directly or
+ * through another library that stays, would be renamed as well, so it stays.
  */
 export function lazyLibraryChunks(
   reference: StartupReference,
   floor: number = LAZY_LIBRARY_FLOOR,
+  firstParty: ReadonlySet<string> = new Set(),
 ): Map<string, string> {
   const startupModules = new Set([...reference.retained.boot, ...reference.retained.renderer]);
-  const libraries = new Map<string, string>();
+  const plans: { chunk: ReferenceChunk; vendor: string[] }[] = [];
   for (const chunk of reference.chunks) {
     if (chunk.isEntry || chunk.moduleIds.some((id) => startupModules.has(id))) continue;
     const vendor = chunk.moduleIds.filter(
       (id) => thirdParty(id) && id !== chunk.facadeModuleId && !MONACO_LANGUAGES.test(id),
     );
     if (vendor.length === 0 || !chunk.moduleIds.some((id) => !thirdParty(id))) continue;
-    const bytes = vendor.reduce((sum, id) => sum + (chunk.moduleSizes[id] ?? 0), 0);
-    if (bytes < floor) continue;
+    if (renderedBytes(chunk, vendor) >= floor) plans.push({ chunk, vendor });
+  }
+  const stays = new Set(firstParty);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const plan of plans) {
+      const { chunk, vendor } = plan;
+      const moves = vendor.filter(
+        (id) => !chunk.moduleImports[id]?.some((imported) => stays.has(imported)),
+      );
+      if (moves.length === vendor.length) continue;
+      plan.vendor = renderedBytes(chunk, moves) < floor ? [] : moves;
+      for (const id of vendor) if (!plan.vendor.includes(id)) stays.add(id);
+      changed = true;
+    }
+  }
+  const libraries = new Map<string, string>();
+  for (const { chunk, vendor } of plans) {
     const name = `${chunkName(chunk.fileName)}${LAZY_LIBRARY_SUFFIX}`;
     for (const id of vendor) libraries.set(id, name);
   }
@@ -397,7 +424,11 @@ export function lazyChunksPlugin(options: {
               renderer: reported.retained.renderer.union(workspace),
             },
           }).difference(small);
-          libraries = lazyLibraryChunks(reference);
+          libraries = lazyLibraryChunks(
+            reference,
+            LAZY_LIBRARY_FLOOR,
+            workspace.union(usesWorkspace),
+          );
           viewer = imageViewerModules(reference);
           const names = foldedChunkNames(reference, { shell: workspace, users: usesWorkspace });
           // The viewer has a group of its own, so what folds into it joins there.

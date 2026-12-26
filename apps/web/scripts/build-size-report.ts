@@ -164,7 +164,10 @@ export function startupKeys(manifest: Manifest): Set<string> {
 
 /** What a wide window loads before its first render: the workspace shell as well. */
 export function wideStartupKeys(manifest: Manifest): Set<string> {
-  return startupKeys(manifest).union(staticClosure(manifest, [workspaceShellKey(manifest)]));
+  return new Set([
+    ...startupKeys(manifest),
+    ...staticClosure(manifest, [workspaceShellKey(manifest)]),
+  ]);
 }
 
 export interface FileFigures {

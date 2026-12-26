@@ -24,6 +24,7 @@ function chunk(fileName: string, overrides: Partial<ReferenceChunk> = {}): Refer
     moduleIds: [`/m/${fileName}`],
     size: 1_000,
     moduleSizes: {},
+    moduleImports: {},
     ...overrides,
   };
 }
@@ -321,6 +322,28 @@ describe("lazyLibraryChunks (ticket 3006)", () => {
       ]),
     );
     expect([...plan]).toEqual([]);
+  });
+
+  test("keeps a library that imports one from a first-party chunk, and what imports it, in place", () => {
+    const plan = lazyLibraryChunks(
+      reference([
+        // Read before the chunk whose library turns out to stay.
+        chunk("assets/Form-AbCd1234.js", {
+          moduleIds: ["/m/Form.tsx", `${NM}/form/index.js`, `${NM}/dates/index.js`],
+          moduleSizes: { [`${NM}/form/index.js`]: big, [`${NM}/dates/index.js`]: big },
+          moduleImports: { [`${NM}/form/index.js`]: [`${NM}/slider/index.js`] },
+        }),
+        chunk("assets/SettingsPage-AbCd1234.js", {
+          moduleIds: ["/m/SettingsPage.tsx", `${NM}/slider/index.js`, `${NM}/icon/index.js`],
+          moduleSizes: { [`${NM}/slider/index.js`]: big, [`${NM}/icon/index.js`]: 10 },
+          moduleImports: { [`${NM}/slider/index.js`]: [`${NM}/math/index.js`] },
+        }),
+      ]),
+      big,
+      new Set([`${NM}/math/index.js`]),
+    );
+    // What is left of the Settings libraries is under the floor.
+    expect(Object.fromEntries(plan)).toEqual({ [`${NM}/dates/index.js`]: "Form-vendor" });
   });
 });
 

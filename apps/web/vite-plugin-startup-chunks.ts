@@ -351,6 +351,8 @@ export interface ReferenceChunk {
   size: number;
   /** Rendered bytes of each module, before minification. */
   moduleSizes: Readonly<Record<string, number>>;
+  /** What each module imports statically, as its source names it. */
+  moduleImports: Readonly<Record<string, readonly string[]>>;
 }
 
 /** The default-split reference: what a launch retains, and every chunk it made. */
@@ -401,6 +403,9 @@ async function defaultSplit(config: ResolvedConfig): Promise<StartupReference> {
                   size: Buffer.byteLength(item.code),
                   moduleSizes: Object.fromEntries(
                     Object.entries(item.modules).map(([id, info]) => [id, info.renderedLength]),
+                  ),
+                  moduleImports: Object.fromEntries(
+                    item.moduleIds.map((id) => [id, this.getModuleInfo(id)?.importedIds ?? []]),
                   ),
                 },
               ]

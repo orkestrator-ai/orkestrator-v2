@@ -92,7 +92,10 @@ test("the built startup document preloads the renderer's static closure after it
     const wideStartup = files(wideStartupKeys(manifest));
     const wideOnly = preloads.filter((link) => link.hasAttribute("media"));
     expect(wideOnly.map((link) => link.getAttribute("href")).sort()).toEqual(
-      [...wideStartup.difference(startup)].map((file) => `./${file}`).sort(),
+      [...wideStartup]
+        .filter((file) => !startup.has(file))
+        .map((file) => `./${file}`)
+        .sort(),
     );
     expect(wideOnly.length).toBeGreaterThan(0);
     for (const link of wideOnly) {

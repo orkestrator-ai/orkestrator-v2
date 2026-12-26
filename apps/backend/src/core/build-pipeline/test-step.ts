@@ -56,10 +56,10 @@ import {
 } from "../commands/review.js";
 import { parseReviewPackageReference } from "../review/index.js";
 import {
+  buildTicketChecks,
   nameItems,
   recordTestGaps,
   requeueForRetry,
-  ticketNamedChecks,
 } from "../test-selection/index.js";
 import {
   advanceChangeTests,
@@ -390,10 +390,7 @@ export class BuildPipelineTestStep {
       archiveRun: (run) => archiveValidationRun(pipeline, run),
       environmentId: pipeline.environmentId,
       round: pipeline.iteration + 1,
-      // A Linear or GitHub issue is text other people can write.
-      ticketChecks: ticketNamedChecks(pipeline.taskSnapshot, {
-        external: pipeline.source !== undefined && pipeline.source.type !== "kanban",
-      }),
+      ticketChecks: buildTicketChecks(pipeline),
       get tests() {
         return pipeline.changeTests;
       },

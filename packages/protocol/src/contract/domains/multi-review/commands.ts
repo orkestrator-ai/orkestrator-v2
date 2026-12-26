@@ -171,6 +171,8 @@ export const scanChangeTestsCommand = defineCommand({
     since: Schema.Array(
       Schema.Struct({ headRef: Schema.String, tests: Schema.Array(Schema.String) }),
     ),
+    /** Sentences quoted from the project's instructions, to look up. */
+    quotes: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
   result: ChangeTestScanSchema,
   critical: [],

@@ -21,6 +21,11 @@ const ON_DEMAND_MODULES = [
   "components/layout/AlertObserver.tsx",
   "components/docker/ContainerHostReachabilityNotice.tsx",
   "components/HostUpdateBanner.tsx",
+  "components/BackendVersionReminder.tsx",
+  // The approval dialogs read what is pending when they mount.
+  "components/federation/ApprovalDialogs.tsx",
+  "components/federation/NodeActionRequestsDialog.tsx",
+  "components/federation/RemoteShellApprovalDialog.tsx",
   "components/chat/MessageMarkdown.tsx",
   "components/chat/NativeMessage.tsx",
   "components/chat/native-message-search.ts",
@@ -292,6 +297,14 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `tool-output` push topics' key formats out of `push-events.ts`, which the
  * transport loads at startup, left 887 modules and 7,646,843 bytes, under the
  * unchanged budget.
+ * Main at d3980183a measured 887 modules and 7,645,944 bytes. The merge check
+ * policy branch on it measured 887 modules and 7,653,394 bytes, over the byte
+ * budget. Loading the backend version reminder and the approval dialogs (node
+ * action requests and remote shells, about 40 KB together) just after first
+ * paint left 881 modules and 7,613,971 bytes, under the unchanged budget: each
+ * reads its state when it mounts and shows nothing until that read answers.
+ * The inline transcript branch merged with main at 0a2ffb764 (both changes)
+ * measures 881 modules and 7,616,526 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

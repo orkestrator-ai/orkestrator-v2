@@ -347,14 +347,42 @@ describe("bounded test diagnostics", () => {
     expect(output.toString("utf8")).toContain("intentional node diagnostic canary");
   }, 10_000);
 
+  test("a run a test starts itself does not inherit this run's report folder", async () => {
+    // The outer process is given a folder, as the validation worker gives one.
+    // What it starts must not see it, whichever way the environment is passed.
+    const print = "process.stdout.write(process.env.ORKESTRATOR_TEST_REPORT_DIR ?? 'none')";
+    const outer = (setup: string) => `${setup}
+      const { spawnSync } = require("node:child_process");
+      const start = (options) =>
+        spawnSync(process.execPath, ["-e", ${JSON.stringify(print)}], { encoding: "utf8", ...options }).stdout;
+      process.stdout.write([start({}), start({ env: { ...process.env } })].join(" "));`;
+    const run = async (setup: string) => {
+      const child = Bun.spawn([process.execPath, "-e", outer(setup)], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "inherit",
+        env: { ...process.env, ORKESTRATOR_TEST_REPORT_DIR: "sentinel" },
+      });
+      const [output, status] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(status).toBe(0);
+      return output;
+    };
+    expect(await run('require("./tests/isolate-report-dir.ts");')).toBe("none none");
+    // Without it the folder is handed on, so the check above can fail.
+    expect(await run("")).toBe("sentinel sentinel");
+  }, 10_000);
+
   test("assigns the browser and Node-only preload stacks to the intended workspaces", async () => {
     expect(path.basename(path.dirname(process.env.GIT_CONFIG_GLOBAL ?? ""))).toMatch(
       /^orkestrator-test-git-config-/,
     );
+    // A throwaway suite a test starts must not report into this run's folder.
+    expect(process.env.ORKESTRATOR_TEST_REPORT_DIR).toBeUndefined();
     for (const setup of ["tests/setup.ts", "tests/setup-node.ts"]) {
       const source = await readFile(path.join(root, setup), "utf8");
       expect(source).toContain('import "./isolate-git-config"');
       expect(source).toContain('import "./isolate-worktree-dir"');
+      expect(source).toContain('import "./isolate-report-dir"');
     }
     for (const config of ["apps/web/bunfig.toml", "apps/web-public/bunfig.toml"]) {
       const source = await readFile(path.join(root, config), "utf8");

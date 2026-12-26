@@ -31,8 +31,16 @@ export interface ChangeTestSuiteRule {
   reason?: string;
 }
 
+/** Test files a change to these paths needs, for a link imports do not show. */
+export interface ChangeTestFileRule {
+  when: string[];
+  files: string[];
+  reason?: string;
+}
+
 export interface ChangeTestConfig {
   runners: ChangeTestRunner[];
+  tests: ChangeTestFileRule[];
   checks: string[];
   suites: ChangeTestSuiteRule[];
   documentation?: { files: string[]; checks: string[] };
@@ -47,6 +55,7 @@ export interface ChangeTestConfig {
 
 const EMPTY: ChangeTestConfig = {
   runners: [],
+  tests: [],
   checks: [],
   suites: [],
   onDemand: [],
@@ -110,7 +119,7 @@ export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeT
     const rules = section(JSON.parse(sources.rules), "the file");
     const list = (value: unknown, name: string): Record<string, unknown>[] => {
       if (value === undefined) return [];
-      if (!Array.isArray(value) || value.length > 50) throw new Error(`${name} must be a list`);
+      if (!Array.isArray(value) || value.length > 100) throw new Error(`${name} must be a list`);
       return value.map((entry, index) => section(entry, `${name}[${index}]`));
     };
     const runners = list(rules.runners, "runners").map((entry, index) => {
@@ -133,6 +142,19 @@ export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeT
         ...(word(entry.reason) ? { reason: entry.reason } : {}),
       };
     });
+    const tests = list(rules.tests, "tests").map((entry, index) => {
+      const name = `tests[${index}]`;
+      const files = words(entry.files, `${name}.files`);
+      if (files.length === 0) throw new Error(`${name}.files must name a test file`);
+      const when = words(entry.when, `${name}.when`);
+      // It would add nothing, and keep the tests it names from being found.
+      if (when.length === 0) throw new Error(`${name}.when must name the files it watches`);
+      return {
+        when,
+        files,
+        ...(word(entry.reason) ? { reason: entry.reason } : {}),
+      };
+    });
     const documentation =
       rules.documentation === undefined ? undefined : section(rules.documentation, "documentation");
     const fullSuite =
@@ -143,6 +165,7 @@ export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeT
     return {
       ...base,
       runners,
+      tests,
       suites,
       checks: words(rules.checks, "checks", 12),
       ...(documentation

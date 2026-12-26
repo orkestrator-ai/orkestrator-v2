@@ -1149,8 +1149,9 @@ when an affected leaf cannot supply enough evidence. The model is in
   own (`apps/web/src/lib/portal/action-request-rows.ts`): a kind the client
   does not know, or a record its review cannot render, is announced and never
   offered for approval, while the other requests stay reviewable. The
-  watcher and these row checks load just after first paint, off the startup
-  path; if they fail to load, a notice asks for a reload. A review's
+  approval dialog, its watcher and these row checks load just after first
+  paint, off the startup path; if they fail to load, a notice asks for a
+  reload. A review's
   code loads on demand inside a lazy boundary; when it fails to load, the
   request stays pending with Retry, Reload and Reject.
 - A request can name a machine its owner no longer reaches, for example

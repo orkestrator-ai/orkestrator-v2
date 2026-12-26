@@ -1,5 +1,5 @@
 /** Runs the test scan (`scanner.ts`) in the environment that holds the change. */
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync } from "node:zlib";
 import { validateGitRefName } from "../commands/agent-support.js";
 import type { CommandContext } from "../commands/index.js";
 import { executeInEnvironment } from "../validation-failure-triage-service.js";
@@ -14,7 +14,7 @@ const MAX_PAYLOAD_BYTES = 64_000;
 const MAX_SCAN_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 export function scanPayload(input: ChangeTestScanInput): string {
-  const payload = gzipSync(JSON.stringify(input)).toString("base64");
+  const payload = brotliCompressSync(JSON.stringify(input)).toString("base64");
   if (payload.length > MAX_PAYLOAD_BYTES) {
     throw new Error("The test list is too long to check in the environment");
   }
@@ -47,6 +47,14 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
     strings(value.missing) &&
     entries(value.directories, "path") &&
     entries(value.since, "headRef") &&
+    (value.rust === undefined ||
+      entries(value.rust, "name", "directory", "workspace", "command", "via")) &&
+    (value.setup === undefined || entries(value.setup, "file")) &&
+    (value.indirect === undefined || entries(value.indirect, "file")) &&
+    (value.quotes === undefined || entries(value.quotes, "text")) &&
+    (value.dependencyFiles === undefined || strings(value.dependencyFiles)) &&
+    (value.unread === undefined || strings(value.unread)) &&
+    (value.traced === undefined || strings(value.traced)) &&
     ruleSources(value.config) &&
     (value.baseConfig === undefined || ruleSources(value.baseConfig))
   );
@@ -54,7 +62,7 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
 
 export async function scanEnvironmentTests(
   environmentId: string,
-  input: { targetBranch: string; listed: string[]; since: ChangeTestScanInput["since"] },
+  input: Pick<ChangeTestScanInput, "listed" | "since" | "quotes"> & { targetBranch: string },
   context: CommandContext,
 ): Promise<ChangeTestScan> {
   const environment = await context.storage.getEnvironment(environmentId);
@@ -70,6 +78,7 @@ export async function scanEnvironmentTests(
       baseRef: `origin/${validateGitRefName(input.targetBranch, "target branch")}`,
       listed: input.listed,
       since: input.since,
+      ...(input.quotes?.length ? { quotes: input.quotes } : {}),
     }),
     process.env,
     { maxOutputBytes: MAX_SCAN_OUTPUT_BYTES },

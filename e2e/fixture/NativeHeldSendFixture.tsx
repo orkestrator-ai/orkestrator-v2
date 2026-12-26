@@ -21,7 +21,8 @@ const identity: NativeAgentViewIdentity = {
   sourceGeneration: "generation-1",
 };
 
-function installBackend(initiallyReady: boolean) {
+/** Installs the fake agent backend for the one session `view` names. */
+export function installHeldSendBackend(initiallyReady: boolean, view = identity) {
   const annotationText = new URLSearchParams(window.location.search).has("annotations")
     ? "The header needs more spacing"
     : "";
@@ -40,7 +41,7 @@ function installBackend(initiallyReady: boolean) {
     status: "snapshot",
     token: "state-1",
     value: {
-      identity,
+      identity: view,
       connection: "connected",
       turn: { phase: queued() ? "running" : "idle" },
       ...(busy ? { queue: { items: queued() ? [{ id: queued(), text: prompt() }] : [] } } : {}),
@@ -67,7 +68,7 @@ function installBackend(initiallyReady: boolean) {
   appCommandStore(useEnvironmentStore.def).setState({
     environments: [
       {
-        id: identity.environmentId,
+        id: view.environmentId,
         projectId: "held-project",
         name: "Held send fixture",
         order: 0,
@@ -99,7 +100,7 @@ function installBackend(initiallyReady: boolean) {
             status: "snapshot",
             token: "transcript-1",
             value: {
-              identity,
+              identity: view,
               freshness: annotationText || delivered ? "current" : "empty",
               messages: delivered
                 ? [
@@ -151,7 +152,7 @@ function installBackend(initiallyReady: boolean) {
             viewVersion: 1,
             status: "snapshot",
             token: "discovery-1",
-            value: { identity, sections: {} },
+            value: { identity: view, sections: {} },
           };
           break;
         case "dispatch_native_agent_intent":
@@ -265,7 +266,7 @@ function installBackend(initiallyReady: boolean) {
   };
 }
 
-let backend: ReturnType<typeof installBackend> | undefined;
+let backend: ReturnType<typeof installHeldSendBackend> | undefined;
 
 export function NativeHeldSendFixture({
   showHarness = true,
@@ -285,7 +286,7 @@ export function NativeHeldSendFixture({
           ],
         });
     }
-    return (backend ??= installBackend(!showHarness));
+    return (backend ??= installHeldSendBackend(!showHarness));
   });
   const [away, setAway] = useState(false);
   const [count, setCount] = useState(transport.count());

@@ -43,6 +43,7 @@ import { RAW_WEBREQUEST_LISTENER_ROOTS } from "../tests/source-guards/raw-webreq
 import { checkRawConsole } from "../tests/source-guards/raw-console";
 import { checkRetiredTodoCitations } from "../tests/source-guards/retired-todo-citations";
 import { RepositoryIndex } from "../tests/source-guards/repository-index";
+import { checkSourceSearchRules } from "../tests/source-guards/source-search-rules";
 import { SOURCE_GUARDS, listProductionSources, scanRepository } from "../tests/source-guards/scan";
 import { OwnershipModel } from "../tests/source-guards/test-suite-ownership";
 import { registerTestInvocations } from "./root-test-sets";
@@ -231,6 +232,16 @@ export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
       "file's ceiling is in tests/source-guards/instruction-file-limits.json and only goes " +
       'down (docs/development/linting.md, "Instruction file sizes").',
     run: ({ index }) => checkRepositoryInstructionFiles(index),
+  },
+  {
+    id: "source-search-rules",
+    description: "Every test that searches source files has a rule that runs it",
+    advice:
+      "Add the test to a `tests` entry in .orkestrator-change-tests.json whose `when` patterns " +
+      "match the files it searches, or add an entry with a reason. A test that only looks like " +
+      "one goes in NOT_SEARCHING in tests/source-guards/source-search-rules.ts with its reason " +
+      '(docs/development/testing-guide.md, "Change test rules").',
+    run: ({ index }) => checkSourceSearchRules(index),
   },
   {
     id: "patched-dependencies",

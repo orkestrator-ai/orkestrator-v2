@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   blockingChangeTestFailures,
+  handOverTests,
   isChangeTestState,
   newChangeTestState,
   unsettledChangeTests,
@@ -22,6 +23,7 @@ import {
   entry,
   handed,
   list,
+  listWithSuite,
   NO_RULES,
   report,
   runAll,
@@ -144,22 +146,18 @@ describe("checking a handed-over list", () => {
     expect(said).toContain("The error banner.");
   });
 
-  test("shared settings without a project rule run the full suite once, not each file too", () => {
-    const { state } = checkTestList({
-      state: handed(list(["src/app.test.ts"])),
-      scan: scanOf({ globalChanges: ["bun.lock"] }, ["src/app.test.ts"]),
-    });
-    expect(targets(state, "command")).toEqual(["all"]);
-    expect(entry(state, "src/app.test.ts").coveredBy).toBe(entry(state, "all").id);
-    expect(state.notes.join()).toContain("full suite because the change edits shared settings");
-    const unknown = checkTestList({
-      state: handed(list(["src/app.test.ts"], { fullSuiteCommand: null })),
-      scan: scanOf({ globalChanges: ["bun.lock"] }, ["src/app.test.ts"]),
-    });
-    expect(unknown.state.notCovered.join()).toContain("no full suite command is known");
+  test("shared settings never add the full suite, and one that is asked for runs each file once", () => {
+    const scan = scanOf({ globalChanges: ["bun.lock"] }, ["src/app.test.ts"]);
+    const { state } = checkTestList({ state: handed(list(["src/app.test.ts"])), scan });
+    expect(targets(state, "command")).toEqual([]);
+    expect(entry(state, "src/app.test.ts").coveredBy).toBeUndefined();
+
+    const asked = checkTestList({ state: handed(listWithSuite(["src/app.test.ts"])), scan }).state;
+    expect(targets(asked, "command")).toEqual(["all"]);
+    expect(entry(asked, "src/app.test.ts").coveredBy).toBe(entry(asked, "all").id);
   });
 
-  test("a widely used file names itself as the reason, and does not become the full suite", () => {
+  test("a widely used file adds its nearest tests and says how many are left", () => {
     const direct = Array.from({ length: 40 }, (_, index) => ({
       file: `src/t${index}.test.ts`,
       via: "src/app.ts",
@@ -170,23 +168,67 @@ describe("checking a handed-over list", () => {
       scan: scanOf({ direct }, ["src/app.test.ts"]),
     });
     expect(targets(state, "command")).toEqual([]);
-    expect(targets(state)).toHaveLength(41);
-    expect(state.notes.join()).toContain("src/app.ts (40 test files)");
+    // The one the step named, and the 25 nearest.
+    expect(targets(state)).toHaveLength(26);
+    expect(state.notCovered).toContain(
+      "src/app.ts is used by 40 test files. The nearest 25 run, and 15 are left to a full run.",
+    );
   });
 
-  test("a list past the record's bound becomes the full suite and says so", () => {
+  test("a list past the record's bound keeps the nearest tests and never adds the full suite", () => {
+    // Edited tests have no limit of their own.
     const direct = Array.from({ length: 1_600 }, (_, index) => ({
       file: `src/t${index}.test.ts`,
-      via: "src/app.ts",
-      reason: "imports" as const,
+      via: `src/t${index}.test.ts`,
+      reason: "changed" as const,
     }));
     const { state } = checkTestList({
       state: handed(list(["src/app.test.ts"])),
       scan: scanOf({ direct }, ["src/app.test.ts"]),
     });
-    expect(targets(state, "command")).toEqual(["all"]);
+    expect(targets(state, "command")).toEqual([]);
     expect(targets(state)).toContain("src/app.test.ts");
-    expect(state.notes.join()).toContain("The list grew to the full suite: 1601 test files");
+    expect(targets(state)).toHaveLength(1_500);
+    expect(state.notCovered.join()).toContain(
+      "the 1,499 nearest that Orkestrator found run and 101 are left to a full run",
+    );
+    expect(isChangeTestState(state)).toBe(true);
+  });
+
+  test("a folder a step names keeps every test in it, however many there are", () => {
+    const files = Array.from({ length: 1_501 }, (_, index) => `src/t${index}.test.ts`);
+    const { state } = checkTestList({
+      state: handed(list(["src"])),
+      scan: scanOf(
+        {
+          directories: [{ path: "src", files }],
+          direct: [{ file: "lib/found.test.ts", via: "src/app.ts", reason: "imports" }],
+        },
+        [...files, "lib/found.test.ts"],
+      ),
+    });
+    expect(targets(state)).toEqual(files);
+    expect(state.notCovered.join()).toContain("1 are left to a full run");
+    expect(isChangeTestState(state)).toBe(true);
+    const planned = planTestRun({
+      state,
+      scan: scanOf({}, files),
+      config: parseChangeTestConfig(NO_RULES),
+      listDirectory: "lists",
+    })!;
+    const scheduled = [...planned.itemsByCommand.values()].flat();
+    const ids = state.items.filter(({ kind }) => kind === "file").map(({ id }) => id);
+    expect(ids.every((id) => scheduled.includes(id))).toBe(true);
+  });
+
+  test("tests past what a record can hold are a gap, never left out in silence", () => {
+    const files = Array.from({ length: 6_002 }, (_, index) => `src/t${index}.test.ts`);
+    const { state } = checkTestList({
+      state: handOverTests(newChangeTestState("required"), "build", list(["src"])),
+      scan: scanOf({ directories: [{ path: "src", files }] }, files),
+    });
+    expect(targets(state)).toHaveLength(6_000);
+    expect(state.listGap).toContain("names 2 more test files than a record holds");
     expect(isChangeTestState(state)).toBe(true);
   });
 
@@ -444,8 +486,8 @@ describe("recording a run", () => {
   });
 
   test("a failed suite is split into its failing files, so a repair repeats only those", () => {
-    const scan = scanOf({ globalChanges: ["bun.lock"] }, files);
-    const { state } = checkTestList({ state: handed(list(files)), scan });
+    const scan = scanOf({}, files);
+    const { state } = checkTestList({ state: handed(listWithSuite(files)), scan });
     runAll(
       state,
       scan,
@@ -478,8 +520,8 @@ describe("recording a run", () => {
   ] as Array<[string, Partial<ReviewValidationTestReport>]>)(
     "a failed suite whose report is %s stays failed",
     (_, overrides) => {
-      const scan = scanOf({ globalChanges: ["bun.lock"] }, files);
-      const { state } = checkTestList({ state: handed(list(files)), scan });
+      const scan = scanOf({}, files);
+      const { state } = checkTestList({ state: handed(listWithSuite(files)), scan });
       runAll(
         state,
         scan,
@@ -493,8 +535,8 @@ describe("recording a run", () => {
   );
 
   test("named failures the change did not cause do not excuse an unexplained one", () => {
-    const scan = scanOf({ globalChanges: ["bun.lock"] }, files);
-    const { state } = checkTestList({ state: handed(list(files)), scan });
+    const scan = scanOf({}, files);
+    const { state } = checkTestList({ state: handed(listWithSuite(files)), scan });
     const old = report({ "src/b.test.ts": "failed" });
     runAll(
       state,
@@ -517,8 +559,8 @@ describe("recording a run", () => {
   });
 
   test("a full suite without a result runs again as one, without its files beside it", () => {
-    const scan = scanOf({ globalChanges: ["bun.lock"] }, files);
-    const { state } = checkTestList({ state: handed(list(files)), scan });
+    const scan = scanOf({}, files);
+    const { state } = checkTestList({ state: handed(listWithSuite(files)), scan });
     const commands = () =>
       planTestRun({
         state,

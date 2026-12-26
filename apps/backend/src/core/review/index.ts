@@ -41,6 +41,7 @@ export { multiReviewAddressFindingsIdentity } from "./address-findings-identity.
 export {
   MULTI_REVIEW_AUTO_PR_EXISTS_MESSAGE,
   MULTI_REVIEW_AUTO_PR_TAB_TITLE,
+  interactiveAddressFindingsAutoPrSkipMessage,
   launchPrAgent,
   launchResolveConflictsAgent,
 } from "./auto-pr.js";

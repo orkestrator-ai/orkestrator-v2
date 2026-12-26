@@ -376,6 +376,7 @@ describe("StorageService store writers", () => {
       "keptTestResults",
       "linear",
       "machineLoadHistory",
+      "mergeChecks",
       "nodes",
       "previewServices",
       "promptQueueEdits",

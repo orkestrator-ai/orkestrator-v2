@@ -13,6 +13,7 @@ import type { CoordinatorPullRequestFollow } from "@orkestrator/protocol/coordin
 import type { PrCheckSummary } from "@orkestrator/protocol/pr-monitor";
 import { MailWorld, type MailActor } from "../agent-mail-world-test-support.js";
 import type { CoordinatorPrHealth } from "./pr-status.js";
+import { REQUIRED_CHECKS_GRACE_MS } from "./required-checks-watch.js";
 import {
   COORDINATOR_RESOLVE_REFRESH_WAIT_MS,
   COORDINATOR_RESOLVE_START_GRACE_MS,
@@ -69,6 +70,8 @@ let health: Map<string, CoordinatorPrHealth>;
 let activity: Map<string, AgentActivityState | "unknown">;
 /** GitHub's answer for a review-blocked follow (`pullRequestChangesRequested`). */
 let changesRequested: { blocked: boolean; asked: number };
+/** GitHub's answer for a pull request its branch protection blocks (`unmetRequiredChecks`). */
+let requiredChecks: string | null;
 
 afterEach(async () => {
   await world?.close();
@@ -81,6 +84,7 @@ async function createWorld(settings: Partial<AgentMessagingSettings> = {}): Prom
   health = new Map();
   activity = new Map();
   changesRequested = { blocked: true, asked: 0 };
+  requiredChecks = null;
   world = await MailWorld.create({
     statusWakes: {
       timers,
@@ -88,6 +92,7 @@ async function createWorld(settings: Partial<AgentMessagingSettings> = {}): Prom
         changesRequested.asked += 1;
         return changesRequested.blocked;
       },
+      unmetRequiredChecks: async () => requiredChecks,
       workerActivity: async (environmentId, tabId) =>
         activity.get(`${environmentId}:${tabId}`) ?? "unknown",
       lastAssistantExcerpt: async () => undefined,
@@ -884,6 +889,9 @@ test("a queued Resolve remains pending beyond the start grace", async () => {
         viewerCanMerge: null,
         confirmed: true,
         recheckArmed: false,
+        requireChecks: true,
+        pipelineResult: null,
+        mergeReport: [],
       },
     }),
     nodeName: async () => "Leaf",
@@ -1064,3 +1072,45 @@ describe("Authorized merge: Autonomous", () => {
     expect(follows.filter((item) => !item.terminalNotifiedAt)).toHaveLength(1);
   });
 });
+
+for (const requiredFailed of [0, 1])
+  test(`without required checks, a blocked pull request names its check once and wakes when it can merge, requiredFailed=${requiredFailed}`, async () => {
+    const current = await createWorld();
+    const config = await current.storage.loadConfig();
+    await current.storage.updateGlobalConfig({ ...config.global, autoMergeRequireChecks: false });
+    const coordinator = await current.main();
+    const worker = await current.addEnvironment("pr-env");
+    await follow(current, worker, "create-pr", {
+      publication: { tabId: "pr-tab", requestedAt: new Date(timers.now()).toISOString() },
+    });
+    const failing = { passed: 1, total: 2, pending: 0, requiredFailed };
+    const read = (mergeability: "blocked" | "unstable", checks: PrCheckSummary = failing) =>
+      monitor(
+        current,
+        worker,
+        {
+          prUrl: PR_URL,
+          prState: "open",
+          hasMergeConflicts: false,
+          prMergeability: mergeability,
+          prPipelineResult: { status: "passed", prUrl: PR_URL, source: "build-pipeline" },
+        },
+        { confirmed: true, checks },
+      );
+    requiredChecks = "“ci / lint” did not run.";
+    await read("blocked");
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-opened"]);
+    await current.finishTurn(coordinator);
+    // Long enough blocked that the check is not only starting.
+    for (let count = 0; count < 4; count += 1) {
+      timers.advance(REQUIRED_CHECKS_GRACE_MS + 1);
+      await read("blocked");
+      await settle(current);
+    }
+    expect(states(current, coordinator)).toEqual(["pr-opened", "pr-required-checks"]);
+    await current.finishTurn(coordinator);
+    await read("unstable", { ...failing, requiredFailed: 0 });
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-opened", "pr-required-checks", "pr-ready"]);
+  });

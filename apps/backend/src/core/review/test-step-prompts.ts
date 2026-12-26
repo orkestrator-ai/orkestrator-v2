@@ -55,7 +55,7 @@ function preparationTask(targetBranch: string): string {
   return `Prepare the existing change for review against ${JSON.stringify(targetBranch)}, then list the tests it needs. This is a short task. Tests do not run now: Orkestrator runs the list once, after the review's findings are fixed, and the reviewers are waiting for you.
 
 1. Inspect the current Git status and changes. Commit only relevant safe changes using the repository's commit conventions and hooks. Never skip hooks, force a clean tree, delete unrelated files, push, merge, rebase, reset, switch branches, or create a worktree. Do not implement features. Leave unrelated or sensitive files uncommitted, and name each in \`limitations\` with the reason.
-2. Read the change with \`git diff origin/${targetBranch}...HEAD\` and find the tests that cover it. Read the repository's agent instructions and the testing guide they point to for which suites a changed path needs. Do not review the change.
+2. Read the change with \`git diff origin/${targetBranch}...HEAD\` and find the tests that cover it. Do not review the change.
 3. Run no test, type check, lint, build or other validation, and start none in the background.`;
 }
 
@@ -72,7 +72,7 @@ export function multiReviewPreparationPrompt(targetBranch: string): string {
 const LIST_BLOCK = `one fenced code block with the info string \`${TEST_LIST_BLOCK}\` and only this JSON object in it:
 
 \`\`\`${TEST_LIST_BLOCK}
-{"tests":[{"kind":"file","target":"src/app.test.ts","reason":"..."}],"checks":["..."],"testFilesCommand":null,"fullSuiteCommand":"...","notCovered":[],"noTestsReason":null}
+{"tests":[{"kind":"file","target":"src/app.test.ts","reason":"..."}],"checks":["..."],"testFilesCommand":null,"fullSuiteCommand":"...","fullSuiteRequest":null,"notCovered":[],"noTestsReason":null}
 \`\`\``;
 
 /**

@@ -216,7 +216,7 @@ describe("iOS UI and WebKit security contracts", () => {
   test("retry renders the secure loading affordance", () => {
     const root = read("apps/ios/OrkestratorMobile/Views/RootView.swift");
     expect(root).toContain("case .loading, .retrying:");
-    expect(root).toContain("SecureLoadingView(host: connection.name)");
+    expect(root).toContain("SecureLoadingView(host: connection.hostname)");
     expect(root).toContain("case .ready:");
     expect(root).not.toContain("case .ready, .retrying:");
   });
@@ -226,6 +226,13 @@ describe("iOS UI and WebKit security contracts", () => {
     expect(source).toContain('Label("Switch saved server", systemImage: "server.rack")');
     expect(source).toContain("try await model.use(connectionID:");
     expect(source).toContain("alternatives: model.vault.connections.filter");
+    // Two saved servers can share a hostname, so each entry also shows its address.
+    expect(source).toContain("ForEach(alternatives.map(SwitchMenuEntry.init))");
+    expect(source).toContain("Button { switchConnection(entry.connection) } label:");
+    expect(source).toContain("Text(entry.title)");
+    expect(source).toContain("Text(entry.subtitle)");
+    expect(source).toContain("var title: String { connection.hostname }");
+    expect(source).toContain("var subtitle: String { connection.address.absoluteString }");
   });
 
   test("connection editor covers secure fields, disabled submission, errors, and cancellation", () => {
@@ -304,10 +311,10 @@ describe("iOS UI and WebKit security contracts", () => {
     // every host (docs/architecture/renderer-security.md, iOS app).
     const bridge = read("apps/ios/OrkestratorMobile/Views/RemoteWebView.swift");
     const model = read("apps/ios/OrkestratorMobile/Models/ConnectionModel.swift");
-    // The page passes an address and nickname, never a token.
+    // The page passes an address, never a token.
     const script = bridge.slice(
       bridge.indexOf("connectInNativeEditor: (input) =>"),
-      bridge.indexOf("rename: (connectionId, nickname)"),
+      bridge.indexOf('rename: () => call("rename")'),
     );
     expect(script).toContain('call("connect-in-editor"');
     expect(script).not.toContain("token");
@@ -320,6 +327,26 @@ describe("iOS UI and WebKit security contracts", () => {
       "if !isShowingConnectionEditor { finishEditorRequest(.failure(EditorRequestError.closed)) }",
     );
     expect(model).toContain("guard let continuation = editorContinuation else { return }");
+  });
+
+  test("the app holds no name of its own for a server and still answers older pages", () => {
+    const connection = read("apps/ios/OrkestratorMobile/Models/RemoteConnection.swift");
+    const model = read("apps/ios/OrkestratorMobile/Models/ConnectionModel.swift");
+    const bridge = read("apps/ios/OrkestratorMobile/Views/RemoteWebView.swift");
+    const consent = read("apps/ios/OrkestratorMobile/Views/BridgeConsent.swift");
+    expect(connection).not.toMatch(/(?:var|let) nickname\b/);
+    expect(model).not.toMatch(/nickname/i);
+    expect(consent).not.toMatch(/nickname/i);
+    expect(model).toContain("name: connection.hostname,");
+    // A page from an older backend may still rename: it gets the unchanged list.
+    expect(bridge).toContain('rename: () => call("rename")');
+    const rename = bridge.slice(
+      bridge.indexOf('case "rename":'),
+      bridge.indexOf('case "open-editor":'),
+    );
+    expect(rename).toContain("reply(id: requestID, result: model.connectionListPayload())");
+    expect(rename).not.toContain("throw");
+    expect(bridge).not.toContain('body["nickname"]');
   });
 
   test("application entry point provides the shared model and forced dark appearance", () => {

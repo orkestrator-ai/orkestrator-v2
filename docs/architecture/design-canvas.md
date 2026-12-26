@@ -702,25 +702,19 @@ Vite; `design-canvas-packaged-electron.spec.ts`
 on macOS, an ad-hoc identity that is never signed with a Developer ID or
 notarised) runs the same journey against the packaged
 Linux or macOS app and its `file://` renderer, with hidden windows on macOS.
-`design-canvas-renderer-pairing-electron.spec.ts` (same task) runs that journey
-across versions through the connection manager: this checkout's packaged
-renderer on a published `orkestrator` backend from npm (2.22.3 by default,
-`ORKESTRATOR_PAIRING_RELEASE`), and, when `ORKESTRATOR_PAIRING_OLD_APP_EXECUTABLE`
-names a published desktop build, that build's renderer on this checkout's
-backend, driven over CDP because its inspect fuse is off. After the canvas
-journey each direction runs Ask agent (a new Claude conversation, one turn,
-the link, closing its tab) on a real Claude Code whose model calls go to a
-loopback Anthropic endpoint (`fake-anthropic-model.ts`) with a fixture key,
-and the second direction then resumes that conversation in this checkout's
-renderer on the same backend (`design-agent-pairing-journey.ts`). The
-interrupted
-migration (record written, legacy file not yet moved) is not reachable from
-outside the process and is covered only by "an interrupted migration (record
+No design canvas test pairs the renderer with a backend of another version, because
+[every machine and client updates together](version-compatibility.md#checking-a-pairing-live).
+The interrupted migration (record written, legacy file not yet moved) is not
+reachable from outside the process and is covered only by "an interrupted migration (record
 written, legacy not retired) reads the record" in `records.test.ts`. The opt-in
 `core/design/export-container.test.ts` (`ORKESTRATOR_TEST_DOCKER_DESIGN_IMAGE`)
 exports from a running container and interrupts it.
 `e2e/DesignAgentLinks.spec.ts` renders the Ask agent dialog's closed-link
 states, archived included, against fixed backend answers.
+`e2e/DesignAgentDraft.spec.ts` checks that an unsent follow-up survives hiding
+the agent panel, opening the agent in its own tab and **Show here**, and that
+none of these sends it. It uses the app's own panes and composer with a real
+design service and a fake agent backend.
 `scripts/benchmark-design.ts` measures transfer, commit and latency fixtures,
 and `e2e/perf/design-canvas-perf.ts` measures the client in a real browser.
 Its leak check compares the cycle halves' maximum for every signal except
@@ -784,12 +778,11 @@ the 2026-11-13 runs that closed it are in
 - **Mixed versions.** The backend over one data directory with the published
   2.22.3 (2026-10-25, with a qualifier retired with mixed-version
   qualification on 2026-11-14, to-do 8108): upgrade, legacy migration, the
-  downgrade fence and export-then-import. The renderer
-  pairing (2026-11-13, both directions with v2.22.3) passed and found no
-  compatibility defect. In the v2.22.3 renderer ⌘0 still leaves a focused
-  canvas off 100%, which is the defect fixed on 2026-10-22. Ask agent and
-  Resume across the same pairing passed on 2026-11-14
-  ([Evidence of 2026-11-14](#evidence-of-2026-11-14)).
+  downgrade fence and export-then-import. The desktop renderer and a published
+  backend were also checked against each other on 2026-11-13 and 2026-11-14.
+  That check was retired on 2026-12-26, because older backends are no longer
+  supported; its record is in Git history
+  (`git show d3980183a:docs/architecture/design-canvas.md`).
 - **Accessibility.** The automated keyboard, focus, tree, zoom and
   narrow-pane pass (`DesignCanvasAccessibility.spec.ts`).
 - **Client performance.** Apple M5 Max with Chrome (2026-10-22) and a busy
@@ -817,7 +810,7 @@ Decided by the user on 2026-11-14 (to-do 0036, retired, tasks 9 and 11):
 
 ### Evidence of 2026-11-13
 
-0036 tasks 3 and 6, from `17d28238c`, on an Apple M5 Pro (18 cores, 64 GiB),
+0036 task 3, from `17d28238c`, on an Apple M5 Pro (18 cores, 64 GiB),
 macOS 27.2, Bun 1.4.4 and Playwright 1.65.0, shared with nine other builds
 (load averages 35 to 96, so no timing here is a reference figure). Every app
 ran on a disposable agent-test profile under a temporary root with HOME, the
@@ -847,118 +840,17 @@ notarised.
 - The product installs no `will-download` handler on the window's session
   (only the artifact host's isolated session has one, and it cancels
   downloads), so the Save dialog is Electron's own. The journey asserts that
-  before installing its own handler, in the Vite-served and both packaged
+  before installing its own handler, in the Vite-served and packaged
   specs.
 - The app ran with `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS=1`; no window
   reached the desktop.
 
-**Renderer pairing with v2.22.3 (task 6).**
-`design-canvas-renderer-pairing-electron.spec.ts` makes a headless backend of
-the other version the window's active connection with
-`connections.connect({ address, token })`, waits until `get_app_version` from
-the page answers that backend's version, then runs the shared Electron design
-journey, so every design command goes to that backend.
-
-| Direction | Renderer | Backend | Result |
-| --- | --- | --- | --- |
-| New renderer, old backend | this checkout's packaged-test macOS app (2.38.1-beta) | `orkestrator@2.22.3` from npm (`--ignore-scripts`), `serve` | passed 3 of 3 (34.3–40.4 s): open, drag, keyboard with Ctrl/⌘+0, export with the byte and digest check, download, host import |
-| Old renderer, new backend | the published v2.22.3 macOS app (Electron 44.7.0) from the GitHub release zip, unpacked with `ditto -x -k` | this checkout's `apps/backend/src/main.ts` (2.38.1-beta) | passed 3 of 3 (31.4–42.4 s): open, drag, keyboard, export with the byte and digest check, host import |
-
-- Against 2.22.3 the new renderer logged "Unknown backend command" for
-  commands newer than that release and showed the "backend is out of date"
-  notice, as designed; the canvas worked throughout.
-- Harness findings, not product defects: page commands fail authentication
-  until the window reloads onto the new connection, so the spec reloads until
-  the version answers; and an isolated backend with no agent makes the
-  renderer open its blocking "AI CLI required" dialog, so each backend gets a
-  toolchain directory holding a stub `pi` that only exits 1. The 2.22.3
-  backend also left `git fsmonitor--daemon` processes behind on macOS; the
-  pairing backends now run with `core.fsmonitor=false`.
-- The v2.22.3 app has its Node inspect fuse off, so it was driven over CDP
-  (`--remote-debugging-port=0`) without main: no window size, no download save
-  path (the download step is skipped), and the page's CSS width stands in for
-  the window zoom factor. Two checks that predate it are skipped, neither of
-  which depends on the backend: the app-wide shortcuts dialog (#1240) and
-  Ctrl/⌘+0 resetting a focused canvas. In v2.22.3, ⌘0 left the canvas at 77%
-  in all three runs, the zoom-listener defect fixed on 2026-10-22, after
-  v2.22.3 shipped on 2026-10-17. Its window showed on the desktop during each
-  run.
-- Final run: `ORKESTRATOR_PAIRING_OLD_APP_EXECUTABLE=<app>/Contents/MacOS/OrkestratorV2
-  mise run test:logged -- --name design-final -- bunx playwright test --config
-  e2e/agent-testing/playwright.packaged-electron.config.ts
-  design-canvas-packaged-electron.spec.ts
-  design-canvas-renderer-pairing-electron.spec.ts --repeat-each=2` passed 6 of
-  6 (237.4 s, load 50–75).
-- Not covered: Ask agent and Resume (run on 2026-11-14, below), the Linux
-  packaged app in the pairing (the spec supports it; not run) and a v2.22.3
-  AppImage.
-
 ### Evidence of 2026-11-14
 
-To-do 8011 (retired 2026-11-14; its record is
-`git show dc90609bf:docs/todo/design-canvas/8011-design-ask-agent-and-resume-across-versions.md`),
-on arktech-mini (Apple Silicon, macOS 27.2, load averages 8 to 21 from other
+On arktech-mini (Apple Silicon, macOS 27.2, load averages 8 to 21 from other
 workers), at `dc90609bf` plus this change, with Playwright 1.65.0. Every app
-and backend ran as on 2026-11-13: disposable agent-test profiles under a
-temporary root, loopback backends with their own data directories, never
-ports 34121, 34122 or 45507, no agent credentials and no real data
-directory.
-
-**Ask agent and Resume across the pairing.** Each pairing backend's toolchain
-directory now also holds this checkout's pinned Claude Code (2.1.319,
-downloaded and hash-verified by the toolchain installer into
-`output/agent-testing/design-pairing-toolchain`, never the real data
-directory's `toolchains/`). Its `CLAUDE_CONFIG_DIR` is a run-unique directory
-whose `settings.json` sends every model call to a loopback Anthropic endpoint
-in the Playwright process (`fake-anthropic-model.ts`) with a fixture key, and
-session-title generation is off, so the only model calls are the
-conversation's. Naming the directory explicitly also means Claude's macOS
-Keychain lookup is under a service named after that run-unique path, which no
-existing Keychain item has. No login, no billed turn.
-
-| Direction | Ask agent | Closed link | Resume |
-| --- | --- | --- | --- |
-| This renderer (packaged-test, 2.38.2-beta), `orkestrator@2.22.3` backend | a new Claude conversation opened with the design context (frame and canvas ids) in its draft, the canvas recorded the link, and **Start agent** sent exactly one turn carrying it; the answer showed in the transcript | the backend answered `design_session_link_states` with "Unknown backend command"; the renderer mapped that to `unsupported` and listed the link as "Closed — conversation ended" with no Resume | not offered: 2.22.3 has no `design_session_resume` |
-| v2.22.3 renderer (published macOS app, over CDP), this backend | the same, through v2.22.3's dialog (which shows no chip for the context; the turn's prompt carried it) | the backend recorded the session on the link at tab teardown (`missing` with a `sessionId`); v2.22.3 lists the link as "Closed — conversation ended" from its own layout, with no Resume (it predates it) | this checkout's packaged renderer, connected next to the same backend, listed it as "Closed — can be resumed"; **Resume** reopened it in one `design-resume-…` tab with its transcript, the link moved there, and no model call was made |
-
-- So Resume across versions runs in one place only: a link made by an
-  older renderer, resumed after the desktop is upgraded. Neither pure pair
-  can press it, because v2.22.3 has it on neither side. No compatibility
-  defect was found.
-- What the first direction expects of the backend follows the selected
-  release (`pairingBackendDesignCapabilities` in
-  `design-renderer-pairing-support.ts`): `design_session_link_states` and
-  `design_session_resume` arrived together in v2.30.0-beta, so an
-  `ORKESTRATOR_PAIRING_RELEASE` of v2.30.0-beta or later expects
-  "Closed — can be resumed" and presses Resume in the same window, and an
-  earlier one expects the `unsupported` fallback above.
-- "No model call" in the run above counted only tool-offering calls whose
-  prompt carried the canvas id. Since the review of 2026-11-14 the spec
-  snapshots every call the loopback model has received before closing the
-  tab and before pressing Resume, and fails on any later call, whatever its
-  prompt. With it, and with the cleanup below, the same pairing command
-  without `--repeat-each` passed 2 of 2 on 2026-11-14 (93.2 s; 51.5 s and
-  41.3 s): no call of any kind followed closing the tab or Resume.
-- When the second direction's two apps share the run's root, its cleanup
-  (`stopPackagedAppsThenRemoveProfile` in `packaged-electron-app.ts`)
-  removes the root only once both apps and the backend are proven stopped;
-  either app's failed snapshot or stop keeps it.
-- Both renderers open "Claude Code is not logged in" for a CLI with only an
-  API key in its settings; the notice is non-blocking and the spec dismisses
-  it, as the other fake-model specs do. Both releases retitle the tab after
-  the first message ("Design chat 3", then the first-message title), and
-  v2.22.3's tabs have no `tab` role, so the spec follows the tab by its close
-  control.
-- `ORKESTRATOR_PAIRING_OLD_APP_EXECUTABLE=<app>/Contents/MacOS/OrkestratorV2
-  mise run test:logged -- --name pairing-agent-final -- bunx playwright test
-  --config e2e/agent-testing/playwright.packaged-electron.config.ts
-  design-canvas-packaged-electron.spec.ts
-  design-canvas-renderer-pairing-electron.spec.ts --repeat-each=2` passed 6 of
-  6 (178.4 s; the pairing tests 31.5–47.2 s). The Vite-served
-  `design-canvas-electron.spec.ts`, which shares the refactored journey
-  setup, passed once.
-- Not covered: Codex conversations (Ask agent also offers Codex; only Claude
-  ran), and, as before, the Linux packaged app in the pairing.
+ran as on 2026-11-13, never on ports 34121, 34122 or 45507 and with no agent
+credentials and no real data directory.
 
 **The extra `cdpFrames` frame.** To-do 7820 (retired 2026-11-14; its record
 is `git show dc90609bf:docs/todo/design-canvas/7820-design-perf-cdp-frames-transient.md`)

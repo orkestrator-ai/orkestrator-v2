@@ -17,7 +17,7 @@ export {
   type CheckedTestList,
 } from "./checker.js";
 export { parseChangeTestConfig, type ChangeTestConfig } from "./config.js";
-export { recordTestGaps } from "./gaps.js";
+export { recordGap, recordTestGaps } from "./gaps.js";
 export {
   MISSING_TOOL_LIMITATION,
   missingToolLimitation,
@@ -33,8 +33,8 @@ export {
   settleTestRun,
 } from "./settle.js";
 export {
+  buildTicketChecks,
   isCheckCommand,
-  ticketNamedChecks,
   type TicketCheckNote,
   type TicketChecks,
 } from "./ticket-checks.js";

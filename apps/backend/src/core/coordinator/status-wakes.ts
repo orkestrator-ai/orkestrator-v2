@@ -69,10 +69,14 @@ import {
 } from "../graph/run-coordinator-status.js";
 import type { CoordinatorRemoteAccess, RemoteWork } from "./remote.js";
 import { CoordinatorRemoteGone } from "./remote-gone.js";
+import { RequiredChecksWatch } from "./required-checks-watch.js";
 import {
+  failedRequiredChecksMessage,
+  prCondition,
   prKeyTag,
   prReadingFrom,
   pullRequestStatus,
+  REQUIRED_CHECKS_KEY,
   resolveFinishedStatus,
   type CoordinatorPrHealth,
   type CoordinatorPrReading,
@@ -687,6 +691,12 @@ export interface CoordinatorStatusWakeOptions {
    * without it the held ready wake is not sent again.
    */
   pullRequestChangesRequested?: (prUrl: string) => Promise<boolean>;
+  /**
+   * Names the checks the base branch requires that a pull request failed or
+   * never ran, or null when none does. Asked only for a blocked one on a
+   * machine that does not require checks (`RequiredChecksWatch`).
+   */
+  unmetRequiredChecks?: (prUrl: string) => Promise<string | null>;
   /** Best-effort PR identity from the host GitHub reader, also for remote workers. */
   pullRequestMetadata?: (url: string) => Promise<AgentMailPullRequest | undefined>;
   timers?: CoordinatorStatusWakeTimers;
@@ -755,6 +765,7 @@ export class CoordinatorStatusWakes {
   private readonly changeTimers = new Map<string, unknown>();
   /** When each review-blocked follow last asked GitHub (`reviewCleared`). */
   private readonly reviewChecks = new Map<string, number>();
+  private readonly requiredChecks: RequiredChecksWatch;
   private readonly waitingTimers = new Map<string, unknown>();
   /** A finished Resolve tab's report, held for the PR monitor's recheck. */
   private readonly resolveTimers = new Map<string, unknown>();
@@ -788,6 +799,10 @@ export class CoordinatorStatusWakes {
   ) {
     this.router = options.noticeRouter ?? new CoordinatorNoticeRouter(storage);
     this.timers = options.timers ?? SYSTEM_TIMERS;
+    this.requiredChecks = new RequiredChecksWatch(
+      () => this.timers.now(),
+      options.unmetRequiredChecks,
+    );
     this.coalesceMs = options.coalesceMs ?? COORDINATOR_STATUS_COALESCE_MS;
     this.waitingDebounceMs = options.waitingDebounceMs ?? COORDINATOR_WAITING_DEBOUNCE_MS;
     this.outcomes = new CoordinatorWorkerOutcomes({
@@ -1460,10 +1475,11 @@ export class CoordinatorStatusWakes {
       const environment = await this.storage.getEnvironment(environmentId);
       const final = association.pullRequest?.final;
       if (environment) {
-        reading = prReadingFrom(
-          environment as unknown as Record<string, unknown>,
-          this.options.prMonitorHealth?.(environment),
-        );
+        reading = prReadingFrom(environment as unknown as Record<string, unknown>, {
+          ...this.options.prMonitorHealth?.(environment),
+          prRequireChecks:
+            (await this.storage.loadConfig()).global?.autoMergeRequireChecks !== false,
+        });
         name = environment.name;
         // Merge and Cleanup deletes the worker after the merge: report the merge first.
         deleting = Boolean(
@@ -1507,7 +1523,29 @@ export class CoordinatorStatusWakes {
     const onNode = (status: CoordinatorStatus) =>
       nodeName && nodeId ? statusOnNode(status, nodeId, nodeName) : status;
     const settled = MODE_ORDER[mode] >= MODE_ORDER.settled;
-    const pr = pullRequestStatus(reading, environmentId, association.statusNotice?.key, deleting);
+    const previousKey = association.statusNotice?.key;
+    const blocked = prCondition(reading) === "blocked";
+    if (!blocked) this.requiredChecks.forget(association.id);
+    // Said once: while the same block lasts, nothing about it is news.
+    else if (
+      previousKey?.startsWith(`${REQUIRED_CHECKS_KEY}:`) &&
+      !deleting &&
+      (!follow.resolve || follow.resolve.notifiedAt)
+    )
+      return;
+    const pr = pullRequestStatus(
+      reading,
+      environmentId,
+      previousKey,
+      deleting,
+      blocked
+        ? await this.requiredChecks.blocked(
+            association.id,
+            reading.prUrl!,
+            failedRequiredChecksMessage(reading),
+          )
+        : null,
+    );
     const resolve = follow.resolve;
     // While a Resolve tab runs, its own report says how the PR ended up.
     if (resolve && !resolve.notifiedAt && !pr?.status.terminal) {

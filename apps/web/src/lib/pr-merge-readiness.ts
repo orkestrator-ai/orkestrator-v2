@@ -8,7 +8,8 @@
  * `requireChecks` is this machine's auto-merge "Require checks to pass"
  * setting ({@link shimmerRequiresChecks}), so the green name means exactly
  * what auto-merge would act on. Off, a failing or pending check GitHub does
- * not require leaves the name green; the merge surfaces show the checks.
+ * not require leaves the name green, and the environment's own pipeline or
+ * Multi Review decides instead (`prPipelineResult`).
  * Checks GitHub requires always block, because it reports them as `blocked`.
  */
 import {
@@ -35,7 +36,13 @@ export function shimmerRequiresChecks(global: { autoMergeRequireChecks?: boolean
 
 export type ReadyToMergeEnvironment = Pick<
   Environment,
-  "prUrl" | "prState" | "hasMergeConflicts" | "prMergeability" | "environmentType" | "status"
+  | "prUrl"
+  | "prState"
+  | "hasMergeConflicts"
+  | "prMergeability"
+  | "prPipelineResult"
+  | "environmentType"
+  | "status"
 >;
 
 /**
@@ -84,6 +91,10 @@ export function localEnvironmentPrMergeReadiness(
     checkSummary: monitor?.checkSummary ?? null,
     viewerCanMerge: monitor?.viewerCanMerge ?? null,
     requireChecks,
+    pipelineResult:
+      environment.prPipelineResult?.prUrl === environment.prUrl
+        ? environment.prPipelineResult
+        : null,
     fresh: syncStatus === "current" && isPrReadingConfirmedByMonitor(environment, monitor),
   });
 }
@@ -112,6 +123,7 @@ function plural(count: number, noun: string): string {
 export function describeAutoMergeHold(
   reason: PrNotReadyReason | null,
   checkSummary: PrCheckSummary | null,
+  pipelineReason?: string | null,
 ): AutoMergeHold | null {
   const failed = checkSummary ? prRequiredCheckFailures(checkSummary).failed : 0;
   const pending = checkSummary?.pending ?? 0;
@@ -161,6 +173,16 @@ export function describeAutoMergeHold(
       };
     case "draft":
       return { message: "The pull request is a draft.", transient: false };
+    case "pipeline-running":
+      return {
+        message: "Waiting for its pipeline, its Multi Review or the affected tests to finish.",
+        transient: true,
+      };
+    case "pipeline-failed":
+      return {
+        message: `${pipelineReason || "Its pipeline or Multi Review did not end successfully."} Push a fix, or merge with Merge PR.`,
+        transient: false,
+      };
     case "no-merge-permission":
       return {
         message: "The GitHub account Orkestrator merges with cannot merge this repository.",
@@ -183,8 +205,9 @@ export function isLocalEnvironmentReadyToMerge(
  * machine is connected, its summaries are current, and the machine's own
  * monitor vouches for the reading (`prMonitorConfirmed`, decided there by the
  * same rule as this machine's rows). A node that predates the field never
- * vouches, so its rows stay plain. `requireChecks` is this machine's setting,
- * not the other machine's: its summaries do not relay that setting.
+ * vouches, so its rows stay plain. The setting is the other machine's, relayed
+ * as `prRequireChecks`; `requireChecks`, this machine's, stands in for a
+ * machine that predates the field.
  */
 export function nodeEnvironmentPrMergeState(
   environment: FederatedEnvironment,
@@ -204,7 +227,8 @@ export function nodeEnvironmentPrMergeState(
       mergeability: environment.prMergeability,
       checkSummary: environment.prCheckSummary ?? null,
       viewerCanMerge: environment.prViewerCanMerge ?? null,
-      requireChecks,
+      requireChecks: environment.prRequireChecks ?? requireChecks,
+      pipelineResult: environment.prPipelineResult ?? null,
       fresh,
     }),
   );

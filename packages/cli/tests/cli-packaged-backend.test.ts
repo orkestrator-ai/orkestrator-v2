@@ -8,6 +8,11 @@ import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import {
+  assertNotPortableWorker,
+  enterPortableWorkerShell,
+  isolatedBackendEnvironment,
+} from "../../../tests/helpers/child-environment";
 
 const packageRoot = path.resolve(import.meta.dir, "..");
 const temporaryDirectories: string[] = [];
@@ -47,7 +52,8 @@ async function startPackagedBackend(
   environmentOverrides: Record<string, string> = {},
 ): Promise<{ child: Bun.Subprocess; dataDir: string; ready: ReadyMessage; phases: string[] }> {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "orkestrator-cli-test-"));
-  temporaryDirectories.push(dataDir);
+  const home = await mkdtemp(path.join(os.tmpdir(), "orkestrator-cli-test-home-"));
+  temporaryDirectories.push(dataDir, home);
   const child = Bun.spawn(
     [
       process.execPath,
@@ -64,9 +70,7 @@ async function startPackagedBackend(
       cwd: dataDir,
       stdout: "pipe",
       stderr: "pipe",
-      // Off: each run is a new Docker owner stopped right after ready, so a boot
-      // host-reachability probe would leave a network nothing reaps.
-      env: { ...process.env, ORKESTRATOR_HOST_REACHABILITY_CHECK: "off", ...environmentOverrides },
+      env: assertNotPortableWorker(isolatedBackendEnvironment(home, environmentOverrides)),
     },
   );
   processes.push(child);
@@ -158,9 +162,13 @@ describe("orkestrator CLI package", () => {
     // consults the packaged resources root only outside development, and the package
     // has no `bridges/` directory to fall back to, so development is the boot that
     // can break. (Under `bun test` the default case inherits NODE_ENV=test anyway.)
+    //
+    // Always started as from a portable worker's shell, so a variable that
+    // redirects the backend to the worker's sign-in file fails here in CI too.
+    const leaveWorkerShell = enterPortableWorkerShell();
     const { child, dataDir, ready, phases } = await startPackagedBackend({
       NODE_ENV: "development",
-    });
+    }).finally(leaveWorkerShell);
     expect(ready.authFile).toBe(path.join(dataDir, "gateway-auth.json"));
     // Every phase was reported, in order, before the ready line.
     expect(phases.map((phase) => phase.split("@")[0])).toEqual([

@@ -4,6 +4,7 @@ import { COORDINATOR_DELEGATION_PRESENTATION } from "@orkestrator/protocol/revie
 
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registerControllerWorkflowCommands } from "./registry-controller-workflows.js";
+import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
 
 /** The ticket's own text, which the build quotes whatever the coordinator wrote. */
 const TICKET_TEXT = {
@@ -14,7 +15,9 @@ const TICKET_TEXT = {
   images: [],
 };
 
-function harness(options: { environment?: Record<string, unknown> } = {}) {
+function harness(
+  options: { environment?: Record<string, unknown>; mergeDecisions?: Record<string, unknown> } = {},
+) {
   const created: Array<Record<string, unknown>> = [];
   const updates: Array<{ id: string; changes: Record<string, unknown> }> = [];
   const started: Array<Record<string, unknown>> = [];
@@ -48,6 +51,7 @@ function harness(options: { environment?: Record<string, unknown> } = {}) {
         },
       },
     },
+    ...(options.mergeDecisions ? { mergeDecisions: options.mergeDecisions } : {}),
     buildPipelines: {
       start: async (input: Record<string, unknown>, ...rest: unknown[]) => {
         started.push(input);
@@ -165,5 +169,72 @@ describe("controller workflow commands", () => {
     await expect(
       run("controller_multi_review_surface", { workflowId: "w1", surface: "elsewhere" }),
     ).rejects.toThrow("Expected surface");
+  });
+});
+
+describe("a command node's merge of a worker's pull request", () => {
+  const environment = { id: "env-1", projectId: "p-leaf" };
+  const request = {
+    projectId: "p-leaf",
+    environmentId: "env-1",
+    prUrl: "https://github.com/acme/repo/pull/42",
+    headSha: "a".repeat(40),
+    baseRef: "main",
+  };
+  function merges(decision: MergeDecision, requiresChecks = false) {
+    const lanes = new MergeLanes();
+    const { run } = harness({
+      environment,
+      mergeDecisions: {
+        lanes,
+        requiresChecks: async () => requiresChecks,
+        decide: async () => decision,
+      },
+    });
+    /** A merge of this node's own, and whether it could run yet. */
+    const own = () => {
+      const state = { ran: false };
+      const done = lanes.run("acme/repo", async () => void (state.ran = true));
+      return { state, done };
+    };
+    return { run, lanes, own };
+  }
+
+  test("a ready answer keeps this node's own merges waiting until it is finished", async () => {
+    const { run, lanes, own } = merges({ kind: "ready", report: [] });
+    try {
+      const answer = (await run("prepare_controller_merge", request)) as { turn: string };
+      expect(answer).toEqual({ kind: "ready", report: [], turn: expect.any(String) } as never);
+      const next = own();
+      await Bun.sleep(0);
+      expect(next.state.ran).toBe(false);
+      const finish = { projectId: "p-leaf", environmentId: "env-1" };
+      expect(await run("finish_controller_merge", { ...finish, turn: "another" })).toEqual({
+        ended: false,
+      });
+      expect(next.state.ran).toBe(false);
+      expect(await run("finish_controller_merge", { ...finish, turn: answer.turn })).toEqual({
+        ended: true,
+      });
+      await next.done;
+      expect(next.state.ran).toBe(true);
+      expect(await run("finish_controller_merge", { ...finish, turn: answer.turn })).toEqual({
+        ended: false,
+      });
+    } finally {
+      lanes.stop();
+    }
+  });
+
+  test("an answer that merges nothing keeps no turn", async () => {
+    for (const [decision, requiresChecks] of [
+      [{ kind: "testing", reason: "The tests are running." }, false],
+      [{ kind: "refused", reason: "A test fails each time." }, false],
+      [{ kind: "checks-required" }, true],
+    ] as [MergeDecision, boolean][]) {
+      const { run, own } = merges(decision, requiresChecks);
+      expect(await run("prepare_controller_merge", request)).toEqual(decision);
+      await own().done;
+    }
   });
 });

@@ -1,8 +1,8 @@
 import type { NodeActionRequestView } from "./portal-store";
 
 /**
- * What the approval dialog needs at startup. The watcher and its row parsers
- * (`action-requests.ts`) load after first paint.
+ * What the approval dialog needs before its watcher and row parsers
+ * (`action-requests.ts`) have loaded.
  */
 export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
 

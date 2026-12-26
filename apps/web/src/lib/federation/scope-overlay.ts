@@ -63,6 +63,7 @@ const SUMMARY_ONLY_ENVIRONMENT_FIELDS = [
   "prMonitorConfirmed",
   "prViewerCanMerge",
   "prCheckSummary",
+  "prRequireChecks",
 ] as const satisfies ReadonlyArray<keyof NodeEnvironmentSummary>;
 
 /** Whether `scope`'s stores may stand in for its node's summary rows. */

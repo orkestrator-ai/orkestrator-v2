@@ -845,7 +845,7 @@ export function createConfigIntegrationsApi(client: BackendClient) {
 
   /**
    * Turns the backend's auto-merge on or off: while on, it merges the open PR
-   * once GitHub reports it ready and launches Resolve when it conflicts.
+   * once it may merge (merge-decisions.md) and launches Resolve when it conflicts.
    * `cleanupAfterMerge` also deletes the environment once the merge is
    * confirmed; leaving it out turns any earlier cleanup request off.
    */

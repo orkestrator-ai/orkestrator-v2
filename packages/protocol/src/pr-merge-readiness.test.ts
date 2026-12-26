@@ -6,6 +6,8 @@ import {
   isPrReadingConfirmedByMonitor,
   isPrReadyToMerge,
   mergeabilityFromMergeStateStatus,
+  parsePrPipelineResult,
+  parseRelayedPrPipelineResult,
   PR_MERGEABILITY_VALUES,
   type PrMergeReadinessSignals,
 } from "./pr-merge-readiness.js";
@@ -232,5 +234,71 @@ describe("isPrReadingConfirmedByMonitor", () => {
         monitor({ hasMergeConflicts: null }),
       ),
     ).toBe(false);
+  });
+});
+
+describe("the pipeline's result", () => {
+  const failing = { mergeability: "unstable", checkSummary: { passed: 1, total: 3, pending: 1 } };
+  const off = (status?: "passed" | "running" | "failed" | "untested") =>
+    evaluatePrMergeReadiness(
+      ready({
+        ...(failing as Partial<PrMergeReadinessSignals>),
+        requireChecks: false,
+        pipelineResult: status ? { status } : null,
+      }),
+    );
+
+  test("decides while checks are not required, and nothing tested does not hold it", () => {
+    expect(off("passed")).toEqual({ ready: true });
+    expect(off("untested")).toEqual({ ready: true });
+    expect(off()).toEqual({ ready: true });
+    expect(off("running")).toEqual({ ready: false, reason: "pipeline-running" });
+    expect(off("failed")).toEqual({ ready: false, reason: "pipeline-failed" });
+  });
+
+  test("is ignored while checks are required", () => {
+    expect(isPrReadyToMerge(ready({ pipelineResult: { status: "failed" } }))).toBe(true);
+    expect(
+      isPrReadyToMerge(
+        ready({
+          ...(failing as Partial<PrMergeReadinessSignals>),
+          pipelineResult: { status: "passed" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  test("a stored value is read only when it is whole", () => {
+    const value = {
+      status: "failed",
+      prUrl: "https://github.com/o/r/pull/1",
+      source: "merge-check",
+      headSha: "a".repeat(40),
+      checkId: "check-1",
+      reason: "A test fails.",
+    };
+    expect(parsePrPipelineResult({ ...value, extra: "dropped" })).toEqual(value as never);
+    expect(parsePrPipelineResult({ ...value, headSha: "short", checkId: "a b" })).toEqual({
+      status: "failed",
+      prUrl: value.prUrl,
+      source: "merge-check",
+      reason: value.reason,
+    });
+    for (const broken of [
+      null,
+      "passed",
+      { ...value, status: "ok" },
+      { ...value, prUrl: "" },
+      { ...value, source: "ci" },
+    ])
+      expect(parsePrPipelineResult(broken)).toBeNull();
+  });
+
+  test("a relayed result reads without a pull request, and one that names one does not", () => {
+    const relayed = { status: "failed", source: "build-pipeline" };
+    expect(parseRelayedPrPipelineResult(relayed)).toEqual(relayed as never);
+    expect(parseRelayedPrPipelineResult({ ...relayed, prUrl: "https://x/pull/1" })).toBeNull();
+    for (const broken of [null, "failed", { ...relayed, status: "ok" }])
+      expect(parseRelayedPrPipelineResult(broken)).toBeNull();
   });
 });

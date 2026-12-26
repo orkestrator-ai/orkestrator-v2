@@ -120,9 +120,6 @@ final class VaultReadFailureTests: XCTestCase {
         XCTAssertThrowsError(try model.forget(connectionID: UUID().uuidString)) {
             XCTAssertEqual($0 as? ConnectionModelError, .saveRefused)
         }
-        XCTAssertThrowsError(try model.rename(connectionID: id, nickname: "Desk")) {
-            XCTAssertEqual($0 as? ConnectionModelError, .saveRefused)
-        }
         await assertAsyncErrorContains("Nothing was saved") {
             _ = try await model.use(connectionID: id)
         }

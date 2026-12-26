@@ -477,7 +477,8 @@ time-bounded subprocess (`review/validation-test-collector.ts`). It writes
    Gradle's `build/test-results`, `test-results/`, `reports/`, and JUnit-named
    files at the command's working directory. Bun, Playwright, pytest, Jest,
    Vitest, Go (through `gotestsum`), Maven, Gradle and .NET loggers all write
-   this format.
+   this format. A report whose recorded working directory lies outside the
+   workspace is of a throwaway project a test made, and is skipped.
 2. **The test lines the command printed.** Bun, Playwright's `list` reporter,
    Vitest, Jest's verbose output, pytest `-v`, `go test -v` and `-json`, cargo
    test and cargo-nextest are recognized. A runner that prints only failures

@@ -1,9 +1,9 @@
 import UIKit
 
 /// A change to the saved servers that a page asked for through the connection
-/// bridge. Everything shown is native data: a saved server's name and address,
-/// or the address `connect` would save after normalisation. Nothing the page
-/// wrote is shown except that address, which is exactly what would be saved.
+/// bridge. Everything shown is native data: a saved server's address, or the
+/// address `connect` would save after normalisation. Nothing the page wrote is
+/// shown except that address, which is exactly what would be saved.
 enum BridgeConsentRequest: Equatable {
     /// `connect` for an address that is not saved yet.
     case save(address: URL, switches: Bool)
@@ -56,11 +56,9 @@ enum BridgeConsentRequest: Equatable {
         }
     }
 
-    /// The address is always shown: a page can rename a server without asking,
-    /// so a nickname alone could name the wrong machine.
+    /// The full address, because two saved servers can share a hostname.
     private static func describe(_ connection: RemoteConnection) -> String {
-        guard let nickname = connection.nickname else { return connection.address.absoluteString }
-        return "\(nickname) (\(connection.address.absoluteString))"
+        connection.address.absoluteString
     }
 }
 

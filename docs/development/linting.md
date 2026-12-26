@@ -51,7 +51,8 @@ The repository-wide guards that need no build run in one fast stage,
 `mise run guards` (`scripts/guards.ts`; testing guide, "Guards"): the source
 guards below, the DOM absence scan, inheritance chains, test suite ownership,
 the raw-console directive scan, the [retired to-do citation](#retired-to-do-citations)
-scan, the [instruction file sizes](#instruction-file-sizes), the patched-dependency
+scan, the [instruction file sizes](#instruction-file-sizes), the
+[rules for tests that search source files](testing-guide.md#change-test-rules), the patched-dependency
 install check, and the flaky-test index, to-do index and
 number-claim checks (`tests/unit/flaky-tests-index.test.ts`,
 `tests/unit/todo-index.test.ts`, `tests/unit/number-claims.test.ts`). `mise run

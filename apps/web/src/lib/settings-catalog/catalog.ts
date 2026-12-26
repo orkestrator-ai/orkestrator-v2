@@ -407,8 +407,9 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     id: "version-control.auto-merge-require-checks",
     section: "version-control",
     label: "Require checks to pass before auto-merge",
-    description: "Whether auto-merge waits until every check on the pull request has passed.",
-    aliases: ["auto merge", "automerge", "ci", "checks", "merge"],
+    description:
+      "Whether GitHub's checks have to pass before Auto-merge or a coordinator merges. Off, the pipeline's own results decide.",
+    aliases: ["auto merge", "automerge", "ci", "checks", "merge", "coordinator", "pipeline"],
     appliesWhen: "immediately",
     value: stored("autoMergeRequireChecks", true, onOff),
   },

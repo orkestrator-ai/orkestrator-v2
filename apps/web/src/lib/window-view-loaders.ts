@@ -1,3 +1,6 @@
+import type { ComponentType } from "react";
+import { approvalRequestsUnavailable } from "@/lib/portal/approval-requests-unavailable";
+
 // Loaders only the window's own shell uses. A node's workspace imports
 // `lazy-view-loaders`, so a window-level view named there would count as workspace code.
 
@@ -16,4 +19,27 @@ export async function loadContainerHostReachabilityNotice() {
 
 export async function loadHostUpdateBanner() {
   return { default: (await import("@/components/HostUpdateBanner")).HostUpdateBanner };
+}
+
+// Checks the versions when it mounts and on every reconnect; it renders nothing itself.
+export async function loadBackendVersionReminder() {
+  return {
+    default: (await import("@/components/BackendVersionReminder")).BackendVersionReminder,
+  };
+}
+
+/**
+ * Both dialogs read what is pending when they mount, so a request made earlier
+ * still shows. If their code cannot load, a toast says so and the rest of the
+ * app stays usable: nothing is approved without an answer.
+ */
+export async function loadApprovalDialogs(
+  load = () => import("@/components/federation/ApprovalDialogs"),
+): Promise<{ default: ComponentType }> {
+  try {
+    return { default: (await load()).ApprovalDialogs };
+  } catch {
+    approvalRequestsUnavailable();
+    return { default: () => null };
+  }
 }

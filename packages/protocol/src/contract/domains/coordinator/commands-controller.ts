@@ -266,6 +266,56 @@ export const createControllerPrCommand = defineCommand({
   critical: ["requestId", "targetBranch"],
 });
 
+/**
+ * Whether a worker's pull request here may merge now, for a command node's
+ * coordinator: this machine's "Require checks to pass" setting and its
+ * pipeline's results decide. It may start the affected tests, which nobody has
+ * to retry: `testing` ends by itself and shows in this node's summaries.
+ */
+export const prepareControllerMergeCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "prepare_controller_merge",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    projectId: arg,
+    environmentId: arg,
+    prUrl: arg,
+    headSha: arg,
+    baseRef: arg,
+  }),
+  result: Schema.Struct({
+    kind: Schema.Literals(["checks-required", "ready", "testing", "refused"]),
+    reason: Schema.optional(Schema.String),
+    report: Schema.optional(Schema.Array(Schema.String)),
+    /**
+     * Only with `ready`: this machine's own merges of the repository wait until
+     * `finish_controller_merge` names it, or it lapses.
+     */
+    turn: Schema.optional(Schema.String),
+  }),
+  // Ignored, another pull request's or commit's results would decide.
+  critical: ["prUrl", "headSha"],
+});
+
+/** Gives back the turn `prepare_controller_merge` gave, however the merge ended. */
+export const finishControllerMergeCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "finish_controller_merge",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    projectId: arg,
+    environmentId: arg,
+    turn: arg,
+  }),
+  /** False when the turn had lapsed already. */
+  result: Schema.Struct({ ended: Schema.Boolean }),
+  critical: [],
+});
+
 /** The Resolve Conflicts action on a worker here, for a command node's coordinator. */
 export const resolveControllerConflictsCommand = defineCommand({
   domain: coordinatorDomain,
@@ -695,6 +745,8 @@ export const COORDINATOR_CONTROLLER_COMMANDS = [
   openControllerBrowserCommand,
   editControllerWorkerTabCommand,
   createControllerPrCommand,
+  prepareControllerMergeCommand,
+  finishControllerMergeCommand,
   resolveControllerConflictsCommand,
   createControllerEnvironmentCommand,
   startControllerBuildPipelineCommand,

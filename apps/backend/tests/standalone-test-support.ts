@@ -1,6 +1,10 @@
 import { afterAll } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  assertNotPortableWorker,
+  isolatedBackendEnvironment,
+} from "../../../tests/helpers/child-environment";
 import { ownedTempDirPrefix, sweepStaleTempDirs } from "../../../tests/temp-sweep";
 import { waitForStandaloneBackendReady } from "./standalone-ready";
 
@@ -18,6 +22,7 @@ const TEMPORARY_DIRECTORY_PREFIXES = [
   "orkestrator-packaged-backend-",
   "orkestrator-missing-sharp-",
   "orkestrator-standalone-worktree-",
+  "orkestrator-standalone-home-",
   "orkestrator-tailscale-test-",
   "orkestrator-tailscale-fail-",
 ] as const;
@@ -50,6 +55,14 @@ export function registerStandaloneCleanup() {
   });
 }
 
+/** The environment of a backend a test starts, with a disposable home. */
+export async function standaloneBackendEnvironment(
+  overrides: Record<string, string> = {},
+): Promise<NodeJS.ProcessEnv> {
+  const home = await createTemporaryDirectory("orkestrator-standalone-home-");
+  return isolatedBackendEnvironment(home, overrides);
+}
+
 export async function startBackend(
   extraArgs: string[] = [],
   extraEnv: Record<string, string> = {},
@@ -76,6 +89,7 @@ export async function startBackend(
     "<!doctype html><title>Orkestrator</title>",
   );
   await prepare?.({ dataDir, rendererRoot });
+  const env = await standaloneBackendEnvironment(extraEnv);
   const child = Bun.spawn(
     [
       process.execPath,
@@ -99,7 +113,7 @@ export async function startBackend(
     {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, ...extraEnv },
+      env: assertNotPortableWorker(env),
       ...(launch?.cwd ? { cwd: launch.cwd } : {}),
     },
   );

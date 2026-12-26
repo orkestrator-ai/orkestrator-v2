@@ -1,0 +1,15 @@
+/**
+ * Whether a pull request may merge while "Require checks to pass" is off:
+ * `docs/architecture/merge-decisions.md`.
+ */
+export { createMergeDecisionService, unmetRequiredChecksMessage } from "./create.js";
+export { MergeLanes } from "./lane.js";
+export {
+  MergeDecisionService,
+  type MergeDecision,
+  type MergeDecisionDependencies,
+  type MergeDecisionInput,
+} from "./service.js";
+export type { MergeOrigin } from "./record.js";
+export { readTargetChanges } from "./target-changes.js";
+export { MergeWorkspace } from "./workspace.js";

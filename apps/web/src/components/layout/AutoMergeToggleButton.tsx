@@ -64,7 +64,7 @@ export function AutoMergeToggleButton({
             <>
               <p>
                 {autoMerge.enabled
-                  ? `${autoMerge.cleanup ? "Auto-merge & Cleanup" : "Auto-merge"} is on: merges as soon as GitHub reports it ready. Click to turn off.`
+                  ? `${autoMerge.cleanup ? "Auto-merge & Cleanup" : "Auto-merge"} is on: merges as soon as the pull request is ready. Click to turn off.`
                   : "Merge this PR automatically once it is ready, resolving conflicts as needed"}
               </p>
               {!autoMerge.enabled && mismatch && (

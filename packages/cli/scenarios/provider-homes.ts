@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { restrictGrokAuthSnapshot } from "@orkestrator/protocol/login-snapshots";
+import { childEnvironment } from "../../../tests/helpers/child-environment";
 import {
   claudeLoginLookupOptions,
   getClaudeOAuthAccessToken,
@@ -255,7 +256,7 @@ export async function prepareIsolatedBackendEnvironment(
 ): Promise<NodeJS.ProcessEnv> {
   const hostEnv = options.hostEnv ?? process.env;
   const hostHome = options.hostHome ?? os.homedir();
-  const env = { ...hostEnv, ...options.env };
+  const env = childEnvironment(options.env, hostEnv);
   for (const key of Object.keys(env)) {
     if (key.startsWith("ORKESTRATOR_AGENT_TEST_") || key === "ORKESTRATOR_CREDENTIAL_SOURCE")
       delete env[key];

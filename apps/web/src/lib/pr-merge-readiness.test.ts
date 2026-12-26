@@ -349,3 +349,55 @@ describe("describeAutoMergeHold", () => {
     }
   });
 });
+
+describe("a pipeline's result with Require checks to pass off", () => {
+  const live = { transport: "connected", freshness: "current" } as const;
+  const tested = (status: "passed" | "running" | "failed", prUrl = PR) =>
+    environment({ prPipelineResult: { status, prUrl, source: "build-pipeline" } });
+
+  test("holds this machine's name back until it passed, only for this pull request", () => {
+    const ready = (env: ReadyToMergeEnvironment, requireChecks = false) =>
+      isLocalEnvironmentReadyToMerge(env, monitor(), "current", requireChecks);
+    expect(ready(tested("passed"))).toBe(true);
+    expect(ready(tested("running"))).toBe(false);
+    expect(ready(tested("failed"))).toBe(false);
+    expect(ready(tested("failed", `${PR}0`))).toBe(true);
+    expect(ready(tested("failed"), true)).toBe(true);
+  });
+
+  test("another machine's row follows that machine's setting, and this one's when it does not say", () => {
+    const row = (raw: Record<string, unknown>) =>
+      ({
+        ...toNodeEnvironmentSummary("bk_leaf" as BackendId, {
+          ...environment({ prMergeability: "unstable" }),
+          id: "env-1",
+          projectId: "p",
+          name: "feature",
+          prMonitorConfirmed: true,
+          ...raw,
+        }),
+        ref: { backendId: "bk_leaf", environmentId: "env-1" },
+      }) as FederatedEnvironment;
+    expect(isNodeEnvironmentReadyToMerge(row({ prRequireChecks: false }), live, true)).toBe(true);
+    expect(isNodeEnvironmentReadyToMerge(row({ prRequireChecks: true }), live, false)).toBe(false);
+    expect(isNodeEnvironmentReadyToMerge(row({}), live, false)).toBe(true);
+    expect(
+      isNodeEnvironmentReadyToMerge(
+        row({ prRequireChecks: false, prPipelineResult: tested("failed").prPipelineResult }),
+        live,
+        true,
+      ),
+    ).toBe(false);
+  });
+
+  test("the hold says what is awaited or what failed", () => {
+    expect(describeAutoMergeHold("pipeline-running", null)).toMatchObject({ transient: true });
+    expect(describeAutoMergeHold("pipeline-failed", null, "A test fails each time.")).toEqual({
+      message: "A test fails each time. Push a fix, or merge with Merge PR.",
+      transient: false,
+    });
+    expect(describeAutoMergeHold("pipeline-failed", null)?.message).toContain(
+      "did not end successfully",
+    );
+  });
+});

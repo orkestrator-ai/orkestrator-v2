@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { newChangeTestState } from "@orkestrator/protocol/change-tests";
 import { testList } from "../build-pipeline/test-step-test-support.js";
+import {
+  BUILD_HANDOVER_INSTRUCTION,
+  TEST_LIST_RULES,
+} from "../build-pipeline/test-step-prompts.js";
 import { consolidatedReport } from "./service-test-support.js";
 import {
   multiReviewFixPrompt,
@@ -51,6 +55,24 @@ describe("the prompts of a review that tests after its fixes", () => {
       expect(prompt).toContain("Run no test, type check, lint, build");
       expect(prompt).toContain("git diff origin/main...HEAD");
     }
+  });
+
+  test("a build and a review follow the same rule: the project's instructions come first", () => {
+    for (const prompt of [
+      BUILD_HANDOVER_INSTRUCTION,
+      multiReviewPreparationPrompt("main"),
+      multiReviewGraphPreparationPrompt("main"),
+      multiReviewFixPrompt(review, "excuse"),
+    ]) {
+      expect(prompt).toContain(TEST_LIST_RULES);
+      expect(prompt).not.toMatch(/never (?:list|name|run|put) the full (?:test )?suite/i);
+    }
+    // Where the answer is text, its example shows the field.
+    for (const prompt of [BUILD_HANDOVER_INSTRUCTION, multiReviewFixPrompt(review, "excuse")]) {
+      expect(prompt).toContain('"fullSuiteRequest":null');
+    }
+    expect(TEST_LIST_RULES).toContain("they win over Orkestrator's wish for a small list");
+    expect(TEST_LIST_RULES).toContain("does not ask for it");
   });
 
   test("Address Findings keeps the user's own instruction and still asks for the list", () => {

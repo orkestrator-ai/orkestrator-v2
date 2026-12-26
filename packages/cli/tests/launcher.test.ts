@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import {
+  childEnvironment,
+  enterPortableWorkerShell,
+} from "../../../tests/helpers/child-environment";
 
 /**
  * Runs the real launcher (`bin/orkestrator-launcher.js`) against fake
@@ -18,6 +22,8 @@ const FAKE_ENTRY = `
 import { existsSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const args = process.argv.slice(2);
+// Set around these tests; no launcher may pass it on.
+if (process.env.ORKESTRATOR_PORTABLE_WORKER) process.exit(1);
 const packageRoot = path.resolve(import.meta.dir, "..");
 const release = path.resolve(packageRoot, "../..");
 const version = path.basename(release);
@@ -59,6 +65,14 @@ setInterval(() => {}, 1000);
 
 let dataDir: string;
 let launcher: ChildProcess | null = null;
+
+// As from a portable worker's shell, where the entry skips its Bun switch: a
+// spawn below that passes on `process.env` fails in CI too.
+let leaveWorkerShell: () => void;
+beforeAll(() => {
+  leaveWorkerShell = enterPortableWorkerShell();
+});
+afterAll(() => leaveWorkerShell());
 
 afterEach(async () => {
   if (launcher && launcher.exitCode === null) {
@@ -129,14 +143,13 @@ async function setup(options: {
     : [process.execPath, [LAUNCHER, dataDir]];
   launcher = spawn(command[0] as string, command[1] as string[], {
     stdio: "ignore",
-    env: {
-      ...process.env,
+    env: childEnvironment({
       ORKESTRATOR_LAUNCHER_RETRY_DELAY_MS: "20",
       ORKESTRATOR_LAUNCHER_CRASH_DELAY_MS: "20",
       ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS: "1000",
       ORKESTRATOR_LAUNCHER_READY_POLL_MS: "20",
       ORKESTRATOR_LAUNCHER_STOP_TIMEOUT_MS: "50",
-    },
+    }),
   });
 }
 
@@ -305,7 +318,10 @@ describe("orkestrator-launcher", () => {
       ["serve", "--standalone-updater", root],
       ["toolchain", "install", "--data-dir", dataDir],
     ]) {
-      const child = Bun.spawn([process.execPath, entry, ...args], { stdout: "pipe" });
+      const child = Bun.spawn([process.execPath, entry, ...args], {
+        env: childEnvironment(),
+        stdout: "pipe",
+      });
       expect(await child.exited).toBe(0);
       expect((await new Response(child.stdout).text()).trim()).toBe(`${child.pid} ${args[0]}`);
     }
@@ -319,6 +335,7 @@ describe("orkestrator-launcher", () => {
       JSON.stringify({ bun: process.execPath, bunVersion: Bun.version, rollbackTarget }),
     );
     const restored = Bun.spawn([process.execPath, entry, "serve", "--standalone-updater", root], {
+      env: childEnvironment(),
       stdout: "pipe",
     });
     expect(await restored.exited).toBe(0);
@@ -418,12 +435,14 @@ describe("orkestrator-launcher", () => {
     const entry = path.join(pkg, "bin/orkestrator.js");
     await copyFile(path.join(import.meta.dir, "../bin/orkestrator.js"), entry);
     await writeFile(path.join(pkg, "package.json"), JSON.stringify({ version: "2.0.0" }));
-    // A stand-in bundle: reaching it proves the entry did not throw first.
+    // A stand-in bundle: reaching it proves the entry did not throw first. It
+    // names a worker setting it was given, with which the entry never looks at
+    // the service record.
     await mkdir(path.join(pkg, "dist"));
     await writeFile(
       path.join(pkg, "dist/client.js"),
       `export const classifyInvocation = (argv) => ({ mode: "client", argv });
-export const runClientProcess = async (argv) => { console.log("bundle " + argv[0]); return 0; };
+export const runClientProcess = async (argv) => { console.log("bundle " + argv[0] + (process.env.ORKESTRATOR_PORTABLE_WORKER ? " in worker mode" : "")); return 0; };
 `,
     );
     await symlink(dir, path.join(root, "current"));
@@ -443,6 +462,7 @@ export const runClientProcess = async (argv) => { console.log("bundle " + argv[0
         ["toolchain", "install", "--data-dir", dataDir],
       ]) {
         const child = Bun.spawn([process.execPath, entry, ...args], {
+          env: childEnvironment(),
           stdout: "pipe",
           stderr: "pipe",
         });
@@ -513,9 +533,9 @@ test("the ready-poll override only shortens the 500 ms poll and ignores anything
   // release and exits, so no backend is started.
   dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-poll-"));
   const run = (value: string | undefined) => {
-    const env: Record<string, string | undefined> = { ...process.env };
-    delete env.ORKESTRATOR_LAUNCHER_READY_POLL_MS;
-    if (value !== undefined) env.ORKESTRATOR_LAUNCHER_READY_POLL_MS = value;
+    const env = childEnvironment(
+      value === undefined ? {} : { ORKESTRATOR_LAUNCHER_READY_POLL_MS: value },
+    );
     const result = Bun.spawnSync([process.execPath, LAUNCHER, dataDir], {
       env,
       stdout: "ignore",

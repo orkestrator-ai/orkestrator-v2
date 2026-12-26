@@ -533,3 +533,26 @@ test("requests left with the user and an environment-wide finish time are projec
   expect(settled?.environmentFinishedAt).toBeUndefined();
   expect(settled?.userRequests).toBeUndefined();
 });
+
+test("a row relays its machine's merge setting and its pipeline's result, without the reason", () => {
+  const prUrl = "https://github.com/o/r/pull/1";
+  const relay = (raw: Record<string, unknown>) =>
+    toNodeEnvironmentSummary("bk_leaf" as BackendId, { id: "e1", projectId: "p1", prUrl, ...raw })!;
+  const prPipelineResult = {
+    status: "failed",
+    prUrl,
+    source: "merge-check",
+    checkId: "check-1",
+    reason: "A test fails.",
+  };
+  expect(relay({ prRequireChecks: false, prPipelineResult })).toMatchObject({
+    prRequireChecks: false,
+    prPipelineResult: { status: "failed", source: "merge-check", checkId: "check-1" },
+  });
+  expect(relay({ prPipelineResult }).prPipelineResult).not.toHaveProperty("reason");
+  // A result for another pull request, and an older machine.
+  expect(
+    relay({ prPipelineResult: { ...prPipelineResult, prUrl: `${prUrl}0` } }),
+  ).not.toHaveProperty("prPipelineResult");
+  expect(relay({})).not.toHaveProperty("prRequireChecks");
+});

@@ -19,8 +19,10 @@ import {
 export const CHANGE_TEST_LIMITS = Object.freeze({
   /** Entries an agent may submit. */
   submitted: 400,
-  /** Entries a checked list keeps; a longer one becomes the full suite. */
+  /** Test files a checked list grows to with those Orkestrator finds; the nearest stay. */
   items: 1_500,
+  /** Test files it keeps when they were asked for by name, as a folder may hold very many. */
+  requestedItems: 6_000,
   target: 1_024,
   command: 4_096,
   reason: 300,
@@ -52,6 +54,12 @@ export interface SubmittedTestList {
   testFilesCommand: string | null;
   /** The command that runs the project's whole test suite. */
   fullSuiteCommand: string | null;
+  /**
+   * The sentence that asks for the full suite for this change, word for word
+   * from the project's instructions or the ticket; null when none does. Absent
+   * from a list an older version recorded.
+   */
+  fullSuiteRequest?: string | null;
   /** What no listed test covers. */
   notCovered: string[];
   /** Why the list is empty; null when it is not. */
@@ -66,6 +74,7 @@ export const SUBMITTED_TEST_LIST_JSON_SCHEMA = {
     "checks",
     "testFilesCommand",
     "fullSuiteCommand",
+    "fullSuiteRequest",
     "notCovered",
     "noTestsReason",
   ],
@@ -100,6 +109,11 @@ export const SUBMITTED_TEST_LIST_JSON_SCHEMA = {
     fullSuiteCommand: {
       type: ["string", "null"],
       description: "The command that runs the whole test suite. It is recorded, not run now.",
+    },
+    fullSuiteRequest: {
+      type: ["string", "null"],
+      description:
+        "The sentence of the project's instructions or the ticket that asks for the full suite for this change, copied word for word. Null when nothing asks for it.",
     },
     notCovered: { type: "array", items: { type: "string" } },
     noTestsReason: {
@@ -155,7 +169,9 @@ export function parseSubmittedTestList(value: unknown): SubmittedTestList {
     ) {
       throw new Error(`testList.tests[${index}] needs a kind, a target and a reason`);
     }
-    const target = entry.target.trim().replace(/^\.\//, "");
+    // A command runs as written: without its `./` it is another program.
+    const target =
+      entry.kind === "file" ? entry.target.trim().replace(/^\.\//, "") : entry.target.trim();
     if (entry.kind === "file" && !isRepositoryTestPath(target)) {
       throw new Error(
         `testList.tests[${index}].target must be a path from the repository root, without ".."`,
@@ -185,11 +201,16 @@ export function parseSubmittedTestList(value: unknown): SubmittedTestList {
     typeof value.noTestsReason === "string" && value.noTestsReason.trim()
       ? clip(value.noTestsReason.trim(), limits.note)
       : null;
+  const fullSuiteRequest =
+    typeof value.fullSuiteRequest === "string" && value.fullSuiteRequest.trim()
+      ? clip(value.fullSuiteRequest.trim(), limits.note)
+      : null;
   return {
     tests,
     checks: commands(value.checks, "checks", limits.checks, limits.command),
     testFilesCommand,
     fullSuiteCommand: command(value.fullSuiteCommand, "fullSuiteCommand"),
+    ...(value.fullSuiteRequest === undefined ? {} : { fullSuiteRequest }),
     notCovered: commands(value.notCovered, "notCovered", limits.notes, limits.note),
     noTestsReason,
   };
@@ -445,8 +466,8 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
     (value.status === "listed" || value.status === "running" || value.status === "finished") &&
     optional(value.headRef, sha) &&
     Array.isArray(value.items) &&
-    // Suites and checks come on top of the bounded file list.
-    value.items.length <= limits.items + 100 &&
+    // Suites, checks and Rust packages come on top of the bounded file list.
+    value.items.length <= limits.requestedItems + limits.items &&
     value.items.every(isChangeTestItem) &&
     new Set(value.items.map((item) => item.id)).size === value.items.length &&
     optional(value.suiteFiles, uint) &&
@@ -482,7 +503,7 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
         record(entry) &&
         sha(entry.headRef) &&
         Array.isArray(entry.targets) &&
-        entry.targets.length <= limits.items + 100 &&
+        entry.targets.length <= limits.requestedItems + limits.items &&
         entry.targets.every((target) => filled(target, limits.command)),
     ) &&
     optional(value.listProblem, (entry) => text(entry, limits.note)) &&
@@ -634,5 +655,9 @@ export function changeTestSizeText(state: ChangeTestState): string {
   }
   if (counts.checks) parts.push(`${counts.checks} ${counts.checks === 1 ? "check" : "checks"}`);
   const last = parts.pop()!;
-  return parts.length ? `${parts.join(", ")} and ${last}` : last;
+  const size = parts.length ? `${parts.join(", ")} and ${last}` : last;
+  // Checked, so a missing size is one nobody knows.
+  return state.headRef && state.suiteFiles === undefined
+    ? `${size}; how many tests the whole project has is unknown`
+    : size;
 }

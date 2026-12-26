@@ -332,12 +332,17 @@ describe("which checks are required", () => {
       direct: [{ file: "src/app.test.ts", via: "src/app.ts", reason: "imports" }],
     });
     const { state } = checkTestList({
-      state: required(list(["src/app.test.ts"], { fullSuiteCommand: "npm run lint" })),
+      state: required(
+        list(["src/app.test.ts"], {
+          fullSuiteCommand: "npm run lint",
+          fullSuiteRequest: "Run the full suite.",
+        }),
+      ),
       scan: settings,
     });
     expect(targets(state, "command")).toEqual([]);
     expect(entry(state, "src/app.test.ts").coveredBy).toBeUndefined();
-    expect(state.notCovered.join()).toContain("no full suite command is known");
+    expect(state.notCovered.join()).toContain("no command for it is known");
 
     const rules = JSON.stringify({
       suites: [{ when: ["src/**"], command: "npx tsc --noEmit" }],

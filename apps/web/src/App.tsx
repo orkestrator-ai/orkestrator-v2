@@ -1,6 +1,6 @@
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { detectShortcutPlatform, isZoomResetShortcut } from "@/lib/keyboard-shortcuts";
-import { lazy, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@/lib/native/events";
 import { exit, restart } from "@/lib/native/process";
 import { getCurrentWindow } from "@/lib/native/window";
@@ -23,7 +23,6 @@ import { LazyHostPathPickerDialog } from "@/components/host-path/LazyHostPathPic
 import { LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
 import { Checkbox } from "@/components/ui/checkbox";
-import { BackendVersionReminder } from "@/components/BackendVersionReminder";
 import {
   checkDocker,
   checkClaudeCli,
@@ -78,10 +77,10 @@ import { subscribeToConnections } from "@/lib/connections";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { SshPromptDialog } from "@/components/federation/SshPromptDialog";
 import { FederationEffects } from "@/components/federation/FederationEffects";
-import { RemoteShellApprovalDialog } from "@/components/federation/RemoteShellApprovalDialog";
-import { NodeActionRequestsDialog } from "@/components/federation/NodeActionRequestsDialog";
 import {
   loadAlertObserver,
+  loadApprovalDialogs,
+  loadBackendVersionReminder,
   loadContainerHostReachabilityNotice,
   loadHostUpdateBanner,
 } from "@/lib/window-view-loaders";
@@ -108,6 +107,8 @@ import { commandClient, getWindowScope } from "@/lib/node-scope/app-window-scope
 
 const log = createLogger("web.app");
 const LazyAlertObserver = lazy(loadAlertObserver);
+const LazyApprovalDialogs = lazy(() => loadApprovalDialogs());
+const LazyBackendVersionReminder = lazy(loadBackendVersionReminder);
 const LazyContainerHostReachabilityNotice = lazy(loadContainerHostReachabilityNotice);
 const LazyHostUpdateBanner = lazy(loadHostUpdateBanner);
 
@@ -1067,8 +1068,8 @@ function ConnectedApp() {
           <LazyLoadBoundary>
             <LazyContainerHostReachabilityNotice />
           </LazyLoadBoundary>
-          <BackendVersionReminder />
           <LazyLoadBoundary>
+            <LazyBackendVersionReminder />
             <LazyHostUpdateBanner />
           </LazyLoadBoundary>
 
@@ -1314,29 +1315,33 @@ function ConnectedApp() {
             <AlertDialogContent {...noAiCliFocus}>
               <AlertDialogHeader>
                 <AlertDialogTitle>AI CLI required</AlertDialogTitle>
-                <AlertDialogDescription>
-                  No compatible AI CLI is installed on your system. Orkestrator AI requires Claude
-                  Code, Codex, or OpenCode to create and manage AI-powered development environments.
-                  <br />
-                  <br />
-                  <strong>Option 1: Install Claude Code (recommended)</strong>
-                  <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
-                    curl -fsSL https://claude.ai/install.sh | bash
-                  </pre>
-                  Then run <code className="rounded bg-muted px-1 font-mono">claude</code> to
-                  complete the setup.
-                  <br />
-                  <br />
-                  <strong>Option 2: Install Codex</strong>
-                  <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
-                    npm install -g @openai/codex
-                  </pre>
-                  <br />
-                  <br />
-                  <strong>Option 3: Install OpenCode</strong>
-                  <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
-                    curl -fsSL https://opencode.ai/install | bash
-                  </pre>
+                {/* A block of commands is not valid inside the description's own <p>. */}
+                <AlertDialogDescription asChild>
+                  <div>
+                    No compatible AI CLI is installed on your system. Orkestrator AI requires Claude
+                    Code, Codex, or OpenCode to create and manage AI-powered development
+                    environments.
+                    <br />
+                    <br />
+                    <strong>Option 1: Install Claude Code (recommended)</strong>
+                    <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
+                      curl -fsSL https://claude.ai/install.sh | bash
+                    </pre>
+                    Then run <code className="rounded bg-muted px-1 font-mono">claude</code> to
+                    complete the setup.
+                    <br />
+                    <br />
+                    <strong>Option 2: Install Codex</strong>
+                    <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
+                      npm install -g @openai/codex
+                    </pre>
+                    <br />
+                    <br />
+                    <strong>Option 3: Install OpenCode</strong>
+                    <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">
+                      curl -fsSL https://opencode.ai/install | bash
+                    </pre>
+                  </div>
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1364,14 +1369,17 @@ function ConnectedApp() {
             <AlertDialogContent {...claudeLoginFocus}>
               <AlertDialogHeader>
                 <AlertDialogTitle>Claude Code is not logged in</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Claude Code is installed but you haven't logged in yet. Claude sessions will not
-                  start until you do; other agent platforms keep working.
-                  <br />
-                  <br />
-                  Run the following command in your terminal:
-                  <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">claude</pre>
-                  This will open a browser window to authenticate with your Anthropic account.
+                {/* A block of commands is not valid inside the description's own <p>. */}
+                <AlertDialogDescription asChild>
+                  <div>
+                    Claude Code is installed but you haven't logged in yet. Claude sessions will not
+                    start until you do; other agent platforms keep working.
+                    <br />
+                    <br />
+                    Run the following command in your terminal:
+                    <pre className="my-2 rounded bg-muted p-2 text-sm font-mono">claude</pre>
+                    This will open a browser window to authenticate with your Anthropic account.
+                  </div>
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1434,8 +1442,9 @@ function ConnectedApp() {
         {/* Multi-machine prompts and effects belong to the window. */}
         <SshPromptDialog />
         <FederationEffects />
-        <NodeActionRequestsDialog />
-        <RemoteShellApprovalDialog />
+        <Suspense fallback={null}>
+          <LazyApprovalDialogs />
+        </Suspense>
         <LazyLoadBoundary>
           <LazyAlertObserver />
         </LazyLoadBoundary>

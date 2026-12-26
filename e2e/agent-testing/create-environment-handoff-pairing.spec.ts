@@ -10,9 +10,9 @@ import path from "node:path";
 import { expect, fetchModulesOutsideChromium, test, type Page } from "./browser-test";
 import {
   installPublishedBackend,
-  startPairingBackend,
-  type PairingBackend,
-} from "./design-renderer-pairing-support";
+  startPublishedBackend,
+  type PublishedBackend,
+} from "./published-backend-support";
 import { attachLeaf, gateway, loginUrl, profileStatus, type Gateway } from "./scope-proof-support";
 
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "";
@@ -26,7 +26,7 @@ test.skip(
 );
 test.use({ trace: "off", viewport: { width: 1440, height: 940 } });
 
-function leafGateway(backend: PairingBackend): Gateway {
+function leafGateway(backend: PublishedBackend): Gateway {
   const { origin, token } = backend;
   return {
     profile: leafName,
@@ -99,17 +99,14 @@ test("Create Environment keeps the draft when the destination predates owner-man
 
   const scratch = await mkdtemp(path.join(tmpdir(), "ork-create-handoff-"));
   const checkout = path.join(scratch, "checkout");
-  let backend: PairingBackend | undefined;
+  let backend: PublishedBackend | undefined;
   let nodeId: string | undefined;
   try {
     const packageRoot = await installPublishedBackend(
       previousRelease,
       path.join(scratch, "package"),
     );
-    backend = await startPairingBackend(
-      { kind: "published", packageRoot },
-      path.join(scratch, "leaf"),
-    );
+    backend = await startPublishedBackend(packageRoot, path.join(scratch, "leaf"));
     expect(backend.version).toBe(previousRelease);
     const leaf = leafGateway(backend);
     ({ nodeId } = await leaf.invoke<{ nodeId: string }>("get_node_status"));

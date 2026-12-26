@@ -14,6 +14,7 @@ import { LazyLoadBoundary, type LazyLoadErrorDetails } from "@/components/LazyLo
 import { lazyWithPreload, type PreloadableLazy } from "@/components/lazy-with-preload";
 import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
 import { actionKey } from "@/lib/portal/action-request-key";
+import { approvalRequestsUnavailable } from "@/lib/portal/approval-requests-unavailable";
 import type {
   ActionQueueSnapshot,
   ActionRequestDecision,
@@ -231,12 +232,7 @@ export function NodeActionRequestsDialog() {
         watcher.current = subscription;
       },
       () => {
-        if (stopped) return;
-        toast.error("Approval requests could not load", {
-          id: "node-action-requests-unavailable",
-          description: "Reload Orkestrator to review requests from coordinators.",
-          duration: Infinity,
-        });
+        if (!stopped) approvalRequestsUnavailable();
       },
     );
     return () => {

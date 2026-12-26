@@ -8,6 +8,7 @@
  * It reads the ticket's text, which every source has: a ticket written here
  * mirrors its sections there, and a Linear or GitHub issue has only the text.
  */
+import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import {
   sectionsFromTicketText,
   ticketSectionKeyForHeading,
@@ -441,6 +442,15 @@ function isCheckPart(part: string): boolean {
     names.some((name) => CHECK_SCRIPTS.test(name)) &&
     !names.some((name) => /^(?:tests?|unit|e2e|specs?)$/.test(name))
   );
+}
+
+/** What a build's ticket asks to run. A Linear or GitHub issue is text other people can write. */
+export function buildTicketChecks(
+  pipeline: Pick<BuildPipeline, "source" | "taskSnapshot">,
+): TicketChecks {
+  return ticketNamedChecks(pipeline.taskSnapshot, {
+    external: pipeline.source !== undefined && pipeline.source.type !== "kanban",
+  });
 }
 
 /** Whether a command only formats, lints or type checks, so it tests no behaviour. */

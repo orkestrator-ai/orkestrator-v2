@@ -34,6 +34,7 @@ agents may not.
 | Agent Capabilities (`core/capabilities/`, `capability-resources*`, `settings/capabilities/`) | [agent-capabilities-management.md](docs/architecture/agent-capabilities-management.md) |
 | Automations: scheduled jobs and events (`scheduled-jobs/`, `automation-events/`, `schedule.*` actions, schedule tools) | [scheduled-jobs.md](docs/architecture/scheduled-jobs.md), [automations.md](docs/architecture/automations.md) for events |
 | The order of a build pipeline or Multi Review and its Test step, the test list and its checking (`build-pipeline/test-step*`, `review/test-step*`, `core/test-selection/`, `change-tests.ts`, `.orkestrator-change-tests.json`) | [test-step.md](docs/architecture/test-step.md) |
+| Whether a pull request may merge automatically (`core/merge-decisions/`, `authorized-merge.ts`, `pr-auto-merge.ts`, `autoMergeRequireChecks`) | [merge-decisions.md](docs/architecture/merge-decisions.md) |
 | Pipeline long checks (`build-pipeline/long-check*`, `start_long_check`, `get_long_checks`) | [pipeline-long-checks.md](docs/architecture/pipeline-long-checks.md) |
 | Agent credentials (`core/credentials/`, `credential_*` commands, the credential tools) | [agent-credentials.md](docs/architecture/agent-credentials.md) |
 | Slash-command discovery or dispatch | [native-agent-commands.md](docs/architecture/native-agent-commands.md) and [`bridges/AGENTS.md`](bridges/AGENTS.md#native-slash-commands) |

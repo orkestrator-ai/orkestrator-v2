@@ -117,7 +117,9 @@ async function findSealedReference(
       if (isReviewPackageReference(reference) && reference.id === runId) return reference;
     }
   }
-  return undefined;
+  // A check before a merge keeps its own (`merge-decisions/`).
+  const merge = storage.mergeChecks?.getMergeCheck(environmentId)?.resultPackage;
+  return merge?.id === runId ? merge : undefined;
 }
 
 /** `get_review_validation_tests`: one command's per-test results. */

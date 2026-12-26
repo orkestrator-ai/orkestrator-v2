@@ -995,8 +995,8 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
 
       <div className="space-y-3">
         <SettingsSectionHeader icon={<GitMerge className="h-4 w-4" />} title="Auto-merge">
-          How an environment&apos;s Auto-merge switch decides that its pull request is ready.
-          Applies to environments on this machine.
+          What decides that a pull request is ready to merge: for the Auto-merge switch, for
+          coordinators and for the green name. Applies to environments on this machine.
         </SettingsSectionHeader>
         <div className={SETTINGS_CARD_CLASS}>
           <SettingField
@@ -1006,7 +1006,18 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
             <SettingsRow
               label="Require checks to pass"
               htmlFor="auto-merge-require-checks"
-              description="When on, auto-merge waits until every check on the pull request has passed. When off, it merges as soon as GitHub allows it, even while checks GitHub does not require are failing or still running. Checks required by branch protection always have to pass. An environment's name shimmers green by the same rule."
+              description={
+                <>
+                  On: every GitHub check has to pass before Auto-merge or a coordinator merges.
+                  <br />
+                  Off: the build pipeline&apos;s or Multi Review&apos;s own results decide, and
+                  GitHub&apos;s checks do not hold the merge. Affected tests run again by themselves
+                  when the pull request or its target branch changed. A pull request that no
+                  pipeline tested merges as soon as GitHub allows it.
+                  <br />
+                  Checks that branch protection requires always have to pass.
+                </>
+              }
             >
               <Switch
                 id="auto-merge-require-checks"

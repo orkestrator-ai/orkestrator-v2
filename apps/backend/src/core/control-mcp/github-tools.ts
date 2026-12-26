@@ -126,7 +126,7 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
     {
       title: "Change the project's GitHub repository",
       description:
-        "Change the project's own GitHub repository as the Settings GitHub user. kind: merge (number, only under Authorized merge; report URL, method and commit or refusal), comment (number, body), update (number; title, body, state open|closed with optional stateReason, add/remove labels and assignees), reviewers (number; addReviewers, removeReviewers: logins or org/team), rerun (actionsRun; failedJobsOnly, default true). A partial result lists completed and failed steps. A retry repeats the change.",
+        "Change the project's own GitHub repository as the Settings GitHub user. kind: merge (number, needs Authorized merge; report URL, method, commit, report or refusal), comment (number, body), update (number; title, body, state open|closed with optional stateReason, add/remove labels and assignees), reviewers (number; addReviewers, removeReviewers: logins or org/team), rerun (actionsRun; failedJobsOnly, default true). A partial result lists completed and failed steps. A retry repeats the change.",
       inputSchema: toolInput(
         Schema.Struct({
           kind: Schema.Literals(WRITE_KINDS),

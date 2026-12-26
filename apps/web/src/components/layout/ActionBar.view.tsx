@@ -413,6 +413,8 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
   );
   const autoMergeHold = useAutoMergeHold(selectedEnvironment?.id ?? "", selectedEnvironment);
   const mergeability = prMergeability(hasMergeConflicts);
+  // What an automatic merge left open, for whoever looks at the merged PR.
+  const mergeReport = (isPRMerged && selectedEnvironment?.prMergeReport) || [];
 
   // Every way the Merge PR dialog closes clears an earlier merge failure, so a
   // reopened dialog (possibly for another environment) never shows a stale one.
@@ -1252,6 +1254,11 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                           : isPRClosed
                             ? "PR was closed without merging - click to view"
                             : "Open PR in the sidebar (⌘-click opens GitHub)"}
+                        {mergeReport.map((line) => (
+                          <span key={line} className="mt-1 block text-muted-foreground">
+                            {line}
+                          </span>
+                        ))}
                         {!isPRFinished && mergeTargetMismatch && (
                           <span className="mt-1 block text-failure">
                             This PR targets {mergeTargetMismatch.actual}, not{" "}
@@ -1313,6 +1320,13 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                     <PullRequestCheckStatusAnnouncement checkSummary={checkSummary} />
                   )}
 
+                  {isGrid && mergeReport.length > 0 && (
+                    // The grid has no tooltips, so the merge report shows here.
+                    <span className="order-last col-span-2 px-3 py-1 text-xs wrap-anywhere text-muted-foreground">
+                      {mergeReport.join(" ")}
+                    </span>
+                  )}
+
                   {!isPRFinished &&
                     (isGrid ? (
                       // The grid has no tooltips and a phone has no hover, so
@@ -1345,7 +1359,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                           <>
                             <p>
                               {autoMerge.cleanup ? "Auto-merge & Cleanup" : "Auto-merge"} is on:
-                              this PR merges as soon as GitHub reports it ready
+                              this PR merges as soon as it is ready
                               {autoMerge.cleanup ? ", then this environment is deleted" : ""}
                             </p>
                             <p className="text-xs text-muted-foreground">

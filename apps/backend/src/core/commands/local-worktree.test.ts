@@ -17,6 +17,7 @@ import {
 } from "../containers/project-seed-files.js";
 import type { Environment } from "../models.js";
 import { createEnvironment } from "../storage/shared-core.js";
+import { unchangedSetupFiles } from "../setup-files.js";
 import type { StorageService } from "../storage/service.js";
 import { runCommand } from "../shell.js";
 import * as shell from "../shell.js";
@@ -303,6 +304,45 @@ test("an opencode.json named by files-to-copy reaches the worktree, untracked or
   expect(await fs.readFile(path.join(staged.path, "opencode.json"), "utf8")).toBe(
     '{"model":"staged"}',
   );
+});
+
+test("a new worktree remembers which committed file its setup replaced", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worktree-setup-files-"));
+  tempDirectories.push(root);
+  const project = await initProject(root);
+  await fs.writeFile(path.join(project, "README.md"), "committed\n");
+  await runCommand("git", ["-C", project, "add", "README.md"]);
+  await runCommand("git", [
+    "-C",
+    project,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "-m",
+    "readme",
+  ]);
+  await fs.writeFile(path.join(project, "README.md"), "the project folder's\n");
+  const worktree = await createLocalWorktree(
+    project,
+    "app",
+    "copied",
+    "main",
+    ["README.md"],
+    path.join(root, "trees"),
+    undefined,
+    true,
+  );
+  await fs.writeFile(path.join(project, "README.md"), "changed since\n");
+  const unchanged = () =>
+    unchangedSetupFiles({ environmentType: "local", worktreePath: worktree.path } as Environment, {
+      git: async () => "",
+      project: async () => null,
+    });
+  expect([...(await unchanged())]).toEqual(["README.md"]);
+  await fs.writeFile(path.join(worktree.path, "README.md"), "edited\n");
+  expect([...(await unchanged())]).toEqual([]);
 });
 
 describe("worktree refusals with no setup commands", () => {

@@ -739,7 +739,7 @@ export function rollUpChecks(
   return "neutral";
 }
 
-async function loadChecks(
+export async function loadChecks(
   client: GitHubPullRequestClient,
   ref: GitHubPullRequestRef,
   sha: string,
@@ -1097,7 +1097,19 @@ export function buildPullRequestDetail(
   };
 }
 
-export function verifyMergeCandidate(ref: GitHubPullRequestRef, pull: Record<string, unknown>) {
+export interface MergeReadinessPolicy {
+  /**
+   * Only `false` lets failing or pending checks GitHub does not require pass:
+   * the "Require checks to pass" setting is off and the pipeline decides.
+   */
+  requireChecks?: boolean;
+}
+
+export function verifyMergeCandidate(
+  ref: GitHubPullRequestRef,
+  pull: Record<string, unknown>,
+  { requireChecks }: MergeReadinessPolicy = {},
+) {
   if (pull.state !== "open" || pull.merged) throw new Error("The pull request is not open.");
   if (pull.draft !== false)
     throw new Error("The pull request is a draft or its draft status is unknown.");
@@ -1113,8 +1125,24 @@ export function verifyMergeCandidate(ref: GitHubPullRequestRef, pull: Record<str
   const expectedBaseRef = stringValue(base.ref);
   if (!isCommitSha(expectedHeadSha) || !expectedBaseRef)
     throw new Error("GitHub did not confirm the PR head and base.");
-  const mergeable = pull.mergeable === true && mergeabilityFromApi(pull, "open", false) === "clean";
+  const mergeability = mergeabilityFromApi(pull, "open", false);
+  const mergeable =
+    pull.mergeable === true &&
+    (mergeability === "clean" || (requireChecks === false && mergeability === "unstable"));
   return { expectedBaseRef, expectedHeadSha, mergeable };
+}
+
+const MERGE_HOLD = Symbol("merge-hold");
+
+/**
+ * Why GitHub would not merge a pull request `readReadyMerge` refused:
+ * `pending` while it computes mergeability, as after every merge into the
+ * base, and `blocked` by the branch's protection. Null for anything else.
+ */
+export function mergeHoldOf(error: unknown): "pending" | "blocked" | null {
+  return error instanceof Error
+    ? ((error as { [MERGE_HOLD]?: "pending" | "blocked" })[MERGE_HOLD] ?? null)
+    : null;
 }
 
 const CHANGES_REQUESTED = Symbol("changes-requested");
@@ -1145,6 +1173,14 @@ function assertReviewsAllowMerge(
     throw new Error("GitHub reviews incomplete.");
   if (buildReviewers(ref, pull, reviews.values).some((r) => r.state === "changes-requested"))
     throw Object.assign(new Error("A reviewer requested changes."), { [CHANGES_REQUESTED]: true });
+}
+
+/**
+ * The same rule for a review list read another way (`gh api`): refuses an
+ * outstanding change request and an entry it cannot read.
+ */
+export function assertNoRequestedChanges(ref: GitHubPullRequestRef, reviews: unknown[]): void {
+  assertReviewsAllowMerge(ref, {}, { values: reviews, truncated: false });
 }
 
 /**
@@ -1213,26 +1249,53 @@ export async function readReadyMerge(
   token: string,
   ref: GitHubPullRequestRef,
   options: GitHubPullRequestRequestOptions,
+  policy: MergeReadinessPolicy = {},
 ) {
   assertPullRequestRef(ref);
   const client = pullRequestClient(token, options);
   const pull = await loadPullRequestRecord(client, ref);
-  const { expectedHeadSha, expectedBaseRef, mergeable } = verifyMergeCandidate(ref, pull);
+  const { expectedHeadSha, expectedBaseRef, mergeable } = verifyMergeCandidate(ref, pull, policy);
+  const checksDecide = policy.requireChecks !== false;
   const [identity, reviews, checks] = await Promise.all([
     loadViewerIdentity(client, ref),
     loadReviews(client, ref),
-    loadChecks(client, ref, expectedHeadSha, true),
+    // Checks that do not decide are only reported, so no failure to read them matters.
+    checksDecide
+      ? loadChecks(client, ref, expectedHeadSha, true)
+      : loadChecks(client, ref, expectedHeadSha).catch(() => ({ checks: [], unreadable: true })),
   ]);
   assertReviewsAllowMerge(ref, pull, reviews);
   const status = rollUpChecks(checks.checks);
-  if (status === "failure" || status === "pending" || pull.mergeable_state === "unstable")
+  if (
+    checksDecide &&
+    (status === "failure" || status === "pending" || pull.mergeable_state === "unstable")
+  )
     throw new Error("GitHub checks are failing or pending.");
-  if (!mergeable)
-    throw new Error(
+  if (!mergeable) {
+    const error = new Error(
       "GitHub has not confirmed mergeability. Check branch protection, required checks and approvals.",
     );
+    if (pull.mergeable == null || pull.mergeable_state === "unknown")
+      Object.assign(error, { [MERGE_HOLD]: "pending" });
+    else if (pull.mergeable_state === "blocked") Object.assign(error, { [MERGE_HOLD]: "blocked" });
+    throw error;
+  }
   const method = defaultMergeMethod(allowedMergeMethods(identity.repository));
   if (!method || !identity.canWrite)
     throw new Error("The GitHub credential has no permitted merge method.");
-  return { method, expectedHeadSha, expectedBaseRef, viewerLogin: identity.viewer.login };
+  return {
+    method,
+    expectedHeadSha,
+    expectedBaseRef,
+    viewerLogin: identity.viewer.login,
+    /** Who opened the pull request, and when, as GitHub says. */
+    author: prUser(pull.user)?.login ?? null,
+    createdAt: optionalString(pull.created_at) ?? null,
+    /** Checks do not decide, and GitHub did not say how they ended. */
+    checksUnreadable: !checksDecide && checks.unreadable,
+    /** Finished checks that failed; empty unless checks do not decide. */
+    failedChecks: checksDecide
+      ? []
+      : [...new Set(checks.checks.filter(isFailingCheck).map((check) => check.name))],
+  };
 }

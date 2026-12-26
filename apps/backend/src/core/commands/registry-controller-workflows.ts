@@ -8,6 +8,8 @@ import {
   launchControllerTerminalCommand,
   launchMultiReviewCommand,
   openControllerBrowserCommand,
+  finishControllerMergeCommand,
+  prepareControllerMergeCommand,
   resolveControllerConflictsCommand,
   startControllerBuildPipelineCommand,
   startControllerMultiReviewCommand,
@@ -16,6 +18,7 @@ import {
   isStartBuildPipelineInput,
   type StartBuildPipelineInput,
 } from "@orkestrator/protocol/build-pipeline";
+import { parseGitHubPullRequestLink } from "@orkestrator/protocol/github-pull-requests";
 import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { isPipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
 import {
@@ -189,6 +192,54 @@ export function registerControllerWorkflowCommands(
       requestId: asNonBlankString(args.requestId, "requestId"),
       ...(typeof targetBranch === "string" ? { targetBranch: targetBranch.trim() } : {}),
     });
+  });
+
+  // A command node's coordinator wants to merge a worker's pull request: this
+  // node's setting and pipeline results decide, and its workspace runs the tests.
+  register(prepareControllerMergeCommand, async (args, context) => {
+    const environment = await worker(args, context);
+    if (!context.mergeDecisions) throw new Error("Merge decisions are unavailable");
+    const headSha = asNonBlankString(args.headSha, "headSha");
+    if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error("Expected headSha to be a commit");
+    const baseRef = args.baseRef;
+    const prUrl = asNonBlankString(args.prUrl, "prUrl");
+    const service = context.mergeDecisions;
+    const { lanes } = service;
+    const decide = () =>
+      service.decide({
+        environmentId: environment.id,
+        prUrl,
+        headSha,
+        ...(typeof baseRef === "string" && baseRef.trim() ? { baseRef: baseRef.trim() } : {}),
+        origin: { kind: "remote-coordinator", at: new Date().toISOString() },
+      });
+    if (await service.requiresChecks()) return decide();
+    const link = parseGitHubPullRequestLink(prUrl);
+    if (!link) throw new Error("Expected prUrl to be a pull request");
+    // This node's own merges of the repository wait until that one is through.
+    const turn = await lanes.lease(`${link.owner}/${link.repo}`, environment.id);
+    if (turn === null)
+      return {
+        kind: "refused" as const,
+        reason:
+          "Other pull requests of this repository are merging on its machine. Try again in a few minutes.",
+      };
+    let kept = false;
+    try {
+      const decision = await decide();
+      kept = decision.kind === "ready";
+      return kept ? { ...decision, turn } : decision;
+    } finally {
+      if (!kept) lanes.endLease(environment.id, turn);
+    }
+  });
+
+  // The merge that `prepare_controller_merge` allowed is through, or was given up.
+  // The environment may be gone by then, so nothing else is looked up.
+  register(finishControllerMergeCommand, async (args, context) => {
+    const environmentId = asNonBlankString(args.environmentId, "environmentId");
+    const turn = asNonBlankString(args.turn, "turn");
+    return { ended: context.mergeDecisions?.lanes.endLease(environmentId, turn) === true };
   });
 
   // The Resolve Conflicts button for a command node's coordinator: this

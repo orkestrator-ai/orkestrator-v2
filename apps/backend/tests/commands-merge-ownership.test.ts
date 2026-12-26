@@ -149,3 +149,63 @@ test("orphan-container command merges while retaining the head without looking u
     container.mockRestore();
   }
 }, 30_000);
+
+for (const scenario of [
+  { name: "an outstanding change request", reviews: "CHANGES_REQUESTED", refuses: "requested" },
+  { name: "a review list nobody can read", reviews: "unreadable", refuses: "incomplete" },
+  { name: "a dismissed change request", reviews: "DISMISSED" },
+  { name: "a change request where checks decide", reviews: "CHANGES_REQUESTED", required: true },
+] as { name: string; reviews: string; refuses?: string; required?: boolean }[]) {
+  const refused = scenario.refuses !== undefined;
+  test(`an automatic merge ${refused ? "refuses" : "goes past"} ${scenario.name}`, async () => {
+    const { context } = createContext(
+      createEnvironment({
+        id: environmentId,
+        branch: own,
+        prUrl,
+        worktreePath: "/unused",
+        environmentType: "local",
+        autoMerge: true,
+        autoMergeEnabledAt: "automatic-generation",
+      }),
+      { globalConfig: { autoMergeRequireChecks: scenario.required === true } },
+    );
+    const calls: string[] = [];
+    const review = (state: string, login: string) => JSON.stringify({ state, user: { login } });
+    const local = spyOn(shell, "runCommand").mockImplementation(async (_command, args = []) => {
+      const command = args.join(" ");
+      calls.push(command);
+      let stdout = "";
+      if (command.includes("isDraft")) stdout = "false";
+      else if (command.includes("/reviews"))
+        stdout =
+          scenario.reviews === "unreadable"
+            ? "not json"
+            : `${review("APPROVED", "first")}\n${review(scenario.reviews, "second")}\n`;
+      else if (command.includes("/merge")) stdout = '{"merged":true}';
+      return { stdout, stderr: "" };
+    });
+    const follow = spyOn(
+      context.runtime.prMonitor,
+      "followMergeIntoProjectCheckout",
+    ).mockImplementation(() => undefined);
+    try {
+      const merge = createCommandRegistry().get("merge_environment_pr")!(
+        {
+          environmentId,
+          method: "squash",
+          deleteBranch: false,
+          autoMergeEnabledAt: "automatic-generation",
+        },
+        context,
+      );
+      if (refused) await expect(merge).rejects.toThrow(scenario.refuses);
+      else expect(await merge).toMatchObject({ outcome: "merged" });
+      expect(calls.some((call) => call.includes("/merge"))).toBe(!refused);
+      expect(calls.some((call) => call.includes("/reviews"))).toBe(scenario.required !== true);
+    } finally {
+      follow.mockRestore();
+      local.mockRestore();
+    }
+  });
+}

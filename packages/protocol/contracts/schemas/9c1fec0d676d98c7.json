@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:9c1fec0d676d98c7b03756a67c4595613f207e8229987a168a85811d760fc255",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {},
+        "projectId": {},
+        "turn": {}
+      },
+      "type": "object"
+    }
+  }
+}

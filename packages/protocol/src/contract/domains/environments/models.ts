@@ -118,6 +118,16 @@ export type EnvironmentUnreadReason = typeof EnvironmentUnreadReasonSchema.Type;
 
 export const AgentActivityStateSchema = Schema.Literals(["idle", "working", "waiting"]);
 
+/** `@orkestrator/protocol/pr-merge-readiness` `PrPipelineResult`. */
+export const PrPipelineResultSchema = Schema.Struct({
+  status: Schema.Literals(["passed", "running", "failed", "untested"]),
+  prUrl: Schema.String,
+  source: Schema.Literals(["build-pipeline", "multi-review", "merge-check"]),
+  headSha: optionalString,
+  checkId: optionalString,
+  reason: optionalString,
+});
+
 export const GitHubPullRequestMergeabilitySchema = Schema.Literals([
   "clean",
   "blocked",
@@ -364,8 +374,16 @@ export const clientEnvironmentFields = {
    */
   prMergeability: Schema.optional(Schema.NullOr(GitHubPullRequestMergeabilitySchema)),
   /**
+   * How the pipeline, Multi Review or merge check that tested `prUrl` ended.
+   * Decides "ready to merge" while "Require checks to pass" is off. Null once
+   * nothing recorded tests it.
+   */
+  prPipelineResult: Schema.optional(Schema.NullOr(PrPipelineResultSchema)),
+  /** What an automatic merge had to say: test gaps, unreliable tests, failed GitHub checks. */
+  prMergeReport: Schema.optional(Schema.NullOr(mutableArray(Schema.String))),
+  /**
    * The user asked the backend to merge this environment's open pull request
-   * as soon as GitHub reports it ready, and to launch Resolve when it
+   * once it may merge (`merge-decisions.md`), and to launch Resolve when it
    * conflicts (`pr-auto-merge.ts`). Absent means off.
    */
   autoMerge: optionalBoolean,
@@ -636,6 +654,8 @@ export const RelayedPrMonitorHealthSchema = Schema.Struct({
   prMonitorConfirmed: Schema.optional(Schema.Literal(true)),
   prViewerCanMerge: optionalBoolean,
   prCheckSummary: Schema.optional(PrCheckSummarySchema),
+  /** The machine's "Require checks to pass" setting, for a row with a pull request. */
+  prRequireChecks: optionalBoolean,
 });
 
 /**

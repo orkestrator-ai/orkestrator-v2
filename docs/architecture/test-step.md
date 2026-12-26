@@ -8,11 +8,13 @@ adds what is missing and runs it once, after the fixes. No agent runs a suite.
 The checks a ticket names are read by Orkestrator itself and always run on the
 commit that ships, documentation-only changes included.
 
-**A pipeline's tests never wait for a person and never decide a merge.** A
-failure the change caused has to be fixed. Every other
+**A pipeline's tests never wait for a person, and a test gap never holds a
+merge.** A failure the change caused has to be fixed. Every other
 [required check](#required-checks) without a pass is a [test gap](#test-gaps):
 the build goes on, and its pull request says "Tests need a look" and names each
-one with its reason.
+one with its reason. While "Require checks to pass" is off, a failure the change
+caused or a commit the tests did not run on does hold an
+[automatic merge](#before-an-automatic-merge).
 
 Multi Review runs **Review, Fix, Test, PR** with the same list, checking and
 runner. What differs there is under [Multi Review](#multi-review).
@@ -186,9 +188,10 @@ never as passed.
   (`fixAsked`). An unclear failure beside a caused one goes along in its Fix.
 - **A gap holds for its run.** When a later commit affects the entry it runs
   again, and a pass removes the gap.
-- **The merge is decided as before.** Gaps are not in the merge conditions
-  (`pr-merge-readiness.ts`), and a coordinator asks nobody about them. GitHub's
-  required checks and the project's merge setting decide alone.
+- **A gap is no merge condition.** It is not in `pr-merge-readiness.ts`, and a
+  coordinator asks nobody about it. An automatic merge names it in its
+  [merge report](merge-decisions.md#the-merge-report) while "Require checks to
+  pass" is off. While that is on, GitHub's checks decide as before.
 
 `packages/protocol/src/test-gaps.ts` holds the words for every surface: the Test
 step, Notes, the pull request, build status and the message a coordinator gets.
@@ -362,14 +365,25 @@ checked once more right before delivery (`returnToTests`): a build whose results
 are open or belong to another commit goes back to Test, whichever way it got
 there, a skipped Verify included. So does one whose conflict was resolved on an
 open pull request: the new commit is tested and verified before the build
-completes, and the pull request keeps its target branch. That does not hold its
-merge. When it merged with the commit the tests just ran on, the build completes
+completes, and the pull request keeps its target branch. An automatic merge
+waits for that build only while "Require checks to pass" is off; a person's
+never does. When it merged with the commit the tests just ran on, the build completes
 (`finishMergedPullRequest`), and what has no pass is recorded as a gap first, so
 Notes and the coordinator still name it.
 
 Verify judges results for the commit it reads. When the branch moved after the
 tests ran, for example before a restarted Verify, the build goes back to Test,
 which runs what the new commits affect and returns.
+
+### Before an automatic merge
+
+While **Require checks to pass** is off, these results also decide whether the
+pull request merges by itself. A failure the change caused holds it, and so does
+a commit the step did not test. A test gap does not. When the pull request got
+such a commit, a failure is still open, or the target branch changed something
+the change uses, a merge check runs the affected entries again on a copy of the
+list, through the same `advanceChangeTests` and rules. The finished step's own
+record does not change. See [merge decisions](merge-decisions.md).
 
 ## Controls
 

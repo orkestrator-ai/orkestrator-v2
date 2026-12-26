@@ -14,12 +14,12 @@ import {
   isChangesRequestedError,
   verifyMergeCandidate,
   readMergedPullRequest,
-  readReadyMerge,
   recheckMergeReviews,
   mergeGitHubPullRequest,
   type GitHubFetch,
 } from "../git/index.js";
 import { actionHash, withCoordinatorReceipt, type CoordinatorCaller } from "./action-scope.js";
+import { decideCoordinatorMerge, type CoordinatorMergeDecision } from "./merge-decision.js";
 import { projectPullUrl } from "./merge-request.js";
 
 const log = createLogger("coordinator");
@@ -132,19 +132,21 @@ async function authorizeMerge(
 /** A monitor-discovered URL counts only for a PR the merging account opened after the publication was requested. */
 function assertPublished(
   ownership: Ownership | null,
-  pull: Record<string, unknown>,
+  pull: { author: string | null; createdAt: unknown },
   viewerLogin: string,
 ): void {
   if (ownership?.kind !== "publication") return;
-  const author =
-    pull.user && typeof pull.user === "object" ? (pull.user as { login?: unknown }).login : null;
-  if (
-    !sameLogin(typeof author === "string" ? author : null, viewerLogin) ||
-    !notBefore(pull.created_at, ownership.since)
-  )
+  if (!sameLogin(pull.author, viewerLogin) || !notBefore(pull.createdAt, ownership.since))
     throw new Error(
       "Autonomous merge could not confirm that this coordinator's publication opened this PR: it was opened by another GitHub account or before the publication was requested. Ask the user to merge it.",
     );
+}
+
+/** The opener and time in GitHub's own pull request record. */
+function openedBy(pull: Record<string, unknown>): { author: string | null; createdAt: unknown } {
+  const login =
+    pull.user && typeof pull.user === "object" ? (pull.user as { login?: unknown }).login : null;
+  return { author: typeof login === "string" ? login : null, createdAt: pull.created_at };
 }
 
 /**
@@ -184,8 +186,9 @@ export async function mergeCoordinatorPr(
   caller: CoordinatorCaller,
   number: number,
   fetchImpl?: GitHubFetch,
+  sleep?: (ms: number) => Promise<void>,
 ) {
-  const { url, mode } = await authorizeMerge(context, caller, number);
+  const { url, mode, ownership } = await authorizeMerge(context, caller, number);
   const ref = parseGitHubPullRequestLink(url);
   if (!ref) throw new Error("Invalid project pull request.");
   const watchIfBlocked = async (error: unknown) => {
@@ -194,6 +197,10 @@ export async function mergeCoordinatorPr(
         log.warn("pr.review-watch-failed", { error: formatLogError(watchError) });
       });
   };
+  // The ready pull requests of one repository merge one after another, each
+  // against the target branch the one before left behind.
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> =>
+    context.mergeDecisions?.lanes.run(`${ref.owner}/${ref.repo}`, work) ?? work();
   // GitHub merges a PR once. Keep its result in the project's coordinator
   // action receipts even when diagnostic logging is disabled.
   const result = await withCoordinatorReceipt(
@@ -205,88 +212,118 @@ export async function mergeCoordinatorPr(
       payload: { url },
     },
     (receipt) =>
-      withGitHubToken(context, async (token) => {
-        const options = { fetchImpl, cache: null };
-        const merged = (method: string, sha: string, reconciled: boolean) => {
-          if (reconciled) log.info("pr.merge-reconciled", { ...caller, number, sha });
-          log.info("pr.merged", { ...caller, mode, number, method, sha });
-          void refreshMonitoredPullRequest(ref, context);
-          return { url, method, sha };
-        };
-        let input: Awaited<ReturnType<typeof readReadyMerge>>;
-        try {
-          input = await readReadyMerge(token, ref, options);
-        } catch (error) {
-          // A merge an earlier attempt of this request sent, whose answer or
-          // receipt was lost before a restart: the receipt was admitted before
-          // the merge, and the same account merged it since.
-          const prior = await readMergedPullRequest(token, ref, options).catch(() => null);
-          if (
-            prior?.method &&
-            sameLogin(prior.mergedBy, prior.viewerLogin) &&
-            // GitHub's second precision only; never a merge from before this request.
-            notBefore(prior.mergedAt, receipt.createdAt, 1_000)
-          )
-            return merged(prior.method, prior.sha, true);
-          await watchIfBlocked(error);
-          throw error;
-        }
-        let sent = false;
-        let failure: unknown;
-        let answer: Awaited<ReturnType<typeof mergeGitHubPullRequest>> | undefined;
-        try {
-          answer = await mergeGitHubPullRequest(
-            token,
-            ref,
-            { ...input, deleteBranch: false },
-            {
-              ...options,
-              beforeMerge: async (latest) => {
-                const candidate = verifyMergeCandidate(ref, latest);
-                if (candidate.expectedHeadSha !== input.expectedHeadSha || !candidate.mergeable)
-                  throw new Error("The PR changed or is no longer ready. Check GitHub again.");
-                const current = await authorizeMerge(context, caller, number);
-                if (
-                  current.url !== url ||
-                  current.mode !== mode ||
-                  (await context.storage.getRepositoryConfig(caller.projectId)).authorizedMerge !==
-                    mode
-                )
-                  throw new Error("Project or merge permission changed. Check the PR again.");
-                assertPublished(current.ownership, latest, input.viewerLogin);
-                // Last read before the write: a review the head pin cannot see.
-                await recheckMergeReviews(token, ref, latest, options);
-                sent = true;
-              },
-            },
-          );
-        } catch (error) {
-          if (!sent) {
+      inTurn(() =>
+        withGitHubToken(context, async (token) => {
+          const options = { fetchImpl, cache: null };
+          const merged = (method: string, sha: string, reconciled: boolean) => {
+            if (reconciled) log.info("pr.merge-reconciled", { ...caller, number, sha });
+            log.info("pr.merged", { ...caller, mode, number, method, sha });
+            void refreshMonitoredPullRequest(ref, context);
+            return { url, method, sha, ...(decision?.report ? { report: decision.report } : {}) };
+          };
+          let decision: CoordinatorMergeDecision | undefined;
+          try {
+            decision = await decideCoordinatorMerge(context, caller, {
+              url,
+              mode,
+              token,
+              options,
+              ...(sleep ? { sleep } : {}),
+              assertOwned: (pull, viewer) => assertPublished(ownership, pull, viewer),
+            });
+          } catch (error) {
+            // A merge an earlier attempt of this request sent, whose answer or
+            // receipt was lost before a restart: the receipt was admitted before
+            // the merge, and the same account merged it since.
+            const prior = await readMergedPullRequest(token, ref, options).catch(() => null);
+            if (
+              prior?.method &&
+              sameLogin(prior.mergedBy, prior.viewerLogin) &&
+              // GitHub's second precision only; never a merge from before this request.
+              notBefore(prior.mergedAt, receipt.createdAt, 1_000)
+            )
+              return merged(prior.method, prior.sha, true);
             await watchIfBlocked(error);
             throw error;
           }
-          failure = error;
-        }
-        if (answer?.merged && answer.sha) return merged(input.method, answer.sha, false);
-        // The merge was sent but its answer was lost or unconfirmed: GitHub
-        // may still have merged it. Read it back before reporting a failure.
-        const outcome = await readMergedPullRequest(token, ref, options).catch(() => null);
-        if (
-          outcome &&
-          outcome.headSha === input.expectedHeadSha &&
-          sameLogin(outcome.mergedBy, input.viewerLogin)
-        )
-          return merged(input.method, outcome.sha, true);
-        if (failure) throw failure;
-        throw new Error(
-          answer?.message ?? "GitHub did not confirm the merge commit. Check the pull request.",
-        );
-      }),
+          const { input, requireChecks, environmentId, report } = decision;
+          const reports = environmentId && report ? context.mergeDecisions?.reports : undefined;
+          let sent = false;
+          let through = false;
+          let failure: unknown;
+          let answer: Awaited<ReturnType<typeof mergeGitHubPullRequest>> | undefined;
+          try {
+            try {
+              answer = await mergeGitHubPullRequest(
+                token,
+                ref,
+                { ...input, deleteBranch: false },
+                {
+                  ...options,
+                  beforeMerge: async (latest) => {
+                    const candidate = verifyMergeCandidate(ref, latest, { requireChecks });
+                    if (candidate.expectedHeadSha !== input.expectedHeadSha || !candidate.mergeable)
+                      throw new Error("The PR changed or is no longer ready. Check GitHub again.");
+                    const current = await authorizeMerge(context, caller, number);
+                    if (
+                      current.url !== url ||
+                      current.mode !== mode ||
+                      (await context.storage.getRepositoryConfig(caller.projectId))
+                        .authorizedMerge !== mode
+                    )
+                      throw new Error("Project or merge permission changed. Check the PR again.");
+                    assertPublished(current.ownership, openedBy(latest), input.viewerLogin);
+                    // Last read before the write: a review the head pin cannot see.
+                    await recheckMergeReviews(token, ref, latest, options);
+                    await reports?.write(environmentId!, url, report!);
+                    sent = true;
+                  },
+                },
+              );
+            } catch (error) {
+              if (!sent) {
+                await watchIfBlocked(error);
+                throw error;
+              }
+              failure = error;
+            }
+            if (answer?.merged && answer.sha) {
+              through = true;
+              return merged(input.method, answer.sha, false);
+            }
+            // The merge was sent but its answer was lost or unconfirmed: GitHub
+            // may still have merged it. Read it back before reporting a failure.
+            const outcome = await readMergedPullRequest(token, ref, options).catch(() => null);
+            if (
+              outcome &&
+              outcome.headSha === input.expectedHeadSha &&
+              sameLogin(outcome.mergedBy, input.viewerLogin)
+            ) {
+              through = true;
+              return merged(input.method, outcome.sha, true);
+            }
+            if (failure) throw failure;
+            throw new Error(
+              answer?.message ?? "GitHub did not confirm the merge commit. Check the pull request.",
+            );
+          } finally {
+            // A report describes a merge; without one it would describe the next.
+            if (!through)
+              await reports?.drop(environmentId!, url).catch((error: unknown) => {
+                log.warn("pr.report-drop-failed", { error: formatLogError(error) });
+              });
+            await decision.release?.();
+          }
+        }),
+      ),
     { keepUnsaved: true },
   );
   return {
     url,
     method: asNonBlankString(result.method, "merge method"),
     sha: asNonBlankString(result.sha, "merge commit"),
+    ...(Array.isArray(result.report)
+      ? { report: result.report.filter((line): line is string => typeof line === "string") }
+      : {}),
   };
 }

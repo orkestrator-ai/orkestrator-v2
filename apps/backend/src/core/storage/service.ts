@@ -8,6 +8,7 @@ export type { GraphRunsStorage } from "./graph-runs.js";
 export type { GraphEffectsStorage } from "./graph-effects.js";
 export type { GraphDescribeStorage } from "./graph-describe.js";
 export type { SuborksStorage } from "./suborks.js";
+export type { MergeChecksStorage } from "./merge-checks.js";
 export type { ClientStateStorage } from "./client-state.js";
 export type { SetupApprovalsStorage } from "./setup-approvals.js";
 export type { CapabilitiesStorage } from "./capabilities.js";
@@ -70,6 +71,7 @@ import type { GraphRunsStorage } from "./graph-runs.js";
 import type { GraphEffectsStorage } from "./graph-effects.js";
 import type { GraphDescribeStorage } from "./graph-describe.js";
 import type { SuborksStorage } from "./suborks.js";
+import type { MergeChecksStorage } from "./merge-checks.js";
 import type { ClientStateStorage } from "./client-state.js";
 import type { SetupApprovalsStorage } from "./setup-approvals.js";
 import type { CapabilitiesStorage } from "./capabilities.js";
@@ -224,6 +226,7 @@ export class StorageService {
   readonly graphEffects: GraphEffectsStorage;
   readonly graphDescribe: GraphDescribeStorage;
   readonly suborks: SuborksStorage;
+  readonly mergeChecks: MergeChecksStorage;
   readonly clientState: ClientStateStorage;
   readonly setupApprovals: SetupApprovalsStorage;
   /** Local environments' port blocks (`environments/isolation.ts`). */
@@ -269,6 +272,7 @@ export class StorageService {
     this.graphEffects = this.repos.graphEffects;
     this.graphDescribe = this.repos.graphDescribe;
     this.suborks = this.repos.suborks;
+    this.mergeChecks = this.repos.mergeChecks;
     this.clientState = this.repos.clientState;
     this.setupApprovals = this.repos.setupApprovals;
     this.environmentIsolation = this.repos.environmentIsolation;

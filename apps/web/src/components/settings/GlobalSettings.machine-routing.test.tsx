@@ -92,6 +92,10 @@ for (const machine of ["other"]) {
       name: "Require checks to pass before auto-merge",
     });
     expect(requireChecks.getAttribute("aria-checked")).toBe("true");
+    // The text says what decides on and off, and that coordinators follow it.
+    const text = document.body.textContent;
+    expect(text).toContain("On: every GitHub check has to pass before Auto-merge or a coordinator");
+    expect(text).toContain("Off: the build pipeline's or Multi Review's own results decide");
     fireEvent.click(requireChecks);
     await letSwitchSave();
     await waitFor(() =>

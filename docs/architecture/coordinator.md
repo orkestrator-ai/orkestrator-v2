@@ -2836,19 +2836,22 @@ with a pull request carry, besides `prUrl` and `prState`,
 `failed`, `pending` and `total` counts, plus `requiredFailed`, or null) and `prReadyToMerge` with
 `prNotReadyReason` when false (`coordinator/pr-status.ts`). Readiness is
 `evaluatePrMergeReadiness` (`packages/protocol/src/pr-merge-readiness.ts`),
-the rule behind the sidebar's shimmer, with checks always required (the
-coordinator ignores the auto-merge setting) and the PR monitor's confirmation as
-its freshness: this node's announced monitor state
+the rule behind the sidebar's shimmer, with the **Require checks to pass**
+setting of the environment's machine ([merge decisions](merge-decisions.md)) and
+the PR monitor's confirmation as its freshness: this node's announced monitor state
 (`get_environment_pr_health`, which never asks GitHub), or for another
 node's rows the health its summaries relay while that node is connected and
 current. Other nodes' rows carry `prState` and these fields but never a URL,
 since summaries do not. They are states and counts only, never check names
-or logs. Operator reads are unchanged.
+or logs. While that setting is off, the fields also say `prChecksRequired: false`
+and `prPipelineStatus` (`passed`, `running`, `failed`, `untested` or `none`).
+Operator reads are unchanged.
 
 `requiredFailed` is GitHub's `isRequired`, which the PR monitor asks only
 when its rollup shows a failing check, cached per PR head and failing set
 (`git/pr-required-checks.ts`). A PR whose only failing checks are not required
-stays quiet: no `pr-checks-failed` wake, and still not ready to merge. When
+stays quiet: no `pr-checks-failed` wake, and still not ready to merge while
+checks have to pass. When
 GitHub does not answer, or an older node does not relay the count, it is
 null and every failing check counts; that notice says the check may not be
 required.
@@ -2947,12 +2950,22 @@ from the authenticated scope and checks the current setting again before the Git
   pipeline notices are delivered as Finished work even when Coordinator
   status wakes are Off.
 
-The tool checks GitHub again for the open, non-draft PR, reviews, checks,
-mergeability and write access. It uses the viewer's default allowed method,
+**What makes the PR good to merge** is the Require checks to pass setting of the
+machine its environment is on ([merge decisions](merge-decisions.md)). On,
+GitHub's checks have to pass. Off, the pipeline's own results decide and failed
+checks are only reported. When affected tests have to run first, the tool says so
+and starts them; the coordinator does not retry and is woken with `pr-ready` or
+`pr-tests-failed` when they end. Under On request the user then asks once more,
+because the permission was for that turn.
+
+Ownership is checked first, because the decision can start tests and push the
+target branch into the PR. The tool then checks GitHub again for the open, non-draft PR, reviews, checks (when
+they decide), mergeability and write access. It uses the viewer's default allowed method,
 pins the head and rechecks the base, with no branch deletion or override.
 The reviews are read once more just before the write, because the head pin
 cannot see a change request that arrived during the other reads.
-The conversation gets the URL, method and commit. The project keeps the
+The conversation gets the URL, method, commit and, with checks not required, the
+merge report. The project keeps the
 coordinator action receipt and emits the `coordinator` log event `pr.merged`.
 
 - **Requested changes under Autonomous.** A refusal for a reviewer's change
@@ -4021,7 +4034,7 @@ stable key; a key is sent once, recorded on the association
 | Graph run | ended: `completed` (agent sessions and tokens), `failed` (the run's error), `cancelled`, keyed `complete`, `failed` or `cancelled` | always |
 | Feature plan | the planning reply to the coordinator's message is ready (`ready`; tone `attention` while the planner asks a question or for confirmation, `success` once it has stories), keyed `ready`, once | always |
 | Feature plan | planning `failed` (the failure's code and bounded message), keyed per failure, so a retry's own failure or reply is reported too | always |
-| Pull request | opened (`pr-opened`, with the URL), conflicts with its base (`pr-conflicts`), a required check failed (`pr-checks-failed`; any failing check when GitHub does not say which are required), ready to merge (`pr-ready`), merged (`pr-merged`) or closed (`pr-closed`); keyed per state and PR URL | `settled` |
+| Pull request | opened (`pr-opened`, with the URL), conflicts with its base (`pr-conflicts`), a required check failed (`pr-checks-failed`; any failing check when GitHub does not say which are required), ready to merge (`pr-ready`), with checks not required also a failed check before the merge (`pr-tests-failed`) and required checks that block it, by name and once (`pr-required-checks`), merged (`pr-merged`) or closed (`pr-closed`); keyed per state and PR URL | `settled` |
 | Pull request | its Resolve tab finished (`resolve-finished`), with the PR's state after the PR monitor's recheck | `settled` |
 | Worker outcome | a worker the coordinator owns: its PR merged (`pr-merged`) or closed (`pr-closed`), naming the deletion when the environment is going too, or the environment deleted (`deleted`, resource `environment`) with its PR still open or without one; once per worker, unless a PR follow reports the merge or close | `settled` |
 | Delegated tab | `waiting` for 20 s: on an approval, a question, or both when its pending interactions say which (otherwise "input or an approval"), with its last message; for a question, a line that the coordinator may propose an answer with `answer_worker_question` for the user to confirm; for a plan, how to read it and accept it or send it back, never the plan or the last message. A plan beside another request says both, and leaves the other request to the person. Each further plan of the same episode is held and reported once, keyed per plan request, also when the worker was never seen running in between. Reading idle, working or stopped ends the episode, so a later wait is sent again; an unreadable state does not | `settled` |

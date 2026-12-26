@@ -1,5 +1,5 @@
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { afterEach, beforeEach, describe, expect, spyOn, type Mock, test } from "bun:test";
 import { invoke } from "@/lib/native/backend";
@@ -60,6 +60,17 @@ function toggle() {
   return screen.getByRole("button", { name: "Auto-merge" });
 }
 
+/**
+ * Waits for the switch to have saved. The first command of a page loads its
+ * contract before it is sent, which can outlast the click's own `act`.
+ */
+async function saved(pressed: boolean) {
+  await waitFor(() => {
+    expect(toggle().getAttribute("aria-pressed")).toBe(String(pressed));
+    expect(toggle().hasAttribute("disabled")).toBe(false);
+  });
+}
+
 let restoreDomains: () => void;
 beforeEach(() => {
   const domains = spyOn(getWindowScope().commandScope().client.domains, "get").mockReturnValue({
@@ -90,15 +101,15 @@ describe("AutoMergeToggleButton", () => {
     await act(async () => {
       fireEvent.click(toggle());
     });
+    await saved(true);
     expect(autoMergeCalls()).toEqual([{ environmentId: "env-1", enabled: true, ...destination }]);
-    expect(toggle().getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByRole("alertdialog") === null).toBe(true);
 
     await act(async () => {
       fireEvent.click(toggle());
     });
+    await saved(false);
     expect(autoMergeCalls().at(-1)).toEqual({ environmentId: "env-1", enabled: false });
-    expect(toggle().getAttribute("aria-pressed")).toBe("false");
   });
 
   test("sends the accepted non-target base only after confirmation", async () => {
@@ -115,6 +126,7 @@ describe("AutoMergeToggleButton", () => {
     await act(async () => {
       fireEvent.click(accept);
     });
+    await saved(true);
     expect(autoMergeCalls()).toEqual([{ environmentId: "env-1", enabled: true, ...release }]);
   });
 

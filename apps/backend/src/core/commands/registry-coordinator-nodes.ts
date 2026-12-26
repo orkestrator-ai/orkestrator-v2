@@ -220,8 +220,11 @@ export async function coordinatorNodeTarget(
       .catch((error: unknown) => {
         // An older node does not know the controller commands yet.
         if (incompatibility(error, command)?.code === "unknown-command") {
-          throw new Error(
-            `${node.view.displayName} runs an older Orkestrator that cannot do this yet; update it, then retry.`,
+          throw Object.assign(
+            new Error(
+              `${node.view.displayName} runs an older Orkestrator that cannot do this yet; update it, then retry.`,
+            ),
+            { code: "unknown-command" },
           );
         }
         throw error;

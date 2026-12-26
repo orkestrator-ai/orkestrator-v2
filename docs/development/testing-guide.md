@@ -18,7 +18,7 @@ with [agent-testing.md](agent-testing.md).
 | Show that a bug fix's new test catches its bug | `mise run test:prove -- <file> --test "<name>"` | Once per bug fix, when it is finished ([Prove a bug-fix test](#prove-a-bug-fix-test)). Never part of a suite, CI or a validation plan |
 | Test root unit tests | `mise run test:logged -- --name root-unit -- mise run test:unit` | Root `tests/unit` only |
 | Test changed code | `mise run test:changed` | Fast local feedback across affected packages and files |
-| Test the repository | `mise run test` | Authoritative default, non-iOS validation before handoff; excludes the [slow tier](#test-tiers). Only pre-review implementation workers skip it when Multi Review or a build pipeline comes next; review preparation must schedule it when applicable. A build pipeline in its default order runs a checked list instead ([Change test rules](#change-test-rules)) |
+| Test the repository | `mise run test` | Authoritative default, non-iOS validation before handoff; excludes the [slow tier](#test-tiers). Only pre-review implementation workers skip it when Multi Review or a build pipeline comes next; review preparation must schedule it when applicable. A build pipeline or Multi Review in its default order runs a checked list instead and never needs this command ([Change test rules](#change-test-rules)) |
 | Test the slow tier | `mise run test:slow` | On demand only: tests that wait on real processes, servers, or wall-clock time |
 | Test both tiers | `mise run test:full` | What CI runs; default and slow tiers |
 | Test everything, including iOS | `mise run test:all` | Release-sensitive or iOS validation on a Mac with Xcode |
@@ -56,9 +56,13 @@ pass just before either repeats the same work. Run `mise run test`
 yourself when no review follows, when you are told to, or when the suite's result
 is what you are investigating.
 
-A build pipeline or Multi Review in the default order does not use the plan
-below: its steps hand over a test list, and
-[the change test rules](#change-test-rules) extend it. Review preparation of a
+**A build pipeline or Multi Review in the default order does not use the plan
+below, and nothing in this guide or in `AGENTS.md` asks it for the full suite.**
+Its steps hand over the tests the change needs, and
+[the change test rules](#change-test-rules) extend that list. The full suite runs
+nightly. It belongs on such a list only when the ticket asks for it.
+
+Review preparation of a
 project that chose full validation before every review must discover and schedule every applicable validation command below, including
 `mise run test` when required, once against the committed branch. The pre-review
 implementation-worker exemption does not apply to review preparation; it must
@@ -119,14 +123,34 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   once. A documentation-only change runs `format:check`, `guards` and
   `tests/unit/docs/instruction-links.test.ts`, and every test and check its
   ticket or an agent asks for.
-- Dependencies, lockfiles, `mise.toml`, Turbo, the root `tsconfig.json`, the
-  test runner and test setup add `mise run test`.
+- No path adds `mise run test`. A changed dependency adds the nearest tests of
+  the packages that use it, and changed test setup adds a sample of each package
+  ([how tests are found](../architecture/test-step.md#how-tests-are-found)). The
+  tests that check the setup itself (workflows, tasks, versions, test tiers,
+  preloads) have `tests` rules.
+- **A test that searches source files needs a `tests` rule**, such as
+  `tests/unit/dark-mode-theme.test.ts` for the interface's files. It imports none
+  of what it checks, so only the rule connects the two. The
+  `source-search-rules` guard (`tests/source-guards/source-search-rules.ts`)
+  fails for one without a rule and says what to add: the test's path under
+  `files`, and under `when` the files it searches. A test that only looks like
+  one goes in `NOT_SEARCHING` there, with the reason. The guard follows the test
+  helpers a test imports, and also fails when the rule watches no file in the
+  folders the test searches.
+- **`when` names everything the test reads**, not only the folder it lists: the
+  files it opens by a path it builds, the ones it follows from there, and those
+  the scan cannot match by name (`docker/Dockerfile`, a name that starts with a
+  dot, a `turbo.json` of which there are several). The guard does not check
+  this. `tests/unit/change-test-rules.test.ts` does for the CI shard check, which
+  follows the imports of every package and so runs for nearly every code change.
+- **A fixture project written as text uses made-up packages and paths.** The
+  tests that search this repository's sources read that text like code, so a
+  real dependency or file name in it counts as one.
 - A change to the command contract adds `contract:check` and `contract:ci`.
 - The suites with an `onDemand.when` rule in
   `.orkestrator-test-scheduler.json` apply as they do for review. One that the
   ticket or a step lists by name runs whatever its rule says.
-- Other `packages/protocol` source is traced like any code. It does not add the
-  full suite, unlike the plan above.
+- Other `packages/protocol` source is traced like any code.
 - Specs that need a running profile (`e2e/agent-testing/*.spec.ts`,
   `e2e/preview/`) are never run by file. The unit tests beside them are.
 - Tests that run only when an environment variable turns them on (live
@@ -748,7 +772,8 @@ process, in about four seconds: the source-guard ratchet against
 `tests/source-guards/baseline.json` and the checks that each production-source
 guard still reaches its files, the DOM absence scan, project-class inheritance
 chains, test suite ownership, the raw-console directive scan, the retired to-do
-citation scan, the instruction file size limits, the patched-dependency install check, and the flaky-test, to-do
+citation scan, the instruction file size limits, the
+[rules for tests that search source files](#change-test-rules), the patched-dependency install check, and the flaky-test, to-do
 and number-claim register tests
 (run alongside the scans in Bun children grouped by preload). The scans
 share one `git ls-files -co --exclude-standard` listing, one read per file and,

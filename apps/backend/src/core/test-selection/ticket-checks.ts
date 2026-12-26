@@ -28,6 +28,8 @@ export interface TicketChecks {
   refused: TicketCheckNote[];
   /** Lines that name no command, such as something to look at, with the reason. */
   notRunnable: TicketCheckNote[];
+  /** The line that asks for the full test suite in words, without its command. */
+  fullSuite?: string;
   /**
    * The text comes from outside this project's board (a Linear or GitHub
    * issue), where other people write it: its commands are data until the
@@ -342,6 +344,40 @@ function looseChecks(text: string): string[] {
   return body ? [body] : [];
 }
 
+const SUITE =
+  "(?:(?:the|our)\\s+)?(?:project['’]s\\s+)?(?:(?:full|whole|entire|complete)\\s+(?:(?:project|repository|automated|regression)\\s+)?(?:tests?[- ]?)?suite|all\\s+(?:of\\s+)?(?:(?:the|our)\\s+)?(?:project['’]s\\s+)?(?:automated\\s+)?tests|every\\s+(?:automated\\s+)?test)\\b";
+/** "Run the full suite", as a sentence of its own. */
+const RUN_SUITE = new RegExp(
+  `(?:^|[.;]\\s+)(?:(?:please|then|and|also|finally|lastly|now)[,:]?\\s+)*(?:re-?run|run|execute)\\s+${SUITE}(.*)$`,
+  "i",
+);
+/** "The full suite passes", or the suite by its name alone. */
+const SUITE_PASSES = new RegExp(
+  `^(?:(?:confirm|check|verify|ensure|make\\s+sure)\\s+(?:that\\s+)?)?${SUITE}(?:\\s+(?:(?:still|must|should|has\\s+to|have\\s+to|needs?\\s+to|will|all|is|are|be)\\s+)*(?:pass(?:es|ing)?|green|succeeds?|runs?)\\b(.*)|\\s*[.!]?)$`,
+  "i",
+);
+/** What follows holds the request to a part: a folder, a file, a topic. */
+const SCOPED =
+  /^\s+(?:that|which|whose|with|about|using|touching|covering|related|named|matching)\b|\b(?:in|for|of|under|from|inside|within|covering|matching|against)\s+(?!(?:this|the)\s+(?:change|branch|commit|ticket|pull\s+request|pr|repository|repo|project)\b)|[\w-]\/[\w-]|\.(?:[cm]?[jt]sx?|py|rs|go|rb)\b/i;
+
+/**
+ * Whether a line asks for the whole test suite in words: "Run the full test
+ * suite", "All tests pass". One with a condition or a "not" in it, one about a
+ * part of the tests and one that only speaks of the suite is left for the
+ * agent, who knows whether it applies.
+ */
+function asksForFullSuite(line: string): boolean {
+  const text = line.replace(/[*_`]/g, "").trim();
+  const found = RUN_SUITE.exec(text) ?? SUITE_PASSES.exec(text);
+  return (
+    found !== null &&
+    !SCOPED.test(found[1] ?? "") &&
+    !/\b(?:no|not|never|without|cannot|if|when|unless|only|except|instead|rather|avoid|skip|nightly)\b|n['’]t\b/i.test(
+      text,
+    )
+  );
+}
+
 /** What a line or command is shown as; the whole of it stays recognisable. */
 const shown = (text: string): string => (text.length <= 200 ? text : `${text.slice(0, 199)}…`);
 
@@ -363,7 +399,12 @@ export function ticketNamedChecks(
   const refuse = (text: string, why: string, command?: string): void => {
     if (!refused.has(text)) refused.set(text, { why, ...(command ? { command } : {}) });
   };
+  let fullSuite: string | undefined;
   const leave = (text: string): void => {
+    if (asksForFullSuite(text)) {
+      fullSuite ??= shown(text);
+      return;
+    }
     if (notRunnable.length < MAX_CHECKS) notRunnable.push({ text, why: NO_COMMAND });
   };
   const take = (command: string): void => {
@@ -405,6 +446,7 @@ export function ticketNamedChecks(
     commands: [...commands],
     refused: [...refused].map(([text, note]) => ({ text, ...note })),
     notRunnable,
+    ...(fullSuite ? { fullSuite } : {}),
     ...(options.external ? { external: true as const } : {}),
   };
 }

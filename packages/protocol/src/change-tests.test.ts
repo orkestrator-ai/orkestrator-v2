@@ -17,6 +17,7 @@ import {
   type ChangeTestItem,
   type ChangeTestState,
   type SubmittedTestList,
+  SUBMITTED_TEST_LIST_JSON_SCHEMA,
 } from "./change-tests.js";
 import { parseImplementationHandover } from "./implementation-handover.js";
 import { resolvePipelineTestOrder } from "./pipeline-test-order.js";
@@ -41,6 +42,55 @@ describe("a handed-over test list", () => {
     expect(parsed.tests[0]!.target).toBe("src/a.test.ts");
     expect(parsed.tests[0]!.reason.length).toBe(300);
     expect(parsed.checks).toEqual(["lint"]);
+  });
+
+  test("keeps a command as it was written, its ./ included", () => {
+    const { tests } = parseSubmittedTestList(
+      list({
+        tests: [
+          { kind: "command", target: "./gradlew test", reason: "" },
+          { kind: "file", target: "./src/a.test.ts", reason: "" },
+        ],
+      }),
+    );
+    expect(tests.map(({ target }) => target)).toEqual(["./gradlew test", "src/a.test.ts"]);
+  });
+
+  test("keeps the sentence that asks for the full suite", () => {
+    const asked = (fullSuiteRequest: unknown) =>
+      parseSubmittedTestList({ ...list(), fullSuiteRequest }).fullSuiteRequest;
+    expect(asked("  Run everything on every PR. ")).toBe("Run everything on every PR.");
+    expect(asked(null)).toBeNull();
+    expect(asked("  ")).toBeNull();
+    // A list an older version recorded says nothing about it.
+    expect("fullSuiteRequest" in parseSubmittedTestList(list())).toBe(false);
+    expect(SUBMITTED_TEST_LIST_JSON_SCHEMA.required).toContain("fullSuiteRequest");
+  });
+
+  test("names the full suite only with the sentence that asks for it", () => {
+    const handOver = (overrides: Partial<SubmittedTestList>) =>
+      parseImplementationHandover({
+        complete: true,
+        summary: "Done.",
+        filesChanged: [],
+        commandsRun: [],
+        notes: [],
+        limitations: [],
+        testList: list({
+          tests: [{ kind: "command", target: "npm test", reason: "All of it." }],
+          testFilesCommand: "npm test -- {files}",
+          fullSuiteCommand: "npm test",
+          ...overrides,
+        }),
+      }).testList.fullSuiteRequest;
+    expect(() => handOver({ fullSuiteRequest: null })).toThrow("fullSuiteRequest");
+    expect(handOver({ fullSuiteRequest: "Run npm test on every PR." })).toBe(
+      "Run npm test on every PR.",
+    );
+    // An agent on an older schema was never asked.
+    expect(handOver({})).toBeUndefined();
+    // A project that can only run everything has nothing smaller to name.
+    expect(handOver({ fullSuiteRequest: null, testFilesCommand: null })).toBeNull();
   });
 
   test("refuses paths outside the repository and a command without {files}", () => {
@@ -271,6 +321,16 @@ describe("a change's test state", () => {
       items: [item("a", "file"), item("b", "file"), item("c", "command"), item("d", "check")],
     };
     expect(changeTestSizeText(state)).toBe("2 of 5,208 test files, 1 suite or command and 1 check");
+  });
+
+  test("says so when the size of the whole suite is unknown", () => {
+    const unknown = { ...newChangeTestState(), headRef: "a".repeat(40) };
+    expect(changeTestSizeText(unknown)).toContain(
+      "how many tests the whole project has is unknown",
+    );
+    expect(changeTestSizeText({ ...unknown, suiteFiles: 4 })).not.toContain("unknown");
+    // Not checked yet: nobody has counted.
+    expect(changeTestSizeText(newChangeTestState())).not.toContain("unknown");
   });
 });
 

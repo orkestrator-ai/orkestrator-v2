@@ -962,6 +962,11 @@ export function collectValidationTests(
     const reporterCwd = withArtifact(file + ".cwd", 4096, req, (fd, info) =>
       readArtifact(fs, fd, info.size)?.toString("utf8"),
     );
+    // A suite a test started in a folder of its own, often to see it fail. Its
+    // tests are not this project's.
+    if (typeof reporterCwd === "string" && path.isAbsolute(reporterCwd) && !inside(reporterCwd)) {
+      continue;
+    }
     const base =
       typeof reporterCwd === "string" && path.isAbsolute(reporterCwd) && inside(reporterCwd)
         ? reporterCwd

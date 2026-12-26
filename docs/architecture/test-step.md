@@ -83,6 +83,7 @@ and a `testList`.
 | `checks` | The project's format, lint and type check commands |
 | `testFilesCommand` | How the project runs named files, with `{files}` |
 | `fullSuiteCommand` | How it runs everything. Recorded, not run |
+| `fullSuiteRequest` | The sentence of the project's instructions or the ticket that asks for the full suite for this change, word for word; null when none does ([who can ask](#how-long-the-list-gets)) |
 | `notCovered` | Changed behaviour no test covers |
 | `noTestsReason` | Why an empty list is right. Recorded with the results and shown in the pull request. Enough only for a change that edits no code, or in a project without any test |
 
@@ -208,17 +209,23 @@ plan and a record to save.
 
 1. **Scan** (`scanner.ts`, command `scan_change_tests`). Runs inside the
    environment. It compares the branch with its merge base, finds every test
-   file, and traces imports with the tracer failure triage uses
-   (`import-tracing.ts`). A test uses the change *directly* when it is itself
-   changed, imports a changed file, or names its path. Tests that reach the
-   change only through other files are not added.
-2. **Check** (`checker.ts`). Keeps every entry an agent named and adds each
-   direct test and each suite a project rule asks for. Later lists extend the
+   file, and finds those that use the change *directly*
+   ([how](#how-tests-are-found)), with the import tracer failure triage uses
+   (`import-tracing.ts`). Tests that reach the change only through other files
+   are not added.
+2. **Check** (`checker.ts`). Keeps every entry an agent named and adds the
+   [nearest](#how-long-the-list-gets) direct tests and each test and suite a
+   project rule asks for. Later lists extend the
    earlier one, so no agent can take an entry off. A listed file that does not
    exist stays without a result until it is written, and so does a command,
    because a missing tool looks the same as a command that never existed.
 3. **Plan** (`planner.ts`). Groups files into commands of about 12 for the
    validation worker, at most 30 commands a run. The rest waits for another run.
+   A file runs with the project's `runners` rule, else the `testFilesCommand` an
+   agent gave when it is for the file's language, else what the scan read from
+   the project (Cargo, pytest, unittest), else `bun test`. Cargo takes a package
+   or a target and no file, so a handed-over `cargo test {files}` is never used,
+   and a listed file with unit tests runs its whole package once.
 4. **Settle** (`settle.ts`). Writes results onto the entries. The exit status
    decides whether a command passed; the per-test results say which file a
    failure belongs to.
@@ -259,42 +266,142 @@ plan and a record to save.
   pass and the entry says that the number of tests is unknown. A check needs no
   tests.
 
+### How tests are found
+
+Each found test records which file, dependency or setting brought it onto the
+list and how near it is. `scanner.ts` finds them by reading files: it builds and
+runs nothing of the project and needs no Rust or Python installed.
+
+| Change | Tests found |
+| --- | --- |
+| JavaScript or TypeScript file | Tests that are changed, import it or name its path. A test that does both counts as naming it, so no limit cuts it |
+| Rust file (`rust-tracing.ts`) | The tests of its Cargo package, as one `cargo test -p <package>`, and a changed integration test by file. Packages that only depend on it are named as not covered. Packages are told apart by folder, since two projects may use one name |
+| Python module (`python-tracing.ts`) | Changed test files and those that import it, also when the change deletes it, run with the project's own framework: pytest, or unittest when nothing points to pytest |
+| Any file in a folder a test searches (`source-search.ts`) | That test. It lists the folder's files and imports none of them. The folder may be found from the test's own place or be named in the listing call, as in `readdirSync("src")` |
+| `package.json` (`settings-change.ts`) | What changed in it decides. A version or description adds nothing. A script adds tests that name it; one with a plain name such as `build` counts only where a command runs it (`npm run build`). An entry point adds the tests of the file behind it. A dependency adds the nearest tests of the packages that use it, in the same language. A new or deleted manifest counts as all its dependencies |
+| `bun.lock`, `package-lock.json`, `yarn.lock`, `uv.lock`, `Cargo.lock` and the like | The tests of the packages that use a dependency whose entry changed. A change to a lock file that cannot be read is named as not covered |
+| Test setup, runner or compiler settings, `conftest.py`, and what a test preload imports | Tests that check the file itself, and up to 3 for each package it is setup for. For Rust settings every package they reach, up to the limit below. The result says that a full run covers the rest, and names a package where no test can run to stand for it |
+
+Other languages are not traced; a changed file in one is named as not covered.
+So is any changed code file for which no test was found.
+
+A found test that a command on the list already runs is not run again
+(`command-coverage.ts`). That is read from the command's text, for Cargo, pytest,
+unittest, Bun, Vitest, Jest and a `test:files` task. A command with a name filter,
+an option the reader does not know or a shell operator is unclear, and then the
+test runs as well. The full suite stands for a test of another language only when
+its command names that language's tool or the project's `fullSuite` rule covers the
+file: `npm test` stands for no pytest file and no crate. `cargo nextest` leaves
+documentation examples out, so those run as `cargo test -p <package> --doc`.
+
+An earlier pass is run again when a later commit changes a file, script, entry
+point, dependency or setting the test uses, a folder it searches or a file its
+project rule watches.
+
 ### How long the list gets
 
-Each list records why it has its size (`notes`) and what it does not cover
-(`notCovered`).
+**Nothing in Orkestrator adds the full suite.** It is on the list only when one
+of these asks for it:
 
-- **A widely used file** adds every test that imports it. More than 25 such
-  tests are named with the file and the count. More than 1,500 become the full
-  suite, and the list says so.
-- **Shared settings, dependencies and test setup** follow the project's suite
-  rules. A project without suite rules gets the full suite its agent named, or
-  a note that none is known.
-- **Documentation-only changes** run the project's documentation checks and
-  every test and check the ticket or an agent asked for. Orkestrator adds no code test of
-  its own, but a file that failed inside a requested suite stays until it passes.
-- **What cannot be traced** is stated: browser tests, other languages, tests
-  the project's rules say cannot run here, a scan that ran out of time, and
-  changed files no test uses directly. The list never claims full coverage.
+| Who asks | How it gets on the list |
+| --- | --- |
+| The project's instructions: `AGENTS.md`, `CLAUDE.md` or a guide they point to | Build, Fix or Prepare lists it and copies the sentence into `fullSuiteRequest`. The scan looks the sentence up, a condition in it is compared with the changed files, and the result shows it with its file |
+| The ticket | Its Checks section names the command, or asks for the full suite in plain words without a condition |
+| The project's rules file | A `suites` rule with that command |
 
-Measured on 2026-12-23 by checking 14 merged pull requests of this repository
-with an empty handed-over list, so only what Orkestrator adds is counted:
+The project's instructions win over Orkestrator's wish for a small list, and the
+agents are told so in one rule for builds and reviews (`TEST_LIST_RULES`). A
+sentence that only says which command runs the full suite asks for nothing.
 
-| Pull request | Changed files | Test files listed | Whole suite | Suites added |
+Instructions often ask for the full suite for some changes only. A quote is
+therefore checked against the change before it counts (`suite-request.ts`):
+
+- The scan returns the paragraph, table row or list item around the quote, a list
+  item with the line that introduces its list. The whole sentence is judged, so a
+  step cannot leave the condition out.
+- A sentence without a condition, or about every pull request, counts. "For
+  scheduler changes", "if you touch `src/scheduler`" and the like count when a
+  changed file's path has those words or lies there. Documentation, a language and
+  changed dependencies are recognised as well. "Except" and "unless" work the
+  other way round.
+- A condition that paths cannot show, such as "for risky changes", does not count.
+  Neither does a sentence about nightly runs or releases, or one that says no.
+- When no quoted sentence counts, the full suite comes off the list and the result
+  shows the sentence. A project that can only run everything keeps it. A `suites`
+  rule or the ticket still adds it, and a rule is the way to state an exact
+  condition. A heading above the sentence is not read.
+
+A hand-over that names the full suite with `fullSuiteRequest: null` is sent back
+(`namesFullSuite`), except in a project that can only run everything. A quoted
+sentence the scan does not find is judged by its own words. When it counts, the
+suite runs and the result says that the sentence was not found.
+
+What an agent, the ticket or the project's rules ask for is never cut. The tests
+Orkestrator finds are limited (`selection.ts`), nearest first:
+
+| Reason | Limit |
+| --- | --- |
+| Uses one changed file, or names a changed script | 25 for each file or script |
+| Uses a changed dependency | 25 for each package, 100 together |
+| Sample for changed test setup | 3 for each package, 100 together |
+| Rust packages that use a changed dependency or setting | 20 together; the others are named |
+| Rust packages the change edits | None |
+| Changed by the branch, names a changed file's path, or searches its folder | None |
+
+Nearest means a test named after the file first, then by how many folders lie
+between the two; between equals the test that uses the fewest other files wins.
+Where a limit leaves tests out, the result says how many
+were left to a full run. Orkestrator's own finds stop where the list holds 1,500
+test files. Those asked for by name, also as a folder, and those with a result
+stay up to 6,000 (`CHANGE_TEST_LIMITS`); what is past that did not run and is a
+[gap](#test-gaps).
+
+Each list records how its tests came onto it (`notes`, "Where the tests came
+from") and what it does not cover (`notCovered`): browser tests, files whose
+tests were not found, tests the project's rules say cannot run here, a scan that
+ran out of time. When the number of tests in the whole project cannot be counted,
+the result says that it is unknown. Documentation-only changes run the project's
+documentation checks and every test and check the ticket or an agent asked for.
+Orkestrator adds no code test of its own, but a file that failed inside a
+requested suite stays until it passes.
+
+Measured on 2026-12-26 with the 16 pull requests merged before this change
+(#3026 to #3041), each checked with an empty handed-over list, so only what
+Orkestrator adds is counted. "Before" is the check without these limits, on the
+same commits. The code review of this change then altered how several kinds of
+file are matched, and the counts were not taken again:
+
+| Pull request | Changed files | Test files before | Test files now | Whole project |
 | --- | --- | --- | --- | --- |
-| #3016 | 14 | 2 | 5,175 | none |
-| #3010 | 8 | 4 | 5,167 | none |
-| #3022 | 12 | 7 | 5,208 | none |
-| #3021 | 9 | 21 | 5,208 | none |
-| #3012 | 29 | 25 | 5,168 | none |
-| #3014 | 37 | 79 | 5,175 | none |
-| #3017 | 20 | 381 | 5,176 | none |
-| #3018 | 28 | 392 | 5,189 | none |
-| #3019 | 60 | 506 | 5,208 | contract checks |
-| #3009, #3011, #3013, #3015, #3020 | 25 to 146 | full suite | 5,164 to 5,204 | `mise run test` and what their paths ask for |
+| #3041 | 100 | 432 + `mise run test` | 262 | 5,256 |
+| #3040 | 10 | 69 | 57 | 5,256 |
+| #3039, a release | 17 | 26 + `mise run test` | 48 | 5,250 |
+| #3038 | 121 | 919 + `mise run test` | 249 | 5,250 |
+| #3037 | 24 | 130 | 89 | 5,242 |
+| #3036, a release | 27 | 26 + `mise run test` | 48 | 5,240 |
+| #3035 | 39 | 400 | 165 | 5,240 |
+| #3034 | 36 | 241 | 123 | 5,239 |
+| #3033 | 9 | 19 | 34 | 5,240 |
+| #3032 | 16 | 19 | 36 | 5,239 |
+| #3031, documentation | 2 | 0 | 0 | 5,238 |
+| #3030 | 42 | 308 + `mise run test` | 183 | 5,232 |
+| #3029 | 24 | 14 | 55 | 5,231 |
+| #3028 | 131 | 722 | 353 | 5,238 |
+| #3027 | 55 | 969 + `mise run test` | 257 | 5,230 |
+| #3026 | 168 | 699 + `mise run test` | 441 | 5,226 |
 
-The last five edit a `package.json` or the test tiers. A scan and check took
-about a second.
+A scan took a median of 8.3 seconds (7.7 before) with four running at once on a
+busy machine. These tests failed on GitHub for those pull requests or on `main`
+after them:
+
+| Test | Before | Now |
+| --- | --- | --- |
+| #3037 `tests/unit/dark-mode-theme.test.ts` | Missed | Listed |
+| #3028 `apps/web/src/startup-closure.test.ts` | Missed | Listed |
+| #3028 `packages/cli/tests/client-imports.test.ts` | Missed | Listed, by a project rule written after this comparison found it missing |
+| #3026 `tests/unit/merge-drivers/contract-manifest-merge.test.ts` | Listed | Listed |
+| #3033 `EnvironmentRebuildSection.events.test.tsx` and #3034 `DockerSettings.test.tsx`, both registered flakes | Missed | Missed |
+| `main` after #3033: `apps/backend/src/core/path-safety.test.ts`, which uses nothing that pull request changed | Missed | Missed |
 
 ### Project rules
 
@@ -307,6 +414,7 @@ that cannot be read is reported in the notes.
 | `runners[]` | `files` globs and the `command` that runs them, with `{files}`; the first match wins. `command: null` with a `reason` for tests that cannot run here |
 | `checks[]` | Format, lint and type checks, run once per code state, beside those the agents hand over |
 | `documentation` | `files` globs that count as documentation and the `checks` they need |
+| `tests[]` | `when` globs, the test `files` to add when a changed file matches, and a `reason`. For tests that no import connects to the files they check. Both lists need an entry: a rule without `when` would watch nothing, so the file is refused. A test named here follows its rules alone and is not added for searching a folder |
 | `suites[]` | `when` globs and the `command` to add when a changed file matches |
 | `fullSuite` | The whole suite's `command`, the test files a run of it `covers`, and those it leaves out (`except`) |
 
@@ -427,7 +535,9 @@ one suite can hold a thousand tests.
   (`review/validation-test-cases.ts`, `validation-test-programs.ts`), which are
   read for Bun, Jest, Vitest, Playwright, Go, `cargo test` and nextest, pytest
   and Python's unittest. A command that runs several test programs is the sum of
-  them.
+  them. A report of a throwaway project, whose working directory lies outside the
+  environment's, is left out: a test that starts such a run on purpose to see it
+  fail is not a failed test of the change.
 - **Unknown is not zero.** "No tests ran" is only said when the runner said so or
   nothing had to run. Output without a count reads "Number of tests unknown", one
   that shows only part of it "At least …". No number is guessed. A record of an
@@ -574,6 +684,21 @@ the counts, the gaps and any reason no pull request opened
   changes would then run most of the suite.
 - Direct users (chosen): small lists, and the agent and project rules cover the
   rest. An indirect break can pass here and appear in a later full run.
+
+**The full suite runs only when the project, its ticket or its rules ask for
+it.** Decided by the user on 2026-12-25.
+- Fall back to it for a long list, a widely used file, a lockfile or test setup,
+  as before: breaks show up early, but 7 of the 16 pull requests measured above
+  ran everything.
+- Never run it: short, but it overrules a project that wants it.
+- Run it on request and quote the sentence (chosen): the project's `AGENTS.md`
+  wins, and the reader sees why it ran. An indirect break can wait for the
+  nightly run.
+
+**A widely used file adds its nearest tests, up to a limit.**
+- All of them: `storage/service.ts` alone has 783.
+- The nearest 25 (chosen): the tests most likely to fail run, and the result
+  says how many did not.
 
 **Lists only grow.**
 - Replace the list at each hand-over: shorter, but a Fix step could drop a test

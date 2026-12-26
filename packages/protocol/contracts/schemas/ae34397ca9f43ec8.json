@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:ae34397ca9f43ec8acb5a86bbe76bd3c37f73b065c5f0615432643e332c7af8a",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "listed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quotes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "since": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "headRef": {
+                "type": "string"
+              },
+              "tests": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["headRef", "tests"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "targetBranch": {
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "listed", "since", "targetBranch"],
+      "type": "object"
+    }
+  }
+}

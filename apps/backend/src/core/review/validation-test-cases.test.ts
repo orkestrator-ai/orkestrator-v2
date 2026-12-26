@@ -457,6 +457,41 @@ describe("collectValidationTests", () => {
     ]);
   });
 
+  test("leaves out a report of a throwaway suite that ran outside the workspace", () => {
+    const { root, reportDir } = workspace();
+    const elsewhere = mkdtempSync(path.join(tmpdir(), "nested-suite-"));
+    const options = {
+      reportDir,
+      cwd: root,
+      root,
+      consoleCases: [consoleCase],
+      parseJUnit: parseJUnitXml,
+    };
+    try {
+      writeFileSync(path.join(reportDir, "own.xml"), junit("own test"));
+      writeFileSync(path.join(reportDir, "own.xml.cwd"), root);
+      writeFileSync(
+        path.join(reportDir, "nested.xml"),
+        junit("fails on purpose", "<failure>expected</failure>"),
+      );
+      writeFileSync(path.join(reportDir, "nested.xml.cwd"), elsewhere);
+      const report = collectValidationTests(options, require)!;
+      expect(report.tests.map((test) => test.name)).toEqual(["own test"]);
+      expect(report.summary).toMatchObject({ passed: 1, failed: 0, source: "junit" });
+      expect(report.summary.partial).toBeUndefined();
+
+      // Nothing but the nested one: the command's own output decides.
+      rmSync(path.join(reportDir, "own.xml"));
+      expect(collectValidationTests(options, require)?.summary).toMatchObject({
+        passed: 1,
+        failed: 0,
+        source: "output",
+      });
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
   test("counts past fifty thousand JUnit cases and retains a failure from a later report", () => {
     const { root, reportDir } = workspace();
     writeFileSync(

@@ -64,6 +64,16 @@ export function list(
   };
 }
 
+/** The files, and the full suite because the project's instructions ask for it. */
+export const listWithSuite = (files: string[]): SubmittedTestList =>
+  list(files, {
+    tests: [
+      ...list(files).tests,
+      { kind: "command", target: "all", reason: "The instructions ask for it." },
+    ],
+    fullSuiteRequest: "Run the full suite on every pull request.",
+  });
+
 export const handed = (
   submitted: SubmittedTestList,
   by: "build" | "fix" = "build",

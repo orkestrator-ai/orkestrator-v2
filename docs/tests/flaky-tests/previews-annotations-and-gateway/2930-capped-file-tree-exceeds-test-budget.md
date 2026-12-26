@@ -83,3 +83,16 @@ Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Reproduced t
 - Diagnostic only, `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-diagnostic mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --workers=1 --grep 'capped file tree' --trace=off` failed alone (0/1, 251.9 s). The error message appeared, then the 240 s test deadline expired at retry.focus(), line 966. Log `/tmp/orkestrator-test-run.xrcBas/gw.log.gz`.
 
 Trace overhead alone cannot account for this. The three failures span rendering the 5,100-file fixture and handling the injected response. Need bounded renderer timings for the tree commit and Retry button attachment versus Playwright role lookup, with host load controlled. Reducing the fixture below the 5,000-node cap would lose the behavior under test.
+
+## Recurrence on 2026-12-26
+
+Linux (beelink2), base `d3980183a`, branch
+`targeted-test-selection-20ceba31e09f-r1`, which changes no file-tree, renderer
+or gateway code. The Test step of a build ran
+`mise run test:agent:browser:isolated` with one worker three times, at
+`9b6cc4d5c`, `751441eeb` and `d9149a7e6`. Each time `Could not load folder.` was
+not visible within 30 s at `e2e/agent-testing/browser-gateway.spec.ts:964`, the
+symptom of the 2026-12-16 sweep, which also saw it with the case run alone. The
+page showed host CPU at 77% in the first run and 67% in the third. The case was
+not rerun alone, so these occurrences have no passing isolated run. On this host
+the failure now looks steady rather than intermittent.

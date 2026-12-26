@@ -8,6 +8,12 @@ import {
   matchesAny,
   parseChangeTestConfig,
 } from "../../apps/backend/src/core/test-selection/config";
+import {
+  checkoutTree,
+  ignoredShardInputs,
+  SHARD_PACKAGES,
+  type ShardSourceTree,
+} from "./ci-shard-inputs";
 
 const root = path.resolve(import.meta.dir, "../..");
 const config = parseChangeTestConfig({
@@ -89,6 +95,46 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
     }
     // Skipped for want of a tool or a platform, not by choice: these do run.
     expect(runnerOf("apps/backend/tests/tmux-socket-owner-live.test.ts")).toContain("test:files");
+  });
+
+  test("never ask for the whole suite", () => {
+    // It runs nightly. `package.json`, lockfiles and test setup have rules of their own.
+    for (const { command } of config.suites) expect(command).not.toBe("mise run test");
+  });
+
+  test("add the tests that search the interface's files to a change of one", () => {
+    const added = config.tests
+      .filter(({ when }) => matchesAny("apps/web/src/components/sidebar/EnvironmentItem.tsx", when))
+      .flatMap(({ files }) => files);
+    expect(added).toContain("tests/unit/dark-mode-theme.test.ts");
+    expect(added).toContain("tests/unit/source-guards.test.ts");
+  });
+
+  test("watch every file the CI shard check reads", () => {
+    // `ci-workflows.test.ts` follows what the packages' sources import or name.
+    // No import connects those files to it, so only its rule runs it for them.
+    const checkout = checkoutTree();
+    const read = new Set<string>();
+    const recording: ShardSourceTree = {
+      files: checkout.files,
+      read(file) {
+        read.add(file);
+        return checkout.read(file);
+      },
+    };
+    for (const flag of Object.keys(SHARD_PACKAGES) as (keyof typeof SHARD_PACKAGES)[]) {
+      ignoredShardInputs(flag, recording);
+    }
+    expect(read.size).toBeGreaterThan(1_000);
+    for (const file of ["tests/unit/ci-workflows.test.ts", "tests/unit/ci-shard-inputs.test.ts"]) {
+      const when = config.tests
+        .filter((rule) => rule.files.includes(file))
+        .flatMap((rule) => rule.when);
+      expect({ file, unwatched: [...read].filter((path) => !matchesAny(path, when)) }).toEqual({
+        file,
+        unwatched: [],
+      });
+    }
   });
 
   test("name only mise tasks and files that exist", () => {

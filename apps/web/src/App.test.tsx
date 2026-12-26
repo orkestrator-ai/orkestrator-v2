@@ -251,7 +251,7 @@ mock.module("@/components/errors", () => ({
   ErrorDetailsDialog: () => null,
 }));
 
-mock.module("@/components/ui/alert-dialog", () => ({
+const alertDialogMocks: Record<string, (props: any) => React.ReactNode> = {
   AlertDialog: ({ children, open }: { children: React.ReactNode; open?: boolean }) =>
     open ? <>{children}</> : null,
   AlertDialogAction: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
@@ -278,7 +278,20 @@ mock.module("@/components/ui/alert-dialog", () => ({
   AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}));
+};
+// Set by the tests that check the dialogs' real markup.
+let useRealAlertDialogs = false;
+mock.module("@/components/ui/alert-dialog", () =>
+  Object.fromEntries(
+    Object.entries(alertDialogMocks).map(([name, Mock]) => [
+      name,
+      (props: any) => {
+        const Real = (realAlertDialogSnapshot as Record<string, any>)[name];
+        return useRealAlertDialogs ? <Real {...props} /> : <Mock {...props} />;
+      },
+    ]),
+  ),
+);
 
 mock.module("@/components/ui/button", () => ({
   Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
@@ -2919,6 +2932,43 @@ describe("App startup checks and global events", () => {
       },
     );
   }, 15_000);
+
+  test.each([
+    [
+      "AI CLI required",
+      [
+        "curl -fsSL https://claude.ai/install.sh | bash",
+        "npm install -g @openai/codex",
+        "curl -fsSL https://opencode.ai/install | bash",
+      ],
+    ],
+    ["Claude Code is not logged in", ["claude"]],
+  ])("describes the %s dialog with valid HTML", async (title, commands) => {
+    if (title === "AI CLI required") {
+      mockCheckClaudeCli.mockImplementation(async () => false);
+      mockGetAvailableAiCli.mockImplementation(async () => null);
+    } else mockCheckClaudeConfig.mockImplementation(async () => false);
+    resetStores({ environments: [], selectedProjectId: null, selectedEnvironmentId: null });
+    const consoleError = spyOn(console, "error").mockImplementation(() => {});
+    useRealAlertDialogs = true;
+    try {
+      render(<App />);
+      const dialog = (await screen.findByText(title)).closest('[role="alertdialog"]')!;
+      // What a screen reader announces with the dialog is still the whole text.
+      const description = document.getElementById(dialog.getAttribute("aria-describedby")!)!;
+      const blocks = Array.from(description.querySelectorAll("pre"));
+      expect(blocks.map((block) => block.textContent)).toEqual(commands);
+      expect(description.className).toBe("text-muted-foreground text-sm");
+      expect(blocks.filter((block) => block.closest("p"))).toEqual([]);
+      expect(
+        consoleError.mock.calls.filter(([message]) => /In HTML|hydration/.test(String(message))),
+      ).toEqual([]);
+    } finally {
+      cleanup();
+      useRealAlertDialogs = false;
+      consoleError.mockRestore();
+    }
+  });
 
   test("suppresses AI onboarding when the confirmed startup check finds a CLI", async () => {
     mockCheckClaudeCli

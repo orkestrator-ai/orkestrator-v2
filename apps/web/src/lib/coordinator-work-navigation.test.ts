@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope } from "@/lib/node-scope-slots";
-import { getWindowScope } from "@/lib/node-scope/app-window-scope";
+import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { clientEnvironmentFixture } from "@/test/environments-results";
+import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
+import {
+  BUILD_PIPELINE_VERSION,
+  buildPipelineStore,
+  withBuildPipelineFinishedAt,
+  type BuildPipeline,
+} from "@/stores/buildPipelineStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { uiStore } from "@/stores/uiStore";
@@ -581,5 +590,394 @@ describe("a named tab that may be gone", () => {
     } finally {
       windowScope.dispose();
     }
+  });
+});
+
+describe("an unread result beside a finished build", () => {
+  const RESULT_AT = "2026-12-26T10:00:00.000Z";
+  const BEFORE = "2026-12-26T09:00:00.000Z";
+  const AFTER = "2026-12-26T11:00:00.000Z";
+  const nativeInvoke = invoke as unknown as ReturnType<typeof mock>;
+
+  /** A build whose last stage ended at `completedAt`, as a snapshot without its envelope. */
+  const snapshotOf = (completedAt: string, overrides: Partial<BuildPipeline> = {}) =>
+    buildPipelineFixture({
+      phase: "complete",
+      backendRevision: 5,
+      completionRevision: 5,
+      currentSessionIndex: 0,
+      sessions: [
+        {
+          phase: "verify",
+          iteration: 0,
+          sessionKey: "verify-1",
+          sdkSessionId: "sdk-1",
+          status: "idle",
+          startedAt: "2026-12-26T08:00:00.000Z",
+          completedAt,
+          label: "Verify",
+        },
+      ],
+      ...overrides,
+    });
+
+  /** The same build as the window holds it once its record was read. */
+  const build = (
+    completedAt: string,
+    overrides: Partial<BuildPipeline> = {},
+    finishedAt: string | null = completedAt,
+  ) => withBuildPipelineFinishedAt(snapshotOf(completedAt, overrides), finishedAt);
+
+  const notesTab = (pipelineId: string) => ({
+    id: `notes-${pipelineId}`,
+    type: "key-information",
+    keyInformationTabData: {
+      environmentId: "env-1",
+      pipelineId,
+      view: "notes",
+      completionPublished: true,
+      completionRevision: 5,
+    },
+  });
+
+  function seed(
+    scope: NodeScope,
+    pipelines: BuildPipeline[],
+    notes = ["pipeline-1"],
+    activeTabId = "other",
+  ) {
+    scope.store(environmentStore).setState({
+      environments: [
+        clientEnvironmentFixture({
+          id: "env-1",
+          hasUnreadWork: true,
+          unreadReason: "agent_finished",
+          unreadSessionKeys: [createSessionKey("env-1", "pi")],
+          unreadSessionEntries: [
+            {
+              sessionKey: createSessionKey("env-1", "pi"),
+              reason: "agent_finished",
+              activityAt: RESULT_AT,
+            },
+          ],
+          // The finished build moved the environment's own activity on.
+          lastActivityAt: AFTER,
+        }),
+      ],
+    });
+    scope.store(buildPipelineStore).setState({
+      pipelines: new Map(pipelines.map((pipeline) => [pipeline.id, pipeline])),
+    });
+    scope.store(paneLayoutStore).setState({
+      hydration: new Map([["env-1", "done"]]),
+      environments: new Map([
+        [
+          "env-1",
+          {
+            root: {
+              kind: "leaf",
+              id: "pane",
+              tabs: [
+                { id: "other", type: "plain" },
+                { id: "pi", type: "agent-native" },
+                ...notes.map(notesTab),
+              ],
+              activeTabId,
+            },
+            activePaneId: "pane",
+            containerId: null,
+          },
+        ],
+      ]),
+    } as never);
+  }
+
+  const setUnread = (
+    scope: NodeScope,
+    entry: { tabId: string; activityAt: string } | null,
+    lastActivityAt = AFTER,
+  ) =>
+    scope
+      .store(environmentStore)
+      .getState()
+      .updateEnvironment("env-1", {
+        hasUnreadWork: entry !== null,
+        unreadReason: entry ? "agent_finished" : undefined,
+        unreadSessionKeys: entry ? [createSessionKey("env-1", entry.tabId)] : undefined,
+        unreadSessionEntries: entry
+          ? [
+              {
+                sessionKey: createSessionKey("env-1", entry.tabId),
+                reason: "agent_finished",
+                activityAt: entry.activityAt,
+              },
+            ]
+          : undefined,
+        lastActivityAt,
+      });
+
+  /** The payload of a backend that names unread sessions without their times. */
+  const setKeysOnly = (scope: NodeScope, lastActivityAt: string) =>
+    scope.store(environmentStore).getState().updateEnvironment("env-1", {
+      unreadSessionEntries: undefined,
+      lastActivityAt,
+    });
+
+  const choose = (scope: NodeScope, tabId: string) =>
+    scope.store(paneLayoutStore).getState().setActiveTab("pane", tabId, "env-1");
+
+  const shown = (scope: NodeScope) =>
+    scope.store(paneLayoutStore).getState().findPaneWithTab("other", "env-1")?.activeTabId;
+
+  function openRow(scope: NodeScope) {
+    scope.store(uiStore).getState().selectProjectAndEnvironment("project-1", "env-1");
+    openCoordinatorWorkTarget(
+      { type: "unread-result", projectId: "project-1", environmentId: "env-1" },
+      navigation(),
+      scope,
+    );
+  }
+
+  afterEach(() => {
+    // Each case starts in a new scope: one remembers the Notes it has shown,
+    // and these cases reuse the same environment and build completion.
+    resetWindowScopeForTests();
+    nativeInvoke.mockReset();
+  });
+
+  const kanban = { type: "kanban", taskId: "task-1" } as BuildPipeline["source"];
+  const linear = { type: "linear", issueId: "issue-1" } as BuildPipeline["source"];
+  const github = { type: "github", issueNumber: 1 } as BuildPipeline["source"];
+
+  test.each<[string, BuildPipeline[], string[], string]>([
+    ["the build finished later", [build(AFTER)], ["pipeline-1"], "notes-pipeline-1"],
+    ["the result is newer", [build(BEFORE)], ["pipeline-1"], "pi"],
+    ["there is no build", [], [], "pi"],
+    ["the later build failed", [build(AFTER, { phase: "failed" })], ["pipeline-1"], "pi"],
+    ["the later build's Notes are closed", [build(AFTER)], [], "pi"],
+    [
+      "the result came while the build waited for its pull request",
+      [build(BEFORE, { source: github }, AFTER)],
+      ["pipeline-1"],
+      "notes-pipeline-1",
+    ],
+    [
+      "the build's Kanban ticket was updated after the result",
+      [build(BEFORE, { source: kanban, completionCommentPostedAt: AFTER })],
+      ["pipeline-1"],
+      "pi",
+    ],
+    [
+      "an older version recorded no finish time and the last stage ended later",
+      [build(AFTER, {}, null)],
+      ["pipeline-1"],
+      "notes-pipeline-1",
+    ],
+    [
+      "only a queued Linear comment came later",
+      [build(BEFORE, { source: linear, completionCommentPostedAt: AFTER })],
+      ["pipeline-1"],
+      "pi",
+    ],
+    [
+      "two builds finished later",
+      [build("2026-12-26T12:00:00.000Z"), build(AFTER, { id: "pipeline-2" })],
+      ["pipeline-1", "pipeline-2"],
+      "notes-pipeline-1",
+    ],
+    [
+      "the last of two later builds has the last tab",
+      [build("2026-12-26T12:00:00.000Z"), build(AFTER, { id: "pipeline-2" })],
+      ["pipeline-2", "pipeline-1"],
+      "notes-pipeline-1",
+    ],
+  ])("a row click when %s", (_name, pipelines, notes, expected) => {
+    const scope = appCommandScope();
+    seed(scope, pipelines, notes);
+    openRow(scope);
+    expect(shown(scope)).toBe(expected);
+    expect(nativeInvoke).not.toHaveBeenCalled();
+  });
+
+  test("a connected machine's row uses that machine's builds", () => {
+    const windowScope = new WindowScope();
+    try {
+      const leaf = windowScope.open({
+        role: "leaf",
+        client: new FakeNodeClient({ nodeId: "bk_leaf" as BackendId }),
+      });
+      // This machine's build of the same ID finished before the result.
+      seed(appCommandScope(), [build(BEFORE)]);
+      seed(leaf, [build(AFTER)]);
+      openRow(leaf);
+      expect(shown(leaf)).toBe("notes-pipeline-1");
+      expect(shown(appCommandScope())).toBe("other");
+    } finally {
+      windowScope.dispose();
+    }
+  });
+
+  test("a result without its own time gives way to a finished build", () => {
+    const scope = appCommandScope();
+    seed(scope, [build(BEFORE)]);
+    // The build moved the environment's activity on just after it finished.
+    setKeysOnly(scope, AFTER);
+    openRow(scope);
+    expect(shown(scope)).toBe("notes-pipeline-1");
+    choose(scope, "other");
+    openRow(scope);
+    expect(shown(scope)).toBe("other");
+    // Later activity may be a newer result, and these Notes were already shown.
+    setKeysOnly(scope, "2026-12-26T12:00:00.000Z");
+    openRow(scope);
+    expect(shown(scope)).toBe("pi");
+  });
+
+  test("the Notes open once, and later clicks keep the tab the user chose", () => {
+    const scope = appCommandScope();
+    seed(scope, [build(AFTER)]);
+    openRow(scope);
+    expect(shown(scope)).toBe("notes-pipeline-1");
+    choose(scope, "other");
+    openRow(scope);
+    expect(shown(scope)).toBe("other");
+
+    // The build runs again and finishes: its Notes are new.
+    scope
+      .store(buildPipelineStore)
+      .getState()
+      .replacePipeline(
+        build("2026-12-26T12:00:00.000Z", { backendRevision: 9, completionRevision: 9 }),
+      );
+    openRow(scope);
+    expect(shown(scope)).toBe("notes-pipeline-1");
+    choose(scope, "other");
+
+    // A newer agent result opens its own tab.
+    setUnread(scope, { tabId: "pi", activityAt: "2026-12-26T13:00:00.000Z" });
+    openRow(scope);
+    expect(shown(scope)).toBe("pi");
+  });
+
+  const settle = async () => {
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  };
+  const answerWith = (read: () => Promise<unknown>) =>
+    nativeInvoke.mockImplementation(async (command: string) =>
+      command === "get_build_pipeline" ? read() : undefined,
+    );
+  const record = (snapshot: BuildPipeline, activityEndedAt?: string) => ({
+    version: BUILD_PIPELINE_VERSION,
+    id: snapshot.id,
+    projectId: snapshot.projectId,
+    environmentId: snapshot.environmentId,
+    updatedAt: AFTER,
+    activityEndedAt,
+    revision: snapshot.backendRevision,
+    snapshot,
+  });
+
+  test.each<[string, BuildPipeline[]]>([
+    ["is not loaded yet", []],
+    [
+      "is held from before it finished",
+      [
+        snapshotOf(BEFORE, {
+          phase: "verifying",
+          backendRevision: 4,
+          completionRevision: undefined,
+        }),
+      ],
+    ],
+    ["is held without its finish time", [snapshotOf(BEFORE)]],
+  ])("a build that %s is read before a tab is chosen", async (_name, held) => {
+    const scope = appCommandScope();
+    const read = Promise.withResolvers<unknown>();
+    seed(scope, held);
+    answerWith(() => read.promise);
+    openRow(scope);
+    expect(shown(scope)).toBe("other");
+    // The last stage ended before the result; only the record's finish time is later.
+    read.resolve(record(snapshotOf(BEFORE), AFTER));
+    await waitFor(() => expect(shown(scope)).toBe("notes-pipeline-1"));
+    // `unchanged` would leave the finish time out.
+    const reads = nativeInvoke.mock.calls.filter(([name]) => name === "get_build_pipeline");
+    expect(reads).toHaveLength(1);
+    if (held[0]?.phase === "complete") expect(reads[0]![1]).not.toHaveProperty("knownRevision");
+  });
+
+  test("a connected machine's unloaded build is read from that machine", async () => {
+    const windowScope = new WindowScope();
+    try {
+      const client = new FakeNodeClient({ nodeId: "bk_leaf" as BackendId });
+      client.respond("get_build_pipeline", () => record(snapshotOf(AFTER), AFTER));
+      const leaf = windowScope.open({ role: "leaf", client });
+      seed(leaf, []);
+      openRow(leaf);
+      await waitFor(() => expect(shown(leaf)).toBe("notes-pipeline-1"));
+      expect(client.calls("get_build_pipeline")).toHaveLength(1);
+      expect(nativeInvoke).not.toHaveBeenCalled();
+      expect(appCommandScope().store(buildPipelineStore).getState().pipelines.size).toBe(0);
+    } finally {
+      windowScope.dispose();
+    }
+  });
+
+  test.each<[string, string, string | undefined, string]>([
+    ["opens a later build's Notes", "pi", AFTER, "notes-pipeline-1"],
+    ["stays on screen when the build is older", "pi", BEFORE, "pi"],
+    ["cleared while hidden opens nothing", "other", AFTER, "other"],
+  ])("a result seen while the build is read: %s", async (_name, active, finishedAt, expected) => {
+    const scope = appCommandScope();
+    const read = Promise.withResolvers<unknown>();
+    seed(scope, [], ["pipeline-1"], active);
+    answerWith(() => read.promise);
+    openRow(scope);
+    // Its tab rendered (or another client showed it), which clears the entry.
+    setUnread(scope, null);
+    read.resolve(record(snapshotOf(BEFORE), finishedAt));
+    await waitFor(() =>
+      expect(scope.store(buildPipelineStore).getState().pipelines.has("pipeline-1")).toBe(true),
+    );
+    await waitFor(() => expect(shown(scope)).toBe(expected));
+    await settle();
+    expect(shown(scope)).toBe(expected);
+  });
+
+  test("a seen result does not give way to an older unread one", async () => {
+    const scope = appCommandScope();
+    const read = Promise.withResolvers<unknown>();
+    seed(scope, [], ["pipeline-1"], "pi");
+    answerWith(() => read.promise);
+    openRow(scope);
+    setUnread(scope, { tabId: "other", activityAt: "2026-12-26T07:00:00.000Z" });
+    read.resolve(record(snapshotOf(BEFORE), BEFORE));
+    await waitFor(() =>
+      expect(scope.store(buildPipelineStore).getState().pipelines.has("pipeline-1")).toBe(true),
+    );
+    await settle();
+    expect(shown(scope)).toBe("pi");
+  });
+
+  test("a build that cannot be read leaves the unread result to open", async () => {
+    const scope = appCommandScope();
+    seed(scope, []);
+    answerWith(() => Promise.reject(new Error("offline")));
+    openRow(scope);
+    await waitFor(() => expect(shown(scope)).toBe("pi"));
+  });
+
+  test("a tab chosen while the build is read stays selected", async () => {
+    const scope = appCommandScope();
+    const read = Promise.withResolvers<unknown>();
+    seed(scope, [build(BEFORE, { id: "pipeline-2" })], ["pipeline-1", "pipeline-2"]);
+    answerWith(() => read.promise);
+    openRow(scope);
+    scope.store(paneLayoutStore).getState().setActiveTab("pane", "notes-pipeline-2", "env-1");
+    read.resolve(record(snapshotOf(AFTER), AFTER));
+    await waitFor(() =>
+      expect(scope.store(buildPipelineStore).getState().pipelines.has("pipeline-1")).toBe(true),
+    );
+    expect(shown(scope)).toBe("notes-pipeline-2");
   });
 });

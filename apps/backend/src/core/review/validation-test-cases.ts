@@ -815,6 +815,9 @@ export interface CollectValidationTestsOptions {
   root: string;
   defaultReportSnapshot?: string[] | null;
   finishedAtMs?: number;
+  /** What `validation-test-counts.ts` knows of the whole command. */
+  emptyRun?: boolean;
+  mayBePartial?: boolean;
   consoleCases:
     | ReviewValidationTestCase[]
     | (() => {
@@ -986,7 +989,11 @@ export function collectValidationTests(
     // No count and "no tests" are different answers: only a runner that said
     // it ran none leaves a summary of zeros.
     if (output.lowerBound && order > 0) summary.lowerBound = true;
-    ranNone = output.ranNone === true && !output.lowerBound;
+    // The worker also knows the whole command (`validation-test-counts.ts`): an
+    // empty part beside one without a count is no zero.
+    ranNone =
+      !output.lowerBound &&
+      (options.emptyRun === true || (output.ranNone === true && options.mayBePartial !== true));
   }
   if (partial) summary.partial = true;
   if (order === 0 && !partial && !ranNone) return null;

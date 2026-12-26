@@ -16,6 +16,7 @@ import {
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 import type { ReviewValidationRun } from "@orkestrator/protocol/review-workflow";
+import { passedWithoutTests } from "@orkestrator/protocol/test-results";
 
 /** Step names that differ in this order, by flow node kind. */
 const LATER_TITLES = { fix: "Fix", address: "Fix", prepare: "Test" } as const;
@@ -85,7 +86,16 @@ export function changeTestsPassed(state: ChangeTestState | undefined): boolean {
 /**
  * Whether a run left a failure behind. A Test step that sent the build back to
  * Fix did not pass, though its run completed; one that Verify followed did.
+ * `required`: the build's checks are, so a command that ran no tests failed too.
  */
-export function runHasFailure(run: Pick<ReviewValidationRun, "results">): boolean {
-  return run.results.some((result) => result.status === "failed" || result.status === "incomplete");
+export function runHasFailure(
+  run: Pick<ReviewValidationRun, "results">,
+  required: boolean,
+): boolean {
+  return run.results.some(
+    (result) =>
+      result.status === "failed" ||
+      result.status === "incomplete" ||
+      (required && passedWithoutTests(result)),
+  );
 }

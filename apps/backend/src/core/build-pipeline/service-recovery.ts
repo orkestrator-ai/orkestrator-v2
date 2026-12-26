@@ -29,9 +29,10 @@ import {
   type PipelineCriterionResult,
   type TaskSnapshotCriterion,
   type VerificationVerdict,
+  pipelineRoundsUsed,
   testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
-import { relatedFailureReason, unsettledReason } from "../test-selection/index.js";
+import { blockingFailureReason, recordTestGaps, unsettledReason } from "../test-selection/index.js";
 import type { ReviewContractValidationError } from "@orkestrator/protocol/structured-review";
 import { workflowResultToolName } from "@orkestrator/protocol/workflow-results";
 import { boundPipelineAddressFindingsResult } from "@orkestrator/protocol/build-pipeline-address-findings-report";
@@ -108,6 +109,7 @@ export type BuildPipelineStageDispatch = Pick<
   | "assertValidationWorktreeUnchanged"
   | "remindMissingStageResult"
   | "probeWorktreeOnce"
+  | "returnToTests"
 >;
 
 /**
@@ -290,7 +292,7 @@ export class BuildPipelineRecovery {
     const testsReason =
       agentPassed && testsRunAfterFixes(pipeline)
         ? (unsettledReason(pipeline.changeTests) ??
-          (pipeline.changeTests && relatedFailureReason(pipeline.changeTests)))
+          (pipeline.changeTests && blockingFailureReason(pipeline.changeTests)))
         : undefined;
     const passed = !blockedByLongChecks && agentPassed && !testsReason;
     // A verdict the long checks overturned must say why it failed: the
@@ -324,7 +326,7 @@ export class BuildPipelineRecovery {
       await this.ctx.consumeWorkflowResult(pipeline, session, resolvedRequestId);
       return;
     }
-    if (pipeline.iteration >= pipeline.maxIterations) {
+    if (pipelineRoundsUsed(pipeline) >= pipeline.maxIterations) {
       throw new Error(`Verification failed after ${pipeline.maxIterations} iterations: ${reason}`);
     }
     // Read before archiving: the stall check compares this round's package
@@ -409,8 +411,16 @@ export class BuildPipelineRecovery {
    * pipeline holds, and a later edit only earns a too-late note.
    */
   async deliverVerifiedWork(pipeline: BuildPipeline): Promise<void> {
+    if (await this.finishMergedPullRequest(pipeline)) return;
+    if (await this.stageSupervisor.returnToTests(pipeline)) return;
     const policy = await this.currentDeliveryPolicy(pipeline);
-    pipeline.delivery = { policy, decidedAt: new Date().toISOString() };
+    const targetBranch = pipeline.delivery?.targetBranch;
+    pipeline.delivery = {
+      policy,
+      decidedAt: new Date().toISOString(),
+      // Set when a resolved conflict went through the Test step again.
+      ...(targetBranch ? { targetBranch } : {}),
+    };
     await this.ctx.save(pipeline, pipeline.backendRevision);
     if (policy !== "commit-only") {
       await this.stageSupervisor.startStage(pipeline, "pr", "creating-pr");
@@ -581,6 +591,32 @@ export class BuildPipelineRecovery {
   }
 
   /**
+   * Completes a build whose own pull request merged with the commit its tests
+   * ran on. Tests never hold a merge, so that can happen while the commit of a
+   * resolved conflict goes through Test and Verify; nothing is left to deliver
+   * then, and another push or pull request would be wrong.
+   */
+  async finishMergedPullRequest(pipeline: BuildPipeline): Promise<boolean> {
+    const tested = pipeline.changeTests?.headRef;
+    if (!pipeline.shippedPullRequestUrl || !tested) return false;
+    // Without an answer the build goes on as if it had not merged.
+    const detection = await this.detectPullRequest(pipeline).catch(() => null);
+    if (
+      detection?.state !== "merged" ||
+      detection.url !== pipeline.shippedPullRequestUrl ||
+      detection.headSha !== tested
+    ) {
+      return false;
+    }
+    // No Fix follows any more, so whatever the change need not answer for is a
+    // gap, and the completed build reports it.
+    if (pipeline.changeTests) recordTestGaps(pipeline.changeTests, true);
+    await this.persistPullRequest(pipeline, detection);
+    await this.complete(pipeline);
+    return true;
+  }
+
+  /**
    * Whether a merged pull request carried the workspace's commit. GitHub keeps
    * a merged PR's head after its branch is deleted, so this holds after a
    * genuine merge; an older PR of a reused branch reports an older head.
@@ -635,6 +671,9 @@ export class BuildPipelineRecovery {
       // actually gone; an indeterminate answer is not successful resolution.
       return;
     }
+    // The resolution is a new commit, already on the open pull request. The
+    // Test step, Verify and the PR step run on it before the build is done.
+    if (detection.state === "open" && (await this.stageSupervisor.returnToTests(pipeline))) return;
     await this.complete(pipeline);
   }
 

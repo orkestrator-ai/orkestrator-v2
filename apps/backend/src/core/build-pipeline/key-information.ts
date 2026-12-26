@@ -113,7 +113,8 @@ export function keyInformationView(pipeline: BuildPipeline): KeyInformationView 
     taskTitle: pipeline.taskTitle,
     phase: pipeline.phase,
     round: pipeline.iteration + 1,
-    maxRounds: pipeline.maxIterations,
+    // A round asked for gaps alone is on the record but does not count.
+    maxRounds: pipeline.maxIterations + (pipeline.changeTests?.gapRounds ?? 0),
     author: keyInformationAuthor(pipeline),
     keyInformation: pipeline.keyInformation ?? null,
     ...(outcome

@@ -110,6 +110,7 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
         this.stageSupervisor.assertValidationWorktreeUnchanged(...args),
       remindMissingStageResult: (...args) => this.stageSupervisor.remindMissingStageResult(...args),
       probeWorktreeOnce: (...args) => this.stageSupervisor.probeWorktreeOnce(...args),
+      returnToTests: (...args) => this.stageSupervisor.returnToTests(...args),
     });
     this.interactions = new BuildPipelineInteractions(this.context, this.agents, this.recovery);
     this.stageSupervisor = new BuildPipelineSupervisor(

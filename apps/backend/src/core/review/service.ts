@@ -302,6 +302,7 @@ import type { ReviewPackageVerification } from "../commands/index.js";
 import {
   beginTestStep,
   MultiReviewTestStep,
+  newMultiReviewTesting,
   noteAddressFindingsQueued,
   noteAddressFindingsSkipped,
   resetTestStep,
@@ -1520,7 +1521,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         : {}),
       // Taken once too: a changed setting never moves a running review.
       ...((requestedTestOrder ?? resolvePipelineTestOrder(repository)) === "after-fixes"
-        ? { testing: { order: "after-fixes" as const } }
+        ? { testing: newMultiReviewTesting() }
         : {}),
       // A reviewer's lens is the text the launcher copied in; the record keeps
       // it, so editing the preset it came from never changes this review.

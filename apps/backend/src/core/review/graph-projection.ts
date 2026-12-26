@@ -71,7 +71,7 @@ import {
 import { graphReviewCoverageGapIds } from "../graph/agent-builtins.js";
 import { graphAgentSessionKey } from "../graph/agent-state.js";
 import { multiReviewAddressFindingsIdentity } from "./address-findings-identity.js";
-import { takeFirstTestList } from "./test-step.js";
+import { awaitsFirstTestList, takeFirstTestList } from "./test-step.js";
 import { readHandedOverTestList } from "./test-step-prompts.js";
 import { parseMultiReviewAddressFindingsResult } from "@orkestrator/protocol/review-results";
 import {
@@ -144,8 +144,7 @@ export async function projectMultiReviewGraphRun(
   // The first test list, from the preparation that committed the change.
   if (
     next.testing &&
-    !next.testing.tests &&
-    !next.testing.missingList &&
+    awaitsFirstTestList(next.testing) &&
     plan?.state === "complete" &&
     plan.outputs.tests
   ) {

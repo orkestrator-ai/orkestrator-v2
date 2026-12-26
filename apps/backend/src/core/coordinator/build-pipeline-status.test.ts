@@ -13,8 +13,85 @@ import {
   multiReviewStatus,
   renderCoordinatorStatusNotice,
 } from "./status-wakes.js";
+import { newChangeTestState, type ChangeTestItem } from "@orkestrator/protocol/change-tests";
 import { resumeRefusal } from "../control-mcp/coordinator-tools.js";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
+
+describe("the tests of a completed build", () => {
+  const COMMIT = "a".repeat(40);
+  const details = (item: Partial<ChangeTestItem> | null, noTestsReason?: string) =>
+    buildPipelineStatus(
+      {
+        phase: "complete",
+        changeTests: {
+          ...newChangeTestState("required"),
+          status: "finished",
+          headRef: COMMIT,
+          ...(noTestsReason ? { noTestsReason } : {}),
+          items: item
+            ? [
+                {
+                  id: "t1",
+                  kind: "command",
+                  target: "npm run e2e",
+                  addedBy: "build",
+                  reason: "",
+                  status: "passed",
+                  ...item,
+                },
+              ]
+            : [],
+        },
+      },
+      "p",
+    )!.details.join("\n");
+
+  test("names each gap with its reason, and asks nobody to approve it", () => {
+    const gap = "The tool `npm` is missing on this machine. A second try gave the same.";
+    const lines = details({ status: "unfinished", gap });
+    expect(lines).toContain("1 without a pass needs a look.");
+    expect(lines).toContain(
+      `Tests need a look: \`npm run e2e\` (${gap.slice(0, -1)}). Nobody has to approve this; name it in your report.`,
+    );
+    expect(details(null, "Only a rename.")).toContain(
+      "Tests: No tests ran. Why no test ran: Only a rename.",
+    );
+    expect(details({})).not.toMatch(/look|approve|no tests? ran/i);
+  });
+
+  test("many gaps stay one line of the one message sent anyway", () => {
+    const status = buildPipelineStatus(
+      {
+        phase: "complete",
+        changeTests: {
+          ...newChangeTestState("required"),
+          status: "finished",
+          headRef: COMMIT,
+          items: Array.from({ length: 300 }, (_, index) => ({
+            id: `t${index}`,
+            kind: "file" as const,
+            target: `src/a-rather-long-directory-name/part-${index}.test.ts`,
+            addedBy: "build" as const,
+            reason: "",
+            status: "skipped" as const,
+            gap: `Every test in this file skipped itself. ${index} ${"x".repeat(400)}`,
+          })),
+        },
+      },
+      "p",
+    )!;
+    const { body } = renderCoordinatorStatusNotice(
+      { kind: "build-pipeline", id: "p", label: "Many" },
+      status,
+    );
+    const lines = body.split("\n").filter((line) => line.includes("Tests need a look"));
+    expect(lines).toHaveLength(1);
+    // Whole, with how many it leaves out: the message does not cut it.
+    expect(lines[0]).toMatch(
+      /; and \d+ more\. Nobody has to approve this; name it in your report\.$/,
+    );
+  });
+});
 
 const CANCELLED_AT = "2026-11-10T01:00:00.000Z";
 const RESTART_TOOLS = /restart_build_pipeline_step|resume_build_pipeline|start_build_pipeline/;

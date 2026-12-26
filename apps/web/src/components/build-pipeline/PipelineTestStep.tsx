@@ -8,11 +8,12 @@ import {
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import {
   NO_TEST_RESULT_YET,
   noTestsReason,
   ranNoTests,
-  testCommandCount,
+  ranWithoutTests,
   testCommandCountText,
   testCommandResults,
   testResults,
@@ -36,13 +37,19 @@ interface EntryStatus {
 }
 
 function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined): EntryStatus {
+  if (item.gap) return { text: "no pass", tone: "text-amber-300", order: -1 };
   if (isPreExistingChangeTestFailure(item)) {
     return { text: "already broken", tone: "text-amber-500", order: 2 };
   }
+  // One command settles many files, whose own results say more than its count.
+  const empty = item.kind === "command" && result !== undefined && ranWithoutTests(result) === true;
   switch (item.status) {
     case "failed":
-      return { text: "failed", tone: "text-failure", order: 0 };
+      return { text: empty ? "ran no tests" : "failed", tone: "text-failure", order: 0 };
     case "unfinished":
+      if (item.machineProblem) {
+        return { text: "machine problem", tone: "text-failure", order: 1 };
+      }
       return { text: "not finished", tone: "text-failure", order: 1 };
     case "pending":
       return { text: "not run yet", tone: "text-muted-foreground", order: 3 };
@@ -51,7 +58,7 @@ function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined
         ? { text: "skipped itself", tone: "text-failure", order: 1 }
         : { text: "not needed", tone: "text-muted-foreground", order: 4 };
     case "passed":
-      return item.kind !== "check" && result && testCommandCount(result).kind === "none"
+      return item.kind !== "check" && result && ranWithoutTests(result)
         ? { text: "ran no tests", tone: "text-muted-foreground", order: 3 }
         : { text: "passed", tone: "text-success", order: 5 };
     default:
@@ -73,6 +80,7 @@ function entryFacts(state: ChangeTestState): string {
     counts.preExisting ? `${counts.preExisting} already broken` : "",
     counts.skipped ? `${counts.skipped} not needed` : "",
     counts.unsettled ? `${counts.unsettled} without a result` : "",
+    counts.gaps ? `${counts.gaps} without a pass` : "",
     counts.addedByOrkestrator ? `${counts.addedByOrkestrator} added by Orkestrator` : "",
   ]
     .filter(Boolean)
@@ -112,16 +120,20 @@ function TestEntry({
         {coveredBy ? (
           <p className="break-words text-muted-foreground">Runs as part of {coveredBy}</p>
         ) : null}
-        {item.detail ? (
+        {/* The reason of a gap says what went wrong too. */}
+        {item.gap || item.detail ? (
           <p
             className={cn(
               "break-words whitespace-pre-wrap",
-              item.status === "failed" || item.status === "unfinished" || isSkippedTestFile(item)
+              item.gap ||
+                item.status === "failed" ||
+                item.status === "unfinished" ||
+                isSkippedTestFile(item)
                 ? "text-foreground"
                 : "text-muted-foreground",
             )}
           >
-            {item.detail}
+            {item.gap ?? item.detail}
           </p>
         ) : null}
       </div>
@@ -176,6 +188,21 @@ export function PipelineTestStep({
   const reason = ranNoTests(results) ? noTestsReason(state) : undefined;
   const notes = state.notes.filter((note) => note !== reason);
   const visible = showAll ? entries : entries.slice(0, VISIBLE_ENTRIES);
+  const gaps = visible.filter(({ item }) => item.gap);
+  const others = visible.filter(({ item }) => !item.gap);
+  const list = (shown: typeof visible) => (
+    <ul className="mt-1 divide-y divide-divider">
+      {shown.map(({ item, result, status }) => (
+        <TestEntry
+          key={item.id}
+          item={item}
+          status={status}
+          result={result}
+          coveredBy={item.coveredBy ? targets.get(item.coveredBy) : undefined}
+        />
+      ))}
+    </ul>
+  );
   const repeated = state.runs.filter((run) => run.reason);
   return (
     <div
@@ -188,33 +215,30 @@ export function PipelineTestStep({
         <h3 className="text-sm font-semibold">{NO_TEST_RESULT_YET}</h3>
       )}
       {state.listProblem ? <p className="break-words text-failure">{state.listProblem}</p> : null}
-      {visible.length > 0 ? (
+      {gaps.length > 0 || state.listGap ? (
+        <section aria-label={TESTS_NEED_A_LOOK}>
+          <h4 className="text-xs font-semibold text-amber-300">{TESTS_NEED_A_LOOK}</h4>
+          {state.listGap ? <p className="mt-1 break-words">{state.listGap}</p> : null}
+          {gaps.length > 0 ? list(gaps) : null}
+        </section>
+      ) : null}
+      {others.length > 0 ? (
         <section aria-label="Tests and checks">
           <h4 className="text-xs font-semibold">Tests and checks</h4>
-          <ul className="mt-1 divide-y divide-divider">
-            {visible.map(({ item, result, status }) => (
-              <TestEntry
-                key={item.id}
-                item={item}
-                status={status}
-                result={result}
-                coveredBy={item.coveredBy ? targets.get(item.coveredBy) : undefined}
-              />
-            ))}
-          </ul>
-          {entries.length > VISIBLE_ENTRIES ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="mt-1 h-7 px-2 text-xs"
-              aria-expanded={showAll}
-              onClick={() => setShowAll(!showAll)}
-            >
-              {showAll ? "Show fewer" : `Show all ${entries.length}`}
-            </Button>
-          ) : null}
+          {list(others)}
         </section>
+      ) : null}
+      {entries.length > VISIBLE_ENTRIES ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 self-start px-2 text-xs"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(!showAll)}
+        >
+          {showAll ? "Show fewer" : `Show all ${entries.length}`}
+        </Button>
       ) : null}
       {state.items.length > 0 || notes.length > 0 ? (
         <section aria-label="How the tests were chosen">

@@ -1,10 +1,12 @@
 import { useMemo, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
+import { testGapCount } from "@orkestrator/protocol/test-gaps";
 import { buildTestResults } from "@orkestrator/protocol/test-results";
 import { Button } from "@/components/ui/button";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
 import { PipelineNeedsALook } from "./PipelineNeedsALook";
+import { TestGaps } from "./TestGaps";
 import { TestResultsSummary } from "./TestResultsSummary";
 import { hasTestResults } from "./test-results-view";
 
@@ -27,10 +29,13 @@ export function PipelineNotesLead({
   /** Opens the Test step, where this surface can. */
   onShowTests?: () => void;
 }): ReactNode {
+  const followUps = pipelineFollowUps(pipeline);
+  // With a test that needs a look, "nothing was flagged" would be wrong.
+  const quiet = followUps.length === 0 && testGapCount(pipeline.changeTests) > 0;
   return (
     <div className="flex flex-col gap-4">
       <PipelineRecordedTests pipeline={pipeline} onShowTests={onShowTests} />
-      <PipelineNeedsALook followUps={pipelineFollowUps(pipeline)} />
+      {quiet ? null : <PipelineNeedsALook followUps={followUps} />}
     </div>
   );
 }
@@ -55,6 +60,7 @@ function PipelineRecordedTests({
       className="rounded-lg border border-border/60 bg-muted/10 px-4 py-3"
     >
       <TestResultsSummary state={changeTests} results={results} headingLevel="h2" />
+      <TestGaps state={changeTests} />
       {onShowTests ? (
         <Button
           type="button"

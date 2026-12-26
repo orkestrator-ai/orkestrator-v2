@@ -22,6 +22,7 @@ import {
   multiReviewFailedAfterReport,
   multiReviewStepSessionAccess,
   multiReviewTestStepText,
+  multiReviewTestsEnded,
   type MultiReviewPhase,
   type MultiReviewRewindStep,
   type MultiReviewSkippableStep,
@@ -270,7 +271,7 @@ function AutoPrLaunchNotice({
 }: {
   launch: NonNullable<MultiReviewWorkflow["autoPrLaunch"]>;
   graphEngine: boolean;
-  tested: boolean;
+  tested: ReturnType<typeof multiReviewTestsEnded> | undefined;
 }) {
   const notice = autoPrLaunchNotice(launch, graphEngine, tested);
   return (
@@ -1621,7 +1622,11 @@ function MultiReviewOverviewTab({
   });
   const canOpenPrTab = workflow.autoPrLaunch?.state === "launched" && prTabOpen;
   const prLaunchNotice = currentPrLaunch
-    ? autoPrLaunchNotice(currentPrLaunch, graphOpensPr, testView !== null).text
+    ? autoPrLaunchNotice(
+        currentPrLaunch,
+        graphOpensPr,
+        testView ? multiReviewTestsEnded(workflow) : undefined,
+      ).text
     : null;
   const prView: MultiReviewFlowNodeView = {
     node: {
@@ -2179,7 +2184,7 @@ function MultiReviewOverviewTab({
         key="auto-pr"
         launch={workflow.autoPrLaunch}
         graphEngine={graphOpensPr}
-        tested={testView !== null}
+        tested={testView ? multiReviewTestsEnded(workflow) : undefined}
       />,
     );
   }

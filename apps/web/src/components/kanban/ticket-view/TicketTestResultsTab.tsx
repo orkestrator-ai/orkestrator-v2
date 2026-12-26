@@ -129,10 +129,10 @@ function KeptCommand({ command }: { command: KeptTestCommand }) {
         <span
           className={cn(
             "shrink-0 font-medium",
-            STATUS_TONE[command.status] ?? "text-muted-foreground",
+            (command.ranNone ? undefined : STATUS_TONE[command.status]) ?? "text-muted-foreground",
           )}
         >
-          {command.status}
+          {command.ranNone ? "ran no tests" : command.status}
         </span>
       </summary>
       <div className="px-3 pb-3">

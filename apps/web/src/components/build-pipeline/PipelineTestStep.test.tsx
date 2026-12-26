@@ -137,6 +137,74 @@ describe("PipelineTestStep", () => {
     expect(screen.getByText("ran no tests", { exact: true })).toBeTruthy();
   });
 
+  test("one the step stopped on is red, and still says that it ran no tests", () => {
+    const item = suite({ status: "failed", verdict: "undetermined", detail: "Ran no tests." });
+    render(
+      <PipelineTestStep
+        state={changeTests({ rules: "required", items: [item], notes: [] })}
+        runs={[suiteRun(counted(0, 0, 0))]}
+      />,
+    );
+    expect(summary().dataset.tone).toBe("failed");
+    expect(screen.getByText("ran no tests", { exact: true }).className).toContain("text-failure");
+  });
+
+  test("lists each check without a pass first and apart, with its reason", () => {
+    const missing = "The program docker is not installed on this machine.";
+    render(
+      <PipelineTestStep
+        state={changeTests({
+          rules: "required",
+          status: "finished",
+          listGap: "The list of tests could not be checked.",
+          items: [
+            suite(),
+            suite({
+              id: "t2",
+              target: "make test",
+              ticket: true,
+              status: "unfinished",
+              detail: "docker: command not found",
+              gap: missing,
+            }),
+          ],
+        })}
+        runs={[suiteRun(counted(46, 0, 0))]}
+      />,
+    );
+    const gaps = screen.getByRole("region", { name: "Tests need a look" });
+    expect(gaps.textContent).toContain("The list of tests could not be checked.");
+    expect(gaps.textContent).toContain("no pass");
+    expect(gaps.textContent).toContain("make test");
+    expect(gaps.textContent).toContain(missing);
+    // The reason stands for the raw result.
+    expect(gaps.textContent).not.toContain("command not found");
+    expect(gaps.textContent).not.toContain("cargo test");
+    const rest = screen.getByRole("region", { name: "Tests and checks" });
+    expect(rest.textContent).toContain("cargo test --workspace");
+    expect(rest.textContent).not.toContain("make test");
+    expect(summary().dataset.tone).toBe("open");
+    expect(summary().textContent).toContain("2 without a pass need a look.");
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
+
+  test("a check the machine stopped is a machine problem, not a failure", () => {
+    const item = suite({
+      status: "unfinished",
+      machineProblem: "The machine ran out of memory.",
+      runId: undefined,
+    });
+    render(
+      <PipelineTestStep state={changeTests({ rules: "required", items: [item] })} runs={[]} />,
+    );
+    expect(screen.getByText("machine problem", { exact: true })).toBeTruthy();
+  });
+
+  test("a build without gaps has no section for them", () => {
+    render(<PipelineTestStep state={changeTests({ rules: "required" })} runs={[testedRun()]} />);
+    expect(screen.queryByRole("region", { name: "Tests need a look" }) === null).toBe(true);
+  });
+
   test("a change that needs no test says why, in grey", () => {
     render(
       <PipelineTestStep
@@ -232,6 +300,33 @@ describe("the Test step in the pipeline tab", () => {
     expect(graphNode("Test").textContent).toContain("27 tests passed, 0 failed, 1 skipped");
     expect(graphNode("Test").textContent).toContain("typecheck");
     expect(graphNode("Test").textContent).not.toContain("test-01");
+  });
+
+  test("a finished build with gaps names them in Notes, without asking for anything", () => {
+    const state = changeTests({ rules: "required" });
+    const skipped = "The file skipped every test in it.";
+    state.items = [
+      ...state.items,
+      ...Array.from({ length: 5 }, (_, index): ChangeTestItem => ({
+        ...state.items[0]!,
+        id: `gap-${index}`,
+        target: `tests/live/${index}.test.ts`,
+        status: "skipped",
+        gap: skipped,
+      })),
+    ];
+    renderPipelineTab(verified({ validationRun: testedRun(), changeTests: state }));
+    expect(selectedTitle()).toBe("Notes");
+    const notes = screen.getByTestId("pipeline-notes");
+    const gaps = within(notes).getByRole("region", { name: "Tests need a look" });
+    expect(gaps.textContent).toContain("tests/live/2.test.ts");
+    expect(gaps.textContent).toContain("and 2 more with the same reason");
+    expect(gaps.textContent?.split(skipped)).toHaveLength(2);
+    expect(notes.textContent).not.toContain("Nothing was flagged");
+    expect(graphNode("Notes").textContent).toContain("Tests need a look");
+    const node = graphNode("Test");
+    expect(node.getAttribute("aria-label")).toContain("Tests need a look");
+    expect(node.textContent).toContain("5 without a pass");
   });
 
   test("a step that ran no test is grey and gives the reason", () => {

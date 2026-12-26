@@ -148,6 +148,32 @@ describe("the scan for a change's tests", () => {
     ]);
   });
 
+  test("reads the rules of the merge base when the change edits them", () => {
+    const { root } = repository();
+    const rules = ".orkestrator-change-tests.json";
+    commit(root, { [rules]: '{"checks":["new"]}' });
+    expect(scan(root)).toMatchObject({
+      config: { rules: '{"checks":["new"]}', scheduler: null },
+      baseConfig: { rules: null, scheduler: null },
+    });
+    git(root, "checkout", "-q", "main");
+    commit(root, { [rules]: '{"checks":["old"]}' });
+    git(root, "checkout", "-qb", "next");
+    commit(root, { "docs/guide.md": "# Guide 2\n" });
+    expect(scan(root).baseConfig).toBeUndefined();
+    commit(root, { [rules]: '{"checks":["newer"]}' });
+    expect(scan(root)).toMatchObject({
+      config: { rules: '{"checks":["newer"]}' },
+      baseConfig: { rules: '{"checks":["old"]}', scheduler: null },
+    });
+    rmSync(path.join(root, rules));
+    git(root, "commit", "-qam", "no rules");
+    expect(scan(root)).toMatchObject({
+      config: { rules: null },
+      baseConfig: { rules: '{"checks":["old"]}' },
+    });
+  });
+
   test("runs as the script the environment executes", () => {
     const { root } = repository();
     commit(root, { "app/src/core.ts": "export const core = 2;\n" });

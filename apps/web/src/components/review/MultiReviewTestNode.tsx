@@ -7,9 +7,14 @@ import {
   multiReviewTestStepText,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { testGapCount } from "@orkestrator/protocol/test-gaps";
 import { noTestsReason, recordedTestRuns } from "@orkestrator/protocol/test-results";
 import { PipelineTestStep } from "@/components/build-pipeline/PipelineTestStep";
-import { testNodeDetail, testStepRanNothing } from "@/components/build-pipeline/test-results-view";
+import {
+  testGapStatusWord,
+  testNodeDetail,
+  testStepRanNothing,
+} from "@/components/build-pipeline/test-results-view";
 import { latestActivityAt } from "@/components/flow-graph/flow-graph-model";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
@@ -91,6 +96,7 @@ export function multiReviewTestView({
       title: "Test",
       state: status.state,
       neutral: noTests,
+      needsALook: status.state === "complete" && testGapCount(list) > 0,
       stalled: false,
       statusLabel: noTests ? "No tests ran" : status.label,
       detail: noTests
@@ -102,7 +108,10 @@ export function multiReviewTestView({
       runtimeLabel: "Test runtime",
       pendingLabel:
         status.state === "not-started" ? flowPendingLabel("step", status.label) : undefined,
-      statusWord: noTests ? { text: "no tests ran", tone: "muted" } : stepStatusWord(status, false),
+      statusWord: noTests
+        ? { text: "no tests ran", tone: "muted" }
+        : ((status.state === "complete" ? testGapStatusWord(results) : undefined) ??
+          stepStatusWord(status, false)),
       validation: validationChips(run),
       error:
         status.state !== "failed"

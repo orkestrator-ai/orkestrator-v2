@@ -4,7 +4,7 @@ import {
   markScopeResyncing,
   noteAuthoritativeRead,
 } from "@/lib/node-scope/snapshot-sync";
-import { finishedUnreadTabId, renderedUnreadResults } from "@/lib/unread-result-view";
+import { finishedUnreadTab, renderedUnreadResults } from "@/lib/unread-result-view";
 import { act, cleanup } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
@@ -513,10 +513,10 @@ describe("seen means the session's tab is on screen", () => {
     // A plain open of the environment is sent to the finished session's tab,
     // even though the user's last selected tab there is another one.
     expect(
-      finishedUnreadTabId(
-        appCommandStore(environmentStore).getState().getEnvironmentById("env-1")!,
-        [{ id: "tab-b" }, { id: "tab-a" }],
-      ),
+      finishedUnreadTab(appCommandStore(environmentStore).getState().getEnvironmentById("env-1")!, [
+        { id: "tab-b" },
+        { id: "tab-a" },
+      ])?.tabId,
     ).toBe("tab-a");
 
     // Returning with that tab on screen and its finished result rendered clears it.

@@ -117,20 +117,25 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
 
 - Every change to code runs `format:check`, `lint`, `typecheck` and `guards`
   once. A documentation-only change runs `format:check`, `guards` and
-  `tests/unit/docs/instruction-links.test.ts`.
+  `tests/unit/docs/instruction-links.test.ts`, and every test and check its
+  ticket or an agent asks for.
 - Dependencies, lockfiles, `mise.toml`, Turbo, the root `tsconfig.json`, the
   test runner and test setup add `mise run test`.
 - A change to the command contract adds `contract:check` and `contract:ci`.
 - The suites with an `onDemand.when` rule in
-  `.orkestrator-test-scheduler.json` apply as they do for review.
+  `.orkestrator-test-scheduler.json` apply as they do for review. One that the
+  ticket or a step lists by name runs whatever its rule says.
 - Other `packages/protocol` source is traced like any code. It does not add the
   full suite, unlike the plan above.
 - Specs that need a running profile (`e2e/agent-testing/*.spec.ts`,
   `e2e/preview/`) are never run by file. The unit tests beside them are.
 - Tests that run only when an environment variable turns them on (live
   provider, Docker and benchmark files) are never run by file either, and are
-  reported as not covered. A listed file that skips every test blocks the
-  build, so add a new file of this kind to that `runners` entry.
+  reported as not covered. Add a new file of this kind to that `runners` entry
+  in the commit that adds the file. The entry counts for later changes, once it
+  is on the target branch. In the change that adds it the file still runs, and
+  when it skips every test the pull request names it as a
+  [test gap](../architecture/test-step.md#test-gaps).
 - `apps/backend/tests/standalone.test.ts` and `standalone.*.test.ts` start the
   built backend, so their rule runs `mise run build:backend` first:
   `test:files` builds nothing for a backend test.

@@ -41,7 +41,11 @@ import {
 } from "@/components/ui/dialog";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { cn } from "@/lib/utils";
-import { countText, testCommandCount } from "@orkestrator/protocol/test-results";
+import {
+  countText,
+  passedWithoutTests,
+  testCommandCount,
+} from "@orkestrator/protocol/test-results";
 import { ValidationTestTree } from "./ValidationTestTree";
 
 /** Live output cadence while the modal is open on a queued or running command. */
@@ -388,7 +392,7 @@ export function changedTestsSummary(run: ReviewValidationRun): string | null {
   let reportedCounts = 0;
   for (const result of run.results) {
     if (!ids.has(result.id)) continue;
-    const label = result.status === "queued" ? "waiting for capacity" : result.status;
+    const label = result.status === "queued" ? "waiting for capacity" : statusWord(result);
     counts.set(label, (counts.get(label) ?? 0) + 1);
     if (result.testsRun !== undefined) {
       testsRun = (testsRun ?? 0) + result.testsRun;
@@ -404,6 +408,10 @@ export function changedTestsSummary(run: ReviewValidationRun): string | null {
   return `Changed tests: ${parts.join(", ")}${ran}`;
 }
 
+/** A command that exited 0 without running a test is not called a pass. */
+const statusWord = (result: ReviewValidationResult): string =>
+  passedWithoutTests(result) ? "ran no tests" : result.status;
+
 /**
  * A settled command's tests, zeros included, so "0 failed" is said rather than
  * left to be guessed. A command that ran none says so. One whose output gives
@@ -418,6 +426,8 @@ function ResultCounts({
 }) {
   const counted = testCommandCount(result);
   if (counted.kind === "not-run" || (counted.kind === "unknown" && !testFiles)) return null;
+  // Its status says it already.
+  if (counted.kind === "none" && result.status === "passed") return null;
   const parts =
     counted.kind === "counted"
       ? ([
@@ -746,7 +756,7 @@ export function ReviewValidationStatus({
                               ? "starting"
                               : result.status === "queued"
                                 ? "waiting for capacity"
-                                : result.status}
+                                : statusWord(result)}
                           <ResultCounts result={result} testFiles={changedIds.has(result.id)} />
                         </span>
                         <div className="flex shrink-0 items-start">

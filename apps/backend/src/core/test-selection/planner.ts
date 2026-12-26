@@ -8,9 +8,14 @@
  * group: every finished command is a checkpoint.
  */
 import path from "node:path";
-import type { ChangeTestItem, ChangeTestState } from "@orkestrator/protocol/change-tests";
+import {
+  isChangeTestHandoverStep,
+  requiresChangeTests,
+  type ChangeTestItem,
+  type ChangeTestState,
+} from "@orkestrator/protocol/change-tests";
 import type { ReviewValidationPlan } from "@orkestrator/protocol/review-workflow";
-import { matchesAny, type ChangeTestConfig } from "./config.js";
+import { commandRunnerFor, type ChangeTestConfig } from "./config.js";
 import type { ChangeTestScan } from "./scanner.js";
 
 /** Commands one plan may hold (the worker's own bound is 32). */
@@ -20,6 +25,8 @@ export const FILES_PER_COMMAND = 12;
 /** A longer command names its files through a list file instead. */
 export const MAX_INLINE_COMMAND_LENGTH = 700;
 
+/** Bytes of commands one plan may hold (the worker's own bound is 24,000 for the plan). */
+const MAX_PLAN_BYTES = 20_000;
 const MINUTE = 60_000;
 const COMMAND_TIMEOUT_MS = 120 * MINUTE;
 const CHECK_TIMEOUT_MS = 30 * MINUTE;
@@ -54,8 +61,7 @@ function groupFiles(
   const packages = new Map(scan.files.map((file) => [file.file, file.package]));
   const groups = new Map<string, FileGroup>();
   for (const item of items) {
-    const runner = config.runners.find((candidate) => matchesAny(item.target, candidate.files));
-    const template = runner?.command ?? testFilesCommand;
+    const template = commandRunnerFor(item.target, config)?.command ?? testFilesCommand;
     // Without a command of the project's own, `bun test` runs a file from its
     // package, where that package's settings apply.
     const cwd = template ? "." : (packages.get(item.target) ?? ".");
@@ -95,23 +101,46 @@ export function planTestRun(input: {
   const commands: ReviewValidationPlan["commands"] = [];
   const itemsByCommand = new Map<string, string[]>();
   const listFiles: PlannedTestRun["listFiles"] = [];
+  // The project's on-demand rules do not overrule the ticket, nor a suite or a
+  // check a step asked for by name.
+  const strict = requiresChangeTests(state);
+  const always = (item: ChangeTestItem): boolean =>
+    item.ticket === true ||
+    (strict && item.kind !== "file" && isChangeTestHandoverStep(item.addedBy));
   let deferred = 0;
+  let bytes = 0;
   const push = (
     command: string,
     cwd: string,
     settles: ChangeTestItem[],
     options: { weight: 1 | 2; timeoutMs: number; scope: "changed" | "general" },
-  ): void => {
-    if (commands.length >= MAX_PLAN_COMMANDS) {
-      deferred += settles.length;
-      return;
-    }
+  ): boolean => {
     const id = `test-${String(commands.length + 1).padStart(2, "0")}`;
-    commands.push({ id, command, cwd, dependsOn: [], resources: [], ...options });
+    const planned: ReviewValidationPlan["commands"][number] = {
+      id,
+      command,
+      cwd,
+      dependsOn: [],
+      resources: [],
+      ...options,
+      ...(settles.some(always) ? { always: true } : {}),
+    };
+    const size = Buffer.byteLength(JSON.stringify(planned));
+    if (
+      deferred > 0 ||
+      commands.length >= MAX_PLAN_COMMANDS ||
+      (commands.length > 0 && bytes + size > MAX_PLAN_BYTES)
+    ) {
+      deferred += settles.length;
+      return false;
+    }
+    bytes += size;
+    commands.push(planned);
     itemsByCommand.set(
       id,
       settles.map((item) => item.id),
     );
+    return true;
   };
 
   for (const item of items.filter((entry) => entry.kind === "check")) {
@@ -133,20 +162,20 @@ export function planTestRun(input: {
     for (let start = 0; start < group.items.length; start += size) {
       const batch = group.items.slice(start, start + size);
       const paths = batch.map((item) => group.name(item.target));
+      let listFile: PlannedTestRun["listFiles"][number] | undefined;
       let command = group.template.replaceAll("{files}", () => paths.map(quote).join(" "));
       if (command.length > MAX_INLINE_COMMAND_LENGTH && paths.every((file) => !/\s/.test(file))) {
         const file = `${input.listDirectory}/tests-${String(commands.length + 1).padStart(2, "0")}.txt`;
         const fromCwd = path.posix.relative(group.cwd, file);
         command = group.template.replaceAll("{files}", () => `$(cat ${quote(fromCwd)})`);
-        if (commands.length < MAX_PLAN_COMMANDS) {
-          listFiles.push({ path: file, contents: `${paths.join("\n")}\n` });
-        }
+        listFile = { path: file, contents: `${paths.join("\n")}\n` };
       }
-      push(command, group.cwd, batch, {
+      const added = push(command, group.cwd, batch, {
         weight: batch.length > 3 ? 2 : 1,
         timeoutMs: Math.min(COMMAND_TIMEOUT_MS, 15 * MINUTE + batch.length * MINUTE),
         scope: "changed",
       });
+      if (added && listFile) listFiles.push(listFile);
     }
   }
   return {

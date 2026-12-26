@@ -52,10 +52,14 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
   test("build the backend before the tests that start its bundle", () => {
     // `test:files` builds nothing, and a new worktree has no `dist`.
     const files = [...new Glob("apps/backend/tests/standalone*.test.ts").scanSync(root)];
+    // Either by its path or through `startBackend`, whose default entry it is.
     const bundled = files.filter((file) =>
-      readFileSync(path.join(root, file), "utf8").includes("apps/backend/dist/main.js"),
+      /apps\/backend\/dist\/main\.js|\bstartBackend\(/.test(
+        readFileSync(path.join(root, file), "utf8"),
+      ),
     );
     expect(bundled).toContain("apps/backend/tests/standalone.test.ts");
+    expect(bundled).toContain("apps/backend/tests/standalone.lifecycle.test.ts");
     for (const file of bundled) {
       expect({ file, command: runnerOf(file) }).toEqual({
         file,

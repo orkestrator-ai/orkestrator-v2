@@ -11,6 +11,7 @@ import {
 } from "@orkestrator/protocol/backend-instance";
 import { openCaptureFile } from "@orkestrator/protocol/node/command-capture";
 import { isPublicActionResponse, type PublicEnvelope } from "@orkestrator/protocol/public-api";
+import { childEnvironment } from "../../../tests/helpers/child-environment";
 import { runtimeTimeoutTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import { OBSERVING_RECORD_TYPE } from "../src/client/output.js";
 
@@ -630,7 +631,7 @@ export class CliDriver {
     const started = Date.now();
     const child = Bun.spawn([process.execPath, BIN, ...argv], {
       cwd: this.env.ORKESTRATOR_SCENARIO_CWD ?? PACKAGE_ROOT,
-      env: { ...process.env, ...this.env },
+      env: childEnvironment(this.env),
       stdin: options.stdin !== undefined ? new TextEncoder().encode(options.stdin) : "ignore",
       stdout: stdoutCapture.fd,
       stderr: stderrCapture?.fd ?? "pipe",

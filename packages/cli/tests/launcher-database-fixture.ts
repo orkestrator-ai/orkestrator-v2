@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { childEnvironment } from "../../../tests/helpers/child-environment";
 
 /**
  * The launcher's rollback of a service update that migrated the databases.
@@ -178,15 +179,14 @@ export function start(launcher = LAUNCHER, env: Record<string, string> = {}): Ch
   const log = openSync(inData("service.log"), "a");
   const child = spawn(process.execPath, [launcher, dataDir], {
     stdio: ["ignore", log, log],
-    env: {
-      ...process.env,
+    env: childEnvironment({
       ORKESTRATOR_LAUNCHER_RETRY_DELAY_MS: "20",
       ORKESTRATOR_LAUNCHER_CRASH_DELAY_MS: "20",
       ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS: "5000",
       ORKESTRATOR_LAUNCHER_READY_POLL_MS: "20",
       ORKESTRATOR_LAUNCHER_STOP_TIMEOUT_MS: "50",
       ...env,
-    },
+    }),
   });
   closeSync(log);
   running.add(child);

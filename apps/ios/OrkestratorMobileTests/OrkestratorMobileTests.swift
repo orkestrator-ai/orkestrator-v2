@@ -265,6 +265,30 @@ final class ConnectionModelTests: XCTestCase {
         XCTAssertEqual(rootDestination(requiresLaunchSelection: false, activeConnection: nil), .connectionEditor)
     }
 
+    func testSwitchMenuTellsServersOnOneHostApart() async throws {
+        let failed = connection(address: "https://other.example")
+        let desk = connection(address: "https://desk.example")
+        let deskOnOtherPort = connection(address: "https://desk.example:8443")
+        let entries = [desk, deskOnOtherPort].map(SwitchMenuEntry.init)
+
+        XCTAssertEqual(entries.map(\.title), ["desk.example", "desk.example"])
+        XCTAssertEqual(entries.map(\.subtitle), ["https://desk.example", "https://desk.example:8443"])
+        XCTAssertEqual(entries.map(\.id), [desk.id, deskOnOtherPort.id])
+
+        // Choosing an entry opens the server at the address that entry shows.
+        for entry in entries {
+            let model = ConnectionModel(
+                credentialStore: MemoryCredentialStore(
+                    vault: ConnectionVault(activeConnectionID: failed.id, connections: [failed, desk, deskOnOtherPort])
+                ),
+                validator: MockValidator()
+            )
+            _ = try await model.use(connectionID: entry.connection.id.uuidString)
+            XCTAssertEqual(model.activeConnection?.id, entry.id)
+            XCTAssertEqual(model.activeConnection?.address.absoluteString, entry.subtitle)
+        }
+    }
+
     func testUseValidatesBeforeChangingActiveConnection() async throws {
         let first = connection(address: "https://one.example")
         let second = connection(address: "https://two.example")

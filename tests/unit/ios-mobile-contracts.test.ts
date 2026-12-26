@@ -226,6 +226,13 @@ describe("iOS UI and WebKit security contracts", () => {
     expect(source).toContain('Label("Switch saved server", systemImage: "server.rack")');
     expect(source).toContain("try await model.use(connectionID:");
     expect(source).toContain("alternatives: model.vault.connections.filter");
+    // Two saved servers can share a hostname, so each entry also shows its address.
+    expect(source).toContain("ForEach(alternatives.map(SwitchMenuEntry.init))");
+    expect(source).toContain("Button { switchConnection(entry.connection) } label:");
+    expect(source).toContain("Text(entry.title)");
+    expect(source).toContain("Text(entry.subtitle)");
+    expect(source).toContain("var title: String { connection.hostname }");
+    expect(source).toContain("var subtitle: String { connection.address.absoluteString }");
   });
 
   test("connection editor covers secure fields, disabled submission, errors, and cancellation", () => {

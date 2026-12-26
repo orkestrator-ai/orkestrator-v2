@@ -33,7 +33,7 @@ Both are test races, not product defects.
 ## Fix
 
 In `design-canvas-electron-journey.ts`, used by both Electron design specs and
-the 0036 renderer-pairing spec:
+the 0036 renderer-pairing spec (retired 2026-12-26):
 
 - the export step now waits for **File name** to hold a `.orkdes` name (up to
   30 s) before reading it;

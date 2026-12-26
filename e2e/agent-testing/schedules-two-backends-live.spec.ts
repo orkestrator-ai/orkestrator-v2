@@ -55,7 +55,7 @@ import {
   type Project,
   type Status,
 } from "./slash-command-live-support";
-import { pairingPorts } from "./design-renderer-pairing-support";
+import { freeLoopbackPorts } from "./published-backend-support";
 import {
   backendArgsFromCmdline,
   secondBackendArgs,
@@ -194,7 +194,7 @@ test.describe("the Schedules notice with two backends on one data directory", ()
       );
       expect(firstArgs).toContain(dataDir);
       // Random free ports, never the installed app's.
-      const [port] = (await pairingPorts(1)) as [number];
+      const [port] = (await freeLoopbackPorts(1)) as [number];
       const token = randomBytes(32).toString("base64url");
       const scratch = path.join(path.dirname(dataDir), "second-backend");
       for (const directory of ["home", "tmp"]) {

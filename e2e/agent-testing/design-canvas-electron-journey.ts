@@ -144,10 +144,10 @@ export async function openDesignWindow(
   return window;
 }
 
-export type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 /** `command` through the page's own preload, so it reaches the window's active connection. */
-export function pageInvoke(window: Page): Invoke {
+function pageInvoke(window: Page): Invoke {
   return (command, args = {}) =>
     window.evaluate(({ command, args }) => (globalThis as any).orkestrator.invoke(command, args), {
       command,
@@ -157,10 +157,9 @@ export function pageInvoke(window: Page): Invoke {
 
 /**
  * A started local environment of the profile's fixture project, selected in
- * the sidebar. The fixture repository is prepared and added on first use; a
- * later journey in the same window reuses the project.
+ * the sidebar. The fixture repository is prepared and added on first use.
  */
-export async function openFixtureEnvironment(
+async function openFixtureEnvironment(
   window: Page,
   profile: RuntimeProfile,
   name: string,
@@ -197,7 +196,7 @@ export async function openFixtureEnvironment(
 }
 
 /** Reload, then select `environmentName` in the sidebar, expanding its project first. */
-export async function selectEnvironment(
+async function selectEnvironment(
   window: Page,
   projectName: string,
   environmentName: string,
@@ -218,51 +217,29 @@ export async function selectEnvironment(
  * Open, edit, keyboard, export, download and host import, through `window`.
  * Downloads and the host fixture go under `temporaryRoot`; the environment is
  * stopped and deleted at the end of a passing run.
- *
- * `electronApp` is null for an app reached only over CDP: a shipped build
- * whose Node inspect fuse is off, such as a published release in the 0036 (retired)
- * renderer pairing (design-canvas-renderer-pairing-electron.spec.ts). Then the
- * steps that need main skip: the window size, the Save-dialog and open-dialog
- * instrumentation, the window zoom factor around Ctrl/⌘+0, and the download.
- * Every renderer and backend step still runs.
- *
- * `olderRenderer` marks a published renderer that predates renderer fixes
- * and features the journey checks on the way. Both skip for it: the app-wide
- * keyboard shortcuts dialog (#1240, after v2.22.3), and Ctrl/⌘+0 resetting a
- * focused canvas, which App's zoom listener swallowed until the fix 0036 (retired)
- * recorded on 2026-10-22 (v2.22.3 shipped on 2026-10-17). Neither depends on
- * the backend.
  */
 export async function runDesignCanvasJourney({
   electronApp,
   window,
   profile,
   temporaryRoot,
-  olderRenderer = false,
 }: {
-  electronApp: ElectronApplication | null;
+  electronApp: ElectronApplication;
   window: Page;
   profile: RuntimeProfile;
   temporaryRoot: string;
-  olderRenderer?: boolean;
 }): Promise<void> {
   const downloadDir = path.join(temporaryRoot, "downloads");
   const hostDir = path.join(temporaryRoot, "host-designs");
   await mkdir(downloadDir, { recursive: true });
   await mkdir(hostDir, { recursive: true });
-  if (electronApp) {
-    await runMainInstrumentation(electronApp, downloadDir);
-  } else {
-    test.info().annotations.push({ type: "main-process", description: "not reachable (CDP only)" });
-  }
+  await runMainInstrumentation(electronApp, downloadDir);
   const dialogCalls = () =>
-    electronApp
-      ? electronApp.evaluate(
-          () => (globalThis as { __designDialogCalls?: string[] }).__designDialogCalls ?? [],
-        )
-      : Promise.resolve([] as string[]);
+    electronApp.evaluate(
+      () => (globalThis as { __designDialogCalls?: string[] }).__designDialogCalls ?? [],
+    );
   const downloads = () =>
-    electronApp!.evaluate(
+    electronApp.evaluate(
       () => (globalThis as { __designDownloads?: DownloadRecord[] }).__designDownloads ?? [],
     );
 
@@ -328,16 +305,12 @@ export async function runDesignCanvasJourney({
       (element as HTMLElement).focus();
     });
     // The app-wide shortcuts dialog opens over a focused design frame.
-    if (!olderRenderer) {
-      const shortcutsChord = `${process.platform === "darwin" ? "Meta" : "Control"}+Shift+Slash`;
-      await window.keyboard.press(shortcutsChord);
-      await expect(window.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
-      await expect(
-        window.getByRole("textbox", { name: "Search keyboard shortcuts" }),
-      ).toBeFocused();
-      await window.keyboard.press(shortcutsChord);
-      await expect(window.getByRole("dialog", { name: "Keyboard shortcuts" })).toHaveCount(0);
-    }
+    const shortcutsChord = `${process.platform === "darwin" ? "Meta" : "Control"}+Shift+Slash`;
+    await window.keyboard.press(shortcutsChord);
+    await expect(window.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
+    await expect(window.getByRole("textbox", { name: "Search keyboard shortcuts" })).toBeFocused();
+    await window.keyboard.press(shortcutsChord);
+    await expect(window.getByRole("dialog", { name: "Keyboard shortcuts" })).toHaveCount(0);
     const entries = await libraryIds(DESIGN_NAME);
     expect(entries).toHaveLength(1);
     canvasId = entries[0]!.id;
@@ -433,14 +406,10 @@ export async function runDesignCanvasJourney({
     await expect(title).toBeVisible();
 
     // Canvas zoom keys.
-    // The window's zoom factor is main's to read; over CDP only, the page's
-    // CSS width stands in for it (an app zoom change rescales it).
     const appZoom = () =>
-      electronApp
-        ? electronApp.evaluate(({ BrowserWindow }) =>
-            BrowserWindow.getAllWindows()[0]!.webContents.getZoomFactor(),
-          )
-        : window.evaluate(() => globalThis.innerWidth);
+      electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]!.webContents.getZoomFactor(),
+      );
     const appZoomBefore = await appZoom();
     await title.click();
     const zoom0 = await zoomPercent(window);
@@ -479,46 +448,28 @@ export async function runDesignCanvasJourney({
         state.__designKeys!.push([event.key, event.metaKey, event.ctrlKey, event.defaultPrevented]),
       );
     });
-    if (electronApp) {
-      await window.keyboard.press("ControlOrMeta+=");
-      await expect.poll(appZoom).toBeGreaterThan(appZoomBefore);
-      // Press once the canvas has re-measured at the new window zoom.
-      await expect.poll(canvasSize).not.toEqual(sizeBefore);
-    } else {
-      // No zoom factor to compare across Ctrl/⌘+=: move the canvas off 100%
-      // instead, so the reset below is observable.
-      await window.keyboard.press("+");
-      await expect.poll(() => zoomPercent(window)).not.toBe(100);
-    }
+    await window.keyboard.press("ControlOrMeta+=");
+    await expect.poll(appZoom).toBeGreaterThan(appZoomBefore);
+    // Press once the canvas has re-measured at the new window zoom.
+    await expect.poll(canvasSize).not.toEqual(sizeBefore);
     const appZoomed = await appZoom();
     await window.keyboard.press("ControlOrMeta+0");
-    if (olderRenderer) {
-      // Recorded, not asserted: the fix came after this release.
-      await window.waitForTimeout(1_000);
-      test.info().annotations.push({
-        type: "older-renderer-ctrl-0",
-        description: `canvas zoom after Ctrl/Cmd+0: ${await zoomPercent(window)}%`,
+    await expect
+      .poll(() => zoomPercent(window))
+      .toBe(100)
+      .catch(async (error: Error) => {
+        const keys = await window.evaluate(
+          () => (globalThis as { __designKeys?: unknown[] }).__designKeys,
+        );
+        throw new Error(
+          `${error.message}\nwindow keydown (bubble): ${JSON.stringify(keys)}; app zoom ${await appZoom()}`,
+        );
       });
-    } else {
-      await expect
-        .poll(() => zoomPercent(window))
-        .toBe(100)
-        .catch(async (error: Error) => {
-          const keys = await window.evaluate(
-            () => (globalThis as { __designKeys?: unknown[] }).__designKeys,
-          );
-          throw new Error(
-            `${error.message}\nwindow keydown (bubble): ${JSON.stringify(keys)}; app zoom ${await appZoom()}`,
-          );
-        });
-    }
     expect(await appZoom()).toBe(appZoomed);
-    if (electronApp) {
-      await window.keyboard.press("ControlOrMeta+-");
-      await expect.poll(appZoom).toBe(appZoomBefore);
-      // The canvas re-measures after the window zoom settles.
-      await expect.poll(canvasSize).toEqual(sizeBefore);
-    }
+    await window.keyboard.press("ControlOrMeta+-");
+    await expect.poll(appZoom).toBe(appZoomBefore);
+    // The canvas re-measures after the window zoom settles.
+    await expect.poll(canvasSize).toEqual(sizeBefore);
     // At 100% the tall frame's title sits under the toolbar; fit it back in
     // view. Fit is idempotent, so repeat it until the viewport has re-measured.
     await expect(async () => {
@@ -580,23 +531,20 @@ export async function runDesignCanvasJourney({
     ).toBeVisible();
   });
 
-  // The download's save path is set from main (no main over CDP).
-  if (electronApp) {
-    await test.step("download through Electron's download manager", async () => {
-      const committed = (await snapshot(canvasId)).canvas;
-      await window.getByRole("button", { name: "Download orkdes" }).click();
-      const expectedName = `${DESIGN_NAME.replace(/[^a-zA-Z0-9_-]/g, "-")}.orkdes`;
-      await expect
-        .poll(async () => (await downloads()).map((item) => item.state), { timeout: 15_000 })
-        .toEqual(["completed"]);
-      const [download] = await downloads();
-      expect(download).toMatchObject({ filename: expectedName, scheme: "blob:" });
-      const content = await readFile(download!.savePath, "utf8");
-      expect(download!.received).toBe(Buffer.byteLength(content));
-      expect(JSON.parse(content)).toEqual(committed);
-      expect(await dialogCalls()).toEqual([]);
-    });
-  }
+  await test.step("download through Electron's download manager", async () => {
+    const committed = (await snapshot(canvasId)).canvas;
+    await window.getByRole("button", { name: "Download orkdes" }).click();
+    const expectedName = `${DESIGN_NAME.replace(/[^a-zA-Z0-9_-]/g, "-")}.orkdes`;
+    await expect
+      .poll(async () => (await downloads()).map((item) => item.state), { timeout: 15_000 })
+      .toEqual(["completed"]);
+    const [download] = await downloads();
+    expect(download).toMatchObject({ filename: expectedName, scheme: "blob:" });
+    const content = await readFile(download!.savePath, "utf8");
+    expect(download!.received).toBe(Buffer.byteLength(content));
+    expect(JSON.parse(content)).toEqual(committed);
+    expect(await dialogCalls()).toEqual([]);
+  });
 
   await test.step("open a host .orkdes through the in-app host picker", async () => {
     const hostFile = path.join(hostDir, "host-fixture.orkdes");

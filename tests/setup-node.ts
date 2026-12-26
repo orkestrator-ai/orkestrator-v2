@@ -6,6 +6,7 @@ import "./default-test-timeout";
 import "./isolate-git-config";
 import "./isolate-worktree-dir";
 import "./isolate-tmpdir";
+import "./isolate-report-dir";
 import { installBoundedConsoleDiagnostics } from "./bounded-console-diagnostics";
 import { setClaudeLinuxSandboxStatusForTests } from "@orkestrator/protocol/node/claude-linux-sandbox";
 

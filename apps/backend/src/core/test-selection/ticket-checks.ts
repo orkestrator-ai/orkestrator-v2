@@ -27,6 +27,8 @@ export interface TicketChecks {
   refused: TicketCheckNote[];
   /** Lines that name no command, such as something to look at, with the reason. */
   notRunnable: TicketCheckNote[];
+  /** The line that asks for the full test suite in words, without its command. */
+  fullSuite?: string;
   /**
    * The text comes from outside this project's board (a Linear or GitHub
    * issue), where other people write it: its commands are data until the
@@ -341,6 +343,22 @@ function looseChecks(text: string): string[] {
   return body ? [body] : [];
 }
 
+/**
+ * Whether a line asks for the whole test suite in words: "Run the full test
+ * suite". One with a condition or a "not" in it is left for the agent, who
+ * knows whether it applies.
+ */
+function asksForFullSuite(line: string): boolean {
+  return (
+    /\b(?:full|whole|entire|complete)\s+(?:[\w-]+\s+){0,2}(?:test[- ]?)?suite\b|\ball\s+(?:of\s+)?(?:the\s+)?(?:project's\s+)?tests\b|\bevery\s+test\b/i.test(
+      line,
+    ) &&
+    !/\b(?:no|not|never|without|cannot|if|when|unless|only|except|instead|rather|avoid|skip|nightly)\b|n['’]t\b/i.test(
+      line,
+    )
+  );
+}
+
 /** What a line or command is shown as; the whole of it stays recognisable. */
 const shown = (text: string): string => (text.length <= 200 ? text : `${text.slice(0, 199)}…`);
 
@@ -362,7 +380,12 @@ export function ticketNamedChecks(
   const refuse = (text: string, why: string, command?: string): void => {
     if (!refused.has(text)) refused.set(text, { why, ...(command ? { command } : {}) });
   };
+  let fullSuite: string | undefined;
   const leave = (text: string): void => {
+    if (asksForFullSuite(text)) {
+      fullSuite ??= shown(text);
+      return;
+    }
     if (notRunnable.length < MAX_CHECKS) notRunnable.push({ text, why: NO_COMMAND });
   };
   const take = (command: string): void => {
@@ -404,6 +427,7 @@ export function ticketNamedChecks(
     commands: [...commands],
     refused: [...refused].map(([text, note]) => ({ text, ...note })),
     notRunnable,
+    ...(fullSuite ? { fullSuite } : {}),
     ...(options.external ? { external: true as const } : {}),
   };
 }

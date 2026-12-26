@@ -47,6 +47,11 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
     strings(value.missing) &&
     entries(value.directories, "path") &&
     entries(value.since, "headRef") &&
+    (value.rust === undefined || entries(value.rust, "name", "command", "via")) &&
+    (value.setup === undefined || entries(value.setup, "file")) &&
+    (value.indirect === undefined || entries(value.indirect, "file")) &&
+    (value.quotes === undefined || entries(value.quotes, "text")) &&
+    (value.traced === undefined || strings(value.traced)) &&
     ruleSources(value.config) &&
     (value.baseConfig === undefined || ruleSources(value.baseConfig))
   );
@@ -54,7 +59,7 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
 
 export async function scanEnvironmentTests(
   environmentId: string,
-  input: { targetBranch: string; listed: string[]; since: ChangeTestScanInput["since"] },
+  input: Pick<ChangeTestScanInput, "listed" | "since" | "quotes"> & { targetBranch: string },
   context: CommandContext,
 ): Promise<ChangeTestScan> {
   const environment = await context.storage.getEnvironment(environmentId);
@@ -70,6 +75,7 @@ export async function scanEnvironmentTests(
       baseRef: `origin/${validateGitRefName(input.targetBranch, "target branch")}`,
       listed: input.listed,
       since: input.since,
+      ...(input.quotes?.length ? { quotes: input.quotes } : {}),
     }),
     process.env,
     { maxOutputBytes: MAX_SCAN_OUTPUT_BYTES },

@@ -105,6 +105,7 @@ const HANDOVER_RESULT = {
     checks: [],
     testFilesCommand: null,
     fullSuiteCommand: null,
+    fullSuiteRequest: null,
     notCovered: [],
     noTestsReason: null,
   },

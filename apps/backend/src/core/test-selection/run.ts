@@ -25,7 +25,7 @@ import {
 } from "@orkestrator/protocol/review-workflow";
 import { parseReviewPackageReference } from "../review/index.js";
 import { validationPreparation } from "../review/validation-service.js";
-import { checkTestList, earlierResults, listedTestFiles } from "./checker.js";
+import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
 import { parseChangeTestConfig } from "./config.js";
 import { planTestRun, runnableItems } from "./planner.js";
 import type { ChangeTestScan } from "./scanner.js";
@@ -175,11 +175,13 @@ async function startRun(
   current: ChangeTestState,
 ): Promise<ChangeTestAdvance> {
   const { environmentId } = subject;
+  const quotes = quotedRequests(current);
   const scan = await io.invoke<ChangeTestScan>("scan_change_tests", {
     environmentId,
     targetBranch: await subject.targetBranch(),
     listed: listedTestFiles(current),
     since: earlierResults(current),
+    ...(quotes.length > 0 ? { quotes } : {}),
   });
   // Between two runs of one step on one commit the list is already checked.
   const continues =

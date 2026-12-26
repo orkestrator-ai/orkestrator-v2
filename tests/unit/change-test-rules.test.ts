@@ -87,6 +87,19 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
     expect(runnerOf("apps/backend/tests/tmux-socket-owner-live.test.ts")).toContain("test:files");
   });
 
+  test("never ask for the whole suite", () => {
+    // It runs nightly. `package.json`, lockfiles and test setup have rules of their own.
+    for (const { command } of config.suites) expect(command).not.toBe("mise run test");
+  });
+
+  test("add the tests that search the interface's files to a change of one", () => {
+    const added = config.tests
+      .filter(({ when }) => matchesAny("apps/web/src/components/sidebar/EnvironmentItem.tsx", when))
+      .flatMap(({ files }) => files);
+    expect(added).toContain("tests/unit/dark-mode-theme.test.ts");
+    expect(added).toContain("tests/unit/source-guards.test.ts");
+  });
+
   test("name only mise tasks and files that exist", () => {
     const tasks = readFileSync(path.join(root, "mise.toml"), "utf8");
     const commands = [

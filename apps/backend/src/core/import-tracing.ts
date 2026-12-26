@@ -24,8 +24,11 @@ export interface ImportTracer {
   isCodeFile(relative: string): boolean;
   /** A test, or a file that only exists to support tests. */
   isHelperFile(relative: string): boolean;
-  /** The repository files `relative` imports; `incomplete` when a scan cannot see them all. */
-  dependenciesOf(relative: string): { deps: string[]; incomplete: boolean };
+  /**
+   * The repository files `relative` imports, and the `packages` it imports from
+   * outside; `incomplete` when a scan cannot see them all.
+   */
+  dependenciesOf(relative: string): { deps: string[]; incomplete: boolean; packages: string[] };
   dependencyCache: Map<string, { deps: string[]; incomplete: boolean }>;
   /** Bun's transpiler for a `ts` or `tsx` loader. */
   transpilerFor(loader: "ts" | "tsx"): any;
@@ -113,10 +116,12 @@ export function createImportTracer(root: string, req: any, outOfTime: () => bool
 
   const GLOBAL_CHANGE = [
     /(?:^|\/)package\.json$/,
-    /(?:^|\/)(?:bun\.lockb?|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/,
+    /(?:^|\/)(?:bun\.lockb?|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/,
+    /(?:^|\/)pnpm-workspace\.yaml$/,
     /(?:^|\/)tsconfig[^/]*\.json$/,
     /(?:^|\/)bunfig\.toml$/,
-    /(?:^|\/)mise\.toml$/,
+    /(?:^|\/)\.?mise\.toml$/,
+    /(?:^|\/)turbo\.json$/,
     /(?:^|\/)\.env[^/]*$/,
     /(?:^|\/)[^/]*\.config\.[cm]?[jt]s$/,
     /(?:^|\/)tests?\/setup[^/]*$/,
@@ -149,12 +154,13 @@ export function createImportTracer(root: string, req: any, outOfTime: () => bool
   };
   const builtins = new Set<string>(req("node:module").builtinModules ?? []);
   const workspaceNames = [...packageDirectories.keys()];
-  const dependencyCache = new Map<string, { deps: string[]; incomplete: boolean }>();
+  type Dependencies = { deps: string[]; incomplete: boolean; packages: string[] };
+  const dependencyCache = new Map<string, Dependencies>();
 
-  function dependenciesOf(relative: string): { deps: string[]; incomplete: boolean } {
+  function dependenciesOf(relative: string): Dependencies {
     const cached = dependencyCache.get(relative);
     if (cached) return cached;
-    const result = { deps: [] as string[], incomplete: false };
+    const result: Dependencies = { deps: [], incomplete: false, packages: [] };
     dependencyCache.set(relative, result);
     if (!CODE_FILE.test(relative)) return result;
     if (!BunRuntime?.Transpiler || !BunRuntime?.resolveSync) {
@@ -187,6 +193,8 @@ export function createImportTracer(root: string, req: any, outOfTime: () => bool
     for (const { path: specifier } of imports) {
       if (/^(?:execa|cross-spawn|shelljs)(?:\/|$)/.test(specifier)) result.incomplete = true;
       if (/^(?:bun|node):/.test(specifier) || builtins.has(specifier)) continue;
+      const outside = /^(?:@[^/]+\/)?[^./@][^/]*/.exec(specifier)?.[0];
+      if (outside) result.packages.push(outside);
       let resolved: string;
       try {
         resolved = BunRuntime.resolveSync(specifier, directory);

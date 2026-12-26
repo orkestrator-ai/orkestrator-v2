@@ -351,10 +351,13 @@ describe("bounded test diagnostics", () => {
     expect(path.basename(path.dirname(process.env.GIT_CONFIG_GLOBAL ?? ""))).toMatch(
       /^orkestrator-test-git-config-/,
     );
+    // A throwaway suite a test starts must not report into this run's folder.
+    expect(process.env.ORKESTRATOR_TEST_REPORT_DIR).toBeUndefined();
     for (const setup of ["tests/setup.ts", "tests/setup-node.ts"]) {
       const source = await readFile(path.join(root, setup), "utf8");
       expect(source).toContain('import "./isolate-git-config"');
       expect(source).toContain('import "./isolate-worktree-dir"');
+      expect(source).toContain('import "./isolate-report-dir"');
     }
     for (const config of ["apps/web/bunfig.toml", "apps/web-public/bunfig.toml"]) {
       const source = await readFile(path.join(root, config), "utf8");

@@ -16,6 +16,7 @@ import {
 } from "@orkestrator/protocol/change-tests";
 import type { ReviewValidationPlan } from "@orkestrator/protocol/review-workflow";
 import { commandRunnerFor, type ChangeTestConfig } from "./config.js";
+import { filesCommandFits } from "./command-coverage.js";
 import type { ChangeTestScan } from "./scanner.js";
 
 /** Commands one plan may hold (the worker's own bound is 32). */
@@ -47,8 +48,8 @@ const quote = (value: string): string =>
 interface FileGroup {
   template: string;
   cwd: string;
-  /** The path as the command names it. */
-  name: (file: string) => string;
+  /** The words that name a file to the command. */
+  words: (file: string) => string[];
   items: ChangeTestItem[];
 }
 
@@ -58,22 +59,32 @@ function groupFiles(
   config: ChangeTestConfig,
   testFilesCommand: string | null,
 ): FileGroup[] {
-  const packages = new Map(scan.files.map((file) => [file.file, file.package]));
+  const described = new Map(scan.files.map((file) => [file.file, file]));
   const groups = new Map<string, FileGroup>();
   for (const item of items) {
-    const template = commandRunnerFor(item.target, config)?.command ?? testFilesCommand;
-    // Without a command of the project's own, `bun test` runs a file from its
-    // package, where that package's settings apply.
-    const cwd = template ? "." : (packages.get(item.target) ?? ".");
-    const key = `${template ?? "bun"}\0${cwd}`;
+    const file = described.get(item.target);
+    // The project's own rule first, then the command a step handed over where
+    // it is for this file's language, then what the scan read from the project.
+    const template =
+      commandRunnerFor(item.target, config)?.command ??
+      (testFilesCommand && filesCommandFits(testFilesCommand, file) ? testFilesCommand : undefined);
+    const run = template ? undefined : file?.run;
+    // Without any of them `bun test` runs a file from its package, where that
+    // package's settings apply.
+    const cwd = template ? "." : (run?.cwd ?? file?.package ?? ".");
+    const command = template ?? run?.command ?? "bun test {files}";
+    const key = `${command}\0${cwd}`;
     let group = groups.get(key);
     if (!group) {
       group = {
-        template: template ?? "bun test {files}",
+        template: command,
         cwd,
-        name: template
-          ? (file) => file
-          : (file) => `./${cwd === "." ? file : path.posix.relative(cwd, file)}`,
+        words: template
+          ? (target) => [target]
+          : (target) =>
+              described.get(target)?.run?.args ?? [
+                `./${cwd === "." ? target : path.posix.relative(cwd, target)}`,
+              ],
         items: [],
       };
       groups.set(key, group);
@@ -161,9 +172,9 @@ export function planTestRun(input: {
   for (const group of groups) {
     for (let start = 0; start < group.items.length; start += size) {
       const batch = group.items.slice(start, start + size);
-      const paths = batch.map((item) => group.name(item.target));
+      const paths = batch.flatMap((item) => group.words(item.target));
       let listFile: PlannedTestRun["listFiles"][number] | undefined;
-      let command = group.template.replaceAll("{files}", () => paths.map(quote).join(" "));
+      let command = group.template.replaceAll("{files}", () => paths.map(quote).join(" ")).trim();
       if (command.length > MAX_INLINE_COMMAND_LENGTH && paths.every((file) => !/\s/.test(file))) {
         const file = `${input.listDirectory}/tests-${String(commands.length + 1).padStart(2, "0")}.txt`;
         const fromCwd = path.posix.relative(group.cwd, file);

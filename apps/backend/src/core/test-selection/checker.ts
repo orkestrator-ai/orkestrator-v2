@@ -1,10 +1,14 @@
 /**
  * Turns the list an agent handed over into the list that runs.
  *
- * The agent's entries are a claim. This keeps every one of them, adds each
- * test that uses the changed code directly and each suite the project's rules
- * ask for, and records what it could not check. Nothing here runs a test, and
- * an agent has no way to take an added entry off again.
+ * The agent's entries are a claim. This keeps every one of them, adds the
+ * tests the scan found for the change (`selection.ts`) and the tests and suites
+ * the project's rules ask for, and records what it could not check. Nothing
+ * here runs a test, and an agent has no way to take an added entry off again.
+ *
+ * The full suite is only ever on the list because somebody asked for it: the
+ * project's instructions, which a step quotes, the ticket, or the project's
+ * rules file. A long list or a change to shared settings never adds it.
  *
  * A later list (after a repair) extends the earlier one. Results that still
  * hold at the new commit stay; only the rest is marked to run again, each with
@@ -17,6 +21,7 @@
  */
 import {
   CHANGE_TEST_LIMITS,
+  CHANGE_TEST_SOURCE_LABELS,
   isChangeTestHandoverStep,
   isPreExistingChangeTestFailure,
   isRefusedTicketCheck,
@@ -37,13 +42,12 @@ import {
   SCHEDULER_RULES_FILE,
   type ChangeTestConfig,
 } from "./config.js";
+import { commandCovers, filesCommandFits } from "./command-coverage.js";
 import type { ChangeTestScan } from "./scanner.js";
+import { howChosen, RUST_PACKAGES, selectTests, type SelectedTest } from "./selection.js";
 import { leftOutSuiteNote, suiteFailureReason } from "./settle.js";
 import { isCheckCommand, type TicketCheckNote, type TicketChecks } from "./ticket-checks.js";
 import { isRoutineTestCommand } from "./ticket-trust.js";
-
-/** A changed file with more direct tests than this is named as the reason for the list's size. */
-export const WIDELY_USED_TESTS = 25;
 
 const DOCUMENTATION = [
   "**/*.md",
@@ -158,6 +162,11 @@ function carryResults(
       return again(`The branch was rewritten after it ran at ${short(item.headRef)}.`);
     }
     if (item.kind === "file") {
+      const rules = config.tests.filter((rule) => rule.files.includes(item.target));
+      const watched = since.changedFiles.find((file) =>
+        rules.some((rule) => matchesAny(file, rule.when)),
+      );
+      if (watched) return again(`A later commit changed ${watched}, which this test checks.`);
       const affected = since.affected.find((entry) => entry.file === item.target);
       if (!affected) return item;
       if (affected.reason === "shared-settings") {
@@ -209,6 +218,7 @@ function mergeSubmissions(earlier: SubmittedTestList, next: SubmittedTestList): 
     checks: next.checks.length > 0 ? next.checks : earlier.checks,
     testFilesCommand: next.testFilesCommand ?? earlier.testFilesCommand,
     fullSuiteCommand: next.fullSuiteCommand ?? earlier.fullSuiteCommand,
+    fullSuiteRequest: next.fullSuiteRequest ?? earlier.fullSuiteRequest ?? null,
   };
 }
 
@@ -221,6 +231,17 @@ export function listedTestFiles(state: ChangeTestState): string[] {
         list.tests.filter((test) => test.kind === "file").map((test) => test.target),
       ),
     ]),
+  ];
+}
+
+/** The sentences the steps quoted, for the scan to find in the project's instructions. */
+export function quotedRequests(state: ChangeTestState): string[] {
+  return [
+    ...new Set(
+      [state.submission, ...(state.handovers ?? []).map(({ list }) => list)].flatMap(
+        (list) => list?.fullSuiteRequest ?? [],
+      ),
+    ),
   ];
 }
 
@@ -481,7 +502,13 @@ export function checkTestList(input: {
     return item;
   };
 
-  const untraced = changed.filter((file) => !TRACEABLE_CODE.test(file) && OTHER_CODE.test(file));
+  const untraced = changed.filter(
+    (file) =>
+      !TRACEABLE_CODE.test(file) &&
+      OTHER_CODE.test(file) &&
+      !(file.endsWith(".py") && scan.traced?.includes("python")) &&
+      !(file.endsWith(".rs") && scan.traced?.includes("rust")),
+  );
   const described = new Map(scan.files.map((file) => [file.file, file]));
   // A format, lint or type check shows nothing about behaviour, wherever it is listed.
   const isCheck = (command: string): boolean =>
@@ -491,14 +518,27 @@ export function checkTestList(input: {
     commands.find((command) => command && !(strict && (isCheck(command) || isDenied(command)))) ??
     null;
   const suiteCommand = suiteOf(config.fullSuite?.command, submission.fullSuiteCommand);
-  const testSuites = config.suites.filter((rule) => !(strict && isCheck(rule.command)));
+  const fullSuites = new Set(
+    [
+      config.fullSuite?.command,
+      submission.fullSuiteCommand,
+      ...handovers.map(({ list }) => list.fullSuiteCommand),
+    ].flatMap((command) => (command ? [commandKey(command)] : [])),
+  );
+  /** Also as `test:logged -- … -- <command>`, which runs the same suite. */
+  const isFullSuite = (command: string): boolean =>
+    [...fullSuites].some(
+      (full) => commandKey(command) === full || commandKey(command).endsWith(` -- ${full}`),
+    );
   let namedChecks = 0;
   /** Listed files the project has no known way to run. */
   const needsFilesCommand = new Set<string>();
   const leftOut: string[] = [];
   const runnable = (file: string): boolean =>
     commandRunnerFor(file, config) !== undefined ||
-    submission.testFilesCommand !== null ||
+    (submission.testFilesCommand !== null &&
+      filesCommandFits(submission.testFilesCommand, described.get(file))) ||
+    described.get(file)?.run !== undefined ||
     (scan.bunProject && described.get(file)?.runner === "bun");
   const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
     const forbidden = unrunnableReason(file);
@@ -516,6 +556,129 @@ export function checkTestList(input: {
     }
     add("file", file, addedBy, reason);
   };
+
+  /** The entry of the full suite, when somebody asked for it and it has yet to run. */
+  const pendingFullSuite = (): ChangeTestItem | undefined =>
+    items.find(
+      (item) => item.kind === "command" && item.status === "pending" && isFullSuite(item.target),
+    );
+  const fullSuiteRuns = (): boolean => pendingFullSuite() !== undefined;
+
+  /**
+   * The full suite, where the project's instructions or the ticket ask for it.
+   * The sentence that does is shown with it.
+   */
+  function addRequestedSuite(): void {
+    const request = submission.fullSuiteRequest;
+    const listed = items.filter((item) => item.kind === "command" && isFullSuite(item.target));
+    if (ticket?.fullSuite) {
+      const why = `The ticket asks for the full suite: “${ticket.fullSuite}”`;
+      if (suiteCommand) {
+        const item = listed[0] ?? add("command", suiteCommand, "orkestrator", why);
+        item.ticket = true;
+        item.reason = clip(why, limits.reason);
+        notes.push(clip(why, limits.note));
+      } else {
+        notCovered.push(`${why}. It did not run, because no command for it is known.`);
+      }
+    }
+    if (!request) {
+      const by = listed.find((item) => isChangeTestHandoverStep(item.addedBy) && !item.ticket);
+      if (by && !ticket?.fullSuite) {
+        notes.push(
+          `The full suite is on the list because ${CHANGE_TEST_SOURCE_LABELS[by.addedBy]} named it. It quoted no instruction of the project that asks for it.`,
+        );
+      }
+      return;
+    }
+    const file = scan.quotes?.find((quote) => quote.text === request)?.file;
+    const why = file
+      ? `${file} asks for the full suite: “${request}”`
+      : `A step quotes this request for the full suite: “${request}” Orkestrator did not find the sentence in the project's instructions, so it may come from the ticket.`;
+    if (!suiteCommand && listed.length === 0) {
+      notCovered.push(`${why} It did not run, because no command for it is known.`);
+      return;
+    }
+    const by = handovers.find(({ list }) => list.fullSuiteRequest)?.by ?? submittedBy;
+    const item = listed[0] ?? add("command", suiteCommand!, by, why);
+    if (!item.ticket) item.reason = clip(why, limits.reason);
+    notes.push(clip(why, limits.note));
+  }
+
+  /** Tests the project's rules tie to the changed files. */
+  function addRuledTests(): void {
+    const absent = new Set<string>();
+    for (const rule of config.tests) {
+      const match = changed.find((file) => matchesAny(file, rule.when));
+      if (!match) continue;
+      for (const file of rule.files) {
+        if (deleted.has(file)) continue;
+        if (!described.has(file)) absent.add(file);
+        else {
+          addFile(
+            file,
+            "project-rule",
+            rule.reason
+              ? `${rule.reason} (${match})`
+              : `The project runs it when ${match} changes.`,
+          );
+        }
+      }
+    }
+    if (absent.size > 0) {
+      notCovered.push(
+        `The project's test rules name files that are not in the repository: ${names([...absent])}.`,
+      );
+    }
+  }
+
+  /** Cargo runs the tests of a package, so a change adds the packages it is in. */
+  function addRustPackages(): void {
+    const reached = scan.rust ?? [];
+    const withTests = reached.filter((entry) => entry.hasTests);
+    const running = withTests.slice(0, RUST_PACKAGES);
+    for (const entry of running) {
+      const file: ChangeTestScan["files"][number] = {
+        file: entry.via,
+        package: entry.name,
+        runner: "cargo",
+        run: {
+          command: entry.command.replace(/^cd \S+ && /, ""),
+          cwd: /^cd (\S+) && /.exec(entry.command)?.[1] ?? ".",
+          args: [],
+          byDefault: true,
+        },
+      };
+      if (coveringCommand(file, items, config, isFullSuite)) continue;
+      add(
+        "command",
+        entry.command,
+        "orkestrator",
+        entry.dependency
+          ? `The Rust package ${entry.name} uses a dependency that ${entry.via} changes.`
+          : entry.sample
+            ? `${entry.name} stands for its workspace, whose settings change in ${entry.via}.`
+            : `The change edits the Rust package ${entry.name} (${entry.via}).`,
+      );
+    }
+    if (withTests.length > running.length) {
+      notCovered.push(
+        `${withTests.length - running.length} more Rust packages use a dependency the change moves. They are left to a full run.`,
+      );
+    }
+    const runningNames = new Set(running.map((entry) => entry.name));
+    const dependents = new Set(
+      reached
+        .filter((entry) => !entry.dependency && !entry.sample)
+        .flatMap((entry) => entry.dependents)
+        .filter((name) => !runningNames.has(name)),
+    );
+    if (dependents.size > 0 && !fullSuiteRuns()) {
+      notCovered.push(
+        `Rust packages that only depend on the changed ones were not tested: ${names([...dependents])}.`,
+      );
+    }
+  }
 
   // The ticket's own checks come first, whatever else decides the list.
   const refusals = refusedChecks.map(({ text, why, command }) => ({
@@ -593,20 +756,13 @@ export function checkTestList(input: {
       );
     }
   }
+  if (!documentationOnly || strict) addRequestedSuite();
+  const selected = documentationOnly
+    ? { tests: [], left: [] }
+    : selectTests(scan, new Set(config.tests.flatMap((rule) => rule.files)));
   if (!documentationOnly) {
-    const perFile = new Map<string, number>();
-    for (const use of scan.direct) {
-      perFile.set(use.via, (perFile.get(use.via) ?? 0) + 1);
-      addFile(
-        use.file,
-        "orkestrator",
-        use.reason === "changed"
-          ? "The change edits this test."
-          : use.reason === "imports"
-            ? `Uses ${use.via} directly.`
-            : `Reads ${use.via}.`,
-      );
-    }
+    for (const test of selected.tests) addFile(test.file, "orkestrator", test.reason);
+    addRuledTests();
     for (const rule of [...config.suites, ...config.onDemand]) {
       const match = changed.find((file) => matchesAny(file, rule.when));
       if (!match) continue;
@@ -625,55 +781,11 @@ export function checkTestList(input: {
         );
       }
     }
-    if (scan.globalChanges.length > 0 && testSuites.length === 0) {
-      const files = names(scan.globalChanges, 3);
-      const wider = suiteOf(
-        submission.fullSuiteCommand,
-        strict ? config.fullSuite?.command : undefined,
-      );
-      if (wider) {
-        add(
-          "command",
-          wider,
-          "orkestrator",
-          `The change edits shared settings, dependencies or test setup (${files}).`,
-        );
-        notes.push(
-          clip(
-            `The list grew to the full suite because the change edits shared settings, dependencies or test setup: ${files}.`,
-            limits.note,
-          ),
-        );
-      } else {
-        notCovered.push(
-          `The change edits shared settings, dependencies or test setup (${files}), and no full suite command is known to check the rest of the project.`,
-        );
-      }
-    }
-    // The project's own rules decide what shared settings need; say where they
-    // are silent instead of passing over the change.
-    const unruled = scan.globalChanges.filter(
-      (file) =>
-        testSuites.length > 0 &&
-        ![...testSuites, ...config.onDemand].some((rule) => matchesAny(file, rule.when)),
-    );
-    if (unruled.length > 0) {
+    addRustPackages();
+    if (!fullSuiteRuns()) notCovered.push(...selected.left);
+    for (const { file, names: changedNames } of scan.indirect ?? []) {
       notCovered.push(
-        `The change edits shared settings that none of the project's test rules name (${names(unruled, 3)}), so no wider suite was added for them.`,
-      );
-    }
-    const wide = [...perFile]
-      .filter(([, count]) => count > WIDELY_USED_TESTS)
-      .sort((left, right) => right[1] - left[1]);
-    if (wide.length > 0) {
-      notes.push(
-        clip(
-          `The list is long because tests use these changed files directly: ${wide
-            .slice(0, 3)
-            .map(([file, count]) => `${file} (${count} test files)`)
-            .join(", ")}${wide.length > 3 ? ` and ${wide.length - 3} more` : ""}.`,
-          limits.note,
-        ),
+        `${file} changes packages that no package of this project names (${names(changedNames)}), so nothing says which tests use them.`,
       );
     }
   } else {
@@ -772,8 +884,8 @@ export function checkTestList(input: {
     );
   }
 
-  collapseLongList(items, suiteCommand, notes, notCovered);
-  coverBySuite(items, described, config, suiteCommand);
+  shortenLongList(items, notCovered);
+  coverByCommands(items, described, config, isFullSuite);
 
   for (const item of items) {
     if (item.kind !== "file" || !missing.has(item.target)) continue;
@@ -844,7 +956,7 @@ export function checkTestList(input: {
     }
     if (scan.testFileCount === 0) {
       notCovered.push(
-        "Orkestrator found no JavaScript or TypeScript tests to trace in this project, so it could not check the handed-over list.",
+        "Orkestrator found no JavaScript, TypeScript, Python or Rust tests in this project, so it could not check the handed-over list.",
       );
     }
     if (scan.incomplete) {
@@ -930,6 +1042,8 @@ export function checkTestList(input: {
       else delete item.waived;
     }
   }
+  const how = howListed(items, selected.tests);
+  if (how) notes.unshift(clip(how, limits.note));
   const correctionOpen = !named || needsFilesCommand.size > 0;
 
   const {
@@ -939,6 +1053,7 @@ export function checkTestList(input: {
     listGap: _gap,
     listAsked: _asked,
     listProblem,
+    suiteFiles: _size,
     ...rest
   } = input.state;
   const state: ChangeTestState = {
@@ -946,7 +1061,8 @@ export function checkTestList(input: {
     status: "listed",
     headRef: scan.head,
     items,
-    suiteFiles: scan.testFileCount,
+    // Without a test the scan recognises, the size of the suite is unknown.
+    ...(scan.testFileCount > 0 ? { suiteFiles: scan.testFileCount } : {}),
     notes: notes.slice(0, limits.notes),
     notCovered: [...new Set(notCovered)]
       .slice(0, limits.notes)
@@ -966,17 +1082,36 @@ export function checkTestList(input: {
   return { state, config, documentationOnly, ...(problem ? { problem } : {}) };
 }
 
-/** A list past the record's bound becomes the full suite, and says so. */
-function collapseLongList(
-  items: ChangeTestItem[],
-  command: string | null,
-  notes: string[],
-  notCovered: string[],
-): void {
+/** How the tests came onto the list, by who or what put them there. */
+function howListed(items: ChangeTestItem[], found: readonly SelectedTest[]): string | undefined {
+  const tests = items.filter((item) => item.kind !== "check");
+  const parts = (["build", "prepare", "fix"] as const).flatMap((step) => {
+    const count = tests.filter((item) => item.addedBy === step && !item.ticket).length;
+    return count > 0 ? [`${count} named by ${CHANGE_TEST_SOURCE_LABELS[step]}`] : [];
+  });
+  const asked = tests.filter((item) => item.ticket).length;
+  if (asked > 0) parts.unshift(`${asked} named by the ticket`);
+  const own = new Set(
+    tests
+      .filter((item) => item.addedBy === "orkestrator" && !item.ticket)
+      .map(({ target }) => target),
+  );
+  const chosen = found.filter(({ file }) => own.has(file));
+  parts.push(...howChosen(chosen));
+  const rest = own.size - chosen.length;
+  if (rest > 0) parts.push(`${rest} added by Orkestrator for another reason`);
+  const ruled = tests.filter((item) => item.addedBy === "project-rule" && !item.ticket).length;
+  if (ruled > 0) parts.push(`${ruled} by the project's rules`);
+  return parts.length > 0 ? `Where the tests came from: ${parts.join(", ")}.` : undefined;
+}
+
+/** A list past the record's bound keeps the nearest tests, and says so. */
+function shortenLongList(items: ChangeTestItem[], notCovered: string[]): void {
   const files = items.filter((item) => item.kind === "file");
   const over = files.length - CHANGE_TEST_LIMITS.items;
   if (over <= 0) return;
-  // Tests the agent named, edited tests and results already recorded stay.
+  // Tests the agent named, those a rule asks for and results already recorded
+  // stay. The rest was added nearest first.
   const rank = (item: ChangeTestItem): number =>
     item.status !== "pending" ? 0 : item.addedBy !== "orkestrator" ? 1 : 2;
   const dropped = new Set(
@@ -985,47 +1120,49 @@ function collapseLongList(
   for (let index = items.length - 1; index >= 0; index -= 1) {
     if (dropped.has(items[index]!)) items.splice(index, 1);
   }
-  if (command) {
-    if (!items.some((item) => item.kind === "command" && item.target === command)) {
-      items.push({
-        id: `t${Math.max(0, ...items.map((item) => Number(item.id.slice(1)) || 0)) + dropped.size + 1}`,
-        kind: "command",
-        target: command,
-        addedBy: "orkestrator",
-        reason: `The change is used directly by ${files.length} test files, more than a list can hold.`,
-        status: "pending",
-      });
+  notCovered.push(
+    `The change needs more tests than a list holds, so the ${CHANGE_TEST_LIMITS.items.toLocaleString("en-US")} nearest run and ${over} are left to a full run.`,
+  );
+}
+
+/** The waiting command that runs this file anyway. */
+function coveringCommand(
+  file: ChangeTestScan["files"][number],
+  items: readonly ChangeTestItem[],
+  config: ChangeTestConfig,
+  isFullSuite: (command: string) => boolean,
+): ChangeTestItem | undefined {
+  return items.find((item) => {
+    if (item.kind !== "command" || item.status !== "pending") return false;
+    if (config.fullSuite && isFullSuite(item.target)) {
+      return (
+        matchesAny(file.file, config.fullSuite.covers) &&
+        !matchesAny(file.file, config.fullSuite.except)
+      );
     }
-    notes.push(
-      `The list grew to the full suite: ${files.length} test files use the change directly.`,
-    );
-  } else {
-    notCovered.push(
-      `${over} more test files use the change directly, but the list is full and no full suite command is known.`,
-    );
-  }
+    const covers = commandCovers(item.target, file);
+    // A full suite whose text says nothing runs every test, except in a browser.
+    return isFullSuite(item.target)
+      ? (covers ?? ["bun", "python", "cargo"].includes(file.runner))
+      : covers === true;
+  });
 }
 
 /**
- * Files a listed full suite runs anyway are not run on their own as well. Only
+ * Files a listed command runs anyway are not run on their own as well. Only
  * pending files are taken over: a file with a result of its own keeps it.
  */
-function coverBySuite(
+function coverByCommands(
   items: ChangeTestItem[],
   described: ReadonlyMap<string, ChangeTestScan["files"][number]>,
   config: ChangeTestConfig,
-  command: string | null,
+  isFullSuite: (command: string) => boolean,
 ): void {
-  const suite = items.find((item) => item.kind === "command" && item.target === command);
   for (const item of items) {
     if (item.kind !== "file" || item.status !== "pending") continue;
     delete item.coveredBy;
-    if (!suite || suite.status !== "pending") continue;
-    const covered =
-      config.fullSuite?.command === command
-        ? matchesAny(item.target, config.fullSuite.covers) &&
-          !matchesAny(item.target, config.fullSuite.except)
-        : described.get(item.target)?.runner === "bun";
-    if (covered) item.coveredBy = suite.id;
+    const file = described.get(item.target);
+    const command = file && coveringCommand(file, items, config, isFullSuite);
+    if (command) item.coveredBy = command.id;
   }
 }

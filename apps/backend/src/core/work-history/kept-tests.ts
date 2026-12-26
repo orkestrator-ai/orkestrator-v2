@@ -16,6 +16,7 @@ import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import {
   changeTestCheckCommands,
   noTestsReason,
+  passedWithoutTests,
   ranNoTests,
   recordedTestRuns,
   testCommandCountText,
@@ -76,6 +77,7 @@ function keptRun(
       durationMs: whole(command.durationMs),
       ...(isCheck(id, command) ? { check: true } : {}),
       tests: testCommandCountText(command),
+      ...(passedWithoutTests(command) ? { ranNone: true } : {}),
     })),
   };
 }

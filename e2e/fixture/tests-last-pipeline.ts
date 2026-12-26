@@ -66,7 +66,57 @@ export function testsLastPipeline(
   };
 }
 
-/** The same build paused, because a listed file skipped every test in it. */
+/** A finished build whose list holds checks without a pass, one for each common reason. */
+export function gapTestPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const list = changeTests({ rules: "required", status: "finished" });
+  const entry = { addedBy: "orkestrator", headRef: list.headRef! } as const;
+  list.items.push(
+    {
+      ...entry,
+      id: "t4",
+      kind: "command",
+      target: "npm run e2e -- checkout",
+      reason: "The ticket asks for it.",
+      ticket: true,
+      status: "failed",
+      verdict: "undetermined",
+      detail: "Failed: checkout pays with a saved card",
+      gap: "It still failed after one fix, and the cause is unclear: checkout pays with a saved card.",
+      durationMs: 41_000,
+      attempts: 2,
+    },
+    {
+      ...entry,
+      id: "t5",
+      kind: "command",
+      target: "docker compose run --rm migrations",
+      reason: "The ticket asks for it.",
+      ticket: true,
+      status: "unfinished",
+      machineProblem: "The program docker is not installed on this machine.",
+      gap: "The program docker is not installed on this machine.",
+    },
+    ...["apple", "card", "invoice", "transfer"].map((name) => ({
+      ...entry,
+      id: `live-${name}`,
+      kind: "file" as const,
+      target: `tests/live/${name}.test.ts`,
+      reason: "Uses src/totals.ts",
+      status: "skipped" as const,
+      gap: "Every test in this file skipped itself.",
+    })),
+  );
+  return {
+    ...testsLastPipeline(false, stage, at),
+    testRules: "required",
+    changeTests: list,
+  };
+}
+
+/** An older build, paused because a listed file skipped every test in it. */
 export function skippedTestPipeline(
   stage: Stage,
   at: (seconds: number) => string,

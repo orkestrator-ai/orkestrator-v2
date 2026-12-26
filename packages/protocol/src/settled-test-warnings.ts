@@ -12,11 +12,12 @@
  * Browser-safe. See `docs/architecture/test-step.md`.
  */
 import {
-  blockingChangeTestFailures,
-  unsettledChangeTests,
+  openChangeTests,
+  suitePassedWhole,
   type ChangeTestItem,
   type ChangeTestState,
 } from "./change-tests.js";
+import { testGapCount } from "./test-gaps.js";
 
 /** "left to the Test step", "the pipeline's Test step runs them", "tests run later". */
 const LEFT_TO_TEST_STEP =
@@ -92,7 +93,9 @@ export function isSettledByTestStep(
   state: ChangeTestState | undefined,
 ): boolean {
   if (!state || state.status !== "finished") return false;
-  const passed = state.items.filter((item) => item.status === "passed");
+  // A suite whose failed files are listed apart passed only once they have, also
+  // when the cause of a failure is unclear or it is a gap.
+  const passed = state.items.filter((item) => suitePassedWhole(state, item));
   if (passed.length === 0) return false;
   const detail = warning.detail ?? "";
   const said = `${warning.text}\n${detail}`;
@@ -142,8 +145,7 @@ export function isSettledByTestStep(
   // What it does not name, it has to say that it left to the Test step, and the
   // step has to have passed as a whole.
   if (!LEFT_TO_TEST_STEP.test(said)) return false;
-  if (blockingChangeTestFailures(state).length > 0 || unsettledChangeTests(state).length > 0)
-    return false;
+  if (openChangeTests(state).length > 0 || testGapCount(state) > 0) return false;
   if (asksForKind) return true;
   return ABOUT_TESTS.test(text) && has((item) => item.kind !== "check");
 }

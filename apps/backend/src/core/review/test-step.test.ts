@@ -3,9 +3,11 @@ import {
   MULTI_REVIEW_MAX_TEST_REPAIRS,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import { commit, FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
 import { multiReviewStatus } from "../coordinator/index.js";
+import { resetTestStep } from "./test-step.js";
 import {
   ENGINES,
   settled,
@@ -20,6 +22,22 @@ const item = (value: MultiReviewWorkflow, target: string) =>
 const runs = (repo: FakeRepository, target: string) =>
   repo.ran.filter(({ command }) => command.split(" ").includes(target) || command === target)
     .length;
+/** Changes the stored review, as a record an older version wrote would differ. */
+async function mutateReview(
+  { storage, id }: TestedReview,
+  mutation: (workflow: MultiReviewWorkflow) => void,
+): Promise<void> {
+  const record = (await storage.getMultiReviewWorkflow(id))!;
+  const snapshot = record.snapshot as MultiReviewWorkflow;
+  mutation(snapshot);
+  await storage.saveMultiReviewWorkflow(
+    id,
+    snapshot.environmentId,
+    record.version,
+    snapshot,
+    record.revision,
+  );
+}
 const testing = (value: MultiReviewWorkflow) =>
   value.testing?.active === true && value.validationRun?.status === "running";
 
@@ -119,19 +137,15 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
     });
   });
 
-  test.each([
-    ["failed", "failed or gave no result"],
-    ["hangs", "failed or gave no result"],
-    ["skips-itself", "failed or gave no result"],
-  ] as const)("a listed test that %s opens no pull request and says why", async (outcome, why) => {
+  test("a failure the change caused opens no pull request and says why", async () => {
     const repo = repository();
-    repo.outcomes.set("src/app.test.ts", outcome);
+    repo.outcomes.set("src/app.test.ts", "failed");
     await review(repo, { autoPr: true }, async (r) => {
       const done = await r.settle();
       expect(r.prs).toEqual([]);
       expect(r.fixes).toEqual([]);
       expect(done.testing).toMatchObject({ outcome: "blocked" });
-      expect(done.testing!.problem).toContain(why);
+      expect(done.testing!.problem).toContain("failed or gave no result");
       expect(done.testing!.problem).toContain("src/app.test.ts");
       expect(done.autoPrLaunch).toMatchObject({ state: "skipped" });
       expect(done.autoPrLaunch!.message).toContain("src/app.test.ts");
@@ -428,45 +442,49 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
     });
   });
 
-  test("a list that cannot run is what Address Findings is asked to correct", async () => {
+  test("an empty list is what Address Findings is asked to correct, once", async () => {
     const repo = repository([], ["src/app.test.ts"]);
-    await review(repo, { autoPr: true }, async (r) => {
-      const held = await r.settle();
-      expect(held.testing).toMatchObject({ outcome: "blocked" });
-      expect(held.testing!.problem).toContain("The test list is empty");
-      expect(repo.ran).toEqual([]);
-
-      await r.service.address(r.id);
+    await review(repo, AUTO, async (r) => {
       const done = await r.settle();
       expect(r.fixes).toHaveLength(1);
       expect(r.fixes[0]).toContain("The test list is empty");
       expect(r.fixes[0]).not.toContain("did not all pass");
       expect(done.testing).toMatchObject({ outcome: "passed" });
       expect(done.testing!.tests!.listProblem).toBeUndefined();
+      expect(done.testing!.tests!.listGap).toBeUndefined();
       expect(r.prs).toHaveLength(1);
     });
   });
 
-  test("a list that still cannot run after a correction keeps its problem for the next one", async () => {
+  test("a list that is still empty after a correction does not hold the pull request", async () => {
     const repo = repository([]);
     await review(repo, AUTO, async (r) => {
-      const held = await r.settle();
-      // Asked once on its own; the second time the user decides.
-      expect(r.fixes).toHaveLength(1);
-      expect(r.fixes[0]).toContain("The test list is empty");
-      expect(held.testing!.problem).toContain("did not provide it");
-      repo.handovers = [{ list: testList(["src/app.test.ts"]), commit: commit("c") }];
-      await r.service.address(r.id);
       const done = await r.settle();
-      expect(r.fixes[1]).toContain("The test list is empty");
+      expect(r.fixes).toHaveLength(1);
       expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(done.testing!.tests!.listGap).toContain("No step named a test");
+      expect(String(r.prs[0]!.prompt)).toContain("- No step named a test for this change to code.");
     });
   });
 
-  test("findings addressed after a list could not run come with the list's problem", async () => {
+  test("with automatic fixes off nobody is asked for a list, and the review goes on", async () => {
+    const repo = repository([]);
+    await review(repo, { autoPr: true }, async (r) => {
+      const done = await r.settle();
+      expect(r.fixes).toEqual([]);
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(testGapCount(done.testing!.tests)).toBe(1);
+      expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test("a review from before the rules is still held by a list that cannot run", async () => {
     const repo = repository([], ["src/app.test.ts"]);
     await review(repo, { findings: true }, async (r) => {
       await r.settle();
+      await mutateReview(r, (value) => {
+        delete value.testing!.tests!.rules;
+      });
       await r.service.runTests(r.id, false);
       expect((await r.settle()).testing).toMatchObject({ outcome: "blocked", accepted: true });
       await r.service.address(r.id);
@@ -577,18 +595,134 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
     });
   });
 
-  test("retrying a Test step whose runner failed runs only the tests again", async () => {
+  const KINDS = [
+    "passed",
+    "failed-on-target",
+    "unclear",
+    "no-tests",
+    "missing-tool",
+    "hangs",
+    "skips-itself",
+    "never-written",
+    "runner-dies",
+  ] as const;
+  const FIXED_ONCE: readonly string[] = ["unclear", "no-tests", "hangs", "never-written"];
+
+  test.each(KINDS.flatMap((kind) => [true, false].map((auto) => [kind, auto] as const)))(
+    "%s never blocks the review or its pull request (automatic fixes: %p)",
+    async (kind, autoAddressFindings) => {
+      const target = kind === "no-tests" ? "npm test" : "src/app.test.ts";
+      const repo = repository([]);
+      const tests = [
+        {
+          kind: kind === "no-tests" ? ("command" as const) : ("file" as const),
+          target,
+          reason: "Covers it.",
+        },
+      ];
+      // Each repair commits, so every round is a chance for the gap to be sent round again.
+      repo.handovers = [undefined, "b", "c", "d", "e"].map((name) => ({
+        list: testList([], { tests }),
+        ...(name ? { commit: commit(name) } : {}),
+      }));
+      repo.affected = ["1", "b", "c", "d"].map((name) => ({
+        from: commit(name),
+        file: target,
+        via: "src/app.ts",
+      }));
+      if (kind === "never-written") repo.missing = [target];
+      else if (kind === "runner-dies") repo.runnerCrashes = 1_000;
+      else repo.outcomes.set(target, kind);
+      await review(repo, { autoPr: true, autoAddressFindings }, async (r) => {
+        const done = await r.settle();
+        expect(done.error).toBeUndefined();
+        expect(done.testing).toMatchObject({ outcome: "passed" });
+        expect(done.testing!.problem).toBeUndefined();
+        // Settings may ask for one repair of what the target branch broke, as before.
+        const once = FIXED_ONCE.includes(kind) || kind === "failed-on-target";
+        expect(r.fixes).toHaveLength(autoAddressFindings && once ? 1 : 0);
+        const clean = kind === "passed" || kind === "failed-on-target";
+        // A runner that dies takes the lint check with it.
+        const gaps = kind === "runner-dies" ? 2 : 1;
+        expect(testGapCount(done.testing!.tests)).toBe(clean ? 0 : gaps);
+        expect(r.prs).toHaveLength(1);
+        const prompt = String(r.prs[0]!.prompt);
+        expect(prompt.includes(`### ${TESTS_NEED_A_LOOK}`)).toBe(!clean);
+        if (kind === "missing-tool") {
+          expect(runs(repo, target)).toBe(2);
+          expect(prompt).toContain("The tool `pytest` is missing on this machine.");
+        }
+      });
+    },
+  );
+
+  test("a repair for a gap leaves every other one for failures the change caused", async () => {
+    const files = ["src/app.test.ts", "src/other.test.ts"];
+    const repo = repository(files);
+    const names = ["b", "c", "d", "e", "f"];
+    repo.handovers = [
+      { list: testList(files) },
+      ...names.map((name) => ({ list: testList(files), commit: commit(name) })),
+    ];
+    repo.affected = ["1", ...names].map((name) => ({
+      from: commit(name),
+      file: files[1]!,
+      via: "src/app.ts",
+    }));
+    repo.outcomes.set(files[0]!, "unclear");
+    await review(repo, AUTO, async (r) => {
+      await r.until((value) => value.testing?.repairRequested === true);
+      repo.outcomes.set(files[1]!, "failed");
+      const blocked = await r.settle();
+      expect(blocked.testing).toMatchObject({ outcome: "blocked" });
+      expect(blocked.testing!.problem).toContain(files[1]!);
+      expect(blocked.testing!.problem).not.toContain(files[0]!);
+      expect(blocked.testing!.tests!.gapRounds).toBe(1);
+      expect(r.fixes).toHaveLength(1 + MULTI_REVIEW_MAX_TEST_REPAIRS);
+      expect(r.prs).toEqual([]);
+    });
+  });
+
+  test("the user can run a gap's test again, which starts over", async () => {
+    const repo = repository();
+    repo.runnerCrashes = 2;
+    await review(repo, {}, async (r) => {
+      const done = await r.settle();
+      expect(item(done, "src/app.test.ts")!.gap).toContain("The test runner was killed");
+      await r.service.runTests(r.id, false);
+      const again = await r.settle();
+      expect(item(again, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      expect(testGapCount(again.testing!.tests)).toBe(0);
+    });
+  });
+
+  test("a review from before the rules finishes under its own", async () => {
     const repo = repository();
     repo.runnerCrashes = 3;
-    await review(repo, { autoPr: true }, async (r) => {
+    await review(repo, { autoPr: true, findings: true }, async (r) => {
+      expect((await r.settle()).testing!.tests!.rules).toBe("required");
+      await mutateReview(r, (value) => {
+        delete value.testing!.tests!.rules;
+      });
+      await r.service.runTests(r.id, false);
       const failed = await r.settle();
       expect(failed.phase).toBe("failed");
-      expect(failed.testing).toMatchObject({ active: true });
+      expect(failed.testing!.tests!.rules).toBeUndefined();
       await r.service.retry(r.id);
-      const done = await r.settle();
-      expect(r.fixes).toEqual([]);
-      expect(done.testing).toMatchObject({ outcome: "passed" });
-      expect(r.prs).toHaveLength(1);
+      expect((await r.settle()).testing).toMatchObject({ outcome: "passed" });
+    });
+  });
+
+  test("restarting preparation keeps the rules the review started with", async () => {
+    const repo = repository();
+    await review(repo, { findings: true }, async (r) => {
+      const ready = await r.settle();
+      resetTestStep(ready, "prepare");
+      expect(ready.testing).toMatchObject({ order: "after-fixes", tests: { rules: "required" } });
+      expect(ready.testing!.tests!.items).toEqual([]);
+      delete ready.testing!.tests!.rules;
+      resetTestStep(ready, "prepare");
+      expect(ready.testing).toEqual({ order: "after-fixes" });
     });
   });
 

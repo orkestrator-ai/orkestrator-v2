@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { addressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import {
   isSupersededPipelineSession,
+  pipelineRoundsUsed,
   testsRunAfterFixes,
   usesReviewFanout,
   type BuildPipeline,
@@ -29,10 +30,11 @@ import {
   PIPELINE_ADDRESS_FINDINGS_REPORT_KIND,
 } from "@orkestrator/protocol/build-pipeline-address-findings-report";
 import {
-  blockingChangeTestFailures,
   handOverTests,
+  needsChangeTestPass,
   newChangeTestState,
-  unsettledChangeTests,
+  openChangeTests,
+  requiresChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
@@ -53,7 +55,12 @@ import {
   writeEnvironmentReviewArtifact,
 } from "../commands/review.js";
 import { parseReviewPackageReference } from "../review/index.js";
-import { nameItems, requeueForRetry } from "../test-selection/index.js";
+import {
+  buildTicketChecks,
+  nameItems,
+  recordTestGaps,
+  requeueForRetry,
+} from "../test-selection/index.js";
 import {
   advanceChangeTests,
   forgetChangeTestRun,
@@ -99,6 +106,11 @@ export interface BuildPipelineTestStepHost {
     session: PipelineSession,
     label: string,
   ): Promise<void>;
+  /**
+   * Completes a build whose pull request merged with the commit the tests just
+   * ran on, as it may while a resolved conflict is tested. Returns whether it did.
+   */
+  finishMergedPullRequest(pipeline: BuildPipeline): Promise<boolean>;
 }
 
 /** The package of the newest finished test run, or undefined before one. */
@@ -135,6 +147,17 @@ export function forgetTestRun(pipeline: BuildPipeline): void {
 export function restartTestStep(pipeline: BuildPipeline): void {
   forgetTestRun(pipeline);
   requeueEveryTest(pipeline.changeTests);
+}
+
+/** A rewind to an earlier round takes back the later gap rounds, spent ones included. */
+export function rewindGapRounds(state: ChangeTestState | undefined, iteration: number): void {
+  if (!state) return;
+  const kept = (state.gapIterations ?? []).filter((round) => round <= iteration);
+  delete state.gapRounds;
+  delete state.gapIterations;
+  if (kept.length === 0) return;
+  state.gapRounds = kept.length;
+  state.gapIterations = kept;
 }
 
 export class BuildPipelineTestStep {
@@ -223,7 +246,7 @@ export class BuildPipelineTestStep {
   /** Moves the build to the Test step; the next pass checks the list and starts the run. */
   async begin(pipeline: BuildPipeline): Promise<void> {
     await this.stopRun(pipeline);
-    const state = pipeline.changeTests ?? newChangeTestState();
+    const state = pipeline.changeTests ?? newChangeTestState(pipeline.testRules);
     state.attempts = 0;
     state.status = "listed";
     pipeline.changeTests = state;
@@ -270,7 +293,7 @@ export class BuildPipelineTestStep {
     }
     const building = pipeline.phase === "building";
     pipeline.changeTests = handOverTests(
-      pipeline.changeTests,
+      pipeline.changeTests ?? newChangeTestState(pipeline.testRules),
       building ? "build" : "fix",
       handover.testList,
     );
@@ -367,6 +390,7 @@ export class BuildPipelineTestStep {
       archiveRun: (run) => archiveValidationRun(pipeline, run),
       environmentId: pipeline.environmentId,
       round: pipeline.iteration + 1,
+      ticketChecks: buildTicketChecks(pipeline),
       get tests() {
         return pipeline.changeTests;
       },
@@ -396,30 +420,43 @@ export class BuildPipelineTestStep {
     };
   }
 
-  /** Every entry has its result, or none can be had: Verify, or back to Fix. */
+  /**
+   * Every entry has its result, or none can be had: Verify, or back to Fix.
+   * Only what the change has to answer for can stop the build here. Under the
+   * rules for required checks everything else without a pass becomes a gap,
+   * after at most one Fix.
+   */
   private async finish(pipeline: BuildPipeline): Promise<void> {
     const state = pipeline.changeTests!;
     state.status = "finished";
+    if (await this.host.finishMergedPullRequest(pipeline)) return;
+    const strict = requiresChangeTests(state);
+    if (strict) recordTestGaps(state);
     const config = await this.ctx.storage.loadConfig();
     const repairsBroken = addressFindingsPreExistingFailurePolicy(config.global) === "repair";
     const asked = new Set(state.repair?.targets ?? []);
-    const open = unsettledChangeTests(state);
-    const failed = blockingChangeTestFailures(state);
+    const open = openChangeTests(state);
     // Fix has to resolve these however often they come back.
-    const required = [...open, ...failed.filter((item) => item.verdict === "related")];
-    // Fix gets one look at these; what it leaves, Verify judges.
+    const required = open.filter((item) =>
+      strict ? needsChangeTestPass(item) : item.status !== "failed" || item.verdict === "related",
+    );
+    // Fix gets one look at these; what it leaves is a gap, or Verify's to judge.
     const once = [
-      ...failed.filter((item) => item.verdict !== "related"),
+      ...open.filter((item) => !required.includes(item)),
       ...(repairsBroken ? state.items.filter((item) => item.alreadyBroken) : []),
-    ].filter((item) => !asked.has(item.target));
+    ].filter((item) => !asked.has(item.target) || (strict && !item.alreadyBroken));
+    const goOn = async (): Promise<void> => {
+      recordTestGaps(state, true);
+      await this.host.startStage(pipeline, "verify", "verifying");
+    };
     if (required.length === 0 && once.length === 0) {
       delete state.repair;
-      await this.host.startStage(pipeline, "verify", "verifying");
+      await goOn();
       return;
     }
     if (state.repair && state.repair.headRef === state.headRef) {
       if (required.length === 0) {
-        await this.host.startStage(pipeline, "verify", "verifying");
+        await goOn();
         return;
       }
       // Another round on the same commit ends the same way. Resume asks again.
@@ -431,15 +468,24 @@ export class BuildPipelineTestStep {
       await this.ctx.save(pipeline, pipeline.backendRevision);
       return;
     }
-    if (pipeline.iteration >= pipeline.maxIterations) {
+    // A round for gaps alone does not count, but there are no more of them
+    // than of the others.
+    const forGaps =
+      strict && required.length === 0 && once.some((item) => item.alreadyBroken !== true);
+    const spent = forGaps ? (state.gapRounds ?? 0) : pipelineRoundsUsed(pipeline);
+    if (spent >= pipeline.maxIterations) {
       if (required.length === 0) {
-        await this.host.startStage(pipeline, "verify", "verifying");
+        await goOn();
         return;
       }
       await this.ctx.save(pipeline, pipeline.backendRevision);
       throw new Error(
         `Tests still fail or give no result after ${pipeline.maxIterations} fix rounds: ${nameItems(required)}.`,
       );
+    }
+    if (forGaps) {
+      state.gapRounds = (state.gapRounds ?? 0) + 1;
+      state.gapIterations = [...(state.gapIterations ?? []), pipeline.iteration + 1];
     }
     await this.returnToFix(pipeline, state, [...required, ...once]);
   }
@@ -449,6 +495,9 @@ export class BuildPipelineTestStep {
     state: ChangeTestState,
     items: ChangeTestItem[],
   ): Promise<void> {
+    if (requiresChangeTests(state)) {
+      for (const item of items) if (!item.alreadyBroken) item.fixAsked = true;
+    }
     state.repair = {
       headRef: state.headRef!,
       targets: [

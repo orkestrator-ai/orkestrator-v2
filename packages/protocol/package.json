@@ -10,6 +10,7 @@
     "./backend-exit": "./src/backend-exit.ts",
     "./backend-startup": "./src/backend-startup.ts",
     "./change-tests": "./src/change-tests.ts",
+    "./test-gaps": "./src/test-gaps.ts",
     "./test-results": "./src/test-results.ts",
     "./settled-test-warnings": "./src/settled-test-warnings.ts",
     "./pipeline-test-order": "./src/pipeline-test-order.ts",

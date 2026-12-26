@@ -50,9 +50,10 @@ It reads, in this order:
      findings nobody addressed, or whose fixing turn failed or was stopped,
      counts as failed. A cancelled Multi Review is skipped. A record that
      cannot be read counts as failed, never as "none".
-   - A Multi Review whose Test step ended `blocked` only because entries gave no
-     result passes, and the report names them. A failure, a list that could not
-     run or entries still queued do not.
+   - A [test gap](test-step.md#test-gaps) never counts against either: the
+     report names it. A Multi Review from before the rules for required checks
+     that ended `blocked` only because entries gave no result passes the same
+     way. A failure, a list that could not run or entries still queued do not.
 2. **Whether the results are for this commit.** Otherwise a merge check runs
    the tests the newer commits affect. A check belongs to the results it
    continued (`fingerprint`: their commit and run), so when the same workflow
@@ -90,10 +91,15 @@ record.
    existing Resolve step takes over.
 3. It runs the tests through the Test step's own runner
    (`advanceChangeTests`, [test-step.md](test-step.md#running-it)) on a copy of
-   the workflow's list, so only what the new commits affect runs again. No
-   agent can correct the list here, so what Orkestrator finds runs and the rest
-   is a test gap. The results count only when the workspace is still clean and
-   on the commit afterwards; otherwise they are dropped and run again.
+   the workflow's list, so only what the new commits affect runs again. The
+   copy is always judged by the rules for
+   [required checks](test-step.md#required-checks), also when the workflow began
+   before them. No agent can correct the list here, so what Orkestrator finds
+   runs and what the list lacks is a test gap. The check carries what the
+   build's ticket asks to run (`ticketChecks`), so a command the build refused
+   to run is refused here too. The results count only when the workspace is
+   still clean and on the commit afterwards; otherwise they are dropped and run
+   again.
 4. It settles each failure with evidence, one after another:
 
 | The failing test, run again alone | Counts as |
@@ -103,11 +109,18 @@ record.
 | Fails on the target branch too | Not caused by the change: reported |
 | Passes | Unreliable: reported |
 
+5. What lacks a pass without such a failure is a test gap, which holds nothing:
+   no result, a file that skipped itself, a command that ran no tests, a missing
+   tool. A gap the workflow left (`knownGaps`) that fails again with an unclear
+   cause stays one; one that now fails because of the change holds the merge.
+   So does a test the change broke that gives no result afterwards.
+
 A check that ended `failed` stays so until the pull request gets a new commit
 or its workflow new results.
 
 **Holds.** What only keeps the tests from running (uncommitted work, another
-branch checked out, a stopped container, an agent that worked for an hour)
+branch checked out, a stopped container, an agent that worked for an hour, a
+test runner that died before any result)
 says nothing about the change. The check then stays `running` with a `hold` that
 names the reason, and tries again by itself after 5 minutes, doubling up to an
 hour, also across a restart. Nobody is told that the pull request is ready
@@ -133,16 +146,19 @@ coordinator gets a new `pr-ready` or a `pr-tests-failed` notice.
 
 ## The merge report
 
-What the merge leaves open: test gaps, tests that gave no result, unreliable
-tests, failures the target branch has too, and GitHub checks that failed. It is
+What the merge leaves open: test gaps, unreliable tests, failures the target
+branch has too, and GitHub checks that failed. It is
 in a coordinator's merge answer and `pr-merged` notice, and on the merged pull
 request's button in the action bar (`prMergeReport`). None of it holds a merge.
 
 It is written right before the merge is sent and removed when nothing merged
 (`reports.ts`), so it never describes an earlier attempt or commit.
 
-`mergeTestGaps` in `evidence.ts` is the one place that reads gaps: the list's
-`notCovered` and its entries without a result.
+Gaps are read from the record every surface uses
+(`packages/protocol/src/test-gaps.ts`) and take one line, "Tests need a look:
+…". `mergeGapLine` in `evidence.ts` adds only that a list from before the rules
+for required checks, which recorded none, is read by the same rules. What a list
+notes as not covered is no gap.
 
 ## One after another
 
@@ -195,7 +211,7 @@ woken when the pull request can merge. A merge attempt names them too.
 | The existing setting decides | A second setting | The user decided it (2026-12-25): one switch, with its stored value kept |
 | Test gaps do not hold a merge | Ask the user | The user wants no added approval; the report names them |
 | Only direct use makes a target change relevant | Any import distance; always update | Any distance reruns tests for nearly every commit on the target. A break through a longer chain can slip through, which the target branch's own checks show |
-| A repeated failure without evidence from the target branch holds the merge | Merge and report | Nothing shows that the change is innocent |
+| A repeated new failure without evidence from the target branch holds the merge | Merge and report it as a gap | Nothing shows that the change is innocent, and no Fix looked at it. One the workflow already recorded as a gap had its Fix |
 | A check that cannot run holds and tries again by itself | End it as `untested`; refuse until a new commit | `untested` reads as ready to merge, so a coordinator was woken for a merge that could only hold again. Most causes go away by themselves |
 | A failed comparison merges the target in and tests | Merge and report it | The tests answer the question the comparison could not |
 | The comparison reads a temporary copy of the commit when the checkout differs | `git worktree add`; the checkout as it is | A worktree leaves metadata in the user's repository; an agent can have the checkout on other content |

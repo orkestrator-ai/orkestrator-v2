@@ -78,6 +78,7 @@ async function withSupervisor(
       supervisor.assertValidationWorktreeUnchanged(...args),
     remindMissingStageResult: (...args) => supervisor.remindMissingStageResult(...args),
     probeWorktreeOnce: (...args) => supervisor.probeWorktreeOnce(...args),
+    returnToTests: (...args) => supervisor.returnToTests(...args),
   });
   const supervisor = new BuildPipelineSupervisor(
     ctx,

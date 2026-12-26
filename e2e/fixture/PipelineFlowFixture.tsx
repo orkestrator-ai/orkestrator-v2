@@ -19,6 +19,7 @@ import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore"
 import { useKanbanStore } from "../../apps/web/src/stores/kanbanStore";
 import { TEST_STRUCTURED_REVIEW_REPORT } from "../../apps/web/src/components/build-pipeline/structured-review-test-fixture";
 import {
+  gapTestPipeline,
   skippedTestPipeline,
   testsLastPipeline,
   twiceTestedPipeline,
@@ -58,7 +59,8 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  *   "Restart reviewer" with the rewind the real one records.
  * - `tests-last`: a finished build that ran its listed tests after a clean
  *   review; `tests-last-running` is in its Test step after a repair, and
- *   `tests-last-skipped` is paused on a test file that skipped itself;
+ *   `tests-last-skipped` is an older one, paused on a test file that skipped
+ *   itself; `tests-last-gaps` finished with checks that have no pass;
  *   `tests-last-none` needed no test; `tests-last-twice` ran a failing suite
  *   again after a fix.
  * - `error-notice`: a failed pipeline with multi-line diagnostics.
@@ -521,6 +523,7 @@ function scenario(): BuildPipeline {
     return base(testsLastPipeline(name === "tests-last-running", stage, at));
   }
   if (name === "tests-last-skipped") return base(skippedTestPipeline(stage, at));
+  if (name === "tests-last-gaps") return base(gapTestPipeline(stage, at));
   if (name === "tests-last-none") return base(untestedPipeline(stage, at));
   if (name === "tests-last-twice") return base(twiceTestedPipeline(stage, at));
   if (name === "reviewer-rerun") return reviewerRerun();

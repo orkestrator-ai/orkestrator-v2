@@ -1,19 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   blockingChangeTestFailures,
-  handOverTests,
   isChangeTestState,
   newChangeTestState,
   unsettledChangeTests,
-  type ChangeTestState,
-  type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
-import {
-  newReviewValidationRun,
-  type ReviewValidationResult,
-  type ReviewValidationRun,
-  type ReviewValidationTestReport,
-} from "@orkestrator/protocol/review-workflow";
+import type { ReviewValidationTestReport } from "@orkestrator/protocol/review-workflow";
 import {
   checkTestList,
   EMPTY_TEST_LIST_PROBLEM,
@@ -22,130 +14,20 @@ import {
 import { parseChangeTestConfig } from "./config.js";
 import { MAX_INLINE_COMMAND_LENGTH, planTestRun } from "./planner.js";
 import type { ChangeTestScan } from "./scanner.js";
-import { markRunStarted, requeueUnfinished, settleTestRun } from "./settle.js";
-import { relatedFailureReason, summarizeTestResults, unsettledReason } from "./summary.js";
-
-const NO_RULES = { rules: null, scheduler: null };
-
-const A = "a".repeat(40);
-const B = "b".repeat(40);
-
-function scanOf(overrides: Partial<ChangeTestScan> = {}, tests: string[] = []): ChangeTestScan {
-  const direct = overrides.direct ?? [];
-  return {
-    head: A,
-    mergeBase: "0".repeat(40),
-    changedFiles: [{ path: "src/app.ts", deleted: false }],
-    globalChanges: [],
-    testFileCount: 100,
-    browserTestCount: 0,
-    bunProject: true,
-    direct,
-    untested: [],
-    files: [...new Set([...tests, ...direct.map((use) => use.file)])].map((file) => ({
-      file,
-      package: ".",
-      runner: "bun" as const,
-    })),
-    missing: [],
-    directories: [],
-    since: [],
-    config: { rules: null, scheduler: null },
-    incomplete: false,
-    ...overrides,
-  };
-}
-
-function list(files: string[], overrides: Partial<SubmittedTestList> = {}): SubmittedTestList {
-  return {
-    tests: files.map((target) => ({ kind: "file" as const, target, reason: "Covers it." })),
-    checks: ["lint"],
-    testFilesCommand: null,
-    fullSuiteCommand: "all",
-    notCovered: [],
-    noTestsReason: null,
-    ...overrides,
-  };
-}
-
-const handed = (
-  submitted: SubmittedTestList,
-  by: "build" | "fix" = "build",
-  state?: ChangeTestState,
-) => handOverTests(state, by, submitted);
-const targets = (state: ChangeTestState, kind = "file") =>
-  state.items.filter((item) => item.kind === kind).map((item) => item.target);
-const entry = (state: ChangeTestState, target: string) =>
-  state.items.find((item) => item.target === target)!;
-
-/** Runs everything pending, with one outcome per command. */
-function runAll(
-  state: ChangeTestState,
-  scan: ChangeTestScan,
-  outcome: (command: string) => Partial<ReviewValidationResult> = () => ({}),
-  report: (command: string) => ReviewValidationTestReport | undefined = () => undefined,
-): ReviewValidationRun {
-  const planned = planTestRun({
-    state,
-    scan,
-    config: parseChangeTestConfig(scan.config),
-    listDirectory: "lists",
-  })!;
-  const run = newReviewValidationRun(`run-${state.runs.length + 1}`, planned.plan);
-  markRunStarted(state, run, planned.itemsByCommand);
-  run.status = "completed";
-  run.results = run.results.map((result) => ({
-    ...result,
-    status: "passed",
-    exitCode: 0,
-    durationMs: 1_000,
-    ...outcome(result.command),
-  }));
-  const reports = new Map<string, ReviewValidationTestReport>();
-  for (const result of run.results) {
-    const found = report(result.command);
-    if (found) reports.set(result.id, found);
-  }
-  settleTestRun(state, run, reports);
-  return run;
-}
-
-function report(
-  files: Record<string, "passed" | "failed" | "skipped">,
-  overrides: Partial<ReviewValidationTestReport> = {},
-): ReviewValidationTestReport {
-  const tests = Object.entries(files).map(([file, status]) => ({
-    file,
-    groups: [],
-    name: `${file} case`,
-    status,
-    durationMs: 5,
-    runner: "junit",
-  }));
-  const count = (status: string) => tests.filter((one) => one.status === status).length;
-  return {
-    resultId: "",
-    status: "passed",
-    summary: {
-      passed: count("passed"),
-      failed: count("failed"),
-      skipped: count("skipped"),
-      source: "junit",
-    },
-    tests,
-    omitted: 0,
-    verdicts: tests
-      .filter((one) => one.status === "failed")
-      .map((one) => ({
-        file: one.file,
-        name: one.name,
-        outcome: "failed",
-        verdict: "related",
-        reasons: ["imports-changed-code"],
-      })),
-    ...overrides,
-  };
-}
+import { requeueUnfinished } from "./settle.js";
+import { blockingFailureReason, summarizeTestResults, unsettledReason } from "./summary.js";
+import {
+  A,
+  B,
+  entry,
+  handed,
+  list,
+  NO_RULES,
+  report,
+  runAll,
+  scanOf,
+  targets,
+} from "./test-selection-test-support.js";
 
 describe("checking a handed-over list", () => {
   test("adds an omitted test that uses the change directly, and an agent cannot take it off", () => {
@@ -192,25 +74,6 @@ describe("checking a handed-over list", () => {
     // With nothing to run, a reason never passes, whether or not the project has tests.
     expect(checkTestList({ state: asked, scan }).problem).toBe(EMPTY_TEST_LIST_PROBLEM);
     expect(checkTestList({ state: asked, scan: scanOf() }).problem).toBe(EMPTY_TEST_LIST_PROBLEM);
-  });
-
-  test("where nobody can correct the list, what was found runs and the rest is a gap", () => {
-    const changedFiles = ["src/app.ts", "app/main.py"].map((path) => ({ path, deleted: false }));
-    const direct = [{ file: "src/a.test.ts", via: "src/app.ts", reason: "imports" as const }];
-    const state = newChangeTestState();
-    const found = checkTestList({
-      state,
-      scan: scanOf({ changedFiles, direct }),
-      nobodyCorrects: true,
-    });
-    expect(found.problem).toBeUndefined();
-    expect(targets(found.state)).toEqual(["src/a.test.ts"]);
-    expect(found.state.notCovered[0]).toContain("none is known for app/main.py");
-    const none = checkTestList({ state, scan: scanOf({ changedFiles }), nobodyCorrects: true });
-    expect(none.problem).toBeUndefined();
-    expect(none.state.notCovered[0]).toBe(
-      "Orkestrator found no test it could run for this change.",
-    );
   });
 
   test("a reason does not cover code nobody can trace, unless a project rule names it", () => {
@@ -440,7 +303,7 @@ describe("recording a run", () => {
     expect(entry(state, "src/a.test.ts").status).toBe("passed");
     expect(entry(state, "src/b.test.ts")).toMatchObject({ status: "failed", verdict: "related" });
     expect(entry(state, "src/c.test.ts").status).toBe("skipped");
-    expect(relatedFailureReason(state)).toContain("src/b.test.ts");
+    expect(blockingFailureReason(state)).toContain("src/b.test.ts");
     expect(summarizeTestResults(state)).toMatchObject({
       outcome: "unfinished",
       skippedThemselves: ["src/c.test.ts"],

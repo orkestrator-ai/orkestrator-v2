@@ -17,6 +17,12 @@ export {
   type CheckedTestList,
 } from "./checker.js";
 export { parseChangeTestConfig, type ChangeTestConfig } from "./config.js";
+export { recordGap, recordTestGaps } from "./gaps.js";
+export {
+  MISSING_TOOL_LIMITATION,
+  missingToolLimitation,
+  NO_TESTS_LIMITATION,
+} from "./missing-tool.js";
 export { planTestRun, runnableItems, type PlannedTestRun } from "./planner.js";
 export type { ChangeTestScan, ChangeTestScanInput } from "./scanner.js";
 export {
@@ -27,8 +33,14 @@ export {
   settleTestRun,
 } from "./settle.js";
 export {
+  buildTicketChecks,
+  isCheckCommand,
+  type TicketCheckNote,
+  type TicketChecks,
+} from "./ticket-checks.js";
+export {
   nameItems,
-  relatedFailureReason,
+  blockingFailureReason,
   summarizeTestResults,
   unsettledReason,
 } from "./summary.js";

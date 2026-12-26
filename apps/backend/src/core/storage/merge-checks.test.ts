@@ -20,6 +20,7 @@ function check(id: string, change: Partial<MergeCheckRecord> = {}): MergeCheckRe
     round: 1,
     tests: finishedTests([testItem("src/app.test.ts")]),
     withoutList: "No agent takes part.",
+    knownGaps: [],
     settled: [],
     passOnTarget: [],
     errors: 0,

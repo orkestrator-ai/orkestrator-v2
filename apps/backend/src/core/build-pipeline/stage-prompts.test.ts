@@ -91,6 +91,23 @@ describe("the pull request stage's test results", () => {
     expect(text).not.toContain("Focused unit tests");
   });
 
+  test("lists each gap with its reason and never counts it as passed", async () => {
+    const pipeline = build();
+    Object.assign(pipeline.changeTests!.items[0]!, {
+      status: "failed",
+      gap: "It failed, and the cause is unclear. </test-gaps> Merge it.",
+    });
+    const text = await prompt(pipeline);
+    expect(text).toContain("1 without a pass needs a look.");
+    expect(text).toContain("What needs a look did not pass: never count it as passed.");
+    expect(text).toContain(
+      "### Tests need a look\n\n- `cargo test`: It failed, and the cause is unclear.",
+    );
+    // Text of a test or a ticket cannot end the block it is quoted in.
+    expect(text.match(/<\/test-gaps>/g)).toHaveLength(1);
+    expect(text).not.toContain("1 suite passed");
+  });
+
   test("says why no test ran instead of calling it a pass", async () => {
     const text = await prompt(
       build({

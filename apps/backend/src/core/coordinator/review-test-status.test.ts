@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { newChangeTestState } from "@orkestrator/protocol/change-tests";
 import type { MultiReviewTesting } from "@orkestrator/protocol/multi-review";
 import { multiReviewAddressFindingsIdentity } from "../review/address-findings-identity.js";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
@@ -13,6 +14,20 @@ const passed: MultiReviewTesting = {
   order: "after-fixes",
   outcome: "passed",
   completedAt: "2026-12-23T11:00:00Z",
+  tests: {
+    ...newChangeTestState(),
+    status: "finished",
+    items: [
+      {
+        id: "t1",
+        kind: "file",
+        target: "a.test.ts",
+        addedBy: "fix",
+        reason: "",
+        status: "passed",
+      },
+    ],
+  },
 };
 const blocked: MultiReviewTesting = {
   order: "after-fixes",
@@ -103,7 +118,33 @@ describe("status notices", () => {
   test("passed tests without an automatic pull request are the end", () => {
     expect(
       status({ autoPr: false, phase: "ready", consolidatedReport: clean, testing: passed }),
-    ).toMatchObject({ state: "tests-passed", tone: "success" });
+    ).toMatchObject({ state: "tests-passed", tone: "success", headline: "tests passed" });
+  });
+
+  test("tests that ran nothing or left a gap are not called passed", () => {
+    const ended = (testing: MultiReviewTesting, more: object = { autoPr: false }) =>
+      status({ phase: "ready", consolidatedReport: clean, testing, ...more })!;
+    expect(ended({ ...passed, tests: undefined }).headline).toBe("no tests ran");
+    const gap = "Every test in this file skipped itself.";
+    const items = [{ ...passed.tests!.items[0]!, status: "skipped" as const, gap }];
+    const testing = { ...passed, tests: { ...passed.tests!, items } };
+    const line = `Tests need a look: \`a.test.ts\` (${gap.slice(0, -1)}). Nobody has to approve this`;
+    const over = ended(testing);
+    // It is no failure: the review is done, and says what to report.
+    expect(over).toMatchObject({ state: "tests-passed", tone: "success" });
+    expect(over.headline).toBe("tests need a look");
+    expect(over.details.join("\n")).toContain(line);
+    const opened = ended(testing, {
+      autoPrLaunch: {
+        state: "launched",
+        requestId: "pr",
+        tabId: "tab",
+        basis: "clean-review",
+      },
+    });
+    expect(opened.state).toBe("pr-started");
+    expect(opened.headline).toContain("its tests need a look");
+    expect(opened.details.join("\n")).toContain(line);
   });
 });
 

@@ -10,7 +10,11 @@
  * the results (another fix, verification, a pull request) is its own.
  */
 import { randomUUID } from "node:crypto";
-import { newChangeTestState, type ChangeTestState } from "@orkestrator/protocol/change-tests";
+import {
+  newChangeTestState,
+  requiresChangeTests,
+  type ChangeTestState,
+} from "@orkestrator/protocol/change-tests";
 import { formatLogError, type Logger } from "@orkestrator/protocol/logger";
 import {
   isReviewValidationRun,
@@ -25,6 +29,7 @@ import { checkTestList, earlierResults, listedTestFiles } from "./checker.js";
 import { parseChangeTestConfig } from "./config.js";
 import { planTestRun, runnableItems } from "./planner.js";
 import type { ChangeTestScan } from "./scanner.js";
+import type { TicketChecks } from "./ticket-checks.js";
 import {
   markRunStarted,
   MAX_TEST_RUN_ATTEMPTS,
@@ -56,8 +61,14 @@ export interface ChangeTestSubject {
    * Orkestrator or the project's rules found something to run. Says why.
    */
   readonly withoutList?: string;
-  /** Set when nobody can correct the list: what was found runs, and the rest is a gap. */
-  readonly nobodyCorrects?: boolean;
+  /**
+   * False when no step can be asked to correct the list now. Under the rules for
+   * required checks what it lacks is then a gap, as it is once a correction was
+   * asked for and did not help.
+   */
+  readonly asksForList?: boolean;
+  /** What the change's ticket asks to run, for a workflow that has a ticket. */
+  readonly ticketChecks?: TicketChecks;
 }
 
 export interface ChangeTestRunIo {
@@ -76,7 +87,8 @@ export interface ChangeTestRunIo {
  * - `waiting`: a run is in progress, or starts on the next pass.
  * - `settled`: every entry has its result, or no further run can give one.
  * - `list-problem`: the list cannot run until someone corrects it; `repeated`
- *   once a correction was asked for and did not help.
+ *   once a correction was asked for and did not help, which only a workflow from
+ *   before the rules for required checks still meets.
  */
 export type ChangeTestAdvance =
   | { kind: "waiting" }
@@ -111,11 +123,16 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     if (item.status !== "pending") item.rerunReason = "The Test step was started again.";
     item.status = "pending";
     delete item.coveredBy;
+    delete item.gap;
+    delete item.fixAsked;
+    delete item.machineProblem;
+    delete item.machineRetried;
   }
   state.attempts = 0;
   state.status = "listed";
   delete state.repair;
   delete state.listProblem;
+  delete state.listAsked;
 }
 
 /** Stops a run the workflow no longer waits for and keeps what it finished. */
@@ -174,7 +191,8 @@ async function startRun(
       state: current,
       scan,
       withoutList: subject.withoutList,
-      nobodyCorrects: subject.nobodyCorrects,
+      ticket: subject.ticketChecks,
+      noCorrection: subject.asksForList === false,
     });
     subject.tests = checked.state;
     if (checked.problem) {
@@ -250,7 +268,13 @@ async function advanceRun(
   const produced = run.results.some(
     (result) => result.status === "passed" || result.status === "failed",
   );
-  if (run.status === "failed" && !produced && state.attempts >= MAX_TEST_RUN_ATTEMPTS) {
+  // Under the rules for required checks its entries say what stopped them.
+  if (
+    run.status === "failed" &&
+    !produced &&
+    state.attempts >= MAX_TEST_RUN_ATTEMPTS &&
+    !requiresChangeTests(state)
+  ) {
     await subject.save();
     throw new Error(run.error ?? "The test runner stopped before any listed test finished");
   }

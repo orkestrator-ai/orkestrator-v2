@@ -47,7 +47,7 @@ export function FlowInspectorHeader({
           "shrink-0 rounded-full border px-2 py-px text-[11px]",
           node.stalled && node.state === "running"
             ? "border-amber-500/30 bg-amber-500/8 text-amber-500"
-            : PILL_CLASS[face],
+            : PILL_CLASS[node.needsALook ? "paused" : face],
         )}
       >
         {node.statusLabel}

@@ -140,7 +140,7 @@ const MAX_TEXT_LENGTH = 8_192;
 export const CHANGED_TESTS_NOTE_NO_PLAN =
   "This package has no validation plan, so no command was scoped to the change's own tests.";
 export const CHANGED_TESTS_NOTE_NONE_PLANNED =
-  "The validation plan scoped no command to the change's own tests; read their result from the full suites.";
+  "The validation plan scoped no command to the change's own tests. Read the result of each command that ran; a suite that is not listed did not run.";
 export const CHANGED_TESTS_NOTE_UNMATCHED =
   "The recorded validation does not line up with the plan, so the changed tests' commands could not be identified.";
 

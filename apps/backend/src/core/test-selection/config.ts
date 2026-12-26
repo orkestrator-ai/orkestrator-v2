@@ -172,6 +172,21 @@ export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeT
   }
 }
 
+/**
+ * How the project runs this test file: the first runner for it with a command.
+ * A file only gets here when no rule that counts leaves it out, so a null one
+ * is passed over.
+ */
+export function commandRunnerFor(
+  file: string,
+  config: ChangeTestConfig,
+): (ChangeTestRunner & { command: string }) | undefined {
+  return config.runners.find(
+    (runner): runner is ChangeTestRunner & { command: string } =>
+      runner.command !== null && matchesAny(file, runner.files),
+  );
+}
+
 const globs = new Map<string, Bun.Glob>();
 
 export function matchesAny(file: string, patterns: readonly string[]): boolean {

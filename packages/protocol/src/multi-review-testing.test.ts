@@ -183,6 +183,30 @@ describe("a Multi Review's Test step", () => {
     expect(
       multiReviewTestStepText({ testing: testing({ outcome: "passed", tests, history }) }),
     ).toBe("Tests passed. 46 tests passed, 0 failed, 1 skipped. 1 suite passed. 90 seconds.");
+    const gap = "It failed, and the cause is unclear.";
+    expect(
+      multiReviewTestStepText({
+        testing: testing({
+          outcome: "passed",
+          tests: { ...tests, items: [{ ...tests.items[0]!, status: "failed", gap }] },
+          history,
+        }),
+      }),
+    ).toBe(
+      "Tests need a look. 46 tests passed, 0 failed, 1 skipped. 1 without a pass needs a look. 90 seconds.",
+    );
+    expect(
+      multiReviewTestStepText({
+        testing: testing({
+          outcome: "passed",
+          tests: {
+            ...tests,
+            noTestsReason: "Only a rename.",
+            items: [{ ...tests.items[0]!, kind: "check", runId: undefined, commandId: undefined }],
+          },
+        }),
+      }),
+    ).toBe("No tests ran. 1 check passed. Why no test ran: Only a rename.");
     expect(
       multiReviewTestStepText({ testing: testing({ outcome: "blocked", problem: "One failed." }) }),
     ).toBe("Tests are not passing. One failed.");

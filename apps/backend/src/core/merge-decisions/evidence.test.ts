@@ -7,7 +7,7 @@ import { interactiveAddressFindingsAutoPrSkipMessage } from "../review/index.js"
 import { review } from "../work-history/test-support.js";
 import {
   buildPipelineEvidence,
-  mergeTestGaps,
+  mergeGapLine,
   multiReviewEvidence,
   readPipelineEvidence,
 } from "./evidence.js";
@@ -70,7 +70,9 @@ describe("a Multi Review", () => {
     });
     const gap = evidence({ phase: "ready", testing: withItem("unfinished") })!;
     expect(gap).toMatchObject({ status: "passed", headSha: sha("a") });
-    expect(mergeTestGaps(gap.tests)).toEqual(["`b.test.ts` gave no result."]);
+    expect(mergeGapLine(gap.tests, 300)).toBe(
+      "Tests need a look: `b.test.ts` (It gave no result).",
+    );
     // A run someone stopped, and a list nobody could run, are no results at all.
     expect(evidence({ phase: "ready", testing: withItem("pending") })).toMatchObject({
       status: "failed",
@@ -78,6 +80,25 @@ describe("a Multi Review", () => {
     expect(
       evidence({ phase: "ready", testing: withItem("unfinished", { listProblem: "Empty." }) }),
     ).toMatchObject({ status: "failed" });
+  });
+
+  test("under the rules for required checks its own outcome counts", () => {
+    const strict = (outcome: "passed" | "blocked", change = {}) =>
+      evidence({
+        phase: "ready",
+        testing: {
+          ...testing,
+          tests: finishedTests([testItem("b.test.ts", { status: "unfinished", ...change })], {
+            rules: "required",
+          }),
+          outcome,
+        },
+      });
+    // Gaps never block a review there, so whatever did is no gap.
+    expect(strict("blocked")).toMatchObject({ status: "failed" });
+    const passed = strict("passed", { gap: "No browser." })!;
+    expect(passed).toMatchObject({ status: "passed", headSha: sha("a") });
+    expect(mergeGapLine(passed.tests, 300)).toBe("Tests need a look: `b.test.ts` (No browser).");
   });
 
   test("findings that are still being fixed, or whose fix did not finish, hold the merge", () => {
@@ -169,13 +190,53 @@ describe("the newest work decides", () => {
   });
 });
 
-test("gaps are what the list names as not covered and what gave no result, once each", () => {
-  expect(mergeTestGaps(undefined)).toEqual([]);
-  expect(
-    mergeTestGaps(
-      finishedTests([testItem("a.test.ts"), testItem("b.test.ts", { status: "unfinished" })], {
-        notCovered: ["The installer.", "The installer."],
+test("a merge check learns what the build's ticket asks to run, and whether outsiders wrote it", () => {
+  const checks = (change: Parameters<typeof buildPipelineRecord>[0]) =>
+    buildPipelineEvidence(
+      buildPipelineRecord({
+        taskSnapshot: {
+          title: "Build it",
+          description: "## Checks\n\n- `bun run e2e`",
+          acceptanceCriteria: "",
+          comments: [],
+          images: [],
+        },
+        changeTests: finishedTests([testItem("a.test.ts")], { rules: "required" }),
+        ...change,
       }),
-    ),
-  ).toEqual(["`b.test.ts` gave no result.", "The installer."]);
+    ).ticketChecks;
+  expect(checks({})).toEqual({ commands: ["bun run e2e"], refused: [], notRunnable: [] });
+  expect(
+    checks({ source: { type: "linear", issueId: "issue-1", issueIdentifier: "ENG-1" } }),
+  ).toMatchObject({ commands: ["bun run e2e"], external: true });
+  // A list from before those rules never read its ticket.
+  expect(checks({ changeTests: finishedTests([testItem("a.test.ts")]) })).toBeUndefined();
+});
+
+describe("test gaps", () => {
+  const unfinished = testItem("b.test.ts", { status: "unfinished" });
+
+  test("are the recorded ones", () => {
+    const strict = (item: typeof unfinished, change = {}) =>
+      mergeGapLine(finishedTests([item], { rules: "required", ...change }), 300);
+    expect(mergeGapLine(undefined, 300)).toBeUndefined();
+    expect(strict({ ...unfinished, gap: "No browser." })).toBe(
+      "Tests need a look: `b.test.ts` (No browser).",
+    );
+    expect(strict(testItem("a.test.ts"), { listGap: "No step named a test." })).toBe(
+      "Tests need a look: No step named a test.",
+    );
+    // What a list only notes as left out is no gap.
+    expect(strict(testItem("a.test.ts"), { notCovered: ["The installer."] })).toBeUndefined();
+  });
+
+  test("of an older list are read by the same rules, and its record stays as it is", () => {
+    const tests = finishedTests([
+      unfinished,
+      testItem("c.test.ts", { status: "failed", verdict: "related" }),
+    ]);
+    const before = structuredClone(tests);
+    expect(mergeGapLine(tests, 300)).toBe("Tests need a look: `b.test.ts` (It gave no result).");
+    expect(tests).toEqual(before);
+  });
 });

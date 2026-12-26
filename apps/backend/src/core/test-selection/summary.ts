@@ -5,10 +5,15 @@ import {
   countChangeTests,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
+  requiresChangeTests,
+  suitePassedWhole,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { testGapCount, testGapGroups } from "@orkestrator/protocol/test-gaps";
+import { noTestsReason } from "@orkestrator/protocol/test-results";
+import { UNKNOWN_COUNT } from "./settle.js";
 
 /** Entries of one kind a prompt spells out before it counts the rest. */
 const SHOWN = 40;
@@ -36,16 +41,26 @@ export function unsettledReason(state: ChangeTestState | undefined): string | un
   return `${open.length} listed ${open.length === 1 ? "entry" : "entries"} did not run or did not finish: ${nameItems(open)}.`;
 }
 
-/** Failures tied to the change by its own code; Verify cannot pass over them. */
-export function relatedFailureReason(state: ChangeTestState): string | undefined {
-  const failed = blockingChangeTestFailures(state).filter((item) => item.verdict === "related");
+/**
+ * Failures Verify cannot pass over: every one that is neither on the target
+ * branch already nor recorded as a gap, or, in a build from before checks were
+ * required, those tied to the change by its own code.
+ */
+export function blockingFailureReason(state: ChangeTestState): string | undefined {
+  const blocking = blockingChangeTestFailures(state);
+  if (requiresChangeTests(state)) {
+    return blocking.length > 0
+      ? `${blocking.length} listed ${blocking.length === 1 ? "entry" : "entries"} failed, and nothing shows that the change is not the cause: ${nameItems(blocking)}.`
+      : undefined;
+  }
+  const failed = blocking.filter((item) => item.verdict === "related");
   return failed.length > 0
     ? `${failed.length} listed ${failed.length === 1 ? "entry fails" : "entries fail"} in code this change touches: ${nameItems(failed)}.`
     : undefined;
 }
 
 export interface TestResultSummary {
-  outcome: "passed" | "failed" | "unfinished" | "no-tests";
+  outcome: "passed" | "passed-with-gaps" | "failed" | "unfinished" | "no-tests";
   size: string;
   counts: ReturnType<typeof countChangeTests>;
   commit?: string;
@@ -55,10 +70,16 @@ export interface TestResultSummary {
   /** The evidence says the change did not cause it: it passed on a retry, or reaches no changed code. */
   notCausedByChange: string[];
   didNotFinish: string[];
-  /** Files whose every test skipped itself: nothing ran, so they block like the rest. */
+  /** Files whose every test skipped itself, so nothing in them was tested. */
   skippedThemselves: string[];
+  /** Entries without a pass that hold nothing, each with its reason; none of them passed. */
+  gaps?: string[];
+  /** Why the change goes on without any test. */
+  noTestsReason?: string;
   ranMoreThanOnce: string[];
   passed: string[];
+  /** Suites that did not pass: files failed in them, and one of those is still without a pass. */
+  suitesWithFailedFiles?: string[];
   omitted?: number;
   whyThisSize: string[];
   notCovered: string[];
@@ -78,7 +99,7 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
   const tests = state.items.filter((item) => item.kind !== "check");
   // Suites and checks first: the named files are often many and alike.
   const passed = state.items
-    .filter((item) => item.status === "passed")
+    .filter((item) => suitePassedWhole(state, item))
     .sort((left, right) => Number(left.kind === "file") - Number(right.kind === "file"));
   const summary: TestResultSummary = {
     outcome:
@@ -86,9 +107,11 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
         ? "unfinished"
         : failed.length > 0
           ? "failed"
-          : tests.length === 0
-            ? "no-tests"
-            : "passed",
+          : testGapCount(state) > 0
+            ? "passed-with-gaps"
+            : tests.length === 0
+              ? "no-tests"
+              : "passed",
     size: changeTestSizeText(state),
     counts,
     ...(state.headRef ? { commit: state.headRef } : {}),
@@ -108,15 +131,34 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
       unsettledChangeTests(state).filter((item) => !isSkippedTestFile(item)),
       (item) => `${where(item)} ${item.detail ?? ""}`,
     ),
-    skippedThemselves: list(state.items.filter(isSkippedTestFile), where),
+    // Those that are gaps are named with the gaps.
+    skippedThemselves: list(unsettledChangeTests(state).filter(isSkippedTestFile), where),
     ranMoreThanOnce: list(
       state.items.filter((item) => (item.attempts ?? 0) > 1 && item.rerunReason),
       (item) => `${where(item)}: ${item.rerunReason}`,
     ),
-    passed: list(passed, (item) => `${where(item)}${seconds(item.durationMs)}`),
+    passed: list(
+      passed,
+      (item) =>
+        `${where(item)}${seconds(item.durationMs)}${item.detail === UNKNOWN_COUNT ? " (how many tests ran is unknown)" : ""}`,
+    ),
     whyThisSize: state.notes,
     notCovered: state.notCovered,
   };
+  const split = state.items.filter(
+    (item) => item.status === "passed" && !suitePassedWhole(state, item),
+  );
+  if (split.length > 0) {
+    summary.suitesWithFailedFiles = list(split, (item) => `${where(item)}: ${item.detail}`);
+  }
+  const gaps = testGapGroups(state).flatMap(({ reason, targets }) =>
+    targets.length > 0 ? targets.map((target) => `${target}: ${reason}`) : [reason],
+  );
+  if (gaps.length > 0) summary.gaps = gaps.slice(0, SHOWN);
+  omitted += Math.max(0, gaps.length - SHOWN);
+  const reason =
+    state.noTestsReason ?? (summary.outcome === "no-tests" ? noTestsReason(state) : undefined);
+  if (reason) summary.noTestsReason = reason;
   if (omitted > 0) summary.omitted = omitted;
   return summary;
 }

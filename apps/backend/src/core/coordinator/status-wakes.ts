@@ -269,7 +269,7 @@ export function multiReviewStatus(
         : findingCounts(snapshot.consolidatedReport).total === 0
           ? "found nothing to fix"
           : "findings were accepted"
-    }${tests ? ", its tests passed" : ""}`;
+    }${tests ? `, ${tests.ended === "no tests ran" ? "" : "its "}${tests.ended}` : ""}`;
     if (prLaunch?.state === "launched") {
       const tab = text(prLaunch.tabId);
       const tools = [
@@ -301,6 +301,7 @@ export function multiReviewStatus(
                 : `${finished}; its pull request is ${state}`,
           details: [
             `Pull request: ${boundedLine(prUrl)}`,
+            ...(tests?.gaps ?? []),
             "Follow Authorized merge when it is ready.",
           ],
           tools,
@@ -319,6 +320,7 @@ export function multiReviewStatus(
           graphEngine
             ? "The graph run's pull request step pushed the branch and opened the pull request. Another update follows once the environment reports it."
             : `The PR session${tab ? ` (tab ${tab})` : ""} pushes the branch and opens the pull request. Another update follows once the environment reports it.`,
+          ...(tests?.gaps ?? []),
         ],
         tools,
         mode: "settled",
@@ -349,10 +351,11 @@ export function multiReviewStatus(
       state: passed ? "tests-passed" : "tests-failed",
       tone: passed ? "success" : "attention",
       terminal: false,
-      headline: passed ? "tests passed" : "tests are not passing",
+      headline: passed ? tests!.ended : "tests are not passing",
       details: [
         ...details,
         ...testLines,
+        ...tests!.gaps,
         // A blocked step's own line already gives the reason.
         ...(passed && autoPr && recordedPrLaunch?.state === "skipped"
           ? [

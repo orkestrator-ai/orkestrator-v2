@@ -29,6 +29,10 @@ const entries = (value: unknown, ...keys: string[]): boolean =>
   Array.isArray(value) &&
   value.every((entry) => record(entry) && keys.every((key) => typeof entry[key] === "string"));
 
+const ruleSources = (value: unknown): boolean =>
+  record(value) &&
+  [value.rules, value.scheduler].every((source) => source === null || typeof source === "string");
+
 export function isChangeTestScan(value: unknown): value is ChangeTestScan {
   return (
     record(value) &&
@@ -43,10 +47,8 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
     strings(value.missing) &&
     entries(value.directories, "path") &&
     entries(value.since, "headRef") &&
-    record(value.config) &&
-    [value.config.rules, value.config.scheduler].every(
-      (source) => source === null || typeof source === "string",
-    )
+    ruleSources(value.config) &&
+    (value.baseConfig === undefined || ruleSources(value.baseConfig))
   );
 }
 

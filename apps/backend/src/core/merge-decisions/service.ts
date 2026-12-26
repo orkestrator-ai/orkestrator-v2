@@ -16,7 +16,9 @@ import { isDeepStrictEqual } from "node:util";
 import {
   blockingChangeTestFailures,
   isPreExistingChangeTestFailure,
+  needsChangeTestPass,
   newChangeTestState,
+  openChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
@@ -36,10 +38,9 @@ import {
   type ChangeTestRunIo,
   type ChangeTestSubject,
 } from "../test-selection/run.js";
-import { nameItems } from "../test-selection/index.js";
-import { MAX_TEST_RUN_ATTEMPTS, requeueUnfinished } from "../test-selection/settle.js";
+import { nameItems, recordGap } from "../test-selection/index.js";
 import { withdrawnRequest } from "./authorization.js";
-import { mergeTestGaps, readPipelineEvidence, type PipelineEvidence } from "./evidence.js";
+import { mergeGapLine, readPipelineEvidence, type PipelineEvidence } from "./evidence.js";
 import { MergeLanes } from "./lane.js";
 import {
   MERGE_CHECK_VERSION,
@@ -394,13 +395,19 @@ export class MergeDecisionService {
     input: { headSha: string; targetBranch: string; updateTarget: boolean; origin: MergeOrigin },
   ): void {
     const known = previous?.tests ?? evidence.tests;
-    let tests: ChangeTestState | undefined;
-    if (known) {
-      tests = { ...structuredClone(known), status: "listed", attempts: 0 };
-      delete tests.repair;
-      delete tests.listProblem;
-      delete tests.handovers;
-    }
+    const ticketChecks = previous?.tests ? previous.ticketChecks : evidence.ticketChecks;
+    // Judged by the rules for required checks, whichever the workflow began with.
+    const tests: ChangeTestState = {
+      ...(known ? structuredClone(known) : newChangeTestState()),
+      rules: "required",
+      status: "listed",
+      attempts: 0,
+    };
+    delete tests.repair;
+    delete tests.listProblem;
+    delete tests.handovers;
+    // The Fix an entry had was about what it still lacks, not about a new result.
+    for (const item of tests.items) if (!item.gap) delete item.fixAsked;
     const at = new Date(this.now()).toISOString();
     const record: MergeCheckRecord = {
       version: MERGE_CHECK_VERSION,
@@ -416,8 +423,10 @@ export class MergeDecisionService {
       headSha: input.headSha,
       updateTarget: input.updateTarget,
       round: (previous?.round ?? 0) + 1,
-      ...(tests ? { tests } : {}),
+      tests,
       withoutList: evidence.withoutList,
+      ...(ticketChecks ? { ticketChecks } : {}),
+      knownGaps: tests.items.flatMap((item) => (item.gap ? [item.id] : [])),
       settled: [],
       passOnTarget: [],
       errors: 0,
@@ -522,6 +531,18 @@ export class MergeDecisionService {
       if ((wasRunning || advanced.kind === "settled") && !runInProgress(record))
         await this.confirmResults(record, environment);
       record.errors = 0;
+      if (wasRunning && !runInProgress(record)) {
+        const produced = gaveResults(record);
+        if (produced) {
+          record.produced = true;
+          delete record.holds;
+        }
+        if (advanced.kind === "settled" && !produced && requeueAfterDeadRunner(record))
+          return await this.hold(
+            record,
+            `The affected tests could not run: ${errorLine(record.validationRun?.error ?? "the test runner stopped")}`,
+          );
+      }
       const held = record.hold !== undefined;
       delete record.hold;
       if (advanced.kind === "waiting") {
@@ -546,19 +567,7 @@ export class MergeDecisionService {
         checkId: record.id,
         error: formatLogError(error),
       });
-      // The runner itself ended without any result: that is no gap of the
-      // change, so the same tests run again after the hold.
-      const { tests, validationRun: run } = record;
-      const runnerGaveUp =
-        tests !== undefined &&
-        run?.status === "failed" &&
-        !runInProgress(record) &&
-        tests.attempts >= MAX_TEST_RUN_ATTEMPTS;
-      if (runnerGaveUp) {
-        tests.attempts = 0;
-        requeueUnfinished(tests);
-      }
-      if (runnerGaveUp || record.errors >= MERGE_CHECK_MAX_ERRORS)
+      if (record.errors >= MERGE_CHECK_MAX_ERRORS)
         return this.hold(record, `The affected tests could not run: ${errorLine(error)}`);
       this.save(record);
       return MERGE_CHECK_RETRY_MS;
@@ -643,8 +652,10 @@ export class MergeDecisionService {
           item.status = "pending";
           item.rerunReason = "The workspace changed while it ran.";
           delete item.coveredBy;
+          delete item.gap;
         }
         record.tests.attempts = 0;
+        delete record.produced;
         record.settled = [];
         record.passOnTarget = [];
         delete record.aloneId;
@@ -655,7 +666,8 @@ export class MergeDecisionService {
 
   /** Waits for whatever is in the way, longer each time, and says so. */
   private async hold(record: MergeCheckRecord, reason: string): Promise<number | null> {
-    const count = (record.hold?.count ?? 0) + 1;
+    const count = (record.holds ?? 0) + 1;
+    record.holds = count;
     const delay = Math.min(MERGE_CHECK_HOLD_MS * 2 ** (count - 1), MERGE_CHECK_MAX_HOLD_MS);
     record.hold = {
       reason: clip(reason, PR_PIPELINE_REASON_MAX),
@@ -676,7 +688,8 @@ export class MergeDecisionService {
   /**
    * Settles what failed with evidence: each failure runs once more alone. One
    * that then passes is unreliable and only reported; one that fails again
-   * holds the merge, unless the target branch fails it too.
+   * holds the merge, unless the target branch fails it too. What only lacks a
+   * pass is a test gap, which holds nothing.
    */
   private async settleFailures(record: MergeCheckRecord): Promise<number | null> {
     const tests = record.tests!;
@@ -686,22 +699,33 @@ export class MergeDecisionService {
       const others = blockingChangeTestFailures(tests).some(
         (item) => item.id !== alone.id && item.runId === alone.runId,
       );
-      if (alone.status === "failed" ? !isPreExistingChangeTestFailure(alone) : false) {
+      const standing = alone.status !== "passed" && !isPreExistingChangeTestFailure(alone);
+      if (standing && alone.status === "failed" && !ranNoTests(alone)) {
         if (record.passOnTarget.includes(alone.target)) alone.verdict = "related";
         record.settled.push({ target: alone.target, result: "repeats" });
         return this.finish(record, "failed", repeatedFailure(record, [alone]));
       }
       if (alone.status === "passed" && !others)
         record.settled.push({ target: alone.target, result: "unreliable" });
-      else if (alone.status !== "failed" && alone.status !== "passed")
+      else if (standing)
         return this.finish(
           record,
           "failed",
           `A failed test gave no result when it ran again alone: ${nameItems([alone])}.`,
         );
     }
+    recordMergeGaps(record);
     const open = blockingChangeTestFailures(tests);
-    if (open.length === 0) return this.finish(record, "passed");
+    if (open.length === 0) {
+      const owed = openChangeTests(tests);
+      return owed.length === 0
+        ? this.finish(record, "passed")
+        : this.finish(
+            record,
+            "failed",
+            `The change broke tests that gave no result afterwards: ${nameItems(owed, 5)}.`,
+          );
+    }
     const [next] = open;
     next!.status = "pending";
     next!.rerunReason = "It failed, so it ran again alone to see whether the failure repeats.";
@@ -766,12 +790,13 @@ export class MergeDecisionService {
       environmentId: record.environmentId,
       round: record.round,
       withoutList: record.withoutList,
-      nobodyCorrects: true,
+      asksForList: false,
+      ...(record.ticketChecks ? { ticketChecks: record.ticketChecks } : {}),
       get tests() {
         return record.tests;
       },
       set tests(tests) {
-        record.tests = tests ?? newChangeTestState();
+        record.tests = tests ?? newChangeTestState("required");
       },
       get run() {
         return record.validationRun;
@@ -903,6 +928,49 @@ const runInProgress = (record: MergeCheckRecord): boolean => {
   );
 };
 
+/** Whether the newest run gave any command a result. */
+const gaveResults = (record: MergeCheckRecord): boolean =>
+  record.validationRun?.results.some(
+    (result) => result.status === "passed" || result.status === "failed",
+  ) === true;
+
+/**
+ * Queues the tests again after the runner itself ended before any result. That
+ * says nothing about the tests, so it is no gap of theirs. False when some
+ * other run of this check gave results: then the ones that stop it are gaps.
+ */
+function requeueAfterDeadRunner(record: MergeCheckRecord): boolean {
+  const { tests, validationRun: run } = record;
+  if (!tests || run?.status !== "failed" || (record.produced && !record.aloneId)) return false;
+  for (const item of tests.items) {
+    if (item.runId !== run.id || item.status !== "unfinished") continue;
+    item.status = "pending";
+    item.rerunReason = "The test runner stopped before it gave a result.";
+    delete item.coveredBy;
+    delete item.gap;
+    delete item.machineProblem;
+    delete item.machineRetried;
+  }
+  tests.attempts = 0;
+  return true;
+}
+
+/** A command that exits without running a test shows no failure either. */
+const ranNoTests = (item: ChangeTestItem): boolean => /^Ran no tests\b/.test(item.detail ?? "");
+
+/**
+ * Records what lacks a pass without a new failure as a test gap: no agent takes
+ * part here, so nothing else can settle it. A failure that was a gap already
+ * stays one, unless the evidence now places it with the change.
+ */
+function recordMergeGaps(record: MergeCheckRecord): void {
+  for (const item of openChangeTests(record.tests!)) {
+    if (item.status === "pending" || needsChangeTestPass(item)) continue;
+    if (item.status !== "failed" || ranNoTests(item) || record.knownGaps.includes(item.id))
+      recordGap(item);
+  }
+}
+
 /** Notes the failing files the target branch passes, from one command's report. */
 function notePassOnTarget(record: MergeCheckRecord, answer: unknown): void {
   const verdicts = (answer as ReviewValidationTestReport | undefined)?.verdicts ?? [];
@@ -920,12 +988,13 @@ export function mergeReport(
 ): string[] {
   const unreliable = (check?.settled ?? []).filter((entry) => entry.result === "unreliable");
   const existing = (tests?.items ?? []).filter(isPreExistingChangeTestFailure);
+  const gaps = mergeGapLine(tests, MERGE_REPORT_LIMITS.line);
   return [
     ...unreliable.map(
       ({ target }) => `Unreliable test: \`${target}\` failed, then passed when it ran alone.`,
     ),
     ...existing.map((item) => `\`${item.target}\` fails, but not because of this change.`),
-    ...mergeTestGaps(tests).map((gap) => `Test gap: ${gap}`),
+    ...(gaps ? [gaps] : []),
   ];
 }
 

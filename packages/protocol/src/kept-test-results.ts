@@ -52,6 +52,8 @@ const KeptCommandSchema = Schema.Struct({
   check: Schema.optionalKey(Schema.Boolean),
   /** `testCommandCountText`: "27 tests passed, ...", "No tests ran" or that it is unknown. */
   tests: Schema.String,
+  /** It exited 0 without running a test, which is not a pass. */
+  ranNone: Schema.optionalKey(Schema.Boolean),
   /** Absent while it was not read yet. */
   output: Schema.optionalKey(KeptOutputSchema),
 });

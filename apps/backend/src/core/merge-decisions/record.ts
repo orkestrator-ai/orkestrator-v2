@@ -6,6 +6,7 @@
  * later commits affect runs, and the workflow's record stays as it ended.
  */
 import { isChangeTestState, type ChangeTestState } from "@orkestrator/protocol/change-tests";
+import type { TicketChecks } from "../test-selection/index.js";
 import {
   isReviewPackageReference,
   isReviewValidationRun,
@@ -48,7 +49,7 @@ export type MergeOrigin =
 /** Something outside the change keeps the check from going on; it tries again by itself. */
 export interface MergeCheckHold {
   reason: string;
-  /** Holds in a row, which the wait before the next try grows with. */
+  /** Holds in a row (`MergeCheckRecord.holds`), which the wait before the next try grows with. */
   count: number;
   /** When it is tried again. */
   until: string;
@@ -90,6 +91,12 @@ export interface MergeCheckRecord {
   tests?: ChangeTestState;
   /** What stands in for an agent's list where the workflow has none. */
   withoutList: string;
+  /** What the build's ticket asks to run; without it a refused command would run here. */
+  ticketChecks?: TicketChecks;
+  /** Entries that were a test gap already, which the same result keeps them. */
+  knownGaps: string[];
+  /** A run of this check gave some entry a result. */
+  produced?: true;
   validationRun?: ReviewValidationRun;
   resultPackage?: ReviewPackageReference;
   /** Failures that already ran again alone, and how that ended. */
@@ -100,6 +107,8 @@ export interface MergeCheckRecord {
   passOnTarget: string[];
   /** Passes in a row that failed for a reason of their own. */
   errors: number;
+  /** Holds since a run last gave results that count. */
+  holds?: number;
   /** Set while the check waits for something outside the change. */
   hold?: MergeCheckHold;
   startedAt: string;
@@ -135,6 +144,20 @@ function isHold(value: unknown): value is MergeCheckHold {
   return text(hold.reason) && text(hold.until) && Number.isSafeInteger(hold.count);
 }
 
+function isTicketChecks(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const checks = value as Record<string, unknown>;
+  const notes = (entries: unknown): boolean =>
+    Array.isArray(entries) && entries.every((entry) => text(entry?.text) && text(entry?.why));
+  return (
+    Array.isArray(checks.commands) &&
+    checks.commands.every(text) &&
+    notes(checks.refused) &&
+    notes(checks.notRunnable) &&
+    (checks.external === undefined || checks.external === true)
+  );
+}
+
 export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
@@ -166,6 +189,10 @@ export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
     (record.tests === undefined || isChangeTestState(record.tests)) &&
     (record.validationRun === undefined || isReviewValidationRun(record.validationRun)) &&
     (record.resultPackage === undefined || isReviewPackageReference(record.resultPackage)) &&
+    (record.ticketChecks === undefined || isTicketChecks(record.ticketChecks)) &&
+    (record.holds === undefined || Number.isSafeInteger(record.holds)) &&
+    Array.isArray(record.knownGaps) &&
+    record.knownGaps.every(text) &&
     Array.isArray(record.settled) &&
     Array.isArray(record.passOnTarget)
   );

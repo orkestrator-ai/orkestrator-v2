@@ -15,6 +15,7 @@ import type { CommandHandler, CommandContext } from "../commands/context.js";
 import { createStorage, addEnvironment } from "../native-agent/service-projection-test-support.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/session-key.js";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
+import { leavePortableWorker } from "../portable-worker-test-support.js";
 import { readStoredValue } from "../storage/test-support.js";
 import type { ShellAudit, StorageService } from "../storage/index.js";
 import { RemoteAccess } from "./remote-access.js";
@@ -66,6 +67,8 @@ export async function pair(
   confirm = true,
   { portable = false }: { portable?: boolean } = {},
 ) {
+  // The gateways read this process's environment. Only `portable` decides what the leaf is.
+  clean.push(leavePortableWorker());
   let clock = Date.now();
   const dir = await mkdtemp(join(tmpdir(), "ork-shell-test-"));
   clean.push(() => rm(dir, { recursive: true, force: true }));

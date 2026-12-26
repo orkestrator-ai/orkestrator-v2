@@ -10,7 +10,7 @@ import {
 import { isWorkspaceGitBaseline, type WorkspaceGitBaseline } from "./workspace-guard.js";
 import { isReviewValidationRun, type ReviewValidationRun } from "./review-validation.js";
 import { isPipelineLongCheckList, type PipelineLongCheck } from "./build-pipeline-long-checks.js";
-import { isChangeTestState, type ChangeTestState } from "./change-tests.js";
+import { isChangeTestState, type ChangeTestRules, type ChangeTestState } from "./change-tests.js";
 import {
   isPipelineSessionActivity,
   type PipelineSessionActivity,
@@ -421,13 +421,23 @@ export interface PipelineRoundReviewReport {
  * the budget is not copied, and restarting its Address reruns the review.
  */
 export const MAX_PIPELINE_ROUND_REVIEW_REPORT_BYTES = 1024 * 1024;
-/** Rounds run from 0 to `maxIterations`, so a record has at most this many. */
+/** Reviewed rounds run from 0 to `maxIterations`, so a record has at most this many. */
 export const MAX_PIPELINE_ROUND_REVIEW_REPORTS = 11;
 
 /** The newest rewinds a record keeps; older entries are dropped, their sessions stay superseded. */
 export const MAX_PIPELINE_REWINDS = 50;
 /** The longest verification rationale copied onto a verify session. */
 export const MAX_PIPELINE_SESSION_VERIFICATION_FEEDBACK_LENGTH = 16_000;
+
+/**
+ * The rounds a build has used of its limit. A Fix asked for test gaps alone is
+ * a round of its own on the record, but does not count.
+ */
+export function pipelineRoundsUsed(
+  pipeline: Pick<BuildPipeline, "iteration" | "changeTests">,
+): number {
+  return Math.max(0, pipeline.iteration - (pipeline.changeTests?.gapRounds ?? 0));
+}
 
 /** Whether a rewind superseded this session: history, never the live run. */
 export function isSupersededPipelineSession(
@@ -1691,6 +1701,13 @@ export interface BuildPipeline {
    * `docs/architecture/test-step.md`.
    */
   testOrder?: "after-fixes";
+  /**
+   * How this build judges its tests, fixed when it starts: with it, every
+   * requested check runs on the final commit, and one without a pass that no Fix
+   * settles is recorded as a gap. Absent on a build started before the rule,
+   * which finishes without it.
+   */
+  testRules?: ChangeTestRules;
   /** The change's tests: the handed-over and checked list, and its results. */
   changeTests?: ChangeTestState;
   phase: BuildPhase;
@@ -2790,6 +2807,7 @@ export function isBuildPipeline(value: unknown): value is BuildPipeline {
     (value.launchReviewTestCoverage !== undefined &&
       !isReviewTestCoverageMode(value.launchReviewTestCoverage)) ||
     (value.testOrder !== undefined && value.testOrder !== "after-fixes") ||
+    (value.testRules !== undefined && value.testRules !== "required") ||
     (value.changeTests !== undefined && !isChangeTestState(value.changeTests)) ||
     (value.source !== undefined && !isPipelineSource(value.source)) ||
     !isOptionalNonBlankString(value.featurePlanId) ||

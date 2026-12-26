@@ -12,8 +12,8 @@ import {
 } from "@orkestrator/protocol/build-pipeline";
 import {
   blockingChangeTestFailures,
+  requiresChangeTests,
   unsettledChangeTests,
-  type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 import {
@@ -21,9 +21,11 @@ import {
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import { isReviewPackageReference } from "@orkestrator/protocol/review-workflow";
+import { testGapLine } from "@orkestrator/protocol/test-gaps";
 import type { Environment } from "../models.js";
 import { interactiveAddressFindingsAutoPrSkipMessage } from "../review/index.js";
 import type { StorageService } from "../storage/index.js";
+import { buildTicketChecks, recordTestGaps, type TicketChecks } from "../test-selection/index.js";
 
 export interface PipelineEvidence {
   source: "build-pipeline" | "multi-review";
@@ -35,6 +37,8 @@ export interface PipelineEvidence {
   /** The commit its results are for. */
   headSha?: string;
   tests?: ChangeTestState;
+  /** What its ticket asks to run, and which of it Orkestrator refuses to. */
+  ticketChecks?: TicketChecks;
   /**
    * Which results these are: new for each commit and each run of the same
    * workflow, so a merge check never outlives the results it continued.
@@ -84,6 +88,10 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
       fingerprint: fingerprint(headSha, pipeline.changeTests, pipeline.reviewPackage),
       ...(headSha ? { headSha } : {}),
       ...(pipeline.changeTests ? { tests: pipeline.changeTests } : {}),
+      // A list from before the rules for required checks never read its ticket.
+      ...(requiresChangeTests(pipeline.changeTests)
+        ? { ticketChecks: buildTicketChecks(pipeline) }
+        : {}),
     };
   }
   if (isActiveBuildPhase(pipeline.phase))
@@ -102,13 +110,15 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
 const REVIEW_ENDED = new Set<MultiReviewWorkflow["phase"]>(["ready", "interactive", "completed"]);
 
 /**
- * Whether the only thing left open is entries without a result. Those are gaps
- * for the merge report. A failure, a list nobody could run and a run a person
- * stopped (its entries are still queued) are not.
+ * Whether a review from before the rules for required checks was blocked only by
+ * entries without a result, which are gaps by today's rules. A failure, a list
+ * nobody could run and a run a person stopped (its entries are still queued) are
+ * not. Under those rules gaps never block a review, so what does is no gap.
  */
 function onlyGapsLeft(tests: ChangeTestState | undefined): tests is ChangeTestState {
   return (
     tests !== undefined &&
+    !requiresChangeTests(tests) &&
     unsettledChangeTests(tests).length > 0 &&
     tests.listProblem === undefined &&
     blockingChangeTestFailures(tests).length === 0 &&
@@ -255,13 +265,14 @@ export async function readPipelineEvidence(
 }
 
 /**
- * The test gaps of a change, for the merge report: what its test list names as
- * not covered, and the entries that gave no result. The only place that reads
- * them for a merge; gaps never hold one.
+ * The test gaps of a change in one line for the merge report, or undefined
+ * without any. The only place that reads them for a merge; gaps never hold one.
+ * A list from before the rules for required checks recorded none, so what it
+ * left without a result is read by the same rules here.
  */
-export function mergeTestGaps(tests: ChangeTestState | undefined): string[] {
-  if (!tests) return [];
-  const noResult = (item: ChangeTestItem): string =>
-    `\`${item.target}\` gave no result${item.detail ? `: ${item.detail}` : "."}`;
-  return [...new Set([...unsettledChangeTests(tests).map(noResult), ...tests.notCovered])];
+export function mergeGapLine(tests: ChangeTestState | undefined, max: number): string | undefined {
+  if (!tests || requiresChangeTests(tests)) return testGapLine(tests, max);
+  const judged: ChangeTestState = { ...structuredClone(tests), rules: "required" };
+  recordTestGaps(judged, true);
+  return testGapLine(judged, max);
 }

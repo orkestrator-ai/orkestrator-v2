@@ -38,6 +38,7 @@ old cadence.
 | Part | File |
 | --- | --- |
 | Wire contract: events, envelopes, bounds, key format, parsers | `packages/protocol/src/push-events.ts` |
+| Key formats of the `review-transcript` and `tool-output` topics, apart so the renderer does not load them at startup | `packages/protocol/src/push-review-transcript-topic.ts`, `push-tool-output-topic.ts` |
 | Client controller (set, `seq`, health states), shared by every client | `packages/protocol/src/push-client.ts` |
 | Inline transcripts: lining a frame's deltas up with the held view | `packages/protocol/src/push-inline-transcript.ts`, `apps/web/src/hooks/native-inline-transcript.ts` |
 | Command definitions (`push_set_subscriptions`, `get_push_metrics`) | `packages/protocol/src/contract/domains/system/push-subscriptions.ts` |

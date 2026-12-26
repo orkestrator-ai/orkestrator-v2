@@ -15,9 +15,9 @@ import {
 import {
   PUSH_CHANGED_EVENT,
   PUSH_STREAM_STATE_EVENT,
-  formatToolOutputPushKey,
   type PushSetSubscriptionsArgs,
 } from "@orkestrator/protocol/push-events";
+import { formatToolOutputPushKey } from "@orkestrator/protocol/push-tool-output-topic";
 import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import { FakeNodeClient, cleanupNodeScopes, renderInNodeScope } from "@/test/render-in-node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";

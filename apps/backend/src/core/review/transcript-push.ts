@@ -11,7 +11,7 @@ import {
   multiReviewStepSessionAccess,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
-import type { ReviewTranscriptPushKey } from "@orkestrator/protocol/push-events";
+import type { ReviewTranscriptPushKey } from "@orkestrator/protocol/push-review-transcript-topic";
 import type { ReviewerTranscriptRead } from "./reviewer-transcript.js";
 import type { ReviewTranscriptTarget } from "../push/index.js";
 

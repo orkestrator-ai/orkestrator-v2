@@ -55,11 +55,11 @@ import { RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { usePushSubscription } from "@/lib/push/push-subscriptions";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { PUSH_RECOVERY_POLL_MS } from "@orkestrator/protocol/push-events";
 import {
-  PUSH_RECOVERY_POLL_MS,
   REVIEW_TRANSCRIPT_PUSH_TOPIC,
   formatReviewTranscriptPushKey,
-} from "@orkestrator/protocol/push-events";
+} from "@orkestrator/protocol/push-review-transcript-topic";
 
 /**
  * Backstop poll for the active tab while its push subscription is not

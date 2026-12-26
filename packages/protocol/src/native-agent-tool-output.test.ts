@@ -8,12 +8,12 @@ import {
   parseToolOutputReadInput,
   sliceToolOutput,
 } from "./native-agent-tool-output.js";
+import { PUSH_LIMITS } from "./push-events.js";
 import {
-  PUSH_LIMITS,
   TOOL_OUTPUT_PUSH_TOPIC,
   formatToolOutputPushKey,
   parseToolOutputPushKey,
-} from "./push-events.js";
+} from "./push-tool-output-topic.js";
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 

@@ -24,11 +24,11 @@ import { PLATFORM_ICON_CLASS } from "@/components/icons/AgentIcons";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import { usePushSubscription } from "@/lib/push/push-subscriptions";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { PUSH_RECOVERY_POLL_MS } from "@orkestrator/protocol/push-events";
 import {
-  PUSH_RECOVERY_POLL_MS,
   REVIEW_TRANSCRIPT_PUSH_TOPIC,
   formatReviewTranscriptPushKey,
-} from "@orkestrator/protocol/push-events";
+} from "@orkestrator/protocol/push-review-transcript-topic";
 import { useScrollOffsetAcrossHide } from "@/hooks/useScrollOffsetAcrossHide";
 import { findPreviousNativeMessage } from "@/lib/chat/native-message-adapters";
 import type { NativeMessage } from "@/lib/chat/native-message-types";

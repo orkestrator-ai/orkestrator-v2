@@ -5,10 +5,8 @@ import {
   PUSH_PROTOCOL_VERSIONS,
   PUSH_SIGNAL_ONLY_VERSIONS,
   formatAutoPipelinePushId,
-  formatReviewTranscriptPushKey,
   formatWorkflowPushKey,
   parseAutoPipelinePushId,
-  parseReviewTranscriptPushKey,
   parseWorkflowPushKey,
   formatNativeSessionPushKey,
   parseNativeSessionPushKey,
@@ -18,6 +16,10 @@ import {
   parsePushStreamState,
   pushUtf8Bytes,
 } from "./push-events";
+import {
+  formatReviewTranscriptPushKey,
+  parseReviewTranscriptPushKey,
+} from "./push-review-transcript-topic";
 
 const STREAM = "abcdefghijklmnopqrstuvwx";
 

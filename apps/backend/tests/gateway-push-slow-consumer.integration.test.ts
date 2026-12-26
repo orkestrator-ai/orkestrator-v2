@@ -20,7 +20,10 @@
  */
 import { afterEach, expect, test } from "bun:test";
 import { DEFAULT_NATIVE_AGENT_LIVE_WINDOW } from "@orkestrator/protocol/native-agent";
-import { TOOL_OUTPUT_PUSH_TOPIC, formatToolOutputPushKey } from "@orkestrator/protocol/push-events";
+import {
+  TOOL_OUTPUT_PUSH_TOPIC,
+  formatToolOutputPushKey,
+} from "@orkestrator/protocol/push-tool-output-topic";
 import { AcceptanceStack, SESSION, TOOL_CALL_ID, type Viewer } from "./push-acceptance-fixture.js";
 
 const SOFT_LIMIT = 1024 * 1024;

@@ -2796,6 +2796,12 @@ the workers still being waited on, filtered before the 200-row cap, so it answer
 `coordinatorDelegationBucket` (`packages/protocol/src/coordinator.ts`) is the one
 definition of a delegation's bucket.
 
+`get_project_notes` returns the project's notes and their revision, to side
+agents too. `save_project_notes` saves a new version: the main coordinator only,
+in a turn the user started, over the revision it read. The context block carries
+the notes on the first turn and after they change or the context is rewritten
+([backend-operations.md](backend-operations.md#project-notes)).
+
 Every coordinator result that identifies an environment or a tab carries a
 ready-made `environmentLink` to it
 ([environment-links.md](environment-links.md#where-agents-get-the-address)).

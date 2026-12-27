@@ -555,7 +555,7 @@ describe("ProjectNotesView", () => {
       fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
       await waitFor(() => expect(restoreMock).toHaveBeenCalledWith("project-1", "v-1", 5));
       await waitFor(async () => expect((await shown()).textContent).toBe("text of v-1"));
-      expect(screen.queryByRole("button", { name: "Restore this version" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Restore this version" }) === null).toBe(true);
     });
 
     test("says that nothing was restored when the notes moved", async () => {
@@ -602,7 +602,7 @@ describe("ProjectNotesView", () => {
       fireEvent.click(screen.getByRole("button", { name: "Keep current notes" }));
       await waitFor(() => expect(dismissMock).toHaveBeenCalledWith("project-1", "v-0"));
       await waitFor(async () => expect((await shown()).textContent).toBe("saved notes"));
-      expect(screen.queryByText(/was saved elsewhere and set aside/)).toBeNull();
+      expect(screen.queryByText(/was saved elsewhere and set aside/) === null).toBe(true);
       expect(restoreMock).not.toHaveBeenCalled();
     });
 

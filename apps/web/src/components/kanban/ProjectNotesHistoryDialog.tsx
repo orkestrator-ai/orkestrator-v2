@@ -105,21 +105,22 @@ export function ProjectNotesHistoryDialog({
   useEffect(() => {
     if (!open) return;
     let live = true;
-    api.listProjectNotesVersions(projectId).then(
-      (next) => {
+    const load = async () => {
+      try {
+        const next = await api.listProjectNotesVersions(projectId);
         if (!live) return;
         setHistory(next);
         setError(null);
-      },
-      (cause: unknown) => {
+      } catch (cause) {
         if (!live) return;
         if (incompatibility(cause, "list_project_notes_versions")?.code === "unknown-command") {
           setError("This machine runs an older Orkestrator, which keeps no earlier versions.");
         } else {
           fail("list", "Could not load the earlier versions. Close this and try again.", cause);
         }
-      },
-    );
+      }
+    };
+    void load();
     return () => {
       live = false;
     };
@@ -137,10 +138,15 @@ export function ProjectNotesHistoryDialog({
   useEffect(() => {
     if (!open || !selectedId) return;
     let live = true;
-    api.getProjectNotesVersion(projectId, selectedId).then(
-      (version) => live && setText({ id: version.id, content: version.content }),
-      (cause: unknown) => live && fail("read", "Could not load this version.", cause),
-    );
+    const load = async () => {
+      try {
+        const version = await api.getProjectNotesVersion(projectId, selectedId);
+        if (live) setText({ id: version.id, content: version.content });
+      } catch (cause) {
+        if (live) fail("read", "Could not load this version.", cause);
+      }
+    };
+    void load();
     return () => {
       live = false;
     };
